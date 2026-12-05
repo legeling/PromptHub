@@ -163,7 +163,7 @@ test("rejects local user paths, internal terms, private repo names, and secret p
   }
 });
 
-test("respects transitional excluded prefixes during Phase 3 migration", () => {
+test("scans the full tree by default with no legacy spec exclusion", () => {
   const sampleLocalPath = ["/Users", "realdev", "old"].join("/");
   const root = createTempRepo({
     "README.md": "# Clean\n",
@@ -171,11 +171,11 @@ test("respects transitional excluded prefixes during Phase 3 migration", () => {
   });
 
   try {
-    const phase3Report = runDocsAndPrivacyGuard(root, LEGACY_EXCLUSIONS);
-    assert.deepEqual(phase3Report.errors, []);
+    const defaultReport = runDocsAndPrivacyGuard(root);
+    assert.equal(defaultReport.errors.length, 1);
 
-    const phase4Report = runDocsAndPrivacyGuard(root, NO_EXCLUSIONS);
-    assert.equal(phase4Report.errors.length, 1);
+    const customExcludedReport = runDocsAndPrivacyGuard(root, LEGACY_EXCLUSIONS);
+    assert.deepEqual(customExcludedReport.errors, []);
   } finally {
     cleanupTempRepo(root);
   }

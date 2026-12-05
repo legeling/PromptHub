@@ -78,7 +78,6 @@ function routePath(changedPath) {
   }
 
   if (
-    normalized.startsWith("spec/") ||
     normalized.startsWith("docs/") ||
     GOVERNANCE_ROOT_FILES.has(normalized) ||
     /^README(?:\.[^.]+)?\.md$/.test(normalized)

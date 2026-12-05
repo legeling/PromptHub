@@ -53,8 +53,8 @@
 
 ## 历史规格档案只读回查入口
 
-PromptHub 已从旧一次性规格目录迁移至本活文档体系。旧归档原文随 Git 历史永久保留，清退基线提交占位：`pre-retire-sha`（待历史规格清退阶段回填确切提交 SHA）。届时可通过以下只读命令按需回查任意历史原文：
+PromptHub 已从旧一次性规格目录迁移至本活文档体系。旧归档原文随 Git 历史永久保留，清退基线提交（`pre-retire-sha`）：`e6826c687a58cc14664e7345e2de7d5f76bf02c1`。可通过以下只读命令按需回查任意历史原文：
 
 ```bash
-git show <pre-retire-sha>:spec/<relative-path>
+git show e6826c687a58cc14664e7345e2de7d5f76bf02c1:spec/<relative-path>
 ```

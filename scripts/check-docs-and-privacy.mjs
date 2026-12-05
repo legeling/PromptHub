@@ -3,10 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-// Phase 3 过渡期仅排除即将清退的旧 spec/ 目录；Phase 4 删除旧 spec/ 后清空本数组即升级为全树 100% 扫描。
-export const EXCLUDED_LEGACY_PREFIXES = [
-  "spec/",
-];
+// Phase 4 已彻底清退旧规格目录，默认全树 100% 扫描，不再设置过渡期排除前缀。
+const DEFAULT_EXCLUDED_PREFIXES = [];
 
 const GIT_LS_FILES_MAX_BUFFER_BYTES = 32 * 1024 * 1024;
 
@@ -125,7 +123,8 @@ const STRICT_CLOUD_NAME_DOCS = new Set([
 ]);
 
 const HISTORY_SPEC_EXAMPLE_FILE = "docs/subsystems/README.md";
-const HISTORY_SPEC_EXAMPLE_PREFIX = "git show <pre-retire-sha>:spec/";
+const HISTORY_SPEC_EXAMPLE_PATTERN =
+  /^git show (?:<pre-retire-sha>|[0-9a-f]{7,40}):spec\//;
 
 const MARKDOWN_LINK_PATTERN = /\[[^\]]+\]\(([^)]+)\)/g;
 const BACKTICK_REPO_PATH_PATTERN =
@@ -470,7 +469,7 @@ function validateDocumentFile(rootDir, relativePath, content, anchorCache) {
 
     const isAllowedHistoryExample =
       relativePath === HISTORY_SPEC_EXAMPLE_FILE &&
-      trimmed.startsWith(HISTORY_SPEC_EXAMPLE_PREFIX);
+      HISTORY_SPEC_EXAMPLE_PATTERN.test(trimmed);
 
     if (!isAllowedHistoryExample && LEGACY_SPEC_REF_PATTERN.test(line)) {
       errors.push(
@@ -656,7 +655,7 @@ function validatePrivacyInFile(relativePath, content) {
  */
 export function runDocsAndPrivacyGuard(
   rootDir = REPO_ROOT,
-  excludedPrefixes = EXCLUDED_LEGACY_PREFIXES,
+  excludedPrefixes = DEFAULT_EXCLUDED_PREFIXES,
 ) {
   const files = collectRepositoryFiles(rootDir, excludedPrefixes);
   const anchorCache = new Map();
@@ -700,7 +699,7 @@ export function runDocsAndPrivacyGuard(
  * @throws {Error} 当底层扫描抛出异常时向上传播
  */
 function main() {
-  const report = runDocsAndPrivacyGuard(REPO_ROOT, EXCLUDED_LEGACY_PREFIXES);
+  const report = runDocsAndPrivacyGuard(REPO_ROOT, DEFAULT_EXCLUDED_PREFIXES);
 
   if (report.errors.length > 0) {
     console.error(
