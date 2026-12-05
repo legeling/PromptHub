@@ -27,6 +27,8 @@ const NEW_PROMPT_CONTENT = "new content";
 const NEW_UPDATED_AT = "2026-01-02";
 const EMPTY_EXPORT_VERSION = 1;
 const ZERO_COUNT = 0;
+const PREVIOUS_PROMPT_COUNT = 1;
+const PREVIOUS_PROMPT_ID = "preserved-prompt";
 
 const mocks = vi.hoisted(() => {
   return {
@@ -196,7 +198,7 @@ beforeEach(() => {
     versions: [],
   });
   mocks.restoreFromBackup.mockResolvedValue({
-    prompts: ZERO_COUNT,
+    prompts: PREVIOUS_PROMPT_COUNT,
     folders: ZERO_COUNT,
     versions: ZERO_COUNT,
   });
@@ -217,7 +219,14 @@ describe("foundation renderer sync and store audit (A04-A06)", () => {
     const previousPayload = JSON.stringify({
       version: LEGACY_BACKUP_VERSION,
       exportedAt: INITIAL_TIMESTAMP,
-      prompts: [],
+      prompts: [
+        {
+          id: PREVIOUS_PROMPT_ID,
+          title: OLD_PROMPT_TITLE,
+          userPrompt: OLD_PROMPT_CONTENT,
+          updatedAt: OLD_UPDATED_AT,
+        },
+      ],
       folders: [],
       versions: [],
     });
@@ -273,6 +282,19 @@ describe("foundation renderer sync and store audit (A04-A06)", () => {
 
     const downloadOutcome = await downloadSyncBackup(adapter);
     expect(downloadOutcome.success).toBe(true);
+    expect(mocks.restoreFromBackup).toHaveBeenCalledTimes(PREVIOUS_PROMPT_COUNT);
+
+    const restoredBackup = mocks.restoreFromBackup.mock.calls[0]?.[0] as {
+      prompts?: Array<{
+        id: string;
+        title: string;
+        userPrompt: string;
+      }>;
+    };
+    expect(restoredBackup.prompts).toHaveLength(PREVIOUS_PROMPT_COUNT);
+    expect(restoredBackup.prompts?.[0]?.id).toBe(PREVIOUS_PROMPT_ID);
+    expect(restoredBackup.prompts?.[0]?.title).toBe(OLD_PROMPT_TITLE);
+    expect(restoredBackup.prompts?.[0]?.userPrompt).toBe(OLD_PROMPT_CONTENT);
   });
 
   it("A05: skips uploading a new data payload when local inventory is unchanged", async () => {

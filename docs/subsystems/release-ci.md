@@ -55,13 +55,13 @@
 
 - 源码测试与打包成功不足以批准桌面发布；发布工作流必须在受支持的可执行平台上实际启动**打包后的可执行产物**。无法运行目标架构的构建任务只能记为“仅打包证据”，不得宣称为启动验收通过。任一启动失败直接阻断发布。
 - **Windows x64 双次隔离启动门禁**：基于受支持的稳定版升级配置目录连续启动两次打包产物——首次启动须完成升级前安全快照、渲染层持久化交接并正常退出；二次启动须完成权威发布/协调并无报错加载窗口。
-- **Windows NSIS 安装器全生命周期验收**：提升 Release Draft 前，须在 `main` 上以目标 `tag` 触发 `.github/workflows/windows-installer-acceptance.yml`，对下载的候选包执行真实 NSIS 安装、卸载与重装，并在保留隔离配置下验证全部三条历史 IndexedDB 恢复链路（仅测未打包可执行文件不能替代安装器验收）。
+- **Windows NSIS 安装器全生命周期验收**：提升 Release Draft 前，须在 `main` 上以目标 `tag` 触发 `.github/workflows/windows-installer-acceptance.yml`，对下载的候选包执行真实 NSIS 安装、卸载与重装，并在保留隔离配置下验证全部三条历史 IndexedDB 恢复链路。该验收工作流的 checkout 必须与目标 `tag` 的应用源码完全一致；仅测未打包可执行文件不能替代安装器验收。
 
 ### 4.3 Windows SignPath 集成测试边界
 
 - `.github/workflows/signpath-test.yml` 为手动、非发布集成测试：在 GitHub-hosted runner 上构建单个 Windows x64 NSIS 安装包并提交至固定 `test-signing` 策略。
 - 仓库变量 `SIGNPATH_ORGANIZATION_ID`、`SIGNPATH_PROJECT_SLUG`、`SIGNPATH_ARTIFACT_CONFIGURATION_SLUG` 与 Actions Secret `SIGNPATH_API_TOKEN` 仅通过 GitHub 配置注入，严禁进入工作流文件、日志或文档；仓库必须安装受限于本仓的 SignPath GitHub App。
-- 该测试仅对 ZIP 根目录 `PromptHub*.exe` 外层安装器做测试签名，由 `scripts/verify-signpath-test.ps1` 在临时 runner 机器证书存储区校验并在 `finally` 清理（拒绝在非 GitHub-hosted runner 运行，不使用交互式 `CurrentUser\Root`）。测试产物在 Actions 保留 7 天且命名带显式测试标记，严禁进入 GitHub Releases、更新清单或镜像。
+- 该测试仅对 ZIP 根目录 `PromptHub*.exe` 外层安装器做测试签名，由 `scripts/verify-signpath-test.ps1` 在临时 runner 机器证书存储区校验并在 `finally` 清理（拒绝在非 GitHub-hosted runner 运行，不使用交互式 `CurrentUser\Root`）。测试产物在 Actions 保留 7 天且命名带显式测试标记，严禁进入 GitHub Releases、更新清单或镜像。验收通过必须完成 SignPath 服务签名请求、Windows 验签成功并取得可下载的测试产物，仅工作流语法检查不构成验收。
 
 ### 4.4 Cloudflare R2 稳定直链镜像
 

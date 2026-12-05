@@ -18,7 +18,10 @@ const SINGLE_ROW_CHANGE = 1;
 const ZERO_ROW_CHANGE = 0;
 const EXPECTED_PERSISTED_COUNT = 1;
 const UPDATE_SQL_PREFIX = "UPDATE sync_snapshots";
+const CAS_WHERE_CLAUSE = "WHERE user_id = ? AND payload_json = ?";
 const UPSERT_DO_NOTHING_CLAUSE = "ON CONFLICT(user_id) DO NOTHING";
+const PROMISE_STATUS_FULFILLED = "fulfilled";
+const PROMISE_STATUS_REJECTED = "rejected";
 const FUTURE_SNAPSHOT_VERSION = "future-v999";
 const INVALID_PROMPTS_VALUE = "invalid";
 
@@ -86,8 +89,13 @@ function createBarrierCasD1(initialPayload: string): ConcurrentD1Fixture {
           }
 
           if (sql.startsWith(UPDATE_SQL_PREFIX)) {
+            const normalizedSql = sql.replace(/\s+/g, " ").trim();
+            // 显式校验生产 UPDATE 语句必须包含精确的 CAS 相等条件，防止条件写坏后替身误放行。
+            expect(normalizedSql).toContain(CAS_WHERE_CLAUSE);
+
+            const expectedUserId = String(boundValues[boundValues.length - 2]);
             const expectedBaseline = String(boundValues[boundValues.length - 1]);
-            if (storedPayload !== expectedBaseline) {
+            if (expectedUserId !== TEST_USER_ID || storedPayload !== expectedBaseline) {
               return {
                 success: true,
                 meta: {
@@ -182,22 +190,22 @@ describe("foundation cloudflare snapshot audit (A08-A09)", () => {
     ]);
 
     const fulfilled = outcomes.filter((outcome) => {
-      return outcome.status === "fulfilled";
+      return outcome.status === PROMISE_STATUS_FULFILLED;
     });
     const rejected = outcomes.filter((outcome) => {
-      return outcome.status === "rejected";
+      return outcome.status === PROMISE_STATUS_REJECTED;
     });
 
     expect(fulfilled).toHaveLength(EXPECTED_PERSISTED_COUNT);
     expect(rejected).toHaveLength(EXPECTED_PERSISTED_COUNT);
 
     const winner = fulfilled[0];
-    if (winner.status === "fulfilled") {
+    if (winner.status === PROMISE_STATUS_FULFILLED) {
       expect(winner.value.status).toBe(HTTP_STATUS_CREATED);
     }
 
     const loser = rejected[0];
-    if (loser.status === "rejected") {
+    if (loser.status === PROMISE_STATUS_REJECTED) {
       expect(loser.reason).toBeInstanceOf(SnapshotConflictError);
     }
 
