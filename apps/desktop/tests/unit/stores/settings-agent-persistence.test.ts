@@ -14,6 +14,10 @@ const THIRD_CLAUDE_ROOT = "/tmp/claude-third";
 const INITIAL_CUSTOM_ROOT = "/tmp/custom-initial";
 const UPDATED_CUSTOM_ROOT = "/tmp/custom-updated";
 const INVALID_SKILLS_RELATIVE_PATH = "../escape";
+const INITIAL_UPDATED_AT = "2026-01-01T00:00:00.000Z";
+const FIRST_COMMIT_TIMESTAMP_MS = Date.parse("2026-01-01T00:01:00.000Z");
+const SECOND_COMMIT_TIMESTAMP_MS = Date.parse("2026-01-01T00:02:00.000Z");
+const SECOND_COMMIT_TIMESTAMP_ISO = "2026-01-01T00:02:00.000Z";
 const DISK_WRITE_ERROR_MESSAGE = "Simulated SQLite disk write failure";
 const FIRST_WRITE_ERROR_MESSAGE = "Simulated stale write failure";
 const SECOND_WRITE_ERROR_MESSAGE = "Simulated second write failure";
@@ -604,6 +608,266 @@ describe("durable Agent root settings persistence", () => {
       },
     });
   });
+
+  it("reapplies surviving write A when newer concurrent write B fails first on the same field", async () => {
+    vi.resetModules();
+    const firstWrite = createDeferred();
+    const secondWrite = createDeferred();
+    const settingsSetMock = vi.fn().mockResolvedValue(undefined);
+    const loadFilesMock = vi.fn().mockResolvedValue(undefined);
+
+    vi.doMock("../../../src/renderer/stores/rules.store", () => {
+      return {
+        useRulesStore: {
+          getState: () => {
+            return {
+              loadFiles: loadFilesMock,
+            };
+          },
+        },
+      };
+    });
+
+    window.api = {
+      ...window.api,
+      settings: {
+        ...window.api.settings,
+        get: vi.fn().mockResolvedValue({}),
+        set: settingsSetMock,
+      },
+    };
+
+    const { useSettingsStore } = await import(
+      "../../../src/renderer/stores/settings.store"
+    );
+    await Promise.resolve();
+    settingsSetMock.mockReset();
+    settingsSetMock.mockResolvedValue(undefined);
+    settingsSetMock
+      .mockImplementationOnce(() => firstWrite.promise)
+      .mockImplementationOnce(() => secondWrite.promise);
+
+    useSettingsStore.setState({
+      builtinAgentOverrides: {
+        claude: {
+          rootPath: INITIAL_CLAUDE_ROOT,
+        },
+      },
+    });
+
+    const firstPromise = useSettingsStore
+      .getState()
+      .updateBuiltinAgentOverride("claude", {
+        rootPath: FIRST_CLAUDE_ROOT,
+      });
+    const secondPromise = useSettingsStore
+      .getState()
+      .updateBuiltinAgentOverride("claude", {
+        rootPath: SECOND_CLAUDE_ROOT,
+      });
+
+    secondWrite.reject(new Error(SECOND_WRITE_ERROR_MESSAGE));
+    await expect(secondPromise).rejects.toThrow(SECOND_WRITE_ERROR_MESSAGE);
+    expect(useSettingsStore.getState().builtinAgentOverrides).toEqual({
+      claude: {
+        rootPath: INITIAL_CLAUDE_ROOT,
+      },
+    });
+
+    firstWrite.resolve();
+    await firstPromise;
+    await vi.dynamicImportSettled();
+
+    expect(useSettingsStore.getState().builtinAgentOverrides).toEqual({
+      claude: {
+        rootPath: FIRST_CLAUDE_ROOT,
+      },
+    });
+    expect(loadFilesMock).toHaveBeenCalledWith({
+      force: true,
+    });
+  });
+
+  it("reapplies surviving write A after newer writes C and B both fail on the same field", async () => {
+    vi.resetModules();
+    const firstWrite = createDeferred();
+    const secondWrite = createDeferred();
+    const thirdWrite = createDeferred();
+    const settingsSetMock = vi.fn().mockResolvedValue(undefined);
+
+    window.api = {
+      ...window.api,
+      settings: {
+        ...window.api.settings,
+        get: vi.fn().mockResolvedValue({}),
+        set: settingsSetMock,
+      },
+    };
+
+    const { useSettingsStore } = await import(
+      "../../../src/renderer/stores/settings.store"
+    );
+    await Promise.resolve();
+    settingsSetMock.mockReset();
+    settingsSetMock.mockResolvedValue(undefined);
+    settingsSetMock
+      .mockImplementationOnce(() => firstWrite.promise)
+      .mockImplementationOnce(() => secondWrite.promise)
+      .mockImplementationOnce(() => thirdWrite.promise);
+
+    useSettingsStore.setState({
+      builtinAgentOverrides: {
+        claude: {
+          rootPath: INITIAL_CLAUDE_ROOT,
+        },
+      },
+    });
+
+    const firstPromise = useSettingsStore
+      .getState()
+      .updateBuiltinAgentOverride("claude", {
+        rootPath: FIRST_CLAUDE_ROOT,
+      });
+    const secondPromise = useSettingsStore
+      .getState()
+      .updateBuiltinAgentOverride("claude", {
+        rootPath: SECOND_CLAUDE_ROOT,
+      });
+    const thirdPromise = useSettingsStore
+      .getState()
+      .updateBuiltinAgentOverride("claude", {
+        rootPath: THIRD_CLAUDE_ROOT,
+      });
+
+    thirdWrite.reject(new Error(THIRD_WRITE_ERROR_MESSAGE));
+    await expect(thirdPromise).rejects.toThrow(THIRD_WRITE_ERROR_MESSAGE);
+
+    secondWrite.reject(new Error(SECOND_WRITE_ERROR_MESSAGE));
+    await expect(secondPromise).rejects.toThrow(SECOND_WRITE_ERROR_MESSAGE);
+
+    firstWrite.resolve();
+    await firstPromise;
+
+    expect(useSettingsStore.getState().builtinAgentOverrides).toEqual({
+      claude: {
+        rootPath: FIRST_CLAUDE_ROOT,
+      },
+    });
+  });
+
+  const monotonicTimestampOrders: Array<{
+    label: string;
+    settleCustomFirst: boolean;
+  }> = [
+    {
+      label: "custom fails first, builtin succeeds second",
+      settleCustomFirst: true,
+    },
+    {
+      label: "builtin succeeds first, custom fails second",
+      settleCustomFirst: false,
+    },
+  ];
+
+  for (const order of monotonicTimestampOrders) {
+    it(`keeps global settingsUpdatedAt monotonic when ${order.label}`, async () => {
+      vi.useFakeTimers();
+
+      try {
+        vi.resetModules();
+        const customWrite = createDeferred();
+        const builtinWrite = createDeferred();
+        const settingsSetMock = vi.fn().mockResolvedValue(undefined);
+
+        window.api = {
+          ...window.api,
+          settings: {
+            ...window.api.settings,
+            get: vi.fn().mockResolvedValue({}),
+            set: settingsSetMock,
+          },
+        };
+
+        const { useSettingsStore } = await import(
+          "../../../src/renderer/stores/settings.store"
+        );
+        await Promise.resolve();
+        settingsSetMock.mockReset();
+        settingsSetMock.mockResolvedValue(undefined);
+        settingsSetMock
+          .mockImplementationOnce(() => customWrite.promise)
+          .mockImplementationOnce(() => builtinWrite.promise);
+
+        useSettingsStore.setState({
+          customAgents: [
+            {
+              id: "agent-team",
+              name: "Team Agent",
+              rootPath: INITIAL_CUSTOM_ROOT,
+              enabled: true,
+            },
+          ],
+          builtinAgentOverrides: {
+            claude: {
+              rootPath: INITIAL_CLAUDE_ROOT,
+            },
+          },
+          settingsUpdatedAt: INITIAL_UPDATED_AT,
+        });
+
+        vi.setSystemTime(FIRST_COMMIT_TIMESTAMP_MS);
+        const customPromise = useSettingsStore
+          .getState()
+          .updateCustomAgent("agent-team", {
+            rootPath: UPDATED_CUSTOM_ROOT,
+          });
+
+        vi.setSystemTime(SECOND_COMMIT_TIMESTAMP_MS);
+        const builtinPromise = useSettingsStore
+          .getState()
+          .updateBuiltinAgentOverride("claude", {
+            rootPath: FIRST_CLAUDE_ROOT,
+          });
+
+        if (order.settleCustomFirst) {
+          customWrite.reject(new Error(FIRST_WRITE_ERROR_MESSAGE));
+          await expect(customPromise).rejects.toThrow(
+            FIRST_WRITE_ERROR_MESSAGE,
+          );
+
+          builtinWrite.resolve();
+          await builtinPromise;
+        } else {
+          builtinWrite.resolve();
+          await builtinPromise;
+
+          customWrite.reject(new Error(FIRST_WRITE_ERROR_MESSAGE));
+          await expect(customPromise).rejects.toThrow(
+            FIRST_WRITE_ERROR_MESSAGE,
+          );
+        }
+
+        expect(useSettingsStore.getState().customAgents).toEqual([
+          {
+            id: "agent-team",
+            name: "Team Agent",
+            rootPath: INITIAL_CUSTOM_ROOT,
+            enabled: true,
+          },
+        ]);
+        expect(useSettingsStore.getState().builtinAgentOverrides).toEqual({
+          claude: {
+            rootPath: FIRST_CLAUDE_ROOT,
+          },
+        });
+        expect(useSettingsStore.getState().settingsUpdatedAt).toBe(
+          SECOND_COMMIT_TIMESTAMP_ISO,
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  }
 
   it("persists valid overrides and rejects invalid paths through real main-process settings IPC", async () => {
     vi.resetModules();
