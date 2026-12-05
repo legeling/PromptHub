@@ -126,17 +126,21 @@ test("rejects local user paths, internal terms, private repo names, and secret p
     ].join("\n"),
   });
 
+  const expectedUsersPrefix = ["/Users", "realdev"].join("/");
+
   try {
     const report = runDocsAndPrivacyGuard(root, NO_EXCLUSIONS);
     assert.equal(report.errors.length >= 5, true);
     assert.ok(
       report.errors.some((item) => {
-        return item.includes("local /Users/realdev path is forbidden");
+        return item.includes(`local ${expectedUsersPrefix} path is forbidden`);
       }),
     );
     assert.ok(
       report.errors.some((item) => {
-        return item.includes("internal OpenBot reference is forbidden");
+        return item.includes(
+          `internal ${sampleInternalTool} reference is forbidden`,
+        );
       }),
     );
     assert.ok(
@@ -174,5 +178,57 @@ test("respects transitional excluded prefixes during Phase 3 migration", () => {
     assert.equal(phase4Report.errors.length, 1);
   } finally {
     cleanupTempRepo(root);
+  }
+});
+
+test("enforces line-level secret allowlists on workflows, scans guard files themselves, and scans SVG files", () => {
+  const allowedReleaseCheck = [
+    "if (!keyContent.includes(\"",
+    "-----BEGIN ",
+    "PRIVATE KEY-----\")) { process.exit(1); }",
+  ].join("");
+  const leakedWorkflowToken = ["ghp", "_", "RealWorkflowLeak12345678"].join("");
+  const leakedGuardPath = ["/Users", "realdev", "guard-leak"].join("/");
+  const leakedSvgPath = ["/Users", "realdev", "svg-leak"].join("/");
+
+  const cleanRoot = createTempRepo({
+    ".github/workflows/release.yml": `${allowedReleaseCheck}\n`,
+    "apps/desktop/src/renderer/assets/icon.svg":
+      '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0h10v10H0z"/></svg>\n',
+  });
+
+  try {
+    const cleanReport = runDocsAndPrivacyGuard(cleanRoot, NO_EXCLUSIONS);
+    assert.deepEqual(cleanReport.errors, []);
+  } finally {
+    cleanupTempRepo(cleanRoot);
+  }
+
+  const leakyRoot = createTempRepo({
+    ".github/workflows/release.yml": `${allowedReleaseCheck}\nTOKEN=${leakedWorkflowToken}\n`,
+    "scripts/check-docs-and-privacy.mjs": `const accidental = "${leakedGuardPath}";\n`,
+    "apps/desktop/src/renderer/assets/icon.svg": `<svg><!-- ${leakedSvgPath} --></svg>\n`,
+  });
+
+  try {
+    const leakyReport = runDocsAndPrivacyGuard(leakyRoot, NO_EXCLUSIONS);
+    assert.equal(leakyReport.errors.length, 3);
+    assert.ok(
+      leakyReport.errors.some((item) => {
+        return item.startsWith(".github/workflows/release.yml:2:");
+      }),
+    );
+    assert.ok(
+      leakyReport.errors.some((item) => {
+        return item.startsWith("scripts/check-docs-and-privacy.mjs:1:");
+      }),
+    );
+    assert.ok(
+      leakyReport.errors.some((item) => {
+        return item.startsWith("apps/desktop/src/renderer/assets/icon.svg:1:");
+      }),
+    );
+  } finally {
+    cleanupTempRepo(leakyRoot);
   }
 });

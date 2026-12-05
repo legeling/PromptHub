@@ -8,6 +8,8 @@ export const EXCLUDED_LEGACY_PREFIXES = [
   "spec/",
 ];
 
+const GIT_LS_FILES_MAX_BUFFER_BYTES = 32 * 1024 * 1024;
+
 const IGNORED_DIRECTORIES = new Set([
   ".astro",
   ".git",
@@ -39,7 +41,6 @@ const BINARY_EXTENSIONS = new Set([
   ".pdf",
   ".png",
   ".sqlite",
-  ".svg",
   ".tar",
   ".ttf",
   ".wasm",
@@ -47,11 +48,6 @@ const BINARY_EXTENSIONS = new Set([
   ".woff",
   ".woff2",
   ".zip",
-]);
-
-const PRIVACY_SELF_ALLOWLIST = new Set([
-  "scripts/check-docs-and-privacy.mjs",
-  "scripts/check-docs-and-privacy.test.mjs",
 ]);
 
 const FROZEN_HISTORICAL_FIXTURE_PREFIXES = [
@@ -72,10 +68,30 @@ const SYNTHETIC_USERS_NAMES = new Set([
   "tester",
 ]);
 
-const KNOWN_SECURITY_TEST_SECRET_FILES = new Set([
-  ".github/workflows/release.yml",
-  "apps/cli/tests/skill-package-policy.test.ts",
-  "apps/desktop/tests/unit/stores/settings-github-token.test.ts",
+const PEM_PRIVATE_KEY_HEADER = ["-----BEGIN ", "PRIVATE KEY-----"].join("");
+const FAKE_RENDERER_GH_TOKEN = ["ghp", "_LeakedInRendererStorage"].join("");
+const LOCAL_USERS_ROOT_LABEL = ["/Users", "/"].join("");
+const OPENBOT_TOOL_LABEL = ["Open", "Bot"].join("");
+
+const ALLOWED_NON_SECRET_LINE_PATTERNS = new Map([
+  [
+    ".github/workflows/release.yml",
+    [
+      new RegExp(`keyContent\\.includes\\("${PEM_PRIVATE_KEY_HEADER}"\\)`),
+    ],
+  ],
+  [
+    "apps/cli/tests/skill-package-policy.test.ts",
+    [
+      new RegExp(`\\(\\)\\s*=>\\s*"${PEM_PRIVATE_KEY_HEADER}"`),
+    ],
+  ],
+  [
+    "apps/desktop/tests/unit/stores/settings-github-token.test.ts",
+    [
+      new RegExp(`"${FAKE_RENDERER_GH_TOKEN}"`),
+    ],
+  ],
 ]);
 
 const PUBLIC_AND_ENGINEERING_DOC_ROOTS = [
@@ -116,12 +132,32 @@ const BACKTICK_REPO_PATH_PATTERN =
   /`((?:packages|apps|scripts|website|\.github|\.agents|\.codex|docs)\/[A-Za-z0-9._/\-*{}]+|(?:release-channels\.json|CHANGELOG\.md|README\.md|CONTRIBUTING\.md|LESSONS\.md|AGENTS\.md|CLAUDE\.md|package\.json))`/g;
 const LEGACY_SPEC_REF_PATTERN = /\bspec\/[A-Za-z0-9._/\-*<>]*/;
 const USERS_PATH_PATTERN = /\/Users\/([A-Za-z0-9_.$<-]+)/g;
-const OPENBOT_PATTERN = /\bOpenBot\b|Shared\/Transfers/i;
-const INTERNAL_REPO_PATTERN =
-  /prompthub-internal|(?:legeling|Personal|personal)\/prompthub-cloud/i;
-const CLOUD_NAME_PATTERN = /prompthub-cloud/i;
-const INTERNAL_BOT_TERM_PATTERN =
-  /项目经理|原开发|原测试|体验员|测试（GPT）|Shadowrocket|小火箭/;
+const OPENBOT_PATTERN = new RegExp(
+  `\\b${OPENBOT_TOOL_LABEL}\\b|Shared\\/Transfers`,
+  "i",
+);
+const INTERNAL_REPO_PATTERN = new RegExp(
+  [
+    ["prompthub", "internal"].join("-"),
+    ["(?:legeling|Personal|personal)\\/prompthub", "cloud"].join("-"),
+  ].join("|"),
+  "i",
+);
+const CLOUD_NAME_PATTERN = new RegExp(
+  ["prompthub", "cloud"].join("-"),
+  "i",
+);
+const INTERNAL_BOT_TERM_PATTERN = new RegExp(
+  [
+    ["项目", "经理"].join(""),
+    ["原", "开发"].join(""),
+    ["原", "测试"].join(""),
+    ["体验", "员"].join(""),
+    ["测试", "（GPT）"].join(""),
+    ["Shadow", "rocket"].join(""),
+    ["小", "火箭"].join(""),
+  ].join("|"),
+);
 const SECRET_PATTERNS = [
   /sk-[A-Za-z0-9]{20,}/,
   /ghp_[A-Za-z0-9]{20,}/,
@@ -157,6 +193,91 @@ function hasAnyPrefix(relativePath, prefixes) {
 }
 
 /**
+ * 判断单行文本是否命中指定文件允许的精准行级豁免模式。
+ *
+ * @param {Map<string, RegExp[]>} patternMap 文件路径到行级正则列表的映射
+ * @param {string} relativePath 仓库相对路径
+ * @param {string} line 当前行文本
+ * @returns {boolean} 是否命中任一精准豁免模式
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function matchesLineAllowlist(patternMap, relativePath, line) {
+  const patterns = patternMap.get(relativePath);
+  if (!patterns) {
+    return false;
+  }
+
+  for (const pattern of patterns) {
+    if (pattern.test(line)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * 递归遍历目录树并收集受检文本文件的相对路径。
+ *
+ * @param {string} currentDir 当前遍历的绝对目录路径
+ * @param {string} relativeDir 当前目录相对仓库根目录的 POSIX 路径
+ * @param {string[]} excludedPrefixes 排除的顶层相对路径前缀
+ * @param {string[]} results 收集结果数组
+ * @returns {void}
+ * @throws {Error} 当目录无法读取时抛出异常
+ */
+function walkRepositoryDirectory(
+  currentDir,
+  relativeDir,
+  excludedPrefixes,
+  results,
+) {
+  const entries = fs.readdirSync(currentDir, {
+    withFileTypes: true,
+  });
+
+  for (const entry of entries) {
+    let nextRelative = entry.name;
+    if (relativeDir.length > 0) {
+      nextRelative = `${relativeDir}/${entry.name}`;
+    }
+
+    if (entry.isDirectory()) {
+      if (IGNORED_DIRECTORIES.has(entry.name)) {
+        continue;
+      }
+
+      if (hasAnyPrefix(`${nextRelative}/`, excludedPrefixes)) {
+        continue;
+      }
+
+      walkRepositoryDirectory(
+        path.join(currentDir, entry.name),
+        nextRelative,
+        excludedPrefixes,
+        results,
+      );
+      continue;
+    }
+
+    if (!entry.isFile()) {
+      continue;
+    }
+
+    if (hasAnyPrefix(nextRelative, excludedPrefixes)) {
+      continue;
+    }
+
+    const extension = path.extname(entry.name).toLowerCase();
+    if (BINARY_EXTENSIONS.has(extension)) {
+      continue;
+    }
+
+    results.push(nextRelative);
+  }
+}
+
+/**
  * 递归收集仓库内所有受检文本文件。
  *
  * 在 Git 仓库中优先通过 `git ls-files --cached --others --exclude-standard` 获取全部
@@ -182,7 +303,7 @@ function collectRepositoryFiles(rootDir, excludedPrefixes) {
       {
         cwd: rootDir,
         encoding: "utf8",
-        maxBuffer: 32 * 1024 * 1024,
+        maxBuffer: GIT_LS_FILES_MAX_BUFFER_BYTES,
       },
     );
     const results = [];
@@ -214,49 +335,7 @@ function collectRepositoryFiles(rootDir, excludedPrefixes) {
   }
 
   const results = [];
-
-  function walk(currentDir, relativeDir) {
-    const entries = fs.readdirSync(currentDir, {
-      withFileTypes: true,
-    });
-
-    for (const entry of entries) {
-      let nextRelative = entry.name;
-      if (relativeDir.length > 0) {
-        nextRelative = `${relativeDir}/${entry.name}`;
-      }
-
-      if (entry.isDirectory()) {
-        if (IGNORED_DIRECTORIES.has(entry.name)) {
-          continue;
-        }
-
-        if (hasAnyPrefix(`${nextRelative}/`, excludedPrefixes)) {
-          continue;
-        }
-
-        walk(path.join(currentDir, entry.name), nextRelative);
-        continue;
-      }
-
-      if (!entry.isFile()) {
-        continue;
-      }
-
-      if (hasAnyPrefix(nextRelative, excludedPrefixes)) {
-        continue;
-      }
-
-      const extension = path.extname(entry.name).toLowerCase();
-      if (BINARY_EXTENSIONS.has(extension)) {
-        continue;
-      }
-
-      results.push(nextRelative);
-    }
-  }
-
-  walk(rootDir, "");
+  walkRepositoryDirectory(rootDir, "", excludedPrefixes, results);
   results.sort();
   return results;
 }
@@ -499,10 +578,6 @@ function validateDocumentFile(rootDir, relativePath, content, anchorCache) {
  * @throws {Error} 本函数不主动抛出异常
  */
 function validatePrivacyInFile(relativePath, content) {
-  if (PRIVACY_SELF_ALLOWLIST.has(relativePath)) {
-    return [];
-  }
-
   const errors = [];
   const lines = content.split(/\r?\n/);
   const isFrozenHistoricalFixture = hasAnyPrefix(
@@ -512,20 +587,22 @@ function validatePrivacyInFile(relativePath, content) {
   const isStrictCloudDoc =
     STRICT_CLOUD_NAME_DOCS.has(relativePath) ||
     hasAnyPrefix(relativePath, STRICT_CLOUD_NAME_DOCS_PREFIXES);
-  const allowKnownSecretTest = KNOWN_SECURITY_TEST_SECRET_FILES.has(
-    relativePath,
-  );
 
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index];
     const lineNumber = index + 1;
+    const isAllowedNonSecretLine = matchesLineAllowlist(
+      ALLOWED_NON_SECRET_LINE_PATTERNS,
+      relativePath,
+      line,
+    );
 
     if (!isFrozenHistoricalFixture) {
       for (const match of line.matchAll(USERS_PATH_PATTERN)) {
         const userName = match[1];
         if (!SYNTHETIC_USERS_NAMES.has(userName)) {
           errors.push(
-            `${relativePath}:${lineNumber}: local /Users/${userName} path is forbidden`,
+            `${relativePath}:${lineNumber}: local ${LOCAL_USERS_ROOT_LABEL}${userName} path is forbidden`,
           );
         }
       }
@@ -533,7 +610,7 @@ function validatePrivacyInFile(relativePath, content) {
 
     if (OPENBOT_PATTERN.test(line)) {
       errors.push(
-        `${relativePath}:${lineNumber}: internal OpenBot reference is forbidden`,
+        `${relativePath}:${lineNumber}: internal ${OPENBOT_TOOL_LABEL} reference is forbidden`,
       );
     }
 
@@ -555,7 +632,7 @@ function validatePrivacyInFile(relativePath, content) {
       );
     }
 
-    if (!allowKnownSecretTest) {
+    if (!isAllowedNonSecretLine) {
       for (const pattern of SECRET_PATTERNS) {
         if (pattern.test(line)) {
           errors.push(
