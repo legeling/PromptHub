@@ -97,6 +97,70 @@ describe("upgrade-backup-restore", () => {
     ).toBe(true);
   });
 
+  it.each([
+    "missing marker",
+    "missing document",
+    "invalid marker",
+    "foreign root",
+    "missing digest",
+    "unknown source",
+  ])(
+    "keeps live and backup data intact for a Beta restore with %s",
+    async (problem) => {
+      const root = path.join(tmpBase, "PromptHub");
+      const databasePath = path.join(root, "data", "prompthub.db");
+      writeTestDatabase(databasePath, "old");
+      const { writeCanonicalStorageAuthority } =
+        await import("@prompthub/core/canonical-storage-authority");
+      writeCanonicalStorageAuthority(root, {
+        operationId: "beta-restore",
+        consistencyId: "a".repeat(64),
+        identityRoot: problem === "foreign root" ? tmpBase : root,
+      });
+      const marker = "data/.authority-state.json";
+      const device = "config/devices/agents.json";
+      fs.mkdirSync(path.dirname(path.join(root, device)), { recursive: true });
+      fs.writeFileSync(path.join(root, device), '{"fixture":"original"}');
+      if (problem === "invalid marker")
+        fs.writeFileSync(path.join(root, marker), "{}");
+      const snapshot = await createUpgradeDataSnapshot(root, {
+        fromVersion: "0.6.0-beta.2",
+      });
+      const manifestPath = path.join(
+        snapshot.backupPath,
+        "backup-manifest.json",
+      );
+      if (problem === "missing marker" || problem === "missing document") {
+        fs.unlinkSync(
+          path.join(
+            snapshot.backupPath,
+            problem === "missing marker" ? marker : device,
+          ),
+        );
+      } else if (problem === "missing digest" || problem === "unknown source") {
+        const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+        if (problem === "missing digest") delete manifest.inventoryDigest;
+        else manifest.sourcePath = "";
+        fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+      }
+      // A valid active root, distinct from the intentionally damaged backup.
+      fs.unlinkSync(path.join(root, marker));
+      fs.writeFileSync(path.join(root, device), "current");
+      writeTestDatabase(databasePath, "current");
+      const result = await restoreFromUpgradeBackupAsync(
+        root,
+        snapshot.backupId,
+      );
+      expect(result.success).toBe(false);
+      expect(result.error).toMatch(/inventory|authority|identity/i);
+      expect(readTestDatabase(databasePath)).toBe("current");
+      expect(fs.readFileSync(path.join(root, device), "utf8")).toBe("current");
+      expect(
+        readTestDatabase(path.join(snapshot.backupPath, "data/prompthub.db")),
+      ).toBe("old");
+    },
+  );
+
   it("returns an error for an unknown backup id", async () => {
     const userDataPath = path.join(tmpBase, "PromptHub");
     fs.mkdirSync(userDataPath, { recursive: true });
@@ -246,6 +310,59 @@ describe("upgrade-backup-restore", () => {
     ).toBe(false);
     expect(fs.readFileSync(externalPath, "utf8")).toBe("external secret");
   });
+
+  it.each(["images", "videos"] as const)(
+    "rejects missing referenced %s in a legacy snapshot before replacing live data",
+    async (kind) => {
+      const root = path.join(tmpBase, "PromptHub");
+      const id = "v0.5.2-2026-01-01T00-00-00-000Z";
+      const backup = path.join(getUpgradeBackupRoot(root), id);
+      const liveDb = path.join(root, "prompthub.db");
+      writeTestDatabase(liveDb, "live");
+      fs.mkdirSync(path.join(root, kind), { recursive: true });
+      fs.writeFileSync(path.join(root, kind, "asset"), "live bytes");
+      writeTestDatabase(path.join(backup, "prompthub.db"), "snapshot");
+      const source = new DatabaseAdapter(path.join(backup, "prompthub.db"));
+      try {
+        source.exec(`CREATE TABLE prompts (id TEXT, ${kind} TEXT)`);
+        source
+          .prepare(`INSERT INTO prompts VALUES (?, ?)`)
+          .run("old", '["asset"]');
+      } finally {
+        source.close();
+      }
+      fs.writeFileSync(
+        path.join(backup, "backup-manifest.json"),
+        JSON.stringify({
+          kind: "prompthub-upgrade-backup",
+          createdAt: "2026-01-01T00:00:00.000Z",
+          version: "0.5.2",
+          sourcePath: root,
+          copiedItems: ["prompthub.db", kind],
+          platform: process.platform,
+        }),
+      );
+      const liveStat = fs.statSync(liveDb);
+      const missing = await restoreFromUpgradeBackupAsync(root, id);
+      expect(missing).toMatchObject({ success: false, needsRestart: false });
+      expect(missing.error).toContain(`${kind}/asset`);
+      expect(fs.statSync(liveDb).ino).toBe(liveStat.ino);
+      expect(readTestDatabase(liveDb)).toBe("live");
+      expect(fs.readFileSync(path.join(root, kind, "asset"), "utf8")).toBe(
+        "live bytes",
+      );
+
+      fs.mkdirSync(path.join(backup, kind));
+      fs.writeFileSync(path.join(backup, kind, "asset"), "snapshot bytes");
+      expect((await restoreFromUpgradeBackupAsync(root, id)).success).toBe(true);
+      expect(readTestDatabase(path.join(root, "data/prompthub.db"))).toBe(
+        "snapshot",
+      );
+      expect(
+        fs.readFileSync(path.join(root, "data/assets", kind, "asset"), "utf8"),
+      ).toBe("snapshot bytes");
+    },
+  );
 
   it("prunes old snapshots after restore while keeping source and insurance backups", async () => {
     const userDataPath = path.join(tmpBase, "PromptHub");

@@ -108,6 +108,92 @@ describe("historical database compatibility fixtures", () => {
     });
   }
 
+  it.each(["absent", "previously created empty", "partially populated"])(
+    "restores a middle version after recovering a %s prompt index",
+    (state) => {
+      const descriptor = HISTORICAL_DATABASE_FIXTURES.find(
+        (item) => item.version === "0.5.1",
+      )!;
+      const directory = fs.mkdtempSync(
+        path.join(os.tmpdir(), "prompthub-fts-history-"),
+      );
+      tempDirs.push(directory);
+      const dbPath = createHistoricalDatabaseFixture(directory, descriptor);
+      if (state !== "absent") {
+        const prepared = initDatabase(dbPath);
+        prepared.exec(
+          "INSERT INTO prompts_fts(prompts_fts) VALUES ('delete-all')",
+        );
+        if (state === "partially populated")
+          new PromptDB(prepared).create({
+            title: "Other",
+            userPrompt: "independently searchable",
+          });
+        closeDatabase();
+      }
+
+      const database = initDatabase(dbPath);
+      const prompts = new PromptDB(database);
+      const id = "prompt-history";
+      const before = prompts.getVersions(id);
+      expect(
+        prompts.search({ keyword: "Version" }).some((row) => row.id === id),
+      ).toBe(true);
+      const result = prompts.rollback(id, 2);
+      expect(result).toMatchObject({
+        id,
+        currentVersion: 5,
+        userPrompt: "Version 2",
+      });
+      const after = prompts.getVersions(id);
+      expect(after).toHaveLength(5);
+      expect(after.slice(1)).toEqual(before);
+      closeDatabase();
+      const reopened = new PromptDB(initDatabase(dbPath));
+      expect(reopened.getVersions(id)).toEqual(after);
+      expect(reopened.getById(id)).toEqual(result);
+      if (state === "partially populated")
+        expect(reopened.search({ keyword: "independently" })).toHaveLength(1);
+    },
+  );
+
+  it("keeps the old rows and missing index if the recovery transaction aborts", () => {
+    const descriptor = HISTORICAL_DATABASE_FIXTURES.find(
+      (item) => item.version === "0.5.1",
+    )!;
+    const directory = fs.mkdtempSync(
+      path.join(os.tmpdir(), "prompthub-fts-retry-"),
+    );
+    tempDirs.push(directory);
+    const dbPath = createHistoricalDatabaseFixture(directory, descriptor);
+    const readSource = () => {
+      const old = new Database(dbPath, { readOnly: true });
+      try {
+        return {
+          prompts: old.all("SELECT * FROM prompts ORDER BY id"),
+          versions: old.all("SELECT * FROM prompt_versions ORDER BY id"),
+          index: old.get(
+            "SELECT name FROM sqlite_master WHERE name='prompts_fts'",
+          ),
+        };
+      } finally {
+        old.close();
+      }
+    };
+    const before = readSource();
+    expect(before.index).toBeNull();
+    expect(() =>
+      initDatabase(dbPath, {
+        beforeMigrationCommit() {
+          throw new Error("injected before commit");
+        },
+      }),
+    ).toThrow("injected before commit");
+    expect(readSource()).toEqual(before);
+    const prompts = new PromptDB(initDatabase(dbPath));
+    expect(prompts.rollback("prompt-history", 2)?.userPrompt).toBe("Version 2");
+  });
+
   it("repairs prompts whose historical version chain is empty", () => {
     const descriptor = HISTORICAL_DATABASE_FIXTURES.find(
       (fixture) => fixture.version === "0.5.2",

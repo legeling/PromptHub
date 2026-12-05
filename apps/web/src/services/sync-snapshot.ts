@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { resolveLegacyCustomAgents } from "@prompthub/core/migrations/legacy-custom-agents";
 import { skillSnapshotByteLength, SKILL_SNAPSHOT_SYNC_VERSION } from "@prompthub/shared/utils/skill-file-snapshot";
 import type {
   AgentAssetFilesSnapshot,
@@ -473,6 +474,28 @@ function normalizeStringArray(value: unknown): string[] | undefined {
     : undefined;
 }
 
+function desktopCustomAgents(
+  state: Record<string, unknown>,
+): Settings["customAgents"] {
+  if (!("customSkillScanPaths" in state)) {
+    return Array.isArray(state.customAgents)
+      ? (state.customAgents as Settings["customAgents"])
+      : undefined;
+  }
+  try {
+    if (state.customAgents === null || !Array.isArray(state.customSkillScanPaths))
+      throw new Error("Expected an array");
+    return importedSettingsSchema.shape.customAgents.parse(
+      resolveLegacyCustomAgents(state),
+    );
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : "Invalid legacy roots";
+    throw new Error(
+      `Sync snapshot is invalid: settings.customSkillScanPaths: ${reason}`,
+    );
+  }
+}
+
 function normalizeDesktopAgentSettings(
   state: Record<string, unknown>,
 ): Pick<
@@ -490,9 +513,7 @@ function normalizeDesktopAgentSettings(
       ? (state.builtinAgentOverrides as Settings["builtinAgentOverrides"])
       : undefined,
     customAgentRootPaths: normalizeStringArray(state.customAgentRootPaths),
-    customAgents: Array.isArray(state.customAgents)
-      ? (state.customAgents as Settings["customAgents"])
-      : undefined,
+    customAgents: desktopCustomAgents(state),
   };
 }
 

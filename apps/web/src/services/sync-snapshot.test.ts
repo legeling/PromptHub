@@ -157,6 +157,40 @@ describe("sync-snapshot agent assets", () => {
     });
   });
 
+  describe("v0.5.2 Desktop custom scan roots", () => {
+    function readAgents(state: Record<string, unknown>) {
+      return parseSyncSnapshot({
+        kind: "prompthub-backup",
+        exportedAt: "2026-01-01T00:00:00.000Z",
+        payload: {
+          version: 1,
+          exportedAt: "2026-01-01T00:00:00.000Z",
+          settings: { state: { themeMode: "system", language: "zh", autoSave: true, ...state } },
+        },
+      }).settings?.customAgents;
+    }
+
+    it("preserves root order and Desktop migration identities without expanding paths on the server", () => {
+      expect(readAgents({ customSkillScanPaths: ["~/local", "/second", "~/local"] })).toEqual([
+        { id: "migrated_agent_0", name: "Custom Agent 1", rootPath: "~/local" },
+        { id: "migrated_agent_1", name: "Custom Agent 2", rootPath: "/second" },
+      ]);
+    });
+
+    it("distinguishes an explicit clear from a snapshot with no scan roots field", () => {
+      expect(readAgents({ customSkillScanPaths: [] })).toEqual([]);
+      expect(readAgents({})).toBeUndefined();
+    });
+
+    it.each([
+      { customAgents: [], customSkillScanPaths: ["/older"] },
+      { customAgentRootPaths: [], customSkillScanPaths: ["/older"] },
+      { customSkillScanPaths: [null] },
+    ])("rejects conflicting or malformed roots before import", (state) => {
+      expect(() => readAgents(state)).toThrow(/Sync snapshot is invalid:/);
+    });
+  });
+
   it("preserves portable Skill source metadata across desktop sync payloads", () => {
     const snapshot = parseSyncSnapshot({
       version: "desktop-backup-v1",

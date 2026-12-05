@@ -1,4 +1,6 @@
+import { resolveLegacyCustomAgents } from "./legacy-custom-agents";
 import os from "node:os";
+import { isUtf8 } from "node:buffer";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -22,6 +24,7 @@ import {
   publishSqliteEntries,
   recoverSqliteEntryPublication,
 } from "../sqlite-entry-publication";
+import { readCanonicalStorageAuthority } from "../canonical-storage-authority";
 import { assertStoragePathComponentsSafe } from "../runtime-storage-context";
 
 const MIGRATION_NAME = "agent-settings-v1";
@@ -87,42 +90,13 @@ export function convertAgentSettingsV1(
       "Agent configuration conflict: empty current overrides and historical roots",
     );
   }
-  const oldCustomRoots =
-    input.customAgentRootPaths ?? input.customSkillScanPaths ?? [];
-  if (!Array.isArray(oldCustomRoots))
-    throw new Error("Invalid legacy custom Agent roots");
-  if (
-    Array.isArray(input.customAgentRootPaths) &&
-    input.customAgentRootPaths.length === 0 &&
-    Array.isArray(input.customSkillScanPaths) &&
-    input.customSkillScanPaths.length > 0
-  )
-    throw new Error(
-      "Agent configuration conflict: empty custom roots and historical Skill paths",
-    );
-  if (
-    Array.isArray(input.customAgents) &&
-    input.customAgents.length === 0 &&
-    oldCustomRoots.length > 0
-  ) {
-    throw new Error(
-      "Agent configuration conflict: empty customAgents and historical roots",
-    );
-  }
-  const customAgents =
-    input.customAgents ??
-    [...new Set(oldCustomRoots)].map((rootPath, index) => ({
-      id: `migrated_agent_${index}`,
-      name: `Custom Agent ${index + 1}`,
-      rootPath,
-    }));
   const result = parseAgentManagementSettings({
     builtinAgentOverrides:
       overrides ??
       Object.fromEntries(
         Object.entries(roots).map(([id, rootPath]) => [id, { rootPath }]),
       ),
-    customAgents,
+    customAgents: resolveLegacyCustomAgents(input),
     disabledPlatformIds:
       input.disabledPlatformIds ?? input.trackedRulePlatformIds ?? [],
     agentIdentityPreferences: input.agentIdentityPreferences ?? {},
@@ -160,7 +134,11 @@ function readDevice(root: string, file: string): string | null {
     const stat = fs.lstatSync(file);
     if (!stat.isFile() || stat.isSymbolicLink())
       throw new Error("Invalid legacy Agent device file");
-    return fs.readFileSync(file, "utf8");
+    const bytes = fs.readFileSync(file);
+    // The recovery record stores UTF-8 text. Keep undecodable originals in place.
+    if (!isUtf8(bytes))
+      throw new Error("Invalid legacy Agent device file encoding");
+    return bytes.toString("utf8");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw error;
@@ -232,9 +210,10 @@ export function migrateAgentSettingsV1(
   database.exec(
     "CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)",
   );
-  const completed = database
-    .prepare("SELECT name FROM schema_migrations WHERE name = ?")
-    .get(MIGRATION_NAME);
+  const completion = database.prepare(
+    "SELECT name FROM schema_migrations WHERE name = ?",
+  );
+  const completed = completion.get(MIGRATION_NAME);
   if (
     completed &&
     content === null &&
@@ -244,22 +223,43 @@ export function migrateAgentSettingsV1(
   const source = Object.fromEntries(
     relevant.map((row) => [row.key, JSON.parse(row.value)]),
   );
+  // Beta read its device document only in a root with published file authority.
+  const authority = readCanonicalStorageAuthority(root);
   const next =
-    content === null ? convertAgentSettingsV1(source) : deviceSettings(content);
+    authority && content !== null
+      ? deviceSettings(content)
+      : convertAgentSettingsV1(source);
   backup(root, source, content);
   const commit = database.transaction(() => {
     const put = database.prepare(
       "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
     );
-    for (const key of AGENT_SETTING_KEYS)
-      put.run(key, JSON.stringify(next[key]));
-    for (const key of LEGACY_KEYS)
-      database.prepare("DELETE FROM settings WHERE key = ?").run(key);
-    database
-      .prepare(
-        "INSERT OR REPLACE INTO schema_migrations (name, applied_at) VALUES (?, ?)",
-      )
-      .run(MIGRATION_NAME, Date.now());
+    const expected = AGENT_SETTING_KEYS.map((key) => ({
+      key,
+      value: JSON.stringify(next[key]),
+    }));
+    for (const { key, value } of expected) put.run(key, value);
+    const remove = database.prepare("DELETE FROM settings WHERE key = ?");
+    for (const key of LEGACY_KEYS) remove.run(key);
+    if (!completed)
+      database
+        .prepare(
+          "INSERT INTO schema_migrations (name, applied_at) VALUES (?, ?)",
+        )
+        .run(MIGRATION_NAME, Date.now());
+
+    // Check persisted rows inside the commit decision, before retiring the source.
+    const read = database.prepare("SELECT value FROM settings WHERE key = ?");
+    for (const { key, value } of expected) {
+      const row = read.get(key) as { value: string } | null;
+      if (row?.value !== value)
+        throw new Error(`Failed to verify Agent migration setting: ${key}`);
+    }
+    if (
+      LEGACY_KEYS.some((key) => read.get(key)) ||
+      !completion.get(MIGRATION_NAME)
+    )
+      throw new Error("Failed to verify Agent migration completion");
   });
   if (content === null) commit();
   else

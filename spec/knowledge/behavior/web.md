@@ -249,6 +249,11 @@
   overrides, custom Agent definitions, disabled IDs, legacy custom roots, and
   identity preferences. Desktop snapshot normalization must preserve those
   portable fields.
+  When a v0.5.2 Desktop backup carries `settings.state.customSkillScanPaths`,
+  import its paths in order as custom Agents using the Desktop migration IDs.
+  An explicit empty list clears the imported list. A conflicting current clear
+  and populated legacy list must fail before import writes any data. The v0.5.2
+  self-hosted push omits scan paths, so that payload alone cannot recover them.
 - A persisted browser UI module of `mcp` or `plugin` must resolve to Prompt;
   their Agent-scoped service pages remain available inside the persisted
   `agents` module and load only server-declared capabilities.

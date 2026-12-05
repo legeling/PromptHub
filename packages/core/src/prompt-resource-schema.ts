@@ -178,7 +178,10 @@ function validateLogicalMediaReference(value: string, label: string): void {
   }
 }
 
-function validateMediaReferences(value: unknown, label: string): string[] {
+export function validatePromptMediaReferences(
+  value: unknown,
+  label: string,
+): string[] {
   const references = assertStringArray(value, label);
   for (const reference of references) {
     validateLogicalMediaReference(reference, label);
@@ -261,8 +264,8 @@ function validatePrompt(value: unknown): Prompt {
   const tags = assertStringArray(value.tags, "tags");
   for (const tag of tags) normalizeTagLabel(tag);
   value.tags = tags;
-  value.images = validateMediaReferences(value.images ?? [], "images");
-  value.videos = validateMediaReferences(value.videos ?? [], "videos");
+  value.images = validatePromptMediaReferences(value.images ?? [], "images");
+  value.videos = validatePromptMediaReferences(value.videos ?? [], "videos");
   validatePromptCounters(value);
   assertCanonicalTimestamp(value.createdAt, "createdAt");
   assertCanonicalTimestamp(value.updatedAt, "updatedAt");

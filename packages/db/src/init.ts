@@ -8,6 +8,7 @@ import { migrateRuleOwnership } from "./rule-schema";
 import Database from "./adapter";
 import path from "path";
 import fs from "fs";
+import { promptSearchIndexNeedsRecovery, recoverPromptSearchIndex } from "./prompt-search-index";
 import { SCHEMA_TABLES, SCHEMA_INDEXES } from "./schema";
 import { STORAGE_PUBLICATION_SCHEMA } from "./storage-publication";
 import { PLUGIN_SCHEMA } from "./plugin";
@@ -298,7 +299,7 @@ function databaseAppearsCurrent(probe: Database.Database): boolean {
     }
   }
 
-  return true;
+  return !promptSearchIndexNeedsRecovery(probe);
 }
 
 function shouldBackupDatabaseBeforeMigration(dbPath: string): boolean {
@@ -1065,6 +1066,7 @@ export function initDatabase(
     const migrationStartedAt = Date.now();
     const initializeSchema = db.transaction(() => {
       db!.exec(SCHEMA_TABLES);
+      recoverPromptSearchIndex(db!);
       runMigrations();
       migrateRuleOwnership(db!);
       migrateGenerationMetadata(db!);

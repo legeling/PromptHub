@@ -4,13 +4,17 @@ import path from "path";
 import {
   copyStorageInventory,
   createStorageInventory,
+  readCanonicalStorageAuthority,
   runJournaledStorageRestore,
+  storageInventoryDigest,
+  validatePromptMediaReferences,
   writeRuntimeLayoutState,
 } from "@prompthub/core";
 import type { UpgradeBackupRestoreResult } from "@prompthub/shared/types";
 import Database from "../database/sqlite";
 
 import {
+  type UpgradeBackupManifest,
   getUpgradeBackup,
   pruneUpgradeBackups,
 } from "./upgrade-backup";
@@ -62,11 +66,44 @@ function verifyRestoreDatabase(rootPath: string): void {
   }
 }
 
+function verifyLegacyPromptMedia(
+  stageRoot: string,
+  files: ReadonlySet<string>,
+): void {
+  const database = new Database(path.join(stageRoot, "prompthub.db"), {
+    readOnly: true,
+  });
+  try {
+    const columns = database.pragma("table_info(prompts)") as Array<{
+      name: string;
+    }>;
+    for (const kind of ["images", "videos"] as const) {
+      if (!columns.some((column) => column.name === kind)) continue;
+      const rows = database.all(
+        `SELECT DISTINCT ${kind} AS refs FROM prompts WHERE ${kind} IS NOT NULL AND ${kind} <> ''`,
+      ) as Array<{ refs: string }>;
+      for (const { refs } of rows) {
+        const names = validatePromptMediaReferences(JSON.parse(refs), kind);
+        for (const name of names) {
+          const relativePath = `${kind}/${name}`;
+          if (!files.has(relativePath)) {
+            throw new Error(
+              `Upgrade backup is missing referenced media: ${relativePath}`,
+            );
+          }
+        }
+      }
+    }
+  } finally {
+    database.close();
+  }
+}
+
 async function prepareUpgradeRestoreCandidate(
   activeRoot: string,
   backupPath: string,
   stageRoot: string,
-  fromVersion: string,
+  manifest: UpgradeBackupManifest,
 ): Promise<void> {
   const canonicalDatabase = path.join(backupPath, "data", "prompthub.db");
   const detachedLayoutEpoch = fs.existsSync(canonicalDatabase) ? 1 : 0;
@@ -74,9 +111,51 @@ async function prepareUpgradeRestoreCandidate(
     detachedLayoutEpoch,
     includeSecrets: true,
   });
+  const betaProfile = /^v?0\.6\.0-beta\.[12]$/.test(manifest.fromVersion);
+  if (betaProfile && !path.isAbsolute(manifest.sourcePath)) {
+    throw new Error("Upgrade backup source root identity is missing");
+  }
+  if (manifest.schemaVersion >= 3 || betaProfile) {
+    const databasePath =
+      detachedLayoutEpoch === 1 ? "data/prompthub.db" : "prompthub.db";
+    const database = inventory.files.find(
+      (entry) => entry.relativePath === databasePath,
+    );
+    const files = inventory.files.filter(
+      (entry) => entry.relativePath !== databasePath,
+    );
+    if (
+      !database ||
+      manifest.databaseCaptureMode !== "consistent-image" ||
+      database.sha256 !== manifest.databaseImageSha256 ||
+      storageInventoryDigest(files) !== manifest.inventoryDigest
+    ) {
+      throw new Error(
+        "Upgrade backup inventory or database image is incomplete or changed",
+      );
+    }
+  }
   copyStorageInventory(inventory, stageRoot);
+  // An absence is meaningful only after checking the captured inventory.
+  if (detachedLayoutEpoch === 1) {
+    const authority = readCanonicalStorageAuthority(stageRoot, {
+      identityRoot: manifest.sourcePath,
+    });
+    if (
+      authority &&
+      path.resolve(manifest.sourcePath) !== path.resolve(activeRoot)
+    ) {
+      throw new Error(
+        "Upgrade backup canonical authority root identity mismatch",
+      );
+    }
+  }
   if (detachedLayoutEpoch === 0) {
-    const migration = await migrateLegacyDataLayout(stageRoot, fromVersion);
+    verifyLegacyPromptMedia(
+      stageRoot,
+      new Set(inventory.files.map((file) => file.relativePath)),
+    );
+    const migration = await migrateLegacyDataLayout(stageRoot, manifest.fromVersion);
     if (migration.status === "partial-failure") {
       throw new Error(
         `Legacy restore candidate migration failed: ${migration.failedEntries.join(", ")}`,
@@ -148,7 +227,7 @@ export async function restoreFromUpgradeBackupAsync(
           currentDataPath,
           backupEntry.backupPath,
           stageRoot,
-          backupEntry.manifest.fromVersion,
+          backupEntry.manifest,
         ),
       verifyCandidate: verifyRestoreDatabase,
       verifyActive: verifyRestoreDatabase,

@@ -1,3 +1,4 @@
+import { PROMPT_SEARCH_TABLE } from "./prompt-search-index";
 import { GENERATION_SCHEMA } from "./generation-schema";
 import { PROMPT_TEST_HISTORY_SCHEMA } from "./prompt-test-history";
 import { PLUGIN_SCHEMA } from "./plugin";
@@ -422,11 +423,7 @@ CREATE INDEX IF NOT EXISTS idx_prompts_folder_updated ON prompts(folder_id, upda
 CREATE INDEX IF NOT EXISTS idx_prompts_parent ON prompts(parent_id);
 CREATE INDEX IF NOT EXISTS idx_prompts_sort_order ON prompts(sort_order);
 
--- 全文搜索 (FTS5)
-CREATE VIRTUAL TABLE IF NOT EXISTS prompts_fts USING fts5(
-  title, description, system_prompt, user_prompt, tags,
-  content='prompts', content_rowid='rowid'
-);
+${PROMPT_SEARCH_TABLE}
 
 -- FTS 触发器：插入
 CREATE TRIGGER IF NOT EXISTS prompts_ai AFTER INSERT ON prompts BEGIN

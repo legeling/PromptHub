@@ -4,6 +4,7 @@ import path from "node:path";
 import { DatabaseAdapter, SCHEMA } from "@prompthub/db";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AgentSettingsRepository } from "../src/agent-management/agent-settings-repository";
+import { writeCanonicalStorageAuthority } from "../src/canonical-storage-authority";
 import { migrateAgentSettingsV1 } from "../src/migrations/agent-settings-v1";
 
 let root: string;
@@ -13,6 +14,12 @@ function put(key: string, value: unknown): void {
   database
     .prepare("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)")
     .run(key, JSON.stringify(value));
+}
+function publishFileAuthority(): void {
+  writeCanonicalStorageAuthority(root, {
+    consistencyId: "a".repeat(64),
+    operationId: "upgrade-test",
+  });
 }
 function device(overrides: unknown): string {
   const file = path.join(root, "config/devices/agents.json");
@@ -43,6 +50,88 @@ afterEach(() => {
 });
 
 describe("Agent configuration upgrade and current repository", () => {
+  it.each([
+    [
+      "omitted setting",
+      "BEFORE INSERT ON settings WHEN NEW.key='customAgents' BEGIN SELECT RAISE(IGNORE); END",
+    ],
+    [
+      "overwritten setting",
+      "AFTER INSERT ON settings WHEN NEW.key='customAgents' BEGIN UPDATE settings SET value='[]' WHERE key=NEW.key; END",
+    ],
+    [
+      "retained alias",
+      "BEFORE DELETE ON settings WHEN OLD.key='customSkillScanPaths' BEGIN SELECT RAISE(IGNORE); END",
+    ],
+    [
+      "missing completion",
+      "BEFORE INSERT ON schema_migrations WHEN NEW.name='agent-settings-v1' BEGIN SELECT RAISE(IGNORE); END",
+    ],
+  ])(
+    "rolls back a silently %s and verifies retry across two reopens",
+    (_label, trigger) => {
+      put("customSkillScanPaths", ["/old/agent"]);
+      const sourceFile = device({});
+      const original = fs.readFileSync(sourceFile);
+      database.exec(
+        "CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)",
+      );
+      database.exec(`CREATE TRIGGER fault ${trigger}`);
+      expect(() => migrateAgentSettingsV1(database, root)).toThrow(
+        /verify Agent migration/,
+      );
+      expect(database.all("SELECT key, value FROM settings")).toEqual([
+        { key: "customSkillScanPaths", value: '["/old/agent"]' },
+      ]);
+      expect(
+        database.get(
+          "SELECT name FROM schema_migrations WHERE name='agent-settings-v1'",
+        ),
+      ).toBeNull();
+      expect(fs.readFileSync(sourceFile)).toEqual(original);
+      database.exec("DROP TRIGGER fault");
+      migrateAgentSettingsV1(database, root);
+      const marker = database.get(
+        "SELECT * FROM schema_migrations WHERE name='agent-settings-v1'",
+      );
+      expect(marker).toBeTruthy();
+      expect(fs.existsSync(sourceFile)).toBe(false);
+      for (let reopen = 0; reopen < 2; reopen++) {
+        database.close();
+        database = new DatabaseAdapter(path.join(root, "test.db"));
+        const writesBefore = database.get("SELECT total_changes() AS n");
+        migrateAgentSettingsV1(database, root);
+        expect(database.get("SELECT total_changes() AS n")).toEqual(
+          writesBefore,
+        );
+        expect(
+          database.get(
+            "SELECT * FROM schema_migrations WHERE name='agent-settings-v1'",
+          ),
+        ).toEqual(marker);
+        expect(
+          new AgentSettingsRepository(database)
+            .read()
+            .customAgents.map((agent) => agent.rootPath),
+        ).toEqual(["/old/agent"]);
+      }
+    },
+  );
+
+  it("retains issued completion time when a restored source requires conversion", () => {
+    migrateAgentSettingsV1(database, root);
+    database.exec(
+      "UPDATE schema_migrations SET applied_at=123 WHERE name='agent-settings-v1'",
+    );
+    put("customSkillScanPaths", []);
+    migrateAgentSettingsV1(database, root);
+    expect(
+      database.get(
+        "SELECT applied_at FROM schema_migrations WHERE name='agent-settings-v1'",
+      ),
+    ).toEqual({ applied_at: 123 });
+  });
+
   it("upgrades legacy roots, edits, clears and reopens without resurrecting aliases", () => {
     put("customPlatformRootPaths", { codex: path.join(root, "codex") });
     put("customAgentRootPaths", [path.join(root, "custom")]);
@@ -76,7 +165,43 @@ describe("Agent configuration upgrade and current repository", () => {
     ).toHaveLength(1);
   });
 
+  it.each(["database", "file without device"])(
+    "preserves all four SQLite values in %s mode across reopen",
+    (mode) => {
+      if (mode === "database") device({ codex: { rootPath: "/stale" } });
+      else publishFileAuthority();
+      const cleared = {
+        builtinAgentOverrides: {},
+        customAgents: [],
+        disabledPlatformIds: [],
+        agentIdentityPreferences: { codex: { name: "codex", icon: "codex" } },
+      };
+      for (const [key, value] of Object.entries(cleared)) put(key, value);
+      migrateAgentSettingsV1(database, root);
+      expect(new AgentSettingsRepository(database).read()).toEqual(cleared);
+      database.close();
+      database = new DatabaseAdapter(path.join(root, "test.db"));
+      migrateAgentSettingsV1(database, root);
+      expect(new AgentSettingsRepository(database).read()).toEqual(cleared);
+    },
+  );
+
+  it("keeps undecodable device bytes and database settings intact for recovery", () => {
+    put("builtinAgentOverrides", {});
+    const file = device({});
+    const original = Buffer.from([0xff, 0x80]);
+    fs.writeFileSync(file, original);
+    expect(() => migrateAgentSettingsV1(database, root)).toThrow(/encoding/);
+    expect(fs.readFileSync(file)).toEqual(original);
+    expect(
+      database.get(
+        "SELECT value FROM settings WHERE key='builtinAgentOverrides'",
+      ),
+    ).toEqual({ value: "{}" });
+  });
+
   it("imports the former device authority once and retains its original bytes for recovery", () => {
+    publishFileAuthority();
     put("builtinAgentOverrides", {
       codex: { rootPath: path.join(root, "projection") },
     });
@@ -109,6 +234,7 @@ describe("Agent configuration upgrade and current repository", () => {
   });
 
   it("processes an explicitly restored old device document even after a previous upgrade", () => {
+    publishFileAuthority();
     migrateAgentSettingsV1(database, root);
     device({ codex: { rootPath: path.join(root, "restored") } });
     migrateAgentSettingsV1(database, root);
@@ -133,6 +259,7 @@ describe("Agent configuration upgrade and current repository", () => {
   });
 
   it("rolls back SQLite and the device file on a real database write failure, then retries", () => {
+    publishFileAuthority();
     const file = device({ codex: { rootPath: path.join(root, "source") } });
     const original = fs.readFileSync(file, "utf8");
     database.exec(

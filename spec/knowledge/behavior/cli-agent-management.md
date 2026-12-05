@@ -4,7 +4,7 @@
 
 - PromptHub CLI exposes Agent management as the top-level `agent` resource.
 - Agent identities come from the canonical built-in/custom platform registry; the CLI does not create a separate Agent Profile catalog.
-- Agent-related CLI mutations use the same SQLite `settings` keys as desktop: `builtinAgentOverrides`, `customAgents`, `customAgentRootPaths`, `disabledPlatformIds`, `agentIdentityPreferences`, and the built-in root-path compatibility projection.
+- Desktop and CLI persist Agent settings in four SQLite keys: `builtinAgentOverrides`, `customAgents`, `disabledPlatformIds` and `agentIdentityPreferences`. Upgrade and restore convert the historical root-path keys.
 - CLI inventory and detail reuse `packages/core/src/agent-management` and the shared capability inventory. Capability states remain `supported`, `partial`, `planned`, or `unsupported` and must not be promoted by presentation code.
 
 ## Supported Workflow

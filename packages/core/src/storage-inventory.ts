@@ -312,7 +312,20 @@ export function createStorageInventory(
   files.sort((left, right) =>
     left.relativePath.localeCompare(right.relativePath),
   );
-  const digest = crypto
+  return {
+    rootPath: root,
+    layoutEpoch,
+    files,
+    totalBytes,
+    digest: storageInventoryDigest(files),
+  };
+}
+
+/** Hash entries in inventory order, using the same format as stored manifests. */
+export function storageInventoryDigest(
+  files: readonly StorageInventoryEntry[],
+): string {
+  return crypto
     .createHash("sha256")
     .update(
       files
@@ -322,13 +335,6 @@ export function createStorageInventory(
         .join(""),
     )
     .digest("hex");
-  return {
-    rootPath: root,
-    layoutEpoch,
-    files,
-    totalBytes,
-    digest,
-  };
 }
 
 export function copyStorageInventory(
