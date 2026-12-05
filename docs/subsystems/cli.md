@@ -1,0 +1,72 @@
+# CLI 与 Agent 管理（CLI & Agent Management）
+
+本子系统提供独立命令行工具 `prompthub`（`@prompthub/cli`），以及跨 Desktop / CLI 共享的 AI Agent 注册表、根目录发现、设置持久化与资产汇总能力。
+
+---
+
+## 1. 职责与边界
+
+- **共享核心业务逻辑**：`apps/cli` 仅作薄入口壳，全部命令解析与业务执行复用 `packages/core/src/cli/*` 与 `@prompthub/db`，确保 CLI 与 Desktop 面向同一套本地数据目录与 SQLite 契约。
+- **多 Agent 统一模型**：通过 `packages/shared/constants/agent-definitions/*` 统一声明受支持的内置 Agent（Claude Code、Codex、Cursor、Windsurf、Antigravity、Antigravity CLI、Gemini、OpenCode、Kimi、Kiro、Grok、Cherry Studio 等）及其规则、Skill、MCP、Plugin 目标路径规则。
+- **非破坏式探测**：未安装的 Agent 不执行外部 CLI 探测或额度查询，空平台根目录不隐式物化托管配置或全局规则文件。
+
+---
+
+## 2. 核心源码路径与关键符号
+
+| 层级 | 源码路径 | 关键职责与符号 |
+| --- | --- | --- |
+| CLI 入口与版本 | `apps/cli/src/index.ts`、`packages/core/src/cli/run.ts`、`packages/core/src/cli/types.ts` | 可执行入口、命令分发与 `CLI_VERSION` 运行时版本常量 |
+| Prompt 命令 | `packages/core/src/cli/prompt-command.ts`、`packages/core/src/cli/prompt-utils.ts` | `prompt` 增删改查、中文标题前缀检索、标签筛选、变量渲染复制、版本 diff 与回滚 |
+| 资产命令 | `packages/core/src/cli/skill-command.ts`、`packages/core/src/cli/rules-command.ts`、`packages/core/src/cli/mcp-command.ts`、`packages/core/src/cli/mcp-version-command.ts`、`packages/core/src/cli/plugin-command.ts` | Skill、Rules、MCP（含版本历史）与 Plugin 命令行管理 |
+| Agent 与环境命令 | `packages/core/src/cli/agent-command.ts`、`packages/core/src/cli/agent-assets.ts`、`packages/core/src/cli/doctor-command.ts`、`packages/core/src/cli/workspace-command.ts`、`packages/core/src/cli/sync-command.ts` | Agent 列表/配置、健康检查（`doctor`）、工作区导入导出与同步命令 |
+| Agent 注册表 | `packages/shared/constants/platforms.ts`、`packages/shared/constants/agent-definitions/index.ts`、`packages/shared/constants/agent-platform-capabilities.ts` | 平台 ID、全局规则文件、Skill/MCP/Plugin 支持能力矩阵 |
+| Core Agent 管理 | `packages/core/src/agent-management/agent-inventory.ts`、`packages/core/src/agent-management/agent-root-config.ts`、`packages/core/src/agent-management/agent-settings-repository.ts`、`packages/core/src/agent-management/agent-provider-profile-service.ts` | Agent 发现、自定义根目录解析、4 项设置键读写与供应商配置档案 |
+| 历史设置迁移 | `packages/core/src/migrations/agent-settings-v1.ts`、`packages/core/src/migrations/legacy-custom-agents.ts` | v0.5.2 自定义扫描根目录兼容转换与旧字段一次性升级 |
+| Desktop CLI 安装 | `apps/desktop/src/main/services/cli-installer.ts`、`apps/desktop/src/main/ipc/cli.ipc.ts`、`apps/desktop/src/preload/api/cli.ts` | Desktop 内安装/检测全局 `prompthub` CLI 可执行入口 |
+
+---
+
+## 3. 状态流转与核心契约
+
+### 3.1 数据目录与退出码约定
+
+- CLI 通过 `--data-dir` 或默认平台应用数据目录绑定单一 PromptHub 根目录，并与 Desktop 共用 `data/prompthub.db` 与资产目录。
+- 所有命令支持结构化输出（如 `--json`）与明确的用法错误返回码（如缺少必填参数、互斥参数同时传入时非零退出，不写入脏数据）。
+
+### 3.2 Agent 设置持久化与历史迁移
+
+- Desktop 与 CLI 将 Agent 相关设置持久化在 SQLite 四个键中：`builtinAgentOverrides`、`customAgents`、`disabledPlatformIds`、`skillPlatformOrder`（通过 `agent-settings-repository.ts` 读写）。
+- 升级或导入旧备份中的 `customSkillScanPaths`、`customPlatformRootPaths`、`customAgentRootPaths` 等历史字段时，统一经 `legacy-custom-agents.ts` 与 `agent-settings-v1.ts` 解析，保留顺序且不丢弃冲突或未识别的旧数据。
+- Antigravity 桌面端与 Antigravity CLI 作为独立平台身份区分（`antigravity` vs `antigravity-cli`），避免 CLI 配置被误写入桌面端目录。
+
+### 3.3 Prompt 中文标题前缀检索
+
+- `prompt list` / `prompt search` 在调用 `PromptDB.search` 时启用中文标题前缀匹配（`matchHanTitlePrefix = true`），既支持输入汉字标题前缀命中多条结果，又保留英文/字面词精确语义与 `--tag` 组合过滤。
+
+---
+
+## 4. 重要约束与故障语义
+
+- **版本强对齐**：`packages/core/src/cli/types.ts` 中的 `CLI_VERSION` 必须与根 `package.json` 及 `apps/cli/package.json` 保持完全一致（由 `scripts/version-alignment.test.mjs` 强制门禁）。
+- **跨平台路径隔离**：CLI 测试与运行路径解析必须兼顾 POSIX `HOME` 与 Windows `USERPROFILE`，禁止硬编码 `/` 分隔符或穿透写入宿主机真实用户目录。
+- **不隐式创建空目标**：`agent-root-distribution` 等分发流程在未显式部署前，不得在空的 Agent 根目录下生成未请求的规则或配置文件。
+- **供应商档案同名支持**：`agent_provider_profiles` 允许同一平台下存在同名配置档案（以稳定 ID 区分），更新或切换配置时不影响未安装 Agent 的运行环境。
+
+---
+
+## 5. 定向验证命令
+
+```bash
+pnpm typecheck:cli && pnpm build:cli
+
+# CLI 核心命令与分发测试
+pnpm --dir apps/cli exec vitest run \
+  tests/prompt.test.ts \
+  tests/agent-root-distribution.test.ts
+
+# Core Agent 设置升级与迁移测试
+pnpm --dir packages/core exec vitest run \
+  tests/agent-settings-upgrade.test.ts \
+  tests/agent-resource-schema.test.ts
+```

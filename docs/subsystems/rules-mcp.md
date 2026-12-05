@@ -1,0 +1,71 @@
+# Rules 与 MCP 管理（Rules & MCP Management）
+
+本子系统负责各 AI Agent 外部规则文件（如 `CLAUDE.md`、`AGENTS.md`、项目级/作用域规则）的托管副本同步、冲突保留与显式部署，以及 MCP Server 托管库、凭据隔离、版本历史与目标 Agent 配置投影。
+
+---
+
+## 1. 职责与边界
+
+- **Rules 托管副本优先（Managed Copies）**：PromptHub 在受管存储中维护规则正文与版本历史，外部 Agent 目标文件（全局或项目级）视为受保护的外部副本。扫描或查看状态时只读检查，严禁静默覆盖用户的外部手工编辑。
+- **空根目录不物化**：当内置平台根目录为空或不存在时，规则发现不自动物化全局规则记录或创建外部目标文件；仅在用户显式触发部署（`rules:deploy`）时才将已保存的托管正文写入缺失目标。
+- **MCP 托管库与凭据隔离**：MCP Server 定义、目标绑定与版本历史持久化在 SQLite；敏感环境变量/密钥与非密钥字段分离管理，无密钥 MCP 更新不要求设备加密解锁。
+
+---
+
+## 2. 核心源码路径与关键符号
+
+| 层级 | 源码路径 | 关键职责与符号 |
+| --- | --- | --- |
+| Rules 共享契约 | `packages/shared/types/rules.ts`、`packages/shared/constants/rules.ts`、`packages/shared/constants/ipc-channels.ts` | `RuleFileId`、`RuleFileContent`、`managedExists` 与 `IPC_CHANNELS.RULES_DEPLOY`（`rules:deploy`） |
+| Rules 核心逻辑 | `packages/core/src/rules-workspace.ts`、`packages/core/src/rules-workspace-support.ts`、`packages/core/src/rules-workspace-import.ts`、`packages/core/src/claude-scoped-rules.ts` | 规则工作区扫描、`deployRuleContent` 显式部署、导入合并与保留历史、Claude 作用域规则 |
+| Rules 数据层 | `packages/db/src/rule-schema.ts`、`packages/db/src/rule.ts` | 规则元数据与版本快照表 |
+| Rules Desktop 链路 | `apps/desktop/src/main/services/rules-workspace.ts`、`apps/desktop/src/main/ipc/rules.ipc.ts`、`apps/desktop/src/preload/api/rules.ts`、`apps/desktop/src/renderer/stores/rules.store.ts`、`apps/desktop/src/renderer/components/rules/RulesManager.tsx` | 主进程 `rules:deploy` IPC、preload `deploy` API、`deployCurrentRule` / `reviewCurrentConflict` 与双状态 UI |
+| MCP 核心逻辑 | `packages/core/src/canonical-mcp-library.ts`、`packages/core/src/mcp-library.ts`、`packages/core/src/mcp-version-history.ts`、`packages/core/src/mcp-target-projection.ts`、`packages/core/src/mcp-target-sync-policy.ts`、`packages/core/src/mcp-credentials.ts` | MCP 托管库 CRUD、版本快照、目标 Agent 配置投影、健康检查与密钥脱敏 |
+| MCP 数据层 | `packages/db/src/mcp-schema.ts`、`packages/db/src/mcp.ts`、`packages/db/src/mcp-transfer.ts` | MCP Server、绑定与 SQLite 版本历史存储 |
+| MCP Desktop 链路 | `apps/desktop/src/main/services/desktop-mcp-library.ts`、`apps/desktop/src/main/services/mcp-resource-secret-store.ts`、`apps/desktop/src/main/ipc/mcp.ipc.ts`、`apps/desktop/src/main/ipc/mcp-version.ipc.ts`、`apps/desktop/src/renderer/stores/mcp.store.ts`、`apps/desktop/src/renderer/components/mcp/McpManager.tsx` | 桌面 MCP 编排、设备密钥存储、版本历史弹窗与批量部署界面 |
+
+---
+
+## 3. 状态流转与核心契约
+
+### 3.1 Rules 双状态展示与显式部署（T-RULES-COPY-019）
+
+- 规则详情界面分离呈现两类独立状态：
+  1. **草稿状态**：草稿是否有未保存修改（与 PromptHub 托管副本一致 / 未保存）。
+  2. **外部目标状态**：目标文件缺失（`targetMissing`）、与托管副本一致（`targetSynced`）或存在外部修改冲突（`targetDifferent`）。
+- **显式部署缺失目标**：在无未保存草稿时，用户可点击「部署已保存规则到目标」触发 `rules:deploy`：按规则 ID 读取当前托管内容，以排他方式写入外部路径并读回状态，不新增冗余历史版本；若部署瞬间外部文件已重新出现，则转为对比/冲突状态而非覆盖。
+- **冲突保护与重开比较**：外部目标偏离托管副本时，用户关闭比较弹窗后仍可通过「查看冲突」（`reviewCurrentConflict`）重新打开对比；两个覆盖方向（保留外部内容 / 用托管副本覆盖外部文件）均须显式二次确认。
+- **备份导入不静默覆写**：`rules-workspace-import.ts` 恢复或导入规则数据时，只更新托管副本并合并保留可恢复版本历史，不静默改写磁盘上的外部规则文件。
+
+### 3.2 MCP 版本历史与目标投影
+
+- MCP 修改通过 SQLite `mcp-version-history.ts` 记录版本快照，支持在 `McpVersionHistoryModal.tsx` 中预览与回滚。
+- 向各 Agent 投影配置（`mcp-target-projection.ts`）时保留原生非 PromptHub 字段与 OAuth 脱敏边界，防止清除用户手动配置的其他 MCP 条目。
+
+---
+
+## 4. 重要约束与故障语义
+
+- **失败不误报成功**：外部规则文件写入或部署失败时停留在明确错误状态，不得弹出成功 Toast 或误标为已同步。
+- **目标路径校验**：项目规则名称与 `rootPath` 拒绝空白、超长与控制字符（含 NUL/换行），防止在后续外部写入链路产生不可用路径。
+- **无密钥免加密门禁**：更新不含敏感凭据的 MCP Server 配置时，不得阻塞在设备加密密钥库（`mcp-resource-secret-store.ts`）解锁门禁上。
+
+---
+
+## 5. 定向验证命令
+
+```bash
+pnpm typecheck && pnpm typecheck:tests && pnpm typecheck:cli
+
+# Rules 单元、组件与集成回归
+pnpm --dir apps/desktop exec vitest run \
+  tests/unit/main/rules-workspace.test.ts \
+  tests/unit/components/rules-manager.test.tsx \
+  tests/unit/components/agent-rules-workspace.test.tsx \
+  tests/integration/release-acceptance-agents-assets-rules.test.ts \
+  tests/integration/release-acceptance-agents-assets-rule-aliases.test.ts
+
+# Core MCP 与 CLI 分发校验
+pnpm --dir packages/core exec vitest run tests/canonical-mcp-library.test.ts
+pnpm --dir apps/cli exec vitest run tests/agent-root-distribution.test.ts
+```

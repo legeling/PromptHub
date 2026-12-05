@@ -1,0 +1,50 @@
+# PromptHub 工程踩坑录（Lessons Learned）
+
+本文件记录 PromptHub 在真实缺陷排查与修复中反复出现的工程教训。修改代码前先快速浏览本页。每条记录遵循「**规则 → 原因 → 证据 → Seen 次数**」；当同一教训在不同任务中累计出现 **Seen ≥ 3** 时，必须晋升为 [docs/code-standards.md](docs/code-standards.md) / [docs/testing-standards.md](docs/testing-standards.md) 的正式规范或自动化护栏测试。
+
+---
+
+## 1. Zustand 同版本水合走 `merge` 而非 `migrate`，所有持久化归一化必须双路径复用
+
+- **规则**：凡涉及 Zustand `persist` 的字段清洗、协议推断、敏感字段剔除或范围裁剪（如 `githubToken`、AI 路由、背景图、同步间隔、快捷键模式、平台排序），必须提取为共享 normalizer 并在 `persist.merge` 与 `persist.migrate` 两处同时调用。
+- **原因**：当本地 `localStorage` 快照的 `version` 与当前 store 版本相同时，Zustand 不会执行 `migrate`，只执行 `merge`。仅在 `migrate` 中做校验会导致坏值或旧 token 直接进入运行态并再次落盘。
+- **证据**：`apps/desktop/src/renderer/stores/settings/settings-normalizers.ts`、`apps/desktop/src/renderer/stores/settings/settings-persistence.ts` 及 `apps/desktop/tests/unit/services/settings-snapshot.test.ts`。
+- **Seen**：3（已晋升为共享 normalizer 契约与多组同版本水合回归测试）
+
+---
+
+## 2. 原子文件发布一旦跨过提交点，清理阶段报错绝不能把部分目标回滚成混合代
+
+- **规则**：多文件原子发布（`publishCanonicalEntries`）在所有目标替换完成后，必须立即将持久化 journal 推进至 `committed` 终态；后续删除 `.prior-*` 临时备份若遇 I/O 失败，只能保留终态并上报/记录残余清理，严禁触发回滚把已切换的新代和旧代混写在一起。
+- **原因**：清理备份失败时若误走回滚分支，会在第二个文件回滚失败后留下“文件 A 为旧代、文件 B 为新代”的不可自愈撕裂状态。
+- **证据**：`packages/core/src/canonical-entry-publication.ts` 及 `packages/core/tests/canonical-entry-publication.test.ts`。
+- **Seen**：2
+
+---
+
+## 3. 预览通道选版前必须先核验当前平台的 `latest-*.yml` 资产清单
+
+- **规则**：Desktop 更新检查筛选预览版（prerelease）时，必须先按 `process.platform` / `process.arch` 推导目标更新清单名（如 `latest-mac.yml`），过滤掉缺少对应已上传清单的 Release 后再按 SemVer 排序，且严格忽略低于当前版本的降级候选。
+- **原因**：跨平台分批发布或单平台手动预览（如仅含 macOS arm64 DMG 的 prerelease）缺乏其他平台更新清单；仅按 GitHub Release 列表顺序或版本号选版会导致应用提示无法安装的假更新或错误降级。
+- **证据**：`apps/desktop/src/main/updater-release-metadata.ts`、`apps/desktop/src/main/updater.ts`（提交 `473a78cec`）及 `apps/desktop/tests/unit/main/updater-real-scenario.test.ts`。
+- **Seen**：1
+
+---
+
+## 4. 历史快照与升级备份恢复在替换活动库前必须完成清单、摘要与媒体引用预检
+
+- **规则**：执行历史备份或升级安全点恢复时，必须在替换活动 `data/` 前完成快照清单、数据库摘要、媒体文件引用（图片/视频）以及符号链接安全校验；遇到缺失文件或非法标记立即中止，保持当前活动库与备份原样不变。
+- **原因**：直接覆盖活动库后再发现历史快照缺图、缺 FTS 索引或损坏，会把本来可用的现网数据破坏掉，且容易在二次回滚失败时造成永久丢数。
+- **证据**：`apps/desktop/src/main/services/upgrade-backup-restore.ts`、`packages/db/src/prompt-search-index.ts`（提交 `388d86ac9`）及 `apps/desktop/tests/unit/main/upgrade-backup-restore.test.ts`。
+- **Seen**：2
+
+---
+
+## 5. 跨平台测试隔离必须同时覆盖 `HOME`、`USERPROFILE` 与应用配置目录，且禁止从空平台根目录物化全局规则
+
+- **规则**：
+  1. 跨平台隔离测试必须同时重写 `HOME`、`USERPROFILE` 与数据目录，并在 `finally` 中恢复原值，避免 Windows 下 `os.homedir()` 穿透写入真实用户目录。
+  2. 规则工作区扫描遇到空或不存在的内置平台根目录时，不得隐式物化全局规则记录或创建外部目标文件；仅在用户显式触发部署（`rules:deploy`）时才向目标路径写入。
+- **原因**：仅覆盖 `HOME` 在 Windows 宿主机仍会污染真实配置目录；而对空根目录隐式物化全局规则会导致 CLI 分发测试与桌面集成验收出现虚幻规则条目和误覆盖风险。
+- **证据**：`packages/core/src/rules-workspace.ts`、`apps/desktop/src/main/ipc/rules.ipc.ts`（提交 `44c3c3156`）及 `apps/desktop/tests/unit/main/rules-workspace.test.ts`。
+- **Seen**：2

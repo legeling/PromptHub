@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "repository": "legeling/PromptHub",
+  "stable": {
+    "version": "0.6.3",
+    "tag": "v0.6.3",
+    "published": true,
+    "releasedAt": "2026-11-21"
+  },
+  "preview": {
+    "version": "0.6.4-beta.1",
+    "tag": "v0.6.4-beta.1",
+    "published": true,
+    "releasedAt": "2026-11-25",
+    "distribution": "manual-preview",
+    "platforms": [
+      "macos-arm64"
+    ]
+  },
+  "mirrors": {
+    "r2PublicBase": "https://pub-fff1cbc0121241d480624bd3de5a2735.r2.dev",
+    "cdnMirrorOptIn": false
+  }
+}

@@ -1,0 +1,78 @@
+# 媒体资产与生图工作台（Media & Image Generation Workbench）
+
+本子系统负责本地图片/视频媒体的安全落盘与读取协议，以及桌面端多模型批量生图工作台的调度编排、资产持久化、凭据脱敏、分页渲染与传输范围控制。
+
+---
+
+## 1. 职责与边界
+
+- **本地媒体协议安全**：Desktop 主进程通过自定义协议 `local-image://` 与 `local-video://` 提供受控本地媒体访问，严格限制扩展名与媒体目录边界。
+- **生图工作台桌面专属**：批量生图工作台目前仅限 Desktop 端；批次清单与原图以 `data/generations/` 下的文件系统为资产真相，SQLite `generation_*` 表为可重建元数据索引。
+- **生图资产备份与同步边界**：桌面全量备份（本地 ZIP、WebDAV、S3、自托管桌面快照）包含生图批次、提示词文本与托管原图；所有自动远端传输受目的地维度的用户显式确认门禁控制（详见 [storage-sync.md](storage-sync.md)）。
+
+---
+
+## 2. 核心源码路径与关键符号
+
+| 层级 | 源码路径 | 关键职责与符号 |
+| --- | --- | --- |
+| 媒体常量 | `packages/shared/constants/media-limits.ts` | 媒体写入大小上限与格式边界常量 |
+| 生图核心策略 | `packages/core/src/image-generation-workbench.ts` | `classifyGenerationError`（HTTP 429 限流归类 + 供应商 API Key / Authorization 凭据脱敏）与容量/参数规范化 |
+| 生图调度与存储 | `packages/core/src/generation-scheduler.ts`、`packages/core/src/generation-storage.ts`、`packages/core/src/generation-resource-schema.ts` | 有界并发槽位调度、资产路径规划与 schema 校验 |
+| SQLite 索引 | `packages/db/src/generation-schema.ts`、`packages/db/src/generation.ts` | 批次、attempt 与 output 的 SQLite 索引表及查询 |
+| 主进程媒体与生图 | `apps/desktop/src/main/local-media-protocol.ts`、`apps/desktop/src/main/ipc/image.ipc.ts`、`apps/desktop/src/main/services/remote-image-download.ts` | `local-image` / `local-video` 协议解析、20 MiB 媒体写入上限与远程图片下载 MIME 校验 |
+| 主进程生图库 | `apps/desktop/src/main/services/generation-library.ts`、`apps/desktop/src/main/ipc/generation.ipc.ts`、`apps/desktop/src/preload/api/generation.ts` | `GenerationLibrary`（`readVerifiedOutput` 长度/MIME/SHA-256 校验、原子写入复制到 Prompt 附件、旧目录兼容迁移） |
+| 渲染层生图适配器 | `apps/desktop/src/renderer/services/ai-image.ts`、`apps/desktop/src/renderer/services/ai-image-openai.ts`、`apps/desktop/src/renderer/services/ai-failure.ts`、`apps/desktop/src/renderer/services/generation-workbench-runner.ts` | 多供应商生图适配（从 `ai.ts` 拆分独立模块）、`AIHttpError` 状态透传与 runner 并发编排 |
+| 工作台界面 | `apps/desktop/src/renderer/components/prompt/ImageGenerationWorkbench.tsx`、`apps/desktop/src/renderer/components/prompt/ImageGenerationReviewStage.tsx`、`apps/desktop/src/renderer/components/prompt/ImageGenerationComposer.tsx`、`apps/desktop/src/renderer/components/prompt/ImageGenerationActionBar.tsx` | 批次队列、有界分页（`BoundedListPager` / `useBoundedPage`）、预览、批量删除与收藏/添加到 Prompt |
+
+---
+
+## 3. 状态流转与核心契约
+
+### 3.1 批量生成与取消/重试语义
+
+- 单个批次绑定单一模型，支持配置上限内的多槽位并发生成（由 `generation-scheduler.ts` 控制峰值并发，避免压垮本地磁盘与上游接口）。
+- 槽位部分失败时保留成功输出与失败摘要；HTTP 429 经 `AIHttpError` 透传至 `classifyGenerationError` 归类为限流错误，由用户显式触发重试，不在后台静默无限重发。
+- 取消进行中批次后，已发出的迟到响应被丢弃，不再污染终态批次记录；重开应用后保留已完成输出与收藏状态。
+
+### 3.2 原图完整性校验与复制到 Prompt
+
+- 将生图结果复制为 Prompt 附件时，统一经 `GenerationLibrary.readVerifiedOutput` 校验文件字节长度、实际 MIME 与 SHA-256 摘要，并先写入同目录临时文件再原子重命名。
+- 若原图在磁盘上已损坏（即使字节长度相同），拒绝覆盖此前已附着到 Prompt 的完好图片，保护原附件字节完好。
+
+### 3.3 大库分页与按需读取
+
+- 工作台画廊与审核缩略图均通过 `BoundedListPager` 与 `useBoundedPage` 做有界分页（如审核页每页 24 张），支持万级历史元数据列表下仅按需读取被请求的原图字节，不一次性解码全库图片。
+
+---
+
+## 4. 重要约束与故障语义
+
+- **零凭据落盘**：`classifyGenerationError(error, apiKey)` 在持久化或展示失败原因前剥离配置的 `apiKey` 及 `Authorization` 头凭据，防止敏感信息写入数据库或界面日志。
+- **媒体文件名与协议安全**：
+  - 媒体 IPC 拒绝空文件名、路径分隔符、目录穿越片段、控制字符与 NTFS 流分隔符（`:`），并经 `path.resolve` / `path.relative` 二次确认目标位于媒体目录内。
+  - 远程图片下载必须能从最终 URL 后缀或响应 `Content-Type` 推断受支持图片类型，拒绝将非图片响应兜底保存为 `.png`。
+  - 生成图 URL 进入渲染态前仅放行 `http:`、`https:` 与受支持的 `data:image/*;base64`。
+- **文件行数门禁**：生图适配器已从 `ai.ts` 独立至 `ai-image.ts`，分页测试独立至 `image-generation-workbench-pagination.test.tsx`，新增能力须保持受控规模并通过 `pnpm lint:file-size`。
+
+---
+
+## 5. 定向验证命令
+
+```bash
+pnpm typecheck && pnpm typecheck:tests && pnpm lint:file-size
+
+# Core 生图策略、调度与迁移测试
+pnpm --dir packages/core exec vitest run \
+  tests/image-generation-workbench.test.ts \
+  tests/generation-scheduler.test.ts \
+  tests/generation-resource-schema.test.ts
+
+# Desktop 生图库、传输脱敏、分页与万级容量集成测试
+pnpm --dir apps/desktop exec vitest run \
+  tests/unit/main/generation-library.test.ts \
+  tests/unit/services/ai-transport.test.ts \
+  tests/unit/services/generation-workbench-runner.test.ts \
+  tests/unit/components/image-generation-workbench-pagination.test.tsx \
+  tests/integration/image-generation-capacity.test.ts
+```
