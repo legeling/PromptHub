@@ -1,6 +1,6 @@
 # Playwright Test Agents 使用指南
 
-测试设计、mock 边界与验收结论统一遵循 [测试标准](../spec/rules/testing-standards.md)，命令选择和当前工具缺口见 [验证入口](../spec/workflow/04-verification/README.md)。本文只说明可选测试 Agent 的使用方式。
+测试设计、mock 边界与验收结论统一遵循 [测试标准](./testing-standards.md)，各子系统验证命令见 [子系统活文档索引](./subsystems/README.md)。本文只说明可选测试 Agent 的使用方式。
 
 PromptHub 在仓库内提供三个 Playwright Test Agents，用于规划、生成和诊断桌面端 Electron E2E 测试：
 
@@ -53,7 +53,7 @@ apps/desktop/tests/e2e/playwright-agent-seed.spec.ts
 为“关闭窗口选择记住后，重启仍保持”制定真实 Electron E2E 测试计划。
 允许启动和控制 PromptHub Electron 测试窗口。
 使用 apps/desktop/tests/e2e/playwright-agent-seed.spec.ts。
-计划写入 spec/changes/active/desktop-close-choice-persistence/test-plan.md。
+计划写入关联 GitHub Issue 评论或临时工作笔记（不新建仓库根目录 specs/ 目录）。
 先设计正常保存、退出、重新启动后读回选择的完整流程。
 再设计异常输入或保存失败的场景，断言具体提示和原设置保持不变。
 每个场景写明前置数据、真实入口、操作步骤、预期结果及后置状态。
@@ -69,7 +69,7 @@ apps/desktop/tests/e2e/playwright-agent-seed.spec.ts
 ```text
 请显式使用 playwright_test_generator 子 Agent。
 
-根据 spec/changes/active/desktop-close-choice-persistence/test-plan.md
+根据已审核的关闭选择持久化测试计划
 生成关闭选择持久化的 Electron E2E 测试。
 允许启动和控制 PromptHub Electron 测试窗口。
 测试写入 apps/desktop/tests/e2e/close-choice-persistence.spec.ts。
@@ -93,7 +93,7 @@ pnpm --dir apps/desktop exec playwright test tests/e2e/close-choice-persistence.
 pnpm test:e2e
 ```
 
-按 [测试标准](../spec/rules/testing-standards.md) 在已有计划或交付说明记录场景、预期、命令、替换边界、实际结果与未验收项。确认新增核心流程被 package/harness 选择。生成源码、仅列出测试、全 skip 或重试后偶然成功均不能记为功能验收通过。
+按 [测试标准](./testing-standards.md) 在 PR 或交付说明中记录场景、预期、命令、替换边界、实际结果与未验收项。确认新增核心流程被 package/harness 选择。生成源码、仅列出测试、全 skip 或重试后偶然成功均不能记为功能验收通过。
 
 ## 4. 使用 Healer
 

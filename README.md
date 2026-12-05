@@ -17,7 +17,7 @@
 
 最新稳定版为 `0.6.3`，已于 2026-11-21 发布。
 
-[本地预览候选](<spec/releases/0.6.4-beta.1.md>) · `0.6.4-beta.1`
+[预览版发布](https://github.com/legeling/PromptHub/releases/tag/v0.6.4-beta.1) · `0.6.4-beta.1`
 
   <br/>
 
@@ -656,9 +656,9 @@ PromptHub/
 │   ├── core/      # CLI 与桌面共享的核心逻辑
 │   ├── db/        # 共享数据层（SQLite schema、查询）
 │   └── shared/    # 共享类型、IPC 常量、协议定义
-├── docs/          # 对外文档
-├── spec/          # 内部 SSD / 设计规范
+├── docs/          # 用户文档、子系统活文档、规范与 ADR
 ├── website/       # 官网相关资源
+├── release-channels.json
 ├── README.md
 ├── CONTRIBUTING.md
 └── package.json
@@ -670,13 +670,11 @@ PromptHub/
 
 - 入口：[CONTRIBUTING.md](./CONTRIBUTING.md)
 - 完整指南：[`docs/contributing.md`](./docs/contributing.md)
-- 对外文档索引：[`docs/README.md`](./docs/README.md)
-- 内部 SSD / spec：[`spec/README.md`](./spec/README.md)
-- 项目内置 spec skill：[`spec-init`](./.agents/skills/spec-init/SKILL.md)
-- `spec-init` 上游仓库：[`git@github.com:legeling/spec-init.git`](git@github.com:legeling/spec-init.git)
-- 文档拓扑路由：[`spec-init.topology.yml`](./spec-init.topology.yml)
+- 文档总索引：[`docs/README.md`](./docs/README.md)
+- 子系统活文档：[`docs/subsystems/README.md`](./docs/subsystems/README.md)
+- 编码与测试规范：[`docs/code-standards.md`](./docs/code-standards.md) · [`docs/testing-standards.md`](./docs/testing-standards.md)
 
-PromptHub 按风险维护文档：已有主题原位更新，独立新主题保留一份权威说明，跨会话工作按需增加一份计划。具体规则见 [文档规则](./spec/rules/document-routing-rules.md)，业务和历史资料从 [spec 入口](./spec/README.md) 定向查找。
+当改动影响接口、状态流转、存储布局或失败语义时，在同一 PR 中原地更新对应的 [子系统活文档](./docs/subsystems/README.md) 并运行 `pnpm docs:check`。
 
 <div id="meta"></div>
 

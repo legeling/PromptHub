@@ -15,7 +15,7 @@
 
 最新安定版は `0.6.3` です（2026-11-21 公開）。
 
-[ローカル検証用プレビュー候補](<../spec/releases/0.6.4-beta.1.md>) · `0.6.4-beta.1`
+[プレビュー版リリース](https://github.com/legeling/PromptHub/releases/tag/v0.6.4-beta.1) · `0.6.4-beta.1`
 
   <br/>
 
@@ -598,9 +598,9 @@ PromptHub/
 │   ├── core/      # CLI とデスクトップで共有するコアロジック
 │   ├── db/        # 共有データレイヤー（SQLite スキーマ、クエリ）
 │   └── shared/    # 共有型定義、IPC 定数、プロトコル定義
-├── docs/          # 公開ドキュメント
-├── spec/          # 内部 SSD / 設計仕様
+├── docs/          # ユーザーガイド、サブシステム設計、規約・ADR
 ├── website/       # マーケティングサイト
+├── release-channels.json
 ├── README.md
 ├── CONTRIBUTING.md
 └── package.json
@@ -612,10 +612,11 @@ PromptHub/
 
 - 入口：[CONTRIBUTING.md](../CONTRIBUTING.md)
 - フルガイド：[`docs/contributing.md`](./contributing.md)
-- 公開ドキュメントインデックス：[`docs/README.md`](./README.md)
-- 内部 SSD / spec：[`spec/README.md`](../spec/README.md)
+- ドキュメント一覧：[`docs/README.md`](./README.md)
+- サブシステム設計：[`docs/subsystems/README.md`](./subsystems/README.md)
+- 開発・テスト規約：[`docs/code-standards.md`](./code-standards.md) · [`docs/testing-standards.md`](./testing-standards.md)
 
-文書の量はリスクに応じて決めます。既存の主題をその場で更新し、複数セッションにまたがる作業では必要に応じて計画を1つ残します。[文書ルール](../spec/rules/document-routing-rules.md)に従い、5つの変更文書を一律に作成する必要はありません。
+インターフェース、状態遷移、ストレージ構造、または失敗時の挙動を変更する場合は、同じ PR で該当する [サブシステム設計](./subsystems/README.md) を更新し、`pnpm docs:check` で検証してください。
 
 <div id="meta"></div>
 

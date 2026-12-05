@@ -1,0 +1,178 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+
+import { runDocsAndPrivacyGuard } from "./check-docs-and-privacy.mjs";
+
+const TEMP_DIR_PREFIX = "prompthub-docs-guard-test-";
+const NO_EXCLUSIONS = [];
+const LEGACY_EXCLUSIONS = [
+  "spec/",
+];
+
+/**
+ * 创建隔离的临时测试仓库并写入指定文件集。
+ *
+ * @param {Record<string, string>} files 相对路径到文件内容的映射
+ * @returns {string} 临时仓库根目录路径
+ * @throws {Error} 当临时目录或文件写入失败时抛出异常
+ */
+function createTempRepo(files) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), TEMP_DIR_PREFIX));
+
+  for (const [relativePath, content] of Object.entries(files)) {
+    const fullPath = path.join(root, relativePath);
+    fs.mkdirSync(path.dirname(fullPath), {
+      recursive: true,
+    });
+    fs.writeFileSync(fullPath, content, "utf8");
+  }
+
+  return root;
+}
+
+/**
+ * 清理临时测试仓库目录。
+ *
+ * @param {string} rootDir 待删除目录路径
+ * @returns {void}
+ * @throws {Error} 本函数在 force 模式下不主动抛出异常
+ */
+function cleanupTempRepo(rootDir) {
+  fs.rmSync(rootDir, {
+    recursive: true,
+    force: true,
+  });
+}
+
+test("passes a compliant repository with valid links, anchors, source paths, and synthetic fixtures", () => {
+  const root = createTempRepo({
+    "AGENTS.md": "# Guide\n\nSee [Index](docs/subsystems/README.md#overview) and `packages/core/src/index.ts`.\n",
+    "docs/subsystems/README.md":
+      "# Overview\n\nHistory command:\n```bash\ngit show <pre-retire-sha>:spec/<relative-path>\n```\n",
+    "packages/core/src/index.ts": "export const ok = true;\n",
+    "apps/desktop/tests/sample.test.ts":
+      'const fakeHome = "/Users/test/.codex";\nexport { fakeHome };\n',
+  });
+
+  try {
+    const report = runDocsAndPrivacyGuard(root, NO_EXCLUSIONS);
+    assert.deepEqual(report.errors, []);
+    assert.equal(report.checkedDocs, 2);
+  } finally {
+    cleanupTempRepo(root);
+  }
+});
+
+test("rejects broken relative links, broken anchors, missing source paths, and spec/ links", () => {
+  const root = createTempRepo({
+    "docs/subsystems/sample.md": [
+      "# Sample",
+      "",
+      "- Broken file: [missing](missing.md)",
+      "- Broken anchor: [bad anchor](sample.md#non-existent-anchor)",
+      "- Missing source: `packages/core/src/does-not-exist.ts`",
+      "- Legacy link: [old spec](../../spec/README.md)",
+      "",
+    ].join("\n"),
+  });
+
+  try {
+    const report = runDocsAndPrivacyGuard(root, NO_EXCLUSIONS);
+    assert.equal(report.errors.length >= 4, true);
+    assert.ok(
+      report.errors.some((item) => {
+        return item.includes("broken relative link");
+      }),
+    );
+    assert.ok(
+      report.errors.some((item) => {
+        return item.includes("broken markdown anchor");
+      }),
+    );
+    assert.ok(
+      report.errors.some((item) => {
+        return item.includes("missing referenced source path");
+      }),
+    );
+    assert.ok(
+      report.errors.some((item) => {
+        return item.includes("legacy spec/ reference");
+      }),
+    );
+  } finally {
+    cleanupTempRepo(root);
+  }
+});
+
+test("rejects local user paths, internal terms, private repo names, and secret patterns", () => {
+  const sampleSecret = ["sk", "-", "1234567890abcdef1234567890"].join("");
+  const sampleLocalPath = ["/Users", "realdev", "Projects"].join("/");
+  const sampleInternalTool = ["Open", "Bot"].join("");
+  const samplePrivateRepo = ["prompthub", "internal"].join("-");
+  const sampleBotRole = ["项目", "经理"].join("");
+
+  const root = createTempRepo({
+    "README.md": [
+      "# Demo",
+      `Local path: ${sampleLocalPath}`,
+      `Tool: ${sampleInternalTool}`,
+      `Repo: ${samplePrivateRepo}`,
+      `Role: ${sampleBotRole}`,
+      `Key: ${sampleSecret}`,
+      "",
+    ].join("\n"),
+  });
+
+  try {
+    const report = runDocsAndPrivacyGuard(root, NO_EXCLUSIONS);
+    assert.equal(report.errors.length >= 5, true);
+    assert.ok(
+      report.errors.some((item) => {
+        return item.includes("local /Users/realdev path is forbidden");
+      }),
+    );
+    assert.ok(
+      report.errors.some((item) => {
+        return item.includes("internal OpenBot reference is forbidden");
+      }),
+    );
+    assert.ok(
+      report.errors.some((item) => {
+        return item.includes("private repository reference is forbidden");
+      }),
+    );
+    assert.ok(
+      report.errors.some((item) => {
+        return item.includes("internal collaboration or proxy term is forbidden");
+      }),
+    );
+    assert.ok(
+      report.errors.some((item) => {
+        return item.includes("potential secret pattern matched");
+      }),
+    );
+  } finally {
+    cleanupTempRepo(root);
+  }
+});
+
+test("respects transitional excluded prefixes during Phase 3 migration", () => {
+  const sampleLocalPath = ["/Users", "realdev", "old"].join("/");
+  const root = createTempRepo({
+    "README.md": "# Clean\n",
+    "spec/legacy-note.md": `Legacy path: ${sampleLocalPath}\n`,
+  });
+
+  try {
+    const phase3Report = runDocsAndPrivacyGuard(root, LEGACY_EXCLUSIONS);
+    assert.deepEqual(phase3Report.errors, []);
+
+    const phase4Report = runDocsAndPrivacyGuard(root, NO_EXCLUSIONS);
+    assert.equal(phase4Report.errors.length, 1);
+  } finally {
+    cleanupTempRepo(root);
+  }
+});

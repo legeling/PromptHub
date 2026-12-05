@@ -53,6 +53,15 @@ function normalizedRepositoryPath(value) {
   return normalized.replace(/^\.\//, "");
 }
 
+const GOVERNANCE_ROOT_FILES = new Set([
+  "CLAUDE.md",
+  "CONTRIBUTING.md",
+  "LESSONS.md",
+  "release-channels.json",
+  "scripts/check-docs-and-privacy.mjs",
+  "scripts/check-docs-and-privacy.test.mjs",
+]);
+
 function routePath(changedPath) {
   const normalized = normalizedRepositoryPath(changedPath);
   if (!normalized) {
@@ -71,6 +80,7 @@ function routePath(changedPath) {
   if (
     normalized.startsWith("spec/") ||
     normalized.startsWith("docs/") ||
+    GOVERNANCE_ROOT_FILES.has(normalized) ||
     /^README(?:\.[^.]+)?\.md$/.test(normalized)
   ) {
     return ["governance"];

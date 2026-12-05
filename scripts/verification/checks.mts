@@ -48,11 +48,11 @@ export const VERIFICATION_CHECKS: VerificationCheck[] = [
     ["test:ci-config"],
   ),
   pnpmCheck(
-    "governance-spec",
-    "Specification governance",
+    "docs-and-privacy-guard",
+    "Docs links and privacy guard",
     ["governance"],
     ["governance"],
-    ["spec:test"],
+    ["docs:check"],
     { timeoutMs: 180_000 },
   ),
   pnpmCheck(

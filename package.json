@@ -50,6 +50,7 @@
     "test:ci-config": "node --test scripts/detect-ci-surfaces.test.mjs scripts/react-type-boundaries.test.mjs scripts/version-alignment.test.mjs scripts/threatcrush-report.test.mjs && node --experimental-strip-types --test scripts/verification/tests/ci-plan.test.mts",
     "test:verification-harness": "node --experimental-strip-types --test scripts/verification/tests/*.test.mts",
     "start:web": "pnpm --filter @prompthub/web start",
+    "docs:check": "node scripts/check-docs-and-privacy.mjs && node --test scripts/check-docs-and-privacy.test.mjs",
     "spec:index": "node scripts/generate-spec-change-index.mjs",
     "spec:index:check": "node scripts/generate-spec-change-index.mjs --check",
     "spec:test": "node --test scripts/spec-governance.test.mjs && pnpm spec:index:check && pnpm spec:traceability",

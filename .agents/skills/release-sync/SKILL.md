@@ -11,13 +11,13 @@ updates, website release sync, screenshots, and multilingual release material.
 ## Read First
 
 1. `AGENTS.md`
-2. `spec/releases/release-rules.md`
-3. `spec/releases/README.md` and the target version record, when present
+2. `docs/subsystems/release-ci.md`
+3. `release-channels.json`
 4. `package.json`, workspace package manifests, and the newest relevant
    `CHANGELOG.md` section
 
 Do not treat this skill as a second release-policy source. Stable release
-semantics belong in `spec/releases/release-rules.md`; this skill is the
+semantics belong in `docs/subsystems/release-ci.md`; this skill is the
 execution procedure.
 
 ## Establish Scope
@@ -29,16 +29,14 @@ Before editing, identify:
 - affected distributions: desktop, CLI, self-hosted web, worker, mobile
 - whether public copy, in-app copy, screenshots, installers, or signing changed
 
-For non-trivial release work, create or update the matching active change
-before implementation.
-
 ## Source And Sync Order
 
 1. Update version-bearing manifests for affected distributions, including the
    root and workspace packages when the monorepo version changes.
-2. Update `CHANGELOG.md` and `spec/releases/<version>.md`. Apply the Public
-   Release Notes contract in `spec/releases/release-rules.md`; review the exact
-   version section against shipped behavior before synchronizing public copies.
+2. Update `CHANGELOG.md` and, once a release is explicitly published (not merely
+   prepared), update `release-channels.json`. Apply the Public Release Notes
+   contract in `docs/subsystems/release-ci.md`; review the exact version section
+   against shipped behavior before synchronizing public copies.
 3. Sync repository-facing documentation:
    - `README.md`
    - `docs/README.md`
@@ -61,13 +59,15 @@ before implementation.
    `apps/desktop/src/renderer/i18n/locales/`.
 7. When visible GUI or feature emphasis changed, inspect and update matching
    assets under `docs/imgs/` and `website/public/imgs/`.
-8. Synchronize durable conclusions into `spec/workflow/*`, `spec/knowledge/*`,
-   `spec/rules/*`, or `spec/adr/*` only when their stable contracts changed.
+8. Synchronize durable contract changes into the owning living docs under
+   `docs/subsystems/` (and `docs/adr/` when a cross-subsystem architecture
+   decision changed).
 
 ## Release Semantics
 
 - Stable-facing badges, default downloads, and install instructions continue
-  to point to the latest stable version when preparing a prerelease.
+  to point to the latest published `stable` version in `release-channels.json`
+  when preparing a prerelease.
 - Historical prereleases below an existing stable version are manual testing
   artifacts, not the default upgrade path.
 - Do not document a GUI state without matching current UI evidence or updated
@@ -82,14 +82,13 @@ before implementation.
 
 Run the lowest relevant checks first, then:
 
+- `pnpm docs:check` and `node --test website/scripts/release-metadata.test.mjs scripts/version-alignment.test.mjs`
 - `pnpm verify:release:quick` for local release-impacting changes
 - `pnpm verify:release` before tagging or publishing a release candidate
 - platform signing/notarization checks required by
-  `spec/releases/release-rules.md` for packaged macOS artifacts
+  `docs/subsystems/release-ci.md` for packaged macOS artifacts
 
-Record commands, results, skipped surfaces, and residual risks in the active
-change `implementation.md`. The quick profile is diagnostic and does not grant
-release approval.
+The quick profile is diagnostic and does not grant release approval.
 
 ## Completion Report
 

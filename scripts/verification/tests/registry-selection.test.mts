@@ -32,7 +32,7 @@ test("the maintained registry is valid and includes previously omitted gates", (
 
   const ids = new Set(VERIFICATION_CHECKS.map((item) => item.id));
   for (const required of [
-    "governance-spec",
+    "docs-and-privacy-guard",
     "shared-test",
     "core-test",
     "core-performance",
@@ -259,6 +259,27 @@ test("shared changes fan out to every product surface", () => {
   assert.equal(selection.fallbackToAll, false);
   assert.deepEqual(
     [...selection.surfaces].sort(),
+    [...ALL_PRODUCT_SURFACES].sort(),
+  );
+});
+
+test("governance docs, LESSONS.md, and release-channels.json route to governance", () => {
+  for (const changedPath of [
+    "docs/subsystems/release-ci.md",
+    "docs/code-standards.md",
+    "docs/testing-standards.md",
+    "LESSONS.md",
+    "release-channels.json",
+  ]) {
+    const selection = selectAffectedSurfaces([changedPath]);
+    assert.equal(selection.fallbackToAll, false, changedPath);
+    assert.deepEqual([...selection.surfaces], ["governance"], changedPath);
+  }
+
+  const agentsSelection = selectAffectedSurfaces(["AGENTS.md"]);
+  assert.equal(agentsSelection.fallbackToAll, false);
+  assert.deepEqual(
+    [...agentsSelection.surfaces].sort(),
     [...ALL_PRODUCT_SURFACES].sort(),
   );
 });

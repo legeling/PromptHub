@@ -15,7 +15,7 @@
 
 最新穩定版為 `0.6.3`，已於 2026-11-21 發布。
 
-[本機預覽候選版](<../spec/releases/0.6.4-beta.1.md>) · `0.6.4-beta.1`
+[預覽版發布](https://github.com/legeling/PromptHub/releases/tag/v0.6.4-beta.1) · `0.6.4-beta.1`
 
   <br/>
 
@@ -600,9 +600,9 @@ PromptHub/
 │   ├── core/      # CLI 與桌面共用的核心邏輯
 │   ├── db/        # 共用資料層（SQLite schema、查詢）
 │   └── shared/    # 共用型別、IPC 常數、協定定義
-├── docs/          # 對外文件
-├── spec/          # 內部 SSD / 設計規範
+├── docs/          # 使用者文件、子系統活文件、規範與 ADR
 ├── website/       # 官網相關資源
+├── release-channels.json
 ├── README.md
 ├── CONTRIBUTING.md
 └── package.json
@@ -614,10 +614,11 @@ PromptHub/
 
 - 入口：[CONTRIBUTING.md](../CONTRIBUTING.md)
 - 完整指南：[`docs/contributing.md`](./contributing.md)
-- 對外文件索引：[`docs/README.md`](./README.md)
-- 內部 SSD / spec：[`spec/README.md`](../spec/README.md)
+- 文件總索引：[`docs/README.md`](./README.md)
+- 子系統活文件：[`docs/subsystems/README.md`](./subsystems/README.md)
+- 編碼與測試規範：[`docs/code-standards.md`](./code-standards.md) · [`docs/testing-standards.md`](./testing-standards.md)
 
-文件投入依風險決定：原位更新既有主題，跨會話工作按需保留一份計畫。請遵循 [文件規則](../spec/rules/document-routing-rules.md)，不再強制建立五份 change 文件。
+當改動影響介面、狀態流轉、儲存結構或失敗語意時，在同一 PR 中原地更新對應的 [子系統活文件](./subsystems/README.md) 並執行 `pnpm docs:check`。
 
 <div id="meta"></div>
 

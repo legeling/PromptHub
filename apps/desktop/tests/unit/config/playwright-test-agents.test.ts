@@ -53,7 +53,7 @@ describe("repository Playwright Test Agents", () => {
       name: expectedAgent.name,
       sandbox_mode: expectedAgent.sandbox,
       developer_instructions: expect.stringContaining(
-        "spec/rules/testing-standards.md",
+        "docs/testing-standards.md",
       ),
       mcp_servers: {
         "playwright-test": {

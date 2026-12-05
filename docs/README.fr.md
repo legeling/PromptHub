@@ -15,7 +15,7 @@ Un espace de travail local-first pour les prompts, les skills et les assets de c
 
 La dernière version stable est `0.6.3`, publiée le 2026-11-21.
 
-[Version candidate en test local](<../spec/releases/0.6.4-beta.1.md>) · `0.6.4-beta.1`
+[Version préliminaire publiée](https://github.com/legeling/PromptHub/releases/tag/v0.6.4-beta.1) · `0.6.4-beta.1`
 
   <br/>
 
@@ -598,9 +598,9 @@ PromptHub/
 │   ├── core/      # logique partagée CLI / desktop
 │   ├── db/        # couche données partagée (schéma SQLite, requêtes)
 │   └── shared/    # types partagés, constantes IPC, définitions de protocole
-├── docs/          # documentation publique
-├── spec/          # SSD interne / spécifications de design
+├── docs/          # guides, références de sous-systèmes, standards et ADRs
 ├── website/       # site marketing
+├── release-channels.json
 ├── README.md
 ├── CONTRIBUTING.md
 └── package.json
@@ -612,10 +612,11 @@ PromptHub/
 
 - Point d'entrée : [CONTRIBUTING.md](../CONTRIBUTING.md)
 - Guide complet : [`docs/contributing.md`](./contributing.md)
-- Index docs publiques : [`docs/README.md`](./README.md)
-- SSD interne / specs : [`spec/README.md`](../spec/README.md)
+- Index de documentation : [`docs/README.md`](./README.md)
+- Références de sous-systèmes : [`docs/subsystems/README.md`](./subsystems/README.md)
+- Standards code & tests : [`docs/code-standards.md`](./code-standards.md) · [`docs/testing-standards.md`](./testing-standards.md)
 
-Le volume de documentation dépend du risque : mettez à jour le sujet existant et gardez, si nécessaire, un seul plan pour le travail sur plusieurs sessions. Consultez les [règles de documentation](../spec/rules/document-routing-rules.md) ; cinq fichiers par changement ne sont plus obligatoires.
+Mettez à jour la [référence de sous-système](./subsystems/README.md) concernée dans la même PR lorsqu'un changement modifie une interface, une transition d'état, un schéma de stockage ou un contrat d'erreur, puis vérifiez avec `pnpm docs:check`.
 
 <div id="meta"></div>
 

@@ -6,8 +6,7 @@
  * (affiliate links, promo codes) are intentionally excluded.
  *
  * Evidence source for Codex entries: CC Switch v3.19.2
- * (`/Users/lingxiaotian/Programs/public/cc-switch`,
- *  src/config/codexProviderPresets.ts, MIT, selective reference only) plus the
+ * (`src/config/codexProviderPresets.ts`, MIT, selective reference only) plus the
  * upstream official docs cited in the entry comments.
  */
 

@@ -11,8 +11,7 @@
 | 桌面端     | `apps/desktop`                                | Electron 桌面应用、Renderer、Main Process、CLI |
 | 自部署 Web | `apps/web`                                    | 轻量自托管浏览器工作区                         |
 | 共享包     | `packages/shared`、`packages/db`              | 共享类型、协议、数据层                         |
-| 对外文档   | `docs/`、根 `README.md`、根 `CONTRIBUTING.md` | 用户、部署者、贡献者可读文档                   |
-| 内部 SSD   | `spec/`                                       | 稳定 spec、设计约束、活跃变更、实施记录        |
+| 文档与架构 | `docs/`、根 `README.md`、根 `CONTRIBUTING.md` | 用户指南、子系统活文档、编码/测试规范与 ADR |
 
 如果你在开发自部署 Web，请优先阅读 [docs/web-self-hosted.md](./web-self-hosted.md)。
 
@@ -67,15 +66,15 @@ pnpm --filter @prompthub/cli dev -- --help
 
 ## 测试与验收
 
-测试设计与完成标准统一见 [测试标准](../spec/rules/testing-standards.md)。先从真实入口完成正常流程并检查结果，再从同一入口验证异常输入和失败后的状态；覆盖率与 mock 调用不能替代功能验收。
+测试设计与完成标准统一见 [测试标准](./testing-standards.md)。先从真实入口完成正常流程并检查结果，再从同一入口验证异常输入和失败后的状态；覆盖率与 mock 调用不能替代功能验收。
 
-提交测试时说明前置数据、触发操作、具体预期和实际验证边界。持久化检查实际读回及必要的重开，UI 变更记录真实操作结果。测试代码也要接受静态检查；Vitest 通过不等于类型检查通过。使用 `pnpm typecheck:tests` 检查测试与 E2E 类型；`pnpm test:run` 依次运行真实集成基线、测试类型检查和单元回归。当前目录结构与命令边界见 [验证入口](../spec/workflow/04-verification/README.md)。
+提交测试时说明前置数据、触发操作、具体预期和实际验证边界。持久化检查实际读回及必要的重开，UI 变更记录真实操作结果。测试代码也要接受静态检查；Vitest 通过不等于类型检查通过。使用 `pnpm typecheck:tests` 检查测试与 E2E 类型；`pnpm test:run` 依次运行真实集成基线、测试类型检查和单元回归。各子系统定向验证命令见 [子系统活文档索引](./subsystems/README.md)。
 
 Playwright Test Agents 可辅助规划、生成或诊断 E2E，使用时遵守 GUI 与委派授权。生成源码只是待审查产物，须由普通 Playwright 独立执行后才有测试结果；不要求每次测试调用 Agent。操作方式见 [使用指南](./testing-playwright-agents.md)。
 
 ## 文档
 
-内部主题从 [spec 入口](../spec/README.md) 定向查找；用户与贡献者说明保留在 `docs/`。文档投入、需求权威及计划统一遵循 [文档规则](../spec/rules/document-routing-rules.md)。已有主题原位更新，只有独立新主题才新建说明，跨会话工作按需保留一份计划。
+子系统现状契约与维护规则见 [docs/subsystems/README.md](./subsystems/README.md)，编码与架构规范见 [docs/code-standards.md](./code-standards.md)。当改动影响接口、状态流转、存储布局或失败语义时，在同一 PR 中原地更新对应子系统文档，并运行 `pnpm docs:check` 校验链接与防泄露门禁。
 
 ## 代码与文档约束
 
@@ -108,7 +107,7 @@ docs/xxx
 refactor/xxx
 ```
 
-更完整的提交、分批 commit、文档关联、issue 引用与 PR 说明要求，见 [spec/rules/submission-traceability-rules.md](../spec/rules/submission-traceability-rules.md)。
+更完整的编码、安全、存储演进与审查清单见 [docs/code-standards.md](./code-standards.md)，PR 语义变更说明模板见 [docs/subsystems/README.md](./subsystems/README.md)。
 
 ## PR 检查清单
 
