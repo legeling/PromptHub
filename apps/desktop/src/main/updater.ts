@@ -9,6 +9,8 @@ import { getHttpRequestAgent } from "./services/network-proxy";
 import { compareVersions, isPrereleaseVersion } from "../utils/version";
 import desktopPackage from "../../package.json";
 import {
+  getGenericChannelName,
+  getUpdateManifestName,
   selectPreviewRelease,
   resolveUpdateNotes,
   type GithubReleaseMetadata,
@@ -178,7 +180,7 @@ async function fetchLatestPreviewRelease(): Promise<GithubReleaseMetadata | null
           }
 
           try {
-            resolve(selectPreviewRelease(body));
+            resolve(selectPreviewRelease(body, getUpdateManifestName()));
           } catch (error) {
             reject(error instanceof Error ? error : new Error(String(error)));
           }
@@ -205,7 +207,7 @@ async function resolveFeedContext(
   const release = await fetchLatestPreviewRelease();
   if (!release) {
     throw new Error(
-      "Update check failed: No published release is currently available for preview updates.",
+      "Update check failed: No published release has an update manifest for this platform.",
     );
   }
 
@@ -226,14 +228,6 @@ function isRemoteVersionNewer(
   currentVersion: string,
 ): boolean {
   return compareVersions(remoteVersion, currentVersion) > 0;
-}
-
-function getGenericChannelName(): string | undefined {
-  if (process.platform === "win32" && process.arch === "arm64") {
-    return "latest-arm64";
-  }
-
-  return undefined;
 }
 
 function filterDowngradeStatus(info: ElectronUpdateInfo): boolean {

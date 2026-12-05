@@ -42,8 +42,9 @@ Desktop update checks must filter out remote versions that are less than or equa
 
 The stable channel accepts published stable releases only. The preview channel
 includes both published stable and prerelease builds and selects the highest
-SemVer version, independently of API ordering. Drafts and invalid versions are
-excluded. `0.6.0` supersedes `0.6.0-beta.2`; `0.7.0-beta.1` must not downgrade to
+SemVer version that has the uploaded update manifest requested by this platform.
+Manual-only releases (for example a DMG without `latest-mac.yml`), drafts and
+invalid versions are excluded before ranking, independently of API ordering. `0.6.0` supersedes `0.6.0-beta.2`; `0.7.0-beta.1` must not downgrade to
 `0.6.0`. Installing a stable release does not change an explicitly chosen channel.
 
 #### Scenario: Preview build checks the stable lane

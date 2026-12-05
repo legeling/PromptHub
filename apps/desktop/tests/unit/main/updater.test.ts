@@ -28,6 +28,7 @@ function mockGithubReleases(
     prerelease: boolean;
     draft?: boolean;
     body?: string;
+    assets?: { name: string; state: string }[];
   }>,
 ) {
   httpsGetMock.mockImplementation((_options, callback) => {
@@ -36,7 +37,20 @@ function mockGithubReleases(
       setEncoding: vi.fn(),
       on: vi.fn((event, handler) => {
         if (event === "data") {
-          handler(JSON.stringify(releases));
+          handler(
+            JSON.stringify(
+              releases.map((release) => ({
+                assets: [
+                  "latest.yml",
+                  "latest-arm64.yml",
+                  "latest-mac.yml",
+                  "latest-linux.yml",
+                  "latest-linux-arm64.yml",
+                ].map((name) => ({ name, state: "uploaded" })),
+                ...release,
+              })),
+            ),
+          );
         }
         if (event === "end") {
           handler();
@@ -571,6 +585,44 @@ describe("Updater Service (Main Process)", () => {
       expect.objectContaining({ agent: { kind: "proxy-agent" } }),
       expect.any(Function),
     );
+  });
+
+  it("checks the stable successor when the newer Mac preview is manual-only", async () => {
+    Object.defineProperty(process, "platform", { value: "darwin" });
+    const manual = {
+      tag_name: "v0.6.4-beta.1",
+      prerelease: true,
+      draft: false,
+      assets: [{ name: "PromptHub-arm64.dmg", state: "uploaded" }],
+    };
+    mockGithubReleases([
+      manual,
+      {
+        tag_name: "v0.6.3",
+        prerelease: false,
+        draft: false,
+        assets: [{ name: "latest-mac.yml", state: "uploaded" }],
+      },
+    ]);
+    registerUpdaterIPC();
+    const check = vi
+      .mocked(ipcMain.handle)
+      .mock.calls.find(([name]) => name === "updater:check")![1];
+    await check({} as Electron.IpcMainInvokeEvent, {
+      channel: "preview",
+      source: "automatic",
+    });
+    expect(autoUpdater.setFeedURL).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url: "https://github.com/legeling/PromptHub/releases/download/v0.6.3",
+      }),
+    );
+    vi.mocked(autoUpdater.checkForUpdates).mockClear();
+    mockGithubReleases([manual]);
+    expect(
+      await check({} as Electron.IpcMainInvokeEvent, { channel: "preview" }),
+    ).toMatchObject({ success: false });
+    expect(autoUpdater.checkForUpdates).not.toHaveBeenCalled();
   });
 
   it("selects a newer stable release for preview users", async () => {

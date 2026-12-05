@@ -30,6 +30,7 @@ vi.mock("../../../src/main/services/upgrade-backup", () => ({
 }));
 
 import { registerUpdaterIPC } from "../../../src/main/updater";
+import { getUpdateManifestName } from "../../../src/main/updater-release-metadata";
 
 class MetadataResponse extends EventEmitter {
   setEncoding = vi.fn();
@@ -72,7 +73,12 @@ async function checkPreview(): Promise<unknown> {
 }
 
 const releaseBody = JSON.stringify([
-  { tag_name: "v9.0.0", draft: false, prerelease: false },
+  {
+    tag_name: "v9.0.0",
+    draft: false,
+    prerelease: false,
+    assets: [{ name: getUpdateManifestName(), state: "uploaded" }],
+  },
   { tag_name: "v2.0.0-beta.1", draft: true, prerelease: true },
   { tag_name: "v1.1.0-beta.2", draft: false, prerelease: true },
 ]);
@@ -172,7 +178,7 @@ describe("release acceptance: updater metadata at the registered IPC boundary", 
     expect(await checkPreview()).toEqual({
       success: false,
       error:
-        "Update check failed: No published release is currently available for preview updates.",
+        "Update check failed: No published release has an update manifest for this platform.",
     });
     expect(nativeUpdater.checkForUpdates).not.toHaveBeenCalled();
   });

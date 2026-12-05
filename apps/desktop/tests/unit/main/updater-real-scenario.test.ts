@@ -6,6 +6,7 @@ import { extractReleaseSection } from "../../../src/utils/release-notes";
 import { compareVersions } from "../../../src/utils/version";
 import {
   selectPreviewRelease,
+  getUpdateManifestName,
   resolveUpdateNotes,
 } from "../../../src/main/updater-release-metadata";
 
@@ -51,13 +52,22 @@ describe("release identity and update notes", () => {
   });
 
   it("chooses the highest published version, regardless of API ordering", () => {
+    const assets = [{ name: "latest-mac.yml", state: "uploaded" }];
     const candidates = [
-      { tag_name: "v0.6.0-beta.2", prerelease: true, draft: false },
-      { tag_name: "v0.6.0", prerelease: false, draft: false, body: "Stable" },
-      { tag_name: "v9.0.0", prerelease: false, draft: true },
-      { tag_name: "bad", prerelease: false, draft: false },
+      { tag_name: "v0.6.0-beta.2", prerelease: true, draft: false, assets },
+      {
+        tag_name: "v0.6.0",
+        prerelease: false,
+        draft: false,
+        assets,
+        body: "Stable",
+      },
+      { tag_name: "v9.0.0", prerelease: false, draft: true, assets },
+      { tag_name: "bad", prerelease: false, draft: false, assets },
     ];
-    expect(selectPreviewRelease(JSON.stringify(candidates))).toEqual({
+    expect(
+      selectPreviewRelease(JSON.stringify(candidates), "latest-mac.yml"),
+    ).toEqual({
       tagName: "v0.6.0",
       body: "Stable",
     });
@@ -65,13 +75,55 @@ describe("release identity and update notes", () => {
       tag_name: "v0.7.0-beta.1",
       prerelease: true,
       draft: false,
+      assets,
     });
-    expect(selectPreviewRelease(JSON.stringify(candidates))?.tagName).toBe(
-      "v0.7.0-beta.1",
-    );
-    expect(selectPreviewRelease("[]")).toBeNull();
-    expect(() => selectPreviewRelease("{}")).toThrow();
+    expect(
+      selectPreviewRelease(JSON.stringify(candidates), "latest-mac.yml")
+        ?.tagName,
+    ).toBe("v0.7.0-beta.1");
+    expect(selectPreviewRelease("[]", "latest-mac.yml")).toBeNull();
+    expect(() => selectPreviewRelease("{}", "latest-mac.yml")).toThrow();
   });
+
+  it("skips manual releases and requires the exact uploaded platform manifest", () => {
+    const manual = {
+      tag_name: "v0.6.4-beta.1",
+      draft: false,
+      prerelease: true,
+      assets: [
+        { name: "PromptHub-0.6.4-beta.1-arm64.dmg", state: "uploaded" },
+        { name: "latest-mac-arm64.yml", state: "uploaded" },
+        { name: "latest-mac.yml", state: "starter" },
+      ],
+    };
+    const stable = {
+      tag_name: "v0.6.3",
+      draft: false,
+      prerelease: false,
+      assets: [{ name: "latest-mac.yml", state: "uploaded" }],
+    };
+    expect(
+      selectPreviewRelease(JSON.stringify([manual, stable]), "latest-mac.yml")
+        ?.tagName,
+    ).toBe("v0.6.3");
+    expect(
+      selectPreviewRelease(JSON.stringify([manual]), "latest-mac.yml"),
+    ).toBeNull();
+  });
+
+  it.each([
+    ["darwin", "arm64", "latest-mac.yml"],
+    ["darwin", "x64", "latest-mac.yml"],
+    ["win32", "arm64", "latest-arm64.yml"],
+    ["win32", "x64", "latest.yml"],
+    ["linux", "x64", "latest-linux.yml"],
+    ["linux", "arm64", "latest-linux-arm64.yml"],
+  ] as const)(
+    "matches the provider manifest for %s/%s",
+    (platform, arch, name) => {
+      expect(getUpdateManifestName(platform, arch)).toBe(name);
+    },
+  );
 
   it.each([
     ["0.6.0", "0.6.0-beta.2", 1],

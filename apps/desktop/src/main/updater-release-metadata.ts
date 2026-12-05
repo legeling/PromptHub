@@ -7,8 +7,28 @@ export interface GithubReleaseMetadata {
   body?: string;
 }
 
+export function getGenericChannelName(
+  platform = process.platform,
+  arch = process.arch,
+): string | undefined {
+  return platform === "win32" && arch === "arm64" ? "latest-arm64" : undefined;
+}
+
+/** GenericProvider appends the platform suffix to the configured channel. */
+export function getUpdateManifestName(
+  platform = process.platform,
+  arch = process.arch,
+): string {
+  const channel = getGenericChannelName(platform, arch) ?? "latest";
+  if (platform === "darwin") return `${channel}-mac.yml`;
+  if (platform === "linux")
+    return `${channel}-linux${arch === "x64" ? "" : `-${arch}`}.yml`;
+  return `${channel}.yml`;
+}
+
 export function selectPreviewRelease(
   body: string,
+  manifestName: string,
 ): GithubReleaseMetadata | null {
   const releases: unknown = JSON.parse(body);
   if (!Array.isArray(releases)) {
@@ -22,7 +42,17 @@ export function selectPreviewRelease(
       release.draft !== false ||
       typeof release.prerelease !== "boolean" ||
       typeof release.tag_name !== "string" ||
-      !parseVersion(release.tag_name)
+      !parseVersion(release.tag_name) ||
+      !Array.isArray(release.assets) ||
+      !release.assets.some(
+        (asset: unknown) =>
+          typeof asset === "object" &&
+          asset !== null &&
+          "name" in asset &&
+          asset.name === manifestName &&
+          "state" in asset &&
+          asset.state === "uploaded",
+      )
     )
       continue;
     if (selected && compareVersions(release.tag_name, selected.tagName) <= 0)
