@@ -1,0 +1,481 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { IPC_CHANNELS } from "@prompthub/shared/constants";
+import type { Settings } from "@prompthub/shared/types";
+import { closeDatabase, initDatabase } from "@prompthub/db";
+
+const TEMP_DIR_PREFIX = "prompthub-agent-settings-ipc-";
+const INITIAL_CLAUDE_ROOT = "/tmp/claude-initial";
+const FIRST_CLAUDE_ROOT = "/tmp/claude-first";
+const SECOND_CLAUDE_ROOT = "/tmp/claude-second";
+const INVALID_SKILLS_RELATIVE_PATH = "../escape";
+const DISK_WRITE_ERROR_MESSAGE = "Simulated SQLite disk write failure";
+const FIRST_WRITE_ERROR_MESSAGE = "Simulated stale write failure";
+const SECOND_WRITE_ERROR_MESSAGE = "Simulated second write failure";
+
+const changeLanguageMock = vi.fn();
+
+vi.mock("../../../src/renderer/i18n", () => {
+  return {
+    __esModule: true,
+    default: {
+      language: "en",
+    },
+    changeLanguage: changeLanguageMock,
+  };
+});
+
+interface DeferredPromise {
+  promise: Promise<void>;
+  resolve: () => void;
+  reject: (error: Error) => void;
+}
+
+/**
+ * 创建可手动控制决议时机的延迟 Promise，用于验证并发提交顺序与等待边界。
+ *
+ * @returns {DeferredPromise} 包含 Promise 与 resolve/reject 触发器的对象
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function createDeferred(): DeferredPromise {
+  let resolvePromise!: () => void;
+  let rejectPromise!: (error: Error) => void;
+  const promise = new Promise<void>((resolve, reject) => {
+    resolvePromise = resolve;
+    rejectPromise = reject;
+  });
+
+  return {
+    promise,
+    resolve: resolvePromise,
+    reject: rejectPromise,
+  };
+}
+
+let originalSettingsBridge: typeof window.api.settings;
+
+describe("durable Agent root settings persistence", () => {
+  beforeEach(() => {
+    originalSettingsBridge = window.api.settings;
+    window.api.settings = {
+      ...originalSettingsBridge,
+    };
+    Reflect.deleteProperty(window.api.settings, "rendererPersistence");
+    changeLanguageMock.mockReset();
+    localStorage.clear();
+  });
+
+  afterEach(() => {
+    window.api.settings = originalSettingsBridge;
+    localStorage.clear();
+    vi.restoreAllMocks();
+  });
+
+  it("awaits main-process persistence and rolls back memory state on write failure", async () => {
+    vi.resetModules();
+    const pendingWrite = createDeferred();
+    const settingsSetMock = vi.fn().mockResolvedValue(undefined);
+    const loadFilesMock = vi.fn().mockResolvedValue(undefined);
+
+    vi.doMock("../../../src/renderer/stores/rules.store", () => {
+      return {
+        useRulesStore: {
+          getState: () => {
+            return {
+              loadFiles: loadFilesMock,
+            };
+          },
+        },
+      };
+    });
+
+    window.api = {
+      ...window.api,
+      settings: {
+        ...window.api.settings,
+        get: vi.fn().mockResolvedValue({
+          builtinAgentOverrides: {
+            claude: {
+              rootPath: INITIAL_CLAUDE_ROOT,
+            },
+          },
+        }),
+        set: settingsSetMock,
+      },
+    };
+
+    const { useSettingsStore } = await import(
+      "../../../src/renderer/stores/settings.store"
+    );
+    await Promise.resolve();
+    settingsSetMock.mockReset();
+    settingsSetMock.mockImplementationOnce(() => pendingWrite.promise);
+
+    useSettingsStore.setState({
+      builtinAgentOverrides: {
+        claude: {
+          rootPath: INITIAL_CLAUDE_ROOT,
+        },
+      },
+    });
+    const baselineTimestamp = useSettingsStore.getState().settingsUpdatedAt;
+
+    const writePromise = useSettingsStore
+      .getState()
+      .updateBuiltinAgentOverride("claude", {
+        rootPath: FIRST_CLAUDE_ROOT,
+      });
+
+    expect(writePromise).toBeInstanceOf(Promise);
+    expect(loadFilesMock).not.toHaveBeenCalled();
+
+    pendingWrite.reject(new Error(DISK_WRITE_ERROR_MESSAGE));
+
+    await expect(writePromise).rejects.toThrow(DISK_WRITE_ERROR_MESSAGE);
+    expect(useSettingsStore.getState().builtinAgentOverrides).toEqual({
+      claude: {
+        rootPath: INITIAL_CLAUDE_ROOT,
+      },
+    });
+    expect(useSettingsStore.getState().settingsUpdatedAt).toBe(
+      baselineTimestamp,
+    );
+    expect(loadFilesMock).not.toHaveBeenCalled();
+  });
+
+  it("atomically commits and rolls back Codex override and identity preferences together", async () => {
+    vi.resetModules();
+    const pendingWrite = createDeferred();
+    const settingsSetMock = vi.fn().mockResolvedValue(undefined);
+
+    window.api = {
+      ...window.api,
+      settings: {
+        ...window.api.settings,
+        get: vi.fn().mockResolvedValue({}),
+        set: settingsSetMock,
+      },
+    };
+
+    const { useSettingsStore } = await import(
+      "../../../src/renderer/stores/settings.store"
+    );
+    await Promise.resolve();
+    settingsSetMock.mockReset();
+    settingsSetMock.mockImplementationOnce(() => pendingWrite.promise);
+
+    useSettingsStore.setState({
+      builtinAgentOverrides: {},
+      agentIdentityPreferences: {
+        codex: {
+          name: "codex",
+          icon: "codex",
+        },
+      },
+    });
+
+    const writePromise = useSettingsStore
+      .getState()
+      .updateBuiltinAgentOverride(
+        "codex",
+        {
+          rootPath: FIRST_CLAUDE_ROOT,
+        },
+        {
+          codexIdentity: {
+            name: "chatgpt",
+            icon: "chatgpt",
+          },
+        },
+      );
+
+    expect(settingsSetMock).toHaveBeenCalledTimes(1);
+    expect(settingsSetMock).toHaveBeenCalledWith({
+      builtinAgentOverrides: {
+        codex: {
+          rootPath: FIRST_CLAUDE_ROOT,
+        },
+      },
+      agentIdentityPreferences: {
+        codex: {
+          name: "chatgpt",
+          icon: "chatgpt",
+        },
+      },
+    });
+
+    pendingWrite.reject(new Error(DISK_WRITE_ERROR_MESSAGE));
+
+    await expect(writePromise).rejects.toThrow(DISK_WRITE_ERROR_MESSAGE);
+    expect(useSettingsStore.getState().builtinAgentOverrides).toEqual({});
+    expect(useSettingsStore.getState().agentIdentityPreferences).toEqual({
+      codex: {
+        name: "codex",
+        icon: "codex",
+      },
+    });
+  });
+
+  it("prevents stale concurrent saves from clobbering newer confirmed state", async () => {
+    vi.resetModules();
+    const firstWrite = createDeferred();
+    const secondWrite = createDeferred();
+    const settingsSetMock = vi.fn().mockResolvedValue(undefined);
+
+    window.api = {
+      ...window.api,
+      settings: {
+        ...window.api.settings,
+        get: vi.fn().mockResolvedValue({}),
+        set: settingsSetMock,
+      },
+    };
+
+    const { useSettingsStore } = await import(
+      "../../../src/renderer/stores/settings.store"
+    );
+    await Promise.resolve();
+    settingsSetMock.mockReset();
+    settingsSetMock
+      .mockImplementationOnce(() => firstWrite.promise)
+      .mockImplementationOnce(() => secondWrite.promise);
+
+    useSettingsStore.setState({
+      builtinAgentOverrides: {
+        claude: {
+          rootPath: INITIAL_CLAUDE_ROOT,
+        },
+      },
+    });
+
+    const firstPromise = useSettingsStore
+      .getState()
+      .updateBuiltinAgentOverride("claude", {
+        rootPath: FIRST_CLAUDE_ROOT,
+      });
+    const secondPromise = useSettingsStore
+      .getState()
+      .updateBuiltinAgentOverride("claude", {
+        rootPath: SECOND_CLAUDE_ROOT,
+      });
+
+    secondWrite.resolve();
+    await secondPromise;
+
+    firstWrite.reject(new Error(FIRST_WRITE_ERROR_MESSAGE));
+    await expect(firstPromise).rejects.toThrow(FIRST_WRITE_ERROR_MESSAGE);
+
+    expect(useSettingsStore.getState().builtinAgentOverrides).toEqual({
+      claude: {
+        rootPath: SECOND_CLAUDE_ROOT,
+      },
+    });
+  });
+
+  it("rolls back a failing second save to the first confirmed persisted snapshot", async () => {
+    vi.resetModules();
+    const firstWrite = createDeferred();
+    const secondWrite = createDeferred();
+    const settingsSetMock = vi.fn().mockResolvedValue(undefined);
+
+    window.api = {
+      ...window.api,
+      settings: {
+        ...window.api.settings,
+        get: vi.fn().mockResolvedValue({}),
+        set: settingsSetMock,
+      },
+    };
+
+    const { useSettingsStore } = await import(
+      "../../../src/renderer/stores/settings.store"
+    );
+    await Promise.resolve();
+    settingsSetMock.mockReset();
+    settingsSetMock
+      .mockImplementationOnce(() => firstWrite.promise)
+      .mockImplementationOnce(() => secondWrite.promise);
+
+    useSettingsStore.setState({
+      builtinAgentOverrides: {
+        claude: {
+          rootPath: INITIAL_CLAUDE_ROOT,
+        },
+      },
+    });
+
+    const firstPromise = useSettingsStore
+      .getState()
+      .updateBuiltinAgentOverride("claude", {
+        rootPath: FIRST_CLAUDE_ROOT,
+      });
+    const secondPromise = useSettingsStore
+      .getState()
+      .updateBuiltinAgentOverride("claude", {
+        rootPath: SECOND_CLAUDE_ROOT,
+      });
+
+    firstWrite.resolve();
+    await firstPromise;
+
+    secondWrite.reject(new Error(SECOND_WRITE_ERROR_MESSAGE));
+    await expect(secondPromise).rejects.toThrow(SECOND_WRITE_ERROR_MESSAGE);
+
+    expect(useSettingsStore.getState().builtinAgentOverrides).toEqual({
+      claude: {
+        rootPath: FIRST_CLAUDE_ROOT,
+      },
+    });
+  });
+
+  it("rolls back custom Agent root mutations when main-process persistence rejects", async () => {
+    vi.resetModules();
+    const settingsSetMock = vi.fn().mockResolvedValue(undefined);
+
+    window.api = {
+      ...window.api,
+      settings: {
+        ...window.api.settings,
+        get: vi.fn().mockResolvedValue({}),
+        set: settingsSetMock,
+      },
+    };
+
+    const { useSettingsStore } = await import(
+      "../../../src/renderer/stores/settings.store"
+    );
+    await Promise.resolve();
+    settingsSetMock.mockReset();
+    settingsSetMock.mockRejectedValueOnce(new Error(DISK_WRITE_ERROR_MESSAGE));
+
+    useSettingsStore.setState({
+      customAgents: [
+        {
+          id: "agent-team",
+          name: "Team Agent",
+          rootPath: INITIAL_CLAUDE_ROOT,
+          enabled: true,
+        },
+      ],
+    });
+
+    await expect(
+      useSettingsStore.getState().updateCustomAgent("agent-team", {
+        rootPath: FIRST_CLAUDE_ROOT,
+      }),
+    ).rejects.toThrow(DISK_WRITE_ERROR_MESSAGE);
+
+    expect(useSettingsStore.getState().customAgents).toEqual([
+      {
+        id: "agent-team",
+        name: "Team Agent",
+        rootPath: INITIAL_CLAUDE_ROOT,
+        enabled: true,
+      },
+    ]);
+  });
+
+  it("persists valid overrides and rejects invalid paths through real main-process settings IPC", async () => {
+    vi.resetModules();
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), TEMP_DIR_PREFIX));
+    const database = initDatabase(path.join(tempDir, "prompthub.sqlite"));
+
+    const ipcHandlers = new Map<
+      string,
+      (_event: unknown, ...args: unknown[]) => Promise<unknown>
+    >();
+
+    vi.doMock("electron", () => {
+      return {
+        ipcMain: {
+          handle: vi.fn(
+            (
+              channel: string,
+              handler: (_event: unknown, ...args: unknown[]) => Promise<unknown>,
+            ) => {
+              ipcHandlers.set(channel, handler);
+            },
+          ),
+        },
+        safeStorage: {
+          isEncryptionAvailable: () => false,
+          encryptString: (value: string) => Buffer.from(value, "utf8"),
+          decryptString: (value: Buffer) => value.toString("utf8"),
+        },
+      };
+    });
+
+    vi.doMock("../../../src/main/services/network-proxy", () => {
+      return {
+        applyNetworkProxySettings: vi.fn().mockResolvedValue(undefined),
+      };
+    });
+
+    try {
+      const { createRendererPersistenceStore } = await import("@prompthub/core");
+      const { registerSettingsIPC } = await import(
+        "../../../src/main/ipc/settings.ipc"
+      );
+
+      const persistenceStore = createRendererPersistenceStore({
+        database,
+        rootPath: tempDir,
+        encryption: {
+          isEncryptionAvailable: () => false,
+          encryptString: (value: string) => Buffer.from(value, "utf8"),
+          decryptString: (value: Buffer) => value.toString("utf8"),
+        },
+      });
+
+      registerSettingsIPC(database, {
+        rendererPersistence: persistenceStore,
+      });
+
+      const getHandler = ipcHandlers.get(IPC_CHANNELS.SETTINGS_GET);
+      const setHandler = ipcHandlers.get(IPC_CHANNELS.SETTINGS_SET);
+      expect(getHandler).toBeDefined();
+      expect(setHandler).toBeDefined();
+
+      await setHandler!(null, {
+        builtinAgentOverrides: {
+          claude: {
+            rootPath: FIRST_CLAUDE_ROOT,
+          },
+        },
+      } satisfies Partial<Settings>);
+
+      const savedSnapshot = (await getHandler!(null)) as Settings;
+      expect(savedSnapshot.builtinAgentOverrides).toEqual({
+        claude: {
+          rootPath: FIRST_CLAUDE_ROOT,
+        },
+      });
+
+      await expect(
+        setHandler!(null, {
+          builtinAgentOverrides: {
+            claude: {
+              rootPath: SECOND_CLAUDE_ROOT,
+              skillsRelativePath: INVALID_SKILLS_RELATIVE_PATH,
+            },
+          },
+        } satisfies Partial<Settings>),
+      ).rejects.toThrow(/skillsRelativePath|relative/i);
+
+      const unchangedSnapshot = (await getHandler!(null)) as Settings;
+      expect(unchangedSnapshot.builtinAgentOverrides).toEqual({
+        claude: {
+          rootPath: FIRST_CLAUDE_ROOT,
+        },
+      });
+    } finally {
+      closeDatabase();
+      fs.rmSync(tempDir, {
+        recursive: true,
+        force: true,
+      });
+    }
+  });
+});

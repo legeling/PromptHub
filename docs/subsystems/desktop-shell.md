@@ -20,7 +20,7 @@
 | 托盘与快捷键 | `apps/desktop/src/main/tray-controller.ts`、`apps/desktop/src/main/tray-menu.ts`、`apps/desktop/src/main/shortcuts.ts`、`apps/desktop/src/main/menu.ts`、`apps/desktop/src/main/native-notifications.ts` | 系统托盘菜单、全局/本地快捷键、原生菜单与通知 |
 | 自动更新器 | `apps/desktop/src/main/updater.ts`、`apps/desktop/src/main/updater-release-metadata.ts`、`apps/desktop/src/renderer/components/UpdateDialog.tsx`、`apps/desktop/src/renderer/components/UpdateReleaseNotes.tsx` | `getGenericChannelName`、`getUpdateManifestName`、`selectPreviewRelease`、镜像切换、退出安装错误上报与更新弹窗 |
 | IPC 与 Preload 总线 | `apps/desktop/src/main/ipc/index.ts`、`apps/desktop/src/preload/index.ts`、`apps/desktop/src/preload/api/settings.ts` | IPC handler 统一注册与渲染层 `window.api` / `window.electron` 暴露 |
-| 设置状态与归一化 | `apps/desktop/src/renderer/stores/settings.store.ts`、`apps/desktop/src/renderer/stores/settings/settings-normalizers.ts`、`apps/desktop/src/renderer/stores/settings/settings-persistence.ts`、`apps/desktop/src/renderer/stores/settings/settings-defaults.ts`、`apps/desktop/src/renderer/stores/settings/settings-sync-actions.ts` | Zustand 设置 store、`merge`/`migrate` 共享归一化、设备专属字段过滤（如 `githubToken` 永不落 LocalStorage、`generationTransferApprovals` 不外传） |
+| 设置状态与归一化 | `apps/desktop/src/renderer/stores/settings.store.ts`、`apps/desktop/src/renderer/stores/settings/settings-normalizers.ts`、`apps/desktop/src/renderer/stores/settings/settings-persistence.ts`、`apps/desktop/src/renderer/stores/settings/settings-defaults.ts`、`apps/desktop/src/renderer/stores/settings/settings-sync-actions.ts`、`apps/desktop/src/renderer/stores/settings/settings-agent-actions.ts`、`apps/desktop/src/renderer/stores/settings/settings-agent-persistence.ts`、`apps/desktop/src/renderer/components/agent/AgentSettingsDialog.tsx` | Zustand 设置 store、`merge`/`migrate` 共享归一化、Agent 根目录耐久持久化提交与失败回滚控制器、设备专属字段过滤（如 `githubToken` 永不落 LocalStorage、`generationTransferApprovals` 不外传） |
 | 应用壳与多语言 | `apps/desktop/src/renderer/App.tsx`、`apps/desktop/src/renderer/components/ui/Modal.tsx`、`apps/desktop/src/renderer/components/ui/Toast.tsx`、`apps/desktop/src/renderer/i18n/locales/` | 路由外壳、弹窗遮罩交互隔离、Toast 层级与 7 语言文案（`zh`、`zh-TW`、`en`、`ja`、`de`、`es`、`fr`） |
 
 ---
@@ -49,7 +49,7 @@
 
 - **7 语言完整同步**：新增任何桌面 UI 文本必须同步补齐 `apps/desktop/src/renderer/i18n/locales/` 下全部 7 份 JSON，不可漏键。
 - **不篡改用户代理配置**：`network-proxy.ts` 仅在应用自身网络请求层按用户配置路由，严禁修改系统代理设置。
-- **已知收敛边界**：`apps/desktop/src/renderer/stores/settings/settings-agent-actions.ts` 的 Agent 根目录保存仍存在异步 `syncSettingsToMain` 遗留，全面收敛至主进程等待原子提交后关闭弹窗由既定架构演进项跟踪（见 ADR-20260820-001）。
+- **Agent 根目录耐久持久化契约**：`settings-agent-actions.ts` 中的 6 项 Agent 根目录写操作（`setCustomAgents`、`addCustomAgent`、`updateCustomAgent`、`removeCustomAgent`、`updateBuiltinAgentOverride`、`resetBuiltinAgentOverride`）经 `settings-agent-persistence.ts` 返回可 `await` 的 `Promise<void>`，严格等待主进程 `settings:set` 校验并原子落盘后才触发规则与 Agent 工作台刷新；其中 Codex 根目录覆盖与身份偏好在单次 `settings:set` 事务中原子提交。主进程持久化失败时，`settings-agent-persistence.ts` 按提交序号与已确认基线精准回滚内存态（不让旧请求覆盖较新状态），`AgentSettingsDialog.tsx` 保持弹窗打开、展示错误提示并保留用户编辑草稿供修正重试。其余非 Agent 设置向主进程原子提交的全面收敛仍按 [ADR-20260820-001](../adr/ADR-20260820-001-desktop-settings-authority.md) 持续推进。
 
 ---
 
@@ -58,10 +58,12 @@
 ```bash
 pnpm typecheck && pnpm typecheck:tests
 
-# 更新器、更新弹窗与设置水合单测
+# 更新器、更新弹窗与设置水合/耐久提交单测
 pnpm --dir apps/desktop exec vitest run \
   tests/unit/main/updater.test.ts \
   tests/unit/main/updater-real-scenario.test.ts \
   tests/unit/main/release-acceptance-desktop-release-updater-metadata.test.ts \
-  tests/unit/services/settings-snapshot.test.ts
+  tests/unit/services/settings-snapshot.test.ts \
+  tests/unit/stores/settings-agent-persistence.test.ts \
+  tests/unit/components/agent-settings-dialog.test.tsx
 ```

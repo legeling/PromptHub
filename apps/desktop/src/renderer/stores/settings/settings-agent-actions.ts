@@ -26,7 +26,13 @@ import {
   createProjectRecordId,
 } from "./settings-normalizers";
 import type { ProjectSkillImportPreferences } from "./settings-types";
+import {
+  createAgentSettingsPersistenceController,
+  type AgentSettingsPersistenceController,
+} from "./settings-agent-persistence";
 import { normalizeAgentIdentityPreferences } from "../../services/agent-identity";
+
+const CODEX_PLATFORM_ID = "codex";
 
 type AgentActionKey =
   | "setCustomAgents"
@@ -98,22 +104,29 @@ function validateCustomAgent(
   if (duplicate) throw new Error("Custom agent root path already exists");
 }
 
-function createAgentCollectionActions(context: SettingsActionContext) {
-  const { get, setTouched, syncSettingsToMainThenRefreshRules } = context;
+/**
+ * 创建自定义 Agent 列表的耐久写入动作组。
+ *
+ * @param {SettingsActionContext} context 设置 store 动作上下文
+ * @param {AgentSettingsPersistenceController} persistence 耐久持久化控制器
+ * @returns {SettingsActionGroup<"setCustomAgents" | "addCustomAgent">} 列表写入动作组
+ * @throws {Error} 校验失败或主进程持久化失败时抛出异常
+ */
+function createAgentCollectionActions(
+  context: SettingsActionContext,
+  persistence: AgentSettingsPersistenceController,
+) {
+  const { get } = context;
+
   return {
     setCustomAgents: (agents) => {
       const customAgents = normalizeCustomAgents(agents);
-      setTouched({
-        customAgents,
-      });
-      syncSettingsToMainThenRefreshRules({
-        customAgents,
-      });
+      return persistence.commitCustomAgents(customAgents);
     },
     addCustomAgent: (input) => {
       const agent = normalizeCustomAgentDraft(input);
       validateCustomAgent(context, agent);
-      get().setCustomAgents([agent, ...get().customAgents]);
+      return get().setCustomAgents([agent, ...get().customAgents]);
     },
   } satisfies SettingsActionGroup<"setCustomAgents" | "addCustomAgent">;
 }
@@ -144,29 +157,58 @@ function buildUpdatedCustomAgent(
   });
 }
 
+/**
+ * 创建自定义 Agent 更新与删除的耐久写入动作组。
+ *
+ * @param {SettingsActionContext} context 设置 store 动作上下文
+ * @returns {SettingsActionGroup<"updateCustomAgent" | "removeCustomAgent">} 更新与删除动作组
+ * @throws {Error} 校验失败或主进程持久化失败时抛出异常
+ */
 function createCustomAgentMutationActions(context: SettingsActionContext) {
   const { get } = context;
+
   return {
     updateCustomAgent: (agentId, updates) => {
       const agents = get().customAgents;
       const current = agents.find((agent) => agent.id === agentId);
-      if (!current) return;
+      if (!current) {
+        return Promise.resolve();
+      }
+
       const agent = buildUpdatedCustomAgent(current, updates);
       validateCustomAgent(context, agent, agentId);
-      get().setCustomAgents(
-        agents.map((item) => (item.id === agentId ? agent : item)),
-      );
+      const nextAgents = agents.map((item) => {
+        if (item.id === agentId) {
+          return agent;
+        }
+
+        return item;
+      });
+      return get().setCustomAgents(nextAgents);
     },
-    removeCustomAgent: (agentId) =>
-      get().setCustomAgents(
-        get().customAgents.filter((agent) => agent.id !== agentId),
-      ),
+    removeCustomAgent: (agentId) => {
+      const remainingAgents = get().customAgents.filter((agent) => {
+        return agent.id !== agentId;
+      });
+      return get().setCustomAgents(remainingAgents);
+    },
   } satisfies SettingsActionGroup<"updateCustomAgent" | "removeCustomAgent">;
 }
 
-function createCustomAgentActions(context: SettingsActionContext) {
+/**
+ * 组合全部自定义 Agent 耐久操作动作。
+ *
+ * @param {SettingsActionContext} context 设置 store 动作上下文
+ * @param {AgentSettingsPersistenceController} persistence 耐久持久化控制器
+ * @returns {SettingsActionGroup<"setCustomAgents" | "addCustomAgent" | "updateCustomAgent" | "removeCustomAgent">} 自定义 Agent 动作组
+ * @throws {Error} 子动作在校验或持久化失败时抛出异常
+ */
+function createCustomAgentActions(
+  context: SettingsActionContext,
+  persistence: AgentSettingsPersistenceController,
+) {
   return {
-    ...createAgentCollectionActions(context),
+    ...createAgentCollectionActions(context, persistence),
     ...createCustomAgentMutationActions(context),
   };
 }
@@ -342,33 +384,60 @@ function createProjectActions(context: SettingsActionContext) {
   };
 }
 
-function writeBuiltinOverrides(
+/**
+ * 创建内置 Agent 根目录覆盖的耐久写入与重置动作组。
+ *
+ * 当修改 Codex 且同时提供身份偏好时，通过同一次主进程 `settings:set` 原子事务提交两者，
+ * 避免路径与身份偏好拆分写入导致的部分成功撕裂。
+ *
+ * @param {SettingsActionContext} context 设置 store 动作上下文
+ * @param {AgentSettingsPersistenceController} persistence 耐久持久化控制器
+ * @returns {SettingsActionGroup<"updateBuiltinAgentOverride" | "resetBuiltinAgentOverride">} 内置覆盖动作组
+ * @throws {Error} 当主进程校验或持久化失败时抛出异常
+ */
+function createBuiltinOverrideActions(
   context: SettingsActionContext,
-  overrides: ReturnType<typeof normalizeBuiltinAgentOverrides>,
-): void {
-  context.setTouched({
-    builtinAgentOverrides: overrides,
-  });
-  context.syncSettingsToMainThenRefreshRules({
-    builtinAgentOverrides: overrides,
-  });
-}
-
-function createBuiltinOverrideActions(context: SettingsActionContext) {
+  persistence: AgentSettingsPersistenceController,
+) {
   const { get } = context;
+
   return {
-    updateBuiltinAgentOverride: (platformId, updates) =>
-      writeBuiltinOverrides(
-        context,
-        normalizeBuiltinAgentOverrides({
-          ...get().builtinAgentOverrides,
-          [platformId]: updates,
-        }),
-      ),
+    updateBuiltinAgentOverride: (platformId, updates, options) => {
+      const nextOverrides = normalizeBuiltinAgentOverrides({
+        ...get().builtinAgentOverrides,
+        [platformId]: updates,
+      });
+
+      if (
+        platformId === CODEX_PLATFORM_ID &&
+        options?.codexIdentity !== undefined
+      ) {
+        const currentCodex = normalizeAgentIdentityPreferences(
+          get().agentIdentityPreferences,
+        ).codex!;
+        const nextIdentityPreferences = normalizeAgentIdentityPreferences({
+          codex: {
+            ...currentCodex,
+            ...options.codexIdentity,
+          },
+        });
+
+        return persistence.commitBuiltinAgentOverrides(
+          nextOverrides,
+          nextIdentityPreferences,
+        );
+      }
+
+      return persistence.commitBuiltinAgentOverrides(nextOverrides);
+    },
     resetBuiltinAgentOverride: (platformId) => {
-      const next = { ...get().builtinAgentOverrides };
-      delete next[platformId];
-      writeBuiltinOverrides(context, normalizeBuiltinAgentOverrides(next));
+      const nextOverrides = {
+        ...get().builtinAgentOverrides,
+      };
+      delete nextOverrides[platformId];
+      return persistence.commitBuiltinAgentOverrides(
+        normalizeBuiltinAgentOverrides(nextOverrides),
+      );
     },
   } satisfies SettingsActionGroup<
     "updateBuiltinAgentOverride" | "resetBuiltinAgentOverride"
@@ -466,10 +535,21 @@ function createPlatformOrderActions(context: SettingsActionContext) {
   >;
 }
 
-function createPlatformActions(context: SettingsActionContext) {
+/**
+ * 组合平台身份、内置覆盖、可见性与排序相关动作。
+ *
+ * @param {SettingsActionContext} context 设置 store 动作上下文
+ * @param {AgentSettingsPersistenceController} persistence 耐久持久化控制器
+ * @returns 平台设置动作组
+ * @throws {Error} 子动作在校验或持久化失败时抛出异常
+ */
+function createPlatformActions(
+  context: SettingsActionContext,
+  persistence: AgentSettingsPersistenceController,
+) {
   return {
     ...createAgentIdentityActions(context),
-    ...createBuiltinOverrideActions(context),
+    ...createBuiltinOverrideActions(context, persistence),
     ...createPlatformTrackingActions(context),
     ...createPlatformOrderActions(context),
   };
@@ -557,13 +637,22 @@ function createSkillUpdateSettingsActions(context: SettingsActionContext) {
   >;
 }
 
+/**
+ * 创建全部 Agent、项目与平台设置动作，并为 Agent 根目录写操作注入耐久持久化控制器。
+ *
+ * @param {SettingsActionContext} context 设置 store 动作上下文
+ * @returns {SettingsActionGroup<AgentActionKey>} 完整的 Agent 设置动作组
+ * @throws {Error} 耐久写动作在校验或持久化失败时向上抛出异常
+ */
 export function createAgentSettingsActions(
   context: SettingsActionContext,
 ): SettingsActionGroup<AgentActionKey> {
+  const persistence = createAgentSettingsPersistenceController(context);
+
   return {
-    ...createCustomAgentActions(context),
+    ...createCustomAgentActions(context, persistence),
     ...createProjectActions(context),
-    ...createPlatformActions(context),
+    ...createPlatformActions(context, persistence),
     ...createSkillUpdateSettingsActions(context),
   };
 }

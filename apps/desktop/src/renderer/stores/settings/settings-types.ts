@@ -380,8 +380,8 @@ export interface SettingsState {
   setImageReverseAttachReferenceByDefault: (enabled: boolean) => void;
   addSourceHistory: (source: string) => void;
   applyTheme: () => void;
-  setCustomAgents: (agents: CustomAgentConfig[]) => void;
-  addCustomAgent: (input: { name: string; rootPath: string }) => void;
+  setCustomAgents: (agents: CustomAgentConfig[]) => Promise<void>;
+  addCustomAgent: (input: { name: string; rootPath: string }) => Promise<void>;
   updateCustomAgent: (
     agentId: string,
     updates: Partial<
@@ -399,8 +399,8 @@ export interface SettingsState {
         | "configRelativePaths"
       >
     >,
-  ) => void;
-  removeCustomAgent: (agentId: string) => void;
+  ) => Promise<void>;
+  removeCustomAgent: (agentId: string) => Promise<void>;
   setProjectSkillImportModePreference: (method: "copy" | "symlink") => void;
   setProjectSkillImportPreferences: (
     projectId: string,
@@ -425,8 +425,11 @@ export interface SettingsState {
   updateBuiltinAgentOverride: (
     platformId: string,
     updates: BuiltinAgentOverrideConfig,
-  ) => void;
-  resetBuiltinAgentOverride: (platformId: string) => void;
+    options?: {
+      codexIdentity?: Partial<AgentIdentityPreference>;
+    },
+  ) => Promise<void>;
+  resetBuiltinAgentOverride: (platformId: string) => Promise<void>;
   setCodexIdentityPreference: (
     updates: Partial<AgentIdentityPreference>,
   ) => void;

@@ -10,6 +10,7 @@ export interface SettingsActionContext {
   persistSettingsToMain: (settings: Partial<Settings>) => Promise<void>;
   syncSettingsToMain: (settings: Partial<Settings>) => Promise<void>;
   syncSettingsToMainThenRefreshRules: (settings: Partial<Settings>) => void;
+  refreshAfterAgentSettingsPersist: () => void;
 }
 
 export type ActionKeys = {

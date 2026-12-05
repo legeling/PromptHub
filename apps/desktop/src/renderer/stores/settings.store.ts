@@ -80,12 +80,20 @@ export type {
   TranslationMode,
 } from "./settings/settings-types";
 
+/**
+ * 将设置补丁耐久写入 Electron 主进程，并在桥接不可用或写入失败时显式拒绝。
+ *
+ * @param {Partial<Settings>} settings 待持久化的设置补丁
+ * @returns {Promise<void>} 主进程写入确认后的 Promise
+ * @throws {Error} 当设置桥接不可用或主进程写入失败时拒绝
+ */
 function persistSettingsToMain(settings: Partial<Settings>): Promise<void> {
   const setSettings = window.api?.settings?.set;
   if (typeof setSettings !== "function") {
     return Promise.reject(new Error("Settings persistence is unavailable"));
   }
-  return setSettings(settings).then(() => undefined);
+
+  return Promise.resolve(setSettings(settings)).then(() => undefined);
 }
 
 function syncSettingsToMain(settings: Partial<Settings>): Promise<void> {
@@ -110,10 +118,20 @@ function refreshLoadedAgentWorkspace(): void {
   });
 }
 
+/**
+ * 在 Agent 相关设置完成主进程持久化后，刷新规则与已加载的 Agent 工作台状态。
+ *
+ * @returns {void}
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function refreshAfterAgentSettingsPersist(): void {
+  refreshRulesWorkspace();
+  refreshLoadedAgentWorkspace();
+}
+
 function syncSettingsToMainThenRefreshRules(settings: Partial<Settings>): void {
   void syncSettingsToMain(settings).then(() => {
-    refreshRulesWorkspace();
-    refreshLoadedAgentWorkspace();
+    refreshAfterAgentSettingsPersist();
   });
 }
 
@@ -143,6 +161,7 @@ export const useSettingsStore = create<SettingsState>()(
         persistSettingsToMain,
         syncSettingsToMain,
         syncSettingsToMainThenRefreshRules,
+        refreshAfterAgentSettingsPersist,
       };
       return {
         ...createDefaultSettingsValues(),
