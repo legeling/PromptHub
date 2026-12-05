@@ -1,3 +1,5 @@
+import { approveGenerationTransfer } from "../../helpers/generation-transfer-approval";
+import { useSettingsStore } from "../../../src/renderer/stores/settings.store";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../../src/renderer/services/database-backup", () => ({
@@ -70,6 +72,16 @@ import { autoSync as autoSyncS3 } from "../../../src/renderer/services/s3-sync";
 describe("backup-orchestrator", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    const destination = {
+      selfHostedSyncUrl: "https://example.com",
+      selfHostedSyncUsername: "u",
+      selfHostedSyncPassword: "p",
+      selfHostedSyncEnabled: true,
+    };
+    useSettingsStore.setState({
+      ...destination,
+      ...approveGenerationTransfer("self-hosted", destination),
+    });
   });
 
   it("exports one full ZIP without a redundant safety snapshot and records the backup", async () => {
@@ -215,6 +227,45 @@ describe("backup-orchestrator", () => {
     );
     expect(result.success).toBe(true);
     expect(result.message).toBe("ok");
+  });
+
+  it.each([
+    { selfHostedSyncEnabled: false },
+    { generationTransferApprovals: {} },
+    { selfHostedSyncUrl: "https://another.example.com" },
+    { selfHostedSyncUsername: "another-owner" },
+    { generationTransferApprovals: { webdav: "other-destination" } },
+  ])(
+    "pauses automatic backup for a disabled or unapproved current destination",
+    async (change) => {
+      useSettingsStore.setState(change);
+      const settings = useSettingsStore.getState();
+      const result = await runSelfHostedAutoSync("startup", {
+        url: settings.selfHostedSyncUrl,
+        username: settings.selfHostedSyncUsername,
+        password: settings.selfHostedSyncPassword,
+      });
+      expect(result).toMatchObject({
+        success: false,
+        skipped: true,
+        localChanged: false,
+      });
+      expect(createSelfHostedRemoteBackup).not.toHaveBeenCalled();
+    },
+  );
+
+  it("drops a stale scheduled destination even with an approved current destination", async () => {
+    const result = await runSelfHostedAutoSync("interval", {
+      url: "https://old.example.com",
+      username: "u",
+      password: "p",
+    });
+    expect(result).toMatchObject({
+      success: false,
+      skipped: true,
+      localChanged: false,
+    });
+    expect(createSelfHostedRemoteBackup).not.toHaveBeenCalled();
   });
 
   it("uses immutable backup creation for self-hosted interval automation", async () => {

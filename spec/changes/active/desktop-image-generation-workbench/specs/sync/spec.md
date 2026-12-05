@@ -2,41 +2,27 @@
 
 ## Scope
 
-This delta defines the first-release exception to PromptHub's general `data/` sync
-boundary for the Desktop image-generation workbench. It does not change existing Prompt,
-Skill, Rule, MCP, Plugin, settings, or Prompt-referenced media sync behavior.
+The generation library is stored on the device. The transfer scope depends on the operation selected in Data Settings. The current contracts are [Unified full snapshot](../../../../../knowledge/behavior/data-recovery.md#unified-full-snapshot) and [Desktop synchronization](../../../../../knowledge/behavior/sync.md).
 
 ## MODIFIED Requirements
 
-### `FR-IGW-015`: Generated Assets Remain Device-Local
+### `FR-IGW-015`: Generation backup and sync scope
 
-Image-generation batches, attempts, output metadata, and original output files MUST NOT
-be included in WebDAV, S3, self-hosted, or PromptHub cloud upload payloads in the first
-release. Their presence under `data/` does not grant a sync provider permission to
-upload them.
+A full workspace backup includes generation batches, their saved prompt content and managed original images. Local and configured WebDAV, S3 and self-hosted full backups use the same snapshot. Restore must preserve batch identity, source relationships, favorites and original bytes.
 
-#### Scenario: Existing remote sync runs after a batch completes
+When the user enables WebDAV or S3 continuous sync with this scope disclosed, the generation records and managed originals participate in the existing resource merge protocol. A self-hosted desktop backup does not enable continuous sync. Generating an image does not publish it or activate a remote destination.
 
-Given a user has generated 100 local outputs
-And an existing remote sync provider is enabled
-When automatic or manual remote sync runs
-Then the provider payload contains no generation manifest or generated original
-And existing non-generation sync content is unchanged.
+#### Scenario: Backup or enable sync
+
+Show the configured destination and the included generation data before the first transfer. Distinguish a backup snapshot from ongoing automatic transfer of later changes. For an existing automatic configuration previously described as device-only, obtain the user's choice of the disclosed scope before the next automatic upload of generation data. A deferred choice must preserve the local library and remote history.
 
 #### Scenario: User adds one output to a Prompt
 
-Given a generated output exists only in the local workbench
-When the user explicitly adds that output to a Prompt
-Then the Prompt receives a normal Prompt media reference
-And only that Prompt-referenced media follows the existing Prompt sync contract
-And the source batch and its other outputs remain excluded.
+Adding an image to a Prompt creates the existing Prompt media reference. The copy action does not publish the batch or change backup or sync settings.
 
-### `NFR-IGW-SYNC-001`: No Accidental Directory Sweep
+### `NFR-IGW-SYNC-001`: Use the managed resource scope
 
-Remote payload construction MUST select supported records and Prompt-referenced media;
-it MUST NOT recursively upload `data/generations/` or the compatibility-only
-`data/assets/images/generated/` location. Tests MUST cover automatic sync, manual
-provider upload, legacy payload building, and incremental manifest building.
+Use the existing snapshot and sync resource inventories. Keep credentials, device bindings and regenerable thumbnail caches outside the transferred generation library. A selective export follows its selected scope. Verify with controlled destinations and separate receiver data, including unopened/disabled remote operations and an existing configuration awaiting its scope choice.
 
 ## Future Boundary
 

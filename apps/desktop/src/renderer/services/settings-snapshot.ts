@@ -114,6 +114,7 @@ export function getSettingsStateSnapshot(options?: {
 
   try {
     const filteredState = { ...state };
+    delete filteredState.generationTransferApprovals;
     for (const field of options?.excludeFields || []) {
       delete filteredState[field];
     }
@@ -137,6 +138,7 @@ export async function getCanonicalSettingsStateSnapshot(options?: {
   const canonical = await canonicalApi.get();
   if (!canonical?.settings) return undefined;
   const filteredState = { ...canonical.settings };
+  delete filteredState.generationTransferApprovals;
   for (const field of options?.excludeFields || []) delete filteredState[field];
   return {
     state: filteredState,
@@ -238,6 +240,12 @@ export async function restoreAiConfigSnapshot(
   }
 }
 
+function preserveTransferApprovals(next: Record<string, unknown>, current?: Record<string, unknown>) {
+  delete next.generationTransferApprovals;
+  if (current?.generationTransferApprovals !== undefined)
+    next.generationTransferApprovals = current.generationTransferApprovals;
+}
+
 export async function restoreSettingsStateSnapshot(
   snapshot: SettingsStateSnapshot | undefined,
   options?: { preserveLocalFields?: readonly string[] },
@@ -253,6 +261,7 @@ export async function restoreSettingsStateSnapshot(
         nextState[field] = current.settings[field];
       }
     }
+    preserveTransferApprovals(nextState, current?.settings);
     await canonicalApi.replaceSettings(nextState);
     return;
   }
@@ -269,6 +278,7 @@ export async function restoreSettingsStateSnapshot(
       }
     }
 
+    preserveTransferApprovals(nextState, currentState);
     localStorage.setItem(
       targetKey,
       JSON.stringify({

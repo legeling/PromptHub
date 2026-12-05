@@ -65,6 +65,13 @@ export async function runDesktopCausalSync(
     provider,
     resolution,
   });
+  if (result.status === "paused")
+    return {
+      success: false,
+      skipped: true,
+      localChanged: false,
+      message: i18n.t("settings.generationTransferPaused"),
+    };
   if (result.status === "conflict" || result.status === "baseline-required")
     presentSyncReview(provider, result);
   if (result.status === "committed") {

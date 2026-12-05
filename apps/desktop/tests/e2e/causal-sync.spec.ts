@@ -1,3 +1,4 @@
+import { approveGenerationTransfer } from "../helpers/generation-transfer-approval";
 import fs from "node:fs";
 import path from "node:path";
 import { test, expect } from "@playwright/test";
@@ -25,6 +26,7 @@ test("startup sync reviews a nonempty baseline and retains the chosen library ac
     webdavUrl: remote.url,
     webdavUsername: "fixture",
     webdavPassword: "fixture",
+    ...approveGenerationTransfer("webdav", { webdavUrl: remote.url, webdavUsername: "fixture" }),
     webdavSyncOnStartup: true,
     webdavSyncOnStartupDelay: 0,
     webdavAutoSyncInterval: 0,

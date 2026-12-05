@@ -1,3 +1,4 @@
+import { generationTransferApproved } from "@prompthub/shared/utils/generation-transfer-scope";
 import crypto from "node:crypto";
 import type { DatabaseAdapter } from "@prompthub/db";
 import type {
@@ -100,8 +101,17 @@ export class DesktopCausalSyncService {
     request: DesktopCausalSyncRequest,
     context: DesktopCausalSyncContext,
   ): Promise<DesktopCausalSyncResult> {
-    const settings = context.settings.read(),
-      remote = transport(request.provider, settings);
+    const settings = context.settings.read();
+    const enabledKey =
+      request.provider === "webdav" ? "webdavEnabled" : "s3StorageEnabled";
+    if (
+      settings.syncProvider !== request.provider ||
+      settings[enabledKey] !== true ||
+      !generationTransferApproved(request.provider, settings)
+    ) {
+      return Promise.resolve({ status: "paused" });
+    }
+    const remote = transport(request.provider, settings);
     const targetId = crypto
       .createHash("sha256")
       .update(JSON.stringify(remote.identity))

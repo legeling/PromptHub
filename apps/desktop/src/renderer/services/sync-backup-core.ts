@@ -52,6 +52,7 @@ export type {
 } from "./sync-backup-publication";
 
 export interface SyncResult {
+  skipped?: boolean;
   snapshotCounts?: Record<string, number>;
   success: boolean;
   message: string;

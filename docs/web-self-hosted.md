@@ -62,6 +62,10 @@ capture. Compatible application versions may differ; the importer validates the
 archive, database and layout versions and migrates older data before replacement.
 Automatic tasks upload only and never pull, merge, or replace local data.
 
+PromptHub Desktop includes desktop generation batches, saved prompt text and original images in full backups to a local ZIP, WebDAV, S3 or this server. For automatic transfers, Desktop asks you to confirm the destination and scope. Existing automatic setups wait for confirmation before sending, including when you change the destination. Deferring keeps your local library and existing backups.
+
+The self-hosted browser workspace has a separate manual backup under **Settings → Data**. Export saves a JSON file with the prompts, versions and attachments visible to your account and its workspace settings. To import a workspace file, select it and confirm the upload. Use Desktop to restore a full desktop snapshot, including its image generation library.
+
 ## Backup And Legacy Sync Contract
 
 Live automatic sync selects one of `webdav` or `s3`. Self-hosted Web backup is

@@ -105,7 +105,7 @@ async function runWebDAVSaveSync(): Promise<void> {
 
   try {
     const result = await runWebDAVAutoSync(buildWebDAVUploadInput());
-    if (!result.success) {
+    if (!result.success && !result.skipped) {
       console.warn("[WebDAV save sync] Upload failed:", result.message);
     }
   } catch (error) {
@@ -129,7 +129,7 @@ async function runS3SaveSync(): Promise<void> {
 
   try {
     const result = await runS3AutoSync(buildS3UploadInput());
-    if (!result.success) {
+    if (!result.success && !result.skipped) {
       console.warn("[S3 save sync] Upload failed:", result.message);
     }
   } catch (error) {

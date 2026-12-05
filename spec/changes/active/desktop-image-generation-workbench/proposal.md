@@ -106,9 +106,7 @@ PromptHub 已经支持 image Prompt、参考图、图片生成模型配置和单
   快照和生成资产，除非用户另行显式删除批次或输出。
 - 首版单批上限为 100 张，提供 1 / 4 / 8 / 16 / 32 常用选项和 1..100 自定义值。
 - 首版一个批次只使用一个模型；跨模型尝试通过复制批次并切换模型完成。
-- 首版生图批次、执行记录和生成原图是设备本地资产，不进入 WebDAV、S3、
-  self-hosted 或 PromptHub 云端上传 payload。未来会员云空间必须在独立 change 中定义
-  entitlement、配额、用户显式选择、删除和恢复语义。
+- 生图批次、提示内容与托管原图纳入完整工作区备份及用户启用的 WebDAV/S3 持续同步。目的地、旧配置及会员云边界见[当前传输范围](specs/sync/spec.md)。
 
 ## Product Decisions Pending Confirmation
 

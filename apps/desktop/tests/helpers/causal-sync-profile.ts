@@ -1,3 +1,4 @@
+import { approveGenerationTransfer } from "./generation-transfer-approval";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -56,6 +57,9 @@ export function syncProfile(
   });
   settings.patchSettings({
     language: "en",
+    syncProvider: provider,
+    webdavEnabled: provider === "webdav",
+    s3StorageEnabled: provider === "s3",
     webdavUrl: endpoint,
     webdavUsername: "fixture",
     webdavPassword: "fixture",
@@ -68,6 +72,7 @@ export function syncProfile(
     [`${provider}EncryptionEnabled`]: encrypted,
     [`${provider}EncryptionPassword`]: "fixture-encryption-password",
   });
+  settings.patchSettings(approveGenerationTransfer(provider, settings.read()));
   migrateRendererAuxiliaryState(database, rootPath);
   const mcp = new CoreMcpLibraryService({
     database,

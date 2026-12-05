@@ -84,6 +84,7 @@ export interface DesktopCausalSyncRequest {
 
 export type DesktopCausalSyncResult =
   | CausalSyncReview
+  | { status: "paused" }
   | { status: "committed"; localChanged: boolean; cleanupPending: boolean }
   | { status: "unsupported"; reason: string }
   | { status: "review-changed" | "local-changed" | "remote-changed" | "uncertain" }

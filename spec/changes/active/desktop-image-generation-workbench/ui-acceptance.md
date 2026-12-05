@@ -147,17 +147,13 @@ is supplementary; icons and text communicate every non-success state.
 - Reduced/off motion settings use existing PromptHub motion tokens and never remove
   state feedback.
 
-## Destructive And Local-Only Copy
+## Backup, sync and deletion copy
 
-- Prompt deletion confirmation states that generated work remains local and keeps its
-  historical Prompt snapshot.
-- Batch/output deletion confirmation names exact item count and never implies cloud
-  deletion because no cloud copy exists in the first release.
-- Workbench and Data Settings disclose that generation assets stay on this device and
-  are excluded from remote sync.
-- “添加到 Prompt” explains that the selected image becomes normal Prompt media; it does
-  not upload the rest of the batch.
-- Future membership/cloud controls are absent, not disabled placeholders.
+- The workbench explains on-device storage and the separate Data Settings controls for remote backup and continuous sync.
+- Before a remote backup, name the destination and state that the snapshot contains generation prompts, batches and original images. Before enabling continuous sync, explain that later changes can transfer automatically.
+- Existing automatic configurations follow the scope-choice requirement in [the sync contract](specs/sync/spec.md).
+- Prompt deletion preserves independent generation outputs. Batch/output deletion identifies the affected items and distinguishes the current library, synced deletions and retained backup snapshots.
+- Adding an output to a Prompt creates a Prompt media reference. Member cloud storage remains outside this release.
 
 ## Required Component/E2E Scenarios
 
@@ -170,7 +166,7 @@ is supplementary; icons and text communicate every non-success state.
 6. Restart with completed and running slots; verify successful assets and interrupted
    recovery actions.
 7. Delete the source Prompt; verify workbench images remain and live link is detached.
-8. Add one output to a Prompt; verify only that Prompt media enters existing sync input.
+8. Add one output to a Prompt; verify the Prompt media reference and unchanged backup/sync configuration.
 9. Exercise `1440x900`, `1100x700` and `800x600` without overlap, clipped controls or
    horizontal page scrolling.
 10. Exercise keyboard-only selection, detail, retry, favorite, export and delete flows.

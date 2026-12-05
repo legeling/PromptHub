@@ -1,3 +1,4 @@
+import { approveGenerationTransfer } from "../helpers/generation-transfer-approval";
 import { expect, test } from "@playwright/test";
 import rootPackage from "../../../../package.json";
 import { nativeWindowTestTag } from "./helpers/electron-launch-options";
@@ -150,6 +151,7 @@ test.describe("E2E: desktop self-hosted sync", () => {
         selfHostedSyncUrl: server.baseUrl,
         selfHostedSyncUsername: server.username,
         selfHostedSyncPassword: server.password,
+        ...approveGenerationTransfer("self-hosted", { selfHostedSyncUrl: server.baseUrl, selfHostedSyncUsername: server.username }),
         selfHostedSyncOnStartup: true,
         selfHostedSyncOnStartupDelay: 0,
       });

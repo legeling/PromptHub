@@ -459,5 +459,10 @@ describe("WebDAV Service", () => {
       expect(backup.restoreFromBackup).not.toHaveBeenCalled();
       expect(backup.exportDatabase).not.toHaveBeenCalled();
     });
+
+    it("classifies a held causal transfer as skipped without a local change", async () => {
+      window.electron = { ...window.electron, causalSync: vi.fn().mockResolvedValue({ status: "paused" }) };
+      expect(await autoSync(mockConfig)).toMatchObject({ success: false, skipped: true, localChanged: false });
+    });
   });
 });

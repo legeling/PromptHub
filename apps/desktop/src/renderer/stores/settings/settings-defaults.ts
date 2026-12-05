@@ -111,6 +111,7 @@ function createDefaultWorkspaceValues() {
     promptTagCatalog: [],
     language: normalizeLanguage(i18n.language),
     dataPath: "",
+    generationTransferApprovals: {},
     syncProvider: "manual",
     autoCheckUpdate: true,
     useUpdateMirror: false,

@@ -211,6 +211,8 @@ snapshots remain the rollback source.
 #### Unified full snapshot
 
 2026-10-26 确认：全量备份、全量导出和全量导入以同一份完整数据快照为单位。
+桌面生图批次、保存的提示内容与托管原图均在该范围内。本地写入所选 ZIP，远端写入用户配置的 WebDAV、S3 或自托管桌面快照目标。[自动传输和自托管 Web 工作区导出](sync.md#2-desktop-and-web-relationship)各有独立入口。
+
 新增功能、业务表、字段或托管文件后，不得要求逐个修改本地、远程和恢复端的字段清单
 才能保全数据。结构化数据的所有权沿用
 [FR-FOUNDATION-003](../../changes/active/foundation-integrity-redesign/specs/foundation/spec.md#fr-foundation-003-data-ownership-and-invariants)。

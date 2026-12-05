@@ -10,8 +10,10 @@ import { DatabaseAdapter } from "@prompthub/db";
 import { CoreSettingsStore } from "@prompthub/core/settings-store";
 import { resetRuntimePaths } from "@prompthub/core/runtime-paths";
 import { createDesktopSyncWorkspace } from "@prompthub/core/causal-sync/desktop-workspace";
+import type { DesktopCausalSyncContext } from "../../src/main/services/causal-sync-service";
 import { registerCausalSyncIPC } from "../../src/main/ipc/causal-sync.ipc";
 import { seedSyncProfile, syncProfile } from "../helpers/causal-sync-profile";
+import { approveGenerationTransfer } from "../helpers/generation-transfer-approval";
 import "../../src/preload";
 
 const bridge = vi.hoisted(() => ({
@@ -45,10 +47,11 @@ vi.mock("electron", () => ({
 let server: http.Server,
   endpoint: string,
   root: string,
-  current: ReturnType<typeof syncProfile>;
+  current: DesktopCausalSyncContext;
 const profiles: ReturnType<typeof syncProfile>[] = [],
   objects = new Map<string, { data: string; etag: string }>();
 let ignoreConditions = false;
+let requestCount = 0;
 async function serve(
   request: http.IncomingMessage,
   response: http.ServerResponse,
@@ -96,10 +99,12 @@ beforeEach(async () => {
     fs.mkdtempSync(path.join(os.tmpdir(), "ph-causal-entry-")),
   );
   objects.clear();
+  requestCount = 0;
   ignoreConditions = false;
   bridge.handlers.clear();
   vi.stubEnv("PROMPTHUB_E2E", "0");
   server = http.createServer((req, res) => {
+    requestCount++;
     void serve(req, res).catch(() => res.writeHead(500).end());
   });
   server.listen(0, "127.0.0.1");
@@ -131,7 +136,7 @@ function device(name: string, provider: "webdav" | "s3", encrypted = false) {
   return value;
 }
 function run(
-  profile: ReturnType<typeof syncProfile>,
+  profile: DesktopCausalSyncContext,
   provider: "webdav" | "s3",
   resolution?: CausalSyncResolution,
 ) {
@@ -243,3 +248,91 @@ it("rejects malformed IPC and targets that ignore conditions without replacing l
     false,
   );
 });
+
+it.each(["webdav", "s3"] as const)(
+  "holds %s without contacting either destination or removing local originals until the current target is approved",
+  async (provider) => {
+    const a = device("source", provider);
+    seedSyncProfile(a);
+    const local = a.workspace.capture();
+    const enabled =
+      provider === "webdav" ? "webdavEnabled" : "s3StorageEnabled";
+    const endpointKey = provider === "webdav" ? "webdavUrl" : "s3Endpoint";
+    const other = provider === "webdav" ? "s3" : "webdav";
+    const approved = approveGenerationTransfer(provider, a.settings.read());
+    for (const patch of [
+      { generationTransferApprovals: {} },
+      approveGenerationTransfer(other, a.settings.read()),
+      { ...approved, [enabled]: false },
+      { [enabled]: true, syncProvider: other },
+      { syncProvider: provider, [endpointKey]: endpoint + "/changed" },
+    ]) {
+      a.settings.patchSettings(patch);
+      expect(await run(a, provider)).toEqual({ status: "paused" });
+      expect(requestCount).toBe(0);
+      expect(a.workspace.capture()).toEqual(local);
+    }
+    // Reopen the actual database and settings vault before attempting the new target.
+    a.database.close();
+    profiles.splice(profiles.indexOf(a), 1);
+    const database = new DatabaseAdapter(
+      path.join(a.rootPath, "profile.sqlite"),
+    );
+    try {
+      const settings = new CoreSettingsStore({
+        database,
+        rootPath: a.rootPath,
+        masterKeyStore: a.masterKeyStore,
+      });
+      const reopened = { rootPath: a.rootPath, database, settings };
+      expect(await run(reopened, provider)).toEqual({ status: "paused" });
+      expect(requestCount).toBe(0);
+      settings.patchSettings(
+        approveGenerationTransfer(provider, settings.read()),
+      );
+    } finally {
+      database.close();
+    }
+    // Explicit consent must also survive a cold open of the profile.
+    const approvedDatabase = new DatabaseAdapter(
+      path.join(a.rootPath, "profile.sqlite"),
+    );
+    try {
+      const settings = new CoreSettingsStore({
+        database: approvedDatabase,
+        rootPath: a.rootPath,
+        masterKeyStore: a.masterKeyStore,
+      });
+      const reopened = {
+        database: approvedDatabase,
+        rootPath: a.rootPath,
+        settings,
+      };
+      expect(await run(reopened, provider)).toMatchObject({
+        status: "committed",
+      });
+      expect(requestCount).toBeGreaterThan(0);
+      expect(
+        [...objects.keys()].some(
+          (key) => key.includes("/changed/") && key.endsWith("/head.json"),
+        ),
+      ).toBe(true);
+
+      const publishedObjects = structuredClone([...objects.entries()]);
+      const requestsAfterCommit = requestCount;
+      const workspace = createDesktopSyncWorkspace(
+        approvedDatabase,
+        a.rootPath,
+        settings,
+      );
+      const localAfterCommit = workspace.capture();
+      settings.patchSettings({ generationTransferApprovals: {} });
+      expect(await run(reopened, provider)).toEqual({ status: "paused" });
+      expect(requestCount).toBe(requestsAfterCommit);
+      expect([...objects.entries()]).toEqual(publishedObjects);
+      expect(workspace.capture()).toEqual(localAfterCommit);
+    } finally {
+      approvedDatabase.close();
+    }
+  },
+);

@@ -64,6 +64,7 @@ export const APP_SETTING_KEYS = new Set([
 ]);
 
 export const SYNC_SETTING_KEYS = new Set([
+  "generationTransferApprovals",
   "webdavEnabled",
   "webdavUrl",
   "webdavAutoSync",

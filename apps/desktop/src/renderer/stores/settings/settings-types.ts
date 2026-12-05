@@ -1,3 +1,4 @@
+import type { GenerationTransferApprovals, GenerationTransferProvider } from "@prompthub/shared/utils/generation-transfer-scope";
 import type {
   AgentIdentityPreference,
   AgentIdentityPreferences,
@@ -205,6 +206,7 @@ export interface SettingsState {
   s3IncrementalSync: boolean;
   s3EncryptionEnabled: boolean;
   s3EncryptionPassword: string;
+  generationTransferApprovals: GenerationTransferApprovals;
   syncProvider: SyncProviderKind;
   autoCheckUpdate: boolean;
   useUpdateMirror: boolean;
@@ -338,6 +340,7 @@ export interface SettingsState {
   setS3IncrementalSync: (enabled: boolean) => void;
   setS3EncryptionEnabled: (enabled: boolean) => void;
   setS3EncryptionPassword: (password: string) => void;
+  setGenerationTransferApproval: (provider: GenerationTransferProvider, token: string | null) => void;
   setSyncProvider: (provider: SyncProviderKind) => void;
   setAutoCheckUpdate: (enabled: boolean) => void;
   setUseUpdateMirror: (enabled: boolean) => void;

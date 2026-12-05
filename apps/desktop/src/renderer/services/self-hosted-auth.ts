@@ -1,3 +1,6 @@
+import { normalizePromptHubWebBaseUrl } from "@prompthub/shared/utils/self-hosted-url";
+export { normalizePromptHubWebBaseUrl };
+
 interface CaptchaEnvelope {
   data: {
     captchaId: string;
@@ -6,7 +9,6 @@ interface CaptchaEnvelope {
   };
 }
 
-const API_PATH_SUFFIX_PATTERN = /^(.*)\/api(?:\/.*)?$/;
 const CAPTCHA_REQUEST_TIMEOUT_MS = 15_000;
 
 export class PromptHubCaptchaAuthBoundaryError extends Error {
@@ -22,27 +24,6 @@ export function isPromptHubCaptchaAuthBoundaryError(
   error: unknown,
 ): error is PromptHubCaptchaAuthBoundaryError {
   return error instanceof PromptHubCaptchaAuthBoundaryError;
-}
-
-export function normalizePromptHubWebBaseUrl(url: string): string {
-  const trimmed = url.trim().replace(/\/+$/, "");
-  if (!trimmed) {
-    return trimmed;
-  }
-
-  try {
-    const parsed = new URL(trimmed);
-    parsed.hash = "";
-    parsed.search = "";
-
-    const pathname = parsed.pathname.replace(/\/+$/, "");
-    const apiPathMatch = pathname.match(API_PATH_SUFFIX_PATTERN);
-    parsed.pathname = apiPathMatch ? apiPathMatch[1] || "/" : pathname || "/";
-
-    return parsed.toString().replace(/\/+$/, "");
-  } catch {
-    return trimmed.replace(/\/api(?:\/.*)?$/, "");
-  }
 }
 
 const CAPTCHA_PATH_SIGNATURE_TO_CHAR: Record<string, string> = {

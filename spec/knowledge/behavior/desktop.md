@@ -251,6 +251,7 @@ pnpm --dir packages/shared exec node --experimental-strip-types --test tests/age
 - Prompt 详情的大图预览必须按 `Prompt.images` 的既有顺序连续浏览：从被点击图片
   开始，多图时显示有界的上一张/下一张控制、当前位置，并支持左右方向键；单图或
   不属于已保存图片集合的临时 AI 图片不显示画廊控制。
+- 生图工作台限桌面。工作台和设置在传输前说明所选目的地及生图资料范围，见[备份与同步](sync.md#2-desktop-and-web-relationship)。
 - 进入生图工作台时必须默认收起 Prompts 二级侧栏，但顶栏侧栏按钮仍可在当前工作台
   会话内临时展开或收起；该临时状态不得覆盖普通 Prompt 页面持久化的侧栏偏好。
 

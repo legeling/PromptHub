@@ -1,3 +1,4 @@
+import { approveGenerationTransfer } from "../helpers/generation-transfer-approval";
 import fs from "fs";
 import os from "os";
 import path from "path";
@@ -282,6 +283,7 @@ test.describe("E2E: Skill smoke", () => {
           webdavUrl: remote.url,
           webdavUsername: "e2e-user",
           webdavPassword: "e2e-pass",
+          ...approveGenerationTransfer("webdav", { webdavUrl: remote.url, webdavUsername: "e2e-user" }),
           webdavSyncOnStartup: true,
           webdavSyncOnStartupDelay: 1,
           webdavAutoSyncInterval: 0,

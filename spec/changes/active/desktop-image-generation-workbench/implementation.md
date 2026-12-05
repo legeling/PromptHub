@@ -9,7 +9,7 @@ Desktop
 in progress. The first Desktop slice exists; broader performance, recovery and release acceptance remain open.
 
 - Production implementation: first Desktop vertical slice implemented; broader
-  performance, backup/recovery, sync exclusion, and release-harness work remains.
+  performance and release-harness work remains. Verified backup and sync entry points are recorded in [the task log](tasks.md).
 
 ## Current-State Findings
 
@@ -94,8 +94,7 @@ remain active independently of the completed #248 fix.
   capped at 100 outputs, and one batch uses one model.
 - Data-layout review corrected the draft boundary: generation manifests and originals
   live under `data/` as filesystem truth; SQLite remains a rebuildable index.
-- Sync decision recorded: generation records and originals remain device-local and are
-  excluded from every remote payload in the first release.
+- Generation records and originals are saved on the device. The [transfer contract](specs/sync/spec.md) defines which backups and enabled sync destinations receive them.
 - Desktop 已有 image Prompt、参考图、image-generation route 和多个图片模型 adapter。
 - Prompt AI 测试当前以单张结果为主，测试抽屉持有临时生成状态。
 - 生成图片可以下载或添加回 Prompt，但没有独立的持久批次、attempt、output 和
@@ -205,13 +204,12 @@ remain active independently of the completed #248 fix.
   - output lifetime after Prompt deletion;
   - 100-output batch maximum;
   - one model per batch in the first release.
-  - generation records and originals are local-only in the first release.
+  - full backups preserve generation records and originals at the selected destination.
 - Navigation reference:
   - `spec/changes/archive/2026/08/2026-08-18-app-shell-left-rail/` remains unchanged because no global item
     is added.
 - Sync reference:
-  - `spec/changes/active/web-sync-contract-completion/` continues its existing supported
-    payload contract and excludes this feature's local-only directories.
+  - `spec/changes/active/web-sync-contract-completion/` covers the Web workspace. Desktop snapshot and continuous-sync scope follows the [generation transfer contract](specs/sync/spec.md).
 - Detailed plan artifacts:
   - `data-contract.md`
   - `orchestration.md`
@@ -222,13 +220,13 @@ remain active independently of the completed #248 fix.
 
 ## Converge
 
-- Stable workflow/knowledge/rules synced: no; active delta is not implemented.
+- Stable backup, sync and Desktop behavior documents cover the agreed generation transfer scope.
 - Issues/releases/ADRs/indexes synced: pending.
 - Final change destination: remain active until implementation and convergence.
 
 ## Synced Docs
 
-- None yet. Stable documents remain the description of currently shipped behavior.
+- See [Data recovery](../../../knowledge/behavior/data-recovery.md#unified-full-snapshot), [Desktop synchronization](../../../knowledge/behavior/sync.md) and [the self-hosted guide](../../../../docs/web-self-hosted.md#desktop-backup-source).
 
 ## Desktop-Native Layout Batch (2026-07-22, `FR-IGW-016`, `DES-IGW-010`, `T-IGW-016`)
 
@@ -260,7 +258,7 @@ remain active independently of the completed #248 fix.
 
 - Add a deterministic populated-generation fixture and capture gallery, selection, and
   failure states at the accepted concept viewport.
-- Complete stress, backup/recovery, remote-payload exclusion, coverage, and release
+- Complete outstanding stress, backup/recovery, automatic-transfer, coverage, and release
   harness verification before convergence.
 
 ## Explicit Reference Selection Follow-Up (2026-08-03, `T-IGW-020`)

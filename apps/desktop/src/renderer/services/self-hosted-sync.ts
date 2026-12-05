@@ -437,6 +437,7 @@ async function openCompatibleBackupSession(config: SelfHostedSyncConfig) {
 }
 
 const REMOTE_BACKUP_LOCAL_ONLY_SETTINGS_FIELDS = new Set([
+  "generationTransferApprovals",
   "webdavUsername",
   "webdavPassword",
   "webdavEncryptionPassword",
@@ -535,9 +536,8 @@ function mergeDesktopSettingsForRestore(
   const nextState: Record<string, unknown> = { ...remoteSettings.state };
 
   for (const field of REMOTE_BACKUP_LOCAL_ONLY_SETTINGS_FIELDS) {
-    if (localState[field] !== undefined) {
-      nextState[field] = localState[field];
-    }
+    delete nextState[field];
+    if (localState[field] !== undefined) nextState[field] = localState[field];
   }
   for (const field of ["aiProviders", "aiModels"] as const) {
     if (nextState[field] !== undefined) {

@@ -1,3 +1,6 @@
+import i18n from "i18next";
+import { generationTransferApproved } from "@prompthub/shared/utils/generation-transfer-scope";
+import { useSettingsStore } from "../stores/settings.store";
 import { downloadSelectiveExport } from "./database-backup";
 import {
   autoSync,
@@ -200,7 +203,24 @@ export async function runSelfHostedAutoSync(
   config: SelfHostedSyncConfig,
 ): Promise<SelfHostedAutoSyncResult> {
   try {
-    const summary = await createSelfHostedRemoteBackup(config);
+    const settings = useSettingsStore.getState();
+    if (
+      settings.selfHostedSyncEnabled !== true ||
+      settings.selfHostedSyncUrl !== config.url ||
+      settings.selfHostedSyncUsername !== config.username ||
+      !generationTransferApproved("self-hosted", settings)
+    ) {
+      return {
+        success: false,
+        skipped: true,
+        localChanged: false,
+        message: i18n.t("settings.generationTransferPaused"),
+      };
+    }
+    const summary = await createSelfHostedRemoteBackup({
+      ...config,
+      password: settings.selfHostedSyncPassword,
+    });
 
     return {
       success: true,

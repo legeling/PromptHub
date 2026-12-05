@@ -10,10 +10,7 @@ rebuild descriptions below are not current runtime instructions. Batch deletion
 (#248) uses the existing SQLite-receipt publication transaction, not a new tombstone
 schema. Current shared types are in `packages/shared/types/image-generation.ts`.
 
-- Phase: plan
-- Source of truth: filesystem under `data/`
-- SQLite role: rebuildable query and recovery index
-- Remote sync: excluded in the first release
+Current transfer scope is defined by the [generation backup and sync contract](specs/sync/spec.md). The layout below documents the original migration input.
 
 ## Ownership And Layout
 
@@ -206,19 +203,11 @@ the index dirty and schedules rebuild; it does not delete a durable manifest-own
 - Orphan files not referenced by a valid manifest are never deleted automatically.
   Diagnostics can list them for later explicit cleanup.
 
-## Local Backup And Remote Exclusion
+<a id="local-backup-and-remote-exclusion"></a>
 
-- Data-layout migration and pre-upgrade filesystem snapshots preserve both generation
-  directories.
-- Workbench batch export copies selected originals plus a provenance manifest to a
-  user-selected local directory. It never mutates the library.
-- Existing renderer-built `.phub.gz`/JSON database backups are not silently enlarged
-  with hundreds of base64 images. The data settings UI and workbench must state that the
-  generation library is device-local and should be protected through data-directory
-  backup or batch export.
-- WebDAV, S3, self-hosted and PromptHub cloud payload builders exclude
-  `data/generations/` and the legacy `data/assets/images/generated/` location. Future
-  member cloud storage is a separate versioned contract.
+## Generation backup and transfer
+
+Local migration and pre-upgrade snapshots preserve the generation library. Batch export copies selected originals and provenance to the user's chosen directory. Full workspace backup includes generation records and managed originals for local and remote destinations. Continuous transfer uses the enabled WebDAV/S3 resource inventory. Credentials, device bindings and regenerable caches remain local. The [current transfer scope and disclosure requirements](specs/sync/spec.md) supersede the original device-only restriction for those two operations.
 
 ## Typed Desktop Contract
 
@@ -244,6 +233,5 @@ ownership. Renderer input never supplies a destination path or durable relative 
 - Existing users receive empty generation directories and index tables; no Prompt media
   field changes and no existing image is reclassified.
 - Removing the feature leaves self-describing local manifests and originals untouched.
-- Downgrade builds ignore the new directories because remote sync collects only
-  Prompt-referenced media.
+- For a downgrade, retain the pre-upgrade snapshot. Older clients may only restore the formats and managed resources supported by that version.
 - A migration failure does not block existing Prompt, AI testing or media behavior.

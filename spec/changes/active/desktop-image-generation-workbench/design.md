@@ -173,14 +173,7 @@ rename 到 generated asset 路径 -> 原子更新 batch manifest -> 在单个 SQ
 
 ## `DES-IGW-009`: Backup, Sync And Web Capability Boundary
 
-generation manifest 与生成原图属于设备本地真相源。首版远端 payload builders 必须
-显式排除 `data/generations/` 和旧版 `data/assets/images/generated/`：WebDAV、S3、
-self-hosted 和 PromptHub 云端都不得上传批次记录或生成原图。现有同步只收集 Prompt
-记录直接引用的媒体，generated 子目录也不得被通用 image listing 意外扫入。
-
-用户执行“添加到 Prompt”时，系统为该 Prompt 创建普通媒体引用；该被 Prompt 引用的
-媒体副本或稳定资产随后遵循现有 Prompt 备份/同步合同，但工作台原始输出仍保持本地。
-批次导出是用户控制的本地文件复制，不属于云上传。
+生成记录与原图在本机持久化。全量快照按统一备份约定收集托管数据；WebDAV/S3 持续同步按资源清单合并变更。用户主动添加到 Prompt 的图片走普通附件路径。工作台批次导出写入所选本地目录。操作前说明目的地、提示内容和原图范围，既有自动配置的处理沿用[生图传输合同](specs/sync/spec.md)。
 
 应用升级、数据目录迁移和同设备恢复不得删除本地 generation 目录。未来会员云空间
 属于独立产品合同，必须新增 entitlement、配额预检、用户显式选择、上传状态、远端
@@ -329,10 +322,7 @@ Batch implements `FR-IGW-019` with one workbench-local coordination boundary.
 - `TEST-IGW-008`: Desktop UI operation/E2E verifies generation progress, live result
   insertion, filtering, multi-select, favorite, cancellation, retry, detail, export,
   empty/error/interrupted states and narrow/wide layouts.
-- `TEST-IGW-009`: migration, local preservation, remote payload exclusion and Web
-  capability contract tests prove existing users upgrade safely, WebDAV/S3/self-hosted
-  uploads contain no generation records or originals, and unsupported Web surfaces do
-  not fabricate success.
+- `TEST-IGW-009`: verify migration, full backup restoration, enabled/disabled continuous sync, existing configuration scope disclosure and Web capability according to [the sync delta](specs/sync/spec.md).
 - `TEST-IGW-010`: Desktop component and visual regression tests prove rail-only Prompt
   navigation in generation mode, the focused review stage, thumbnail focus switching,
   the default-collapsed settings/history drawer, `More` and right-click image actions,
@@ -363,14 +353,10 @@ Batch implements `FR-IGW-019` with one workbench-local coordination boundary.
   graph; no global left-rail item.
 - Confirmed product decisions: independent asset lifetime, 100-output batch maximum,
   one model per batch and duplicate-to-switch behavior.
-- Resolved sync conflict: the user explicitly confirmed a first-release local-only
-  exception for generation records and originals. Future opt-in member cloud storage is
-  a separate change.
+- The original device-only exception is superseded for full backup and enabled WebDAV/S3 sync by the [current transfer scope](specs/sync/spec.md). Hosted member storage remains a separate change.
 - Detailed contract coverage: data, orchestration and UI acceptance artifacts complete.
 - Active change conflict check: `app-shell-left-rail` is unaffected because no global
-  item is added; `web-sync-contract-completion` continues to transport its existing
-  supported domains and must not begin collecting the explicitly local generation
-  directories.
+  item is added; `web-sync-contract-completion` uses the destination and capability boundaries in the current sync contract.
 - Analyze gate: **passed** for documentation and implementation planning. Production
   implementation remains separately gated by test-first tasks.
 

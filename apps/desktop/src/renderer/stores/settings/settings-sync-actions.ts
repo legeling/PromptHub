@@ -43,6 +43,7 @@ type SyncActionKey =
   | "setS3IncrementalSync"
   | "setS3EncryptionEnabled"
   | "setS3EncryptionPassword"
+  | "setGenerationTransferApproval"
   | "setSyncProvider";
 
 function syncProviderToMain(
@@ -219,12 +220,18 @@ function createS3ConfigurationActions(context: SettingsActionContext) {
 function createSyncProviderAction(context: SettingsActionContext) {
   const { get, setTouched } = context;
   return {
+    setGenerationTransferApproval: (provider, token) => {
+      const approvals = { ...get().generationTransferApprovals };
+      if (token === null) delete approvals[provider];
+      else approvals[provider] = token;
+      setTouched({ generationTransferApprovals: approvals });
+    },
     setSyncProvider: (provider) => {
       const syncProvider = clampSyncProvider(provider, get());
       setTouched({ syncProvider });
       syncProviderToMain(context, syncProvider);
     },
-  } satisfies SettingsActionGroup<"setSyncProvider">;
+  } satisfies SettingsActionGroup<"setSyncProvider" | "setGenerationTransferApproval">;
 }
 
 export function createSyncSettingsActions(

@@ -22,6 +22,17 @@ describe("settings-snapshot", () => {
     window.api.settings.rendererPersistence = originalPersistence;
   });
 
+  it("keeps the device's transfer choice when exporting or importing settings", async () => {
+    const remote = { state: { generationTransferApprovals: { webdav: "foreign" } } };
+    await restoreSettingsStateSnapshot(remote);
+    expect(JSON.parse(localStorage.getItem(PRIMARY_SETTINGS_KEY)!).state).not.toHaveProperty("generationTransferApprovals");
+    const local = { generationTransferApprovals: { s3: "local" } };
+    localStorage.setItem(PRIMARY_SETTINGS_KEY, JSON.stringify({ state: local }));
+    expect(getSettingsStateSnapshot()?.state).not.toHaveProperty("generationTransferApprovals");
+    await restoreSettingsStateSnapshot(remote);
+    expect(JSON.parse(localStorage.getItem(PRIMARY_SETTINGS_KEY)!).state).toEqual(local);
+  });
+
   it("removes model api keys from AI snapshots while preserving root config when requested", () => {
     localStorage.setItem(
       PRIMARY_SETTINGS_KEY,
@@ -223,6 +234,7 @@ describe("settings-snapshot", () => {
         get: vi.fn(async () => ({
           settings: {
             language: "zh",
+            generationTransferApprovals: { webdav: "local" },
             webdavPassword: "local-secret",
             aiProviders: [{ id: "p1", apiKey: "provider-secret" }],
           },
@@ -247,7 +259,7 @@ describe("settings-snapshot", () => {
     });
 
     await restoreSettingsStateSnapshot(
-      { state: { language: "en", webdavPassword: "remote-secret" } },
+      { state: { language: "en", webdavPassword: "remote-secret", generationTransferApprovals: { s3: "foreign" } } },
       { preserveLocalFields: ["webdavPassword"] },
     );
     await restoreAiConfigSnapshot({
@@ -256,6 +268,7 @@ describe("settings-snapshot", () => {
 
     expect(replaceSettings).toHaveBeenNthCalledWith(1, {
       language: "en",
+      generationTransferApprovals: { webdav: "local" },
       webdavPassword: "local-secret",
     });
     expect(replaceSettings).toHaveBeenNthCalledWith(

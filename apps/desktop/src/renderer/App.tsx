@@ -730,11 +730,12 @@ function App() {
         });
 
         if (!result.success) {
-          console.error(`⚠️ ${reason} sync failed:`, result.message);
+          if (!result.skipped)
+            console.error(`⚠️ ${reason} sync failed:`, result.message);
           await recordAutoSyncHistory({
             provider: "webdav",
             reason,
-            status: "failed",
+            status: result.skipped ? "skipped" : "failed",
             startedAt,
             message: result.message,
             localChanged: result.localChanged,
@@ -860,11 +861,12 @@ function App() {
         });
 
         if (!result.success) {
-          console.error(`⚠️ S3 ${reason} sync failed:`, result.message);
+          if (!result.skipped)
+            console.error(`⚠️ S3 ${reason} sync failed:`, result.message);
           await recordAutoSyncHistory({
             provider: "s3",
             reason,
-            status: "failed",
+            status: result.skipped ? "skipped" : "failed",
             startedAt,
             message: result.message,
             localChanged: result.localChanged,
@@ -939,10 +941,8 @@ function App() {
 
         if (!result.success) {
           const status = result.skipped ? "skipped" : "failed";
-          console.error(
-            `⚠️ self-hosted ${reason} backup ${status}:`,
-            result.message,
-          );
+          if (!result.skipped)
+            console.error(`⚠️ self-hosted ${reason} backup failed:`, result.message);
           await recordAutoSyncHistory({
             provider: "self-hosted",
             reason,
