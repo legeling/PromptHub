@@ -18,6 +18,36 @@ describe("prompt CLI commands", () => {
     }
   });
 
+  it("finds Han title prefixes while preserving literal terms and tag filters", async () => {
+    const args = [...withDataDir(makeTempRoot(tempDirs)), "prompt"];
+    const early = "灯具盘点早班";
+    const late = "灯具盘点晚班";
+    for (const [title, body, tag] of [
+      [early, "检修 当日 记录", "早班"],
+      [late, "检修 夜间 记录", "晚班"],
+      ["其他清单", "灯具盘点备用", "其他"],
+      ["其他班次", "库存盘点", "其他"],
+    ]) {
+      const result = await execCli([...args, "create", "--title", title, "--user-prompt", body, "--tags", tag]);
+      expect(result.exitCode).toBe(0);
+    }
+
+    async function titles(...filters: string[]) {
+      const result = await execCli([...args, "search", ...filters]);
+      expect(result.exitCode).toBe(0);
+      return result.json.map((prompt: { title: string }) => prompt.title).sort();
+    }
+
+    expect(await titles("灯具盘点")).toEqual([early, late]);
+    expect(await titles("灯具盘点", "--tags", "晚班")).toEqual([late]);
+    expect(await titles(late)).toEqual([late]);
+    expect(await titles("--tags", "晚班")).toEqual([late]);
+    expect(await titles("记录 灯具盘点 夜间")).toEqual([late]);
+    expect(await titles("检修 记录")).toEqual([early, late]);
+    expect(await titles("库存盘点")).toEqual(["其他班次"]);
+    expect(await titles('灯具盘点" OR 其他班次')).toEqual([]);
+  });
+
   it("normalizes CSV tags by trimming whitespace and dropping empty items", async () => {
     const root = makeTempRoot(tempDirs);
 

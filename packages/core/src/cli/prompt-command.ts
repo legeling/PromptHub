@@ -274,7 +274,10 @@ export async function handlePromptCommand(
   }
 
   if (action === "search") {
-    const prompts = promptDb.search(resolvePromptSearchArgs(args.slice(1)));
+    const prompts = promptDb.search({
+      ...resolvePromptSearchArgs(args.slice(1)),
+      matchHanTitlePrefix: true,
+    });
     emitSuccess(context, prompts, promptTableRows(prompts));
     return;
   }

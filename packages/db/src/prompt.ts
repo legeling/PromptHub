@@ -24,12 +24,20 @@ import type {
  * exact adjacency. Returns null when nothing searchable remains, letting
  * the caller skip keyword filtering entirely.
  */
-export function buildFtsPhraseQuery(keyword: string): string | null {
+export function buildFtsPhraseQuery(keyword: string, matchHanTitlePrefix = false): string | null {
   const phrases = keyword
     .trim()
     .split(/\s+/)
     .filter((term) => term.replace(/"/g, "") !== "")
-    .map((term) => `"${term.replace(/"/g, '""')}"`);
+    .map((term) => {
+      const literal = `"${term.replace(/"/g, '""')}"`;
+      // The default tokenizer keeps adjacent Han characters in a single token.
+      // Expand plain terms only, at the start of the title. Keep punctuation literal.
+      if (matchHanTitlePrefix && /\p{Script=Han}/u.test(term) && /^[\p{L}\p{N}]+$/u.test(term)) {
+        return `(${literal} OR title : ^ ${literal}*)`;
+      }
+      return literal;
+    });
 
   if (phrases.length === 0) {
     return null;
@@ -493,7 +501,7 @@ export class PromptDB {
    * Search Prompts
    * 搜索 Prompt
    */
-  search(query: SearchQuery): Prompt[] {
+  search(query: SearchQuery & { matchHanTitlePrefix?: boolean }): Prompt[] {
     let sql = "SELECT * FROM prompts WHERE 1=1";
     const params: Array<string | number> = [];
 
@@ -501,7 +509,7 @@ export class PromptDB {
       // Per-term quoted phrases joined with AND: multi-word terms no longer
       // have to be adjacent (v0.6.2), while every term keeps the FTS5
       // double-quote escaping that neutralizes operator characters.
-      const ftsQuery = buildFtsPhraseQuery(query.keyword);
+      const ftsQuery = buildFtsPhraseQuery(query.keyword, query.matchHanTitlePrefix);
       if (ftsQuery !== null) {
         sql +=
           " AND rowid IN (SELECT rowid FROM prompts_fts WHERE prompts_fts MATCH ?)";
