@@ -16,11 +16,13 @@ function choiceLabel(choice: AgentIdentityChoice): string {
 interface CodexIdentityFieldsProps {
   value: AgentIdentityPreference;
   onChange: (value: AgentIdentityPreference) => void;
+  disabled?: boolean;
 }
 
 export function CodexIdentityFields({
   value,
   onChange,
+  disabled = false,
 }: CodexIdentityFieldsProps) {
   const { t } = useTranslation();
 
@@ -49,13 +51,14 @@ export function CodexIdentityFields({
                 <button
                   key={choice}
                   type="button"
+                  disabled={disabled}
                   aria-label={t(
                     `settings.codexIdentityUse${label}Name`,
                     `Use ${label} name`,
                   )}
                   aria-pressed={selected}
                   onClick={() => onChange({ ...value, name: choice })}
-                  className={`relative flex h-12 items-center justify-center rounded-md border px-8 text-sm font-semibold outline-none transition-colors focus-visible:ring-2 focus-visible:ring-primary/40 ${
+                  className={`relative flex h-12 items-center justify-center rounded-md border px-8 text-sm font-semibold outline-none transition-colors focus-visible:ring-2 focus-visible:ring-primary/40 disabled:cursor-not-allowed disabled:opacity-50 ${
                     selected
                       ? "border-primary bg-primary text-primary-foreground shadow-sm shadow-primary/20"
                       : "border-transparent text-muted-foreground hover:bg-background/80 hover:text-foreground"
@@ -90,13 +93,14 @@ export function CodexIdentityFields({
                 <button
                   key={choice}
                   type="button"
+                  disabled={disabled}
                   aria-label={t(
                     `settings.codexIdentityUse${label}Icon`,
                     `Use ${label} icon`,
                   )}
                   aria-pressed={selected}
                   onClick={() => onChange({ ...value, icon: choice })}
-                  className={`relative flex h-12 items-center justify-center gap-2 rounded-md border px-8 text-sm font-semibold outline-none transition-colors focus-visible:ring-2 focus-visible:ring-primary/40 ${
+                  className={`relative flex h-12 items-center justify-center gap-2 rounded-md border px-8 text-sm font-semibold outline-none transition-colors focus-visible:ring-2 focus-visible:ring-primary/40 disabled:cursor-not-allowed disabled:opacity-50 ${
                     selected
                       ? "border-primary bg-primary text-primary-foreground shadow-sm shadow-primary/20"
                       : "border-transparent text-muted-foreground hover:bg-background/80 hover:text-foreground"

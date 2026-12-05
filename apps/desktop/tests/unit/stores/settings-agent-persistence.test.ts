@@ -10,10 +10,14 @@ const TEMP_DIR_PREFIX = "prompthub-agent-settings-ipc-";
 const INITIAL_CLAUDE_ROOT = "/tmp/claude-initial";
 const FIRST_CLAUDE_ROOT = "/tmp/claude-first";
 const SECOND_CLAUDE_ROOT = "/tmp/claude-second";
+const THIRD_CLAUDE_ROOT = "/tmp/claude-third";
+const INITIAL_CUSTOM_ROOT = "/tmp/custom-initial";
+const UPDATED_CUSTOM_ROOT = "/tmp/custom-updated";
 const INVALID_SKILLS_RELATIVE_PATH = "../escape";
 const DISK_WRITE_ERROR_MESSAGE = "Simulated SQLite disk write failure";
 const FIRST_WRITE_ERROR_MESSAGE = "Simulated stale write failure";
 const SECOND_WRITE_ERROR_MESSAGE = "Simulated second write failure";
+const THIRD_WRITE_ERROR_MESSAGE = "Simulated third write failure";
 
 const changeLanguageMock = vi.fn();
 
@@ -111,6 +115,7 @@ describe("durable Agent root settings persistence", () => {
     );
     await Promise.resolve();
     settingsSetMock.mockReset();
+    settingsSetMock.mockResolvedValue(undefined);
     settingsSetMock.mockImplementationOnce(() => pendingWrite.promise);
 
     useSettingsStore.setState({
@@ -164,6 +169,7 @@ describe("durable Agent root settings persistence", () => {
     );
     await Promise.resolve();
     settingsSetMock.mockReset();
+    settingsSetMock.mockResolvedValue(undefined);
     settingsSetMock.mockImplementationOnce(() => pendingWrite.promise);
 
     useSettingsStore.setState({
@@ -238,6 +244,7 @@ describe("durable Agent root settings persistence", () => {
     );
     await Promise.resolve();
     settingsSetMock.mockReset();
+    settingsSetMock.mockResolvedValue(undefined);
     settingsSetMock
       .mockImplementationOnce(() => firstWrite.promise)
       .mockImplementationOnce(() => secondWrite.promise);
@@ -294,6 +301,7 @@ describe("durable Agent root settings persistence", () => {
     );
     await Promise.resolve();
     settingsSetMock.mockReset();
+    settingsSetMock.mockResolvedValue(undefined);
     settingsSetMock
       .mockImplementationOnce(() => firstWrite.promise)
       .mockImplementationOnce(() => secondWrite.promise);
@@ -348,6 +356,7 @@ describe("durable Agent root settings persistence", () => {
     );
     await Promise.resolve();
     settingsSetMock.mockReset();
+    settingsSetMock.mockResolvedValue(undefined);
     settingsSetMock.mockRejectedValueOnce(new Error(DISK_WRITE_ERROR_MESSAGE));
 
     useSettingsStore.setState({
@@ -375,6 +384,225 @@ describe("durable Agent root settings persistence", () => {
         enabled: true,
       },
     ]);
+  });
+
+  const crossFieldCompletionOrders: Array<{
+    label: string;
+    firstField: "custom" | "builtin";
+    customOutcome: "resolve" | "reject";
+    builtinOutcome: "resolve" | "reject";
+  }> = [
+    {
+      label: "custom resolves first, builtin rejects second",
+      firstField: "custom",
+      customOutcome: "resolve",
+      builtinOutcome: "reject",
+    },
+    {
+      label: "custom rejects first, builtin resolves second",
+      firstField: "custom",
+      customOutcome: "reject",
+      builtinOutcome: "resolve",
+    },
+    {
+      label: "builtin resolves first, custom rejects second",
+      firstField: "builtin",
+      customOutcome: "reject",
+      builtinOutcome: "resolve",
+    },
+    {
+      label: "builtin rejects first, custom resolves second",
+      firstField: "builtin",
+      customOutcome: "resolve",
+      builtinOutcome: "reject",
+    },
+  ];
+
+  for (const scenario of crossFieldCompletionOrders) {
+    it(`isolates cross-field concurrent rollback when ${scenario.label}`, async () => {
+      vi.resetModules();
+      const customWrite = createDeferred();
+      const builtinWrite = createDeferred();
+      const settingsSetMock = vi.fn().mockResolvedValue(undefined);
+
+      window.api = {
+        ...window.api,
+        settings: {
+          ...window.api.settings,
+          get: vi.fn().mockResolvedValue({}),
+          set: settingsSetMock,
+        },
+      };
+
+      const { useSettingsStore } = await import(
+        "../../../src/renderer/stores/settings.store"
+      );
+      await Promise.resolve();
+      settingsSetMock.mockReset();
+    settingsSetMock.mockResolvedValue(undefined);
+      settingsSetMock
+        .mockImplementationOnce(() => customWrite.promise)
+        .mockImplementationOnce(() => builtinWrite.promise);
+
+      useSettingsStore.setState({
+        customAgents: [
+          {
+            id: "agent-team",
+            name: "Team Agent",
+            rootPath: INITIAL_CUSTOM_ROOT,
+            enabled: true,
+          },
+        ],
+        builtinAgentOverrides: {
+          claude: {
+            rootPath: INITIAL_CLAUDE_ROOT,
+          },
+        },
+      });
+
+      const customPromise = useSettingsStore
+        .getState()
+        .updateCustomAgent("agent-team", {
+          rootPath: UPDATED_CUSTOM_ROOT,
+        });
+      const builtinPromise = useSettingsStore
+        .getState()
+        .updateBuiltinAgentOverride("claude", {
+          rootPath: FIRST_CLAUDE_ROOT,
+        });
+
+      const settleCustom = async () => {
+        if (scenario.customOutcome === "resolve") {
+          customWrite.resolve();
+          await customPromise;
+          return;
+        }
+
+        customWrite.reject(new Error(FIRST_WRITE_ERROR_MESSAGE));
+        await expect(customPromise).rejects.toThrow(FIRST_WRITE_ERROR_MESSAGE);
+      };
+
+      const settleBuiltin = async () => {
+        if (scenario.builtinOutcome === "resolve") {
+          builtinWrite.resolve();
+          await builtinPromise;
+          return;
+        }
+
+        builtinWrite.reject(new Error(SECOND_WRITE_ERROR_MESSAGE));
+        await expect(builtinPromise).rejects.toThrow(
+          SECOND_WRITE_ERROR_MESSAGE,
+        );
+      };
+
+      if (scenario.firstField === "custom") {
+        await settleCustom();
+        await settleBuiltin();
+      } else {
+        await settleBuiltin();
+        await settleCustom();
+      }
+
+      let expectedCustomRoot = INITIAL_CUSTOM_ROOT;
+      if (scenario.customOutcome === "resolve") {
+        expectedCustomRoot = UPDATED_CUSTOM_ROOT;
+      }
+
+      let expectedBuiltinRoot = INITIAL_CLAUDE_ROOT;
+      if (scenario.builtinOutcome === "resolve") {
+        expectedBuiltinRoot = FIRST_CLAUDE_ROOT;
+      }
+
+      expect(useSettingsStore.getState().customAgents).toEqual([
+        {
+          id: "agent-team",
+          name: "Team Agent",
+          rootPath: expectedCustomRoot,
+          enabled: true,
+        },
+      ]);
+      expect(useSettingsStore.getState().builtinAgentOverrides).toEqual({
+        claude: {
+          rootPath: expectedBuiltinRoot,
+        },
+      });
+    });
+  }
+
+  it("retains the confirmed baseline for a failing third save while a stale first save is still in flight", async () => {
+    vi.resetModules();
+    const firstWrite = createDeferred();
+    const secondWrite = createDeferred();
+    const thirdWrite = createDeferred();
+    const settingsSetMock = vi.fn().mockResolvedValue(undefined);
+
+    window.api = {
+      ...window.api,
+      settings: {
+        ...window.api.settings,
+        get: vi.fn().mockResolvedValue({}),
+        set: settingsSetMock,
+      },
+    };
+
+    const { useSettingsStore } = await import(
+      "../../../src/renderer/stores/settings.store"
+    );
+    await Promise.resolve();
+    settingsSetMock.mockReset();
+    settingsSetMock.mockResolvedValue(undefined);
+    settingsSetMock
+      .mockImplementationOnce(() => firstWrite.promise)
+      .mockImplementationOnce(() => secondWrite.promise)
+      .mockImplementationOnce(() => thirdWrite.promise);
+
+    useSettingsStore.setState({
+      builtinAgentOverrides: {
+        claude: {
+          rootPath: INITIAL_CLAUDE_ROOT,
+        },
+      },
+    });
+
+    const firstPromise = useSettingsStore
+      .getState()
+      .updateBuiltinAgentOverride("claude", {
+        rootPath: FIRST_CLAUDE_ROOT,
+      });
+    const secondPromise = useSettingsStore
+      .getState()
+      .updateBuiltinAgentOverride("claude", {
+        rootPath: SECOND_CLAUDE_ROOT,
+      });
+
+    // 第 2 笔先于第 1 笔成功落盘；因第 1 笔仍在途，基线必须推进到第 2 笔且不能提前清空。
+    secondWrite.resolve();
+    await secondPromise;
+
+    const thirdPromise = useSettingsStore
+      .getState()
+      .updateBuiltinAgentOverride("claude", {
+        rootPath: THIRD_CLAUDE_ROOT,
+      });
+
+    thirdWrite.reject(new Error(THIRD_WRITE_ERROR_MESSAGE));
+    await expect(thirdPromise).rejects.toThrow(THIRD_WRITE_ERROR_MESSAGE);
+
+    expect(useSettingsStore.getState().builtinAgentOverrides).toEqual({
+      claude: {
+        rootPath: SECOND_CLAUDE_ROOT,
+      },
+    });
+
+    // 迟到的第 1 笔即便最终成功，也不得把内存态或基线倒退回第 1 笔旧值。
+    firstWrite.resolve();
+    await firstPromise;
+
+    expect(useSettingsStore.getState().builtinAgentOverrides).toEqual({
+      claude: {
+        rootPath: SECOND_CLAUDE_ROOT,
+      },
+    });
   });
 
   it("persists valid overrides and rejects invalid paths through real main-process settings IPC", async () => {

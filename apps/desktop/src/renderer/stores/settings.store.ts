@@ -80,6 +80,9 @@ export type {
   TranslationMode,
 } from "./settings/settings-types";
 
+const SETTINGS_PERSISTENCE_UNAVAILABLE_ERROR =
+  "Settings persistence is unavailable";
+
 /**
  * 将设置补丁耐久写入 Electron 主进程，并在桥接不可用或写入失败时显式拒绝。
  *
@@ -90,7 +93,7 @@ export type {
 function persistSettingsToMain(settings: Partial<Settings>): Promise<void> {
   const setSettings = window.api?.settings?.set;
   if (typeof setSettings !== "function") {
-    return Promise.reject(new Error("Settings persistence is unavailable"));
+    return Promise.reject(new Error(SETTINGS_PERSISTENCE_UNAVAILABLE_ERROR));
   }
 
   return Promise.resolve(setSettings(settings)).then(() => undefined);
@@ -100,9 +103,11 @@ function syncSettingsToMain(settings: Partial<Settings>): Promise<void> {
   if (typeof window === "undefined") return Promise.resolve();
   const setSettings = window.api?.settings?.set;
   if (typeof setSettings !== "function") return Promise.resolve();
-  return setSettings(settings).catch((error: unknown) =>
-    console.warn("Failed to sync settings to main process:", error),
-  );
+  return Promise.resolve(setSettings(settings))
+    .then(() => undefined)
+    .catch((error: unknown) =>
+      console.warn("Failed to sync settings to main process:", error),
+    );
 }
 
 function refreshRulesWorkspace(): void {

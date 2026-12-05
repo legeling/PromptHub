@@ -21,6 +21,7 @@ interface BuiltinAgentEditorProps {
   value: BuiltinAgentEditDraft;
   onChange: (value: BuiltinAgentEditDraft) => void;
   onBrowseRoot?: () => void;
+  disabled?: boolean;
 }
 
 interface FieldCopy {
@@ -79,10 +80,12 @@ function AgentPathInput({
   field,
   value,
   onChange,
+  disabled = false,
 }: {
   field: AgentEditPathField;
   value: string;
   onChange: (value: string) => void;
+  disabled?: boolean;
 }) {
   const { t } = useTranslation();
   const copy = FIELD_COPY[field];
@@ -95,9 +98,10 @@ function AgentPathInput({
       <input
         type="text"
         value={value}
+        disabled={disabled}
         onChange={(event) => onChange(event.target.value)}
         placeholder={t(copy.placeholderKey, copy.placeholder)}
-        className="h-9 w-full rounded-md bg-muted px-3 text-sm font-mono"
+        className="h-9 w-full rounded-md bg-muted px-3 text-sm font-mono disabled:cursor-not-allowed disabled:opacity-50"
       />
     </label>
   );
@@ -107,10 +111,12 @@ function AgentRootInput({
   value,
   onChange,
   onBrowse,
+  disabled = false,
 }: {
   value: string;
   onChange: (value: string) => void;
   onBrowse?: () => void;
+  disabled?: boolean;
 }) {
   const { t } = useTranslation();
   const browseLabel = t("skill.browseFolder", "Browse");
@@ -124,20 +130,22 @@ function AgentRootInput({
         <input
           type="text"
           value={value}
+          disabled={disabled}
           onChange={(event) => onChange(event.target.value)}
           placeholder={t(
             "settings.platformRootPathPlaceholder",
             "Leave empty to use the default root, e.g. ~/.trae-cn",
           )}
-          className="h-9 min-w-0 flex-1 rounded-lg bg-muted px-3 text-sm placeholder:text-muted-foreground/50"
+          className="h-9 min-w-0 flex-1 rounded-lg bg-muted px-3 text-sm placeholder:text-muted-foreground/50 disabled:cursor-not-allowed disabled:opacity-50"
         />
         {onBrowse ? (
           <button
             type="button"
+            disabled={disabled}
             onClick={onBrowse}
             title={browseLabel}
             aria-label={browseLabel}
-            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-border bg-background text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-border bg-background text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
           >
             <FolderOpenIcon aria-hidden="true" className="h-4 w-4" />
           </button>
@@ -153,6 +161,7 @@ export function BuiltinAgentEditor({
   value,
   onChange,
   onBrowseRoot,
+  disabled = false,
 }: BuiltinAgentEditorProps) {
   const update = <K extends keyof BuiltinAgentEditDraft>(
     key: K,
@@ -166,12 +175,14 @@ export function BuiltinAgentEditor({
         <CodexIdentityFields
           value={value.identity}
           onChange={(identity) => update("identity", identity)}
+          disabled={disabled}
         />
       ) : null}
       <AgentRootInput
         value={value.rootPath}
         onChange={(rootPath) => update("rootPath", rootPath)}
         onBrowse={onBrowseRoot}
+        disabled={disabled}
       />
       <div className="grid gap-3 md:grid-cols-2">
         {fields.map((field) => (
@@ -180,6 +191,7 @@ export function BuiltinAgentEditor({
             field={field}
             value={value[field]}
             onChange={(nextValue) => update(field, nextValue)}
+            disabled={disabled}
           />
         ))}
       </div>

@@ -197,6 +197,12 @@ describe("AgentSettingsDialog durable save contract", () => {
 
     expect(onClose).not.toHaveBeenCalled();
     expect(saveButton).toBeDisabled();
+    expect(rootInput).toBeDisabled();
+    expect(
+      within(dialog).getByRole("button", {
+        name: /browse/i,
+      }),
+    ).toBeDisabled();
 
     // 连续重复点击保存按钮不会产生重复并发写入。
     fireEvent.click(saveButton);
@@ -499,5 +505,78 @@ describe("AgentSettingsDialog durable save contract", () => {
       },
     ]);
     expect(rootInput).toHaveValue(UPDATED_CUSTOM_ROOT);
+  });
+
+  it("discards stale folder picker results after the dialog is cancelled and reopened", async () => {
+    let resolveFolderPicker!: (selected: string | null) => void;
+    const selectFolderMock = vi.fn(() => {
+      return new Promise<string | null>((resolve) => {
+        resolveFolderPicker = resolve;
+      });
+    });
+    const originalElectron = window.electron;
+    window.electron = {
+      ...originalElectron,
+      selectFolder: selectFolderMock,
+    };
+
+    const onClose = vi.fn();
+
+    try {
+      const { rerender } = render(
+        <ToastProvider>
+          <AgentSettingsDialog
+            agent={CLAUDE_AGENT}
+            isOpen={true}
+            onClose={onClose}
+          />
+        </ToastProvider>,
+      );
+
+      const dialog = screen.getByRole("dialog");
+      fireEvent.click(
+        within(dialog).getByRole("button", {
+          name: /browse/i,
+        }),
+      );
+      expect(selectFolderMock).toHaveBeenCalledTimes(1);
+
+      fireEvent.click(
+        within(dialog).getByRole("button", {
+          name: /cancel/i,
+        }),
+      );
+      rerender(
+        <ToastProvider>
+          <AgentSettingsDialog
+            agent={CLAUDE_AGENT}
+            isOpen={false}
+            onClose={onClose}
+          />
+        </ToastProvider>,
+      );
+      rerender(
+        <ToastProvider>
+          <AgentSettingsDialog
+            agent={CLAUDE_AGENT}
+            isOpen={true}
+            onClose={onClose}
+          />
+        </ToastProvider>,
+      );
+
+      await act(async () => {
+        resolveFolderPicker(UPDATED_CLAUDE_ROOT);
+        await Promise.resolve();
+      });
+
+      const reopenedDialog = screen.getByRole("dialog");
+      const reopenedRootInput = within(reopenedDialog).getByRole("textbox", {
+        name: /root directory/i,
+      });
+      expect(reopenedRootInput).toHaveValue(INITIAL_CLAUDE_ROOT);
+    } finally {
+      window.electron = originalElectron;
+    }
   });
 });

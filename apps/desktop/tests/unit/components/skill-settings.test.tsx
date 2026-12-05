@@ -553,14 +553,20 @@ describe("SkillSettings", () => {
       "true",
     );
 
-    expect(settingsState.setCodexIdentityPreference).not.toHaveBeenCalled();
+    expect(settingsState.updateBuiltinAgentOverride).not.toHaveBeenCalled();
     fireEvent.click(
       within(codexCard as HTMLElement).getByRole("button", { name: "Save" }),
     );
-    expect(settingsState.setCodexIdentityPreference).toHaveBeenCalledWith({
-      name: "chatgpt",
-      icon: "chatgpt",
-    });
+    expect(settingsState.updateBuiltinAgentOverride).toHaveBeenCalledWith(
+      "codex",
+      expect.any(Object),
+      {
+        codexIdentity: {
+          name: "chatgpt",
+          icon: "chatgpt",
+        },
+      },
+    );
   });
 
   it("cancels or resets Codex identity drafts with the Agent edit controls", async () => {
@@ -605,10 +611,16 @@ describe("SkillSettings", () => {
     ).toHaveAttribute("aria-pressed", "true");
 
     fireEvent.click(within(codexCard).getByRole("button", { name: "Save" }));
-    expect(settingsState.setCodexIdentityPreference).toHaveBeenCalledWith({
-      name: "codex",
-      icon: "codex",
-    });
+    expect(settingsState.updateBuiltinAgentOverride).toHaveBeenCalledWith(
+      "codex",
+      expect.any(Object),
+      {
+        codexIdentity: {
+          name: "codex",
+          icon: "codex",
+        },
+      },
+    );
   });
 
   it("collapses built-in agent details by default and toggles them on demand", async () => {
@@ -813,5 +825,112 @@ describe("SkillSettings", () => {
       expect.any(String),
       expect.not.objectContaining({ rulesRelativePath: "custom/CLAUDE.md" }),
     );
+  });
+
+  it("keeps built-in agent edit form open and shows error toast when async save rejects", async () => {
+    const showToast = vi.fn();
+    useToastMock.mockReturnValue({
+      showToast,
+    });
+    const persistenceError = new Error("Built-in override persistence failed");
+    const settingsState = {
+      ...createSettingsState(),
+      updateBuiltinAgentOverride: vi.fn().mockRejectedValue(persistenceError),
+    };
+    useSettingsStoreMock.mockReturnValue(settingsState);
+
+    await act(async () => {
+      await renderWithI18n(<SkillSettings />, { language: "en" });
+    });
+
+    const configSection = screen
+      .getByText("Agent Configurations")
+      .closest("section, div");
+    if (!(configSection instanceof HTMLElement)) {
+      throw new Error("Expected Agent Configurations container element");
+    }
+
+    const editButtons = within(configSection).getAllByText("Edit");
+    fireEvent.click(editButtons[0]!);
+
+    const rootInput = within(configSection).getByPlaceholderText(
+      "Leave empty to use the default root, e.g. ~/.trae-cn",
+    );
+    fireEvent.change(rootInput, {
+      target: {
+        value: "/tmp/failed-builtin-root",
+      },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(showToast).toHaveBeenCalledWith(
+      "Built-in override persistence failed",
+      "error",
+    );
+    expect(rootInput).toBeInTheDocument();
+    expect(rootInput).toHaveValue("/tmp/failed-builtin-root");
+  });
+
+  it("keeps custom agent edit form open and shows error toast when async update rejects", async () => {
+    const showToast = vi.fn();
+    useToastMock.mockReturnValue({
+      showToast,
+    });
+    const persistenceError = new Error("Custom agent persistence failed");
+    const customAgentInitialRoot = "/tmp/custom-agent-edit-target";
+    const settingsState = {
+      ...createSettingsState(),
+      customAgents: [
+        {
+          id: "agent-1",
+          name: "Team Agents",
+          rootPath: customAgentInitialRoot,
+          enabled: true,
+        },
+      ],
+      updateCustomAgent: vi.fn().mockRejectedValue(persistenceError),
+    };
+    useSettingsStoreMock.mockReturnValue(settingsState);
+
+    await act(async () => {
+      await renderWithI18n(<SkillSettings />, { language: "en" });
+    });
+
+    const deleteButton = screen.getByRole("button", {
+      name: "Delete",
+    });
+    const actionGroup = deleteButton.parentElement;
+    if (!(actionGroup instanceof HTMLElement)) {
+      throw new Error("Expected custom agent action container element");
+    }
+
+    fireEvent.click(
+      within(actionGroup).getByRole("button", {
+        name: "Edit",
+      }),
+    );
+
+    const rootInput = screen.getByDisplayValue(customAgentInitialRoot);
+    fireEvent.change(rootInput, {
+      target: {
+        value: "/tmp/failed-custom-root",
+      },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(showToast).toHaveBeenCalledWith(
+      "Custom agent persistence failed",
+      "error",
+    );
+    expect(rootInput).toBeInTheDocument();
+    expect(rootInput).toHaveValue("/tmp/failed-custom-root");
   });
 });

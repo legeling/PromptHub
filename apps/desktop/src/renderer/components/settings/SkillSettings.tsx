@@ -179,6 +179,23 @@ function reorderPlatformIds(
   return nextOrder;
 }
 
+const CODEX_PLATFORM_ID = "codex";
+
+/**
+ * 从设置保存异常中提取可向用户展示的错误消息。
+ *
+ * @param {unknown} error 捕获到的异常值
+ * @returns {string} 可读错误文案
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function resolveSkillSettingsErrorMessage(error: unknown): string {
+  if (error instanceof Error) {
+    return error.message;
+  }
+
+  return String(error);
+}
+
 export function SkillSettings() {
   const { t } = useTranslation();
   const settings = useSettingsStore();
@@ -309,20 +326,22 @@ export function SkillSettings() {
     setDropIndicator(null);
   };
 
-  const handleAddCustomAgent = () => {
-    if (!newAgentName.trim() || !newAgentRootPath.trim()) {
+  const handleAddCustomAgent = async () => {
+    const trimmedName = newAgentName.trim();
+    const trimmedRootPath = newAgentRootPath.trim();
+    if (!trimmedName || !trimmedRootPath) {
       return;
     }
 
     try {
-      settings.addCustomAgent({
-        name: newAgentName.trim(),
-        rootPath: newAgentRootPath.trim(),
+      await settings.addCustomAgent({
+        name: trimmedName,
+        rootPath: trimmedRootPath,
       });
       setNewAgentName("");
       setNewAgentRootPath("");
     } catch (error) {
-      showToast(String(error), "error");
+      showToast(resolveSkillSettingsErrorMessage(error), "error");
     }
   };
 
@@ -431,21 +450,31 @@ export function SkillSettings() {
     setEditingAgentEnabled(true);
   };
 
-  const saveBuiltinEdit = (platformId: string) => {
+  const saveBuiltinEdit = async (platformId: string) => {
     const platform = SKILL_PLATFORMS.find(({ id }) => id === platformId);
-    if (!platform) return;
-    settings.updateBuiltinAgentOverride(
-      platformId,
-      buildBuiltinAgentPathOverride(
-        platform,
-        editingBuiltinDraft.rootPath,
-        editingBuiltinDraft,
-      ),
-    );
-    if (platformId === "codex") {
-      settings.setCodexIdentityPreference(editingBuiltinDraft.identity);
+    if (!platform) {
+      return;
     }
-    cancelBuiltinEdit();
+
+    const pathOverride = buildBuiltinAgentPathOverride(
+      platform,
+      editingBuiltinDraft.rootPath,
+      editingBuiltinDraft,
+    );
+
+    try {
+      if (platformId === CODEX_PLATFORM_ID) {
+        await settings.updateBuiltinAgentOverride(platformId, pathOverride, {
+          codexIdentity: editingBuiltinDraft.identity,
+        });
+      } else {
+        await settings.updateBuiltinAgentOverride(platformId, pathOverride);
+      }
+
+      cancelBuiltinEdit();
+    } catch (error) {
+      showToast(resolveSkillSettingsErrorMessage(error), "error");
+    }
   };
 
   return (
@@ -652,12 +681,19 @@ export function SkillSettings() {
                                 platform.kind === "custom" &&
                                 platform.customAgent
                               ) {
-                                settings.updateCustomAgent(
-                                  platform.customAgent.id,
-                                  {
-                                    enabled: checked,
-                                  },
-                                );
+                                void Promise.resolve(
+                                  settings.updateCustomAgent(
+                                    platform.customAgent.id,
+                                    {
+                                      enabled: checked,
+                                    },
+                                  ),
+                                ).catch((error) => {
+                                  showToast(
+                                    resolveSkillSettingsErrorMessage(error),
+                                    "error",
+                                  );
+                                });
                                 return;
                               }
                               settings.setRulePlatformTracked(
@@ -807,7 +843,7 @@ export function SkillSettings() {
                         <>
                           <button
                             type="button"
-                            onClick={() => saveBuiltinEdit(platform.id)}
+                            onClick={() => void saveBuiltinEdit(platform.id)}
                             className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-primary px-3 text-sm font-medium text-white transition-colors hover:bg-primary/90"
                           >
                             <SaveIcon
@@ -894,7 +930,7 @@ export function SkillSettings() {
             <div className="flex flex-wrap items-start justify-between gap-3">
               <button
                 type="button"
-                onClick={handleAddCustomAgent}
+                onClick={() => void handleAddCustomAgent()}
                 disabled={!newAgentName.trim() || !newAgentRootPath.trim()}
                 className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg bg-primary px-4 text-sm font-medium text-white transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
               >
@@ -931,7 +967,7 @@ export function SkillSettings() {
                     onChange={(e) => setNewAgentRootPath(e.target.value)}
                     onKeyDown={(e) => {
                       if (e.key === "Enter") {
-                        handleAddCustomAgent();
+                        void handleAddCustomAgent();
                       }
                     }}
                     placeholder={t(
@@ -993,31 +1029,42 @@ export function SkillSettings() {
                               <button
                                 type="button"
                                 onClick={() => {
-                                  try {
-                                    settings.updateCustomAgent(agent.id, {
-                                      name: editingAgentName,
-                                      rootPath: editingAgentRootPath,
-                                      skillsRelativePath:
-                                        editingAgentSkillsPath,
-                                      mcpRelativePath: editingAgentMcpPath,
-                                      pluginsRelativePath:
-                                        editingAgentPluginsPath,
-                                      rulesRelativePath: editingAgentRulesPath,
-                                      agentsRelativePath:
-                                        editingAgentAgentsPath,
-                                      commandsRelativePath:
-                                        editingAgentCommandsPath,
-                                      enabled: editingAgentEnabled,
-                                      configRelativePaths:
-                                        editingAgentConfigPaths
-                                          .split(",")
-                                          .map((entry) => entry.trim())
-                                          .filter((entry) => entry.length > 0),
-                                    });
-                                    cancelCustomAgentEdit();
-                                  } catch (error) {
-                                    showToast(String(error), "error");
-                                  }
+                                  void (async () => {
+                                    try {
+                                      await settings.updateCustomAgent(
+                                        agent.id,
+                                        {
+                                          name: editingAgentName,
+                                          rootPath: editingAgentRootPath,
+                                          skillsRelativePath:
+                                            editingAgentSkillsPath,
+                                          mcpRelativePath: editingAgentMcpPath,
+                                          pluginsRelativePath:
+                                            editingAgentPluginsPath,
+                                          rulesRelativePath:
+                                            editingAgentRulesPath,
+                                          agentsRelativePath:
+                                            editingAgentAgentsPath,
+                                          commandsRelativePath:
+                                            editingAgentCommandsPath,
+                                          enabled: editingAgentEnabled,
+                                          configRelativePaths:
+                                            editingAgentConfigPaths
+                                              .split(",")
+                                              .map((entry) => entry.trim())
+                                              .filter(
+                                                (entry) => entry.length > 0,
+                                              ),
+                                        },
+                                      );
+                                      cancelCustomAgentEdit();
+                                    } catch (error) {
+                                      showToast(
+                                        resolveSkillSettingsErrorMessage(error),
+                                        "error",
+                                      );
+                                    }
+                                  })();
                                 }}
                                 className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-primary px-3 text-sm font-medium text-white transition-colors hover:bg-primary/90"
                                 title={t("common.save", "Save")}
@@ -1402,8 +1449,16 @@ export function SkillSettings() {
           if (!pendingDeleteAgent) {
             return;
           }
-          settings.removeCustomAgent(pendingDeleteAgent.id);
-          setPendingDeleteAgent(null);
+
+          const targetAgentId = pendingDeleteAgent.id;
+          void (async () => {
+            try {
+              await settings.removeCustomAgent(targetAgentId);
+              setPendingDeleteAgent(null);
+            } catch (error) {
+              showToast(resolveSkillSettingsErrorMessage(error), "error");
+            }
+          })();
         }}
         variant="destructive"
         title={t(

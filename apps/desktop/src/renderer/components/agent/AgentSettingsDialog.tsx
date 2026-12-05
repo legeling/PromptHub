@@ -385,16 +385,29 @@ export function AgentSettingsDialog({
   };
 
   const browseRoot = async () => {
-    const selectedPath = await window.electron?.selectFolder?.();
-    if (selectedPath) {
-      setSaveError(null);
-      setDraft((current) => {
-        return {
-          ...current,
-          rootPath: selectedPath,
-        };
-      });
+    if (isSaving) {
+      return;
     }
+
+    const activeSessionId = dialogSessionIdRef.current;
+    const selectedPath = await window.electron?.selectFolder?.();
+
+    // 目录选择器为异步系统对话框，返回前若已关闭、取消或切换 Agent，必须丢弃过期路径避免串台。
+    if (
+      !selectedPath ||
+      !isMountedRef.current ||
+      dialogSessionIdRef.current !== activeSessionId
+    ) {
+      return;
+    }
+
+    setSaveError(null);
+    setDraft((current) => {
+      return {
+        ...current,
+        rootPath: selectedPath,
+      };
+    });
   };
 
   const canEditAgent = Boolean(
@@ -414,11 +427,12 @@ export function AgentSettingsDialog({
           <input
             type="text"
             value={customName}
+            disabled={isSaving}
             onChange={(event) => {
               setSaveError(null);
               setCustomName(event.target.value);
             }}
-            className="h-10 w-full rounded-md bg-muted px-3 text-sm"
+            className="h-10 w-full rounded-md bg-muted px-3 text-sm disabled:cursor-not-allowed disabled:opacity-50"
           />
         </label>
         <div className="flex h-10 items-center gap-3">
@@ -427,6 +441,7 @@ export function AgentSettingsDialog({
           </span>
           <ToggleSwitch
             checked={customEnabled}
+            disabled={isSaving}
             onChange={(checked) => {
               setSaveError(null);
               setCustomEnabled(checked);
@@ -454,6 +469,7 @@ export function AgentSettingsDialog({
         value={draft}
         onChange={handleDraftChange}
         onBrowseRoot={() => void browseRoot()}
+        disabled={isSaving}
       />
     );
   }
