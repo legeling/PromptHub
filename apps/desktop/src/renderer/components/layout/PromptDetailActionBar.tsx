@@ -50,13 +50,18 @@ function PromptDetailDefaultActions() {
   const { t } = useTranslation();
   const detail = usePromptWorkspaceDetailContext();
   const prompt = detail.selectedPrompt!;
+  const copyLabel = detail.copied
+    ? t("prompt.copied")
+    : detail.copyNeedsInput
+      ? t("prompt.detailActions.fillAndCopy")
+      : t("prompt.detailActions.copy");
   return (
     <>
       <button
         type="button"
         onClick={() => void detail.handleCopyPrompt(prompt)}
-        aria-label={detail.copied ? t("prompt.copied") : t("prompt.copy")}
-        title={t("prompt.copy")}
+        aria-label={copyLabel}
+        title={copyLabel}
         className="flex items-center gap-2 h-9 px-4 rounded-lg bg-primary text-white text-sm font-medium hover:bg-primary/90 disabled:opacity-50 transition-colors"
       >
         {detail.copied ? (
@@ -64,9 +69,7 @@ function PromptDetailDefaultActions() {
         ) : (
           <CopyIcon aria-hidden="true" className="w-4 h-4" />
         )}
-        <span>
-          {detail.copied ? t("prompt.copied") : t("prompt.detailActions.copy")}
-        </span>
+        <span>{copyLabel}</span>
       </button>
       <button
         type="button"

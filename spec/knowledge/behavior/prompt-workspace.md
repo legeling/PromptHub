@@ -101,6 +101,9 @@ playwright test tests/e2e/prompt-lifecycle.spec.ts` 在 `firstWindow()` 等待�
 
 ### 2.3 Copy Action Contract
 
+- When the active copy flow in Prompt Detail requires filling user variables (including mapped output targets whose resolved content is available), the primary copy action displays "Fill & Copy" (`填充并复制`); otherwise it displays "Copy" (`复制`), keeping visible label, tooltip, and accessible name aligned across default, fill-and-copy, and copied states.
+- If a mapped target's body has not been loaded yet, the button defaults to "Copy" without triggering background reads during render and updates once detail content is cached. Canceling variable input writes nothing to the clipboard; confirming writes once.
+
 测试面板变量输入（2026-10-17）：按 Prompt ID 复用 `prompt-variable-cache`，
 打开时按历史输入、模板默认值、空值顺序恢复；每次编辑立即记忆，不要求先执行测试。
 单模型与多模型共用当前变量，发送前替换系统和用户提示词，模板本身不被修改。

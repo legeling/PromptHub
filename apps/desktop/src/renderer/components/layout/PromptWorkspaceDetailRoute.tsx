@@ -1,3 +1,9 @@
+import { useMemo } from "react";
+import { usePromptStore } from "../../stores/prompt.store";
+import {
+  copyPlanNeedsInput,
+  getPromptCopyPlan,
+} from "./usePromptWorkspaceCopyFlow";
 import type { PromptWorkspaceDetailPaneProps } from "./prompt-workspace-detail-types";
 import { usePromptWorkspaceContext } from "./PromptWorkspaceContext";
 import { PromptWorkspaceDetailPane } from "./PromptWorkspaceDetailPane";
@@ -180,7 +186,24 @@ function getDetailPresentationProps(
 
 function usePromptWorkspaceDetailProps() {
   const controller = usePromptWorkspaceContext();
+  const { selectedPrompt, promptById } = controller.derived;
+  const { outputFormatItems } = controller.stores.promptData;
+  const { showEnglish } = controller.state.detail;
+  const targets = useMemo(
+    () =>
+      selectedPrompt
+        ? getPromptCopyPlan(selectedPrompt, outputFormatItems, promptById)
+            .prompts
+        : [],
+    [selectedPrompt, outputFormatItems, promptById],
+  );
+  const cached = usePromptStore((state) => state.promptDetailCache);
+  const copyNeedsInput = useMemo(
+    () => copyPlanNeedsInput(targets, cached, showEnglish),
+    [targets, cached, showEnglish],
+  );
   return {
+    copyNeedsInput,
     ...getDetailAiProps(controller),
     ...getDetailInlineProps(controller),
     ...getDetailPromptProps(controller),

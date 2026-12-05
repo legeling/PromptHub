@@ -28,6 +28,7 @@ export interface PromptWorkspaceDetailPaneProps {
   hasDetailInlineContent: boolean;
   childPrompts: PromptSummary[];
   copied: boolean;
+  copyNeedsInput: boolean;
   detailDescriptionInputRef: RefObject<HTMLInputElement>;
   detailInlineDraft: DetailInlineEditDraft;
   detailSystemPromptTextareaRef: RefObject<HTMLTextAreaElement>;

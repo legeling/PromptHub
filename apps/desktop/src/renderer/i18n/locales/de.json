@@ -138,6 +138,7 @@
   "prompt": {
     "variableCacheSaveError": "Variablenwerte konnten nicht gespeichert werden. Dieser Test kann weiterhin ausgeführt werden.",
     "detailActions": {
+      "fillAndCopy": "Ausfüllen und kopieren",
       "copy": "Kopieren",
       "test": "Testen",
       "history": "Verlauf"

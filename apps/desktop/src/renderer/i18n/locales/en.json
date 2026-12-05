@@ -139,6 +139,7 @@
   "prompt": {
     "variableCacheSaveError": "Could not remember variable values. You can still run this test.",
     "detailActions": {
+      "fillAndCopy": "Fill & Copy",
       "copy": "Copy",
       "test": "Test",
       "history": "History"

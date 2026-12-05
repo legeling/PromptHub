@@ -34,11 +34,7 @@ interface PromptCopyFlowParams {
   promptById: Map<string, PromptSummary>;
   showCopyNotification: boolean;
   showEnglish: boolean;
-  showToast: (
-    message: string,
-    variant: "success",
-    enabled?: boolean,
-  ) => void;
+  showToast: (message: string, variant: "success", enabled?: boolean) => void;
   t: TFunction;
   triggerCopied: () => void;
 }
@@ -71,16 +67,32 @@ export function getPromptCopyPlan(
   };
 }
 
+function hasCopyContent(prompt: PromptSummary): prompt is Prompt {
+  return "userPrompt" in prompt && prompt.userPrompt !== undefined;
+}
+
+export function copyPlanNeedsInput(
+  targets: PromptSummary[],
+  cached: Record<string, Prompt>,
+  showEnglish: boolean,
+): boolean {
+  return targets.some((target) => {
+    const detail = hasCopyContent(target) ? target : cached[target.id];
+    if (!detail) return false;
+    const { userPrompt } = resolvePromptContentByLanguage(detail, showEnglish);
+    return hasUserDefinedPromptVariables(undefined, userPrompt);
+  });
+}
+
 function usePromptCopyHandler(params: PromptCopyFlowParams) {
   return useCallback(
     async (prompt: PromptSummary) => {
       // The list projection does not carry content; hydrate the full detail
       // before building the copy plan (variable replacement needs userPrompt).
       // 列表投影不含内容，先按需加载完整详情再构建复制计划。
-      const detail: Prompt =
-        "userPrompt" in prompt && prompt.userPrompt !== undefined
-          ? (prompt as Prompt)
-          : ((await params.getPromptDetail(prompt.id)) ?? (prompt as Prompt));
+      const detail: Prompt = hasCopyContent(prompt)
+        ? prompt
+        : ((await params.getPromptDetail(prompt.id)) ?? (prompt as Prompt));
       const plan = getPromptCopyPlan(
         detail,
         params.outputFormatItems,
@@ -91,8 +103,7 @@ function usePromptCopyHandler(params: PromptCopyFlowParams) {
         // 逐项加载完整详情，供变量弹窗解析内容。
         const hydrated: Prompt[] = await Promise.all(
           plan.prompts.map(async (item) => {
-            if ("userPrompt" in item && item.userPrompt !== undefined)
-              return item as Prompt;
+            if (hasCopyContent(item)) return item;
             return (await params.getPromptDetail(item.id)) ?? (item as Prompt);
           }),
         );
@@ -102,10 +113,9 @@ function usePromptCopyHandler(params: PromptCopyFlowParams) {
       // source prompt id).
       // 单目标复制：按需加载目标内容，来源归属仍为源 prompt。
       const single = plan.prompts[0];
-      const singleDetail: Prompt =
-        "userPrompt" in single && single.userPrompt !== undefined
-          ? (single as Prompt)
-          : ((await params.getPromptDetail(single.id)) ?? (single as Prompt));
+      const singleDetail: Prompt = hasCopyContent(single)
+        ? single
+        : ((await params.getPromptDetail(single.id)) ?? (single as Prompt));
       await copySinglePrompt(singleDetail, plan.sourcePromptId, params);
     },
     [params],

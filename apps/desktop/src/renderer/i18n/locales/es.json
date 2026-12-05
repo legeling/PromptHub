@@ -138,6 +138,7 @@
   "prompt": {
     "variableCacheSaveError": "No se pudieron recordar las variables. Puedes continuar con esta prueba.",
     "detailActions": {
+      "fillAndCopy": "Rellenar y copiar",
       "copy": "Copiar",
       "test": "Probar",
       "history": "Historial"

@@ -139,6 +139,7 @@
   "prompt": {
     "variableCacheSaveError": "无法记住变量值，仍可继续本次测试。",
     "detailActions": {
+      "fillAndCopy": "填充并复制",
       "copy": "复制",
       "test": "测试",
       "history": "历史"

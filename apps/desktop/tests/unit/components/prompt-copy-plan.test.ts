@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { OutputFormatItem, Prompt } from "@prompthub/shared/types";
 
-import { getPromptCopyPlan } from "../../../src/renderer/components/layout/usePromptWorkspaceCopyFlow";
+import { promptToSummary } from "@prompthub/shared/utils/prompt-summary";
+import {
+  getPromptCopyPlan,
+  copyPlanNeedsInput,
+} from "../../../src/renderer/components/layout/usePromptWorkspaceCopyFlow";
 
 function createPrompt(id: string): Prompt {
   return {
@@ -103,5 +107,46 @@ describe("getPromptCopyPlan", () => {
 
     expect(plan.prompts).toEqual([target]);
     expect(promptLookups).toBe(1);
+  });
+});
+
+describe("detail copy label for the actual output", () => {
+  const source = {
+    ...createPrompt("source"),
+    userPrompt: "{{页面:预约页}}",
+    userPromptEn: "Page",
+  };
+  const plain = {
+    ...createPrompt("plain"),
+    userPrompt: "{{CURRENT_DATE}}",
+    systemPrompt: "{{ignored}}",
+  };
+  const variable = {
+    ...createPrompt("target"),
+    userPrompt: "{{topic}}",
+    userPromptEn: "English",
+  };
+  const summaries = new Map(
+    [source, plain, variable].map((p) => [p.id, promptToSummary(p)]),
+  );
+
+  it("uses the displayed content language and the existing English fallback", () => {
+    expect(copyPlanNeedsInput([source], {}, false)).toBe(true);
+    expect(copyPlanNeedsInput([source], {}, true)).toBe(false);
+    const noTranslation = { ...source, userPromptEn: "" };
+    expect(copyPlanNeedsInput([noTranslation], {}, true)).toBe(true);
+    expect(copyPlanNeedsInput([plain], {}, false)).toBe(false);
+  });
+
+  it("uses mapped targets, keeps unknown content neutral, and considers later targets", () => {
+    const { prompts } = getPromptCopyPlan(
+      source,
+      [createItem("first", plain.id, 0), createItem("second", variable.id, 1)],
+      summaries,
+    );
+    expect(copyPlanNeedsInput(prompts, {}, false)).toBe(false);
+    expect(copyPlanNeedsInput(prompts, { plain }, false)).toBe(false);
+    expect(copyPlanNeedsInput(prompts, { target: variable }, false)).toBe(true);
+    expect(copyPlanNeedsInput(prompts, { target: variable }, true)).toBe(false);
   });
 });

@@ -2,6 +2,7 @@ import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { MainContent } from "../../../src/renderer/components/layout/MainContent";
+import { promptToSummary } from "@prompthub/shared/utils/prompt-summary";
 import type { Prompt } from "@prompthub/shared/types";
 import { renderWithI18n } from "../../helpers/i18n";
 import { installWindowMocks } from "../../helpers/window";
@@ -799,6 +800,111 @@ describe("MainContent inline edit component contract", () => {
     );
   });
 
+  it("updates a neutral label when mapped content enters the detail cache", async () => {
+    const source = createPrompt({ userPrompt: "{{ignored}}" });
+    const target = createPrompt({ id: "target", userPrompt: "{{page}}" });
+    const state = createPromptState(source, {
+      prompts: [source, target].map(promptToSummary),
+      outputFormatItems: [
+        { sourcePromptId: source.id, targetPromptId: target.id, sortOrder: 0 },
+      ],
+    });
+    promptStoreMock.mockImplementation((select) => select(state));
+    const view = await renderWithI18n(<MainContent />, { language: "en" });
+    expect(
+      screen.getByRole("button", { name: "Copy" }),
+    ).toHaveTextContent("Copy");
+    expect(state.getPromptDetail).not.toHaveBeenCalledWith(target.id);
+    state.promptDetailCache = {
+      ...state.promptDetailCache,
+      [target.id]: target,
+    };
+    view.rerender(<MainContent />);
+    const button = screen.getByRole("button", { name: "Fill & Copy" });
+    expect(button).toHaveAttribute("title", "Fill & Copy");
+    expect(button).toHaveTextContent("Fill & Copy");
+    expect(state.getPromptDetail).not.toHaveBeenCalledWith(target.id);
+  });
+
+  it.each(["海盐", "栎木", "映射"] as const)(
+    "labels and copies the actual output from the detail button (%s)",
+    async (sample) => {
+      const salt = createPrompt({
+        id: "salt",
+        title: "海盐设计评审",
+        userPrompt:
+          "评审示例界面的{{页面:预约页}}。沿首次使用路径，指出信息层级、主按钮文案和错误提示各一处改进，并写出替换文案。",
+      });
+      const oak = createPrompt({
+        id: "oak",
+        title: "栎木代码审查",
+        userPrompt:
+          "审查示例购物车的总价函数。检查空购物车、重复商品和金额舍入，按影响排序，每项给出一个最小测试。",
+      });
+      const source = sample === "海盐" ? salt : oak;
+      const mapped = sample === "映射";
+      const state = createPromptState(source, {
+        prompts: [salt, oak].map(promptToSummary),
+        promptDetailCache: { salt, oak },
+        getPromptDetail: vi.fn(async (id: string) =>
+          id === salt.id ? salt : oak,
+        ),
+        outputFormatItems: mapped
+          ? [
+              {
+                id: "first",
+                sourcePromptId: oak.id,
+                targetPromptId: null,
+                sortOrder: 0,
+              },
+              {
+                id: "second",
+                sourcePromptId: oak.id,
+                targetPromptId: salt.id,
+                sortOrder: 1,
+              },
+            ]
+          : [],
+      });
+      promptStoreMock.mockImplementation((select) => select(state));
+      const write = vi
+        .spyOn(navigator.clipboard, "writeText")
+        .mockResolvedValue(undefined);
+      await renderWithI18n(<MainContent />, { language: "zh" });
+      const needsInput = sample !== "栎木";
+      const label = needsInput ? "填充并复制" : "复制";
+      const button = screen.getByRole("button", { name: label });
+      expect(button).toHaveTextContent(label);
+      expect(button).toHaveAttribute("title", label);
+      fireEvent.click(button);
+      if (needsInput) {
+        await screen.findByPlaceholderText(/页面/);
+        fireEvent.click(
+          screen.getByRole("button", { name: "取消" }),
+        );
+        expect(write).not.toHaveBeenCalled();
+        expect(state.incrementUsageCount).not.toHaveBeenCalled();
+        fireEvent.click(button);
+        fireEvent.change(await screen.findByPlaceholderText(/页面/), {
+          target: { value: "预约确认页" },
+        });
+        expect(write).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByRole("button", { name: "复制结果" }));
+      }
+      const filled = salt.userPrompt.replace("{{页面:预约页}}", "预约确认页");
+      const expected = mapped
+        ? [oak.userPrompt, filled].join("\n\n")
+        : needsInput
+          ? filled
+          : oak.userPrompt;
+      await waitFor(() => expect(write.mock.calls).toEqual([[expected]]));
+      expect(state.incrementUsageCount.mock.calls).toEqual([[source.id]]);
+      expect(button).toHaveAccessibleName("已复制");
+      expect(button).toHaveAttribute("title", "已复制");
+      expect(button).toHaveTextContent("已复制");
+    },
+  );
+
   it("clears copied feedback timers when unmounted after copying", async () => {
     vi.useFakeTimers();
     vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
@@ -814,7 +920,7 @@ describe("MainContent inline edit component contract", () => {
 
     await act(async () => {
       const copyButtons = screen.getAllByRole("button", {
-        name: "Copy Prompt",
+        name: "Copy",
       });
       fireEvent.click(copyButtons[copyButtons.length - 1]);
       await Promise.resolve();

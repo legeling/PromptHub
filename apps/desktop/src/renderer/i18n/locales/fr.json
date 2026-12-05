@@ -138,6 +138,7 @@
   "prompt": {
     "variableCacheSaveError": "Impossible de mémoriser les variables. Vous pouvez toujours lancer ce test.",
     "detailActions": {
+      "fillAndCopy": "Remplir et copier",
       "copy": "Copier",
       "test": "Tester",
       "history": "Historique"

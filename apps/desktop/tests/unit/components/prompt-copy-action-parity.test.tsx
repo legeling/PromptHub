@@ -69,7 +69,10 @@ describe("Prompt copy action parity", () => {
       { language: "en" },
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Copy Prompt" }));
+    const button = screen.getByRole("button", { name: "Copy" });
+    expect(button).toHaveAttribute("title", "Copy");
+    expect(button).toHaveTextContent("Copy");
+    fireEvent.click(button);
 
     expect(handleCopyPrompt).toHaveBeenCalledWith(prompt);
   });

@@ -138,6 +138,7 @@
   "prompt": {
     "variableCacheSaveError": "変数の値を保存できませんでした。このテストは引き続き実行できます。",
     "detailActions": {
+      "fillAndCopy": "入力してコピー",
       "copy": "コピー",
       "test": "テスト",
       "history": "履歴"
