@@ -1,3 +1,4 @@
+import { BoundedListPager, useBoundedPage } from "../agent/BoundedListPager";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowRightIcon,
@@ -272,6 +273,7 @@ export function ImageGenerationReviewStage(
 ) {
   const { t } = useTranslation();
   const [contextMenuRequested, setContextMenuRequested] = useState(0);
+  const thumbnails = useBoundedPage(props.batch.slots, 24, props.batch.id);
   const focusedSlot = props.batch.slots.find(
     (slot) => slot.output?.id === props.focusedOutputId,
   );
@@ -321,11 +323,11 @@ export function ImageGenerationReviewStage(
 
       <div className="mt-3 flex w-full shrink-0 flex-col items-center gap-2.5">
         <div className="flex max-w-full gap-2 overflow-x-auto px-1 py-1">
-          {props.batch.slots.map((slot, slotIndex) => (
+          {thumbnails.items.map((slot) => (
             <ReviewThumbnail
               key={`${props.batch.id}:${slot.index}`}
               batch={props.batch}
-              slotIndex={slotIndex}
+              slotIndex={slot.index}
               focusedOutputId={props.focusedOutputId}
               selectedOutputKeys={props.selectedOutputKeys}
               onFocus={props.onFocus}
@@ -333,6 +335,7 @@ export function ImageGenerationReviewStage(
             />
           ))}
         </div>
+        <BoundedListPager page={thumbnails} />
         <button
           type="button"
           onClick={() => props.onContinue(output)}

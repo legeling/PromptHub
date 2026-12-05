@@ -416,30 +416,33 @@ export class GenerationLibrary {
   async copyOutputToPromptMedia(
     input: GenerationOutputTargetInput,
   ): Promise<string> {
-    this.assertStorageAvailable();
-    const manifest = await this.getBatch(input.batchId);
-    const output = manifest.slots.find(
-      (slot) => slot.output?.id === input.outputId,
-    )?.output;
-    if (!output || path.basename(output.fileName) !== output.fileName) {
-      throw new Error("Generation output not found");
-    }
+    const { output, bytes } = await this.readVerifiedOutput(input);
     const extension = MIME_EXTENSIONS[output.mimeType];
-    if (!extension) throw new Error("Unsupported image type");
-    const fileName = `generated-${manifest.id}-${output.id}${extension}`;
-    const sourcePath = generationOutputPath(
-      getUserDataPath(),
-      manifest.id,
-      output.fileName,
-    );
-    await fs.mkdir(getImagesDir(), { recursive: true });
-    await fs.copyFile(sourcePath, path.join(getImagesDir(), fileName));
+    const fileName = `generated-${input.batchId}-${output.id}${extension}`;
+    const directory = getImagesDir();
+    const temporary = path.join(directory, `.${crypto.randomUUID()}.tmp`);
+    await fs.mkdir(directory, { recursive: true });
+    try {
+      await fs.writeFile(temporary, bytes, { flag: "wx" });
+      await fs.rename(temporary, path.join(directory, fileName));
+    } finally {
+      await fs.rm(temporary, { force: true });
+    }
     return fileName;
   }
 
   async readOutputReference(
     input: GenerationOutputTargetInput,
   ): Promise<GenerationOutputReferencePayload> {
+    const { output, bytes } = await this.readVerifiedOutput(input);
+    return {
+      fileName: output.fileName,
+      mimeType: output.mimeType,
+      base64: bytes.toString("base64"),
+    };
+  }
+
+  private async readVerifiedOutput(input: GenerationOutputTargetInput) {
     this.assertStorageAvailable();
     const manifest = await this.getBatch(input.batchId);
     const output = manifest.slots.find(
@@ -475,10 +478,6 @@ export class GenerationLibrary {
     if (sha256 !== output.sha256 || validated.mimeType !== output.mimeType) {
       throw new Error("Generation output integrity check failed");
     }
-    return {
-      fileName: output.fileName,
-      mimeType: output.mimeType,
-      base64: bytes.toString("base64"),
-    };
+    return { output, bytes };
   }
 }

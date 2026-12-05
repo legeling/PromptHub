@@ -598,6 +598,23 @@ describe("GenerationLibrary", () => {
         path.join(getGeneratedImagesDir(), batch.id, output.fileName),
       ),
     ).toBe(true);
+
+    // A damaged original must not overwrite a previously attached good copy.
+    const damaged = Buffer.from(PNG_BYTES);
+    damaged[damaged.length - 1] ^= 1;
+    fs.writeFileSync(
+      path.join(getGeneratedImagesDir(), batch.id, output.fileName),
+      damaged,
+    );
+    await expect(
+      library.copyOutputToPromptMedia({
+        batchId: batch.id,
+        outputId: output.id,
+      }),
+    ).rejects.toThrow(/integrity/i);
+    expect(fs.readFileSync(path.join(getImagesDir(), promptMediaName))).toEqual(
+      PNG_BYTES,
+    );
   });
 
   it("returns verified generation bytes for whole-image editing", async () => {

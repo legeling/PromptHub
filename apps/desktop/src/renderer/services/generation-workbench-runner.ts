@@ -197,7 +197,7 @@ async function executeSlot(
     updated = await window.api.generation.failSlot({
       batchId: initial.id,
       slotIndex: index,
-      error: classifyGenerationError(error),
+      error: classifyGenerationError(error, config.apiKey),
     });
   }
   if (isActive()) publish(updated);

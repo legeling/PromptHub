@@ -134,24 +134,27 @@ export function deriveGenerationBatchStatus(
   return "cancelled";
 }
 
-function normalizeErrorMessage(message: string | undefined): string {
-  return (message?.trim() || "Image generation failed").slice(
-    0,
-    MAX_ERROR_LENGTH,
-  );
+function normalizeErrorMessage(message: unknown, apiKey?: string): string {
+  if (typeof message !== "string" || !message.trim()) {
+    return "Image generation failed";
+  }
+  const detail = apiKey ? message.split(apiKey).join("[redacted]") : message;
+  return detail
+    .replace(/\b(Bearer|Basic)\s+[^\s"',;]+/giu, "$1 [redacted]")
+    .trim()
+    .slice(0, MAX_ERROR_LENGTH);
 }
 
 export function classifyGenerationError(
   error: unknown,
+  apiKey?: string,
 ): GenerationErrorSummary {
   const input =
-    error instanceof Error
-      ? { message: error.message }
-      : typeof error === "object" && error !== null
-        ? (error as ProviderErrorInput)
-        : { message: String(error) };
+    typeof error === "object" && error !== null
+      ? (error as ProviderErrorInput)
+      : { message: String(error) };
   const status = typeof input.status === "number" ? input.status : undefined;
-  const message = normalizeErrorMessage(input.message);
+  const message = normalizeErrorMessage(input.message, apiKey);
 
   if (status === 401 || status === 403) {
     return {

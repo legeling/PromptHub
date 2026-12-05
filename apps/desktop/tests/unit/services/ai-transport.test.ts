@@ -1,3 +1,4 @@
+import { classifyGenerationError } from "@prompthub/core/image-generation-workbench";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AI_REQUEST_TIMEOUT_MS } from "@prompthub/shared/constants/ai";
 
@@ -552,6 +553,42 @@ describe("ai transport", () => {
         }),
       );
       expect(fetch).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    "openai",
+    "gemini",
+    "flux",
+    "ideogram",
+    "recraft",
+    "replicate",
+    "stability",
+  ])(
+    "preserves %s rate limits for workbench failure classification",
+    async (provider) => {
+      vi.mocked(window.api.ai.request).mockResolvedValue({
+        ok: false,
+        status: 429,
+        statusText: "Too Many Requests",
+        body: JSON.stringify({ error: { message: "Please retry later" } }),
+        headers: { "content-type": "application/json" },
+      });
+      const result = generateImage(
+        {
+          provider,
+          apiProtocol: "openai",
+          apiKey: "fixture",
+          apiUrl: "https://example.invalid/v1",
+          model: "fixture",
+        },
+        "fixture",
+      ).catch(classifyGenerationError);
+      await expect(result).resolves.toMatchObject({
+        code: "rate_limited",
+        httpStatus: 429,
+        retryable: true,
+      });
     },
   );
 

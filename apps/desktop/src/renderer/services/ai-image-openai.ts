@@ -1,3 +1,4 @@
+import { AIHttpError } from "./ai-failure";
 import type {
   ImageGenerationResponse,
   ImageReferenceAttachment,
@@ -74,7 +75,8 @@ async function editImage(
     timeoutMs: AI_REQUEST_TIMEOUT_MS,
   });
   if (!response.ok) {
-    throw new Error(
+    throw new AIHttpError(
+      response.status,
       await getFormattedErrorMessageFromResponse(response, {
         operation: "Image editing",
         fallback: `Image editing failed (${response.status})`,
@@ -120,7 +122,8 @@ export async function generateImageOpenAI(
     timeoutMs: AI_REQUEST_TIMEOUT_MS,
   });
   if (!response.ok) {
-    throw new Error(
+    throw new AIHttpError(
+      response.status,
       await getFormattedErrorMessageFromResponse(response, {
         operation: "Image generation",
         fallback: `Image generation failed (${response.status})`,

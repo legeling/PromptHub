@@ -85,6 +85,18 @@ describe("image generation workbench policy", () => {
     );
   });
 
+  it("keeps provider credentials out of persisted failure details", () => {
+    const key = "fixture-private-value";
+    const error = Object.assign(
+      new Error(`Rejected ${key} Authorization: Bearer other-private-value`),
+      { status: 429 },
+    );
+    const summary = classifyGenerationError(error, key);
+    expect(summary).toMatchObject({ code: "rate_limited", httpStatus: 429 });
+    expect(summary.message).not.toContain(key);
+    expect(summary.message).not.toContain("other-private-value");
+  });
+
   it("classifies retryable provider failures without leaking raw payloads", () => {
     expect(
       classifyGenerationError({ status: 429, message: "quota-ish" }),

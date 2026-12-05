@@ -1,3 +1,4 @@
+import { BoundedListPager, useBoundedPage } from "../agent/BoundedListPager";
 import { ImageGenerationActionBar } from "./ImageGenerationActionBar";
 import { GenerationBatchDeleteDialog } from "./GenerationBatchDeleteDialog";
 import { copyGenerationImage } from "../../services/generation-image-clipboard";
@@ -358,6 +359,11 @@ export function ImageGenerationWorkbench() {
           : left.slotIndex - right.slotIndex;
       });
   }, [batches, galleryFilter, selectedBatch, sortNewest]);
+  const pageContext = useMemo(
+    () => ({ galleryFilter, sortNewest, selectedBatchId }),
+    [galleryFilter, sortNewest, selectedBatchId],
+  );
+  const tilePage = useBoundedPage(visibleTiles, 24, pageContext);
   const galleryOutputs = useMemo<GalleryOutputEntry[]>(
     () =>
       visibleTiles.flatMap(({ batch, slotIndex }) => {
@@ -863,24 +869,34 @@ export function ImageGenerationWorkbench() {
               />
             ) : visibleTiles.length > 0 ? (
               <div
-                className={`grid min-h-full content-start gap-3 overflow-y-auto p-4 ${galleryDensity === "compact" ? "grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4" : galleryDensity === "large" ? "grid-cols-1 lg:grid-cols-2 2xl:grid-cols-3" : "grid-cols-1"}`}
+                style={{
+                  display: "flex",
+                  height: "100%",
+                  flexDirection: "column",
+                }}
               >
-                {visibleTiles.map(({ batch, slotIndex }) => (
-                  <OutputTile
-                    key={`${batch.id}:${slotIndex}`}
-                    batch={batch}
-                    slotIndex={slotIndex}
-                    density={galleryDensity}
-                    selected={Boolean(
-                      batch.slots[slotIndex].output &&
-                      selectedOutputKeys.has(
-                        `${batch.id}:${batch.slots[slotIndex].output?.id}`,
-                      ),
-                    )}
-                    onOpen={openLightbox}
-                    onToggleSelect={toggleOutputSelection}
-                  />
-                ))}
+                <div
+                  style={{ flex: 1, minHeight: 0 }}
+                  className={`grid content-start gap-3 overflow-y-auto p-4 ${galleryDensity === "compact" ? "grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4" : galleryDensity === "large" ? "grid-cols-1 lg:grid-cols-2 2xl:grid-cols-3" : "grid-cols-1"}`}
+                >
+                  {tilePage.items.map(({ batch, slotIndex }) => (
+                    <OutputTile
+                      key={`${batch.id}:${slotIndex}`}
+                      batch={batch}
+                      slotIndex={slotIndex}
+                      density={galleryDensity}
+                      selected={Boolean(
+                        batch.slots[slotIndex].output &&
+                        selectedOutputKeys.has(
+                          `${batch.id}:${batch.slots[slotIndex].output?.id}`,
+                        ),
+                      )}
+                      onOpen={openLightbox}
+                      onToggleSelect={toggleOutputSelection}
+                    />
+                  ))}
+                </div>
+                <BoundedListPager page={tilePage} />
               </div>
             ) : (
               <div className="flex h-full min-h-64 flex-col items-center justify-center gap-4 text-center text-muted-foreground">

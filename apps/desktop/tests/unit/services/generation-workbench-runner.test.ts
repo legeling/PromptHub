@@ -85,7 +85,9 @@ describe("generation workbench runner", () => {
     );
     generateImage
       .mockResolvedValueOnce({ data: [{ b64_json: "aW1hZ2U=" }] })
-      .mockRejectedValueOnce(new Error("provider unavailable"));
+      .mockRejectedValueOnce(
+        Object.assign(new Error("provider rejected test-key"), { status: 429 }),
+      );
     const { startGenerationBatch } =
       await import("../../../src/renderer/services/generation-workbench-runner");
     await startGenerationBatch(
@@ -112,6 +114,17 @@ describe("generation workbench runner", () => {
         }),
       ),
     );
+    expect(generateImage).toHaveBeenCalledTimes(2);
+    expect(window.api.generation.failSlot).toHaveBeenCalledWith({
+      batchId: batch([]).id,
+      slotIndex: 1,
+      error: {
+        code: "rate_limited",
+        httpStatus: 429,
+        retryable: true,
+        message: "provider rejected [redacted]",
+      },
+    });
     expect(publishNotificationMock).toHaveBeenCalledTimes(1);
   });
 
@@ -162,14 +175,9 @@ describe("generation workbench runner", () => {
     expect(listener).toHaveBeenLastCalledWith([]);
     unsubscribe();
   });
-  it("starts four requests together and saves out-of-order results before slower images", async () => {
-    let current = batch([
-      "pending",
-      "pending",
-      "pending",
-      "pending",
-      "pending",
-    ]);
+  it("runs 50 outputs four at a time and saves early results before slower images", async () => {
+    const targetCount = 50;
+    let current = batch(Array(targetCount).fill("pending"));
     vi.mocked(window.api.generation.create).mockResolvedValue(current);
     vi.mocked(window.api.generation.markSlotRunning).mockImplementation(
       async (_id, index) => {
@@ -200,7 +208,7 @@ describe("generation workbench runner", () => {
     const { startGenerationBatch } =
       await import("../../../src/renderer/services/generation-workbench-runner");
     await startGenerationBatch(
-      { prompt: "Poster", model: current.model, targetCount: 5 },
+      { prompt: "Poster", model: current.model, targetCount },
       {
         id: "model-1",
         type: "image",
@@ -222,6 +230,7 @@ describe("generation workbench runner", () => {
     expect(current.slots[0].status).toBe("running");
     expect(current.slots[3].status).toBe("succeeded");
     expect(publishNotificationMock).not.toHaveBeenCalled();
+    generateImage.mockResolvedValue({ data: [{ b64_json: "aW1hZ2U=" }] });
     finish.forEach((resolve) => resolve({ data: [{ b64_json: "aW1hZ2U=" }] }));
     await vi.waitFor(() =>
       expect(current.slots.every((slot) => slot.status === "succeeded")).toBe(
@@ -230,6 +239,10 @@ describe("generation workbench runner", () => {
     );
     await vi.waitFor(() =>
       expect(publishNotificationMock).toHaveBeenCalledTimes(1),
+    );
+    expect(generateImage).toHaveBeenCalledTimes(targetCount);
+    expect(window.api.generation.commitOutput).toHaveBeenCalledTimes(
+      targetCount,
     );
   });
 
