@@ -37,6 +37,10 @@ export function RulesManager() {
   const hasLoadedFiles = useRulesStore((state) => state.hasLoadedFiles);
   const loadFiles = useRulesStore((state) => state.loadFiles);
   const setDraftContent = useRulesStore((state) => state.setDraftContent);
+  const deployCurrentRule = useRulesStore((state) => state.deployCurrentRule);
+  const reviewCurrentConflict = useRulesStore(
+    (state) => state.reviewCurrentConflict,
+  );
   const saveCurrentRule = useRulesStore((state) => state.saveCurrentRule);
   const resolveCurrentRuleConflict = useRulesStore(
     (state) => state.resolveCurrentRuleConflict,
@@ -134,6 +138,10 @@ export function RulesManager() {
   const handleSave = async () => {
     try {
       await saveCurrentRule();
+      if (useRulesStore.getState().currentFile?.syncStatus === "sync-error") {
+        showToast(t("rules.targetSyncError"), "error");
+        return;
+      }
       showToast(t("toast.saved", "Saved successfully"), "success");
     } catch (saveError) {
       showToast(
@@ -169,6 +177,10 @@ export function RulesManager() {
     setIsResolvingConflict(true);
     try {
       await resolveCurrentRuleConflict(strategy);
+      if (useRulesStore.getState().currentFile?.syncStatus === "sync-error") {
+        showToast(t("rules.targetSyncError"), "error");
+        return;
+      }
       setPendingConflictStrategy(null);
       showToast(
         strategy === "use-managed"
@@ -271,13 +283,18 @@ export function RulesManager() {
                   <button
                     type="button"
                     onClick={() => void handleSave()}
-                    disabled={!currentFile || isSaving || !hasChanges}
+                    disabled={
+                      !currentFile ||
+                      isSaving ||
+                      !hasChanges ||
+                      currentFile.syncStatus === "out-of-sync"
+                    }
                     className="inline-flex h-9 items-center gap-2 rounded-lg bg-primary px-3 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <SaveIcon aria-hidden="true" className="h-4 w-4" />
                     {isSaving
                       ? t("common.saving", "Saving...")
-                      : t("rules.saveAndOverwrite", "Save and overwrite file")}
+                      : t("rules.saveAndOverwrite", "Save and sync to target")}
                   </button>
                 </div>
               </div>
@@ -304,11 +321,48 @@ export function RulesManager() {
                         )
                       : t(
                           "rules.draftSyncedStatus",
-                          "Draft matches the saved file",
+                          "Draft matches the PromptHub copy",
                         )}
                   </span>
                 </div>
               ) : null}
+
+              {currentFile?.syncStatus && (
+                <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                  <span role="status" className="text-muted-foreground">
+                    {t(
+                      {
+                        "target-missing": "rules.targetMissing",
+                        synced: "rules.targetSynced",
+                        "out-of-sync": "rules.targetDifferent",
+                        "sync-error": "rules.targetSyncError",
+                      }[currentFile.syncStatus],
+                    )}
+                  </span>
+                  {currentFile.syncStatus === "target-missing" &&
+                    currentFile.path &&
+                    currentFile.managedExists && (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        disabled={hasChanges || isSaving || isLoading}
+                        onClick={() => void deployCurrentRule()}
+                      >
+                        {t("rules.deploySaved")}
+                      </Button>
+                    )}
+                  {currentFile.syncStatus === "out-of-sync" && (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      disabled={isSaving}
+                      onClick={reviewCurrentConflict}
+                    >
+                      {t("rules.reviewConflict")}
+                    </Button>
+                  )}
+                </div>
+              )}
 
               {/* Compact diff stats in middle header when there are changes */}
               {hasChanges ? (

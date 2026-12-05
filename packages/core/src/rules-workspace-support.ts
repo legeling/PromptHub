@@ -87,6 +87,7 @@ export interface RulesWorkspaceService {
   getProjectMetaById: (ruleId: ProjectRuleId) => Promise<StoredRuleMeta | null>;
   resolveRuleMeta: (ruleId: RuleFileId) => Promise<StoredRuleMeta>;
   readRuleContent: (ruleId: RuleFileId) => Promise<RuleFileContent>;
+  deployRuleContent: (ruleId: RuleFileId) => Promise<RuleFileContent>;
   saveRuleContent: (
     ruleId: RuleFileId,
     content: string,

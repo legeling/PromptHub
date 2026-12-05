@@ -146,13 +146,13 @@ test("saves, restores, and reloads Agent rule history", async () => {
     const secondRevision = "# Second rule revision\n\nReplace the first draft.";
     let editor = page.getByRole("textbox", { name: "Rule Content" });
     await editor.fill(firstRevision);
-    await page.getByRole("button", { name: "Save and overwrite file" }).click();
+    await page.getByRole("button", { name: "Save and sync to target" }).click();
     await expect
       .poll(() => fs.readFileSync(rulePath, "utf8"))
       .toBe(firstRevision);
 
     await editor.fill(secondRevision);
-    await page.getByRole("button", { name: "Save and overwrite file" }).click();
+    await page.getByRole("button", { name: "Save and sync to target" }).click();
     await expect
       .poll(() => fs.readFileSync(rulePath, "utf8"))
       .toBe(secondRevision);
@@ -169,7 +169,7 @@ test("saves, restores, and reloads Agent rule history", async () => {
     await expect(editor).toContainText("# First rule revision");
     await expect(editor).toContainText("Keep exact history bytes.");
     expect(fs.readFileSync(rulePath, "utf8")).toBe(secondRevision);
-    await page.getByRole("button", { name: "Save and overwrite file" }).click();
+    await page.getByRole("button", { name: "Save and sync to target" }).click();
     await expect
       .poll(() => fs.readFileSync(rulePath, "utf8"))
       .toBe(firstRevision);

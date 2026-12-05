@@ -22,6 +22,8 @@ export const rulesApi = {
     ipcRenderer.invoke(IPC_CHANNELS.RULES_READ, ruleId),
   save: (ruleId: RuleFileId, content: string): Promise<RuleFileContent> =>
     ipcRenderer.invoke(IPC_CHANNELS.RULES_SAVE, ruleId, content),
+  deploy: (ruleId: RuleFileId): Promise<RuleFileContent> =>
+    ipcRenderer.invoke(IPC_CHANNELS.RULES_DEPLOY, ruleId),
   resolveConflict: (
     ruleId: RuleFileId,
     strategy: RuleConflictResolutionStrategy,

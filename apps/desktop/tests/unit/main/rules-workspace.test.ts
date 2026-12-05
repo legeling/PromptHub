@@ -620,7 +620,7 @@ describe("rules workspace storage", () => {
     );
   });
 
-  it("always includes built-in global rule descriptors even when target files are missing", async () => {
+  it("does not materialize built-in global rules from empty platform roots", async () => {
     const service = createGlobalRulesTestService();
     for (const platformRoot of [".claude", "codex", "grok", "opencode"]) {
       fs.mkdirSync(path.join(tempDir, "home", platformRoot), {
@@ -630,19 +630,7 @@ describe("rules workspace storage", () => {
 
     const descriptors = await service.listRuleDescriptors();
 
-    expect(descriptors).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ id: "codex-global", name: "AGENTS.md" }),
-        expect.objectContaining({ id: "grok-global", name: "AGENTS.md" }),
-        expect.objectContaining({ id: "opencode-global", name: "AGENTS.md" }),
-        expect.objectContaining({ id: "claude-global", name: "CLAUDE.md" }),
-      ]),
-    );
-
-    const opencodeRule = descriptors.find(
-      (descriptor) => descriptor.id === "opencode-global",
-    );
-    expect(opencodeRule?.path).toContain("AGENTS.md");
+    expect(descriptors).toEqual([]);
   });
 
   it("rebinds a rebuilt catalog to device paths before serving the cached list", async () => {
@@ -838,6 +826,11 @@ describe("rules workspace storage", () => {
     fs.writeFileSync(
       path.join(homeDir, ".claude", "CLAUDE.md"),
       "# Original",
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(homeDir, ".claude-custom", "CLAUDE.md"),
+      "# Rebound",
       "utf8",
     );
 

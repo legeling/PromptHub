@@ -205,7 +205,7 @@ describe("AgentRulesWorkspace", () => {
 
     fireEvent.change(editor, { target: { value: "# Updated rules" } });
     fireEvent.click(
-      screen.getByRole("button", { name: "Save and overwrite file" }),
+      screen.getByRole("button", { name: "Save and sync to target" }),
     );
 
     await waitFor(() => {

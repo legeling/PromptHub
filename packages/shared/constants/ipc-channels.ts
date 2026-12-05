@@ -125,6 +125,7 @@ export const IPC_CHANNELS = {
   RULES_SCAN: "rules:scan",
   RULES_READ: "rules:read",
   RULES_SAVE: "rules:save",
+  RULES_DEPLOY: "rules:deploy",
   RULES_RESOLVE_CONFLICT: "rules:resolveConflict",
   RULES_REWRITE: "rules:rewrite",
   RULES_ADD_PROJECT: "rules:addProject",

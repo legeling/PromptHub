@@ -1,4 +1,5 @@
 import { rewriteRuleWithAi } from "@prompthub/core";
+import { isRuleFileId } from "@prompthub/shared";
 import { ipcMain } from "electron";
 import { IPC_CHANNELS } from "@prompthub/shared/constants/ipc-channels";
 import type {
@@ -15,6 +16,7 @@ import type {
 } from "@prompthub/shared/types";
 import {
   createProjectRule,
+  deployRuleContent,
   deleteRuleVersion,
   exportRuleBackupRecords,
   importRuleBackupRecords,
@@ -46,6 +48,15 @@ export function registerRulesIPC(): void {
     IPC_CHANNELS.RULES_READ,
     async (_event, ruleId: RuleFileId): Promise<RuleFileContent> => {
       return readRuleContent(ruleId);
+    },
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.RULES_DEPLOY,
+    async (_event, ruleId: RuleFileId): Promise<RuleFileContent> => {
+      if (typeof ruleId !== "string" || !isRuleFileId(ruleId))
+        throw new Error("rules:deploy requires a valid ruleId");
+      return deployRuleContent(ruleId);
     },
   );
 

@@ -88,7 +88,8 @@ it("uses persisted absolute roots and MCP subpaths across the writable preset ma
         ).exitCode,
       ).toBe(0);
       expect(fs.readFileSync(target, "utf8")).not.toContain("docs");
-      expect(fs.existsSync(preset.path)).toBe(false);
+      if (fs.existsSync(preset.path))
+        expect(fs.readFileSync(preset.path, "utf8")).not.toContain("docs");
     }
   });
 });

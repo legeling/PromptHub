@@ -364,6 +364,7 @@ function createWindowApiDefaults() {
       scan: vi.fn().mockResolvedValue([]),
       read: vi.fn(),
       save: vi.fn(),
+      deploy: vi.fn(),
       resolveConflict: vi.fn(),
       rewrite: vi.fn(),
     },

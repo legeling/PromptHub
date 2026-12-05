@@ -50,6 +50,37 @@ async function reopenDatabase(): Promise<void> {
   initDatabase();
   invalidateCustomPathsCache();
 }
+it("deploys only the saved rule to a missing target and preserves a target that reappears", async () => {
+  const rootPath = path.join(runtime.root, "deployment");
+  fs.mkdirSync(rootPath);
+  const { id, path: target } = await rulesApi.addProject({
+    name: "Deployment",
+    rootPath,
+  });
+  const saved = await rulesApi.save(id, "managed\n");
+  fs.unlinkSync(target);
+  await rulesApi.scan();
+  expect(await rulesApi.read(id)).toMatchObject({
+    syncStatus: "target-missing",
+    content: "managed\n",
+  });
+  expect(fs.existsSync(target)).toBe(false);
+  await expect(rulesApi.deploy(id)).resolves.toMatchObject({
+    syncStatus: "synced",
+    versions: saved.versions,
+  });
+  expect(fs.readFileSync(target, "utf8")).toBe("managed\n");
+  fs.writeFileSync(target, "external\n");
+  await expect(rulesApi.deploy(id)).resolves.toMatchObject({
+    syncStatus: "out-of-sync",
+    targetContent: "external\n",
+    content: "managed\n",
+  });
+  expect(fs.readFileSync(target, "utf8")).toBe("external\n");
+  await rulesApi.resolveConflict(id, "use-target");
+  await reopenDatabase();
+  expect((await rulesApi.read(id)).content).toBe("external\n");
+});
 it("keeps built-in Agent rules sharing one root independent and resolves conflicts at their actual target paths", async () => {
   const rootPath = path.join(runtime.root, "shared agent root");
   fs.mkdirSync(rootPath);

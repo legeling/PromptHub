@@ -299,12 +299,10 @@ export function createRulesWorkspaceService(
         readManaged(meta, repository),
         repository,
       );
-      const platform = getPlatformById(meta.platformId);
       if (
         state.exists ||
         fs.existsSync(meta.managedPath) ||
-        meta.platformId.startsWith("custom:") ||
-        (platform && fs.existsSync(deps.getPlatformRootDir(platform)))
+        meta.platformId.startsWith("custom:")
       )
         result.push(descriptor(meta, state));
     }
@@ -328,6 +326,7 @@ export function createRulesWorkspaceService(
       ...descriptor(meta, state),
       content,
       versions,
+      managedExists: fs.existsSync(meta.managedPath),
       targetContent:
         state.syncStatus === "out-of-sync"
           ? fs.readFileSync(meta.targetPath, "utf8")
@@ -380,6 +379,31 @@ export function createRulesWorkspaceService(
       content,
       versions: [...versions].reverse(),
     };
+  }
+  async function deployRuleContent(
+    ruleId: RuleFileId,
+  ): Promise<RuleFileContent> {
+    assertStorageAvailable();
+    const meta = await resolveRuleMeta(ruleId);
+    if (!meta.targetPath || !fs.existsSync(meta.managedPath)) {
+      throw new Error(
+        "Rule deployment requires a saved rule and a target path",
+      );
+    }
+    await fsp.mkdir(path.dirname(meta.targetPath), { recursive: true });
+    try {
+      await fsp.copyFile(
+        meta.managedPath,
+        meta.targetPath,
+        fs.constants.COPYFILE_EXCL,
+      );
+    } catch (error) {
+      if (
+        !(error instanceof Error && "code" in error && error.code === "EEXIST")
+      )
+        throw error;
+    }
+    return readRuleContent(ruleId);
   }
   async function resolveRuleConflict(
     ruleId: RuleFileId,
@@ -569,7 +593,11 @@ export function createRulesWorkspaceService(
           content,
           versions: getRuleDb().readVersions(record.id),
         };
-      });
+      })
+      .filter(
+        (record) =>
+          record.id.startsWith("project:") || record.content.trim().length > 0,
+      );
   }
   function importedMeta(record: RuleBackupRecord): StoredRuleMeta {
     const existing = getRuleDb().getById(record.id);
@@ -652,6 +680,7 @@ export function createRulesWorkspaceService(
     getProjectMetaById,
     resolveRuleMeta,
     readRuleContent,
+    deployRuleContent,
     saveRuleContent,
     resolveRuleConflict,
     deleteRuleVersion,

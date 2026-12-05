@@ -4,6 +4,7 @@ import path from "node:path";
 import { beforeEach, afterEach, it, expect, describe } from "vitest";
 import { getDatabase, RuleDB } from "../../src/main/database";
 import { KNOWN_RULE_FILE_TEMPLATES } from "@prompthub/shared/constants/rules";
+import { getPlatformById } from "@prompthub/shared/constants/platforms";
 import { createSkillTestRuntime } from "./helpers/skill-runtime";
 import { registerRulesIPC } from "../../src/main/ipc/rules.ipc";
 import { rulesApi } from "../../src/preload/api/rules";
@@ -32,6 +33,15 @@ describe("Rules every registered global entry", () => {
       fs.mkdirSync(runtime.platformRoot(template.platformId), {
         recursive: true,
       });
+      const platform = getPlatformById(template.platformId);
+      if (!platform?.globalRuleFile)
+        throw new Error(`Missing global rule file for ${template.platformId}`);
+      const targetPath = path.join(
+        runtime.platformRoot(template.platformId),
+        platform.globalRuleFile,
+      );
+      fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+      fs.writeFileSync(targetPath, "# Existing global rule\n");
       const scanned = await rulesApi.scan();
       const descriptor = scanned.find((d) => d.id === template.id);
       expect(descriptor).toBeDefined();

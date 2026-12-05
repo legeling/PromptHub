@@ -53,6 +53,7 @@ export interface RuleFileDescriptor {
 
 export interface RuleFileContent extends RuleFileDescriptor {
   content: string;
+  managedExists?: boolean;
   targetContent?: string;
   versions: RuleVersionSnapshot[];
 }

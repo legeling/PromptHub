@@ -90,6 +90,47 @@ describe("RulesManager", () => {
     });
   });
 
+  it("shows a missing target independently of draft state and deploys only on click", async () => {
+    const file = {
+      id: "project:docs-site",
+      name: "AGENTS.md",
+      platformId: "workspace",
+      platformName: "Docs Site",
+      path: "/tmp/docs-site/AGENTS.md",
+      content: "saved",
+      managedExists: true,
+      syncStatus: "target-missing",
+      versions: [],
+    };
+    const deploy = vi
+      .fn()
+      .mockResolvedValue({ ...file, exists: true, syncStatus: "synced" });
+    installWindowMocks({
+      api: {
+        rules: {
+          list: vi.fn().mockResolvedValue([file]),
+          read: vi.fn().mockResolvedValue(file),
+          deploy,
+        },
+      },
+    });
+    await renderWithI18n(<RulesManager />, { language: "en" });
+    expect(await screen.findByText("Target missing")).toBeInTheDocument();
+    const button = screen.getByRole("button", {
+      name: "Deploy saved rule to target",
+    });
+    expect(deploy).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    expect(
+      await screen.findByText("Target matches PromptHub"),
+    ).toBeInTheDocument();
+    expect(deploy).toHaveBeenCalledTimes(1);
+    expect(deploy).toHaveBeenCalledWith(file.id);
+    expect(
+      screen.queryByRole("button", { name: "Deploy saved rule to target" }),
+    ).toBeNull();
+  });
+
   it("opens the selected rule location for a managed project rule", async () => {
     const { api, electron } = installWindowMocks({
       api: {
@@ -291,9 +332,12 @@ describe("RulesManager", () => {
     });
     expect(screen.queryByText("Rule conflict")).not.toBeInTheDocument();
 
-    // Re-open path for resolve flow: select the same rule after clearing dismiss is not
-    // available; force a fresh read by resolving via re-render after reset is out of scope.
-    // Keep the resolve path covered by re-triggering through keep-external after re-select.
+    expect(
+      screen.getByText("Target differs from PromptHub"),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Review conflict" }));
+    expect(await screen.findByText("Rule conflict")).toBeInTheDocument();
+    expect(resolveConflict).not.toHaveBeenCalled();
   });
 
   it("resolves an out-of-sync rule when the user keeps the external file", async () => {
@@ -503,7 +547,7 @@ describe("RulesManager", () => {
     expect(showToast).toHaveBeenCalledWith("AI draft ready", "success");
 
     fireEvent.click(
-      screen.getByRole("button", { name: "Save and overwrite file" }),
+      screen.getByRole("button", { name: "Save and sync to target" }),
     );
 
     await waitFor(() => {
@@ -1019,7 +1063,7 @@ describe("RulesManager", () => {
       target: { value: "# Gemini rules updated" },
     });
     fireEvent.click(
-      screen.getByRole("button", { name: "Save and overwrite file" }),
+      screen.getByRole("button", { name: "Save and sync to target" }),
     );
 
     await waitFor(() => {

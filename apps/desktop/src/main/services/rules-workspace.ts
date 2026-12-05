@@ -64,6 +64,7 @@ export const {
   getProjectMetaById,
   resolveRuleMeta,
   readRuleContent,
+  deployRuleContent,
   saveRuleContent,
   resolveRuleConflict,
   deleteRuleVersion,

@@ -51,6 +51,8 @@ interface RulesState {
   setDraftContent: (content: string) => void;
   setAiInstruction: (instruction: string) => void;
   createRule: (ruleId: RuleFileId) => Promise<void>;
+  deployCurrentRule: () => Promise<void>;
+  reviewCurrentConflict: () => void;
   saveCurrentRule: () => Promise<void>;
   resolveCurrentRuleConflict: (
     strategy: RuleConflictResolutionStrategy,
@@ -358,6 +360,44 @@ export const useRulesStore = create<RulesState>((set, get) => ({
     } catch (error) {
       set({ isSaving: false, error: getErrorMessage(error) });
       throw error;
+    }
+  },
+
+  reviewCurrentConflict: () => {
+    const file = get().currentFile;
+    if (file && isOutOfSyncRule(file)) set({ conflictDialogRuleId: file.id });
+  },
+
+  deployCurrentRule: async () => {
+    const { currentFile, draftContent, isSaving } = get();
+    if (!currentFile || isSaving || draftContent !== currentFile.content)
+      return;
+    set({ isSaving: true, error: null });
+    try {
+      const updated = await window.api.rules.deploy(currentFile.id);
+      const availableFiles = updateRuleDescriptor(
+        get().availableFiles,
+        updated,
+      );
+      set({ availableFiles, files: filterVisibleRuleFiles(availableFiles) });
+      if (
+        get().selectedRuleId === currentFile.id &&
+        get().currentFile === currentFile
+      ) {
+        set({
+          currentFile: updated,
+          draftContent:
+            get().draftContent === draftContent
+              ? updated.content
+              : get().draftContent,
+          conflictDialogRuleId: isOutOfSyncRule(updated) ? updated.id : null,
+        });
+      }
+    } catch (error) {
+      if (get().selectedRuleId === currentFile.id)
+        set({ error: getErrorMessage(error) });
+    } finally {
+      set({ isSaving: false });
     }
   },
 
