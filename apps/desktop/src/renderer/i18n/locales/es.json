@@ -5063,7 +5063,9 @@
     "unreviewed": "Comunidad sin revisar",
     "unreviewedSectionTitle": "Comunidad sin revisar",
     "unreviewedBannerTitle": "Aporte comunitario sin revisión manual",
-    "unreviewedBannerBody": "Se ejecuta una verificación de seguridad local antes de guardar o instalar, y la actualización automática permanece desactivada."
+    "unreviewedBannerBody": "Se ejecuta una verificación de seguridad local antes de guardar o instalar, y la actualización automática permanece desactivada.",
+    "revealUnreviewed": "Mostrar aportes sin revisar ({{count}})",
+    "hideUnreviewed": "Ocultar aportes sin revisar ({{count}})"
   },
   "promptStore": {
     "title": "Tienda de Prompts",
@@ -5121,6 +5123,7 @@
     "detailLanguageEn": "English",
     "detailSystemPrompt": "Prompt del sistema",
     "detailUserPrompt": "Prompt",
-    "detailVariablesTitle": "Variables"
+    "detailVariablesTitle": "Variables",
+    "detailCopyError": "No se pudo copiar al portapapeles. Inténtalo de nuevo."
   }
 }

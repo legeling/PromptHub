@@ -29,7 +29,10 @@ import {
   MarketTrustBadge,
   normalizeMcpTrustLevel,
 } from "../ui/MarketTrustBadge";
-import { MarketUnreviewedBanner } from "../ui/MarketUnreviewedBanner";
+import {
+  MarketUnreviewedBanner,
+  MarketUnreviewedDisclosure,
+} from "../ui/MarketUnreviewedBanner";
 import {
   getMcpMarketSourceDescription,
   getMcpMarketSourceLabel,
@@ -129,15 +132,18 @@ export function McpMarketView({
   const [selectedTemplate, setSelectedTemplate] =
     useState<McpMarketTemplate | null>(null);
   const [searchDraft, setSearchDraft] = useState(searchQuery);
+  const [showUnreviewed, setShowUnreviewed] = useState(false);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const shouldContinueLoadingRef = useRef(false);
 
   useEffect(() => {
     setSearchDraft(searchQuery);
+    setShowUnreviewed(false);
     shouldContinueLoadingRef.current = false;
   }, [searchQuery]);
 
   useEffect(() => {
+    setShowUnreviewed(false);
     shouldContinueLoadingRef.current = false;
   }, [selectedSourceId]);
 
@@ -281,6 +287,101 @@ export function McpMarketView({
     }
   }, [maybeLoadMore, visibleTemplates.length]);
 
+  const renderTemplateCard = (
+    template: McpMarketTemplate,
+    index: number,
+  ): JSX.Element => {
+    const installed = Boolean(findInstalledServer(template));
+    const trust = normalizeMcpTrustLevel(
+      template.source?.trustLevel ?? selectedSource?.trustLevel,
+      isOfficialSource,
+    );
+    const sourceLabel = getMcpTemplateSourceLabel(template, selectedSource, t);
+
+    let trailingControl: JSX.Element;
+    if (installed) {
+      trailingControl = (
+        <div
+          className="p-1.5 text-green-500"
+          title={t("common.installed", "Installed")}
+        >
+          <CheckIcon aria-hidden="true" className="w-4 h-4" />
+        </div>
+      );
+    } else {
+      trailingControl = (
+        <button
+          type="button"
+          onClick={(event) => {
+            event.stopPropagation();
+            setSelectedTemplate(template);
+          }}
+          aria-label={t("common.install", "Install")}
+          className="p-1.5 text-muted-foreground hover:text-primary hover:bg-primary/10 rounded-lg transition-all active:scale-press-in disabled:opacity-50"
+          title={t("common.install", "Install")}
+        >
+          <PlusIcon aria-hidden="true" className="w-4 h-4" />
+        </button>
+      );
+    }
+
+    return (
+      <div
+        key={template.id}
+        style={{
+          animationDelay: `${Math.min(index, 12) * 30}ms`,
+          contentVisibility: "auto",
+          containIntrinsicSize: "86px",
+        }}
+        className="group relative flex items-center gap-3 p-3.5 app-wallpaper-surface border border-border rounded-xl hover:border-primary/40 transition-all animate-in fade-in slide-in-from-bottom-2 hover:shadow-md"
+      >
+        <button
+          type="button"
+          aria-label={`${t("common.viewDetail", "View detail")}: ${template.displayName}`}
+          onClick={() => {
+            setSelectedTemplate(template);
+          }}
+          className="flex min-w-0 flex-1 items-center gap-3 rounded-lg text-left outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+        >
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
+            <ServerIcon className="h-5 w-5" aria-hidden="true" />
+          </div>
+          <div className="min-w-0 flex-1">
+            <h4 className="font-semibold text-sm text-foreground truncate group-hover:text-primary transition-colors">
+              {template.displayName}
+            </h4>
+            <p className="text-[11px] text-muted-foreground truncate mt-0.5">
+              {template.description}
+            </p>
+            <p className="mt-1 text-[10px] text-muted-foreground/80 truncate">
+              {sourceLabel}
+            </p>
+            <div className="mt-2 flex flex-wrap items-center gap-1">
+              <MarketTrustBadge
+                trust={trust}
+                sourceLabel={sourceLabel}
+                testId={`mcp-store-card-trust-${template.id}`}
+              />
+              <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary">
+                {template.transport}
+              </span>
+              {template.tags.slice(0, 3).map((tag) => (
+                <span
+                  key={tag}
+                  className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
+                >
+                  {tag}
+                </span>
+              ))}
+            </div>
+          </div>
+        </button>
+
+        <div className="shrink-0">{trailingControl}</div>
+      </div>
+    );
+  };
+
   return (
     <div className="flex-1 flex flex-col h-full app-wallpaper-section overflow-hidden">
       <div className="px-6 py-4 border-b border-border shrink-0 app-wallpaper-panel-strong z-10 flex items-start justify-between gap-4">
@@ -379,93 +480,9 @@ export function McpMarketView({
             {partitionedTemplates.trusted.length > 0 && (
               <section data-testid="mcp-store-trusted-section">
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-                  {partitionedTemplates.trusted.map((template, index) => {
-                    const installed = Boolean(findInstalledServer(template));
-                    const trust = normalizeMcpTrustLevel(
-                      template.source?.trustLevel ?? selectedSource?.trustLevel,
-                      isOfficialSource,
-                    );
-                    const sourceLabel = getMcpTemplateSourceLabel(
-                      template,
-                      selectedSource,
-                      t,
-                    );
-                    return (
-                      <div
-                        key={template.id}
-                        style={{
-                          animationDelay: `${Math.min(index, 12) * 30}ms`,
-                          contentVisibility: "auto",
-                          containIntrinsicSize: "86px",
-                        }}
-                        className="group relative flex items-center gap-3 p-3.5 app-wallpaper-surface border border-border rounded-xl hover:border-primary/40 transition-all animate-in fade-in slide-in-from-bottom-2 hover:shadow-md"
-                      >
-                        <button
-                          type="button"
-                          aria-label={`${t("common.viewDetail", "View detail")}: ${template.displayName}`}
-                          onClick={() => setSelectedTemplate(template)}
-                          className="flex min-w-0 flex-1 items-center gap-3 rounded-lg text-left outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
-                        >
-                          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
-                            <ServerIcon className="h-5 w-5" aria-hidden="true" />
-                          </div>
-                          <div className="min-w-0 flex-1">
-                            <h4 className="font-semibold text-sm text-foreground truncate group-hover:text-primary transition-colors">
-                              {template.displayName}
-                            </h4>
-                            <p className="text-[11px] text-muted-foreground truncate mt-0.5">
-                              {template.description}
-                            </p>
-                            <p className="mt-1 text-[10px] text-muted-foreground/80 truncate">
-                              {sourceLabel}
-                            </p>
-                            <div className="mt-2 flex flex-wrap items-center gap-1">
-                              <MarketTrustBadge
-                                trust={trust}
-                                sourceLabel={sourceLabel}
-                                testId={`mcp-store-card-trust-${template.id}`}
-                              />
-                              <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary">
-                                {template.transport}
-                              </span>
-                              {template.tags.slice(0, 3).map((tag) => (
-                                <span
-                                  key={tag}
-                                  className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
-                                >
-                                  {tag}
-                                </span>
-                              ))}
-                            </div>
-                          </div>
-                        </button>
-
-                        <div className="shrink-0">
-                          {installed ? (
-                            <div
-                              className="p-1.5 text-green-500"
-                              title={t("common.installed", "Installed")}
-                            >
-                              <CheckIcon aria-hidden="true" className="w-4 h-4" />
-                            </div>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                setSelectedTemplate(template);
-                              }}
-                              aria-label={t("common.install", "Install")}
-                              className="p-1.5 text-muted-foreground hover:text-primary hover:bg-primary/10 rounded-lg transition-all active:scale-press-in disabled:opacity-50"
-                              title={t("common.install", "Install")}
-                            >
-                              <PlusIcon aria-hidden="true" className="w-4 h-4" />
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
+                  {partitionedTemplates.trusted.map((template, index) =>
+                    renderTemplateCard(template, index),
+                  )}
                 </div>
               </section>
             )}
@@ -485,91 +502,24 @@ export function McpMarketView({
                     {partitionedTemplates.unreviewed.length}
                   </span>
                 </div>
-                <MarketUnreviewedBanner testId="mcp-store-unreviewed-banner" />
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-                  {partitionedTemplates.unreviewed.map((template, index) => {
-                    const installed = Boolean(findInstalledServer(template));
-                    const sourceLabel = getMcpTemplateSourceLabel(
-                      template,
-                      selectedSource,
-                      t,
-                    );
-                    return (
-                      <div
-                        key={template.id}
-                        style={{
-                          animationDelay: `${Math.min(index, 12) * 30}ms`,
-                          contentVisibility: "auto",
-                          containIntrinsicSize: "86px",
-                        }}
-                        className="group relative flex items-center gap-3 p-3.5 app-wallpaper-surface border border-border rounded-xl hover:border-primary/40 transition-all animate-in fade-in slide-in-from-bottom-2 hover:shadow-md"
-                      >
-                        <button
-                          type="button"
-                          aria-label={`${t("common.viewDetail", "View detail")}: ${template.displayName}`}
-                          onClick={() => setSelectedTemplate(template)}
-                          className="flex min-w-0 flex-1 items-center gap-3 rounded-lg text-left outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
-                        >
-                          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
-                            <ServerIcon className="h-5 w-5" aria-hidden="true" />
-                          </div>
-                          <div className="min-w-0 flex-1">
-                            <h4 className="font-semibold text-sm text-foreground truncate group-hover:text-primary transition-colors">
-                              {template.displayName}
-                            </h4>
-                            <p className="text-[11px] text-muted-foreground truncate mt-0.5">
-                              {template.description}
-                            </p>
-                            <p className="mt-1 text-[10px] text-muted-foreground/80 truncate">
-                              {sourceLabel}
-                            </p>
-                            <div className="mt-2 flex flex-wrap items-center gap-1">
-                              <MarketTrustBadge
-                                trust="unreviewed"
-                                testId={`mcp-store-card-trust-${template.id}`}
-                              />
-                              <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary">
-                                {template.transport}
-                              </span>
-                              {template.tags.slice(0, 3).map((tag) => (
-                                <span
-                                  key={tag}
-                                  className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
-                                >
-                                  {tag}
-                                </span>
-                              ))}
-                            </div>
-                          </div>
-                        </button>
-
-                        <div className="shrink-0">
-                          {installed ? (
-                            <div
-                              className="p-1.5 text-green-500"
-                              title={t("common.installed", "Installed")}
-                            >
-                              <CheckIcon aria-hidden="true" className="w-4 h-4" />
-                            </div>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                setSelectedTemplate(template);
-                              }}
-                              aria-label={t("common.install", "Install")}
-                              className="p-1.5 text-muted-foreground hover:text-primary hover:bg-primary/10 rounded-lg transition-all active:scale-press-in disabled:opacity-50"
-                              title={t("common.install", "Install")}
-                            >
-                              <PlusIcon aria-hidden="true" className="w-4 h-4" />
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
+                <MarketUnreviewedDisclosure
+                  count={partitionedTemplates.unreviewed.length}
+                  expanded={showUnreviewed}
+                  onToggle={() => {
+                    setShowUnreviewed((previous) => !previous);
+                  }}
+                  testId="mcp-store-unreviewed-toggle"
+                />
+                {showUnreviewed && (
+                  <>
+                    <MarketUnreviewedBanner testId="mcp-store-unreviewed-banner" />
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                      {partitionedTemplates.unreviewed.map((template, index) =>
+                        renderTemplateCard(template, index),
+                      )}
+                    </div>
+                  </>
+                )}
               </section>
             )}
           </div>

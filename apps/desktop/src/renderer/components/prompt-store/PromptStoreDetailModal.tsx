@@ -121,13 +121,22 @@ export function PromptStoreDetailModal({
       systemPrompt: activeSystemPrompt,
       userPrompt: activeUserPrompt,
     });
-    await copyTextToClipboard(text);
-    showToast(
-      t("toast.copied", {
-        defaultValue: "Copied",
-      }),
-      "success",
-    );
+    try {
+      await copyTextToClipboard(text);
+      showToast(
+        t("toast.copied", {
+          defaultValue: "Copied",
+        }),
+        "success",
+      );
+    } catch {
+      showToast(
+        t("promptStore.detailCopyError", {
+          defaultValue: "Could not copy to clipboard. Please try again.",
+        }),
+        "error",
+      );
+    }
   };
 
   let bodyContent: ReactNode;
@@ -220,14 +229,23 @@ export function PromptStoreDetailModal({
           mode="copy"
           onCopy={async (filledPrompt) => {
             // 免收藏试用只写剪贴板，不写 SQLite 也不触发本地使用次数更新。
-            await copyTextToClipboard(filledPrompt);
-            showToast(
-              t("toast.copied", {
-                defaultValue: "Copied",
-              }),
-              "success",
-            );
-            setIsVariableModalOpen(false);
+            try {
+              await copyTextToClipboard(filledPrompt);
+              showToast(
+                t("toast.copied", {
+                  defaultValue: "Copied",
+                }),
+                "success",
+              );
+              setIsVariableModalOpen(false);
+            } catch {
+              showToast(
+                t("promptStore.detailCopyError", {
+                  defaultValue: "Could not copy to clipboard. Please try again.",
+                }),
+                "error",
+              );
+            }
           }}
         />
       )}

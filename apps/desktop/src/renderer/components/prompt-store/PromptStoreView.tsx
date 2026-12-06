@@ -10,7 +10,10 @@ import { useTranslation } from "react-i18next";
 
 import type { PromptStoreEntrySummary } from "@prompthub/shared/types";
 
-import { MarketUnreviewedBanner } from "../ui/MarketUnreviewedBanner";
+import {
+  MarketUnreviewedBanner,
+  MarketUnreviewedDisclosure,
+} from "../ui/MarketUnreviewedBanner";
 import { PromptStoreCard } from "./PromptStoreCard";
 import { PromptStoreDetailModal } from "./PromptStoreDetailModal";
 import { PromptStoreFilterBar } from "./PromptStoreFilterBar";
@@ -195,19 +198,29 @@ export function PromptStoreView(): JSX.Element {
                 {unreviewedItems.length}
               </span>
             </div>
-            <MarketUnreviewedBanner testId="prompt-store-unreviewed-banner" />
-            <div className={styles.grid}>
-              {unreviewedItems.map((entry) => (
-                <PromptStoreCard
-                  key={entry.id}
-                  entry={entry}
-                  isCollected={controller.installedIds.has(entry.id)}
-                  onOpenDetail={(id) => {
-                    void controller.openEntryDetail(id);
-                  }}
-                />
-              ))}
-            </div>
+            <MarketUnreviewedDisclosure
+              count={unreviewedItems.length}
+              expanded={controller.showUnreviewed}
+              onToggle={controller.toggleShowUnreviewed}
+              testId="prompt-store-unreviewed-toggle"
+            />
+            {controller.showUnreviewed && (
+              <>
+                <MarketUnreviewedBanner testId="prompt-store-unreviewed-banner" />
+                <div className={styles.grid}>
+                  {unreviewedItems.map((entry) => (
+                    <PromptStoreCard
+                      key={entry.id}
+                      entry={entry}
+                      isCollected={controller.installedIds.has(entry.id)}
+                      onOpenDetail={(id) => {
+                        void controller.openEntryDetail(id);
+                      }}
+                    />
+                  ))}
+                </div>
+              </>
+            )}
           </section>
         )}
       </div>

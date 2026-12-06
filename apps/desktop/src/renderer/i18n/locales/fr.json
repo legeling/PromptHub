@@ -5064,7 +5064,9 @@
     "unreviewed": "Communauté non vérifiée",
     "unreviewedSectionTitle": "Communauté non vérifiée",
     "unreviewedBannerTitle": "Contribution communautaire non vérifiée manuellement",
-    "unreviewedBannerBody": "Un contrôle de sécurité local est effectué avant l’enregistrement ou l’installation, et la mise à jour automatique reste désactivée."
+    "unreviewedBannerBody": "Un contrôle de sécurité local est effectué avant l’enregistrement ou l’installation, et la mise à jour automatique reste désactivée.",
+    "revealUnreviewed": "Afficher les éléments non vérifiés ({{count}})",
+    "hideUnreviewed": "Masquer les éléments non vérifiés ({{count}})"
   },
   "promptStore": {
     "title": "Boutique de Prompts",
@@ -5122,6 +5124,7 @@
     "detailLanguageEn": "English",
     "detailSystemPrompt": "Prompt système",
     "detailUserPrompt": "Prompt",
-    "detailVariablesTitle": "Variables"
+    "detailVariablesTitle": "Variables",
+    "detailCopyError": "Impossible de copier dans le presse-papiers. Veuillez réessayer."
   }
 }

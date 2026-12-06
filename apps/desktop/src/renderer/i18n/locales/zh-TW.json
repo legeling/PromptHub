@@ -5063,7 +5063,9 @@
     "unreviewed": "社群未審",
     "unreviewedSectionTitle": "社群未審",
     "unreviewedBannerTitle": "來自社群，尚未經過人工審核",
-    "unreviewedBannerBody": "安裝或收藏前會自動進行本機安全檢查，預設不會自動更新。"
+    "unreviewedBannerBody": "安裝或收藏前會自動進行本機安全檢查，預設不會自動更新。",
+    "revealUnreviewed": "展開查看社群未審內容（{{count}}）",
+    "hideUnreviewed": "收合社群未審內容（{{count}}）"
   },
   "promptStore": {
     "title": "Prompt 商店",
@@ -5121,6 +5123,7 @@
     "detailLanguageEn": "English",
     "detailSystemPrompt": "系統提示詞",
     "detailUserPrompt": "提示詞內容",
-    "detailVariablesTitle": "可填變數"
+    "detailVariablesTitle": "可填變數",
+    "detailCopyError": "複製失敗，請檢查剪貼簿權限後重試。"
   }
 }

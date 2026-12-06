@@ -5063,7 +5063,9 @@
     "unreviewed": "コミュニティ未審査",
     "unreviewedSectionTitle": "コミュニティ未審査",
     "unreviewedBannerTitle": "コミュニティ投稿・手動審査前",
-    "unreviewedBannerBody": "保存やインストール前にローカル安全チェックを実行します。自動更新は既定でオフです。"
+    "unreviewedBannerBody": "保存やインストール前にローカル安全チェックを実行します。自動更新は既定でオフです。",
+    "revealUnreviewed": "コミュニティ未審査の項目を表示（{{count}}）",
+    "hideUnreviewed": "コミュニティ未審査の項目を閉じる（{{count}}）"
   },
   "promptStore": {
     "title": "Prompt ストア",
@@ -5121,6 +5123,7 @@
     "detailLanguageEn": "English",
     "detailSystemPrompt": "システムプロンプト",
     "detailUserPrompt": "プロンプト本文",
-    "detailVariablesTitle": "変数"
+    "detailVariablesTitle": "変数",
+    "detailCopyError": "クリップボードへのコピーに失敗しました。再試行してください。"
   }
 }

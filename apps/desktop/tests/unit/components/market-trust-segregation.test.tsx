@@ -1,5 +1,5 @@
 import { createRef } from "react";
-import { screen, within } from "@testing-library/react";
+import { fireEvent, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import type {
@@ -143,7 +143,7 @@ function collectLeafKeys(
 }
 
 describe("Four-in-one market trust tier and unreviewed segregation", () => {
-  it("isolates unreviewed skills into a dedicated section with warning banner", async () => {
+  it("hides unreviewed skills by default and reveals banner plus cards on explicit toggle", async () => {
     const scrollRef = createRef<HTMLDivElement>();
 
     await renderWithI18n(
@@ -172,6 +172,15 @@ describe("Four-in-one market trust tier and unreviewed segregation", () => {
 
     const section = screen.getByTestId("skill-store-unreviewed-section");
     expect(
+      within(section).queryByTestId("skill-store-unreviewed-banner"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(section).queryByText("Community Lint"),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(within(section).getByTestId("skill-store-unreviewed-toggle"));
+
+    expect(
       within(section).getByTestId("skill-store-unreviewed-banner"),
     ).toBeInTheDocument();
     expect(
@@ -179,7 +188,7 @@ describe("Four-in-one market trust tier and unreviewed segregation", () => {
     ).toHaveAttribute("data-trust-level", "unreviewed");
   });
 
-  it("separates trusted and unreviewed MCP templates and shows detail warning", async () => {
+  it("hides unreviewed MCP templates by default and reveals them on explicit toggle", async () => {
     await renderWithI18n(
       <>
         <McpMarketView
@@ -210,8 +219,14 @@ describe("Four-in-one market trust tier and unreviewed segregation", () => {
       within(trusted).getByTestId("mcp-store-card-trust-official-fs"),
     ).toHaveAttribute("data-trust-level", "upstream");
     expect(
-      within(trusted).queryByText("Community Notes MCP"),
+      within(unreviewed).queryByTestId("mcp-store-unreviewed-banner"),
     ).not.toBeInTheDocument();
+    expect(
+      within(unreviewed).queryByText("Community Notes MCP"),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(within(unreviewed).getByTestId("mcp-store-unreviewed-toggle"));
+
     expect(
       within(unreviewed).getByTestId("mcp-store-unreviewed-banner"),
     ).toBeInTheDocument();
@@ -221,7 +236,7 @@ describe("Four-in-one market trust tier and unreviewed segregation", () => {
     expect(screen.getByTestId("mcp-detail-unreviewed-banner")).toBeInTheDocument();
   });
 
-  it("separates curated and unreviewed plugins in catalog and detail modal", async () => {
+  it("hides unreviewed plugins by default and reveals them on explicit toggle", async () => {
     const scrollRef = createRef<HTMLDivElement>();
 
     await renderWithI18n(
@@ -254,6 +269,15 @@ describe("Four-in-one market trust tier and unreviewed segregation", () => {
 
     expect(within(trusted).getByText("Official Kit")).toBeInTheDocument();
     expect(within(trusted).queryByText("Community Kit")).not.toBeInTheDocument();
+    expect(
+      within(unreviewed).queryByTestId("plugin-store-unreviewed-banner"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(unreviewed).queryByText("Community Kit"),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(within(unreviewed).getByTestId("plugin-store-unreviewed-toggle"));
+
     expect(
       within(unreviewed).getByTestId("plugin-store-unreviewed-banner"),
     ).toBeInTheDocument();

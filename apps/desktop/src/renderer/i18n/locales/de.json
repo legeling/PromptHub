@@ -5063,7 +5063,9 @@
     "unreviewed": "Community ungeprüft",
     "unreviewedSectionTitle": "Community ungeprüft",
     "unreviewedBannerTitle": "Community-Beitrag ohne manuelle Prüfung",
-    "unreviewedBannerBody": "Vor dem Speichern oder Installieren läuft eine lokale Sicherheitsprüfung; automatische Updates bleiben deaktiviert."
+    "unreviewedBannerBody": "Vor dem Speichern oder Installieren läuft eine lokale Sicherheitsprüfung; automatische Updates bleiben deaktiviert.",
+    "revealUnreviewed": "Ungeprüfte Community-Einträge anzeigen ({{count}})",
+    "hideUnreviewed": "Ungeprüfte Community-Einträge ausblenden ({{count}})"
   },
   "promptStore": {
     "title": "Prompt-Store",
@@ -5121,6 +5123,7 @@
     "detailLanguageEn": "English",
     "detailSystemPrompt": "System-Prompt",
     "detailUserPrompt": "Prompt",
-    "detailVariablesTitle": "Variablen"
+    "detailVariablesTitle": "Variablen",
+    "detailCopyError": "Kopieren in die Zwischenablage fehlgeschlagen. Bitte erneut versuchen."
   }
 }

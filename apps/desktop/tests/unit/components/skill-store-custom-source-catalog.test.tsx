@@ -658,6 +658,13 @@ describe("SkillStore custom sources", () => {
       fireEvent.change(search, { target: { value: "docs" } });
       fireEvent.submit(screen.getByTestId("skill-store-local-search-form"));
 
+      const unreviewedToggle = screen.queryByTestId(
+        "skill-store-unreviewed-toggle",
+      );
+      if (unreviewedToggle) {
+        fireEvent.click(unreviewedToggle);
+      }
+
       await waitFor(() => {
         expect(screen.getByText("Docs Helper")).toBeInTheDocument();
         expect(screen.queryByText("Code Helper")).not.toBeInTheDocument();

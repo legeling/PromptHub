@@ -1,5 +1,4 @@
 import { useCallback, useRef, useState } from "react";
-import type { Dispatch, SetStateAction } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { PromptStoreEntryDetail } from "@prompthub/shared/types";
@@ -29,16 +28,16 @@ export interface PromptStoreDetailController {
 }
 
 /**
- * 管理商店条目详情读取、一键收藏四态（含幂等与 SHA-256 校验失败）以及回跳本地提示词库。
+ * 管理商店条目详情读取、一键收藏四态（按 `entryId` 严格隔离异步回执）以及回跳本地提示词库。
  *
  * @param {Set<string>} installedIds 当前已收藏的商店 ID 集合
- * @param {Dispatch<SetStateAction<Set<string>>>} setInstalledIds 更新已收藏集合的方法
+ * @param {(id: string) => void} onEntryCollected 收藏成功回调（用于同步全局已收藏态并防迟到列表覆盖）
  * @returns {PromptStoreDetailController} 详情与收藏状态控制器
  * @throws {Error} 本函数不主动抛出异常
  */
 export function usePromptStoreDetail(
   installedIds: Set<string>,
-  setInstalledIds: Dispatch<SetStateAction<Set<string>>>,
+  onEntryCollected: (id: string) => void,
 ): PromptStoreDetailController {
   const { t } = useTranslation();
   const { showToast } = useToast();
@@ -64,13 +63,16 @@ export function usePromptStoreDetail(
     Record<string, string>
   >({});
 
-  // 递增序号避免快速切换卡片时旧详情响应覆盖新选中条目。
+  // 递增详情序号与当前选中 ID ref 共同隔离并发响应，防止切换条目后迟到回执污染新弹窗。
   const detailRequestIdRef = useRef(0);
+  const selectedEntryIdRef = useRef<string | null>(null);
+  const collectingIdsRef = useRef<Set<string>>(new Set());
 
   const openEntryDetail = useCallback(
     async (id: string): Promise<void> => {
       const requestId = detailRequestIdRef.current + 1;
       detailRequestIdRef.current = requestId;
+      selectedEntryIdRef.current = id;
 
       setSelectedEntryId(id);
       setSelectedDetail(null);
@@ -80,7 +82,9 @@ export function usePromptStoreDetail(
       setCollectErrorAsset(null);
       setCollectErrorMessage(null);
 
-      if (installedIds.has(id)) {
+      if (collectingIdsRef.current.has(id)) {
+        setCollectStatus("collecting");
+      } else if (installedIds.has(id)) {
         setCollectStatus("collected");
       } else {
         setCollectStatus("idle");
@@ -88,7 +92,10 @@ export function usePromptStoreDetail(
 
       try {
         const detail = await window.api.promptStore.getDetail(id);
-        if (detailRequestIdRef.current !== requestId) {
+        if (
+          detailRequestIdRef.current !== requestId ||
+          selectedEntryIdRef.current !== id
+        ) {
           return;
         }
 
@@ -99,7 +106,10 @@ export function usePromptStoreDetail(
 
         setSelectedDetail(detail);
       } catch {
-        if (detailRequestIdRef.current !== requestId) {
+        if (
+          detailRequestIdRef.current !== requestId ||
+          selectedEntryIdRef.current !== id
+        ) {
           return;
         }
 
@@ -119,6 +129,7 @@ export function usePromptStoreDetail(
 
   const closeEntryDetail = useCallback(() => {
     detailRequestIdRef.current += 1;
+    selectedEntryIdRef.current = null;
     setSelectedEntryId(null);
     setSelectedDetail(null);
     setIsDetailLoading(false);
@@ -131,33 +142,41 @@ export function usePromptStoreDetail(
 
   const collectSelectedEntry = useCallback(
     async (locale: "zh" | "en"): Promise<void> => {
-      if (!selectedDetail || collectStatus === "collecting") {
+      if (!selectedDetail) {
         return;
       }
 
-      setCollectStatus("collecting");
-      setCollectErrorAsset(null);
-      setCollectErrorMessage(null);
+      // 锁定本次收藏目标 ID，确保异步返回时只更新归属条目而不污染已切换的新详情弹窗。
+      const targetId = selectedDetail.id;
+      if (collectingIdsRef.current.has(targetId)) {
+        return;
+      }
+
+      collectingIdsRef.current.add(targetId);
+      if (selectedEntryIdRef.current === targetId) {
+        setCollectStatus("collecting");
+        setCollectErrorAsset(null);
+        setCollectErrorMessage(null);
+      }
 
       try {
         const result = await window.api.promptStore.install({
-          id: selectedDetail.id,
+          id: targetId,
           locale,
         });
 
-        setInstalledIds((previous) => {
-          const next = new Set(previous);
-          next.add(selectedDetail.id);
-          return next;
-        });
+        collectingIdsRef.current.delete(targetId);
+        onEntryCollected(targetId);
 
         setLocalPromptIdsByStoreId((previous) => ({
           ...previous,
-          [selectedDetail.id]: result.prompt.id,
+          [targetId]: result.prompt.id,
         }));
 
         if (result.alreadyInstalled) {
-          setCollectStatus("already_installed");
+          if (selectedEntryIdRef.current === targetId) {
+            setCollectStatus("already_installed");
+          }
           showToast(
             t("promptStore.detailAlreadyCollectedToast", {
               defaultValue: "Already in your prompt library",
@@ -167,7 +186,9 @@ export function usePromptStoreDetail(
           return;
         }
 
-        setCollectStatus("collected");
+        if (selectedEntryIdRef.current === targetId) {
+          setCollectStatus("collected");
+        }
         showToast(
           t("promptStore.detailCollectedToast", {
             defaultValue: "Saved to your prompt library",
@@ -176,6 +197,12 @@ export function usePromptStoreDetail(
         );
         await fetchPrompts();
       } catch (error) {
+        collectingIdsRef.current.delete(targetId);
+
+        if (selectedEntryIdRef.current !== targetId) {
+          return;
+        }
+
         const integrityError = parseMarketIntegrityError(error);
         if (
           integrityError !== null &&
@@ -194,14 +221,7 @@ export function usePromptStoreDetail(
         );
       }
     },
-    [
-      collectStatus,
-      fetchPrompts,
-      selectedDetail,
-      setInstalledIds,
-      showToast,
-      t,
-    ],
+    [fetchPrompts, onEntryCollected, selectedDetail, showToast, t],
   );
 
   const openCollectedPromptInLibrary = useCallback(() => {

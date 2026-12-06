@@ -311,6 +311,8 @@ describe("SkillStore remote loading", () => {
       await renderWithI18n(<SkillStore />, { language: "en" });
     });
 
+    fireEvent.click(await screen.findByTestId("skill-store-unreviewed-toggle"));
+
     await waitFor(() => {
       expect(screen.getAllByText("Writer")).toHaveLength(2);
     });
@@ -381,6 +383,7 @@ describe("SkillStore remote loading", () => {
       await renderWithI18n(<SkillStore />, { language: "en" });
     });
 
+    fireEvent.click(screen.getByTestId("skill-store-unreviewed-toggle"));
     fireEvent.click(screen.getByText("Slug Only Writer"));
 
     await waitFor(() => {
@@ -738,6 +741,8 @@ describe("SkillStore remote loading", () => {
       ).toHaveLength(1);
     });
 
+    fireEvent.click(await screen.findByTestId("skill-store-unreviewed-toggle"));
+
     await act(async () => {
       screen.getByText("icelemon-skill").click();
     });
@@ -819,6 +824,8 @@ describe("SkillStore remote loading", () => {
     const { container } = await renderWithI18n(<SkillStore />, {
       language: "en",
     });
+
+    fireEvent.click(await screen.findByTestId("skill-store-unreviewed-toggle"));
 
     await waitFor(() => {
       expect(screen.getByText("icelemon-skill")).toBeInTheDocument();
@@ -903,6 +910,8 @@ describe("SkillStore remote loading", () => {
     } as never);
 
     await renderWithI18n(<SkillStore />, { language: "en" });
+
+    fireEvent.click(await screen.findByTestId("skill-store-unreviewed-toggle"));
 
     await waitFor(() => {
       expect(screen.getByText("demo")).toBeInTheDocument();

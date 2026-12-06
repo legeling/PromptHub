@@ -5101,7 +5101,9 @@
     "unreviewed": "社区未审",
     "unreviewedSectionTitle": "社区未审",
     "unreviewedBannerTitle": "来自社区，尚未经过人工审核",
-    "unreviewedBannerBody": "安装或收藏前会自动做本地安全检查，默认不会自动更新。"
+    "unreviewedBannerBody": "安装或收藏前会自动做本地安全检查，默认不会自动更新。",
+    "revealUnreviewed": "展开查看社区未审内容（{{count}}）",
+    "hideUnreviewed": "收起社区未审内容（{{count}}）"
   },
   "promptStore": {
     "title": "Prompt 商店",
@@ -5159,6 +5161,7 @@
     "detailLanguageEn": "English",
     "detailSystemPrompt": "系统提示词",
     "detailUserPrompt": "提示词正文",
-    "detailVariablesTitle": "可填变量"
+    "detailVariablesTitle": "可填变量",
+    "detailCopyError": "复制失败，请检查剪贴板权限后重试。"
   }
 }

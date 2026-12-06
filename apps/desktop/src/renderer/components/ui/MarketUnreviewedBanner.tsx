@@ -1,10 +1,23 @@
-import { AlertTriangleIcon } from "lucide-react";
+import {
+  AlertTriangleIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
+} from "lucide-react";
+import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
 import styles from "./MarketUnreviewedBanner.module.css";
 
 export interface MarketUnreviewedBannerProps {
   compact?: boolean;
+  className?: string;
+  testId?: string;
+}
+
+export interface MarketUnreviewedDisclosureProps {
+  count: number;
+  expanded: boolean;
+  onToggle: () => void;
   className?: string;
   testId?: string;
 }
@@ -35,11 +48,7 @@ export function MarketUnreviewedBanner({
     .join(" ");
 
   return (
-    <div
-      role="note"
-      data-testid={testId}
-      className={combinedClass}
-    >
+    <div role="note" data-testid={testId} className={combinedClass}>
       <AlertTriangleIcon aria-hidden="true" className={styles.icon} />
       <div className={styles.content}>
         <p className={styles.title}>
@@ -55,5 +64,63 @@ export function MarketUnreviewedBanner({
         </p>
       </div>
     </div>
+  );
+}
+
+/**
+ * 四合一市场「社区未审」默认折叠入口按钮。
+ *
+ * 强制默认隐藏未审卡片，仅在用户显式点击同意展开后才展示未审警示与卡片内容。
+ *
+ * @param {MarketUnreviewedDisclosureProps} props 折叠开关属性
+ * @returns {JSX.Element} 显式展开/收起按钮
+ * @throws {Error} 本函数不主动抛出异常
+ */
+export function MarketUnreviewedDisclosure({
+  count,
+  expanded,
+  onToggle,
+  className = "",
+  testId = "market-unreviewed-toggle",
+}: MarketUnreviewedDisclosureProps): JSX.Element {
+  const { t } = useTranslation();
+
+  let label = t("marketTrust.revealUnreviewed", {
+    count,
+    defaultValue: "Show community unreviewed items ({{count}})",
+  });
+  let chevron: ReactNode = (
+    <ChevronDownIcon aria-hidden="true" className={styles.chevron} />
+  );
+
+  if (expanded) {
+    label = t("marketTrust.hideUnreviewed", {
+      count,
+      defaultValue: "Hide community unreviewed items ({{count}})",
+    });
+    chevron = <ChevronUpIcon aria-hidden="true" className={styles.chevron} />;
+  }
+
+  const combinedClass = [styles.disclosureButton, className]
+    .filter((item) => item.length > 0)
+    .join(" ");
+
+  return (
+    <button
+      type="button"
+      data-testid={testId}
+      aria-expanded={expanded}
+      onClick={onToggle}
+      className={combinedClass}
+    >
+      <span className={styles.disclosureLeft}>
+        <AlertTriangleIcon
+          aria-hidden="true"
+          className={styles.disclosureIcon}
+        />
+        <span>{label}</span>
+      </span>
+      {chevron}
+    </button>
   );
 }

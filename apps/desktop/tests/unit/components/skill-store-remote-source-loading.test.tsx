@@ -149,12 +149,14 @@ describe("SkillStore remote loading", () => {
     });
     const view = await renderWithI18n(<SkillStore />, { language: "en" });
     expect(screen.getByText("Loaded 15")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("skill-store-unreviewed-toggle"));
     for (const index of names.keys()) {
       expect(screen.getByText(`Fixture Skill ${index}`)).toBeInTheDocument();
     }
     view.unmount();
     await useSkillStore.persist.rehydrate();
     await renderWithI18n(<SkillStore />, { language: "en" });
+    fireEvent.click(screen.getByTestId("skill-store-unreviewed-toggle"));
     for (const index of names.keys()) {
       expect(screen.getByText(`Fixture Skill ${index}`)).toBeInTheDocument();
     }

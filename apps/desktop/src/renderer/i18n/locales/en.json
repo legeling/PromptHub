@@ -5103,7 +5103,9 @@
     "unreviewed": "Community Unreviewed",
     "unreviewedSectionTitle": "Community Unreviewed",
     "unreviewedBannerTitle": "Community submission — not manually reviewed",
-    "unreviewedBannerBody": "A local safety check runs before saving or installing, and auto-update stays off by default."
+    "unreviewedBannerBody": "A local safety check runs before saving or installing, and auto-update stays off by default.",
+    "revealUnreviewed": "Show community unreviewed items ({{count}})",
+    "hideUnreviewed": "Hide community unreviewed items ({{count}})"
   },
   "promptStore": {
     "title": "Prompt Store",
@@ -5161,6 +5163,7 @@
     "detailLanguageEn": "English",
     "detailSystemPrompt": "System Prompt",
     "detailUserPrompt": "Prompt",
-    "detailVariablesTitle": "Variables"
+    "detailVariablesTitle": "Variables",
+    "detailCopyError": "Could not copy to clipboard. Please try again."
   }
 }

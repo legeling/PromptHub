@@ -35,18 +35,20 @@ export interface PromptStoreController extends PromptStoreDetailController {
   selectedTag: string;
   searchDraft: string;
   hasActiveFilters: boolean;
+  showUnreviewed: boolean;
   setPromptTypeFilter: (value: PromptStoreTypeFilter) => void;
   setTrustFilter: (value: PromptStoreTrustFilter) => void;
   setSelectedTag: (value: string) => void;
   setSearchDraft: (value: string) => void;
+  toggleShowUnreviewed: () => void;
   submitSearchImmediately: () => void;
   clearFilters: () => void;
-  refreshCatalog: () => Promise<void>;
+  refreshCatalog: () => void;
   cycleMirrorMode: () => Promise<void>;
 }
 
 /**
- * 管理多模态 Prompt 商店列表查询、防抖检索、镜像切换及详情收藏状态编排。
+ * 管理多模态 Prompt 商店列表查询、防抖检索、镜像切换、未审显式展开及详情收藏状态编排。
  *
  * @returns {PromptStoreController} 商店视图所需的全部状态与操作方法
  * @throws {Error} 本函数不主动抛出异常
@@ -67,16 +69,32 @@ export function usePromptStoreController(): PromptStoreController {
 
   const [promptTypeFilter, setPromptTypeFilter] =
     useState<PromptStoreTypeFilter>(DEFAULT_FILTER_ALL);
-  const [trustFilter, setTrustFilter] =
+  const [trustFilter, setTrustFilterState] =
     useState<PromptStoreTrustFilter>(DEFAULT_FILTER_ALL);
   const [selectedTag, setSelectedTag] = useState("");
   const [searchDraft, setSearchDraft] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
+  const [showUnreviewed, setShowUnreviewed] = useState(false);
+  const [refreshTrigger, setRefreshTrigger] = useState(0);
 
-  // 使用递增请求序号隔离并发响应，防止慢响应覆盖较新的筛选结果。
+  // 递增请求序号隔离并发响应；会话已收藏集合避免迟到列表快照冲掉刚完成的收藏。
   const listRequestIdRef = useRef(0);
+  const forceRefreshRef = useRef(false);
+  const sessionCollectedIdsRef = useRef<Set<string>>(new Set());
 
-  const detailController = usePromptStoreDetail(installedIds, setInstalledIds);
+  const handleEntryCollected = useCallback((id: string) => {
+    sessionCollectedIdsRef.current.add(id);
+    setInstalledIds((previous) => {
+      const next = new Set(previous);
+      next.add(id);
+      return next;
+    });
+  }, []);
+
+  const detailController = usePromptStoreDetail(
+    installedIds,
+    handleEntryCollected,
+  );
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -88,10 +106,19 @@ export function usePromptStoreController(): PromptStoreController {
     };
   }, [searchDraft]);
 
-  const loadCatalog = useCallback(
-    async (forceRefresh: boolean): Promise<void> => {
-      const requestId = listRequestIdRef.current + 1;
-      listRequestIdRef.current = requestId;
+  useEffect(() => {
+    if (trustFilter !== "unreviewed") {
+      setShowUnreviewed(false);
+    }
+  }, [debouncedQuery, trustFilter]);
+
+  useEffect(() => {
+    const requestId = listRequestIdRef.current + 1;
+    listRequestIdRef.current = requestId;
+    const forceRefresh = forceRefreshRef.current;
+    forceRefreshRef.current = false;
+
+    const runFetch = async (): Promise<void> => {
       setIsLoading(true);
       setLoadError(null);
 
@@ -118,8 +145,13 @@ export function usePromptStoreController(): PromptStoreController {
           return;
         }
 
+        const mergedInstalled = new Set<string>(response.installedIds);
+        for (const collectedId of sessionCollectedIdsRef.current) {
+          mergedInstalled.add(collectedId);
+        }
+
         setItems(response.items);
-        setInstalledIds(new Set(response.installedIds));
+        setInstalledIds(mergedInstalled);
         setAvailableTags(response.availableTags);
         setFetchStatus(response.status);
       } catch {
@@ -138,13 +170,10 @@ export function usePromptStoreController(): PromptStoreController {
           setIsLoading(false);
         }
       }
-    },
-    [debouncedQuery, promptTypeFilter, selectedTag, t, trustFilter],
-  );
+    };
 
-  useEffect(() => {
-    void loadCatalog(false);
-  }, [loadCatalog]);
+    void runFetch();
+  }, [debouncedQuery, promptTypeFilter, refreshTrigger, selectedTag, t, trustFilter]);
 
   useEffect(() => {
     let active = true;
@@ -171,21 +200,35 @@ export function usePromptStoreController(): PromptStoreController {
     };
   }, []);
 
+  const setTrustFilter = useCallback((value: PromptStoreTrustFilter) => {
+    setTrustFilterState(value);
+    setShowUnreviewed(value === "unreviewed");
+  }, []);
+
+  const toggleShowUnreviewed = useCallback(() => {
+    setShowUnreviewed((previous) => !previous);
+  }, []);
+
   const submitSearchImmediately = useCallback(() => {
     setDebouncedQuery(searchDraft.trim());
   }, [searchDraft]);
 
   const clearFilters = useCallback(() => {
     setPromptTypeFilter(DEFAULT_FILTER_ALL);
-    setTrustFilter(DEFAULT_FILTER_ALL);
+    setTrustFilterState(DEFAULT_FILTER_ALL);
     setSelectedTag("");
     setSearchDraft("");
     setDebouncedQuery("");
+    setShowUnreviewed(false);
   }, []);
 
-  const refreshCatalog = useCallback(async (): Promise<void> => {
-    await loadCatalog(true);
-  }, [loadCatalog]);
+  const refreshCatalog = useCallback(() => {
+    if (trustFilter !== "unreviewed") {
+      setShowUnreviewed(false);
+    }
+    forceRefreshRef.current = true;
+    setRefreshTrigger((previous) => previous + 1);
+  }, [trustFilter]);
 
   const cycleMirrorMode = useCallback(async (): Promise<void> => {
     if (isUpdatingMirror || !window.api?.market?.setPreferences) {
@@ -201,7 +244,9 @@ export function usePromptStoreController(): PromptStoreController {
         mirrorMode: nextMode,
       });
       setMirrorPreferences(updated);
-      await loadCatalog(true);
+      // 通过 refreshTrigger 驱动最新筛选条件强制刷新，避免在途切换筛选被旧闭包覆盖。
+      forceRefreshRef.current = true;
+      setRefreshTrigger((previous) => previous + 1);
     } catch {
       showToast(
         t("promptStore.mirrorUpdateError", {
@@ -212,7 +257,7 @@ export function usePromptStoreController(): PromptStoreController {
     } finally {
       setIsUpdatingMirror(false);
     }
-  }, [isUpdatingMirror, loadCatalog, mirrorPreferences, showToast, t]);
+  }, [isUpdatingMirror, mirrorPreferences, showToast, t]);
 
   let mirrorMode: MarketMirrorMode = "auto";
   if (mirrorPreferences?.mirrorMode) {
@@ -240,10 +285,12 @@ export function usePromptStoreController(): PromptStoreController {
     selectedTag,
     searchDraft,
     hasActiveFilters,
+    showUnreviewed,
     setPromptTypeFilter,
     setTrustFilter,
     setSelectedTag,
     setSearchDraft,
+    toggleShowUnreviewed,
     submitSearchImmediately,
     clearFilters,
     refreshCatalog,

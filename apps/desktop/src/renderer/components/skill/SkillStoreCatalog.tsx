@@ -3,7 +3,10 @@ import { useVirtualizer, type VirtualItem } from "@tanstack/react-virtual";
 import { useTranslation } from "react-i18next";
 import type { RegistrySkill } from "@prompthub/shared/types";
 import { normalizeSkillStoreTrustLevel } from "../ui/MarketTrustBadge";
-import { MarketUnreviewedBanner } from "../ui/MarketUnreviewedBanner";
+import {
+  MarketUnreviewedBanner,
+  MarketUnreviewedDisclosure,
+} from "../ui/MarketUnreviewedBanner";
 import { SkillStoreCard } from "./SkillStoreCard";
 import { getRegistrySkillSelectionId } from "./skill-store-identifiers";
 
@@ -138,6 +141,7 @@ function buildStoreCatalogRows(
   props: SkillStoreCatalogProps,
   columns: number,
   unreviewedLabel: string,
+  showUnreviewed: boolean,
 ) {
   const rows: StoreCatalogRow[] = [];
   const partitioned = partitionRecommendedSkills(
@@ -162,15 +166,17 @@ function buildStoreCatalogRows(
     false,
     "available",
   );
-  appendStoreSectionRows(
-    rows,
-    columns,
-    "unreviewed",
-    unreviewedLabel,
-    partitioned.unreviewed,
-    false,
-    "unreviewed",
-  );
+  if (showUnreviewed) {
+    appendStoreSectionRows(
+      rows,
+      columns,
+      "unreviewed",
+      unreviewedLabel,
+      partitioned.unreviewed,
+      false,
+      "unreviewed",
+    );
+  }
   return rows;
 }
 
@@ -257,7 +263,11 @@ function StaticCatalogSection({
 }
 
 function StaticSkillStoreCatalog(
-  props: SkillStoreCatalogProps & { unreviewedLabel: string },
+  props: SkillStoreCatalogProps & {
+    unreviewedLabel: string;
+    showUnreviewed: boolean;
+    onToggleUnreviewed: () => void;
+  },
 ) {
   const partitioned = partitionRecommendedSkills(
     props.recommended,
@@ -280,15 +290,40 @@ function StaticSkillStoreCatalog(
         skills={partitioned.trusted}
         startIndex={0}
       />
-      <StaticCatalogSection
-        {...props}
-        installed={false}
-        label={props.unreviewedLabel}
-        skills={partitioned.unreviewed}
-        showUnreviewedBanner
-        sectionTestId="skill-store-unreviewed-section"
-        startIndex={0}
-      />
+      {partitioned.unreviewed.length > 0 && (
+        <section
+          className="space-y-4"
+          data-testid="skill-store-unreviewed-section"
+        >
+          <div className="flex items-center gap-2">
+            <h3 className="text-sm font-bold uppercase tracking-wider text-foreground">
+              {props.unreviewedLabel}
+            </h3>
+            <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-700 dark:text-amber-300">
+              {partitioned.unreviewed.length}
+            </span>
+          </div>
+          <MarketUnreviewedDisclosure
+            count={partitioned.unreviewed.length}
+            expanded={props.showUnreviewed}
+            onToggle={props.onToggleUnreviewed}
+            testId="skill-store-unreviewed-toggle"
+          />
+          {props.showUnreviewed && (
+            <>
+              <MarketUnreviewedBanner testId="skill-store-unreviewed-banner" />
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                <SkillStoreCardGrid
+                  {...props}
+                  installed={false}
+                  skills={partitioned.unreviewed}
+                  startIndex={0}
+                />
+              </div>
+            </>
+          )}
+        </section>
+      )}
     </div>
   );
 }
@@ -451,13 +486,27 @@ function VirtualizedSkillStoreCatalog(props: VirtualCatalogProps) {
 function SkillStoreCatalogView(props: SkillStoreCatalogProps) {
   const { t } = useTranslation();
   const catalogRef = useRef<HTMLDivElement | null>(null);
+  const [showUnreviewed, setShowUnreviewed] = useState(false);
   const { width, margin } = useCatalogMeasurements(props.scrollRef, catalogRef);
   const columns = useMemo(() => getStoreGridColumns(width || 1024), [width]);
   const unreviewedLabel = t("marketTrust.unreviewedSectionTitle", {
     defaultValue: "Community Unreviewed",
   });
+  const partitioned = useMemo(
+    () => partitionRecommendedSkills(props.recommended, props.storeTone),
+    [props.recommended, props.storeTone],
+  );
+
+  useEffect(() => {
+    setShowUnreviewed(false);
+  }, [props.storeLabel, props.storeTone]);
+
+  const handleToggleUnreviewed = () => {
+    setShowUnreviewed((previous) => !previous);
+  };
+
   const rows = useMemo(
-    () => buildStoreCatalogRows(props, columns, unreviewedLabel),
+    () => buildStoreCatalogRows(props, columns, unreviewedLabel, showUnreviewed),
     [
       columns,
       props.availableLabel,
@@ -465,6 +514,7 @@ function SkillStoreCatalogView(props: SkillStoreCatalogProps) {
       props.installed,
       props.recommended,
       props.storeTone,
+      showUnreviewed,
       unreviewedLabel,
     ],
   );
@@ -473,17 +523,34 @@ function SkillStoreCatalogView(props: SkillStoreCatalogProps) {
     STORE_CATALOG_VIRTUALIZE_THRESHOLD
   ) {
     return (
-      <StaticSkillStoreCatalog {...props} unreviewedLabel={unreviewedLabel} />
+      <StaticSkillStoreCatalog
+        {...props}
+        unreviewedLabel={unreviewedLabel}
+        showUnreviewed={showUnreviewed}
+        onToggleUnreviewed={handleToggleUnreviewed}
+      />
     );
   }
   return (
-    <VirtualizedSkillStoreCatalog
-      {...props}
-      catalogRef={catalogRef}
-      columns={columns}
-      rows={rows}
-      scrollMargin={margin}
-    />
+    <div className="space-y-6">
+      <VirtualizedSkillStoreCatalog
+        {...props}
+        catalogRef={catalogRef}
+        columns={columns}
+        rows={rows}
+        scrollMargin={margin}
+      />
+      {partitioned.unreviewed.length > 0 && (
+        <div data-testid="skill-store-unreviewed-section">
+          <MarketUnreviewedDisclosure
+            count={partitioned.unreviewed.length}
+            expanded={showUnreviewed}
+            onToggle={handleToggleUnreviewed}
+            testId="skill-store-unreviewed-toggle"
+          />
+        </div>
+      )}
+    </div>
   );
 }
 

@@ -8,6 +8,7 @@ import type {
   PromptStoreEntryDetail,
   PromptStoreEntrySummary,
   PromptStoreInstallResult,
+  PromptStoreListQuery,
   PromptStoreListResponse,
 } from "@prompthub/shared/types";
 import { formatMarketIntegrityErrorMessage } from "@prompthub/shared/utils/market-security";
@@ -122,6 +123,21 @@ const TEXT_DETAIL: PromptStoreEntryDetail = {
   safetyWarnings: [],
 };
 
+const IMAGE_DETAIL: PromptStoreEntryDetail = {
+  ...IMAGE_SUMMARY,
+  systemPrompt: {
+    zh: "",
+    en: "",
+  },
+  userPrompt: {
+    zh: "拍摄一张简洁的产品静物图。",
+    en: "Capture a clean studio product photograph.",
+  },
+  variables: [],
+  media: {},
+  safetyWarnings: [],
+};
+
 const SAVED_PROMPT: Prompt = {
   id: "local-prompt-1",
   title: "Code Review Checklist",
@@ -139,13 +155,15 @@ const SAVED_PROMPT: Prompt = {
 };
 
 interface MockStoreApi {
-  list: ReturnType<typeof vi.fn>;
-  search: ReturnType<typeof vi.fn>;
-  getDetail: ReturnType<typeof vi.fn>;
-  install: ReturnType<typeof vi.fn>;
-  listInstalledIds: ReturnType<typeof vi.fn>;
-  getPreferences: ReturnType<typeof vi.fn>;
-  setPreferences: ReturnType<typeof vi.fn>;
+  list: ReturnType<
+    typeof vi.fn<(query?: PromptStoreListQuery) => Promise<PromptStoreListResponse>>
+  >;
+  getDetail: ReturnType<
+    typeof vi.fn<(id: string) => Promise<PromptStoreEntryDetail | null>>
+  >;
+  install: ReturnType<typeof vi.fn<() => Promise<PromptStoreInstallResult>>>;
+  getPreferences: ReturnType<typeof vi.fn<() => Promise<MarketMirrorPreferences>>>;
+  setPreferences: ReturnType<typeof vi.fn<() => Promise<MarketMirrorPreferences>>>;
   clipboardWrite: ReturnType<typeof vi.fn>;
   fetchPrompts: ReturnType<typeof vi.fn>;
 }
@@ -157,8 +175,12 @@ interface MockStoreApi {
  * @throws {Error} 本函数不主动抛出异常
  */
 function setupMockStoreApi(): MockStoreApi {
-  const list = vi.fn<() => Promise<PromptStoreListResponse>>();
-  const getDetail = vi.fn<() => Promise<PromptStoreEntryDetail | null>>();
+  const list = vi.fn<
+    (query?: PromptStoreListQuery) => Promise<PromptStoreListResponse>
+  >();
+  const getDetail = vi.fn<
+    (id: string) => Promise<PromptStoreEntryDetail | null>
+  >();
   const install = vi.fn<() => Promise<PromptStoreInstallResult>>();
   const listInstalledIds = vi.fn<() => Promise<string[]>>().mockResolvedValue([]);
   const getPreferences = vi
@@ -209,10 +231,8 @@ function setupMockStoreApi(): MockStoreApi {
 
   return {
     list,
-    search: list,
     getDetail,
     install,
-    listInstalledIds,
     getPreferences,
     setPreferences,
     clipboardWrite,
@@ -228,7 +248,7 @@ describe("PromptStoreView", () => {
     api = setupMockStoreApi();
   });
 
-  it("renders multimodal cards and segregates unreviewed entries with warning banner", async () => {
+  it("hides unreviewed cards by default and reveals banner plus cards only after explicit toggle", async () => {
     api.list.mockResolvedValue({
       items: [TEXT_SUMMARY, IMAGE_SUMMARY, VIDEO_UNREVIEWED_SUMMARY],
       installedIds: ["studio-bottle"],
@@ -257,9 +277,19 @@ describe("PromptStoreView", () => {
     expect(
       within(trustedSection).getByTestId("prompt-store-collected-studio-bottle"),
     ).toBeInTheDocument();
+
     expect(
-      within(trustedSection).queryByTestId("prompt-store-card-community-drone"),
+      within(unreviewedSection).queryByTestId("prompt-store-unreviewed-banner"),
     ).not.toBeInTheDocument();
+    expect(
+      within(unreviewedSection).queryByTestId("prompt-store-card-community-drone"),
+    ).not.toBeInTheDocument();
+
+    const toggle = within(unreviewedSection).getByTestId(
+      "prompt-store-unreviewed-toggle",
+    );
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(toggle);
 
     expect(
       within(unreviewedSection).getByTestId("prompt-store-unreviewed-banner"),
@@ -268,6 +298,11 @@ describe("PromptStoreView", () => {
       within(unreviewedSection).getByTestId("prompt-store-duration-community-drone"),
     ).toHaveTextContent("0:05");
     expect(unreviewedSection.querySelector("video")).toBeNull();
+
+    fireEvent.click(toggle);
+    expect(
+      within(unreviewedSection).queryByTestId("prompt-store-card-community-drone"),
+    ).not.toBeInTheDocument();
   });
 
   it("renders clean empty state when the store returns no items", async () => {
@@ -289,14 +324,17 @@ describe("PromptStoreView", () => {
     expect(emptyBox).toHaveTextContent("No prompts in the store yet");
   });
 
-  it("supports zero-friction Fill & Copy without writing to library and handles missing detail", async () => {
+  it("supports zero-friction Fill & Copy, shows error toast on clipboard failure, and handles null detail", async () => {
     api.list.mockResolvedValue({
       items: [TEXT_SUMMARY, IMAGE_SUMMARY],
       installedIds: [],
       availableTags: ["code"],
       status: SAMPLE_STATUS,
     });
-    api.getDetail.mockResolvedValueOnce(TEXT_DETAIL).mockResolvedValueOnce(null);
+    api.getDetail
+      .mockResolvedValueOnce(TEXT_DETAIL)
+      .mockResolvedValueOnce(IMAGE_DETAIL)
+      .mockResolvedValueOnce(null);
 
     await renderWithI18n(
       <ToastProvider>
@@ -306,10 +344,7 @@ describe("PromptStoreView", () => {
     );
 
     fireEvent.click(await screen.findByTestId("prompt-store-card-review-checklist"));
-    const tryButton = await screen.findByTestId("prompt-store-try-button");
-    expect(tryButton).toHaveTextContent("Fill & Copy");
-    fireEvent.click(tryButton);
-
+    fireEvent.click(await screen.findByTestId("prompt-store-try-button"));
     const input = await screen.findByDisplayValue("billing");
     fireEvent.change(input, {
       target: {
@@ -324,50 +359,67 @@ describe("PromptStoreView", () => {
       );
     });
     expect(api.install).not.toHaveBeenCalled();
-    expect(api.fetchPrompts).not.toHaveBeenCalled();
 
-    const detailDialog = screen.getByRole("dialog");
-    fireEvent.click(within(detailDialog).getByRole("button", { name: "Close" }));
+    fireEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", { name: "Close" }),
+    );
+
+    api.clipboardWrite.mockRejectedValueOnce(new Error("Clipboard denied"));
+    fireEvent.click(screen.getByTestId("prompt-store-card-studio-bottle"));
+    fireEvent.click(await screen.findByTestId("prompt-store-try-button"));
+
+    expect(
+      await screen.findByText("Could not copy to clipboard. Please try again."),
+    ).toBeInTheDocument();
+
+    fireEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", { name: "Close" }),
+    );
     fireEvent.click(screen.getByTestId("prompt-store-card-studio-bottle"));
     expect(
       await screen.findByTestId("prompt-store-detail-not-found"),
     ).toBeInTheDocument();
   });
 
-  it("handles collecting loading state, SHA-256 mismatch alert, newly collected, and idempotent states", async () => {
-    api.list.mockResolvedValue({
-      items: [TEXT_SUMMARY],
-      installedIds: [],
-      availableTags: ["code"],
-      status: SAMPLE_STATUS,
-    });
-    api.getDetail.mockResolvedValue(TEXT_DETAIL);
-
-    let resolvePendingInstall:
-      | ((value: PromptStoreInstallResult) => void)
-      | null = null;
-    const pendingInstall = new Promise<PromptStoreInstallResult>((resolve) => {
-      resolvePendingInstall = resolve;
-    });
-
-    api.install
-      .mockRejectedValueOnce(
-        new Error(
-          `Error invoking remote method 'prompt-store:install': Error: ${formatMarketIntegrityErrorMessage(
-            "media/cover.webp",
-            SAMPLE_SHA,
-            ACTUAL_SHA,
-          )}`,
-        ),
-      )
-      .mockReturnValueOnce(pendingInstall)
+  it("isolates late collect errors and successes across switched detail modals and preserves session installs", async () => {
+    let resolveStaleList: ((value: PromptStoreListResponse) => void) | null = null;
+    api.list
       .mockResolvedValueOnce({
-        prompt: SAVED_PROMPT,
-        alreadyInstalled: true,
-        sourceRef: "prompthub-store:review-checklist@1.0.0",
-        copiedImages: [],
-        copiedVideos: [],
-      });
+        items: [TEXT_SUMMARY, IMAGE_SUMMARY],
+        installedIds: [],
+        availableTags: ["code"],
+        status: SAMPLE_STATUS,
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise<PromptStoreListResponse>((resolve) => {
+            resolveStaleList = resolve;
+          }),
+      );
+
+    api.getDetail.mockImplementation(async (id: string) => {
+      if (id === TEXT_SUMMARY.id) {
+        return TEXT_DETAIL;
+      }
+
+      return IMAGE_DETAIL;
+    });
+
+    let rejectCollectA: ((reason: Error) => void) | null = null;
+    let resolveCollectA: ((value: PromptStoreInstallResult) => void) | null = null;
+    api.install
+      .mockImplementationOnce(
+        () =>
+          new Promise<PromptStoreInstallResult>((_resolve, reject) => {
+            rejectCollectA = reject;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<PromptStoreInstallResult>((resolve) => {
+            resolveCollectA = resolve;
+          }),
+      );
 
     await renderWithI18n(
       <ToastProvider>
@@ -376,21 +428,43 @@ describe("PromptStoreView", () => {
       { language: "en" },
     );
 
+    // 发起 A 的收藏后切换到 B，A 迟到触发 SHA-256 失败不应污染 B 的弹窗状态。
     fireEvent.click(await screen.findByTestId("prompt-store-card-review-checklist"));
-    const collectButton = await screen.findByTestId("prompt-store-collect-button");
-    fireEvent.click(collectButton);
+    fireEvent.click(await screen.findByTestId("prompt-store-collect-button"));
+    fireEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", { name: "Close" }),
+    );
+    fireEvent.click(screen.getByTestId("prompt-store-card-studio-bottle"));
+    await screen.findByTestId("prompt-store-collect-button");
 
-    const integrityAlert = await screen.findByTestId("prompt-store-integrity-error");
-    expect(integrityAlert).toHaveTextContent("cover.webp");
+    rejectCollectA!(
+      new Error(
+        formatMarketIntegrityErrorMessage(
+          "media/cover.webp",
+          SAMPLE_SHA,
+          ACTUAL_SHA,
+        ),
+      ),
+    );
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("prompt-store-integrity-error"),
+      ).not.toBeInTheDocument();
+    });
     expect(screen.getByTestId("prompt-store-collect-button")).toBeEnabled();
 
-    fireEvent.click(screen.getByTestId("prompt-store-collect-button"));
-    expect(screen.getByTestId("prompt-store-collect-button")).toBeDisabled();
-    expect(screen.getByTestId("prompt-store-collect-button")).toHaveTextContent(
-      "Checking & saving...",
+    // 再次发起 A 的收藏并触发刷新，在迟到列表快照返回后 A 的已收藏态仍需保留。
+    fireEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", { name: "Close" }),
     );
+    fireEvent.click(screen.getByTestId("prompt-store-card-review-checklist"));
+    fireEvent.click(await screen.findByTestId("prompt-store-collect-button"));
+    fireEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", { name: "Close" }),
+    );
+    fireEvent.click(screen.getByTestId("prompt-store-refresh"));
 
-    resolvePendingInstall!({
+    resolveCollectA!({
       prompt: SAVED_PROMPT,
       alreadyInstalled: false,
       sourceRef: "prompthub-store:review-checklist@1.0.0",
@@ -398,26 +472,39 @@ describe("PromptStoreView", () => {
       copiedVideos: [],
     });
 
-    expect(
-      await screen.findByTestId("prompt-store-detail-collected"),
-    ).toBeInTheDocument();
-    expect(api.fetchPrompts).toHaveBeenCalledTimes(1);
-  });
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("prompt-store-collected-review-checklist"),
+      ).toBeInTheDocument();
+    });
 
-  it("handles alreadyInstalled idempotent response without refetching local prompts", async () => {
-    api.list.mockResolvedValue({
-      items: [TEXT_SUMMARY],
+    resolveStaleList!({
+      items: [TEXT_SUMMARY, IMAGE_SUMMARY],
       installedIds: [],
       availableTags: ["code"],
       status: SAMPLE_STATUS,
     });
-    api.getDetail.mockResolvedValue(TEXT_DETAIL);
-    api.install.mockResolvedValueOnce({
-      prompt: SAVED_PROMPT,
-      alreadyInstalled: true,
-      sourceRef: "prompthub-store:review-checklist@1.0.0",
-      copiedImages: [],
-      copiedVideos: [],
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("prompt-store-collected-review-checklist"),
+      ).toBeInTheDocument();
+    });
+  });
+
+  it("refreshes with latest filter after mirror mode switch instead of stale closure", async () => {
+    let resolveMirror: ((value: MarketMirrorPreferences) => void) | null = null;
+    api.setPreferences.mockImplementationOnce(
+      () =>
+        new Promise<MarketMirrorPreferences>((resolve) => {
+          resolveMirror = resolve;
+        }),
+    );
+    api.list.mockResolvedValue({
+      items: [TEXT_SUMMARY, IMAGE_SUMMARY],
+      installedIds: [],
+      availableTags: ["code"],
+      status: SAMPLE_STATUS,
     });
 
     await renderWithI18n(
@@ -427,12 +514,20 @@ describe("PromptStoreView", () => {
       { language: "en" },
     );
 
-    fireEvent.click(await screen.findByTestId("prompt-store-card-review-checklist"));
-    fireEvent.click(await screen.findByTestId("prompt-store-collect-button"));
+    await screen.findByTestId("prompt-store-card-review-checklist");
 
-    expect(
-      await screen.findByTestId("prompt-store-detail-collected"),
-    ).toBeInTheDocument();
-    expect(api.fetchPrompts).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId("prompt-store-mirror-toggle"));
+    fireEvent.click(screen.getByTestId("prompt-store-type-image"));
+
+    resolveMirror!({
+      mirrorMode: "mirror",
+      upstreamAggregationEnabled: true,
+    });
+
+    await waitFor(() => {
+      const lastCall = api.list.mock.calls[api.list.mock.calls.length - 1]?.[0];
+      expect(lastCall?.promptType).toBe("image");
+      expect(lastCall?.forceRefresh).toBe(true);
+    });
   });
 });

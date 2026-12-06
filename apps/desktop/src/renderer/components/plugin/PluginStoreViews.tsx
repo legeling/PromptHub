@@ -20,7 +20,10 @@ import {
   MarketTrustBadge,
   normalizePluginTrustLevel,
 } from "../ui/MarketTrustBadge";
-import { MarketUnreviewedBanner } from "../ui/MarketUnreviewedBanner";
+import {
+  MarketUnreviewedBanner,
+  MarketUnreviewedDisclosure,
+} from "../ui/MarketUnreviewedBanner";
 import {
   MARKET_CATALOG_VIRTUALIZE_THRESHOLD,
   MARKET_GRID_BOTTOM_GUTTER_PX,
@@ -183,6 +186,11 @@ export function PluginStoreCatalog({
   const catalogRef = useRef<HTMLDivElement | null>(null);
   const [containerWidth, setContainerWidth] = useState(0);
   const [scrollMargin, setScrollMargin] = useState(0);
+  const [showUnreviewed, setShowUnreviewed] = useState(false);
+
+  useEffect(() => {
+    setShowUnreviewed(false);
+  }, [availableEntries]);
   const totalCount = installedEntries.length + availableEntries.length;
   const installedLabel = t("plugin.installedSection", "Installed");
   const availableLabel = t("plugin.availableSection", "Available");
@@ -298,10 +306,83 @@ export function PluginStoreCatalog({
   const virtualRows = rowVirtualizer.getVirtualItems();
   const totalHeight = rowVirtualizer.getTotalSize();
 
+  const renderUnreviewedSection = (): JSX.Element | null => {
+    if (partitionedAvailable.unreviewed.length === 0) {
+      return null;
+    }
+
+    return (
+      <section
+        className="space-y-4"
+        data-testid="plugin-store-unreviewed-section"
+      >
+        {renderSectionHeader(
+          unreviewedLabel,
+          partitionedAvailable.unreviewed.length,
+          "unreviewed",
+        )}
+        <MarketUnreviewedDisclosure
+          count={partitionedAvailable.unreviewed.length}
+          expanded={showUnreviewed}
+          onToggle={() => {
+            setShowUnreviewed((previous) => !previous);
+          }}
+          testId="plugin-store-unreviewed-toggle"
+        />
+        {showUnreviewed && (
+          <>
+            <MarketUnreviewedBanner testId="plugin-store-unreviewed-banner" />
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+              {partitionedAvailable.unreviewed.map((entry) =>
+                renderCard(entry, false),
+              )}
+            </div>
+          </>
+        )}
+      </section>
+    );
+  };
+
+  const renderVirtualRowContent = (
+    row: (typeof rows)[number],
+  ): JSX.Element => {
+    if (row.type === "section") {
+      let badgeClass = "bg-primary/10 text-primary";
+      if (row.tone === "installed") {
+        badgeClass = "bg-emerald-500/10 text-emerald-500";
+      }
+
+      return (
+        <div className="flex items-center gap-2">
+          <h2 className="text-sm font-bold uppercase tracking-wider text-foreground">
+            {row.label}
+          </h2>
+          <span
+            className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${badgeClass}`}
+          >
+            {row.count}
+          </span>
+        </div>
+      );
+    }
+
+    return (
+      <div
+        className="grid"
+        style={{
+          gap: `${MARKET_GRID_GAP_PX}px`,
+          gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
+        }}
+      >
+        {row.entries.map((entry) => renderCard(entry, row.installed))}
+      </div>
+    );
+  };
+
   if (totalCount <= MARKET_CATALOG_VIRTUALIZE_THRESHOLD) {
     return (
       <div className="space-y-8">
-        {installedEntries.length > 0 ? (
+        {installedEntries.length > 0 && (
           <section>
             {renderSectionHeader(
               installedLabel,
@@ -312,9 +393,9 @@ export function PluginStoreCatalog({
               {installedEntries.map((entry) => renderCard(entry, true))}
             </div>
           </section>
-        ) : null}
+        )}
 
-        {partitionedAvailable.trusted.length > 0 ? (
+        {partitionedAvailable.trusted.length > 0 && (
           <section data-testid="plugin-store-trusted-section">
             {renderSectionHeader(
               availableLabel,
@@ -327,26 +408,9 @@ export function PluginStoreCatalog({
               )}
             </div>
           </section>
-        ) : null}
+        )}
 
-        {partitionedAvailable.unreviewed.length > 0 ? (
-          <section data-testid="plugin-store-unreviewed-section">
-            {renderSectionHeader(
-              unreviewedLabel,
-              partitionedAvailable.unreviewed.length,
-              "unreviewed",
-            )}
-            <MarketUnreviewedBanner
-              className="mb-4"
-              testId="plugin-store-unreviewed-banner"
-            />
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-              {partitionedAvailable.unreviewed.map((entry) =>
-                renderCard(entry, false),
-              )}
-            </div>
-          </section>
-        ) : null}
+        {renderUnreviewedSection()}
       </div>
     );
   }
@@ -377,55 +441,13 @@ export function PluginStoreCatalog({
                 transform: `translateY(${virtualRow.start - scrollMargin}px)`,
               }}
             >
-              {row.type === "section" ? (
-                <div className="flex items-center gap-2">
-                  <h2 className="text-sm font-bold uppercase tracking-wider text-foreground">
-                    {row.label}
-                  </h2>
-                  <span
-                    className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                      row.tone === "installed"
-                        ? "bg-emerald-500/10 text-emerald-500"
-                        : "bg-primary/10 text-primary"
-                    }`}
-                  >
-                    {row.count}
-                  </span>
-                </div>
-              ) : (
-                <div
-                  className="grid"
-                  style={{
-                    gap: `${MARKET_GRID_GAP_PX}px`,
-                    gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
-                  }}
-                >
-                  {row.entries.map((entry) => renderCard(entry, row.installed))}
-                </div>
-              )}
+              {renderVirtualRowContent(row)}
             </div>
           );
         })}
       </div>
 
-      {partitionedAvailable.unreviewed.length > 0 && (
-        <section data-testid="plugin-store-unreviewed-section">
-          {renderSectionHeader(
-            unreviewedLabel,
-            partitionedAvailable.unreviewed.length,
-            "unreviewed",
-          )}
-          <MarketUnreviewedBanner
-            className="mb-4"
-            testId="plugin-store-unreviewed-banner"
-          />
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-            {partitionedAvailable.unreviewed.map((entry) =>
-              renderCard(entry, false),
-            )}
-          </div>
-        </section>
-      )}
+      {renderUnreviewedSection()}
     </div>
   );
 }

@@ -445,6 +445,8 @@ describe("SkillStore remote loading", () => {
       await renderWithI18n(<SkillStore />, { language: "en" });
     });
 
+    fireEvent.click(await screen.findByTestId("skill-store-unreviewed-toggle"));
+
     await waitFor(() => {
       expect(screen.getByText("skill-1")).toBeInTheDocument();
     });
@@ -466,6 +468,13 @@ describe("SkillStore remote loading", () => {
         </main>
       `);
     });
+
+    const toggleBeforeTopicAssert = await screen.findByTestId(
+      "skill-store-unreviewed-toggle",
+    );
+    if (toggleBeforeTopicAssert.getAttribute("aria-expanded") !== "true") {
+      fireEvent.click(toggleBeforeTopicAssert);
+    }
 
     await waitFor(() => {
       expect(screen.getByText("next-routing")).toBeInTheDocument();
@@ -564,6 +573,13 @@ describe("SkillStore remote loading", () => {
         </main>
       `);
     });
+
+    const toggleBeforeTopicAssert = await screen.findByTestId(
+      "skill-store-unreviewed-toggle",
+    );
+    if (toggleBeforeTopicAssert.getAttribute("aria-expanded") !== "true") {
+      fireEvent.click(toggleBeforeTopicAssert);
+    }
 
     await waitFor(() => {
       expect(screen.getByText("next-routing")).toBeInTheDocument();
@@ -859,6 +875,9 @@ describe("SkillStore remote loading", () => {
         "https://skills.sh/demo/skills/skill-1",
       );
       expect(fetchRemoteContent).not.toHaveBeenCalledWith("https://skills.sh");
+      fireEvent.click(
+        await screen.findByTestId("skill-store-unreviewed-toggle"),
+      );
       expect(screen.getAllByText("skill-40").length).toBeGreaterThan(0);
       expect(
         useSkillStore.getState().remoteStoreEntries.community?.skills[0],
