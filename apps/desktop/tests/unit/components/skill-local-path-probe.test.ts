@@ -209,4 +209,50 @@ describe("skill local path probe scheduler", () => {
     const signatureB = buildSkillLocalPathGroupSignature([...groups]);
     expect(signatureA).toBe(signatureB);
   });
+
+  it("prevents an in-flight pre-refresh probe from repopulating cache after cacheEpoch increments", async () => {
+    const groups = [{ path: "/tmp/refreshed-skill", skillIds: ["s-refresh"] }];
+    const cache = new Map<string, SkillLocalPathCacheEntry>();
+    const oldProbeGate = createDeferred<SkillLocalPathStatus>();
+    let cacheEpoch = 1;
+
+    const probePath = vi
+      .fn()
+      .mockReturnValueOnce(oldProbeGate.promise)
+      .mockResolvedValueOnce({ exists: false });
+    const onPathStatus = vi.fn();
+
+    const oldRun = probeSkillLocalPathGroups({
+      groups,
+      probePath,
+      onPathStatus,
+      isCancelled: () => false,
+      cache,
+      getCacheEpoch: () => cacheEpoch,
+    });
+
+    // 显式刷新递增 cacheEpoch 并清空缓存，此时旧在途探测尚未返回。
+    cacheEpoch += 1;
+    cache.clear();
+
+    oldProbeGate.resolve({ exists: true, mode: "copy" });
+    await oldRun;
+
+    expect(cache.size).toBe(0);
+    expect(onPathStatus).not.toHaveBeenCalled();
+
+    // 后续刷新轮次必须真实重新探测，而不是命中被旧请求污染的缓存。
+    await probeSkillLocalPathGroups({
+      groups,
+      probePath,
+      onPathStatus,
+      isCancelled: () => false,
+      cache,
+      getCacheEpoch: () => cacheEpoch,
+    });
+
+    expect(probePath).toHaveBeenCalledTimes(2);
+    expect(onPathStatus).toHaveBeenCalledWith(["s-refresh"], { exists: false });
+    expect(cache.get("/tmp/refreshed-skill")?.status).toEqual({ exists: false });
+  });
 });

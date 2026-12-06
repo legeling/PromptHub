@@ -493,6 +493,8 @@ export const useMcpStore = create<McpState>()(
             const library = await window.api.mcp.getLibrary();
             if (refreshSeq === mcpLibraryRefreshSeq) {
               set({ library, isLoading: false });
+            } else {
+              set({ isLoading: false });
             }
             const snapshot = await loadMcpWorkspaceSnapshot(library);
             const migration = reconcileMcpMarketSourceMigration(
@@ -507,12 +509,15 @@ export const useMcpStore = create<McpState>()(
               marketSources,
             );
             const currentState = get();
+            const isCurrentLibraryRefresh =
+              refreshSeq === mcpLibraryRefreshSeq;
             let latestLibrary = snapshot.library;
-            if (
-              refreshSeq !== mcpLibraryRefreshSeq &&
-              currentState.library !== null
-            ) {
+            if (!isCurrentLibraryRefresh && currentState.library !== null) {
               latestLibrary = currentState.library;
+            }
+            let nextSelectedServerId = currentState.selectedServerId;
+            if (isCurrentLibraryRefresh && nextSelectedServerId === null) {
+              nextSelectedServerId = latestLibrary.servers[0]?.id ?? null;
             }
             set({
               ...snapshot,
@@ -529,14 +534,15 @@ export const useMcpStore = create<McpState>()(
                 currentState.selectedTargetId ??
                 currentState.targetPresets[0]?.id ??
                 null,
-              selectedServerId:
-                currentState.selectedServerId ??
-                latestLibrary.servers[0]?.id ??
-                null,
+              selectedServerId: nextSelectedServerId,
               isLoading: false,
             });
           } catch (error) {
-            set({ error: getErrorMessage(error), isLoading: false });
+            if (refreshSeq === mcpLibraryRefreshSeq) {
+              set({ error: getErrorMessage(error), isLoading: false });
+            } else {
+              set({ isLoading: false });
+            }
           }
           await inventory;
         }),
@@ -762,7 +768,10 @@ export const useMcpStore = create<McpState>()(
       },
 
       deleteServer: async (id) => {
+        // 删除前先递增库代际，阻断删除前发起的在途 refreshLibrary/load 迟到覆盖。
+        mcpLibraryRefreshSeq += 1;
         const library = await window.api.mcp.deleteServer(id);
+        mcpLibraryRefreshSeq += 1;
         set({
           library,
           selectedServerId: library.servers[0]?.id ?? null,
@@ -1103,7 +1112,9 @@ export const useMcpStore = create<McpState>()(
           },
         }));
         try {
+          mcpLibraryRefreshSeq += 1;
           const result = await window.api.mcp.setPaused(serverId, paused);
+          mcpLibraryRefreshSeq += 1;
           set((state) => {
             if (!state.library) {
               return {};

@@ -23,7 +23,9 @@ import {
 } from "../components/prompt/prompt-description-relation-sync";
 import {
   applyLocalPromptHierarchyMove,
+  collectAffectedMoveSiblingIds,
   collectPromptSubtreeIds,
+  hasPromptHierarchySummaryChanged,
   patchReorderedSiblingDetails,
 } from "./prompt-hierarchy-move";
 
@@ -650,31 +652,73 @@ export const usePromptStore = create<PromptState>()(
       },
 
       movePrompt: async (promptId, newParentId, newOrder) => {
-        let affectedDetailIds = [promptId];
+        const initialPrompts = get().prompts;
+        let affectedSubtreeIds = [promptId];
         if (newParentId !== null) {
-          affectedDetailIds = collectPromptSubtreeIds(get().prompts, promptId);
+          affectedSubtreeIds = collectPromptSubtreeIds(initialPrompts, promptId);
         }
 
-        invalidatePromptReads(affectedDetailIds);
+        const preMoveProjection = applyLocalPromptHierarchyMove(
+          initialPrompts,
+          promptId,
+          newParentId,
+          newOrder,
+          "",
+        );
+        let preMoveSiblingIds: string[];
+        if (preMoveProjection.canApplyLocally) {
+          preMoveSiblingIds = Array.from(
+            preMoveProjection.reorderedSiblingOrders.keys(),
+          );
+        } else {
+          preMoveSiblingIds = collectAffectedMoveSiblingIds(
+            initialPrompts,
+            promptId,
+            newParentId,
+          );
+        }
+        const preMoveReadIds = [...affectedSubtreeIds, ...preMoveSiblingIds];
+
+        // 写前对移动子树及受影响兄弟节点设置详情读取代际围栏，阻止在途旧 sort_order 回填。
+        invalidatePromptReads(preMoveReadIds);
         set((state) => ({
           promptDetailCache: removeCachedDetails(
             state.promptDetailCache,
-            affectedDetailIds,
+            affectedSubtreeIds,
           ),
         }));
 
         await db.movePrompt(promptId, newParentId, newOrder);
 
-        // 写后递增列表代际，隔离写入前发起的迟到 fetchPrompts 响应，同时仅失效受影响节点详情。
-        invalidatePromptReads(affectedDetailIds);
-
+        const postMovePrompts = get().prompts;
         const localResult = applyLocalPromptHierarchyMove(
-          get().prompts,
+          postMovePrompts,
           promptId,
           newParentId,
           newOrder,
           new Date().toISOString(),
         );
+
+        let postMoveSiblingIds: string[];
+        if (localResult.canApplyLocally) {
+          postMoveSiblingIds = Array.from(
+            localResult.reorderedSiblingOrders.keys(),
+          );
+        } else {
+          postMoveSiblingIds = collectAffectedMoveSiblingIds(
+            postMovePrompts,
+            promptId,
+            newParentId,
+          );
+        }
+        const postMoveReadIds = [
+          ...affectedSubtreeIds,
+          ...preMoveSiblingIds,
+          ...postMoveSiblingIds,
+        ];
+
+        // 写后递增列表与受影响节点详情代际，隔离写入前/中发起的迟到列表与兄弟详情响应。
+        invalidatePromptReads(postMoveReadIds);
 
         if (localResult.canApplyLocally) {
           set((state) => {
@@ -692,26 +736,63 @@ export const usePromptStore = create<PromptState>()(
             };
           });
         } else {
-          // 节点尚未在本地列表加载时，仅按代际重拉摘要，不重拉关联/输出格式，也不清空未改详情缓存。
+          // 节点尚未在本地列表加载时，仅按代际重拉摘要，接管 latestFetchGeneration 并确保最终解除 isLoading。
           const generation = nextFetchGeneration();
-          const prompts = await db.getAllPromptSummaries();
-          if (generation === promptReadRuntime.fetchGeneration) {
-            const promptIds = new Set(prompts.map((prompt) => prompt.id));
-            set((state) => {
-              const nextCache: Record<string, Prompt> = {};
-              const invalidatedSet = new Set(affectedDetailIds);
+          try {
+            const prompts = await db.getAllPromptSummaries();
+            if (generation === promptReadRuntime.fetchGeneration) {
+              const summaryById = new Map<string, PromptSummary>();
+              for (const summary of prompts) {
+                summaryById.set(summary.id, summary);
+              }
+              const fetchedSiblingIds = collectAffectedMoveSiblingIds(
+                prompts,
+                promptId,
+                newParentId,
+              );
+              const readFenceIds = new Set<string>([
+                ...postMoveReadIds,
+                ...fetchedSiblingIds,
+              ]);
+              const evictCacheIds = new Set<string>(affectedSubtreeIds);
+              const currentCache = get().promptDetailCache;
               for (const [cacheId, cachedDetail] of Object.entries(
-                state.promptDetailCache,
+                currentCache,
               )) {
-                if (promptIds.has(cacheId) && !invalidatedSet.has(cacheId)) {
-                  nextCache[cacheId] = cachedDetail;
+                const freshSummary = summaryById.get(cacheId);
+                if (
+                  freshSummary &&
+                  hasPromptHierarchySummaryChanged(cachedDetail, freshSummary)
+                ) {
+                  readFenceIds.add(cacheId);
+                  evictCacheIds.add(cacheId);
                 }
               }
-              return {
-                prompts,
-                promptDetailCache: nextCache,
-              };
-            });
+              for (const id of readFenceIds) {
+                invalidateDetailRead(id);
+              }
+              set((state) => {
+                const nextCache: Record<string, Prompt> = {};
+                for (const [cacheId, cachedDetail] of Object.entries(
+                  state.promptDetailCache,
+                )) {
+                  if (
+                    summaryById.has(cacheId) &&
+                    !evictCacheIds.has(cacheId)
+                  ) {
+                    nextCache[cacheId] = cachedDetail;
+                  }
+                }
+                return {
+                  prompts,
+                  promptDetailCache: nextCache,
+                };
+              });
+            }
+          } finally {
+            if (generation === promptReadRuntime.latestFetchGeneration) {
+              set({ isLoading: false });
+            }
           }
         }
 

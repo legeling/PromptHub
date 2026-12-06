@@ -655,6 +655,7 @@ export function SkillManager() {
   const localPathProbeCacheRef = useRef<Map<string, SkillLocalPathCacheEntry>>(
     new Map(),
   );
+  const localPathProbeCacheEpochRef = useRef(0);
   const [localPathProbeEpoch, setLocalPathProbeEpoch] = useState(0);
   const visibleLocalPathGroups = useMemo(
     () => groupVisibleSkillsByLocalPath(visibleSkills),
@@ -690,6 +691,7 @@ export function SkillManager() {
       },
       isCancelled: () => cancelled,
       cache: localPathProbeCacheRef.current,
+      getCacheEpoch: () => localPathProbeCacheEpochRef.current,
     });
     return () => {
       cancelled = true;
@@ -1126,6 +1128,8 @@ export function SkillManager() {
     if (isRefreshingLibrary) return;
     setIsRefreshingLibrary(true);
     try {
+      // 先递增缓存代际再清空缓存，阻止显式刷新前发起的在途探测晚归回填过期结果。
+      localPathProbeCacheEpochRef.current += 1;
       localPathProbeCacheRef.current.clear();
       await loadSkills();
       setLocalPathProbeEpoch((epoch) => epoch + 1);

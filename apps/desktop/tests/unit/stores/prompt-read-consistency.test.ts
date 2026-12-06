@@ -455,6 +455,93 @@ describe("prompt store read consistency", () => {
     );
   });
 
+  it("fences in-flight sibling detail reads during movePrompt so stale sort_order cannot pollute cache", async () => {
+    const movedNode = makePromptSummary("node-a", "Node A", {
+      parentId: null,
+      order: 0,
+    });
+    const siblingB = makePromptSummary("sibling-b", "Sibling B", {
+      parentId: null,
+      order: 1,
+    });
+    const untouchedNode = makePromptSummary("untouched-x", "Untouched X", {
+      parentId: "other-parent",
+      order: 0,
+    });
+    const untouchedDetail = makePrompt("untouched-x", "Untouched X", {
+      parentId: "other-parent",
+      order: 0,
+    });
+
+    usePromptStore.setState({
+      prompts: [movedNode, siblingB, untouchedNode],
+      promptDetailCache: {
+        "untouched-x": untouchedDetail,
+      },
+    });
+
+    const pendingSiblingDetail = deferred<Prompt | undefined>();
+    vi.mocked(db.getPromptById).mockReturnValueOnce(
+      pendingSiblingDetail.promise,
+    );
+
+    const inFlightSibling = usePromptStore
+      .getState()
+      .getPromptDetail("sibling-b");
+
+    await usePromptStore.getState().movePrompt("node-a", null, 1);
+
+    pendingSiblingDetail.resolve(
+      makePrompt("sibling-b", "Sibling B", {
+        parentId: null,
+        order: 1,
+      }),
+    );
+    await expect(inFlightSibling).resolves.toBeNull();
+
+    expect(usePromptStore.getState().promptDetailCache["sibling-b"]).toBeUndefined();
+    expect(usePromptStore.getState().promptDetailCache["untouched-x"]).toBe(
+      untouchedDetail,
+    );
+  });
+
+  it("clears isLoading when movePrompt summary fallback supersedes an in-flight fetchPrompts on both success and failure", async () => {
+    const pendingListFirst = deferred<PromptSummary[]>();
+    const pendingListSecond = deferred<PromptSummary[]>();
+    vi.mocked(db.getAllPromptSummaries)
+      .mockReturnValueOnce(pendingListFirst.promise)
+      .mockResolvedValueOnce([
+        makePromptSummary("remote-node", "Remote Node", {
+          parentId: null,
+          order: 0,
+        }),
+      ])
+      .mockReturnValueOnce(pendingListSecond.promise)
+      .mockRejectedValueOnce(new Error("fallback summary failed"));
+
+    const firstFetch = usePromptStore.getState().fetchPrompts();
+    expect(usePromptStore.getState().isLoading).toBe(true);
+
+    await usePromptStore.getState().movePrompt("remote-node", null, 0);
+    expect(usePromptStore.getState().isLoading).toBe(false);
+
+    pendingListFirst.resolve([]);
+    await firstFetch;
+    expect(usePromptStore.getState().isLoading).toBe(false);
+
+    const secondFetch = usePromptStore.getState().fetchPrompts();
+    expect(usePromptStore.getState().isLoading).toBe(true);
+
+    await expect(
+      usePromptStore.getState().movePrompt("absent-node", null, 0),
+    ).rejects.toThrow("fallback summary failed");
+    expect(usePromptStore.getState().isLoading).toBe(false);
+
+    pendingListSecond.resolve([]);
+    await secondFetch;
+    expect(usePromptStore.getState().isLoading).toBe(false);
+  });
+
   it("does not write a late detail response after delete", async () => {
     const pendingDetail = deferred<Prompt | undefined>();
     const oldDetail = makePrompt("prompt-delete", "To delete");

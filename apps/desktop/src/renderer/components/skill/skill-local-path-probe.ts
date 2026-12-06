@@ -25,6 +25,7 @@ export interface ProbeSkillLocalPathGroupsOptions {
   onPathStatus: (skillIds: readonly string[], status: SkillLocalPathStatus) => void;
   isCancelled: () => boolean;
   cache?: Map<string, SkillLocalPathCacheEntry>;
+  getCacheEpoch?: () => number;
   concurrency?: number;
   cacheTtlMs?: number;
   now?: () => number;
@@ -128,12 +129,25 @@ export async function probeSkillLocalPathGroups(
     onPathStatus,
     isCancelled,
     cache,
+    getCacheEpoch,
     concurrency,
     cacheTtlMs,
     now,
   } = options;
 
-  if (groups.length === 0 || isCancelled()) {
+  let initialCacheEpoch: number | undefined = undefined;
+  if (getCacheEpoch) {
+    initialCacheEpoch = getCacheEpoch();
+  }
+
+  const isStaleEpoch = (): boolean => {
+    if (!getCacheEpoch) {
+      return false;
+    }
+    return getCacheEpoch() !== initialCacheEpoch;
+  };
+
+  if (groups.length === 0 || isCancelled() || isStaleEpoch()) {
     return;
   }
 
@@ -173,7 +187,7 @@ export async function probeSkillLocalPathGroups(
 
   const runWorker = async (): Promise<void> => {
     while (true) {
-      if (isCancelled()) {
+      if (isCancelled() || isStaleEpoch()) {
         return;
       }
 
@@ -186,7 +200,8 @@ export async function probeSkillLocalPathGroups(
       const group = pendingGroups[currentIndex];
       try {
         const status = await probePath(group.path);
-        if (isCancelled()) {
+        // 取消或显式刷新递增缓存代际后，旧在途探测结果必须丢弃，不得回填缓存或覆写状态。
+        if (isCancelled() || isStaleEpoch()) {
           return;
         }
         if (status && typeof status.exists === "boolean") {

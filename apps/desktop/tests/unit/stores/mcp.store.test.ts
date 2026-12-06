@@ -727,4 +727,66 @@ describe("mcp store remote market cache persistence", () => {
     expect(window.api.mcp.listMarket).not.toHaveBeenCalled();
     expect(window.api.mcp.replaceMarketSources).not.toHaveBeenCalled();
   });
+
+  it("prevents a late refreshLibrary or failed load from resurrecting a deleted server or clobbering newer state", async () => {
+    const staleRefreshGate = createDeferred<McpLibraryFile>();
+    const libraryAfterDelete: McpLibraryFile = {
+      ...mcpLibrary,
+      servers: [slackServer],
+    };
+    let rejectStaleLoad!: (reason?: unknown) => void;
+    const failingLoadPromise = new Promise<McpLibraryFile>((_, reject) => {
+      rejectStaleLoad = reject;
+    });
+
+    const getLibrary = vi
+      .fn()
+      .mockReturnValueOnce(staleRefreshGate.promise)
+      .mockReturnValueOnce(failingLoadPromise)
+      .mockResolvedValueOnce(libraryAfterDelete);
+
+    window.api.mcp = {
+      ...createWindowApiMock().mcp,
+      getLibrary,
+      deleteServer: vi.fn().mockResolvedValue(libraryAfterDelete),
+      listMarket: vi.fn().mockResolvedValue([]),
+      listMarketSources: vi.fn().mockResolvedValue([]),
+      replaceMarketSources: vi.fn().mockResolvedValue([]),
+      getTargetPresets: vi.fn().mockResolvedValue([]),
+      getTargetStatus: vi.fn().mockResolvedValue([]),
+    };
+
+    useMcpStore.setState({
+      library: mcpLibrary,
+      selectedServerId: filesystemServer.id,
+      error: null,
+    });
+
+    const staleRefresh = useMcpStore.getState().refreshLibrary();
+    await useMcpStore.getState().deleteServer(filesystemServer.id);
+    expect(useMcpStore.getState().library?.servers.map((s) => s.id)).toEqual([
+      slackServer.id,
+    ]);
+
+    staleRefreshGate.resolve(mcpLibrary);
+    await staleRefresh;
+    expect(useMcpStore.getState().library?.servers.map((s) => s.id)).toEqual([
+      slackServer.id,
+    ]);
+    expect(useMcpStore.getState().selectedServerId).toBe(slackServer.id);
+
+    const staleLoad = useMcpStore.getState().load();
+    await vi.waitFor(() => {
+      expect(getLibrary).toHaveBeenCalledTimes(2);
+    });
+    await useMcpStore.getState().refreshLibrary();
+    expect(useMcpStore.getState().error).toBeNull();
+
+    rejectStaleLoad(new Error("stale load failed"));
+    await staleLoad;
+
+    expect(useMcpStore.getState().error).toBeNull();
+    expect(useMcpStore.getState().isLoading).toBe(false);
+    expect(useMcpStore.getState().library).toEqual(libraryAfterDelete);
+  });
 });

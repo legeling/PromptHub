@@ -135,6 +135,77 @@ export function collectPromptSubtreeIds(
 }
 
 /**
+ * 收集单条 Prompt 层级移动可能波及的全部兄弟节点 ID（含旧父级与目标父级下的同级节点），
+ * 用于扩大详情读取代际隔离范围，避免并发在途的兄弟详情回填过期 `order`。
+ *
+ * @param {readonly PromptSummary[]} prompts 当前全部 Prompt 摘要
+ * @param {string} promptId 被移动的 Prompt ID
+ * @param {string | null} newParentId 目标父节点 ID
+ * @returns {string[]} 所有受影响的兄弟节点 ID 列表（不含 `promptId` 自身）
+ * @throws {never} 纯函数不抛出异常
+ */
+export function collectAffectedMoveSiblingIds(
+  prompts: readonly PromptSummary[],
+  promptId: string,
+  newParentId: string | null,
+): string[] {
+  const movedPrompt = prompts.find((item) => item.id === promptId);
+  const targetParentId = normalizeParentId(newParentId);
+  let oldParentId = targetParentId;
+  if (movedPrompt) {
+    oldParentId = normalizeParentId(movedPrompt.parentId);
+  }
+
+  const affectedIds: string[] = [];
+  for (const prompt of prompts) {
+    if (prompt.id === promptId) {
+      continue;
+    }
+    const currentParentId = normalizeParentId(prompt.parentId);
+    if (
+      currentParentId === targetParentId ||
+      currentParentId === oldParentId
+    ) {
+      affectedIds.push(prompt.id);
+    }
+  }
+  return affectedIds;
+}
+
+/**
+ * 对比已缓存详情与最新摘要，判断移动回退刷新后该缓存条目是否因层级、顺序或目录变化而失效。
+ *
+ * @param {Prompt} cachedDetail 已缓存的 Prompt 详情
+ * @param {PromptSummary} freshSummary 最新拉取的 Prompt 摘要
+ * @returns {boolean} 是否发生需失效缓存的结构变更
+ * @throws {never} 纯函数不抛出异常
+ */
+export function hasPromptHierarchySummaryChanged(
+  cachedDetail: Prompt,
+  freshSummary: PromptSummary,
+): boolean {
+  const cachedParentId = normalizeParentId(cachedDetail.parentId);
+  const freshParentId = normalizeParentId(freshSummary.parentId);
+  if (cachedParentId !== freshParentId) {
+    return true;
+  }
+
+  const cachedOrder = cachedDetail.order ?? DEFAULT_PROMPT_ORDER;
+  const freshOrder = freshSummary.order ?? DEFAULT_PROMPT_ORDER;
+  if (cachedOrder !== freshOrder) {
+    return true;
+  }
+
+  const cachedFolderId = normalizeParentId(cachedDetail.folderId);
+  const freshFolderId = normalizeParentId(freshSummary.folderId);
+  if (cachedFolderId !== freshFolderId) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
  * 获取某父节点下不含指定节点的全部同级摘要，并按数据库规则排序。
  *
  * @param {readonly PromptSummary[]} prompts 当前全部 Prompt 摘要
