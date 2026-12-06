@@ -1,0 +1,410 @@
+import {
+  MARKET_DEFAULTS,
+  type MarketDomain,
+  type MarketFetchStatus,
+  type MarketMirrorMode,
+  type MarketPopularityResponse,
+} from "@prompthub/shared/types";
+import {
+  assertSafeMarketUrl,
+  assertValidMarketSlug,
+  stripSensitiveHeaders,
+} from "@prompthub/shared/utils/market-security";
+import {
+  createSingleFlightRunner,
+  readMarketDiskCache,
+  writeMarketDiskCache,
+  type SingleFlightRunner,
+} from "./market-cache";
+import {
+  fetchWithMirrorRace,
+  type MarketFetchFn,
+} from "./market-fetcher";
+
+const FALLBACK_L0_FETCHED_AT = "1970-01-01T00:00:00.000Z";
+const DEFAULT_STATS_LIMIT = 50;
+
+export interface StaticMarketEngineOptions<TData> {
+  cacheKey: string;
+  cacheDir: string;
+  ttlMs?: number;
+  officialUrl?: string;
+  mirrorUrls?: string[];
+  mirrorMode?: MarketMirrorMode;
+  graceMs?: number;
+  timeoutMs?: number;
+  headers?: Record<string, string>;
+  loadBuiltinSnapshot: () => TData;
+  parseRemotePayload: (rawJson: unknown) => TData;
+  fetchFn?: MarketFetchFn;
+  nowMs?: () => number;
+  singleFlight?: SingleFlightRunner;
+}
+
+export interface StaticMarketLoadOptions {
+  forceRefresh?: boolean;
+  mirrorMode?: MarketMirrorMode;
+  officialUrl?: string;
+  mirrorUrls?: string[];
+}
+
+export interface StaticMarketLoadResult<TData> {
+  data: TData;
+  status: MarketFetchStatus;
+}
+
+export interface StaticMarketEngine<TData> {
+  load: (
+    options?: StaticMarketLoadOptions,
+  ) => Promise<StaticMarketLoadResult<TData>>;
+  getInFlightCount: () => number;
+}
+
+export interface PopularityStatsFetchOptions {
+  edgeBaseUrl?: string;
+  domain: MarketDomain;
+  cacheDir: string;
+  limit?: number;
+  ttlMs?: number;
+  timeoutMs?: number;
+  forceRefresh?: boolean;
+  fetchFn?: MarketFetchFn;
+  nowMs?: () => number;
+  singleFlight?: SingleFlightRunner;
+}
+
+export interface ReportInstallEventOptions {
+  edgeBaseUrl?: string;
+  domain: MarketDomain;
+  marketId: string;
+  timeoutMs?: number;
+  fetchFn?: MarketFetchFn;
+}
+
+/**
+ * 将未知异常安全转换为错误提示字符串。
+ *
+ * @param {unknown} error 捕获到的异常
+ * @returns {string} 错误消息文本
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function formatEngineError(error: unknown): string {
+  if (error instanceof Error) {
+    return error.message;
+  }
+
+  return String(error);
+}
+
+/**
+ * 创建统一零后端静态市场加载引擎（L0 离线快照 + 磁盘 SWR 缓存 + 进程内单飞去重 + 5s 镜像竞速）。
+ *
+ * 加载优先级与降级契约：
+ * 1. 非强制刷新且命中未过期的磁盘缓存时零网络秒返；
+ * 2. 需要网络拉取时通过单飞去重合并并发请求，并执行官方 + 可信镜像 5s 竞速；
+ * 3. 远端不可用或未配置远端地址时，优先降级返回已有磁盘缓存（标记 `stale: true`），
+ *    否则无缝回退至 L0 内置离线快照（`sourceLayer: "l0"`），确保断网与首开永远可用。
+ *
+ * @param {StaticMarketEngineOptions<TData>} options 引擎配置参数
+ * @returns {StaticMarketEngine<TData>} 静态市场加载引擎实例
+ * @throws {Error} 仅当内置 L0 快照加载本身抛出异常时向外传播
+ */
+export function createStaticMarketEngine<TData>(
+  options: StaticMarketEngineOptions<TData>,
+): StaticMarketEngine<TData> {
+  const ttlMs = options.ttlMs ?? MARKET_DEFAULTS.CATALOG_TTL_MS;
+  const singleFlight = options.singleFlight ?? createSingleFlightRunner();
+  const getNowMs = options.nowMs ?? (() => Date.now());
+
+  const load = async (
+    loadOptions: StaticMarketLoadOptions = {},
+  ): Promise<StaticMarketLoadResult<TData>> => {
+    const nowMs = getNowMs();
+    const forceRefresh = loadOptions.forceRefresh === true;
+    const cached = readMarketDiskCache<TData>(
+      options.cacheDir,
+      options.cacheKey,
+      ttlMs,
+      nowMs,
+    );
+
+    if (!forceRefresh && cached !== null && cached.isFresh) {
+      return {
+        data: cached.envelope.data,
+        status: {
+          sourceLayer: "cache",
+          fetchedAt: cached.envelope.fetchedAt,
+          stale: false,
+          mirrorUsed: cached.envelope.mirrorUsed,
+        },
+      };
+    }
+
+    const officialUrl = loadOptions.officialUrl ?? options.officialUrl;
+    const mirrorUrls = loadOptions.mirrorUrls ?? options.mirrorUrls ?? [];
+    const mirrorMode = loadOptions.mirrorMode ?? options.mirrorMode ?? "auto";
+
+    if (!officialUrl && mirrorUrls.length === 0) {
+      if (cached !== null) {
+        return {
+          data: cached.envelope.data,
+          status: {
+            sourceLayer: "cache",
+            fetchedAt: cached.envelope.fetchedAt,
+            stale: true,
+            mirrorUsed: cached.envelope.mirrorUsed,
+          },
+        };
+      }
+
+      return {
+        data: options.loadBuiltinSnapshot(),
+        status: {
+          sourceLayer: "l0",
+          fetchedAt: FALLBACK_L0_FETCHED_AT,
+          stale: false,
+          mirrorUsed: false,
+        },
+      };
+    }
+
+    let effectiveOfficialUrl = mirrorUrls[0]!;
+    let effectiveMirrorUrls = mirrorUrls.slice(1);
+    if (officialUrl) {
+      effectiveOfficialUrl = officialUrl;
+      effectiveMirrorUrls = mirrorUrls;
+    }
+    const flightKey = `${options.cacheKey}:${mirrorMode}:${effectiveOfficialUrl}`;
+
+    return singleFlight.run(flightKey, async () => {
+      try {
+        const fetched = await fetchWithMirrorRace({
+          officialUrl: effectiveOfficialUrl,
+          mirrorUrls: effectiveMirrorUrls,
+          mirrorMode,
+          headers: options.headers,
+          graceMs: options.graceMs,
+          timeoutMs: options.timeoutMs,
+          fetchFn: options.fetchFn,
+        });
+
+        const parsedJson: unknown = JSON.parse(fetched.buffer.toString("utf8"));
+        const validatedData = options.parseRemotePayload(parsedJson);
+        const completedAtMs = getNowMs();
+        const completedAtIso = new Date(completedAtMs).toISOString();
+
+        try {
+          writeMarketDiskCache(options.cacheDir, options.cacheKey, {
+            fetchedAtMs: completedAtMs,
+            fetchedAt: completedAtIso,
+            sourceLayer: fetched.sourceLayer,
+            mirrorUsed: fetched.mirrorUsed,
+            data: validatedData,
+          });
+        } catch {
+          // 缓存目录不可写时保留本次成功结果，不因缓存 I/O 阻断正常展示。
+        }
+
+        return {
+          data: validatedData,
+          status: {
+            sourceLayer: fetched.sourceLayer,
+            fetchedAt: completedAtIso,
+            stale: false,
+            mirrorUsed: fetched.mirrorUsed,
+          },
+        };
+      } catch (error) {
+        const warning = formatEngineError(error);
+
+        if (cached !== null) {
+          return {
+            data: cached.envelope.data,
+            status: {
+              sourceLayer: "cache",
+              fetchedAt: cached.envelope.fetchedAt,
+              stale: true,
+              mirrorUsed: cached.envelope.mirrorUsed,
+              warning,
+            },
+          };
+        }
+
+        return {
+          data: options.loadBuiltinSnapshot(),
+          status: {
+            sourceLayer: "l0",
+            fetchedAt: FALLBACK_L0_FETCHED_AT,
+            stale: true,
+            mirrorUsed: false,
+            warning,
+          },
+        };
+      }
+    });
+  };
+
+  return {
+    load,
+    getInFlightCount: () => {
+      return singleFlight.getInFlightCount();
+    },
+  };
+}
+
+/**
+ * 解析并校验匿名热度统计返回载荷，过滤非法的负值或非数字条目。
+ *
+ * @param {unknown} rawJson 边缘服务返回的 JSON 对象
+ * @param {MarketDomain} expectedDomain 期望的市场领域
+ * @returns {MarketPopularityResponse} 规范化后的热度计数映射
+ * @throws {Error} 当返回体结构非法时抛出异常
+ */
+function parsePopularityPayload(
+  rawJson: unknown,
+  expectedDomain: MarketDomain,
+): MarketPopularityResponse {
+  if (!rawJson || typeof rawJson !== "object" || Array.isArray(rawJson)) {
+    throw new Error("Invalid popularity stats response payload");
+  }
+
+  const record = rawJson as Record<string, unknown>;
+  const rawCounts = record.counts;
+  if (!rawCounts || typeof rawCounts !== "object" || Array.isArray(rawCounts)) {
+    throw new Error("Invalid popularity stats counts object");
+  }
+
+  const sanitizedCounts: Record<string, number> = {};
+  for (const [id, rawCount] of Object.entries(
+    rawCounts as Record<string, unknown>,
+  )) {
+    if (
+      typeof rawCount === "number" &&
+      Number.isFinite(rawCount) &&
+      rawCount >= 0
+    ) {
+      sanitizedCounts[id] = Math.floor(rawCount);
+    }
+  }
+
+  let updatedAt = new Date().toISOString();
+  if (typeof record.updatedAt === "string" && record.updatedAt.trim().length > 0) {
+    updatedAt = record.updatedAt;
+  }
+
+  return {
+    domain: expectedDomain,
+    updatedAt,
+    counts: sanitizedCounts,
+  };
+}
+
+/**
+ * 拉取边缘 KV 匿名热门安装统计（默认 60 分钟 SWR 磁盘缓存 + 单飞去重）。
+ *
+ * @param {PopularityStatsFetchOptions} options 统计拉取配置
+ * @returns {Promise<Record<string, number>>} 公开 `market_id -> installCount` 映射（离线时安全返回空对象）
+ * @throws {Error} 本函数在远端不可用时安全降级返回空对象，不中断主浏览流程
+ */
+export async function fetchMarketPopularityStats(
+  options: PopularityStatsFetchOptions,
+): Promise<Record<string, number>> {
+  const edgeBaseUrl = options.edgeBaseUrl?.trim();
+  if (!edgeBaseUrl) {
+    return {};
+  }
+
+  const normalizedBase = assertSafeMarketUrl(edgeBaseUrl, {
+    allowDataImage: false,
+  }).replace(/\/+$/, "");
+  const limit = options.limit ?? DEFAULT_STATS_LIMIT;
+  const statsUrl = `${normalizedBase}/v1/stats/popular?domain=${encodeURIComponent(options.domain)}&limit=${limit}`;
+
+  const engine = createStaticMarketEngine<MarketPopularityResponse>({
+    cacheKey: `stats:${options.domain}`,
+    cacheDir: options.cacheDir,
+    ttlMs: options.ttlMs ?? MARKET_DEFAULTS.STATS_TTL_MS,
+    officialUrl: statsUrl,
+    mirrorMode: "official",
+    timeoutMs: options.timeoutMs,
+    fetchFn: options.fetchFn,
+    nowMs: options.nowMs,
+    singleFlight: options.singleFlight,
+    loadBuiltinSnapshot: () => {
+      return {
+        domain: options.domain,
+        updatedAt: FALLBACK_L0_FETCHED_AT,
+        counts: {},
+      };
+    },
+    parseRemotePayload: (rawJson) => {
+      return parsePopularityPayload(rawJson, options.domain);
+    },
+  });
+
+  const loaded = await engine.load({
+    forceRefresh: options.forceRefresh,
+  });
+  return loaded.data.counts;
+}
+
+/**
+ * 向边缘 Worker 上报匿名安装热度计数（仅发送公开 `domain` 与 `marketId`，严禁携带任何用户隐私或 Token）。
+ *
+ * @param {ReportInstallEventOptions} options 上报参数
+ * @returns {Promise<boolean>} 是否成功上报
+ * @throws {Error} 本函数对网络故障做非阻塞降级返回 false，不阻断本地收藏/安装成功
+ */
+export async function reportMarketInstallEvent(
+  options: ReportInstallEventOptions,
+): Promise<boolean> {
+  const edgeBaseUrl = options.edgeBaseUrl?.trim();
+  if (!edgeBaseUrl) {
+    return false;
+  }
+
+  try {
+    const safeBase = assertSafeMarketUrl(edgeBaseUrl, {
+      allowDataImage: false,
+    }).replace(/\/+$/, "");
+    const safeMarketId = assertValidMarketSlug(options.marketId);
+    const endpoint = `${safeBase}/v1/stats/install`;
+    const timeoutMs = options.timeoutMs ?? MARKET_DEFAULTS.OFFICIAL_GRACE_MS;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      controller.abort();
+    }, timeoutMs);
+
+    try {
+      const headers = stripSensitiveHeaders({
+        "Content-Type": "application/json",
+      });
+      const body = JSON.stringify({
+        domain: options.domain,
+        marketId: safeMarketId,
+      });
+
+      if (options.fetchFn) {
+        const response = await options.fetchFn(endpoint, {
+          method: "POST",
+          headers,
+          signal: controller.signal,
+        });
+        return response.ok;
+      }
+
+      const response = await fetch(endpoint, {
+        method: "POST",
+        headers,
+        body,
+        signal: controller.signal,
+      });
+      return response.ok;
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    return false;
+  }
+}

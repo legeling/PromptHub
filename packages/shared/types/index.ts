@@ -19,3 +19,4 @@ export * from "./agent-definition";
 export * from "./agent-extension";
 export * from "./provider-preset";
 export * from "./image-generation";
+export * from "./market";

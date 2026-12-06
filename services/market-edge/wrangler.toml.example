@@ -1,0 +1,16 @@
+name = "prompthub-market-edge"
+main = "src/worker.ts"
+compatibility_date = "2026-01-01"
+
+[vars]
+# Public GitHub dist branch raw URL used as automatic fallback when R2 is unavailable.
+GITHUB_DIST_RAW_BASE_URL = "https://raw.githubusercontent.com/<org>/<registry-repo>/dist"
+RATE_LIMIT_MAX_PER_MINUTE = "30"
+
+[[r2_buckets]]
+binding = "MARKET_BUCKET"
+bucket_name = "prompthub-market-public"
+
+[[kv_namespaces]]
+binding = "MARKET_STATS_KV"
+id = "<replace-with-your-kv-namespace-id>"
