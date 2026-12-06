@@ -7,6 +7,34 @@ export function clearMcpDatabaseState(database: Database.Database): void {
   database.run("DELETE FROM mcp_servers");
   database.run("DELETE FROM mcp_storage_state");
 }
+/**
+ * 校验源表与目标表的列名集合是否完全一致（忽略 `ALTER TABLE` 带来的物理列顺序差异）。
+ *
+ * @param sourceColumns - 源表 `pragma table_info` 列元数据
+ * @param targetColumns - 目标表 `pragma table_info` 列元数据
+ * @returns 两张表是否具有完全一致的非空列名集合
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function haveSameColumnSet(
+  sourceColumns: Array<{ name: string }>,
+  targetColumns: Array<{ name: string }>,
+): boolean {
+  if (
+    sourceColumns.length === 0 ||
+    sourceColumns.length !== targetColumns.length
+  ) {
+    return false;
+  }
+  const sortedSource = sourceColumns.map((column) => column.name).sort();
+  const sortedTarget = targetColumns.map((column) => column.name).sort();
+  for (let index = 0; index < sortedSource.length; index += 1) {
+    if (sortedSource[index] !== sortedTarget[index]) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function copyMcpDatabaseState(
   source: Database.Database,
   target: Database.Database,
@@ -22,11 +50,7 @@ export function copyMcpDatabaseState(
       const expected = target.pragma(`table_info(${table})`) as Array<{
         name: string;
       }>;
-      if (
-        !columns.length ||
-        JSON.stringify(columns.map((column) => column.name)) !==
-          JSON.stringify(expected.map((column) => column.name))
-      )
+      if (!haveSameColumnSet(columns, expected))
         throw new Error(`MCP snapshot table contract is invalid: ${table}`);
       const names = columns
         .map((column) => `"${column.name.replaceAll('"', '""')}"`)

@@ -1,8 +1,122 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import { createSkillPackageIgnoreMatcher } from "@prompthub/shared/utils/skill-package-policy";
 import path from "node:path";
 import type { DatabaseAdapter } from "@prompthub/db";
 import { encodeCanonicalResourceDirectory } from "./canonical-resource-path";
+
+interface SnapshotSkillRow {
+  id: string;
+  local_repo_path: string;
+  canonical_skill_path: string | null;
+}
+
+/**
+ * 将相对路径归一化为 POSIX 分隔形式，便于跨平台比对目录重叠。
+ *
+ * @param relativePath - 相对路径
+ * @returns 归一化后的 POSIX 相对路径
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function toPosixRelative(relativePath: string): string {
+  return relativePath.split(path.sep).join("/").replace(/\/+$/, "");
+}
+
+/**
+ * 判断两条归一化相对路径是否存在相等或父子包含重叠。
+ *
+ * @param first - 第一条 POSIX 相对路径
+ * @param second - 第二条 POSIX 相对路径
+ * @returns 是否重叠
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function pathsOverlap(first: string, second: string): boolean {
+  return (
+    first === second ||
+    first.startsWith(`${second}/`) ||
+    second.startsWith(`${first}/`)
+  );
+}
+
+/**
+ * 判断 `local_repo_path` 是否位于工作区根目录下。
+ *
+ * @param sourceRoot - 当前工作区根目录
+ * @param resolvedPath - 已解析的绝对路径
+ * @returns 相对路径及是否内部路径
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function classifySkillPath(
+  sourceRoot: string,
+  resolvedPath: string,
+): { relative: string; internal: boolean } {
+  const relative = path.relative(sourceRoot, resolvedPath);
+  const internal =
+    relative !== ".." &&
+    !relative.startsWith(`..${path.sep}`) &&
+    !path.isAbsolute(relative);
+  return { relative, internal };
+}
+
+/**
+ * 将外部权威 Skill 目录安全复制到候选快照中的目标托管路径，保留忽略规则与符号链接拒收守卫。
+ *
+ * 当候选快照中已存在同一 Skill ID 自身的预创建托管目录（如链接模式导入残留）且非符号链接时，
+ * 先复制到同级暂存目录校验通过后再原子替换，避免误报冲突或残留陈旧文件；绝不修改外部源目录。
+ *
+ * @param source - 外部权威 Skill 目录绝对路径
+ * @param destinationPath - 候选快照中的目标目录绝对路径
+ * @param skillId - 当前处理的 Skill ID
+ * @throws {Error} 当源目录/目标路径为符号链接、存在非法符号链接文件或复制失败时抛出异常
+ */
+function copyExternalSkillIntoCandidate(
+  source: string,
+  destinationPath: string,
+  skillId: string,
+): void {
+  const sourceStat = fs.lstatSync(source);
+  if (sourceStat.isSymbolicLink() || !sourceStat.isDirectory()) {
+    throw new Error("Symbolic link in external Skill package");
+  }
+  const ignoreFile = path.join(source, ".prompthubignore");
+  let ignoreContent = "";
+  if (fs.existsSync(ignoreFile)) {
+    if (fs.lstatSync(ignoreFile).isSymbolicLink()) {
+      throw new Error("Symbolic link in Skill ignore rules");
+    }
+    ignoreContent = fs.readFileSync(ignoreFile, "utf8");
+  }
+  const ignore = createSkillPackageIgnoreMatcher(ignoreContent);
+  const hasExistingDestination = fs.existsSync(destinationPath);
+  if (hasExistingDestination) {
+    const existingStat = fs.lstatSync(destinationPath);
+    if (existingStat.isSymbolicLink() || !existingStat.isDirectory()) {
+      throw new Error(`Conflicting Skill package: ${skillId}`);
+    }
+  }
+  const parentDir = path.dirname(destinationPath);
+  fs.mkdirSync(parentDir, { recursive: true });
+  const stagedDestination = `${destinationPath}.staging-${crypto.randomUUID()}`;
+  try {
+    fs.cpSync(source, stagedDestination, {
+      recursive: true,
+      dereference: false,
+      filter(file) {
+        if (fs.lstatSync(file).isSymbolicLink()) {
+          throw new Error("Symbolic link in external Skill package");
+        }
+        return !ignore(path.relative(source, file).split(path.sep).join("/"));
+      },
+    });
+    if (hasExistingDestination) {
+      fs.rmSync(destinationPath, { recursive: true, force: true });
+    }
+    fs.renameSync(stagedDestination, destinationPath);
+  } catch (error) {
+    fs.rmSync(stagedDestination, { recursive: true, force: true });
+    throw error;
+  }
+}
 
 /** External Skill packages become owned portable packages; external targets are never written. */
 export function captureSnapshotSkillPackages(
@@ -12,21 +126,26 @@ export function captureSnapshotSkillPackages(
 ): void {
   const rows = db.all(
     "SELECT id,local_repo_path,canonical_skill_path FROM skills WHERE local_repo_path IS NOT NULL",
-  ) as Array<{
-    id: string;
-    local_repo_path: string;
-    canonical_skill_path: string | null;
-  }>;
+  ) as SnapshotSkillRow[];
+  const internalPaths: Array<{ id: string; relativePosix: string }> = [];
   for (const row of rows) {
     const source = path.resolve(row.local_repo_path);
-    const relative = path.relative(sourceRoot, source);
-    const internal =
-      relative !== ".." &&
-      !relative.startsWith(`..${path.sep}`) &&
-      !path.isAbsolute(relative);
-    if (internal) {
-      if (!fs.existsSync(path.join(candidateRoot, relative)))
+    const classified = classifySkillPath(sourceRoot, source);
+    if (classified.internal) {
+      internalPaths.push({
+        id: row.id,
+        relativePosix: toPosixRelative(classified.relative),
+      });
+    }
+  }
+  const claimedExternalDestinations = new Set<string>();
+  for (const row of rows) {
+    const source = path.resolve(row.local_repo_path);
+    const classified = classifySkillPath(sourceRoot, source);
+    if (classified.internal) {
+      if (!fs.existsSync(path.join(candidateRoot, classified.relative))) {
         throw new Error(`Skill package missing from snapshot: ${row.id}`);
+      }
       continue;
     }
     const destination = path.join(
@@ -35,33 +154,31 @@ export function captureSnapshotSkillPackages(
       encodeCanonicalResourceDirectory(row.id),
       "files",
     );
-    if (fs.existsSync(path.join(candidateRoot, destination)))
+    const destinationPosix = toPosixRelative(destination);
+    const hasCrossSkillConflict =
+      claimedExternalDestinations.has(destinationPosix) ||
+      internalPaths.some(
+        (entry) =>
+          entry.id !== row.id &&
+          pathsOverlap(entry.relativePosix, destinationPosix),
+      );
+    if (hasCrossSkillConflict) {
       throw new Error(`Conflicting Skill package: ${row.id}`);
-    const ignoreFile = path.join(source, ".prompthubignore");
-    if (fs.existsSync(ignoreFile) && fs.lstatSync(ignoreFile).isSymbolicLink())
-      throw new Error("Symbolic link in Skill ignore rules");
-    const ignore = createSkillPackageIgnoreMatcher(
-      fs.existsSync(ignoreFile) ? fs.readFileSync(ignoreFile, "utf8") : "",
-    );
-    fs.cpSync(source, path.join(candidateRoot, destination), {
-      recursive: true,
-      dereference: false,
-      filter(file) {
-        if (fs.lstatSync(file).isSymbolicLink())
-          throw new Error("Symbolic link in external Skill package");
-        return !ignore(path.relative(source, file).split(path.sep).join("/"));
-      },
-    });
+    }
+    const destinationPath = path.join(candidateRoot, destination);
+    copyExternalSkillIntoCandidate(source, destinationPath, row.id);
+    claimedExternalDestinations.add(destinationPosix);
     const target = path.join(sourceRoot, destination);
     db.run("UPDATE skills SET local_repo_path=? WHERE id=?", target, row.id);
     if (row.canonical_skill_path && path.isAbsolute(row.canonical_skill_path)) {
       const nested = path.relative(source, row.canonical_skill_path);
-      if (!nested.startsWith("..") && !path.isAbsolute(nested))
+      if (!nested.startsWith("..") && !path.isAbsolute(nested)) {
         db.run(
           "UPDATE skills SET canonical_skill_path=? WHERE id=?",
           path.join(target, nested),
           row.id,
         );
+      }
     }
   }
 }

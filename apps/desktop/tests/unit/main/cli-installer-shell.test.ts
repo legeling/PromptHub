@@ -103,7 +103,7 @@ describe.skipIf(process.platform === "win32")(
 
     function configureShell(shell: string): void {
       vi.stubEnv("SHELL", shell);
-      const rc = `echo startup-banner\nexport PATH="${tools}:${globalBin}:/usr/bin:/bin"\nexport PNPM_HOME="${globalBin}"\n`;
+      const rc = `echo startup-banner\ntrap 'echo logout-banner' EXIT\nexport PATH="${tools}:${globalBin}:/usr/bin:/bin"\nexport PNPM_HOME="${globalBin}"\n`;
       fs.writeFileSync(path.join(root, ".zshrc"), rc);
       fs.writeFileSync(path.join(root, ".bashrc"), rc);
       fs.writeFileSync(

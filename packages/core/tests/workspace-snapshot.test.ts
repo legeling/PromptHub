@@ -539,3 +539,161 @@ it("excludes nested recovery copies and applies the existing ignore policy to ex
     "ignored",
   );
 });
+
+it("backs up and restores a linked external Skill even when data/skills/<id>/files already exists", async () => {
+  const source = fixture();
+  const target = fixture();
+  const externalRoot = fixture();
+  const externalSkillDir = path.join(externalRoot, "linked-skill-src");
+  const binaryAsset = Buffer.from([1, 2, 3, 250, 255]);
+  for (const [relativePath, content] of Object.entries({
+    "SKILL.md": "---\nname: linked-writer\ndescription: Authoritative external body\n---\n# Linked Skill Body\n",
+    "docs/guide.md": "# Guide\nAuthoritative attachment\n",
+    ".prompthubignore": "ignored.tmp\n",
+    "ignored.tmp": "must-not-be-packaged",
+  })) {
+    const filePath = path.join(externalSkillDir, relativePath);
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(filePath, content);
+  }
+  const binaryPath = path.join(externalSkillDir, "assets/icon.bin");
+  fs.mkdirSync(path.dirname(binaryPath), { recursive: true });
+  fs.writeFileSync(binaryPath, binaryAsset);
+
+  const skillId = "linked-skill-001";
+  // 真实复现链接模式导入后残留的同 ID 托管目录 data/skills/<id>/files
+  const preExistingManagedDir = path.join(
+    source,
+    "data",
+    "skills",
+    skillId,
+    "files",
+  );
+  fs.mkdirSync(preExistingManagedDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(preExistingManagedDir, "SKILL.md"),
+    "# Stale pending stub\n",
+  );
+  fs.writeFileSync(
+    path.join(preExistingManagedDir, "stale-leftover.txt"),
+    "should be replaced by authoritative external files",
+  );
+
+  const database = new DatabaseAdapter(path.join(source, "data/prompthub.db"));
+  try {
+    database.run(
+      "INSERT INTO skills (id,name,source_url,local_repo_path,canonical_skill_path,created_at,updated_at) VALUES (?,?,?,?,?,1,1)",
+      skillId,
+      "linked-writer",
+      externalSkillDir,
+      externalSkillDir,
+      path.join(externalSkillDir, "SKILL.md"),
+    );
+  } finally {
+    database.close();
+  }
+
+  const snapshot = createWorkspaceSnapshot({
+    activeRoot: source,
+    destinationPath: path.join(source, "linked-snapshot"),
+  });
+  const archivedSkillPaths = snapshot.manifest.entries
+    .map((entry) => entry.path)
+    .filter((entryPath) => entryPath.startsWith(`data/skills/${skillId}/`));
+  expect(archivedSkillPaths).toEqual([
+    `data/skills/${skillId}/files/.prompthubignore`,
+    `data/skills/${skillId}/files/assets/icon.bin`,
+    `data/skills/${skillId}/files/docs/guide.md`,
+    `data/skills/${skillId}/files/SKILL.md`,
+  ]);
+
+  await restoreWorkspaceSnapshot({
+    snapshotPath: snapshot.path,
+    activeRoot: target,
+  });
+
+  const restoredDb = initDatabase(path.join(target, "data/prompthub.db"));
+  const restoredRow = restoredDb.get(
+    "SELECT local_repo_path, canonical_skill_path FROM skills WHERE id = ?",
+    skillId,
+  ) as { local_repo_path: string; canonical_skill_path: string };
+  closeDatabase();
+
+  const expectedRestoredDir = path.join(
+    target,
+    "data",
+    "skills",
+    skillId,
+    "files",
+  );
+  expect(restoredRow.local_repo_path).toBe(expectedRestoredDir);
+  expect(restoredRow.canonical_skill_path).toBe(
+    path.join(expectedRestoredDir, "SKILL.md"),
+  );
+  expect(
+    fs.readFileSync(path.join(expectedRestoredDir, "SKILL.md"), "utf8"),
+  ).toContain("# Linked Skill Body");
+  expect(
+    fs.readFileSync(path.join(expectedRestoredDir, "docs/guide.md"), "utf8"),
+  ).toContain("Authoritative attachment");
+  expect(fs.readFileSync(path.join(expectedRestoredDir, "assets/icon.bin"))).toEqual(
+    binaryAsset,
+  );
+  expect(
+    fs.existsSync(path.join(expectedRestoredDir, "stale-leftover.txt")),
+  ).toBe(false);
+  expect(fs.existsSync(path.join(expectedRestoredDir, "ignored.tmp"))).toBe(
+    false,
+  );
+  expect(fs.readFileSync(path.join(externalSkillDir, "ignored.tmp"), "utf8")).toBe(
+    "must-not-be-packaged",
+  );
+});
+
+it("still rejects cross-Skill package directory conflicts during workspace snapshot", () => {
+  const source = fixture();
+  const externalRoot = fixture();
+  const externalSkillDir = path.join(externalRoot, "external-b");
+  fs.mkdirSync(externalSkillDir, { recursive: true });
+  fs.writeFileSync(path.join(externalSkillDir, "SKILL.md"), "# External B\n");
+
+  const internalOccupantDir = path.join(
+    source,
+    "data",
+    "skills",
+    "skill-b",
+    "files",
+  );
+  fs.mkdirSync(internalOccupantDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(internalOccupantDir, "SKILL.md"),
+    "# Internal Skill A occupying B's directory\n",
+  );
+
+  const database = new DatabaseAdapter(path.join(source, "data/prompthub.db"));
+  try {
+    database.run(
+      "INSERT INTO skills (id,name,local_repo_path,canonical_skill_path,created_at,updated_at) VALUES (?,?,?,?,1,1)",
+      "skill-a",
+      "Skill A",
+      internalOccupantDir,
+      path.join(internalOccupantDir, "SKILL.md"),
+    );
+    database.run(
+      "INSERT INTO skills (id,name,local_repo_path,canonical_skill_path,created_at,updated_at) VALUES (?,?,?,?,1,1)",
+      "skill-b",
+      "Skill B",
+      externalSkillDir,
+      path.join(externalSkillDir, "SKILL.md"),
+    );
+  } finally {
+    database.close();
+  }
+
+  expect(() =>
+    createWorkspaceSnapshot({
+      activeRoot: source,
+      destinationPath: path.join(source, "conflict-snapshot"),
+    }),
+  ).toThrow("Conflicting Skill package: skill-b");
+});

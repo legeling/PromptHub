@@ -101,6 +101,15 @@ function preparePackage(
       throw new Error(
         "Linked Skill content must be saved through its package edit command",
       );
+    const managedTarget = getManagedSkillPackagePath(id, context.skillsRoot);
+    const cleanupEntries: CanonicalEntryMutation[] = [];
+    if (
+      previous?.local_repo_path &&
+      path.resolve(previous.local_repo_path) === path.resolve(managedTarget) &&
+      fs.existsSync(managedTarget)
+    ) {
+      cleanupEntries.push({ targetPath: managedTarget, delete: true });
+    }
     return {
       data: {
         ...data,
@@ -108,7 +117,7 @@ function preparePackage(
         instructions: content,
         local_repo_path: source,
       },
-      entries: [],
+      entries: cleanupEntries,
     };
   }
   const target = getManagedSkillPackagePath(id, context.skillsRoot);

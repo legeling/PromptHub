@@ -61,7 +61,11 @@ describe("cli-installer", () => {
     releaseLookup.mockImplementation(() => new Promise(() => undefined));
     execFileMock.mockImplementation((command, args, _options, callback) => {
       if (args[0] === "-c")
-        return callback(null, "/usr/local/bin/prompthub", "");
+        return callback(
+          null,
+          "__PROMPTHUB_CLI_START__\n/usr/local/bin/prompthub\n__PROMPTHUB_CLI_END__\n",
+          "",
+        );
       return callback(
         null,
         command.endsWith("prompthub") ? "0.5.9" : "9.15.0",
@@ -262,8 +266,16 @@ describe("cli-installer", () => {
         _options: unknown,
         callback: (error: Error | null, stdout: string, stderr: string) => void,
       ) => {
-        if (args.join(" ") === "-c command -v prompthub") {
-          callback(null, `${wrapperPath}\n`, "");
+        if (
+          args[0] === "-c" &&
+          typeof args[1] === "string" &&
+          args[1].includes("command -v prompthub")
+        ) {
+          callback(
+            null,
+            `__PROMPTHUB_CLI_START__\n${wrapperPath}\n__PROMPTHUB_CLI_END__\n`,
+            "",
+          );
           return;
         }
         callback(new Error(`command not found: ${command}`), "", "");
@@ -335,8 +347,16 @@ describe("cli-installer", () => {
         ) => {
           if (command === "where.exe" && args[0] === "prompthub")
             return callback(null, `${wrapper}\n${standalone}\n`, "");
-          if (args.join(" ") === "-c command -v prompthub")
-            return callback(null, wrapper, "");
+          if (
+            args[0] === "-c" &&
+            typeof args[1] === "string" &&
+            args[1].includes("command -v prompthub")
+          )
+            return callback(
+              null,
+              `__PROMPTHUB_CLI_START__\n${wrapper}\n__PROMPTHUB_CLI_END__\n`,
+              "",
+            );
           if (command === standalone) return callback(null, "0.5.9", "");
           if (command === "prompthub")
             return callback(null, "desktop-started", "");
@@ -594,8 +614,16 @@ describe("cli-installer", () => {
           callback(new Error("command not found"), "", "");
           return;
         }
-        if (args.join(" ") === "-c command -v pnpm") {
-          callback(null, "/Users/demo/.local/share/pnpm/pnpm\n", "");
+        if (
+          args[0] === "-c" &&
+          typeof args[1] === "string" &&
+          args[1].includes("command -v pnpm")
+        ) {
+          callback(
+            null,
+            "__PROMPTHUB_CLI_START__\n/Users/demo/.local/share/pnpm/pnpm\n__PROMPTHUB_CLI_END__\n",
+            "",
+          );
           return;
         }
         if (command === "/Users/demo/.local/share/pnpm/pnpm") {
@@ -614,6 +642,48 @@ describe("cli-installer", () => {
       "/Users/demo/.local/share/pnpm/pnpm",
     );
     expect(status.packageManagerPathSource).toBe("login-shell");
+  });
+
+  it("extracts installed CLI path cleanly when login shell emits both startup and logout banners", async () => {
+    mockPlatform("darwin");
+    execFileMock.mockImplementation(
+      (
+        command: string,
+        args: string[],
+        _options: unknown,
+        callback: (error: Error | null, stdout: string, stderr: string) => void,
+      ) => {
+        if (
+          args[0] === "-c" &&
+          typeof args[1] === "string" &&
+          args[1].includes("command -v prompthub")
+        ) {
+          callback(
+            null,
+            [
+              "Welcome startup banner",
+              "__PROMPTHUB_CLI_START__",
+              "/Users/demo/.local/bin/prompthub",
+              "__PROMPTHUB_CLI_END__",
+              "Goodbye logout banner",
+              "",
+            ].join("\n"),
+            "",
+          );
+          return;
+        }
+        if (command === "/Users/demo/.local/bin/prompthub") {
+          callback(null, "0.6.4\n", "");
+          return;
+        }
+        callback(new Error(`command not found: ${command}`), "", "");
+      },
+    );
+
+    const status = await getCliStatus();
+
+    expect(status.installed).toBe(true);
+    expect(status.version).toBe("0.6.4");
   });
 
   it("detects the Windows CLI from a custom npm prefix when the app PATH is incomplete", async () => {

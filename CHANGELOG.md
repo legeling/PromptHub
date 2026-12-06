@@ -26,7 +26,7 @@
 ### 性能优化 / Performance
 
 - **全链路读写与列表响应提速**：优化 Plugin 版本写入与历史读取、MCP 库增量查询与局部刷新、Skill 列表首屏按需正文加载及路径探测节流、Rules 工作区扫描与 Prompt 层级移动响应，大幅减少高频操作中的整库重写与卡顿。
-  - **Faster storage writes and UI responsiveness**: Eliminated redundant full rewrites and N+1 reads across Plugin version writes and history lookups, MCP library refresh, Skill list initial loading and path probes, Rules workspace scans, and Prompt hierarchy moves.
+  - **Faster storage writes and UI responsiveness**: Reduced redundant full rewrites and N+1 reads across Plugin version writes and history lookups, MCP library refresh, Skill list initial loading and path probes, Rules workspace scans, and Prompt hierarchy moves.
 
 ### 问题修复 / Fixes
 

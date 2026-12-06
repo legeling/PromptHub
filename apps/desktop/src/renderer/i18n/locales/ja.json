@@ -4346,7 +4346,7 @@
     "totalTargets": "ターゲット合計",
     "syncing": "同期中",
     "deleteConfirmTitle": "MCP を削除",
-    "deleteConfirmMessage": "{{count}} 件の MCP サーバーを削除しますか: {{names}}?",
+    "deleteConfirmMessage": "{{count}} 件の MCP サーバーを PromptHub から削除しますか：{{names}}？PromptHub からのみ削除され、各 Agent 設定ファイルに書き込み済みの項目は自動変更されません。停止したい場合は先に一時停止するか、対象の Agent で削除してください。",
     "refreshLibraryComplete": "MCP ライブラリを更新しました",
     "copyConfig": "設定をコピー",
     "overview": "概要",

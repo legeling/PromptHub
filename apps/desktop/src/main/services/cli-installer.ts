@@ -18,6 +18,8 @@ import {
 } from "./cli-install-error";
 
 const CLI_COMMAND = "prompthub";
+const CLI_RESOLVE_START_MARKER = "__PROMPTHUB_CLI_START__";
+const CLI_RESOLVE_END_MARKER = "__PROMPTHUB_CLI_END__";
 const PACKAGE_MANAGER_NOT_FOUND_ERROR = "CLI_PACKAGE_MANAGER_NOT_FOUND";
 const VERSION_PROBE_TIMEOUT_MS = 3_000;
 const COMMAND_TIMEOUT_MS = 120_000;
@@ -124,6 +126,38 @@ function removeLegacyCliWrapper(filePath: string | null): boolean {
   return true;
 }
 
+/**
+ * 从带有显式起止标记的 shell 输出中提取 `command -v` 返回的可执行文件路径，
+ * 屏蔽登录前启动横幅与退出后登出横幅。
+ *
+ * @param stdout - shell 命令的标准输出
+ * @returns 提取到的可执行路径；若未找到成对有效标记或路径为空则返回 `null`
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function extractResolvedCommandPath(stdout: string): string | null {
+  const startIndex = stdout.indexOf(CLI_RESOLVE_START_MARKER);
+  if (startIndex < 0) {
+    return null;
+  }
+  const contentStart = startIndex + CLI_RESOLVE_START_MARKER.length;
+  const endIndex = stdout.indexOf(CLI_RESOLVE_END_MARKER, contentStart);
+  if (endIndex < 0) {
+    return null;
+  }
+  const extracted = stdout.slice(contentStart, endIndex).trim();
+  if (extracted.length === 0) {
+    return null;
+  }
+  const lines = extracted
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  if (lines.length === 0) {
+    return null;
+  }
+  return lines[lines.length - 1];
+}
+
 async function resolveFromLoginShell(
   command: string,
   env: NodeJS.ProcessEnv,
@@ -133,25 +167,15 @@ async function resolveFromLoginShell(
   }
 
   const shell = env.SHELL || "/bin/zsh";
+  const framedScript = `resolved=$(command -v ${command}) && printf "%s\\n%s\\n%s\\n" "${CLI_RESOLVE_START_MARKER}" "$resolved" "${CLI_RESOLVE_END_MARKER}"`;
   try {
-    const { stdout } = await execFileAsync(
-      shell,
-      ["-c", `command -v ${command}`],
-      {
-        env,
-        timeout: VERSION_PROBE_TIMEOUT_MS,
-        windowsHide: true,
-        maxBuffer: 64 * 1024,
-      },
-    );
-    const lines = stdout
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter((line) => line.length > 0);
-    if (lines.length === 0) {
-      return null;
-    }
-    return lines[lines.length - 1];
+    const { stdout } = await execFileAsync(shell, ["-c", framedScript], {
+      env,
+      timeout: VERSION_PROBE_TIMEOUT_MS,
+      windowsHide: true,
+      maxBuffer: 64 * 1024,
+    });
+    return extractResolvedCommandPath(stdout);
   } catch {
     return null;
   }

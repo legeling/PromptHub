@@ -14,12 +14,12 @@ CREATE TABLE IF NOT EXISTS mcp_servers (
   display_name TEXT NOT NULL,
   transport TEXT NOT NULL CHECK(transport IN ('stdio', 'streamable-http', 'sse')),
   enabled INTEGER NOT NULL CHECK(enabled IN (0, 1)),
-  paused INTEGER NOT NULL DEFAULT 0 CHECK(paused IN (0, 1)),
   is_favorite INTEGER NOT NULL CHECK(is_favorite IN (0, 1)),
   tags_json TEXT, notes TEXT, config_json TEXT NOT NULL, source_json TEXT NOT NULL,
   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
   current_version INTEGER NOT NULL CHECK(current_version > 0),
   max_version INTEGER NOT NULL CHECK(max_version >= current_version),
+  paused INTEGER NOT NULL DEFAULT 0 CHECK(paused IN (0, 1)),
   FOREIGN KEY(id, current_version) REFERENCES mcp_versions(server_id, version)
     ON DELETE NO ACTION DEFERRABLE INITIALLY DEFERRED
 );

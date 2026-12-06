@@ -4384,7 +4384,7 @@
     "totalTargets": "总目标数",
     "syncing": "同步中",
     "deleteConfirmTitle": "删除 MCP",
-    "deleteConfirmMessage": "要删除 {{count}} 个 MCP 服务吗：{{names}}？",
+    "deleteConfirmMessage": "要从 PromptHub 移出 {{count}} 个 MCP 服务吗：{{names}}？这仅从 PromptHub 移除，不会自动改动已写入各 Agent 配置文件中的条目；如需停用请先暂停或在对应 Agent 中移除。",
     "refreshLibraryComplete": "MCP 库已刷新",
     "copyConfig": "复制配置",
     "overview": "概述",

@@ -4346,7 +4346,7 @@
     "totalTargets": "Ziele insgesamt",
     "syncing": "Synchronisierung",
     "deleteConfirmTitle": "MCP löschen",
-    "deleteConfirmMessage": "{{count}} MCP-Server löschen: {{names}}?",
+    "deleteConfirmMessage": "{{count}} MCP-Server aus PromptHub entfernen: {{names}}? Dies entfernt sie nur aus PromptHub und ändert bereits in Agent-Konfigurationsdateien geschriebene Einträge nicht automatisch; zum Deaktivieren bitte zuerst pausieren oder im jeweiligen Agent entfernen.",
     "refreshLibraryComplete": "MCP-Bibliothek aktualisiert",
     "copyConfig": "Konfiguration kopieren",
     "overview": "Overview",
