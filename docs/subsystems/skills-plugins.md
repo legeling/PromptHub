@@ -22,6 +22,7 @@
 | Desktop Skill 主进程 | `apps/desktop/src/main/services/skill-installer.ts`、`apps/desktop/src/main/services/skill-installer-remote-package.ts`、`apps/desktop/src/main/services/skill-package-download.ts`、`apps/desktop/src/main/services/skill-safety-scan.ts`、`apps/desktop/src/main/services/skill-platform-symlink-reconciliation.ts`、`apps/desktop/src/main/services/skill-repo-sync.ts` | 远程 Git / HTTPS 归档回退下载、压缩包解压防护、静态预检安全扫描、历史软链协调与仓库同步 |
 | Desktop Plugin 主进程 | `apps/desktop/src/main/services/desktop-plugin-distribution.ts`、`apps/desktop/src/main/services/plugin-native-installation.ts`、`apps/desktop/src/main/services/codex-plugin-service.ts`、`apps/desktop/src/main/ipc/plugin.ipc.ts`、`apps/desktop/src/main/ipc/plugin-codex.ipc.ts` | 多原生 manifest 识别、Desktop/Codex 原生分发与隔离导入缓存 |
 | Desktop 渲染层 | `apps/desktop/src/renderer/stores/skill.store.ts`、`apps/desktop/src/renderer/stores/plugin.store.ts`、`apps/desktop/src/renderer/components/plugin/PluginManager.tsx`、`apps/desktop/src/renderer/services/github-skill-store.ts`、`apps/desktop/src/renderer/services/clawhub-store.ts` | Skill/Plugin 视图状态、商店浏览、批量标签与源更新工作流 |
+| 四合一静态市场底座 | `packages/core/src/market/market-engine.ts`、`packages/core/src/market/market-fetcher.ts`、`services/market-edge/src/worker.ts`、`scripts/build-market-registry.mjs` | 跨 Prompt / Skill / MCP / Plugin 复用的零后端静态分发引擎（L0 + 10m SWR + 5s 镜像竞速）、0 成本 Cloudflare Edge Worker/KV 匿名热度服务与社区上游聚合构建器 |
 
 ---
 
@@ -41,6 +42,12 @@
 
 - 应用升级启动时，遇到无法识别的旧 Skill 目录会完整保留原文件并继续启动，不阻断主流程；受管历史软链由 `skill-platform-symlink-startup.ts` 与 `skill-platform-symlink-reconciliation.ts` 协调修复。
 
+### 3.4 四合一零后端市场底座与上游聚合
+
+- `packages/core/src/market/*` 为 Prompt / Skill / MCP / Plugin 提供统一的静态索引拉取引擎、可信镜像 5 秒宽限竞速、安全头剥离与匿名热度统计（60 分钟缓存）。
+- `scripts/build-market-registry.mjs` 负责社区 PR 静态索引构建与上游适配（Official MCP Registry、Skills.sh、`marketplace.json`、GitHub Topic 且默认过滤 archived/fork 仓库），全部条目强制标记 `curated` / `upstream` / `unreviewed` 三级信任标签。
+- `services/market-edge/src/worker.ts` 为独立部署的 0 成本 Cloudflare Worker 模板，提供 R2 主读 + GitHub `dist` Raw 降级与 KV 匿名安装计数（严格白名单与每分钟限流，不接收任何用户隐私字段）。
+
 ---
 
 ## 4. 重要约束与故障语义
@@ -57,11 +64,15 @@
 ```bash
 pnpm typecheck && pnpm typecheck:tests
 
-# Core Plugin / Skill 契约测试
+# Core Plugin / Skill / 市场底座契约测试
 pnpm --dir packages/core exec vitest run \
   tests/canonical-plugin-library.test.ts \
   tests/canonical-skill-sources.test.ts \
-  tests/plugin-metadata-migration.test.ts
+  tests/plugin-metadata-migration.test.ts \
+  tests/market-engine.test.ts \
+  tests/market-edge-worker.test.ts \
+  tests/prompt-store-service.test.ts
+node --test scripts/build-market-registry.test.mjs
 
 # Desktop Skill / Plugin 集成与单元回归
 pnpm --dir apps/desktop exec vitest run \

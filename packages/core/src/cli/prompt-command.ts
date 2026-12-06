@@ -32,6 +32,7 @@ import {
   resolvePromptVersionDiffArgs,
 } from "./prompt-utils";
 import { resolvePromptIdentifier } from "./select";
+import { handlePromptStoreCommand } from "./prompt-store-command";
 
 export async function handlePromptCommand(
   args: string[],
@@ -289,6 +290,11 @@ export async function handlePromptCommand(
 
   if (action === "output-format") {
     await handlePromptOutputFormatCommand(args.slice(1), context, db);
+    return;
+  }
+
+  if (action === "store") {
+    await handlePromptStoreCommand(args.slice(1), context, promptDb);
     return;
   }
 

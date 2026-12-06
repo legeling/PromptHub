@@ -128,7 +128,7 @@ const HISTORY_SPEC_EXAMPLE_PATTERN =
 
 const MARKDOWN_LINK_PATTERN = /\[[^\]]+\]\(([^)]+)\)/g;
 const BACKTICK_REPO_PATH_PATTERN =
-  /`((?:packages|apps|scripts|website|\.github|\.agents|\.codex|docs)\/[A-Za-z0-9._/\-*{}]+|(?:release-channels\.json|CHANGELOG\.md|README\.md|CONTRIBUTING\.md|LESSONS\.md|AGENTS\.md|CLAUDE\.md|package\.json))`/g;
+  /`((?:packages|apps|services|scripts|website|\.github|\.agents|\.codex|docs)\/[A-Za-z0-9._/\-*{}]+|(?:release-channels\.json|CHANGELOG\.md|README\.md|CONTRIBUTING\.md|LESSONS\.md|AGENTS\.md|CLAUDE\.md|package\.json))`/g;
 const LEGACY_SPEC_REF_PATTERN = /\bspec\/[A-Za-z0-9._/\-*<>]*/;
 const USERS_PATH_PATTERN = /\/Users\/([A-Za-z0-9_.$<-]+)/g;
 const OPENBOT_PATTERN = new RegExp(

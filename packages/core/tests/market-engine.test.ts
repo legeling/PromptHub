@@ -66,10 +66,7 @@ function createMockResponse(
     ok: status >= 200 && status <= 299,
     status,
     arrayBuffer: async () => {
-      return bytes.buffer.slice(
-        bytes.byteOffset,
-        bytes.byteOffset + bytes.byteLength,
-      );
+      return Uint8Array.from(bytes).buffer;
     },
   };
 }

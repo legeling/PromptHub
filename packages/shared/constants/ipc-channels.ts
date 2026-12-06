@@ -52,6 +52,15 @@ export const IPC_CHANNELS = {
   PROMPT_OUTPUT_FORMAT_DELETE: "promptOutputFormat:delete",
   PROMPT_OUTPUT_FORMAT_REORDER: "promptOutputFormat:reorder",
 
+  // Zero-backend Prompt Store & 4-in-1 Market
+  PROMPT_STORE_LIST: "promptStore:list",
+  PROMPT_STORE_GET_DETAIL: "promptStore:getDetail",
+  PROMPT_STORE_INSTALL: "promptStore:install",
+  PROMPT_STORE_LIST_INSTALLED_IDS: "promptStore:listInstalledIds",
+  MARKET_PREFERENCES_GET: "market:preferences:get",
+  MARKET_PREFERENCES_SET: "market:preferences:set",
+  MARKET_UPSTREAM_LIST: "market:upstream:list",
+
   // Version
   VERSION_GET_ALL: "version:getAll",
   VERSION_CREATE: "version:create",

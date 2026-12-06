@@ -599,6 +599,52 @@ function createWindowApiDefaults() {
       deleteAll: vi.fn().mockResolvedValue(undefined),
       insertVersionDirect: vi.fn().mockResolvedValue(undefined),
     },
+    promptStore: {
+      list: vi.fn().mockResolvedValue({
+        items: [],
+        installedIds: [],
+        availableTags: [],
+        status: {
+          sourceLayer: "l0",
+          fetchedAt: "1970-01-01T00:00:00.000Z",
+          stale: false,
+          mirrorUsed: false,
+        },
+      }),
+      search: vi.fn().mockResolvedValue({
+        items: [],
+        installedIds: [],
+        availableTags: [],
+        status: {
+          sourceLayer: "l0",
+          fetchedAt: "1970-01-01T00:00:00.000Z",
+          stale: false,
+          mirrorUsed: false,
+        },
+      }),
+      getDetail: vi.fn().mockResolvedValue(null),
+      install: vi.fn(),
+      listInstalledIds: vi.fn().mockResolvedValue([]),
+    },
+    market: {
+      getPreferences: vi.fn().mockResolvedValue({
+        mirrorMode: "auto",
+        upstreamAggregationEnabled: true,
+      }),
+      setPreferences: vi.fn().mockResolvedValue({
+        mirrorMode: "auto",
+        upstreamAggregationEnabled: true,
+      }),
+      listUpstream: vi.fn().mockResolvedValue({
+        items: [],
+        status: {
+          sourceLayer: "l0",
+          fetchedAt: "1970-01-01T00:00:00.000Z",
+          stale: false,
+          mirrorUsed: false,
+        },
+      }),
+    },
   } satisfies Window["api"];
 }
 

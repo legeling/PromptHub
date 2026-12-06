@@ -3,6 +3,7 @@ import path from "node:path";
 import { app, clipboard, dialog, ipcMain, safeStorage, shell } from "electron";
 import Database from "../database/sqlite";
 import { registerPromptIPC } from "./prompt.ipc";
+import { registerPromptStoreIPC } from "./prompt-store.ipc";
 import { registerFolderIPC } from "./folder.ipc";
 import { registerSettingsIPC } from "./settings.ipc";
 import { registerImageIPC } from "./image.ipc";
@@ -91,6 +92,13 @@ const REBINDABLE_DB_CHANNELS = [
   IPC_CHANNELS.PROMPT_OUTPUT_FORMAT_UPDATE,
   IPC_CHANNELS.PROMPT_OUTPUT_FORMAT_DELETE,
   IPC_CHANNELS.PROMPT_OUTPUT_FORMAT_REORDER,
+  IPC_CHANNELS.PROMPT_STORE_LIST,
+  IPC_CHANNELS.PROMPT_STORE_GET_DETAIL,
+  IPC_CHANNELS.PROMPT_STORE_INSTALL,
+  IPC_CHANNELS.PROMPT_STORE_LIST_INSTALLED_IDS,
+  IPC_CHANNELS.MARKET_PREFERENCES_GET,
+  IPC_CHANNELS.MARKET_PREFERENCES_SET,
+  IPC_CHANNELS.MARKET_UPSTREAM_LIST,
   IPC_CHANNELS.VERSION_GET_ALL,
   IPC_CHANNELS.VERSION_CREATE,
   IPC_CHANNELS.VERSION_ROLLBACK,
@@ -422,6 +430,7 @@ function registerAllIpcGroups(
   });
 
   registerIpcGroup("prompt", () => registerPromptIPC(promptDB, folderDB, db));
+  registerIpcGroup("prompt-store", () => registerPromptStoreIPC(promptDB));
   registerIpcGroup("folder", () => registerFolderIPC(folderDB));
   registerIpcGroup("rules", () => registerRulesIPC());
   registerIpcGroup("settings", () =>
