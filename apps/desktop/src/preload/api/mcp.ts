@@ -1,13 +1,17 @@
 import { ipcRenderer } from "electron";
 import { IPC_CHANNELS } from "@prompthub/shared/constants/ipc-channels";
 import type {
+  McpAddressResolveResult,
   McpCreateFromSourceRequest,
   McpCreateFromSourceResult,
   McpEnvImportResult,
+  McpHandshakeProbeResult,
   McpHealthCheckResult,
   McpApplyResult,
   McpApplyTarget,
   McpImportResult,
+  McpInstallResolvedRequest,
+  McpInstallResolvedResult,
   McpLibraryFile,
   McpMarketSource,
   McpMarketTemplate,
@@ -17,6 +21,7 @@ import type {
   McpRemoveTargetNames,
   McpServerConfig,
   McpServerDraft,
+  McpSetPausedResult,
   McpTargetKind,
   McpTargetSyncApplyResult,
   McpTargetSyncCheck,
@@ -159,4 +164,17 @@ export const mcpApi = {
     options?: McpTargetSyncOptions,
   ): Promise<McpTargetSyncApplyResult> =>
     ipcRenderer.invoke(IPC_CHANNELS.MCP_TARGET_SYNC_APPLY, identifier, options),
+  resolveAddress: (input: string): Promise<McpAddressResolveResult> =>
+    ipcRenderer.invoke(IPC_CHANNELS.MCP_RESOLVE_ADDRESS, input),
+  installResolved: (
+    request: McpInstallResolvedRequest,
+  ): Promise<McpInstallResolvedResult> =>
+    ipcRenderer.invoke(IPC_CHANNELS.MCP_INSTALL_RESOLVED, request),
+  probeHandshake: (serverId: string): Promise<McpHandshakeProbeResult> =>
+    ipcRenderer.invoke(IPC_CHANNELS.MCP_PROBE_HANDSHAKE, serverId),
+  setPaused: (
+    serverId: string,
+    paused: boolean,
+  ): Promise<McpSetPausedResult> =>
+    ipcRenderer.invoke(IPC_CHANNELS.MCP_SET_PAUSED, serverId, paused),
 };

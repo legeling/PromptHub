@@ -1,4 +1,5 @@
 import { migrateGenerationMetadata } from "./generation-schema";
+import { migrateMcpServerPaused } from "./mcp-schema";
 import {
   ANTIGRAVITY_CLI_IDENTITY_MIGRATION,
   migrateAntigravityCliIdentity,
@@ -1071,6 +1072,7 @@ export function initDatabase(
       migrateRuleOwnership(db!);
       migrateGenerationMetadata(db!);
       migratePromptTestHistory(db!);
+      migrateMcpServerPaused(db!);
       db!.exec(SCHEMA_INDEXES);
       hooks?.beforeMigrationCommit?.();
       recordCurrentDatabaseMigration(db!, Date.now() - migrationStartedAt);

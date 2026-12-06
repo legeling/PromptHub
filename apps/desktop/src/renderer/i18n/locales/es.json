@@ -3221,6 +3221,7 @@
     "platformErrorUnsupported": "Esta operación de distribución aún no es compatible. Compruebe la configuración o actualice PromptHub.",
     "platformErrorConflict": "El destino ya contiene un elemento con este nombre. Resuelva el conflicto en la plataforma de destino.",
     "platformErrorProtected": "Esta habilidad está integrada o gestionada por otra fuente y no puede sobrescribirse. Gestione la habilidad en la plataforma de destino.",
+    "platformErrorSourceDangling": "El directorio fuente local de esta habilidad se eliminó externamente. La distribución está bloqueada hasta que limpies el enlace roto o vuelvas a vincular la fuente.",
     "platformErrorPath": "Falta un archivo o carpeta necesario. Compruebe el origen de la habilidad y la carpeta de datos de la plataforma.",
     "platformErrorStorage": "El disco de destino está lleno. Libere espacio e inténtelo de nuevo.",
     "platformSymlinkUnavailable": "Los permisos actuales o el sistema de archivos no admiten enlaces simbólicos.",

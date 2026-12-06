@@ -213,6 +213,8 @@ export const IPC_CHANNELS = {
   SKILL_GET_MD_INSTALL_STATUS_BATCH: "skill:getMdInstallStatusBatch",
   SKILL_GET_MD_INSTALL_STATUS_DETAILS: "skill:getMdInstallStatusDetails",
   SKILL_INSTALL_MD_SYMLINK: "skill:installMdSymlink",
+  SKILL_RESOLVE_SAME_NAME_CONFLICT: "skill:resolveSameNameConflict",
+  SKILL_CLEANUP_DANGLING: "skill:cleanupDangling",
   SKILL_FETCH_REMOTE_CONTENT: "skill:fetchRemoteContent",
   SKILL_FETCH_REMOTE_CONTENT_BYTES: "skill:fetchRemoteContentBytes",
   SKILL_SCAN_REMOTE_GITHUB: "skill:scanRemoteGithub",
@@ -381,6 +383,10 @@ export const IPC_CHANNELS = {
   MCP_ENV_IMPORT: "mcp:env:import",
   MCP_TARGET_SYNC_CHECK: "mcp:targetSync:check",
   MCP_TARGET_SYNC_APPLY: "mcp:targetSync:apply",
+  MCP_RESOLVE_ADDRESS: "mcp:resolveAddress",
+  MCP_INSTALL_RESOLVED: "mcp:installResolved",
+  MCP_PROBE_HANDSHAKE: "mcp:probeHandshake",
+  MCP_SET_PAUSED: "mcp:setPaused",
 
   // Plugins
   PLUGIN_LIBRARY_GET: "plugin:library:get",

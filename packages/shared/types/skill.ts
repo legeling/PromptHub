@@ -321,6 +321,83 @@ export interface SkillPlatformInstallStatus {
   installed: boolean;
   contentState?: "synced" | "needs-sync" | "conflict" | "unverified";
   mode?: SkillInstallMode;
+  dangling?: boolean;
+  danglingReason?: SkillDanglingReason;
+  sameNameConflict?: SkillSameNameConflictInfo;
+}
+
+/** 外部同名 Skill 双向裁决动作：`keep_agent` 保留 Agent 原件；`use_library` 备份原件后改用库版。 */
+export type SkillSameNameConflictDecision = "keep_agent" | "use_library";
+
+/** 同名冲突单侧（Agent 原件或 PromptHub 托管库版）的对比摘要。 */
+export interface SkillSameNameVariantSummary {
+  path: string;
+  updatedAt: number;
+  fileCount: number;
+  excerpt: string;
+}
+
+/** 外部非托管同名 Skill 冲突结构化信息（供双向裁决弹窗消费）。 */
+export interface SkillSameNameConflictInfo {
+  skillId: string;
+  skillName: string;
+  platformId: string;
+  platformName: string;
+  agentVariant: SkillSameNameVariantSummary;
+  libraryVariant: SkillSameNameVariantSummary;
+}
+
+/** `window.api.skill.resolveSameNameConflict(...)` 入参。 */
+export interface ResolveSkillSameNameConflictRequest {
+  skillId: string;
+  platformId: string;
+  decision: SkillSameNameConflictDecision;
+}
+
+/** `window.api.skill.resolveSameNameConflict(...)` 返回结果。 */
+export interface ResolveSkillSameNameConflictResult {
+  skillId: string;
+  platformId: string;
+  decision: SkillSameNameConflictDecision;
+  backupPath?: string;
+  installedPath?: string;
+}
+
+/** Skill 外部删源断链原因分类。 */
+export type SkillDanglingReason = "source-deleted" | "broken-symlink";
+
+/** 单个受外部删源影响的断链目标条目。 */
+export interface SkillDanglingTargetEntry {
+  platformId: string;
+  platformName: string;
+  targetPath: string;
+  reason: SkillDanglingReason;
+  symlinkTarget?: string;
+}
+
+/** Skill 断链自愈状态概览。 */
+export interface SkillDanglingStatus {
+  skillId: string;
+  skillName: string;
+  isDangling: boolean;
+  sourceMissing: boolean;
+  sourcePath?: string;
+  danglingTargets: SkillDanglingTargetEntry[];
+}
+
+/** `window.api.skill.cleanupDangling(...)` 入参。 */
+export interface CleanupSkillDanglingRequest {
+  skillId: string;
+  platformIds?: string[];
+}
+
+/** `window.api.skill.cleanupDangling(...)` 返回结果。 */
+export interface CleanupSkillDanglingResult {
+  skillId: string;
+  cleanedPlatformIds: string[];
+  removedPaths: string[];
+  clearedOrphanedSource: boolean;
+  remainingDanglingTargets: SkillDanglingTargetEntry[];
 }
 
 export type SkillPlatformInstallStatusMap = Record<

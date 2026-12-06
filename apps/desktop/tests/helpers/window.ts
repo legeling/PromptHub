@@ -432,6 +432,10 @@ function createWindowApiDefaults() {
       checkServer: vi.fn(),
       checkAllServers: vi.fn().mockResolvedValue([]),
       importEnv: vi.fn(),
+      resolveAddress: vi.fn(),
+      installResolved: vi.fn(),
+      probeHandshake: vi.fn(),
+      setPaused: vi.fn(),
     },
     plugin: {
       mutateCodexPlugin: vi.fn(),
@@ -598,6 +602,8 @@ function createWindowApiDefaults() {
       versionDelete: vi.fn().mockResolvedValue(true),
       deleteAll: vi.fn().mockResolvedValue(undefined),
       insertVersionDirect: vi.fn().mockResolvedValue(undefined),
+      resolveSameNameConflict: vi.fn(),
+      cleanupDangling: vi.fn(),
     },
     promptStore: {
       list: vi.fn().mockResolvedValue({

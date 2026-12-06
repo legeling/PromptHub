@@ -3222,6 +3222,7 @@
     "platformErrorUnsupported": "Cette opération de distribution n’est pas encore prise en charge. Vérifiez la configuration ou mettez PromptHub à jour.",
     "platformErrorConflict": "Un élément du même nom existe déjà. Résolvez le conflit dans la plateforme cible et réessayez.",
     "platformErrorProtected": "Cette compétence intégrée ou gérée par une autre source ne peut pas être remplacée. Gérez-la dans la plateforme cible.",
+    "platformErrorSourceDangling": "Le répertoire source local de cette compétence a été supprimé à l'extérieur. La distribution est bloquée jusqu'au nettoyage ou à la réassociation de la source.",
     "platformErrorPath": "Un fichier ou dossier requis est introuvable. Vérifiez la source de la compétence et le dossier de données de la plateforme.",
     "platformErrorStorage": "Le disque cible est plein. Libérez de l’espace et réessayez.",
     "platformSymlinkUnavailable": "Les autorisations ou le système de fichiers ne permettent pas les liens symboliques.",

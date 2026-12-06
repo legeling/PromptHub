@@ -3231,6 +3231,7 @@
     "platformErrorUnsupported": "当前平台暂未适配此分发操作，请检查平台配置或更新 PromptHub。",
     "platformErrorConflict": "目标位置已有同名内容，请先在目标平台处理冲突后重试。",
     "platformErrorProtected": "目标技能由平台内置或其他来源管理，无法覆盖；请在目标平台管理该技能。",
+    "platformErrorSourceDangling": "该 Skill 的本地源目录已被外部删除或断链，已阻止继续分发；请先清理断链或重新绑定源目录。",
     "platformErrorPath": "所需文件或目录不存在，请检查技能源文件和平台数据目录后重试。",
     "platformErrorStorage": "目标磁盘空间不足，请释放空间后重试。",
     "platformSymlinkUnavailable": "当前权限或文件系统不支持符号链接。",

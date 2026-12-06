@@ -3231,6 +3231,7 @@
     "platformErrorUnsupported": "This platform does not yet support this distribution operation. Check its configuration or update PromptHub.",
     "platformErrorConflict": "The target already contains an item with this name. Resolve the conflict in the target platform and try again.",
     "platformErrorProtected": "This skill is built in or managed by another source and cannot be overwritten. Manage it in the target platform.",
+    "platformErrorSourceDangling": "This skill's local source directory was deleted externally and is dangling. Distribution is blocked until you clean up or rebind the source.",
     "platformErrorPath": "A required file or directory is missing. Check the skill source and platform data directory, then try again.",
     "platformErrorStorage": "The target disk is full. Free some space and try again.",
     "platformSymlinkUnavailable": "Current permissions or filesystem do not support symbolic links.",

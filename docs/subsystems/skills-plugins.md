@@ -18,7 +18,7 @@
 | --- | --- | --- |
 | 共享常量与校验 | `packages/shared/constants/skill-package.ts`、`packages/shared/constants/skill-distribution-targets.ts`、`packages/shared/utils/skill-file-snapshot.ts` | Skill 包结构限制、分发目标配置、`SKILL_SNAPSHOT_SYNC_VERSION` 与无损编码快照校验 |
 | SQLite 数据层 | `packages/db/src/skill.ts`、`packages/db/src/skill-metadata.ts`、`packages/db/src/plugin.ts` | `SkillDB`、`PluginDB`、版本历史、标签与指纹算法字段 |
-| Core Skill/Plugin 库 | `packages/core/src/canonical-plugin-library.ts`、`packages/core/src/git-package-directory.ts`、`packages/core/src/plugin-library/service.ts`、`packages/core/src/plugin-library/package-materialization.ts`、`packages/core/src/plugin-library/distribution.ts`、`packages/core/src/plugin-library/marketplace.ts` | Plugin 托管库、Git/归档包物化、校验、分发与商店索引整合 |
+| Core Skill/Plugin 库 | `packages/core/src/skills/git-exclude.ts`、`packages/core/src/skills/distribution-self-heal.ts`、`packages/core/src/skills/platform-service.ts`、`packages/core/src/canonical-plugin-library.ts`、`packages/core/src/git-package-directory.ts`、`packages/core/src/plugin-library/service.ts`、`packages/core/src/plugin-library/package-materialization.ts`、`packages/core/src/plugin-library/distribution.ts`、`packages/core/src/plugin-library/marketplace.ts` | 项目级 `.git/info/exclude` 零污染管理、外部同名 Skill 双向裁决、删源 Dangling 断链自愈、Plugin 托管库、Git/归档包物化、校验、分发与商店索引整合 |
 | Desktop Skill 主进程 | `apps/desktop/src/main/services/skill-installer.ts`、`apps/desktop/src/main/services/skill-installer-remote-package.ts`、`apps/desktop/src/main/services/skill-package-download.ts`、`apps/desktop/src/main/services/skill-safety-scan.ts`、`apps/desktop/src/main/services/skill-platform-symlink-reconciliation.ts`、`apps/desktop/src/main/services/skill-repo-sync.ts` | 远程 Git / HTTPS 归档回退下载、压缩包解压防护、静态预检安全扫描、历史软链协调与仓库同步 |
 | Desktop Plugin 主进程 | `apps/desktop/src/main/services/desktop-plugin-distribution.ts`、`apps/desktop/src/main/services/plugin-native-installation.ts`、`apps/desktop/src/main/services/codex-plugin-service.ts`、`apps/desktop/src/main/ipc/plugin.ipc.ts`、`apps/desktop/src/main/ipc/plugin-codex.ipc.ts` | 多原生 manifest 识别、Desktop/Codex 原生分发与隔离导入缓存 |
 | Desktop 渲染层 | `apps/desktop/src/renderer/stores/skill.store.ts`、`apps/desktop/src/renderer/stores/plugin.store.ts`、`apps/desktop/src/renderer/components/plugin/PluginManager.tsx`、`apps/desktop/src/renderer/services/github-skill-store.ts`、`apps/desktop/src/renderer/services/clawhub-store.ts` | Skill/Plugin 视图状态、商店浏览、批量标签与源更新工作流 |
@@ -38,9 +38,12 @@
 - Plugin 导入先进入隔离缓存目录校验（避免与 canonical 命名空间冲突），识别受支持平台的原生 manifest 结构，并按相对路径排序生成确定性多文件快照。
 - 本地 Plugin 来源位置通过设备投影持久化并校验；批量修改 Plugin 标签若出现部分失败，保留失败项选择与输入，允许仅重试失败条目。
 
-### 3.3 启动迁移与历史软链修复
+### 3.3 启动迁移、历史软链修复与分发自愈
 
 - 应用升级启动时，遇到无法识别的旧 Skill 目录会完整保留原文件并继续启动，不阻断主流程；受管历史软链由 `skill-platform-symlink-startup.ts` 与 `skill-platform-symlink-reconciliation.ts` 协调修复。
+- **项目级 `.git/info/exclude` 零 Git 污染**：`packages/core/src/skills/git-exclude.ts` 在项目级分发（兼容标准 `.git` 与 Git worktree `.git` 指针/`commondir`）时通过独立受管标记块维护 `.git/info/exclude`，不触碰项目 `.gitignore`，卸载时自动清理受管块并保留用户手工规则。
+- **外部同名 Skill 双向裁决**：`getSkillMdInstallStatusDetailsForSkill` 在检测到外部非托管同名目录时附带 `sameNameConflict`（含双侧路径、更新时间、文件数与摘要）；用户经 `skill:resolveSameNameConflict` 可选择 `keep_agent`（保留原件跳过）或 `use_library`（先完整备份 Agent 原件至 `backups/skill-conflicts/` 再替换为库版）。
+- **外部删源 Dangling 断链阻断与清理**：当本地源目录被外部删除或目标软链失效时，状态标为 `dangling` 并以 `source-dangling` 错误码阻止继续分发；用户可通过 `skill:cleanupDangling` 清理失效软链、激活记录与孤立源绑定。
 
 ### 3.4 四合一零后端市场底座与上游聚合
 
@@ -71,7 +74,8 @@ pnpm --dir packages/core exec vitest run \
   tests/plugin-metadata-migration.test.ts \
   tests/market-engine.test.ts \
   tests/market-edge-worker.test.ts \
-  tests/prompt-store-service.test.ts
+  tests/prompt-store-service.test.ts \
+  tests/skill-distribution-self-heal.test.ts
 node --test scripts/build-market-registry.test.mjs
 
 # Desktop Skill / Plugin 集成与单元回归

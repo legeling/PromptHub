@@ -299,6 +299,8 @@ function validateServer(
   assertNoEmbeddedCredential(value.command as string | undefined, "command");
   if (typeof value.enabled !== "boolean")
     throw new Error("MCP resource enabled is invalid");
+  if (value.paused !== undefined && typeof value.paused !== "boolean")
+    throw new Error("MCP resource paused is invalid");
   if (value.isFavorite !== undefined && typeof value.isFavorite !== "boolean")
     throw new Error("MCP resource favorite is invalid");
   assertEpoch(value.createdAt, "createdAt");
@@ -400,7 +402,14 @@ export function getMcpVersionedDefinition(
     string,
     unknown
   >;
-  for (const field of ["isFavorite", "tags", "notes", "createdAt", "updatedAt"])
+  for (const field of [
+    "isFavorite",
+    "paused",
+    "tags",
+    "notes",
+    "createdAt",
+    "updatedAt",
+  ])
     delete snapshot[field];
   return snapshot;
 }

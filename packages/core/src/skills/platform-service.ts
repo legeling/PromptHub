@@ -34,6 +34,11 @@ import {
   sharedSkillDistributionService,
 } from "../skill-distribution-targets";
 import { replaceSkillDestination } from "./destination";
+import {
+  inspectBrokenSymlink,
+  inspectSkillSameNameConflict,
+  isSkillSourceDangling,
+} from "./distribution-self-heal";
 import { SkillPlatformError } from "./platform-error";
 import {
   fileExists,
@@ -450,6 +455,15 @@ export function createSkillPlatformService(
     try {
       const stat = await fs.lstat(skillDir);
       if (stat.isSymbolicLink()) {
+        const brokenCheck = await inspectBrokenSymlink(skillDir);
+        if (brokenCheck.isBroken) {
+          return {
+            installed: false,
+            mode: "symlink",
+            dangling: true,
+            danglingReason: "broken-symlink",
+          };
+        }
         return { installed: true, mode: "symlink" };
       }
       if (stat.isDirectory() || stat.isFile()) {
@@ -490,7 +504,7 @@ export function createSkillPlatformService(
           platform,
           platformSkillName,
         );
-        if (installStatus.installed) {
+        if (installStatus.installed || installStatus.dangling === true) {
           status[platform.id] = installStatus;
           break;
         }
@@ -686,6 +700,12 @@ export function createSkillPlatformService(
     canonicalRepoPath?: string,
     legacySkillNames?: string[],
   ): Promise<void> {
+    if (await isSkillSourceDangling(skill)) {
+      throw new SkillPlatformError(
+        "source-dangling",
+        `Skill 源目录已缺失或被外部删除，已阻止继续分发: ${skill.local_repo_path}`,
+      );
+    }
     if (platformId === SHARED_AGENT_SKILLS_TARGET_ID) {
       const sourcePath =
         canonicalRepoPath ??
@@ -742,6 +762,12 @@ export function createSkillPlatformService(
     canonicalRepoPath?: string,
     legacySkillNames?: string[],
   ): Promise<SkillPlatformInstallResult> {
+    if (await isSkillSourceDangling(skill)) {
+      throw new SkillPlatformError(
+        "source-dangling",
+        `Skill 源目录已缺失或被外部删除，已阻止继续分发: ${skill.local_repo_path}`,
+      );
+    }
     if (platformId === SHARED_AGENT_SKILLS_TARGET_ID) {
       const sourcePath =
         canonicalRepoPath ??
@@ -869,8 +895,14 @@ export function createSkillPlatformService(
     });
     const status: SkillPlatformInstallStatusMap = {};
 
+    const sourceMissing = await isSkillSourceDangling(skill);
+
     for (const platform of getSupportedPlatforms()) {
       const installStatus = baseStatus[platform.id] ?? { installed: false };
+      if (installStatus.dangling === true) {
+        status[platform.id] = installStatus;
+        continue;
+      }
       if (
         installStatus.installed &&
         (await isPlatformActivationCurrent(platform, skill))
@@ -878,23 +910,51 @@ export function createSkillPlatformService(
         const record = (await readPlatformActivationState(platform))[
           skill.name
         ];
-        const contentState = isCherryStudioPlatform(platform.id)
-          ? undefined
-          : await inspectPlatformContent(
-              path.join(getPlatformSkillsDir(platform), skill.name),
-              skill.local_repo_path,
-              record,
-            );
-        status[platform.id] = { ...installStatus, contentState };
+        let contentState: SkillPlatformInstallStatus["contentState"];
+        if (!isCherryStudioPlatform(platform.id)) {
+          contentState = await inspectPlatformContent(
+            path.join(getPlatformSkillsDir(platform), skill.name),
+            skill.local_repo_path,
+            record,
+          );
+        }
+        const activeEntry: SkillPlatformInstallStatus = {
+          ...installStatus,
+          contentState,
+        };
+        if (sourceMissing) {
+          activeEntry.dangling = true;
+          activeEntry.danglingReason = "source-deleted";
+        }
+        status[platform.id] = activeEntry;
         continue;
       }
 
-      status[platform.id] = (await inspectSkillSourcePathInstall(
-        platform,
-        skill,
-      )) ?? {
+      const sourceInstall = await inspectSkillSourcePathInstall(platform, skill);
+      if (sourceInstall !== null) {
+        status[platform.id] = sourceInstall;
+        continue;
+      }
+
+      const fallbackEntry: SkillPlatformInstallStatus = {
         installed: false,
       };
+      if (!isCherryStudioPlatform(platform.id)) {
+        const activationRecord = (await readPlatformActivationState(platform))[
+          skill.name
+        ];
+        const sameNameConflict = await inspectSkillSameNameConflict({
+          skill,
+          platform,
+          platformSkillsDir: getPlatformSkillsDir(platform),
+          activationRecord,
+        });
+        if (sameNameConflict !== null) {
+          fallbackEntry.contentState = "conflict";
+          fallbackEntry.sameNameConflict = sameNameConflict;
+        }
+      }
+      status[platform.id] = fallbackEntry;
     }
     const sharedStatus = await sharedSkillDistributionService.getStatus({
       skillId: skill.id,

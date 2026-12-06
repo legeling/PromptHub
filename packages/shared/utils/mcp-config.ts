@@ -612,6 +612,7 @@ export function normalizeMcpServerDraft(
     headers: headerValues.literal,
     headerRefs: headerValues.references,
     enabled: draft.enabled !== false,
+    ...(draft.paused === true && { paused: true }),
     isFavorite: draft.isFavorite === true,
     tags: Array.from(
       new Set((draft.tags ?? []).map((tag) => tag.trim()).filter(Boolean)),

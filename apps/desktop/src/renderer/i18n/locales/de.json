@@ -3221,6 +3221,7 @@
     "platformErrorUnsupported": "Diese Verteilungsaktion wird noch nicht unterstützt. Prüfen Sie die Konfiguration oder aktualisieren Sie PromptHub.",
     "platformErrorConflict": "Am Ziel existiert bereits ein gleichnamiger Eintrag. Beheben Sie den Konflikt in der Zielplattform.",
     "platformErrorProtected": "Dieser Skill ist integriert oder wird von einer anderen Quelle verwaltet und kann nicht überschrieben werden. Verwalten Sie ihn in der Zielplattform.",
+    "platformErrorSourceDangling": "Das lokale Quellverzeichnis dieses Skills wurde extern gelöscht. Die Verteilung ist blockiert, bis der verwaiste Link bereinigt oder neu verbunden wird.",
     "platformErrorPath": "Eine benötigte Datei oder ein Verzeichnis fehlt. Prüfen Sie die Skill-Quelle und das Datenverzeichnis der Plattform.",
     "platformErrorStorage": "Der Zieldatenträger ist voll. Geben Sie Speicherplatz frei und versuchen Sie es erneut.",
     "platformSymlinkUnavailable": "Die aktuellen Berechtigungen oder das Dateisystem unterstützen keine symbolischen Links.",

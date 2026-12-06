@@ -8,6 +8,7 @@ export type SkillPlatformErrorCode =
   | "platform-unsupported"
   | "target-conflict"
   | "target-protected"
+  | "source-dangling"
   | "path-unavailable"
   | "storage-full"
   | "operation-failed";

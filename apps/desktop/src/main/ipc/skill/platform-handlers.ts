@@ -1,13 +1,23 @@
 import { runSkillPlatformOperation } from "../../services/skill-platform-error";
 import { ipcMain } from "electron";
+import {
+  cleanupSkillDangling,
+  resolveSkillSameNameConflict,
+} from "@prompthub/core";
 import { IPC_CHANNELS } from "@prompthub/shared/constants";
 import type {
+  CleanupSkillDanglingRequest,
   RegistrySkill,
+  ResolveSkillSameNameConflictRequest,
   SkillSafetyScanInput,
   SkillSafetyReport,
 } from "@prompthub/shared/types";
+import { getBackupsDir } from "../../runtime-paths";
 import { SkillInstaller } from "../../services/skill-installer";
-import { getPlatformRootDir } from "../../services/skill-installer-utils";
+import {
+  getPlatformRootDir,
+  getPlatformSkillsDir,
+} from "../../services/skill-installer-utils";
 import { scanSkillSafety } from "../../services/skill-safety-scan";
 import type { SkillIPCContext } from "./shared";
 import { ensureLocalRepoPathBySkillId } from "./shared";
@@ -376,6 +386,106 @@ export function registerSkillPlatformHandlers(context: SkillIPCContext): void {
         );
       }
       return SkillInstaller.listRemoteBranches(repoUrl);
+    },
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.SKILL_RESOLVE_SAME_NAME_CONFLICT,
+    async (_, request: ResolveSkillSameNameConflictRequest) => {
+      if (!request || typeof request !== "object" || Array.isArray(request)) {
+        throw new Error(
+          "skill:resolveSameNameConflict requires a request object",
+        );
+      }
+      if (
+        typeof request.skillId !== "string" ||
+        request.skillId.trim().length === 0
+      ) {
+        throw new Error(
+          "skill:resolveSameNameConflict requires a non-empty skillId",
+        );
+      }
+      if (
+        typeof request.platformId !== "string" ||
+        request.platformId.trim().length === 0
+      ) {
+        throw new Error(
+          "skill:resolveSameNameConflict requires a non-empty platformId",
+        );
+      }
+      if (
+        request.decision !== "keep_agent" &&
+        request.decision !== "use_library"
+      ) {
+        throw new Error(
+          "skill:resolveSameNameConflict decision must be keep_agent or use_library",
+        );
+      }
+      const skill = db.getById(request.skillId);
+      if (!skill) {
+        throw new Error(`Skill not found: ${request.skillId}`);
+      }
+      const platform = SkillInstaller.getSupportedPlatforms().find(
+        (entry) => entry.id === request.platformId,
+      );
+      if (!platform) {
+        throw new Error(`Unsupported platform: ${request.platformId}`);
+      }
+      return resolveSkillSameNameConflict({
+        skill,
+        platform,
+        platformSkillsDir: getPlatformSkillsDir(platform),
+        backupsDir: getBackupsDir(),
+        decision: request.decision,
+        installLibrarySkill: async () => {
+          const repoPath = await ensureLocalRepoPathBySkillId(db, skill.id);
+          const content = skill.content ?? skill.instructions ?? "";
+          await SkillInstaller.installSkillMdForSkill(
+            skill,
+            content,
+            platform.id,
+            repoPath ?? undefined,
+            [skill.name],
+          );
+        },
+      });
+    },
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.SKILL_CLEANUP_DANGLING,
+    async (_, request: CleanupSkillDanglingRequest) => {
+      if (!request || typeof request !== "object" || Array.isArray(request)) {
+        throw new Error("skill:cleanupDangling requires a request object");
+      }
+      if (
+        typeof request.skillId !== "string" ||
+        request.skillId.trim().length === 0
+      ) {
+        throw new Error("skill:cleanupDangling requires a non-empty skillId");
+      }
+      if (
+        request.platformIds !== undefined &&
+        (!Array.isArray(request.platformIds) ||
+          request.platformIds.some((id) => typeof id !== "string"))
+      ) {
+        throw new Error(
+          "skill:cleanupDangling platformIds must be an array of strings",
+        );
+      }
+      const skill = db.getById(request.skillId);
+      if (!skill) {
+        throw new Error(`Skill not found: ${request.skillId}`);
+      }
+      return cleanupSkillDangling({
+        skill,
+        platforms: SkillInstaller.getSupportedPlatforms(),
+        getPlatformSkillsDir,
+        platformIds: request.platformIds,
+        clearOrphanedSourcePath: () => {
+          db.update(skill.id, { local_repo_path: "" });
+        },
+      });
     },
   );
 }

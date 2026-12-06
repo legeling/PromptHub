@@ -40,6 +40,7 @@ import {
 } from "@prompthub/shared/utils/skill-source-update";
 import { getSkillsDir } from "../../runtime-paths";
 import { installSkillFromSource } from "../../skills/install-flow";
+import { ensureProjectGitExclude } from "../../skills/git-exclude";
 import { exportAsSkillMd, exportAsJson } from "../../skills/export";
 import {
   parseSkillMd,
@@ -636,6 +637,8 @@ export function createCliSkillService(
         policyChecked: true,
       });
     }
+
+    await ensureProjectGitExclude(projectRoot, skillDir);
 
     return {
       status: existed ? "updated" : "installed",

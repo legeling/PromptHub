@@ -19,10 +19,13 @@ import {
   type McpEnvImportResult,
   type McpCreateFromSourceRequest,
   type McpCreateFromSourceResult,
+  type McpHandshakeProbeResult,
   type McpHealthCheckResult,
   type McpApplyResult,
   type McpApplyTarget,
   type McpImportResult,
+  type McpInstallResolvedRequest,
+  type McpInstallResolvedResult,
   type McpLibraryFile,
   type McpMarketTemplate,
   type McpMarketSource,
@@ -31,6 +34,7 @@ import {
   type McpRemoveResult,
   type McpRemoveTargetNames,
   type McpServerDraft,
+  type McpSetPausedResult,
   type McpTargetBinding,
   type McpTargetEntryDigest,
   type McpTargetKind,
@@ -89,6 +93,14 @@ import {
 } from "./mcp-target-sync-policy";
 import { commitMcpTargetProjection } from "./mcp-target-projection";
 import { createMcpHealthResult } from "./mcp-health";
+import {
+  probeMcpHandshake,
+  type ProbeMcpHandshakeOptions,
+} from "./mcp-handshake";
+import {
+  executeInstallResolvedMcp,
+  reconcilePausedServerTargets,
+} from "./mcp-pause";
 import {
   mergeMcpImportedServers,
   parseTomlInlineTable,
@@ -750,11 +762,11 @@ export class CoreMcpLibraryService {
     const library = this.readForTransport();
     const servers = selectServers(library, target.serverIds)
       .map((server) => this.hydrateSelected(server))
-      .filter((server) => server.enabled);
+      .filter((server) => server.enabled && server.paused !== true);
     if (servers.length === 0) {
       throw new CoreMcpError(
         "NO_ENABLED_SERVERS",
-        "没有已启用的 MCP 服务可分发",
+        "没有已启用且未暂停的 MCP 服务可分发",
       );
     }
     const targetExisted = fs.existsSync(target.path);
@@ -1047,7 +1059,7 @@ export class CoreMcpLibraryService {
         checks.push(toSyncCheck(binding, server, "skipped-disabled-platform"));
         continue;
       }
-      if (!server.enabled) {
+      if (!server.enabled || server.paused === true) {
         checks.push(toSyncCheck(binding, server, "skipped-server-disabled"));
         continue;
       }
@@ -1182,7 +1194,10 @@ export class CoreMcpLibraryService {
             .map((serverId) =>
               library.servers.find((item) => item.id === serverId),
             )
-            .filter((item): item is McpServerConfig => Boolean(item?.enabled))
+            .filter(
+              (item): item is McpServerConfig =>
+                Boolean(item?.enabled) && item?.paused !== true,
+            )
             .map((item) => item.id)
         : [server.id];
       const blockingSibling = isTomlTarget(binding.target)
@@ -1397,5 +1412,58 @@ export class CoreMcpLibraryService {
       ),
     });
     return result;
+  }
+
+  async probeHandshake(
+    identifier: string,
+    options?: ProbeMcpHandshakeOptions,
+  ): Promise<McpHandshakeProbeResult> {
+    const hydrated = this.hydrateSelected(
+      resolveServer(this.readForTransport(), identifier),
+    );
+    return probeMcpHandshake(hydrated, options);
+  }
+
+  async installResolved(
+    request: McpInstallResolvedRequest,
+    options?: {
+      probeOptions?: ProbeMcpHandshakeOptions;
+      probeFn?: typeof probeMcpHandshake;
+    },
+  ): Promise<McpInstallResolvedResult> {
+    return executeInstallResolvedMcp(
+      request,
+      (draft) => this.createServer(draft),
+      (server) => this.hydrateSelected(server),
+      options,
+    );
+  }
+
+  setServerPaused(identifier: string, paused: boolean): McpSetPausedResult {
+    const library = this.readForTransport();
+    const current = resolveServer(library, identifier);
+    const updatedAt = nowMs();
+    mcpRecords(this.canonicalOptions).setServerPausedFlag(
+      current.id,
+      paused,
+      updatedAt,
+    );
+    const boundTargets = library.bindings.filter((binding) =>
+      binding.serverIds.includes(current.id),
+    );
+    const affectedTargets = reconcilePausedServerTargets(
+      current,
+      boundTargets,
+      paused,
+      (target) => {
+        this.apply(target);
+      },
+    );
+    return {
+      server: this.getServer(current.id) ?? { ...current, paused, updatedAt },
+      paused,
+      retainedBindingCount: boundTargets.length,
+      affectedTargets,
+    };
   }
 }

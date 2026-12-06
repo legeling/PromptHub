@@ -96,6 +96,7 @@ export interface McpServerConfig {
   required?: boolean;
   envVars?: string[];
   enabled: boolean;
+  paused?: boolean;
   isFavorite?: boolean;
   tags?: string[];
   source: McpServerSource;
@@ -435,4 +436,94 @@ export interface McpEnvImportResult {
   importedKeys: string[];
   skippedKeys: string[];
   missingKeys: string[];
+}
+
+/** 贴址即装支持的公开包/仓库来源类型。 */
+export type McpAddressSourceKind = "github" | "pypi" | "npm";
+
+/** 地址解析提取的环境变量声明（含敏感键自动标注，供前端密文表单渲染）。 */
+export interface McpResolvedEnvVariable {
+  name: string;
+  required: boolean;
+  sensitive: boolean;
+  description?: string;
+  placeholder?: string;
+  defaultValue?: string;
+}
+
+/** 贴址即装静态安全摘要（展示推断命令、外联域名与静态风险提示）。 */
+export interface McpResolvedSafetySummary {
+  commandSummary: string;
+  externalDomains: string[];
+  warnings: string[];
+}
+
+/** `window.api.mcp.resolveAddress(input)` 返回的解析草稿与安全摘要。 */
+export interface McpAddressResolveResult {
+  sourceKind: McpAddressSourceKind;
+  sourceUrl: string;
+  normalizedPackage: string;
+  subdirectory?: string;
+  branch?: string;
+  draft: McpServerDraft;
+  envVariables: McpResolvedEnvVariable[];
+  safetySummary: McpResolvedSafetySummary;
+}
+
+/** `window.api.mcp.installResolved(draft)` 入参（支持传草稿、用户填写环境变量及安装后立即握手）。 */
+export interface McpInstallResolvedRequest {
+  draft: McpServerDraft;
+  envValues?: Record<string, string>;
+  probeAfterInstall?: boolean;
+}
+
+/** `window.api.mcp.installResolved(draft)` 返回值。 */
+export interface McpInstallResolvedResult {
+  server: McpServerConfig;
+  probeResult?: McpHandshakeProbeResult;
+}
+
+/** 前端握手徽章 4 态定义（与 `McpHandshakeBadge` 对齐）。 */
+export type McpHandshakeStatus = "unchecked" | "probing" | "healthy" | "failed";
+
+/** MCP 真实握手探活返回的工具摘要项。 */
+export interface McpHandshakeToolSummary {
+  name: string;
+  description?: string;
+}
+
+/** `window.api.mcp.probeHandshake(serverId)` 返回的真实 MCP 协议握手结果。 */
+export interface McpHandshakeProbeResult {
+  serverId: string;
+  serverName: string;
+  status: "healthy" | "failed";
+  protocolVersion?: string;
+  serverInfo?: {
+    name: string;
+    version?: string;
+  };
+  tools: McpHandshakeToolSummary[];
+  toolCount: number;
+  durationMs: number;
+  checkedAt: string;
+  requiresOAuth: boolean;
+  oauthChallenge?: string;
+  errorReason?: string;
+}
+
+/** 单个 Agent 绑定目标在全局暂停/恢复中的受影响结果。 */
+export interface McpPauseAffectedTarget {
+  bindingId: string;
+  target: McpTargetKind;
+  path: string;
+  action: "withdrawn" | "restored" | "skipped" | "failed";
+  reason?: string;
+}
+
+/** `window.api.mcp.setPaused(serverId, paused)` 返回结果（保留全部绑定与环境变量）。 */
+export interface McpSetPausedResult {
+  server: McpServerConfig;
+  paused: boolean;
+  retainedBindingCount: number;
+  affectedTargets: McpPauseAffectedTarget[];
 }

@@ -2,6 +2,7 @@ import { ipcMain } from "electron";
 import { registerMcpVersionIPC } from "./mcp-version.ipc";
 import {
   getMcpTargetPresets,
+  resolveMcpAddress,
   type McpTargetPreset,
 } from "@prompthub/core";
 import { IPC_CHANNELS } from "@prompthub/shared/constants/ipc-channels";
@@ -26,12 +27,15 @@ import type {
   McpLibraryFile,
   McpEnvImportResult,
   McpImportResult,
+  McpInstallResolvedRequest,
+  McpInstallResolvedResult,
   McpMarketTemplate,
   McpMarketFetchRequest,
   McpMarketSource,
   McpMarketUpdateResult,
   McpRemoveTargetNames,
   McpServerDraft,
+  McpSetPausedResult,
   McpTargetSyncOptions,
   McpTargetKind,
   McpTargetScope,
@@ -144,6 +148,32 @@ function redactMcpEnvImportResult(
 function redactMcpMarketUpdateResult(
   result: McpMarketUpdateResult,
 ): McpMarketUpdateResult {
+  return { ...result, server: redactMcpServerConfig(result.server) };
+}
+
+/**
+ * 脱敏贴址即装返回结果中的 MCP 服务敏感凭据字段。
+ *
+ * @param {McpInstallResolvedResult} result 原始安装结果
+ * @returns {McpInstallResolvedResult} 脱敏后的安装结果
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function redactMcpInstallResolvedResult(
+  result: McpInstallResolvedResult,
+): McpInstallResolvedResult {
+  return { ...result, server: redactMcpServerConfig(result.server) };
+}
+
+/**
+ * 脱敏暂停/恢复切换返回结果中的 MCP 服务敏感凭据字段。
+ *
+ * @param {McpSetPausedResult} result 原始暂停切换结果
+ * @returns {McpSetPausedResult} 脱敏后的暂停切换结果
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function redactMcpSetPausedResult(
+  result: McpSetPausedResult,
+): McpSetPausedResult {
   return { ...result, server: redactMcpServerConfig(result.server) };
 }
 
@@ -319,5 +349,57 @@ export function registerMcpIPC(
         ),
         normalizeMcpTargetSyncOptions(options),
       ),
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.MCP_RESOLVE_ADDRESS,
+    async (_event, input: string) => {
+      if (typeof input !== "string" || input.trim().length === 0) {
+        throw new Error(
+          `${IPC_CHANNELS.MCP_RESOLVE_ADDRESS} requires a non-empty address input`,
+        );
+      }
+      return resolveMcpAddress(input);
+    },
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.MCP_INSTALL_RESOLVED,
+    async (_event, request: McpInstallResolvedRequest) => {
+      if (
+        !request ||
+        typeof request !== "object" ||
+        Array.isArray(request) ||
+        !request.draft ||
+        typeof request.draft !== "object" ||
+        Array.isArray(request.draft)
+      ) {
+        throw new Error(
+          `${IPC_CHANNELS.MCP_INSTALL_RESOLVED} requires a request object with draft`,
+        );
+      }
+      const installed = await service.installResolved(request);
+      return redactMcpInstallResolvedResult(installed);
+    },
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.MCP_PROBE_HANDSHAKE,
+    async (_event, serverId: string) =>
+      service.probeHandshake(
+        assertNonEmptyIdentifier(serverId, IPC_CHANNELS.MCP_PROBE_HANDSHAKE),
+      ),
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.MCP_SET_PAUSED,
+    async (_event, serverId: string, paused: boolean) => {
+      if (typeof paused !== "boolean") {
+        throw new Error(
+          `${IPC_CHANNELS.MCP_SET_PAUSED} requires paused to be a boolean`,
+        );
+      }
+      const result = service.setServerPaused(
+        assertNonEmptyIdentifier(serverId, IPC_CHANNELS.MCP_SET_PAUSED),
+        paused,
+      );
+      return redactMcpSetPausedResult(result);
+    },
   );
 }

@@ -18,6 +18,7 @@ interface ServerRow {
   display_name: string;
   transport: McpServerConfig["transport"];
   enabled: number;
+  paused?: number;
   is_favorite: number;
   tags_json: string | null;
   notes: string | null;
@@ -87,21 +88,25 @@ function rejectNullBytes(value: unknown): void {
 function serverFromRow(row: ServerRow): McpStoredServer {
   // SQLite rows and JSON are decoded only at this storage boundary; Core validates the domain contract.
   const config: Partial<McpServerConfig> = JSON.parse(row.config_json);
+  const server: McpServerConfig = {
+    ...config,
+    id: row.id,
+    name: row.name,
+    displayName: row.display_name,
+    transport: row.transport,
+    enabled: row.enabled === 1,
+    isFavorite: row.is_favorite === 1,
+    ...(row.tags_json === null ? {} : { tags: JSON.parse(row.tags_json) }),
+    ...(row.notes === null ? {} : { notes: row.notes }),
+    source: JSON.parse(row.source_json),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+  if (row.paused === 1) {
+    server.paused = true;
+  }
   return {
-    server: {
-      ...config,
-      id: row.id,
-      name: row.name,
-      displayName: row.display_name,
-      transport: row.transport,
-      enabled: row.enabled === 1,
-      isFavorite: row.is_favorite === 1,
-      ...(row.tags_json === null ? {} : { tags: JSON.parse(row.tags_json) }),
-      ...(row.notes === null ? {} : { notes: row.notes }),
-      source: JSON.parse(row.source_json),
-      createdAt: row.created_at,
-      updatedAt: row.updated_at,
-    },
+    server,
     currentVersion: row.current_version,
     maxVersion: row.max_version,
   };
@@ -204,6 +209,7 @@ export class McpDB {
       displayName,
       transport,
       enabled,
+      paused,
       isFavorite,
       tags,
       notes,
@@ -213,11 +219,12 @@ export class McpDB {
       ...config
     } = input.server;
     this.database.run(
-      `INSERT INTO mcp_servers (id, name, display_name, transport, enabled, is_favorite,
+      `INSERT INTO mcp_servers (id, name, display_name, transport, enabled, paused, is_favorite,
        tags_json, notes, config_json, source_json, created_at, updated_at, current_version, max_version)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET name = excluded.name, display_name = excluded.display_name,
-       transport = excluded.transport, enabled = excluded.enabled, is_favorite = excluded.is_favorite,
+       transport = excluded.transport, enabled = excluded.enabled, paused = excluded.paused,
+       is_favorite = excluded.is_favorite,
        tags_json = excluded.tags_json, notes = excluded.notes, config_json = excluded.config_json,
        source_json = excluded.source_json, updated_at = excluded.updated_at,
        current_version = excluded.current_version, max_version = excluded.max_version`,
@@ -226,6 +233,7 @@ export class McpDB {
       displayName,
       transport,
       Number(enabled),
+      Number(paused === true),
       Number(isFavorite ?? false),
       tags === undefined ? null : JSON.stringify(tags),
       notes ?? null,
@@ -236,6 +244,16 @@ export class McpDB {
       input.currentVersion,
       input.maxVersion,
     );
+  }
+  setServerPausedFlag(id: string, paused: boolean, updatedAt: number): boolean {
+    rejectNullBytes(id);
+    const result = this.database.run(
+      "UPDATE mcp_servers SET paused = ?, updated_at = ? WHERE id = ?",
+      Number(paused),
+      updatedAt,
+      id,
+    );
+    return result.changes > 0;
   }
   deleteServer(id: string): void {
     this.database.run("DELETE FROM mcp_servers WHERE id = ?", id);

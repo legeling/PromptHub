@@ -1,0 +1,251 @@
+/**
+ * @vitest-environment node
+ */
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { IPC_CHANNELS } from "@prompthub/shared/constants/ipc-channels";
+import { MCP_REDACTED_VALUE } from "@prompthub/shared/utils/mcp-config";
+
+const mocks = vi.hoisted(() => ({
+  handle: vi.fn(),
+  resolveMcpAddress: vi.fn(),
+  resolveSkillSameNameConflict: vi.fn(),
+  cleanupSkillDangling: vi.fn(),
+  getSupportedPlatforms: vi.fn(),
+  installSkillMdForSkill: vi.fn(),
+  getPlatformSkillsDir: vi.fn(),
+  getPlatformRootDir: vi.fn(),
+  getBackupsDir: vi.fn(() => "/tmp/prompthub-test-backups"),
+  ensureLocalRepoPathBySkillId: vi.fn(),
+}));
+
+vi.mock("electron", () => ({
+  ipcMain: { handle: mocks.handle },
+}));
+
+vi.mock("@prompthub/core", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@prompthub/core")>();
+  return {
+    ...actual,
+    resolveMcpAddress: mocks.resolveMcpAddress,
+    resolveSkillSameNameConflict: mocks.resolveSkillSameNameConflict,
+    cleanupSkillDangling: mocks.cleanupSkillDangling,
+  };
+});
+
+vi.mock("../../../src/main/services/skill-installer", () => ({
+  SkillInstaller: {
+    getSupportedPlatforms: mocks.getSupportedPlatforms,
+    installSkillMdForSkill: mocks.installSkillMdForSkill,
+  },
+}));
+
+vi.mock("../../../src/main/services/skill-installer-utils", () => ({
+  getBuiltinAgentOverride: vi.fn(() => undefined),
+  getPlatformRootDir: mocks.getPlatformRootDir,
+  getPlatformSkillsDir: mocks.getPlatformSkillsDir,
+}));
+
+vi.mock("../../../src/main/runtime-paths", () => ({
+  getBackupsDir: mocks.getBackupsDir,
+}));
+
+vi.mock("../../../src/main/ipc/skill/shared", () => ({
+  ensureLocalRepoPathBySkillId: mocks.ensureLocalRepoPathBySkillId,
+}));
+
+type IpcHandler = (...args: unknown[]) => Promise<unknown>;
+
+function collectHandlers(): Record<string, IpcHandler> {
+  return Object.fromEntries(
+    mocks.handle.mock.calls.map(([channel, handler]) => [channel, handler]),
+  ) as Record<string, IpcHandler>;
+}
+
+describe("Distribution IPC channels (MCP & Skill)", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    Object.values(mocks).forEach((mock) => mock.mockReset());
+    mocks.getBackupsDir.mockReturnValue("/tmp/prompthub-test-backups");
+  });
+
+  it("注册 MCP 贴址解析、安装（凭据脱敏）、真实握手与全局暂停 IPC 通道", async () => {
+    const { registerMcpIPC } = await import("../../../src/main/ipc/mcp.ipc");
+    const serviceStub = {
+      installResolved: vi.fn().mockResolvedValue({
+        server: {
+          id: "srv-1",
+          name: "github-mcp",
+          transport: "stdio",
+          command: "npx",
+          args: ["-y", "@modelcontextprotocol/server-github"],
+          env: { GITHUB_TOKEN: "ghp_plaintext_secret_value" },
+          enabled: true,
+          source: { type: "market" },
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      }),
+      probeHandshake: vi.fn().mockResolvedValue({
+        serverId: "srv-1",
+        serverName: "github-mcp",
+        status: "healthy",
+        tools: [{ name: "list_issues" }],
+        toolCount: 1,
+        durationMs: 24,
+        checkedAt: "2026-01-01T00:00:00.000Z",
+        requiresOAuth: false,
+      }),
+      setServerPaused: vi.fn().mockReturnValue({
+        server: {
+          id: "srv-1",
+          name: "github-mcp",
+          transport: "stdio",
+          command: "npx",
+          env: { GITHUB_TOKEN: "ghp_plaintext_secret_value" },
+          enabled: true,
+          paused: true,
+          source: { type: "market" },
+          createdAt: 1,
+          updatedAt: 2,
+        },
+        paused: true,
+        retainedBindingCount: 1,
+        affectedTargets: [
+          {
+            bindingId: "b1",
+            target: "claude-code",
+            path: "/tmp/claude.json",
+            action: "withdrawn",
+          },
+        ],
+      }),
+    };
+    mocks.resolveMcpAddress.mockResolvedValue({
+      sourceKind: "npm",
+      sourceUrl: "https://www.npmjs.com/package/@modelcontextprotocol/server-github",
+      normalizedPackage: "@modelcontextprotocol/server-github",
+      draft: {
+        name: "modelcontextprotocol-server-github",
+        transport: "stdio",
+        command: "npx",
+        args: ["-y", "@modelcontextprotocol/server-github"],
+      },
+      envVariables: [],
+      safetySummary: {
+        commandSummary: "npx -y @modelcontextprotocol/server-github",
+        externalDomains: [],
+        warnings: [],
+      },
+    });
+
+    registerMcpIPC(serviceStub as never);
+    const handlers = collectHandlers();
+
+    const resolved = await handlers[IPC_CHANNELS.MCP_RESOLVE_ADDRESS](
+      null,
+      "npm:@modelcontextprotocol/server-github",
+    );
+    expect(resolved).toMatchObject({ sourceKind: "npm" });
+
+    const installed = (await handlers[IPC_CHANNELS.MCP_INSTALL_RESOLVED](null, {
+      draft: { name: "github-mcp", transport: "stdio", command: "npx" },
+    })) as { server: { env?: Record<string, string> } };
+    expect(installed.server.env?.GITHUB_TOKEN).toBe(MCP_REDACTED_VALUE);
+
+    const probed = await handlers[IPC_CHANNELS.MCP_PROBE_HANDSHAKE](
+      null,
+      "srv-1",
+    );
+    expect(probed).toMatchObject({ status: "healthy", toolCount: 1 });
+
+    const paused = (await handlers[IPC_CHANNELS.MCP_SET_PAUSED](
+      null,
+      "srv-1",
+      true,
+    )) as { paused: boolean; server: { env?: Record<string, string> } };
+    expect(paused.paused).toBe(true);
+    expect(paused.server.env?.GITHUB_TOKEN).toBe(MCP_REDACTED_VALUE);
+
+    await expect(
+      handlers[IPC_CHANNELS.MCP_RESOLVE_ADDRESS](null, "   "),
+    ).rejects.toThrow();
+    await expect(
+      handlers[IPC_CHANNELS.MCP_SET_PAUSED](null, "srv-1", "yes"),
+    ).rejects.toThrow();
+  });
+
+  it("注册 Skill 同名冲突裁决与断链清理 IPC 通道并校验参数", async () => {
+    const { registerSkillPlatformHandlers } = await import(
+      "../../../src/main/ipc/skill/platform-handlers"
+    );
+    const platform = {
+      id: "claude",
+      name: "Claude Code",
+      skillsPath: "~/.claude/skills",
+      globalConfigPath: "~/.claude",
+      description: "Claude",
+    };
+    mocks.getSupportedPlatforms.mockReturnValue([platform]);
+    mocks.getPlatformSkillsDir.mockReturnValue("/tmp/claude/skills");
+    mocks.resolveSkillSameNameConflict.mockResolvedValue({
+      skillId: "skill-1",
+      platformId: "claude",
+      decision: "use_library",
+      backupPath: "/tmp/prompthub-test-backups/skill-conflicts/claude/demo",
+      installedPath: "/tmp/claude/skills/demo",
+    });
+    mocks.cleanupSkillDangling.mockResolvedValue({
+      skillId: "skill-1",
+      cleanedPlatformIds: ["claude"],
+      removedPaths: ["/tmp/claude/skills/demo"],
+      clearedOrphanedSource: true,
+      remainingDanglingTargets: [],
+    });
+
+    const dbStub = {
+      getById: vi.fn().mockReturnValue({
+        id: "skill-1",
+        name: "demo",
+        content: "# Demo\n",
+        local_repo_path: "/tmp/missing-demo",
+      }),
+      update: vi.fn(),
+    };
+
+    registerSkillPlatformHandlers({ db: dbStub as never } as never);
+    const handlers = collectHandlers();
+
+    const conflictResult = await handlers[
+      IPC_CHANNELS.SKILL_RESOLVE_SAME_NAME_CONFLICT
+    ](null, {
+      skillId: "skill-1",
+      platformId: "claude",
+      decision: "use_library",
+    });
+    expect(conflictResult).toMatchObject({
+      decision: "use_library",
+      skillId: "skill-1",
+    });
+
+    const cleanupResult = await handlers[IPC_CHANNELS.SKILL_CLEANUP_DANGLING](
+      null,
+      { skillId: "skill-1" },
+    );
+    expect(cleanupResult).toMatchObject({
+      skillId: "skill-1",
+      cleanedPlatformIds: ["claude"],
+      clearedOrphanedSource: true,
+    });
+
+    await expect(
+      handlers[IPC_CHANNELS.SKILL_RESOLVE_SAME_NAME_CONFLICT](null, {
+        skillId: "skill-1",
+        platformId: "claude",
+        decision: "invalid",
+      }),
+    ).rejects.toThrow();
+    await expect(
+      handlers[IPC_CHANNELS.SKILL_CLEANUP_DANGLING](null, { skillId: "" }),
+    ).rejects.toThrow();
+  });
+});

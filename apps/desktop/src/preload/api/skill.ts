@@ -6,6 +6,10 @@ import { invokeSkillPlatformOperation } from "./skill-platform-operation";
 import { ipcRenderer } from "electron";
 import { IPC_CHANNELS } from "@prompthub/shared/constants/ipc-channels";
 import type {
+  CleanupSkillDanglingRequest,
+  CleanupSkillDanglingResult,
+  ResolveSkillSameNameConflictRequest,
+  ResolveSkillSameNameConflictResult,
   SkillPackageSnapshot,
   CreateSkillParams,
   MCPServerConfig,
@@ -402,5 +406,13 @@ export const skillApi = {
   deleteAll: () => ipcRenderer.invoke(IPC_CHANNELS.SKILL_DELETE_ALL, true),
   insertVersionDirect: (version: SkillVersion) =>
     ipcRenderer.invoke(IPC_CHANNELS.SKILL_INSERT_VERSION_DIRECT, version),
+  resolveSameNameConflict: (
+    request: ResolveSkillSameNameConflictRequest,
+  ): Promise<ResolveSkillSameNameConflictResult> =>
+    ipcRenderer.invoke(IPC_CHANNELS.SKILL_RESOLVE_SAME_NAME_CONFLICT, request),
+  cleanupDangling: (
+    request: CleanupSkillDanglingRequest,
+  ): Promise<CleanupSkillDanglingResult> =>
+    ipcRenderer.invoke(IPC_CHANNELS.SKILL_CLEANUP_DANGLING, request),
 };
 import { invokeSkillPackageRead } from "./skill-package-read";

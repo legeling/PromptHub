@@ -20,7 +20,7 @@
 | Rules 核心逻辑 | `packages/core/src/rules-workspace.ts`、`packages/core/src/rules-workspace-support.ts`、`packages/core/src/rules-workspace-import.ts`、`packages/core/src/claude-scoped-rules.ts` | 规则工作区扫描、`deployRuleContent` 显式部署、导入合并与保留历史、Claude 作用域规则 |
 | Rules 数据层 | `packages/db/src/rule-schema.ts`、`packages/db/src/rule.ts` | 规则元数据与版本快照表 |
 | Rules Desktop 链路 | `apps/desktop/src/main/services/rules-workspace.ts`、`apps/desktop/src/main/ipc/rules.ipc.ts`、`apps/desktop/src/preload/api/rules.ts`、`apps/desktop/src/renderer/stores/rules.store.ts`、`apps/desktop/src/renderer/components/rules/RulesManager.tsx` | 主进程 `rules:deploy` IPC、preload `deploy` API、`deployCurrentRule` / `reviewCurrentConflict` 与双状态 UI |
-| MCP 核心逻辑 | `packages/core/src/canonical-mcp-library.ts`、`packages/core/src/mcp-library.ts`、`packages/core/src/mcp-version-history.ts`、`packages/core/src/mcp-target-projection.ts`、`packages/core/src/mcp-target-sync-policy.ts`、`packages/core/src/mcp-credentials.ts` | MCP 托管库 CRUD、版本快照、目标 Agent 配置投影、健康检查与密钥脱敏 |
+| MCP 核心逻辑 | `packages/core/src/canonical-mcp-library.ts`、`packages/core/src/mcp-library.ts`、`packages/core/src/mcp-address-resolver.ts`、`packages/core/src/mcp-handshake.ts`、`packages/core/src/mcp-pause.ts`、`packages/core/src/mcp-version-history.ts`、`packages/core/src/mcp-target-projection.ts`、`packages/core/src/mcp-target-sync-policy.ts`、`packages/core/src/mcp-credentials.ts` | MCP 托管库 CRUD、GitHub/npm/PyPI 贴址解析安装、真实 JSON-RPC 协议握手、全局暂停/恢复、版本快照、目标 Agent 配置投影、健康检查与密钥脱敏 |
 | MCP 数据层 | `packages/db/src/mcp-schema.ts`、`packages/db/src/mcp.ts`、`packages/db/src/mcp-transfer.ts` | MCP Server、绑定与 SQLite 版本历史存储 |
 | MCP Desktop 链路 | `apps/desktop/src/main/services/desktop-mcp-library.ts`、`apps/desktop/src/main/services/mcp-resource-secret-store.ts`、`apps/desktop/src/main/ipc/mcp.ipc.ts`、`apps/desktop/src/main/ipc/mcp-version.ipc.ts`、`apps/desktop/src/renderer/stores/mcp.store.ts`、`apps/desktop/src/renderer/components/mcp/McpManager.tsx` | 桌面 MCP 编排、设备密钥存储、版本历史弹窗与批量部署界面 |
 
@@ -37,10 +37,12 @@
 - **冲突保护与重开比较**：外部目标偏离托管副本时，用户关闭比较弹窗后仍可通过「查看冲突」（`reviewCurrentConflict`）重新打开对比；两个覆盖方向（保留外部内容 / 用托管副本覆盖外部文件）均须显式二次确认。
 - **备份导入不静默覆写**：`rules-workspace-import.ts` 恢复或导入规则数据时，只更新托管副本并合并保留可恢复版本历史，不静默改写磁盘上的外部规则文件。
 
-### 3.2 MCP 版本历史与目标投影
+### 3.2 MCP 贴址即装、真实协议握手、全局暂停与版本历史
 
-- MCP 修改通过 SQLite `mcp-version-history.ts` 记录版本快照，支持在 `McpVersionHistoryModal.tsx` 中预览与回滚。
-- 向各 Agent 投影配置（`mcp-target-projection.ts`）时保留原生非 PromptHub 字段与 OAuth 脱敏边界，防止清除用户手动配置的其他 MCP 条目。
+- **任意地址贴址即装**：`mcp-address-resolver.ts` 支持解析公开 GitHub（含 `/tree/` 与 `#subdirectory=`）、npm 与 PyPI 地址，通过 HTTPS 安全边界（拒私网与路径穿越）读取包清单与 README，自动推断启动草稿、标注敏感环境变量并生成静态安全摘要；经 `mcp:resolveAddress` / `mcp:installResolved` 暴露至桌面端。
+- **真实 MCP 协议握手探活**：`mcp-handshake.ts` 与 `mcp:probeHandshake` 对 `stdio` 临时拉起进程发送 JSON-RPC 2.0 `initialize` + `tools/list`（含严格超时与 `SIGTERM`/`SIGKILL` 子进程回收），对 `streamable-http`/`sse` 发起远端握手并识别 HTTP 401/403 + `WWW-Authenticate` OAuth 鉴权需求，无需内置代理网关。
+- **全局暂停/恢复（SQLite schema v10 `mcp-server-paused-v10`）**：`mcp:setPaused` 持久化 `mcp_servers.paused` 标记；暂停时保留全部绑定记录与加密环境变量，仅从已绑定 Agent 的 JSON/TOML 配置文件中安全撤回激活条目；恢复时按原绑定清单自动重投生效。
+- MCP 修改通过 SQLite `mcp-version-history.ts` 记录版本快照，支持在 `McpVersionHistoryModal.tsx` 中预览与回滚；向各 Agent 投影配置（`mcp-target-projection.ts`）时保留原生非 PromptHub 字段与 OAuth 脱敏边界，防止清除用户手动配置的其他 MCP 条目。
 
 ---
 
@@ -66,6 +68,8 @@ pnpm --dir apps/desktop exec vitest run \
   tests/integration/release-acceptance-agents-assets-rule-aliases.test.ts
 
 # Core MCP 与 CLI 分发校验
-pnpm --dir packages/core exec vitest run tests/canonical-mcp-library.test.ts
+pnpm --dir packages/core exec vitest run \
+  tests/canonical-mcp-library.test.ts \
+  tests/mcp-distribution-upgrades.test.ts
 pnpm --dir apps/cli exec vitest run tests/agent-root-distribution.test.ts
 ```

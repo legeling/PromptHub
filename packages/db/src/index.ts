@@ -79,7 +79,11 @@ export type {
 // DB classes
 export { McpDB } from "./mcp";
 export { copyMcpDatabaseState, clearMcpDatabaseState } from "./mcp-transfer";
-export { MCP_SCHEMA_TABLES } from "./mcp-schema";
+export {
+  MCP_PAUSED_SCHEMA_VERSION,
+  MCP_SCHEMA_TABLES,
+  migrateMcpServerPaused,
+} from "./mcp-schema";
 export { PromptDB, buildFtsPhraseQuery } from "./prompt";
 export {
   repairPromptVersionConsistency,

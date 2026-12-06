@@ -10,6 +10,7 @@ const messageKeys: Record<SkillPlatformErrorCode, string> = {
   "platform-unsupported": "skill.platformErrorUnsupported",
   "target-conflict": "skill.platformErrorConflict",
   "target-protected": "skill.platformErrorProtected",
+  "source-dangling": "skill.platformErrorSourceDangling",
   "path-unavailable": "skill.platformErrorPath",
   "storage-full": "skill.platformErrorStorage",
   "operation-failed": "skill.platformErrorGeneric",
