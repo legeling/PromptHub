@@ -41,7 +41,12 @@ export const skillApi = {
     options?: { skipInitialVersion?: boolean; files?: SkillFileSnapshot[] },
   ) => ipcRenderer.invoke(IPC_CHANNELS.SKILL_CREATE, data, options),
   get: (id: string) => ipcRenderer.invoke(IPC_CHANNELS.SKILL_GET, id),
-  getAll: () => ipcRenderer.invoke(IPC_CHANNELS.SKILL_GET_ALL),
+  getAll: (options?: { includeContent?: boolean }) => {
+    if (options === undefined) {
+      return ipcRenderer.invoke(IPC_CHANNELS.SKILL_GET_ALL);
+    }
+    return ipcRenderer.invoke(IPC_CHANNELS.SKILL_GET_ALL, options);
+  },
   update: (id: string, data: UpdateSkillParams) =>
     ipcRenderer.invoke(IPC_CHANNELS.SKILL_UPDATE, id, data),
   delete: (id: string, options?: { removeCopyInstallations?: boolean }) =>

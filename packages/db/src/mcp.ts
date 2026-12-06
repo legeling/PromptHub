@@ -44,6 +44,9 @@ interface ReferenceRow {
   entry_key: string;
   secret_ref: string;
 }
+interface ScopedReferenceRow extends ReferenceRow {
+  server_id: string;
+}
 interface BindingRow {
   id: string;
   target: McpTargetBinding["target"];
@@ -55,8 +58,15 @@ interface BindingRow {
   last_applied_at: number | null;
 }
 interface BindingServerRow {
+  binding_id?: string;
   server_id: string;
   entry_digest_json: string | null;
+}
+export interface McpLibraryReadSnapshot {
+  servers: McpStoredServer[];
+  bindings: McpTargetBinding[];
+  currentVersionsByServerId: Map<string, McpStoredVersion>;
+  secretsByRef?: Map<string, McpStoredSecret>;
 }
 interface SecretRow {
   ref: string;
@@ -263,41 +273,159 @@ export class McpDB {
     this.database.run("DELETE FROM mcp_servers WHERE id = ?", id);
   }
 
-  private versionFromRow(row: VersionRow): McpStoredVersion {
+  private buildVersionFromRow(
+    row: VersionRow,
+    refs: ReferenceRow[],
+  ): McpStoredVersion {
     const secretReferences: McpStoredVersion["secretReferences"] = {
       env: {},
       headers: {},
     };
+    for (const ref of refs) {
+      let bucket = secretReferences[ref.field];
+      if (!bucket) {
+        bucket = {};
+        secretReferences[ref.field] = bucket;
+      }
+      Object.defineProperty(bucket, ref.entry_key, {
+        value: ref.secret_ref,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+    const result: McpStoredVersion = {
+      serverId: row.server_id,
+      version: row.version,
+      createdAt: row.created_at,
+      semanticDigest: row.semantic_digest,
+      contentSha256: row.content_sha256,
+      contentPath: row.content_path,
+      secretReferences,
+    };
+    if (row.note !== null) {
+      result.note = row.note;
+    }
+    if (row.restored_from_version !== null) {
+      result.restoredFromVersion = row.restored_from_version;
+    }
+    return result;
+  }
+
+  private versionFromRow(row: VersionRow): McpStoredVersion {
     // Adapter rows are typed at the schema boundary.
     const refs = this.database.all(
       "SELECT field, entry_key, secret_ref FROM mcp_version_secrets WHERE server_id = ? AND version = ?",
       row.server_id,
       row.version,
     ) as ReferenceRow[];
-    for (const ref of refs)
-      Object.defineProperty(
-        (secretReferences[ref.field] ??= {}),
-        ref.entry_key,
-        {
-          value: ref.secret_ref,
-          enumerable: true,
-          writable: true,
-          configurable: true,
-        },
-      );
+    return this.buildVersionFromRow(row, refs);
+  }
+
+  private secretFromRow(row: SecretRow): McpStoredSecret {
+    if (row.availability === "unavailable") {
+      return {
+        ref: row.ref,
+        serverId: row.server_id,
+        availability: "unavailable",
+      };
+    }
     return {
+      ref: row.ref,
       serverId: row.server_id,
-      version: row.version,
-      createdAt: row.created_at,
-      ...(row.note === null ? {} : { note: row.note }),
-      ...(row.restored_from_version === null
-        ? {}
-        : { restoredFromVersion: row.restored_from_version }),
-      semanticDigest: row.semantic_digest,
-      contentSha256: row.content_sha256,
-      contentPath: row.content_path,
-      secretReferences,
+      availability: "available",
+      keyId: row.key_id,
+      iv: row.iv,
+      ciphertext: row.ciphertext,
+      authTag: row.auth_tag,
     };
+  }
+
+  /**
+   * 在单次一致性读事务内批量读取所有 MCP 服务、目标绑定、当前版本元数据及其凭据引用
+   * （按需附带密文记录），彻底消除 `2N` 逐项查询与重复扫表。
+   *
+   * @param options 读取选项；`includeSecrets` 为 `true` 时同时批取当前版本引用的密文行
+   * @returns 同一读快照下的服务列表、绑定列表、当前版本映射及可选凭据映射
+   * @throws {Error} 当数据库查询或 JSON 解析失败时抛出
+   */
+  readLibrarySnapshot(
+    options: { includeSecrets?: boolean } = {},
+  ): McpLibraryReadSnapshot {
+    const run = (): McpLibraryReadSnapshot => {
+      const servers = this.servers();
+      const bindings = this.bindings();
+      const versionRows = this.database.all(
+        `SELECT v.*
+         FROM mcp_versions v
+         INNER JOIN mcp_servers s
+           ON s.id = v.server_id AND s.current_version = v.version`,
+      ) as VersionRow[];
+      const refRows = this.database.all(
+        `SELECT ms.server_id, ms.field, ms.entry_key, ms.secret_ref
+         FROM mcp_version_secrets ms
+         INNER JOIN mcp_servers s
+           ON s.id = ms.server_id AND s.current_version = ms.version`,
+      ) as ScopedReferenceRow[];
+
+      const refsByServerId = new Map<string, ReferenceRow[]>();
+      for (const refRow of refRows) {
+        let list = refsByServerId.get(refRow.server_id);
+        if (!list) {
+          list = [];
+          refsByServerId.set(refRow.server_id, list);
+        }
+        list.push({
+          field: refRow.field,
+          entry_key: refRow.entry_key,
+          secret_ref: refRow.secret_ref,
+        });
+      }
+
+      const currentVersionsByServerId = new Map<string, McpStoredVersion>();
+      for (const versionRow of versionRows) {
+        const refs = refsByServerId.get(versionRow.server_id) ?? [];
+        currentVersionsByServerId.set(
+          versionRow.server_id,
+          this.buildVersionFromRow(versionRow, refs),
+        );
+      }
+
+      if (!options.includeSecrets) {
+        return {
+          servers,
+          bindings,
+          currentVersionsByServerId,
+        };
+      }
+
+      const secretRows = this.database.all(
+        `SELECT sc.*
+         FROM mcp_secrets sc
+         WHERE sc.ref IN (
+           SELECT ms.secret_ref
+           FROM mcp_version_secrets ms
+           INNER JOIN mcp_servers s
+             ON s.id = ms.server_id AND s.current_version = ms.version
+         )`,
+      ) as SecretRow[];
+      const secretsByRef = new Map<string, McpStoredSecret>();
+      for (const secretRow of secretRows) {
+        secretsByRef.set(secretRow.ref, this.secretFromRow(secretRow));
+      }
+
+      return {
+        servers,
+        bindings,
+        currentVersionsByServerId,
+        secretsByRef,
+      };
+    };
+
+    if (this.database.inTransaction) {
+      return run();
+    }
+    return this.database.transaction(run)();
   }
   version(id: string, version: number): McpStoredVersion | null {
     // Adapter rows are typed at the schema boundary.
@@ -432,22 +560,10 @@ export class McpDB {
       "SELECT * FROM mcp_secrets WHERE ref = ?",
       ref,
     ) as SecretRow | undefined;
-    if (!row) return null;
-    if (row.availability === "unavailable")
-      return {
-        ref: row.ref,
-        serverId: row.server_id,
-        availability: "unavailable",
-      };
-    return {
-      ref: row.ref,
-      serverId: row.server_id,
-      availability: "available",
-      keyId: row.key_id,
-      iv: row.iv,
-      ciphertext: row.ciphertext,
-      authTag: row.auth_tag,
-    };
+    if (!row) {
+      return null;
+    }
+    return this.secretFromRow(row);
   }
   hasSecretsForKey(keyId: string): boolean {
     return Boolean(
@@ -503,26 +619,43 @@ export class McpDB {
       ),
     );
   }
+  /**
+   * 批量读取全部 MCP 目标绑定及其关联服务列表，以两次查询取代逐绑定 N+1 查询。
+   *
+   * @returns 按绑定 ID 升序排列的绑定配置列表
+   * @throws {Error} 当数据库查询或摘要 JSON 解析失败时抛出
+   */
   bindings(): McpTargetBinding[] {
     // Adapter rows are typed at the schema boundary.
-    return (
-      this.database.all(
-        "SELECT * FROM mcp_bindings ORDER BY id",
-      ) as BindingRow[]
-    ).map((row) => {
-      const servers = this.database.all(
-        "SELECT server_id, entry_digest_json FROM mcp_binding_servers WHERE binding_id = ? ORDER BY position",
-        row.id,
-      ) as BindingServerRow[];
-      const entryDigests = Object.fromEntries(
-        servers
-          .filter((entry) => entry.entry_digest_json !== null)
-          .map((entry) => [
-            entry.server_id,
-            JSON.parse(entry.entry_digest_json!),
-          ]),
-      );
-      return {
+    const bindingRows = this.database.all(
+      "SELECT * FROM mcp_bindings ORDER BY id",
+    ) as BindingRow[];
+    if (bindingRows.length === 0) {
+      return [];
+    }
+    const serverRows = this.database.all(
+      "SELECT binding_id, server_id, entry_digest_json FROM mcp_binding_servers ORDER BY binding_id, position",
+    ) as Array<Required<Pick<BindingServerRow, "binding_id">> & BindingServerRow>;
+    const serversByBindingId = new Map<string, BindingServerRow[]>();
+    for (const entry of serverRows) {
+      let bucket = serversByBindingId.get(entry.binding_id);
+      if (!bucket) {
+        bucket = [];
+        serversByBindingId.set(entry.binding_id, bucket);
+      }
+      bucket.push(entry);
+    }
+    return bindingRows.map((row) => {
+      const servers = serversByBindingId.get(row.id) ?? [];
+      const entryDigests: Record<string, NonNullable<McpTargetBinding["entryDigests"]>[string]> = {};
+      let hasDigests = false;
+      for (const entry of servers) {
+        if (entry.entry_digest_json !== null) {
+          entryDigests[entry.server_id] = JSON.parse(entry.entry_digest_json);
+          hasDigests = true;
+        }
+      }
+      const binding: McpTargetBinding = {
         id: row.id,
         target: row.target,
         scope: row.scope,
@@ -531,11 +664,14 @@ export class McpDB {
         createdAt: row.created_at,
         updatedAt: row.updated_at,
         serverIds: servers.map((entry) => entry.server_id),
-        ...(Object.keys(entryDigests).length === 0 ? {} : { entryDigests }),
-        ...(row.last_applied_at === null
-          ? {}
-          : { lastAppliedAt: row.last_applied_at }),
       };
+      if (hasDigests) {
+        binding.entryDigests = entryDigests;
+      }
+      if (row.last_applied_at !== null) {
+        binding.lastAppliedAt = row.last_applied_at;
+      }
+      return binding;
     });
   }
   putBinding(binding: McpTargetBinding): void {

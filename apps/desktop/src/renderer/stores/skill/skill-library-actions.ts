@@ -31,6 +31,160 @@ const DEPLOYED_STATUS_CACHE_TTL_MS = 30_000;
 
 let deployedStatusRefreshPromise: Promise<void> | null = null;
 let deployedStatusLoadedAt = 0;
+let skillBodyHydrationGeneration = 0;
+let searchBodyHydrationPromise: Promise<void> | null = null;
+let searchBodyHydrationTargetGeneration = -1;
+
+/**
+ * 判断轻量列表投影中的 Skill 是否尚未按需加载入口正文。
+ *
+ * @param skill 待检查的 Skill 对象
+ * @returns 存在本地包路径且正文尚未加载时返回 `true`
+ * @throws 不抛出异常
+ */
+function needsSkillBodyHydration(skill: Skill): boolean {
+  return (
+    Boolean(skill.local_repo_path) &&
+    skill.instructions === undefined &&
+    skill.content === undefined
+  );
+}
+
+/**
+ * 在选中详情时按需读取单个 Skill 的入口正文，并按代际安全合并到列表缓存中。
+ *
+ * @param set Store 更新函数
+ * @param get Store 读取函数
+ * @param skillId 目标 Skill ID
+ * @returns 无返回值
+ * @throws 不向外抛出异常（读取失败时保留轻量元数据供详情页显式报错）
+ */
+function hydrateSelectedSkillBody(
+  set: SkillStoreSet,
+  get: SkillStoreGet,
+  skillId: string,
+): void {
+  const existing = get().skills.find((item) => item.id === skillId);
+  if (!existing || !needsSkillBodyHydration(existing)) {
+    return;
+  }
+  const skillApi = window.api?.skill;
+  if (!skillApi || typeof skillApi.get !== "function") {
+    return;
+  }
+  const generation = skillBodyHydrationGeneration;
+  void skillApi
+    .get(skillId)
+    .then((raw) => {
+      if (!raw || generation !== skillBodyHydrationGeneration) {
+        return;
+      }
+      const hydrated = normalizeSkill(raw);
+      set((state) => {
+        let changed = false;
+        const nextSkills = state.skills.map((item) => {
+          if (item.id !== skillId || item.updated_at !== hydrated.updated_at) {
+            return item;
+          }
+          if (!needsSkillBodyHydration(item)) {
+            return item;
+          }
+          changed = true;
+          return {
+            ...item,
+            content: hydrated.content,
+            instructions: hydrated.instructions,
+          };
+        });
+        if (!changed) {
+          return {};
+        }
+        return { skills: nextSkills };
+      });
+    })
+    .catch((error) => {
+      console.warn(`Failed to hydrate skill detail "${skillId}":`, error);
+    });
+}
+
+/**
+ * 当用户输入非空搜索词且当前列表仍处于轻量投影态时，按需触发一次代际受保护的正文水合，
+ * 确保全文检索语义与之前一致，同时保持首屏无搜索时零文件打开。
+ *
+ * @param set Store 更新函数
+ * @param get Store 读取函数
+ * @returns 无返回值
+ * @throws 不向外抛出异常
+ */
+function ensureSearchBodiesHydrated(
+  set: SkillStoreSet,
+  get: SkillStoreGet,
+): void {
+  const currentSkills = get().skills;
+  if (!currentSkills.some(needsSkillBodyHydration)) {
+    return;
+  }
+  const skillApi = window.api?.skill;
+  if (!skillApi || typeof skillApi.getAll !== "function") {
+    return;
+  }
+  const generation = skillBodyHydrationGeneration;
+  if (
+    searchBodyHydrationPromise &&
+    searchBodyHydrationTargetGeneration === generation
+  ) {
+    return;
+  }
+  searchBodyHydrationTargetGeneration = generation;
+  const pending = Promise.resolve(skillApi.getAll({ includeContent: true }))
+    .then((rawList) => {
+      if (generation !== skillBodyHydrationGeneration) {
+        return;
+      }
+      const hydratedList = normalizeSkills(rawList);
+      const hydratedById = new Map<string, Skill>();
+      for (const item of hydratedList) {
+        hydratedById.set(item.id, item);
+      }
+      set((state) => {
+        let changed = false;
+        const nextSkills = state.skills.map((item) => {
+          if (!needsSkillBodyHydration(item)) {
+            return item;
+          }
+          const hydrated = hydratedById.get(item.id);
+          if (!hydrated || hydrated.updated_at !== item.updated_at) {
+            return item;
+          }
+          if (
+            hydrated.content === undefined &&
+            hydrated.instructions === undefined
+          ) {
+            return item;
+          }
+          changed = true;
+          return {
+            ...item,
+            content: hydrated.content,
+            instructions: hydrated.instructions,
+          };
+        });
+        if (!changed) {
+          return {};
+        }
+        return { skills: nextSkills };
+      });
+    })
+    .catch((error) => {
+      console.warn("Failed to hydrate skill bodies for search:", error);
+    })
+    .finally(() => {
+      if (searchBodyHydrationPromise === pending) {
+        searchBodyHydrationPromise = null;
+      }
+    });
+  searchBodyHydrationPromise = pending;
+}
 
 function isDeployedStatusFresh(
   options: { force?: boolean } | undefined,
@@ -120,8 +274,12 @@ function createLibraryLoadActions(set: SkillStoreSet, get: SkillStoreGet) {
         shouldShowLoading ? { isLoading: true, error: null } : { error: null },
       );
       try {
+        skillBodyHydrationGeneration += 1;
         const skills = normalizeSkills(await window.api.skill.getAll());
         set({ skills, isLoading: false });
+        if (get().searchQuery.trim().length > 0) {
+          ensureSearchBodiesHydrated(set, get);
+        }
       } catch (error) {
         console.error("Failed to load skills:", error);
         set({ error: String(error), isLoading: false });
@@ -151,7 +309,12 @@ function createLibraryLoadActions(set: SkillStoreSet, get: SkillStoreGet) {
 
 function createLibrarySelectionActions(set: SkillStoreSet, get: SkillStoreGet) {
   return {
-    selectSkill: (selectedSkillId) => set({ selectedSkillId }),
+    selectSkill: (selectedSkillId) => {
+      set({ selectedSkillId });
+      if (selectedSkillId) {
+        hydrateSelectedSkillBody(set, get, selectedSkillId);
+      }
+    },
     requestPluginChildSkillDeploy: (skillIds) => {
       const pendingPluginChildDeploySkillIds = Array.from(
         new Set(skillIds.filter((id) => id.trim().length > 0)),
@@ -525,17 +688,27 @@ async function scanAndPersistSkillSafety(
   skill: Skill,
   aiConfig: Parameters<SkillLibrarySlice["scanInstalledSkillSafety"]>[1],
 ): Promise<void> {
+  let effectiveSkill = skill;
+  if (
+    needsSkillBodyHydration(skill) &&
+    typeof window.api?.skill?.get === "function"
+  ) {
+    const hydrated = await window.api.skill.get(skill.id);
+    if (hydrated) {
+      effectiveSkill = normalizeSkill(hydrated);
+    }
+  }
   const report = await runSkillContentSafetyScan({
-    name: skill.name,
-    content: skill.instructions || skill.content,
-    sourceUrl: skill.source_url,
-    contentUrl: skill.content_url,
-    localRepoPath: skill.local_repo_path,
+    name: effectiveSkill.name,
+    content: effectiveSkill.instructions || effectiveSkill.content,
+    sourceUrl: effectiveSkill.source_url,
+    contentUrl: effectiveSkill.content_url,
+    localRepoPath: effectiveSkill.local_repo_path,
     aiConfig,
   });
   const scored = { ...report, score: computeSafetyScore(report) };
-  updateSafetySummary(summary, skill.id, scored);
-  await persistScannedSafetyReport(set, skill, scored);
+  updateSafetySummary(summary, effectiveSkill.id, scored);
+  await persistScannedSafetyReport(set, effectiveSkill, scored);
 }
 
 function createLibrarySafetyActions(set: SkillStoreSet, get: SkillStoreGet) {
@@ -619,7 +792,12 @@ function createLibraryViewActions(set: SkillStoreSet, get: SkillStoreGet) {
   return {
     setViewMode: (viewMode) => set({ viewMode }),
     setGalleryColumns: (galleryColumns) => set({ galleryColumns }),
-    setSearchQuery: (searchQuery) => set({ searchQuery }),
+    setSearchQuery: (searchQuery) => {
+      set({ searchQuery });
+      if (searchQuery.trim().length > 0) {
+        ensureSearchBodiesHydrated(set, get);
+      }
+    },
     setFilterType: (filterType) => set({ filterType }),
     toggleFilterTag: (tag) => {
       const filterTags = get().filterTags;

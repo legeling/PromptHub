@@ -103,6 +103,37 @@ describe("Skill CRUD IPC", () => {
     });
     return db.getAll()[0];
   }
+  it("returns lightweight metadata from SKILL_GET_ALL without reading SKILL.md while SKILL_GET hydrates body", async () => {
+    const skill = await create();
+    const openSpy = vi.spyOn(fs, "openSync");
+
+    const listed = (await call(IPC_CHANNELS.SKILL_GET_ALL)) as Array<{
+      id: string;
+      name: string;
+      content?: string;
+      instructions?: string;
+      local_repo_path?: string;
+    }>;
+    expect(listed).toHaveLength(1);
+    expect(listed[0].id).toBe(skill.id);
+    expect(listed[0].content).toBeUndefined();
+    expect(listed[0].instructions).toBeUndefined();
+    expect(openSpy).not.toHaveBeenCalled();
+
+    const detail = (await call(IPC_CHANNELS.SKILL_GET, skill.id)) as {
+      id: string;
+      content?: string;
+      instructions?: string;
+    };
+    expect(detail.content).toContain("Original");
+    expect(detail.instructions).toContain("Original");
+    expect(openSpy).toHaveBeenCalledTimes(1);
+
+    const hydratedList = (await call(IPC_CHANNELS.SKILL_GET_ALL, {
+      includeContent: true,
+    })) as Array<{ id: string; content?: string }>;
+    expect(hydratedList[0].content).toContain("Original");
+  });
   it("creates and updates the actual package through a single IPC call", async () => {
     const skill = await create();
     await call(IPC_CHANNELS.SKILL_UPDATE, skill.id, { content: "Updated" });

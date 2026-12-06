@@ -5,10 +5,13 @@ import { getDatabase, McpDB, type DatabaseAdapter } from "@prompthub/db";
 import type {
   McpLibraryFile,
   McpServerConfig,
+  McpTargetBinding,
 } from "@prompthub/shared/types/mcp";
 import type {
   McpSecretReferences,
+  McpStoredSecret,
   McpStoredServer,
+  McpStoredVersion,
 } from "@prompthub/shared/types/mcp-storage";
 import { MCP_REDACTED_VALUE } from "@prompthub/shared/utils/mcp-config";
 import type { CanonicalMcpLibraryOptions } from "./canonical-mcp-library";
@@ -54,10 +57,27 @@ export function mcpStorageContext(
   return options.storageContext ?? getRuntimeStorageContext();
 }
 const READ_REVISION = Symbol("mcp-sqlite-read-revision");
-function revision(records: McpDB): string {
+
+/**
+ * 基于同一批已读取的服务与绑定原始行计算库级乐观并发摘要（SHA-256），
+ * 避免读库阶段为了计算 revision 再次扫描整张 `mcp_servers` 与 `mcp_bindings` 表。
+ *
+ * @param servers 服务原始存储行列表
+ * @param bindings 目标绑定列表
+ * @returns 十六进制 SHA-256 摘要
+ * @throws 不抛出异常
+ */
+function computeLibraryRevision(
+  servers: McpStoredServer[],
+  bindings: McpTargetBinding[],
+): string {
   return createHash("sha256")
-    .update(JSON.stringify([records.servers(), records.bindings()]))
+    .update(JSON.stringify([servers, bindings]))
     .digest("hex");
+}
+
+function revision(records: McpDB): string {
+  return computeLibraryRevision(records.servers(), records.bindings());
 }
 export function mcpRecords(options: McpStorageOptions = {}): McpDB {
   const records = new McpDB(options.database ?? getDatabase());
@@ -69,22 +89,28 @@ export function mcpRecords(options: McpStorageOptions = {}): McpDB {
 export function mcpSecretReader(
   options: McpStorageOptions,
   redacted = false,
+  preloadedSecrets?: Map<string, McpStoredSecret>,
 ): (ref: string) => string | null {
   if (redacted) return () => MCP_REDACTED_VALUE;
-  const records = mcpRecords(options),
-    store = options.masterKeyStore ?? createMcpMasterKeyStore();
+  const store = options.masterKeyStore ?? createMcpMasterKeyStore();
+  let records: McpDB | null = null;
   return (ref) => {
-    const secret = records.secret(ref);
+    let secret: McpStoredSecret | null | undefined = preloadedSecrets?.get(ref);
+    if (secret === undefined) {
+      if (!records) {
+        records = mcpRecords(options);
+      }
+      secret = records.secret(ref);
+    }
     if (!secret) throw new Error("MCP encrypted credential record is missing");
     if (secret.availability === "unavailable") throw new McpCredentialError();
     return decryptMcpSecret(secret, store);
   };
 }
-function currentDocument(
-  records: McpDB,
+function buildCurrentDocument(
   row: McpStoredServer,
+  meta: McpStoredVersion | null | undefined,
 ): McpServerVersionResourceDocument {
-  const meta = records.version(row.server.id, row.currentVersion);
   if (!meta) throw new Error("MCP current version metadata is missing");
   const server = validateMcpServer(row.server, false);
   if (
@@ -99,6 +125,15 @@ function currentDocument(
     server,
   };
 }
+function currentDocument(
+  records: McpDB,
+  row: McpStoredServer,
+): McpServerVersionResourceDocument {
+  return buildCurrentDocument(
+    row,
+    records.version(row.server.id, row.currentVersion),
+  );
+}
 export function hydrateMcpStoredServer(
   row: McpStoredServer,
   options: McpStorageOptions,
@@ -109,18 +144,35 @@ export function hydrateMcpStoredServer(
     mcpSecretReader(options, redacted),
   );
 }
+
+/**
+ * 通过一致性 SQLite 读快照批量读取 MCP 服务库（当前版本、凭据引用与目标绑定），
+ * 逐项保留语义摘要校验与凭据脱敏，并在同批原始行上计算乐观并发 revision。
+ *
+ * @param options 存储选项（数据库连接、主密钥存储与路径上下文）
+ * @param redacted 是否以脱敏占位符替代真实凭据（用于跨 IPC 传输）
+ * @returns 带内部 `READ_REVISION` 标记的 MCP 服务库对象
+ * @throws {Error} 当元数据缺失、摘要不匹配或凭据解密失败时抛出
+ */
 export function readMcpSqliteLibrary(
   options: McpStorageOptions = {},
   redacted = false,
 ): McpLibraryFile {
-  const records = mcpRecords(options),
-    reader = mcpSecretReader(options, redacted);
-  const servers = records
-    .servers()
-    .map((row) =>
-      hydrateMcpServerVersionSecretsSync(currentDocument(records, row), reader),
-    );
-  const bindings = records.bindings();
+  const records = mcpRecords(options);
+  const snapshot = records.readLibrarySnapshot({
+    includeSecrets: !redacted,
+  });
+  const reader = mcpSecretReader(options, redacted, snapshot.secretsByRef);
+  const servers = snapshot.servers.map((row) =>
+    hydrateMcpServerVersionSecretsSync(
+      buildCurrentDocument(
+        row,
+        snapshot.currentVersionsByServerId.get(row.server.id),
+      ),
+      reader,
+    ),
+  );
+  const bindings = snapshot.bindings;
   return Object.assign(
     {
       kind: "prompthub-mcp-library" as const,
@@ -135,7 +187,7 @@ export function readMcpSqliteLibrary(
       servers,
       bindings,
     },
-    { [READ_REVISION]: revision(records) },
+    { [READ_REVISION]: computeLibraryRevision(snapshot.servers, bindings) },
   );
 }
 function retainOrEncrypt(

@@ -71,7 +71,24 @@ export function registerSkillCrudHandlers({ db }: SkillIPCContext): void {
     return db.getById(id);
   });
 
-  ipcMain.handle(IPC_CHANNELS.SKILL_GET_ALL, async () => db.getAll());
+  ipcMain.handle(
+    IPC_CHANNELS.SKILL_GET_ALL,
+    async (_, options?: { includeContent?: boolean }) => {
+      if (
+        options !== undefined &&
+        (!options || typeof options !== "object" || Array.isArray(options))
+      ) {
+        throw new Error("skill:getAll options must be an object");
+      }
+      if (options?.includeContent === true) {
+        return db.getAll();
+      }
+      if (typeof db.getAllMetadata === "function") {
+        return db.getAllMetadata();
+      }
+      return db.getAll();
+    },
+  );
 
   ipcMain.handle(
     IPC_CHANNELS.SKILL_UPDATE,

@@ -143,24 +143,41 @@ export class SkillStorageDB extends SqlSkillDB {
     );
   }
 
-  protected override hydrateSkill(skill: Skill): Skill {
+  /**
+   * 列表轻量水合：剥离 SQL 残留正文字段并保留托管路径归属与安全校验，但不读取 `SKILL.md` 文件。
+   *
+   * @param skill 数据库行转换后的 Skill 对象
+   * @returns 仅含元数据的 Skill 投影对象
+   * @throws {Error} 当禁用外链包但 `local_repo_path` 与托管路径不一致，或托管路径组件不安全时抛出
+   */
+  protected override hydrateSkillMetadata(skill: Skill): Skill {
     const {
       content: _sqlContent,
       instructions: _sqlInstructions,
       ...metadata
     } = skill;
-    if (!skill.local_repo_path) return metadata;
+    if (!skill.local_repo_path) {
+      return metadata;
+    }
     const managed = getManagedSkillPackagePath(
       skill.id,
       this.context.skillsRoot,
     );
-    if (!this.context.allowLinkedPackages && skill.local_repo_path !== managed)
+    if (!this.context.allowLinkedPackages && skill.local_repo_path !== managed) {
       throw new Error("Skill package path does not match its identity");
-    if (skill.local_repo_path === managed)
+    }
+    if (skill.local_repo_path === managed) {
       assertStoragePathComponentsSafe(
         this.context.rootPath,
         path.join(managed, "SKILL.md"),
       );
+    }
+    return metadata;
+  }
+
+  protected override hydrateSkill(skill: Skill): Skill {
+    const metadata = this.hydrateSkillMetadata(skill);
+    if (!skill.local_repo_path) return metadata;
     try {
       const content = readSkillEntrypoint(
         path.join(skill.local_repo_path, "SKILL.md"),

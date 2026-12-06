@@ -53,6 +53,7 @@ export interface StoredRuleVersionIndexEntry {
 export interface RuleSyncInspection {
   exists: boolean;
   syncStatus: RuleSyncStatus;
+  targetContent?: string;
 }
 
 export interface ImportRuleBackupRecordsOptions {

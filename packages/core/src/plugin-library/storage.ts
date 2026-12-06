@@ -29,7 +29,6 @@ import {
   defaultLibrary,
   defaultMarketCache,
   defaultPluginVersions,
-  getNextPluginVersionNumber,
   normalizeLibrary,
   normalizeMarketCache,
   normalizePluginSafetyReport,
@@ -59,12 +58,17 @@ export class PluginLibraryStorage {
   }
 
   write(library: PluginLibraryFile): PluginLibraryFile {
-    const next = normalizeLibrary(library), ids = new Set(next.plugins.map((plugin) => plugin.id));
-    this.owner().write(next.plugins, this.readVersions().versions.filter((version) => ids.has(version.pluginId)));
+    const next = normalizeLibrary(library);
+    this.owner().writeLibraryDelta(next.plugins);
     const restored = this.read();
-    const paths = new Map(restored.plugins.map((plugin) => [plugin.id, plugin.managedPath]));
-    for (const plugin of next.plugins)
-      if (paths.get(plugin.id) !== plugin.managedPath) removePluginMaterialization(plugin.managedPath);
+    const paths = new Map(
+      restored.plugins.map((plugin) => [plugin.id, plugin.managedPath]),
+    );
+    for (const plugin of next.plugins) {
+      if (paths.get(plugin.id) !== plugin.managedPath) {
+        removePluginMaterialization(plugin.managedPath);
+      }
+    }
     return restored;
   }
 
@@ -80,36 +84,43 @@ export class PluginLibraryStorage {
     return this.readVersions();
   }
 
+  /**
+   * 按插件 ID 读取历史版本列表，先在 SQLite 中按 `plugin_id` 过滤再仅读取目标插件快照。
+   *
+   * @param pluginId 插件 ID
+   * @returns 按版本号倒序排列的插件历史版本列表
+   * @throws {CorePluginError} 当 `pluginId` 为空时抛出
+   */
   getPluginVersions(pluginId: string): PluginVersion[] {
     const normalizedPluginId = safeString(pluginId);
     if (!normalizedPluginId) {
       throw new CorePluginError("INVALID_INPUT", "Plugin ID 不能为空");
     }
     return sortPluginVersions(
-      this.readVersions().versions.filter(
-        (version) => version.pluginId === normalizedPluginId,
-      ),
+      this.owner().readVersionsForPlugin(normalizedPluginId),
     );
   }
 
+  /**
+   * 为单个插件创建快照版本，走单插件事务与定点暂存路径（不触碰其他插件）。
+   *
+   * @param pluginId 插件 ID
+   * @param note 可选版本备注
+   * @returns 创建并落库后的插件版本对象
+   * @throws {CorePluginError} 当 `pluginId` 为空或插件不存在时抛出
+   */
   createPluginVersion(pluginId: string, note?: string): PluginVersion {
     const normalizedPluginId = safeString(pluginId);
     if (!normalizedPluginId) {
       throw new CorePluginError("INVALID_INPUT", "Plugin ID 不能为空");
     }
-    const library = this.read();
-    const plugin = library.plugins.find(
-      (entry) => entry.id === normalizedPluginId,
-    );
+    const owner = this.owner();
+    const plugin = owner.readOne(normalizedPluginId);
     if (!plugin) {
       throw new CorePluginError("NOT_FOUND", `Plugin 不存在: ${pluginId}`);
     }
 
-    const versionsFile = this.readVersions();
-    const versionNumber = getNextPluginVersionNumber(
-      versionsFile.versions,
-      plugin.id,
-    );
+    const versionNumber = owner.nextVersionNumber(plugin.id);
     const packageSnapshot = readPluginPackageSnapshot(plugin);
     const version: PluginVersion = {
       id: createPluginVersionId(plugin.id, versionNumber),
@@ -120,13 +131,7 @@ export class PluginLibraryStorage {
       plugin,
       packageSnapshot,
     };
-    const persisted = this.writeVersions({
-      ...versionsFile,
-      versions: [...versionsFile.versions, version],
-    }).versions.find((entry) => entry.id === version.id);
-    if (!persisted)
-      throw new Error("Created Plugin version is missing from storage");
-    return persisted;
+    return owner.createVersion(plugin, version);
   }
 
   rollbackPluginVersion(
@@ -147,10 +152,7 @@ export class PluginLibraryStorage {
     const restoredVersion = this.getPluginVersions(normalizedPluginId).find(
       (item) => item.version === version,
     );
-    if (
-      !restoredVersion ||
-      !this.read().plugins.some((entry) => entry.id === normalizedPluginId)
-    ) {
+    if (!restoredVersion || !this.owner().readOne(normalizedPluginId)) {
       return null;
     }
     return this.persistPluginRollback(
@@ -169,9 +171,12 @@ export class PluginLibraryStorage {
       pluginId,
       `Rollback before restoring v${version}`,
     );
-    const restoredPackage = restoredVersion.packageSnapshot
-      ? writePluginPackageSnapshot(restoredVersion.packageSnapshot)
-      : undefined;
+    let restoredPackage: ReturnType<typeof writePluginPackageSnapshot> | undefined;
+    if (restoredVersion.packageSnapshot) {
+      restoredPackage = writePluginPackageSnapshot(
+        restoredVersion.packageSnapshot,
+      );
+    }
     const restoredPlugin = remapRestoredPluginPackage(
       {
         ...restoredVersion.plugin,
@@ -179,17 +184,15 @@ export class PluginLibraryStorage {
       },
       restoredPackage,
     );
-    const library = this.read();
-    const nextLibrary: PluginLibraryFile = {
-      ...library,
-      updatedAt: nowIso(),
-      plugins: library.plugins.map((plugin) =>
-        plugin.id === pluginId ? restoredPlugin : plugin,
-      ),
-    };
-    const published = this.write(nextLibrary);
+    const persisted = this.owner().upsertPluginPackage(restoredPlugin);
+    if (restoredPlugin.managedPath !== persisted.managedPath) {
+      removePluginMaterialization(restoredPlugin.managedPath);
+    }
+    const published = this.read();
     const plugin = published.plugins.find((entry) => entry.id === pluginId);
-    if (!plugin) throw new Error("Published Plugin rollback is missing its Plugin");
+    if (!plugin) {
+      throw new Error("Published Plugin rollback is missing its Plugin");
+    }
     return {
       plugin,
       library: published,
@@ -198,28 +201,21 @@ export class PluginLibraryStorage {
     };
   }
 
+  /**
+   * 定点删除单个插件的一条历史版本（含其快照目录），不重读或重写其他插件。
+   *
+   * @param pluginId 插件 ID
+   * @param versionId 版本 ID
+   * @returns 是否删除成功
+   * @throws {CorePluginError} 当 `pluginId` 或 `versionId` 为空时抛出
+   */
   deletePluginVersion(pluginId: string, versionId: string): boolean {
     const normalizedPluginId = safeString(pluginId);
     const normalizedVersionId = safeString(versionId);
     if (!normalizedPluginId || !normalizedVersionId) {
       throw new CorePluginError("INVALID_INPUT", "Plugin version 参数不能为空");
     }
-    const versionsFile = this.readVersions();
-    const nextVersions = versionsFile.versions.filter(
-      (version) =>
-        !(
-          version.pluginId === normalizedPluginId &&
-          version.id === normalizedVersionId
-        ),
-    );
-    if (nextVersions.length === versionsFile.versions.length) {
-      return false;
-    }
-    this.writeVersions({
-      ...versionsFile,
-      versions: nextVersions,
-    });
-    return true;
+    return this.owner().deleteVersion(normalizedPluginId, normalizedVersionId);
   }
 
   exportSnapshot(): PluginLibrarySnapshot {
@@ -289,41 +285,48 @@ export class PluginLibraryStorage {
     writeJsonFileAtomic(getPluginMarketCacheFilePath(), nextCache);
   }
 
+  /**
+   * 更新单个插件的用户元数据（收藏、标签、备注、安全扫描报告），走单插件无文件重写事务。
+   *
+   * @param pluginId 插件 ID
+   * @param metadata 待更新的元数据片段
+   * @returns 更新后的完整插件库投影
+   * @throws {CorePluginError} 当目标插件不存在时抛出
+   */
   updatePluginMetadata(
     pluginId: string,
     metadata: PluginMetadataUpdate,
   ): PluginLibraryFile {
-    const library = this.read();
-    const plugin = library.plugins.find((entry) => entry.id === pluginId);
+    const owner = this.owner();
+    const plugin = owner.readOne(pluginId);
     if (!plugin) {
       throw new CorePluginError("NOT_FOUND", `Plugin 不存在: ${pluginId}`);
     }
+    let isFavorite = plugin.isFavorite === true;
+    if (typeof metadata.isFavorite === "boolean") {
+      isFavorite = metadata.isFavorite;
+    }
+    let userTags = safePluginUserTags(plugin.userTags);
+    if (Array.isArray(metadata.userTags)) {
+      userTags = safePluginUserTags(metadata.userTags);
+    }
+    let userNotes = safePluginUserNotes(plugin.userNotes);
+    if (typeof metadata.userNotes === "string") {
+      userNotes = metadata.userNotes;
+    }
+    let safetyReport = normalizePluginSafetyReport(plugin.safetyReport);
+    if (metadata.safetyReport !== undefined) {
+      safetyReport = normalizePluginSafetyReport(metadata.safetyReport);
+    }
     const nextPlugin: PluginLibraryEntry = {
       ...plugin,
-      isFavorite:
-        typeof metadata.isFavorite === "boolean"
-          ? metadata.isFavorite
-          : plugin.isFavorite === true,
-      userTags: Array.isArray(metadata.userTags)
-        ? safePluginUserTags(metadata.userTags)
-        : safePluginUserTags(plugin.userTags),
-      userNotes:
-        typeof metadata.userNotes === "string"
-          ? metadata.userNotes
-          : safePluginUserNotes(plugin.userNotes),
-      safetyReport:
-        metadata.safetyReport !== undefined
-          ? normalizePluginSafetyReport(metadata.safetyReport)
-          : normalizePluginSafetyReport(plugin.safetyReport),
+      isFavorite,
+      userTags,
+      userNotes,
+      safetyReport,
       updatedAt: nowMs(),
     };
-    const nextLibrary: PluginLibraryFile = {
-      ...library,
-      updatedAt: nowIso(),
-      plugins: library.plugins.map((entry) =>
-        entry.id === pluginId ? nextPlugin : entry,
-      ),
-    };
-    return this.write(nextLibrary);
+    owner.upsertPluginMetadata(nextPlugin);
+    return this.read();
   }
 }

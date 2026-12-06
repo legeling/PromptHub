@@ -191,6 +191,17 @@ export class SkillDB {
   protected hydrateSkill(skill: Skill): Skill {
     return skill;
   }
+
+  /**
+   * 列表投影阶段的轻量水合钩子：默认返回行元数据，由文件存储子类剥离正文且不打开磁盘文件。
+   *
+   * @param skill 数据库行转换后的 Skill 对象
+   * @returns 轻量元数据投影对象
+   * @throws {Error} 当子类校验归属路径不安全时抛出
+   */
+  protected hydrateSkillMetadata(skill: Skill): Skill {
+    return skill;
+  }
   protected hydrateVersion(version: SkillVersion): SkillVersion {
     return version;
   }
@@ -375,6 +386,20 @@ export class SkillDB {
     );
     const rows = stmt.all() as SkillRow[];
     return rows.map((row) => this.hydrateSkill(this.rowToSkill(row)));
+  }
+
+  /**
+   * 获取所有 Skill 的轻量元数据列表，避免列表查询阶段同步读取每个 Skill 的入口正文文件。
+   *
+   * @returns 按更新时间倒序排列的轻量 Skill 元数据数组
+   * @throws {Error} 当数据库查询失败或子类路径归属校验失败时抛出
+   */
+  getAllMetadata(): Skill[] {
+    const stmt = this.db.prepare(
+      "SELECT * FROM skills ORDER BY updated_at DESC",
+    );
+    const rows = stmt.all() as SkillRow[];
+    return rows.map((row) => this.hydrateSkillMetadata(this.rowToSkill(row)));
   }
 
   /**

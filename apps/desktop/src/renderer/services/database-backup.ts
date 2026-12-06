@@ -293,6 +293,10 @@ async function collectSkillData(includeFiles = true): Promise<{
   }
 
   skills.push(...allSkills);
+  const skillIndexById = new Map<string, number>();
+  for (let index = 0; index < skills.length; index += 1) {
+    skillIndexById.set(skills[index].id, index);
+  }
   if (includeFiles && allSkills.length && !skillApi.readFilesSnapshot) {
     throw new Error(
       "Lossless Skill snapshot API is unavailable; update the desktop client before backing up",
@@ -300,12 +304,34 @@ async function collectSkillData(includeFiles = true): Promise<{
   }
 
   await processBatched(allSkills, SKILL_CONCURRENCY, async (skill) => {
-    const [versionsResult, filesResult] = await Promise.allSettled([
-      skillApi.versionGetAll?.(skill.id),
-      includeFiles
-        ? skillApi.readFilesSnapshot?.(skill.id)
-        : Promise.resolve(undefined),
-    ]);
+    let filesPromise: Promise<SkillFileSnapshot[] | undefined> =
+      Promise.resolve(undefined);
+    if (includeFiles && skillApi.readFilesSnapshot) {
+      filesPromise = skillApi.readFilesSnapshot(skill.id);
+    }
+    let hydratedPromise: Promise<Skill | null | undefined> =
+      Promise.resolve(undefined);
+    if (
+      Boolean(skill.local_repo_path) &&
+      skill.content === undefined &&
+      skill.instructions === undefined &&
+      typeof skillApi.get === "function"
+    ) {
+      hydratedPromise = skillApi.get(skill.id);
+    }
+    const [versionsResult, filesResult, hydratedResult] =
+      await Promise.allSettled([
+        skillApi.versionGetAll?.(skill.id),
+        filesPromise,
+        hydratedPromise,
+      ]);
+
+    if (hydratedResult.status === "fulfilled" && hydratedResult.value) {
+      const targetIndex = skillIndexById.get(skill.id);
+      if (targetIndex !== undefined) {
+        skills[targetIndex] = hydratedResult.value;
+      }
+    }
 
     if (versionsResult.status === "fulfilled" && versionsResult.value) {
       skillVersions.push(...versionsResult.value);

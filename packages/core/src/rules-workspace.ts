@@ -69,11 +69,18 @@ export function createRulesWorkspaceService(
   function assertStorageAvailable(): void {
     deps.assertStorageAvailable?.();
   }
-  function getAllGlobalRuleTemplates(repository = getRuleDb()) {
+  function getAllGlobalRuleTemplates(
+    repository = getRuleDb(),
+    preloadedRecords?: RuleRecord[],
+  ) {
+    let allRecords = preloadedRecords;
+    if (!allRecords) {
+      allRecords = repository.getAll();
+    }
     return [
       ...Object.values(KNOWN_RULE_FILE_TEMPLATES),
       ...(deps.getExtraGlobalRuleTemplates?.() ?? []),
-      ...discoverClaudeScopedRules(deps, repository.getAll()),
+      ...discoverClaudeScopedRules(deps, allRecords),
     ];
   }
   function baseGlobalMeta(
@@ -176,28 +183,60 @@ export function createRulesWorkspaceService(
           )
     ).reverse();
   }
+  /**
+   * 检测目标规则文件与托管正文之间的同步状态，并在读取成功时附带目标正文供详情差异复用，
+   * 避免同一轮详情读取对目标文件执行二次同步读。
+   *
+   * @param meta 规则元数据
+   * @param managedContent 托管规则正文
+   * @returns 包含存在性、同步状态及可选目标正文的检测结果
+   * @throws 不抛出异常，目标读取异常归类为 `sync-error`
+   */
   function inspectRuleSyncState(
     meta: StoredRuleMeta,
     managedContent: string,
   ): RuleSyncInspection {
-    if (!meta.targetPath || !fs.existsSync(meta.targetPath))
+    if (!meta.targetPath || !fs.existsSync(meta.targetPath)) {
       return { exists: false, syncStatus: "target-missing" };
+    }
     try {
       const target = fs.readFileSync(meta.targetPath, "utf8");
+      let syncStatus: RuleSyncStatus = "out-of-sync";
+      if (target === managedContent) {
+        syncStatus = "synced";
+      }
       return {
         exists: true,
-        syncStatus: target === managedContent ? "synced" : "out-of-sync",
+        syncStatus,
+        targetContent: target,
       };
     } catch {
       return { exists: true, syncStatus: "sync-error" };
     }
   }
+
+  /**
+   * 校验目标同步状态并在状态变化时写回数据库。
+   * 当调用方已传入同轮查询出的记录且同步状态未变化时直接跳过冗余 `getById`；
+   * 一旦检测到外部修改导致状态变化，写回前重新按 ID 读取最新记录以保证并发安全。
+   *
+   * @param meta 规则元数据
+   * @param content 托管正文
+   * @param repository 规则数据库实例
+   * @param preloadedRecord 同轮查询已获取的规则记录（可选）
+   * @returns 同步状态检测结果（含已读目标正文）
+   * @throws {Error} 当存储不可用或数据库写入失败时抛出
+   */
   function updateSyncStatus(
     meta: StoredRuleMeta,
     content: string,
     repository = getRuleDb(),
+    preloadedRecord?: RuleRecord,
   ): RuleSyncInspection {
     const state = inspectRuleSyncState(meta, content);
+    if (preloadedRecord && preloadedRecord.syncStatus === state.syncStatus) {
+      return state;
+    }
     const current = repository.getById(meta.id);
     if (current && current.syncStatus !== state.syncStatus) {
       assertStorageAvailable();
@@ -233,9 +272,15 @@ export function createRulesWorkspaceService(
   function materializeGlobalRule(
     ruleId: KnownRuleFileId | CustomRuleFileId,
     repository = getRuleDb(),
+    preloadedRecord?: RuleRecord | null,
   ): RuleRecord {
     const base = baseGlobalMeta(ruleId);
-    const current = repository.getById(ruleId);
+    let current: RuleRecord | null;
+    if (preloadedRecord !== undefined) {
+      current = preloadedRecord;
+    } else {
+      current = repository.getById(ruleId);
+    }
     if (
       current &&
       !(
@@ -278,26 +323,63 @@ export function createRulesWorkspaceService(
   ): Promise<StoredRuleMeta | null> {
     return getRuleDb().getById(ruleId);
   }
-  async function resolveRuleMeta(ruleId: RuleFileId): Promise<StoredRuleMeta> {
+  async function resolveRuleMeta(ruleId: RuleFileId): Promise<RuleRecord> {
     if (!isProjectRuleFileId(ruleId)) return materializeGlobalRule(ruleId);
     const record = getRuleDb().getById(ruleId);
     if (!record) throw new Error(`Unknown rule file id: ${ruleId}`);
     return record;
   }
-  function readManaged(meta: StoredRuleMeta, repository = getRuleDb()): string {
+
+  /**
+   * 读取规则托管正文；当同轮查询已获得完整 `RuleRecord` 时直接复用，避免循环内重复 `getById`。
+   *
+   * @param meta 规则元数据
+   * @param repository 规则数据库实例
+   * @param preloadedRecord 同轮查询已获取的规则记录（可选）
+   * @returns 托管规则正文内容
+   * @throws {Error} 当规则不存在或正文读取失败时抛出
+   */
+  function readManaged(
+    meta: StoredRuleMeta,
+    repository = getRuleDb(),
+    preloadedRecord?: RuleRecord,
+  ): string {
+    if (preloadedRecord) {
+      return repository.readContent(preloadedRecord);
+    }
     const record = repository.getById(meta.id);
     if (!record) throw new Error(`Unknown rule file id: ${meta.id}`);
     return repository.readContent(record);
   }
+
+  /**
+   * 扫描全部全局与项目级规则描述符。
+   * 单轮仅执行一次 `repository.getAll()`，在全局模板与项目规则循环中复用该批元数据，
+   * 消除项目列表循环内的 `2N` 次 `getById` 与重复全表查询。
+   *
+   * @returns 规则描述符列表
+   * @throws {Error} 当规则库读取或写回同步状态失败时抛出
+   */
   async function scanRuleDescriptors(): Promise<RuleFileDescriptor[]> {
     const repository = getRuleDb();
+    const allRecords = repository.getAll();
+    const recordsById = new Map<RuleFileId, RuleRecord>();
+    for (const record of allRecords) {
+      recordsById.set(record.id, record);
+    }
     const result: RuleFileDescriptor[] = [];
-    for (const template of getAllGlobalRuleTemplates(repository)) {
-      const meta = materializeGlobalRule(template.id, repository);
+    for (const template of getAllGlobalRuleTemplates(repository, allRecords)) {
+      const existingRecord = recordsById.get(template.id) ?? null;
+      const meta = materializeGlobalRule(
+        template.id,
+        repository,
+        existingRecord,
+      );
       const state = updateSyncStatus(
         meta,
-        readManaged(meta, repository),
+        readManaged(meta, repository, meta),
         repository,
+        meta,
       );
       if (
         state.exists ||
@@ -306,31 +388,59 @@ export function createRulesWorkspaceService(
       )
         result.push(descriptor(meta, state));
     }
-    for (const meta of repository
-      .getAll()
-      .filter((record) => record.scope === "project"))
+    for (const meta of allRecords) {
+      if (meta.scope !== "project") {
+        continue;
+      }
       result.push(
         descriptor(
           meta,
-          updateSyncStatus(meta, readManaged(meta, repository), repository),
+          updateSyncStatus(
+            meta,
+            readManaged(meta, repository, meta),
+            repository,
+            meta,
+          ),
         ),
       );
+    }
     return result;
   }
+
+  /**
+   * 读取单条规则的详情、版本历史与同步差异，复用检测阶段已读的目标文件正文避免重复同步 IO。
+   *
+   * @param ruleId 规则 ID
+   * @returns 包含正文、版本历史与可选冲突目标正文的规则详情
+   * @throws {Error} 当规则不存在或托管正文读取失败时抛出
+   */
   async function readRuleContent(ruleId: RuleFileId): Promise<RuleFileContent> {
-    const meta = await resolveRuleMeta(ruleId);
-    const content = readManaged(meta);
-    const versions = getRuleDb().readVersions(ruleId);
-    const state = updateSyncStatus(meta, content);
+    const repository = getRuleDb();
+    let meta: RuleRecord;
+    if (!isProjectRuleFileId(ruleId)) {
+      meta = materializeGlobalRule(ruleId, repository);
+    } else {
+      const record = repository.getById(ruleId);
+      if (!record) throw new Error(`Unknown rule file id: ${ruleId}`);
+      meta = record;
+    }
+    const content = readManaged(meta, repository, meta);
+    const versions = repository.readVersions(ruleId);
+    const state = updateSyncStatus(meta, content, repository, meta);
+    let targetContent: string | undefined;
+    if (state.syncStatus === "out-of-sync") {
+      if (state.targetContent !== undefined) {
+        targetContent = state.targetContent;
+      } else {
+        targetContent = fs.readFileSync(meta.targetPath, "utf8");
+      }
+    }
     return {
       ...descriptor(meta, state),
       content,
       versions,
       managedExists: fs.existsSync(meta.managedPath),
-      targetContent:
-        state.syncStatus === "out-of-sync"
-          ? fs.readFileSync(meta.targetPath, "utf8")
-          : undefined,
+      targetContent,
     };
   }
   async function writeTargetRule(
