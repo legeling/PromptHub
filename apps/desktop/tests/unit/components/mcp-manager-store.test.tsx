@@ -775,7 +775,7 @@ describe("McpManager", () => {
       ).toBeInTheDocument();
       expect(screen.getAllByText("正在加载远程 MCP 目录...").length).toBe(2);
       expect(
-        screen.getByText(/官方 Model Context Protocol 注册表/),
+        screen.getByText(/官方 MCP 目录/),
       ).toBeInTheDocument();
       expect(
         screen.queryByText("Loading remote catalog..."),
