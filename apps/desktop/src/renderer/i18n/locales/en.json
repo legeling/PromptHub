@@ -5215,6 +5215,7 @@
     "sourceCache": "Cached",
     "sourceOffline": "Offline snapshot",
     "offlineBanner": "Showing offline curated picks. Online examples and community prompts are temporarily unavailable.",
+    "offlineEmptyBanner": "You are offline. Refresh once connected to load curated prompts.",
     "retryOnline": "Retry online",
     "emptyCatalogTitle": "No prompts in the store yet",
     "emptyCatalogHint": "Refresh once you are online to load curated prompts.",

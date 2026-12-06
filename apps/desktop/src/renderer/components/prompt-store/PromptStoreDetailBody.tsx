@@ -40,6 +40,21 @@ function getSafetyItemClass(severity: PromptSafetyWarning["severity"]): string {
 }
 
 /**
+ * 按安全预检严重级别映射图标色调类名。
+ *
+ * @param {PromptSafetyWarning["severity"]} severity 严重级别
+ * @returns {string} 图标类名
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function getSafetyIconClass(severity: PromptSafetyWarning["severity"]): string {
+  if (severity === "warning") {
+    return "mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600/80 dark:text-amber-400/80";
+  }
+
+  return "mt-0.5 h-3.5 w-3.5 shrink-0";
+}
+
+/**
  * 商店详情双栏内容区：左侧展示多模态媒体与元信息，右侧展示双语正文、变量列表与安全提示。
  *
  * @param {PromptStoreDetailBodyProps} props 详情内容属性
@@ -153,7 +168,7 @@ export function PromptStoreDetailBody({
               >
                 <ShieldAlertIcon
                   aria-hidden="true"
-                  className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                  className={getSafetyIconClass(warning.severity)}
                 />
                 <span>{warning.message}</span>
               </div>

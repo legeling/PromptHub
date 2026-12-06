@@ -24,7 +24,10 @@ import {
   normalizeMcpTrustLevel,
 } from "../ui/MarketTrustBadge";
 import { MarketUnreviewedBanner } from "../ui/MarketUnreviewedBanner";
-import { getMcpTemplateSourceLabel } from "./mcp-market-labels";
+import {
+  getMcpTemplateSourceLabel,
+  OFFICIAL_MCP_SOURCE_ID,
+} from "./mcp-market-labels";
 
 interface McpMarketDetailModalProps {
   installedServer?: McpServerConfig;
@@ -578,15 +581,22 @@ export function McpMarketDetailModal({
                   </div>
                   <div className="mt-2">
                     <MarketTrustBadge
-                      trust={normalizeMcpTrustLevel(template.source?.trustLevel)}
+                      trust={normalizeMcpTrustLevel(
+                        template.source?.trustLevel,
+                        template.source?.id === OFFICIAL_MCP_SOURCE_ID,
+                        template.source?.id,
+                      )}
                       sourceLabel={getMcpTemplateSourceLabel(template, null, t)}
                       size="md"
                       testId="mcp-detail-trust-badge"
                     />
                   </div>
                 </div>
-                {normalizeMcpTrustLevel(template.source?.trustLevel) ===
-                  "unreviewed" && (
+                {normalizeMcpTrustLevel(
+                  template.source?.trustLevel,
+                  template.source?.id === OFFICIAL_MCP_SOURCE_ID,
+                  template.source?.id,
+                ) === "unreviewed" && (
                   <MarketUnreviewedBanner
                     compact
                     className="mt-3"

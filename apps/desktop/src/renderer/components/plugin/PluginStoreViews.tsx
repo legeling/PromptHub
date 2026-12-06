@@ -38,7 +38,6 @@ import {
   getMarketSourceLabel,
   getPluginCategoryLabel,
   getPluginPolicyValueLabel,
-  shouldShowMarketTrustBadge,
 } from "./plugin-manager-utils";
 
 export function MarketCard({
@@ -140,17 +139,15 @@ export function MarketCard({
                 {getPluginCategoryLabel(activeEntry.category, t)}
               </span>
             ) : null}
-            {shouldShowMarketTrustBadge(activeEntry) ? (
-              <MarketTrustBadge
-                trust={normalizePluginTrustLevel(activeEntry.trustLevel)}
-                sourceLabel={getMarketSourceLabel(
-                  activeEntry.marketplaceId,
-                  activeEntry.source.label || activeEntry.marketplaceId,
-                  t,
-                )}
-                testId={`plugin-store-card-trust-${activeEntry.id}`}
-              />
-            ) : null}
+            <MarketTrustBadge
+              trust={normalizePluginTrustLevel(activeEntry.trustLevel)}
+              sourceLabel={getMarketSourceLabel(
+                activeEntry.marketplaceId,
+                activeEntry.source.label || activeEntry.marketplaceId,
+                t,
+              )}
+              testId={`plugin-store-card-trust-${activeEntry.id}`}
+            />
             {installed ? (
               <span className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-300">
                 {t("plugin.installed", "Installed")}
@@ -313,22 +310,27 @@ export function PluginStoreCatalog({
 
     return (
       <section
-        className="space-y-4"
+        className="space-y-3"
         data-testid="plugin-store-unreviewed-section"
       >
-        {renderSectionHeader(
-          unreviewedLabel,
-          partitionedAvailable.unreviewed.length,
-          "unreviewed",
-        )}
-        <MarketUnreviewedDisclosure
-          count={partitionedAvailable.unreviewed.length}
-          expanded={showUnreviewed}
-          onToggle={() => {
-            setShowUnreviewed((previous) => !previous);
-          }}
-          testId="plugin-store-unreviewed-toggle"
-        />
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <h2 className="text-sm font-bold uppercase tracking-wider text-foreground">
+              {unreviewedLabel}
+            </h2>
+            <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-bold text-muted-foreground">
+              {partitionedAvailable.unreviewed.length}
+            </span>
+          </div>
+          <MarketUnreviewedDisclosure
+            count={partitionedAvailable.unreviewed.length}
+            expanded={showUnreviewed}
+            onToggle={() => {
+              setShowUnreviewed((previous) => !previous);
+            }}
+            testId="plugin-store-unreviewed-toggle"
+          />
+        </div>
         {showUnreviewed && (
           <>
             <MarketUnreviewedBanner testId="plugin-store-unreviewed-banner" />

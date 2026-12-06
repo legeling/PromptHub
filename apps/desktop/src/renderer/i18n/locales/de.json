@@ -5175,6 +5175,7 @@
     "sourceCache": "Zwischengespeichert",
     "sourceOffline": "Offline-Stand",
     "offlineBanner": "Es werden kuratierte Offline-Inhalte angezeigt. Online-Beispiele und Community-Prompts sind derzeit nicht verfügbar.",
+    "offlineEmptyBanner": "Derzeit offline. Nach erneuter Verbindung aktualisieren, um kuratierte Vorlagen zu laden.",
     "retryOnline": "Online erneut laden",
     "emptyCatalogTitle": "Noch keine Prompts im Store",
     "emptyCatalogHint": "Aktualisiere, sobald du online bist, um kuratierte Prompts zu laden.",

@@ -6,6 +6,7 @@ import {
   RefreshCwIcon,
   XIcon,
 } from "lucide-react";
+import { Button } from "../ui/Button";
 import styles from "./McpAddressInstallCard.module.css";
 
 /**
@@ -92,23 +93,25 @@ export function McpAddressErrorState({
         </button>
       </div>
       <div className={styles.actionRow}>
-        <button
-          type="button"
+        <Button
+          variant="secondary"
+          size="sm"
           onClick={onRetry}
-          className={styles.secondaryButton}
+          className="rounded-lg font-medium"
         >
           <RefreshCwIcon aria-hidden="true" className="h-3.5 w-3.5" />
           {t("common.retry")}
-        </button>
+        </Button>
         {onOpenManualCreate && (
-          <button
-            type="button"
+          <Button
+            variant="primary"
+            size="sm"
             onClick={onOpenManualCreate}
-            className={styles.primaryButton}
+            className="rounded-lg"
           >
             <PlusIcon aria-hidden="true" className="h-3.5 w-3.5" />
             {t("mcp.addressInstall.manualCreateFallback")}
-          </button>
+          </Button>
         )}
       </div>
     </div>

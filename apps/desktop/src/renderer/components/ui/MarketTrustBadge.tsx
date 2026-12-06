@@ -6,11 +6,11 @@ import {
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
+import { MCP_OFFICIAL_MARKET_SOURCE_ID } from "@prompthub/shared/constants/mcp-market";
 import type { MarketTrustLevel } from "@prompthub/shared/types";
 
-import styles from "./MarketTrustBadge.module.css";
-
 const DEFAULT_BADGE_SIZE = "sm" as const;
+const MCP_UPSTREAM_REGISTRY_SOURCE_ID = "modelcontextprotocol";
 
 const TRUST_I18N_KEYS: Record<MarketTrustLevel, string> = {
   curated: "marketTrust.curated",
@@ -58,20 +58,33 @@ export function normalizePluginTrustLevel(
 /**
  * 将 MCP 市场来源或模板的信任字段归一化到四合一市场信任级别。
  *
+ * 仅 PromptHub 官方内置精选源映射为 `curated`；MCP Registry 等上游聚合注册表映射为 `upstream`；
+ * 社区或未审来源统一映射为 `unreviewed`。
+ *
  * @param {string | undefined} trustLevel MCP 来源信任字段
  * @param {boolean} isOfficialSource 是否命中官方内置 MCP 商店源
+ * @param {string | undefined} sourceId MCP 商店来源标识
  * @returns {MarketTrustLevel} 归一化后的四合一信任级别
  * @throws {Error} 本函数不主动抛出异常
  */
 export function normalizeMcpTrustLevel(
   trustLevel?: string,
   isOfficialSource = false,
+  sourceId?: string,
 ): MarketTrustLevel {
-  if (isOfficialSource || trustLevel === "official") {
+  if (trustLevel === "community" || trustLevel === "unreviewed") {
+    return "unreviewed";
+  }
+
+  if (isOfficialSource || sourceId === MCP_OFFICIAL_MARKET_SOURCE_ID) {
     return "curated";
   }
 
-  if (trustLevel === "verified") {
+  if (
+    sourceId === MCP_UPSTREAM_REGISTRY_SOURCE_ID ||
+    trustLevel === "official" ||
+    trustLevel === "verified"
+  ) {
     return "upstream";
   }
 
@@ -100,7 +113,7 @@ export function normalizeSkillStoreTrustLevel(
 }
 
 /**
- * 根据信任级别返回对应的 CSS Modules 语义类名。
+ * 根据信任级别返回与既有卡片徽章一致的无边框轻量色调类。
  *
  * @param {MarketTrustLevel} trust 信任级别
  * @returns {string} 对应样式类
@@ -108,14 +121,14 @@ export function normalizeSkillStoreTrustLevel(
  */
 function resolveTrustToneClass(trust: MarketTrustLevel): string {
   if (trust === "curated") {
-    return styles.curated;
+    return "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300";
   }
 
   if (trust === "upstream") {
-    return styles.upstream;
+    return "bg-blue-500/10 text-blue-700 dark:text-blue-300";
   }
 
-  return styles.unreviewed;
+  return "bg-amber-500/10 text-amber-700 dark:text-amber-300";
 }
 
 /**
@@ -130,9 +143,9 @@ function renderTrustIcon(
   trust: MarketTrustLevel,
   size: MarketTrustBadgeSize,
 ): ReactNode {
-  let iconClass = styles.icon;
+  let iconClass = "h-3 w-3 shrink-0";
   if (size === "md") {
-    iconClass = styles.iconMd;
+    iconClass = "h-3.5 w-3.5 shrink-0";
   }
 
   if (trust === "curated") {
@@ -161,7 +174,11 @@ function buildBadgeDisplayLabel(
   sourceLabel?: string,
 ): string {
   const trimmedSource = sourceLabel?.trim() ?? "";
-  if (trust === "upstream" && trimmedSource.length > 0 && trimmedSource !== baseLabel) {
+  if (
+    trust === "upstream" &&
+    trimmedSource.length > 0 &&
+    trimmedSource !== baseLabel
+  ) {
     return `${baseLabel} · ${trimmedSource}`;
   }
 
@@ -189,13 +206,18 @@ export function MarketTrustBadge({
   });
   const displayLabel = buildBadgeDisplayLabel(trust, baseLabel, sourceLabel);
 
-  let sizeClass = styles.sizeSm;
+  let sizeClass = "px-2 py-0.5 text-[10px]";
   if (size === "md") {
-    sizeClass = styles.sizeMd;
+    sizeClass = "px-2.5 py-1 text-xs";
   }
 
   const toneClass = resolveTrustToneClass(trust);
-  const combinedClass = [styles.badge, sizeClass, toneClass, className]
+  const combinedClass = [
+    "inline-flex max-w-full items-center gap-1 rounded-full font-medium leading-tight whitespace-nowrap",
+    sizeClass,
+    toneClass,
+    className,
+  ]
     .filter((item) => item.length > 0)
     .join(" ");
 
@@ -207,7 +229,7 @@ export function MarketTrustBadge({
       className={combinedClass}
     >
       {renderTrustIcon(trust, size)}
-      <span className={styles.label}>{displayLabel}</span>
+      <span className="truncate">{displayLabel}</span>
     </span>
   );
 }

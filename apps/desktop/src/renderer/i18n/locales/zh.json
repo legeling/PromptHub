@@ -5213,6 +5213,7 @@
     "sourceCache": "本地缓存",
     "sourceOffline": "离线快照",
     "offlineBanner": "当前显示离线精选内容，部分在线样例和社区模板暂不可用。",
+    "offlineEmptyBanner": "当前处于离线状态，联网刷新后会加载精选模板。",
     "retryOnline": "重新联网",
     "emptyCatalogTitle": "商店里还没有可用模板",
     "emptyCatalogHint": "联网刷新后会加载最新精选模板。",

@@ -13,7 +13,7 @@ import { getRegistrySkillSelectionId } from "./skill-store-identifiers";
 const STORE_GRID_GAP_PX = 12;
 const STORE_GRID_ROW_HEIGHT_PX = 118;
 const STORE_GRID_HEADER_HEIGHT_PX = 36;
-const STORE_GRID_BANNER_HEIGHT_PX = 76;
+const STORE_GRID_BANNER_HEIGHT_PX = 56;
 const STORE_GRID_BOTTOM_GUTTER_PX = 24;
 const STORE_CATALOG_VIRTUALIZE_THRESHOLD = 240;
 
@@ -49,6 +49,7 @@ interface SkillStoreCatalogProps {
   onQuickInstall: (skill: RegistrySkill, event: React.MouseEvent) => void;
   onSelectSkill: (sourceId: string) => void;
   onToggleBatchSelection: (skill: RegistrySkill) => void;
+  onUnreviewedExpandedChange?: (expanded: boolean) => void;
   recommended: RegistrySkill[];
   scrollRef: React.RefObject<HTMLDivElement>;
   selectedSourceIds: Set<string>;
@@ -231,7 +232,7 @@ function StaticCatalogSection({
   if (installed) {
     badgeClass = "bg-green-500/10 text-green-500";
   } else if (showUnreviewedBanner) {
-    badgeClass = "bg-amber-500/15 text-amber-700 dark:text-amber-300";
+    badgeClass = "bg-muted text-muted-foreground";
   }
 
   return (
@@ -292,23 +293,25 @@ function StaticSkillStoreCatalog(
       />
       {partitioned.unreviewed.length > 0 && (
         <section
-          className="space-y-4"
+          className="space-y-3"
           data-testid="skill-store-unreviewed-section"
         >
-          <div className="flex items-center gap-2">
-            <h3 className="text-sm font-bold uppercase tracking-wider text-foreground">
-              {props.unreviewedLabel}
-            </h3>
-            <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-700 dark:text-amber-300">
-              {partitioned.unreviewed.length}
-            </span>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <h3 className="text-sm font-bold uppercase tracking-wider text-foreground">
+                {props.unreviewedLabel}
+              </h3>
+              <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-bold text-muted-foreground">
+                {partitioned.unreviewed.length}
+              </span>
+            </div>
+            <MarketUnreviewedDisclosure
+              count={partitioned.unreviewed.length}
+              expanded={props.showUnreviewed}
+              onToggle={props.onToggleUnreviewed}
+              testId="skill-store-unreviewed-toggle"
+            />
           </div>
-          <MarketUnreviewedDisclosure
-            count={partitioned.unreviewed.length}
-            expanded={props.showUnreviewed}
-            onToggle={props.onToggleUnreviewed}
-            testId="skill-store-unreviewed-toggle"
-          />
           {props.showUnreviewed && (
             <>
               <MarketUnreviewedBanner testId="skill-store-unreviewed-banner" />
@@ -359,7 +362,7 @@ function VirtualSectionHeader({
   if (row.tone === "installed") {
     badgeClass = "bg-green-500/10 text-green-500";
   } else if (row.tone === "unreviewed") {
-    badgeClass = "bg-amber-500/15 text-amber-700 dark:text-amber-300";
+    badgeClass = "bg-muted text-muted-foreground";
   }
 
   return (
@@ -500,6 +503,10 @@ function SkillStoreCatalogView(props: SkillStoreCatalogProps) {
   useEffect(() => {
     setShowUnreviewed(false);
   }, [props.storeLabel, props.storeTone]);
+
+  useEffect(() => {
+    props.onUnreviewedExpandedChange?.(showUnreviewed);
+  }, [props.onUnreviewedExpandedChange, showUnreviewed]);
 
   const handleToggleUnreviewed = () => {
     setShowUnreviewed((previous) => !previous);

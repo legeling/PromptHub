@@ -10,6 +10,7 @@ import { useTranslation } from "react-i18next";
 
 import type { PromptStoreEntrySummary } from "@prompthub/shared/types";
 
+import { Button } from "../ui/Button";
 import {
   MarketUnreviewedBanner,
   MarketUnreviewedDisclosure,
@@ -84,12 +85,13 @@ export function PromptStoreView(): JSX.Element {
       <div className={styles.stateBox} data-testid="prompt-store-error">
         <AlertCircleIcon aria-hidden="true" className="h-9 w-9 text-destructive" />
         <h3 className={styles.stateTitle}>{controller.loadError}</h3>
-        <button
-          type="button"
+        <Button
+          variant="secondary"
+          size="sm"
           onClick={() => {
             void controller.refreshCatalog();
           }}
-          className={styles.stateAction}
+          className="mt-2 rounded-lg font-medium"
         >
           <RefreshCwIcon aria-hidden="true" className="h-3.5 w-3.5" />
           <span>
@@ -97,7 +99,7 @@ export function PromptStoreView(): JSX.Element {
               defaultValue: "Retry",
             })}
           </span>
-        </button>
+        </Button>
       </div>
     );
   } else if (controller.items.length === 0) {
@@ -123,24 +125,26 @@ export function PromptStoreView(): JSX.Element {
         <h3 className={styles.stateTitle}>{emptyTitle}</h3>
         <p className={styles.stateHint}>{emptyHint}</p>
         {controller.hasActiveFilters && (
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="sm"
             data-testid="prompt-store-clear-filters"
             onClick={controller.clearFilters}
-            className={styles.stateAction}
+            className="mt-2 rounded-lg font-medium"
           >
             {t("promptStore.clearFilters", {
               defaultValue: "Clear filters",
             })}
-          </button>
+          </Button>
         )}
         {!controller.hasActiveFilters && (
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="sm"
             onClick={() => {
               void controller.refreshCatalog();
             }}
-            className={styles.stateAction}
+            className="mt-2 rounded-lg font-medium"
           >
             <RefreshCwIcon aria-hidden="true" className="h-3.5 w-3.5" />
             <span>
@@ -148,7 +152,7 @@ export function PromptStoreView(): JSX.Element {
                 defaultValue: "Refresh",
               })}
             </span>
-          </button>
+          </Button>
         )}
       </div>
     );
@@ -188,22 +192,24 @@ export function PromptStoreView(): JSX.Element {
             className={styles.section}
             data-testid="prompt-store-unreviewed-section"
           >
-            <div className={styles.sectionHeader}>
-              <h3 className={styles.sectionTitle}>
-                {t("marketTrust.unreviewedSectionTitle", {
-                  defaultValue: "Community Unreviewed",
-                })}
-              </h3>
-              <span className={styles.sectionCountUnreviewed}>
-                {unreviewedItems.length}
-              </span>
+            <div className={styles.sectionHeaderRow}>
+              <div className={styles.sectionHeader}>
+                <h3 className={styles.sectionTitle}>
+                  {t("marketTrust.unreviewedSectionTitle", {
+                    defaultValue: "Community Unreviewed",
+                  })}
+                </h3>
+                <span className={styles.sectionCountUnreviewed}>
+                  {unreviewedItems.length}
+                </span>
+              </div>
+              <MarketUnreviewedDisclosure
+                count={unreviewedItems.length}
+                expanded={controller.showUnreviewed}
+                onToggle={controller.toggleShowUnreviewed}
+                testId="prompt-store-unreviewed-toggle"
+              />
             </div>
-            <MarketUnreviewedDisclosure
-              count={unreviewedItems.length}
-              expanded={controller.showUnreviewed}
-              onToggle={controller.toggleShowUnreviewed}
-              testId="prompt-store-unreviewed-toggle"
-            />
             {controller.showUnreviewed && (
               <>
                 <MarketUnreviewedBanner testId="prompt-store-unreviewed-banner" />

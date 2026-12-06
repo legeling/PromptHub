@@ -20,6 +20,7 @@ import { normalizeSkillsShFilterKey } from "../../services/skills-sh-store";
 import { useSkillStore } from "../../stores/skill.store";
 import { useSettingsStore } from "../../stores/settings.store";
 import { useToast } from "../ui/Toast";
+import { normalizeSkillStoreTrustLevel } from "../ui/MarketTrustBadge";
 import type { RegistrySkill, SkillStoreSource } from "@prompthub/shared/types";
 import {
   formatSkillInstallError,
@@ -141,8 +142,13 @@ export function SkillStore() {
   >(new Set());
   const [batchRemoveConfirmOpen, setBatchRemoveConfirmOpen] = useState(false);
   const [batchUpdateConfirmOpen, setBatchUpdateConfirmOpen] = useState(false);
+  const [isUnreviewedExpanded, setIsUnreviewedExpanded] = useState(false);
   const [runningBatchOperation, setRunningBatchOperation] =
     useState<StoreBatchOperation | null>(null);
+
+  useEffect(() => {
+    setIsUnreviewedExpanded(false);
+  }, [selectedStoreSourceId]);
   const [editingCustomSourceId, setEditingCustomSourceId] = useState<
     string | null
   >(null);
@@ -876,23 +882,29 @@ export function SkillStore() {
     selectedStoreResultTotal && selectedStoreLoadedCount > 0
       ? `${selectedStoreLoadedCount} / ${selectedStoreResultTotal}`
       : null;
+  let selectedStoreTone: "official" | "community" | "git" | "local" = "git";
+  if (selectedStoreSourceId === "community") {
+    selectedStoreTone = "community";
+  } else if (
+    selectedStoreSourceId === "claude-code" ||
+    selectedStoreSourceId === "openai-codex" ||
+    selectedStoreSourceId === "prompthub-cloud"
+  ) {
+    selectedStoreTone = "official";
+  } else if (selectedCustomSource?.type === "local-dir") {
+    selectedStoreTone = "local";
+  }
+  const isCollapsedUnreviewedOnlyStore =
+    normalizeSkillStoreTrustLevel(selectedStoreTone) === "unreviewed" &&
+    installed.length === 0 &&
+    !isUnreviewedExpanded;
   const showStoreContinuation =
     sourceMeta.showCatalog &&
+    !isCollapsedUnreviewedOnlyStore &&
     Boolean(visibleRemoteEntry?.pageSize) &&
     (canLoadNextStorePage ||
       Boolean(selectedStoreLoadedCount) ||
       isLoadingMoreSelectedSource);
-  const selectedStoreTone =
-    selectedStoreSourceId === "community"
-      ? "community"
-      : selectedStoreSourceId === "claude-code" ||
-          selectedStoreSourceId === "openai-codex"
-        ? "official"
-        : selectedStoreSourceId === "prompthub-cloud"
-          ? "official"
-          : selectedCustomSource?.type === "local-dir"
-            ? "local"
-            : "git";
   const isSelectedSkillsShEntryStale =
     selectedStoreSourceId === "community" &&
     Boolean(selectedRemoteEntry) &&
@@ -1176,6 +1188,7 @@ export function SkillStore() {
                 onQuickInstall={handleQuickInstall}
                 onSelectSkill={selectRegistrySkill}
                 onToggleBatchSelection={handleToggleBatchSelection}
+                onUnreviewedExpandedChange={setIsUnreviewedExpanded}
                 recommended={recommended}
                 scrollRef={storeScrollRef}
                 selectedSourceIds={selectedStoreSkillIds}

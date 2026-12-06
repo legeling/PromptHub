@@ -3,7 +3,7 @@
   align-items: center;
   gap: 0.375rem;
   border-radius: 9999px;
-  border: 1px solid var(--border);
+  border: 1px solid hsl(var(--border));
   padding: 0.25rem 0.625rem;
   font-size: 0.75rem;
   font-weight: 600;
@@ -47,8 +47,7 @@
 }
 
 .pausedCard {
-  opacity: 0.8;
-  border-style: dashed;
+  opacity: 0.78;
 }
 
 .pausedIcons {
@@ -61,9 +60,9 @@
   align-items: center;
   gap: 0.25rem;
   border-radius: 0.5rem;
-  border: 1px dashed var(--border);
-  background: var(--muted);
-  color: var(--muted-foreground);
+  border: 1px solid hsl(var(--border));
+  background: hsl(var(--muted));
+  color: hsl(var(--muted-foreground));
   padding: 0.25rem 0.5rem;
   font-size: 0.6875rem;
   line-height: 1.35;
@@ -75,14 +74,9 @@
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
-  border-bottom: 1px dashed rgba(245, 158, 11, 0.4);
-  background: rgba(245, 158, 11, 0.1);
+  border-bottom: 1px solid hsl(var(--border));
+  background: hsl(var(--card));
   padding: 0.625rem 1.5rem;
-  font-size: 0.8125rem;
-  color: #92400e;
-}
-
-:global(.dark) .pausedBanner {
-  background: rgba(245, 158, 11, 0.14);
-  color: #fcd34d;
+  font-size: 0.75rem;
+  color: hsl(var(--muted-foreground));
 }

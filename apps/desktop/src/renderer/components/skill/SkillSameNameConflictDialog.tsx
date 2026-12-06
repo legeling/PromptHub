@@ -5,6 +5,7 @@ import type {
   SkillSameNameConflictDecision,
   SkillSameNameConflictInfo,
 } from "@prompthub/shared/types";
+import { Checkbox } from "../ui/Checkbox";
 import { Modal } from "../ui/Modal";
 import { PlatformIcon } from "../ui/PlatformIcon";
 import { sanitizeMcpUiError } from "../mcp/mcp-address-utils";
@@ -227,21 +228,14 @@ export function SkillSameNameConflictDialog({
             />
 
             {remaining.length > 1 && (
-              <label className={styles.batchCheckbox}>
-                <input
-                  type="checkbox"
-                  checked={applyToRemaining}
-                  disabled={isSubmitting}
-                  onChange={(event) => {
-                    setApplyToRemaining(event.target.checked);
-                  }}
-                />
-                <span>
-                  {t("skill.sameNameConflict.applyToRemaining", {
-                    count: remaining.length,
-                  })}
-                </span>
-              </label>
+              <Checkbox
+                checked={applyToRemaining}
+                disabled={isSubmitting}
+                onChange={setApplyToRemaining}
+                label={t("skill.sameNameConflict.applyToRemaining", {
+                  count: remaining.length,
+                })}
+              />
             )}
           </>
         )}

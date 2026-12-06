@@ -1,8 +1,8 @@
 .card {
   margin: 0.75rem 1.5rem 0;
   border-radius: 1rem;
-  border: 1px solid var(--border);
-  background: var(--card);
+  border: 1px solid hsl(var(--border));
+  background: hsl(var(--card));
   padding: 1rem 1.125rem;
   box-shadow: 0 6px 20px -12px rgba(15, 23, 42, 0.25);
 }
@@ -32,8 +32,8 @@
   align-items: center;
   gap: 0.25rem;
   border-radius: 9999px;
-  background: color-mix(in srgb, var(--primary) 12%, transparent);
-  color: var(--primary);
+  background: hsl(var(--primary) / 0.12);
+  color: hsl(var(--primary));
   padding: 0.125rem 0.5rem;
   font-size: 0.6875rem;
   font-weight: 600;
@@ -43,8 +43,8 @@
   display: inline-flex;
   align-items: center;
   border-radius: 9999px;
-  background: var(--muted);
-  color: var(--muted-foreground);
+  background: hsl(var(--muted));
+  color: hsl(var(--muted-foreground));
   padding: 0.125rem 0.5rem;
   font-size: 0.6875rem;
   font-weight: 500;
@@ -53,7 +53,7 @@
 .title {
   font-size: 0.9375rem;
   font-weight: 600;
-  color: var(--foreground);
+  color: hsl(var(--foreground));
   margin: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -64,7 +64,7 @@
   margin: 0.25rem 0 0;
   font-size: 0.75rem;
   line-height: 1.5;
-  color: var(--muted-foreground);
+  color: hsl(var(--muted-foreground));
 }
 
 .closeButton {
@@ -76,14 +76,14 @@
   border-radius: 0.5rem;
   border: none;
   background: transparent;
-  color: var(--muted-foreground);
+  color: hsl(var(--muted-foreground));
   cursor: pointer;
   flex-shrink: 0;
 }
 
 .closeButton:hover {
-  background: var(--muted);
-  color: var(--foreground);
+  background: hsl(var(--muted));
+  color: hsl(var(--foreground));
 }
 
 .skeletonWrap {
@@ -98,13 +98,13 @@
   gap: 0.5rem;
   font-size: 0.8125rem;
   font-weight: 500;
-  color: var(--foreground);
+  color: hsl(var(--foreground));
 }
 
 .skeletonLine {
   height: 0.75rem;
   border-radius: 0.375rem;
-  background: var(--muted);
+  background: hsl(var(--muted));
   animation: pulse 1.4s ease-in-out infinite;
 }
 
@@ -119,24 +119,24 @@
 .section {
   margin-top: 0.875rem;
   padding-top: 0.75rem;
-  border-top: 1px solid var(--border);
+  border-top: 1px solid hsl(var(--border));
 }
 
 .sectionLabel {
   font-size: 0.75rem;
   font-weight: 600;
-  color: var(--foreground);
+  color: hsl(var(--foreground));
   margin-bottom: 0.5rem;
 }
 
 .commandBox {
   border-radius: 0.625rem;
-  border: 1px solid var(--border);
-  background: var(--background);
+  border: 1px solid hsl(var(--border));
+  background: hsl(var(--background));
   padding: 0.5rem 0.75rem;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 0.75rem;
-  color: var(--foreground);
+  color: hsl(var(--foreground));
   overflow-x: auto;
   white-space: pre-wrap;
   word-break: break-all;
@@ -155,11 +155,11 @@
   align-items: center;
   gap: 0.25rem;
   border-radius: 9999px;
-  border: 1px solid var(--border);
-  background: var(--background);
+  border: 1px solid hsl(var(--border));
+  background: hsl(var(--background));
   padding: 0.125rem 0.5rem;
   font-size: 0.6875rem;
-  color: var(--muted-foreground);
+  color: hsl(var(--muted-foreground));
 }
 
 .warningList {
@@ -174,16 +174,11 @@
   align-items: flex-start;
   gap: 0.375rem;
   border-radius: 0.5rem;
-  border: 1px solid rgba(245, 158, 11, 0.35);
-  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid hsl(var(--border));
+  background: hsl(var(--muted) / 0.5);
   padding: 0.375rem 0.625rem;
   font-size: 0.75rem;
-  color: #92400e;
-}
-
-:global(.dark) .warningItem {
-  color: #fcd34d;
-  background: rgba(245, 158, 11, 0.16);
+  color: hsl(var(--muted-foreground));
 }
 
 .envGrid {
@@ -204,7 +199,7 @@
   gap: 0.375rem;
   font-size: 0.75rem;
   font-weight: 600;
-  color: var(--foreground);
+  color: hsl(var(--foreground));
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
@@ -212,7 +207,7 @@
   width: 0.375rem;
   height: 0.375rem;
   border-radius: 9999px;
-  background: var(--destructive);
+  background: hsl(var(--destructive));
   flex-shrink: 0;
 }
 
@@ -226,9 +221,9 @@
   width: 100%;
   height: 2.125rem;
   border-radius: 0.5rem;
-  border: 1px solid var(--border);
-  background: var(--background);
-  color: var(--foreground);
+  border: 1px solid hsl(var(--border));
+  background: hsl(var(--background));
+  color: hsl(var(--foreground));
   padding: 0 2rem 0 0.625rem;
   font-size: 0.75rem;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
@@ -236,11 +231,11 @@
 }
 
 .envInput:focus {
-  border-color: var(--primary);
+  border-color: hsl(var(--primary));
 }
 
 .envInputInvalid {
-  border-color: var(--destructive);
+  border-color: hsl(var(--destructive));
 }
 
 .secretToggle {
@@ -254,38 +249,29 @@
   border-radius: 0.375rem;
   border: none;
   background: transparent;
-  color: var(--muted-foreground);
+  color: hsl(var(--muted-foreground));
   cursor: pointer;
 }
 
 .secretToggle:hover {
-  background: var(--muted);
-  color: var(--foreground);
+  background: hsl(var(--muted));
+  color: hsl(var(--foreground));
 }
 
 .envHint {
   font-size: 0.6875rem;
-  color: var(--muted-foreground);
+  color: hsl(var(--muted-foreground));
 }
 
 .footer {
   margin-top: 0.875rem;
   padding-top: 0.75rem;
-  border-top: 1px solid var(--border);
+  border-top: 1px solid hsl(var(--border));
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
-}
-
-.checkboxLabel {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.5rem;
-  font-size: 0.75rem;
-  color: var(--foreground);
-  cursor: pointer;
 }
 
 .actionRow {
@@ -294,54 +280,15 @@
   gap: 0.5rem;
 }
 
-.primaryButton {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.375rem;
-  height: 2.125rem;
-  border-radius: 0.625rem;
-  border: none;
-  background: var(--primary);
-  color: var(--primary-foreground);
-  padding: 0 0.875rem;
-  font-size: 0.75rem;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.primaryButton:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-
-.secondaryButton {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.375rem;
-  height: 2.125rem;
-  border-radius: 0.625rem;
-  border: 1px solid var(--border);
-  background: var(--background);
-  color: var(--foreground);
-  padding: 0 0.75rem;
-  font-size: 0.75rem;
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.secondaryButton:hover {
-  background: var(--muted);
-}
-
 .errorBox {
   display: flex;
   flex-direction: column;
   gap: 0.625rem;
   border-radius: 0.75rem;
-  border: 1px solid color-mix(in srgb, var(--destructive) 35%, transparent);
-  background: color-mix(in srgb, var(--destructive) 10%, transparent);
+  border: 1px solid hsl(var(--destructive) / 0.35);
+  background: hsl(var(--destructive) / 0.1);
   padding: 0.75rem;
-  color: var(--destructive);
+  color: hsl(var(--destructive));
   font-size: 0.75rem;
 }
 

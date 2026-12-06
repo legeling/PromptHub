@@ -192,6 +192,7 @@ export function McpMarketView({
       const trust = normalizeMcpTrustLevel(
         template.source?.trustLevel ?? selectedSource?.trustLevel,
         isOfficialSource,
+        template.source?.id ?? selectedSource?.id,
       );
       if (trust === "unreviewed") {
         unreviewed.push(template);
@@ -203,7 +204,12 @@ export function McpMarketView({
       trusted,
       unreviewed,
     };
-  }, [isOfficialSource, selectedSource?.trustLevel, visibleTemplates]);
+  }, [
+    isOfficialSource,
+    selectedSource?.id,
+    selectedSource?.trustLevel,
+    visibleTemplates,
+  ]);
   useLayoutEffect(() => {
     const container = scrollContainerRef.current;
     if (!container || !scrollPosition) return;
@@ -307,6 +313,7 @@ export function McpMarketView({
     const trust = normalizeMcpTrustLevel(
       template.source?.trustLevel ?? selectedSource?.trustLevel,
       isOfficialSource,
+      template.source?.id ?? selectedSource?.id,
     );
     const sourceLabel = getMcpTemplateSourceLabel(template, selectedSource, t);
 
@@ -429,7 +436,10 @@ export function McpMarketView({
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          <form onSubmit={submitSearch} className="relative w-80 max-w-[38vw]">
+          <form
+            onSubmit={submitSearch}
+            className="relative w-96 min-w-[21rem] max-w-[46vw]"
+          >
             <SearchIcon className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
             <input
               value={searchDraft}
@@ -439,7 +449,7 @@ export function McpMarketView({
                 "Search MCP or paste GitHub / PyPI / npm URL",
               )}
               aria-label={t("mcp.searchStore", "Search MCP servers...")}
-              className="h-9 w-full rounded-xl border border-border bg-background/60 pl-9 pr-9 text-sm outline-none transition focus:border-primary/50 focus:ring-2 focus:ring-primary/10"
+              className="h-9 w-full rounded-xl border border-border bg-background/60 pl-9 pr-9 text-xs outline-none transition focus:border-primary/50 focus:ring-2 focus:ring-primary/10"
             />
             {searchDraft ? (
               <button
@@ -512,27 +522,29 @@ export function McpMarketView({
 
             {partitionedTemplates.unreviewed.length > 0 && (
               <section
-                className="space-y-4"
+                className="space-y-3"
                 data-testid="mcp-store-unreviewed-section"
               >
-                <div className="flex items-center gap-2">
-                  <h3 className="text-sm font-bold uppercase tracking-wider text-foreground">
-                    {t("marketTrust.unreviewedSectionTitle", {
-                      defaultValue: "Community Unreviewed",
-                    })}
-                  </h3>
-                  <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-700 dark:text-amber-300">
-                    {partitionedTemplates.unreviewed.length}
-                  </span>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-sm font-bold uppercase tracking-wider text-foreground">
+                      {t("marketTrust.unreviewedSectionTitle", {
+                        defaultValue: "Community Unreviewed",
+                      })}
+                    </h3>
+                    <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-bold text-muted-foreground">
+                      {partitionedTemplates.unreviewed.length}
+                    </span>
+                  </div>
+                  <MarketUnreviewedDisclosure
+                    count={partitionedTemplates.unreviewed.length}
+                    expanded={showUnreviewed}
+                    onToggle={() => {
+                      setShowUnreviewed((previous) => !previous);
+                    }}
+                    testId="mcp-store-unreviewed-toggle"
+                  />
                 </div>
-                <MarketUnreviewedDisclosure
-                  count={partitionedTemplates.unreviewed.length}
-                  expanded={showUnreviewed}
-                  onToggle={() => {
-                    setShowUnreviewed((previous) => !previous);
-                  }}
-                  testId="mcp-store-unreviewed-toggle"
-                />
                 {showUnreviewed && (
                   <>
                     <MarketUnreviewedBanner testId="mcp-store-unreviewed-banner" />

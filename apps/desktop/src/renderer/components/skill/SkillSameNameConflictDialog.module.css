@@ -11,8 +11,8 @@
   justify-content: space-between;
   gap: 0.75rem;
   border-radius: 0.75rem;
-  border: 1px solid var(--border);
-  background: var(--muted);
+  border: 1px solid hsl(var(--border));
+  background: hsl(var(--muted));
   padding: 0.625rem 0.875rem;
 }
 
@@ -26,12 +26,12 @@
 .targetName {
   font-size: 0.875rem;
   font-weight: 600;
-  color: var(--foreground);
+  color: hsl(var(--foreground));
 }
 
 .targetSkill {
   font-size: 0.75rem;
-  color: var(--muted-foreground);
+  color: hsl(var(--muted-foreground));
 }
 
 .switcherRow {
@@ -46,9 +46,9 @@
   align-items: center;
   gap: 0.375rem;
   border-radius: 9999px;
-  border: 1px solid var(--border);
-  background: var(--background);
-  color: var(--muted-foreground);
+  border: 1px solid hsl(var(--border));
+  background: hsl(var(--background));
+  color: hsl(var(--muted-foreground));
   padding: 0.25rem 0.625rem;
   font-size: 0.75rem;
   font-weight: 500;
@@ -56,9 +56,9 @@
 }
 
 .switcherTabActive {
-  border-color: var(--primary);
-  background: color-mix(in srgb, var(--primary) 12%, transparent);
-  color: var(--primary);
+  border-color: hsl(var(--primary));
+  background: hsl(var(--primary) / 0.12);
+  color: hsl(var(--primary));
   font-weight: 600;
 }
 
@@ -73,19 +73,19 @@
   flex-direction: column;
   gap: 0.625rem;
   border-radius: 0.875rem;
-  border: 1px solid var(--border);
-  background: var(--card);
+  border: 1px solid hsl(var(--border));
+  background: hsl(var(--card));
   padding: 0.875rem 1rem;
 }
 
 .variantCardLibrary {
-  border-color: color-mix(in srgb, var(--primary) 40%, var(--border));
+  border-color: hsl(var(--primary) / 0.4);
 }
 
 .variantTitle {
   font-size: 0.8125rem;
   font-weight: 700;
-  color: var(--foreground);
+  color: hsl(var(--foreground));
 }
 
 .metaList {
@@ -93,7 +93,7 @@
   flex-direction: column;
   gap: 0.25rem;
   font-size: 0.75rem;
-  color: var(--muted-foreground);
+  color: hsl(var(--muted-foreground));
 }
 
 .metaPath {
@@ -106,41 +106,32 @@
 
 .excerptBox {
   border-radius: 0.625rem;
-  border: 1px solid var(--border);
-  background: var(--background);
+  border: 1px solid hsl(var(--border));
+  background: hsl(var(--background));
   padding: 0.625rem 0.75rem;
   font-size: 0.75rem;
   line-height: 1.5;
-  color: var(--foreground);
+  color: hsl(var(--foreground));
   max-height: 7.5rem;
   overflow-y: auto;
   white-space: pre-wrap;
   word-break: break-word;
 }
 
-.batchCheckbox {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.5rem;
-  font-size: 0.75rem;
-  color: var(--foreground);
-  cursor: pointer;
-}
-
 .errorBanner {
   border-radius: 0.625rem;
-  border: 1px solid color-mix(in srgb, var(--destructive) 35%, transparent);
-  background: color-mix(in srgb, var(--destructive) 10%, transparent);
+  border: 1px solid hsl(var(--destructive) / 0.35);
+  background: hsl(var(--destructive) / 0.1);
   padding: 0.625rem 0.75rem;
   font-size: 0.75rem;
-  color: var(--destructive);
+  color: hsl(var(--destructive));
 }
 
 .actionsGrid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
   gap: 0.75rem;
-  border-top: 1px solid var(--border);
+  border-top: 1px solid hsl(var(--border));
   padding-top: 0.875rem;
 }
 
@@ -162,19 +153,19 @@
 }
 
 .keepAgentButton {
-  border: 1px solid var(--border);
-  background: var(--background);
-  color: var(--foreground);
+  border: 1px solid hsl(var(--border));
+  background: hsl(var(--background));
+  color: hsl(var(--foreground));
 }
 
 .keepAgentButton:hover:not(:disabled) {
-  background: var(--muted);
+  background: hsl(var(--muted));
 }
 
 .useLibraryButton {
-  border: 1px solid var(--primary);
-  background: var(--primary);
-  color: var(--primary-foreground);
+  border: 1px solid hsl(var(--primary));
+  background: hsl(var(--primary));
+  color: hsl(var(--primary-foreground));
 }
 
 .decisionLabel {

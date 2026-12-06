@@ -11,11 +11,16 @@ import type {
 
 import { McpMarketDetailModal } from "../../../src/renderer/components/mcp/McpMarketDetailModal";
 import { McpMarketView } from "../../../src/renderer/components/mcp/McpMarketView";
+import { OFFICIAL_MCP_SOURCE_ID } from "../../../src/renderer/components/mcp/mcp-market-labels";
 import {
   PluginStoreCatalog,
   PluginStoreDetailModal,
 } from "../../../src/renderer/components/plugin/PluginStoreViews";
+import { SkillStore } from "../../../src/renderer/components/skill/SkillStore";
 import { SkillStoreCatalog } from "../../../src/renderer/components/skill/SkillStoreCatalog";
+import { ToastProvider } from "../../../src/renderer/components/ui/Toast";
+import { useSettingsStore } from "../../../src/renderer/stores/settings.store";
+import { useSkillStore } from "../../../src/renderer/stores/skill.store";
 import de from "../../../src/renderer/i18n/locales/de.json";
 import en from "../../../src/renderer/i18n/locales/en.json";
 import es from "../../../src/renderer/i18n/locales/es.json";
@@ -24,6 +29,7 @@ import ja from "../../../src/renderer/i18n/locales/ja.json";
 import zhTW from "../../../src/renderer/i18n/locales/zh-TW.json";
 import zh from "../../../src/renderer/i18n/locales/zh.json";
 import { renderWithI18n } from "../../helpers/i18n";
+import { installWindowMocks } from "../../helpers/window";
 
 const ALL_LOCALES: Record<string, Record<string, unknown>> = {
   de,
@@ -50,19 +56,35 @@ const COMMUNITY_SKILL: RegistrySkill = {
   content: "# Lint",
 };
 
-const OFFICIAL_MCP_TEMPLATE: McpMarketTemplate = {
-  id: "official-fs",
-  name: "filesystem",
-  displayName: "Filesystem MCP",
-  description: "Official file access",
+const MCP_REGISTRY_TEMPLATE: McpMarketTemplate = {
+  id: "registry-compare",
+  name: "compare",
+  displayName: "Compare MCP",
+  description: "Upstream MCP Registry community server",
   transport: "stdio",
   command: "npx",
-  args: ["-y", "@modelcontextprotocol/server-filesystem"],
+  args: ["-y", "compare-mcp"],
+  tags: ["compare"],
+  source: {
+    id: "modelcontextprotocol",
+    label: "MCP Registry",
+    trustLevel: "official",
+  },
+};
+
+const PROMPTHUB_OFFICIAL_MCP_TEMPLATE: McpMarketTemplate = {
+  id: "prompthub-curated-fs",
+  name: "prompthub-fs",
+  displayName: "PromptHub Curated FS",
+  description: "Curated official MCP",
+  transport: "stdio",
+  command: "npx",
+  args: ["-y", "@prompthub/fs-mcp"],
   tags: ["files"],
   source: {
-    id: "mcp-registry",
-    label: "MCP Registry",
-    trustLevel: "verified",
+    id: OFFICIAL_MCP_SOURCE_ID,
+    label: "Official Store",
+    trustLevel: "official",
   },
 };
 
@@ -84,10 +106,16 @@ const COMMUNITY_MCP_TEMPLATE: McpMarketTemplate = {
 
 const MCP_SOURCES: McpMarketSource[] = [
   {
-    id: "mcp-registry",
+    id: "modelcontextprotocol",
     label: "MCP Registry",
     url: "https://registry.modelcontextprotocol.io",
-    trustLevel: "verified",
+    trustLevel: "official",
+  },
+  {
+    id: OFFICIAL_MCP_SOURCE_ID,
+    label: "Official Store",
+    url: "https://prompthub.local/official",
+    trustLevel: "official",
   },
 ];
 
@@ -101,6 +129,19 @@ const CURATED_PLUGIN: PluginMarketEntry = {
   source: {
     kind: "market",
     label: "Official Store",
+  },
+};
+
+const CODEX_OFFICIAL_PLUGIN: PluginMarketEntry = {
+  id: "plugin-codex-linear",
+  marketplaceId: "openai-curated",
+  name: "linear",
+  displayName: "Linear Codex Plugin",
+  description: "Official Codex plugin",
+  trustLevel: "official",
+  source: {
+    kind: "market",
+    label: "OpenAI Curated",
   },
 };
 
@@ -145,6 +186,7 @@ function collectLeafKeys(
 describe("Four-in-one market trust tier and unreviewed segregation", () => {
   it("hides unreviewed skills by default and reveals banner plus cards on explicit toggle", async () => {
     const scrollRef = createRef<HTMLDivElement>();
+    const onUnreviewedExpandedChange = vi.fn();
 
     await renderWithI18n(
       <div ref={scrollRef}>
@@ -160,6 +202,7 @@ describe("Four-in-one market trust tier and unreviewed segregation", () => {
           onQuickInstall={vi.fn()}
           onSelectSkill={vi.fn()}
           onToggleBatchSelection={vi.fn()}
+          onUnreviewedExpandedChange={onUnreviewedExpandedChange}
           recommended={[COMMUNITY_SKILL]}
           scrollRef={scrollRef}
           selectedSourceIds={new Set()}
@@ -171,6 +214,7 @@ describe("Four-in-one market trust tier and unreviewed segregation", () => {
     );
 
     const section = screen.getByTestId("skill-store-unreviewed-section");
+    expect(onUnreviewedExpandedChange).toHaveBeenLastCalledWith(false);
     expect(
       within(section).queryByTestId("skill-store-unreviewed-banner"),
     ).not.toBeInTheDocument();
@@ -180,6 +224,7 @@ describe("Four-in-one market trust tier and unreviewed segregation", () => {
 
     fireEvent.click(within(section).getByTestId("skill-store-unreviewed-toggle"));
 
+    expect(onUnreviewedExpandedChange).toHaveBeenLastCalledWith(true);
     expect(
       within(section).getByTestId("skill-store-unreviewed-banner"),
     ).toBeInTheDocument();
@@ -188,14 +233,73 @@ describe("Four-in-one market trust tier and unreviewed segregation", () => {
     ).toHaveAttribute("data-trust-level", "unreviewed");
   });
 
-  it("hides unreviewed MCP templates by default and reveals them on explicit toggle", async () => {
+  it("hides ClawHub scroll-load continuation pill while unreviewed section is collapsed and reveals it on expand", async () => {
+    installWindowMocks({
+      api: {
+        settings: {
+          get: vi.fn().mockResolvedValue({ device: { storeAutoSync: false } }),
+        },
+        skill: {
+          fetchRemoteContent: vi.fn().mockResolvedValue("{}"),
+        },
+      },
+    });
+    useSettingsStore.setState({
+      device: {
+        storeAutoSync: false,
+        storeSyncCadence: "1d",
+      },
+    } as Partial<ReturnType<typeof useSettingsStore.getState>>);
+    useSkillStore.setState({
+      skills: [],
+      selectedSkillId: null,
+      isLoading: false,
+      error: null,
+      storeView: "store",
+      registrySkills: [],
+      isLoadingRegistry: false,
+      storeCategory: "all",
+      storeSearchQuery: "",
+      selectedRegistrySlug: null,
+      customStoreSources: [],
+      selectedStoreSourceId: "clawhub",
+      remoteStoreEntries: {
+        clawhub: {
+          skills: [COMMUNITY_SKILL],
+          loadedAt: Date.now(),
+          query: "recommended",
+          pageSize: 24,
+          nextCursor: "cursor-page-2",
+          totalCount: 48,
+        },
+      },
+      translationCache: {},
+    });
+
+    await renderWithI18n(
+      <ToastProvider>
+        <SkillStore />
+      </ToastProvider>,
+      { language: "en" },
+    );
+
+    expect(
+      screen.queryByText("Scroll down to load more"),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("skill-store-unreviewed-toggle"));
+
+    expect(screen.getByText("Scroll down to load more")).toBeInTheDocument();
+  });
+
+  it("classifies MCP Registry entries as upstream, official store as curated, and hides unreviewed templates by default", async () => {
     await renderWithI18n(
       <>
         <McpMarketView
-          templates={[]}
-          remoteTemplates={[OFFICIAL_MCP_TEMPLATE, COMMUNITY_MCP_TEMPLATE]}
+          templates={[PROMPTHUB_OFFICIAL_MCP_TEMPLATE]}
+          remoteTemplates={[MCP_REGISTRY_TEMPLATE, COMMUNITY_MCP_TEMPLATE]}
           sources={MCP_SOURCES}
-          selectedSourceId="mcp-registry"
+          selectedSourceId="modelcontextprotocol"
           installedServers={[]}
           onInstall={vi.fn().mockResolvedValue(undefined)}
           onCheckUpdate={vi.fn()}
@@ -203,6 +307,13 @@ describe("Four-in-one market trust tier and unreviewed segregation", () => {
         />
         <McpMarketDetailModal
           template={COMMUNITY_MCP_TEMPLATE}
+          onClose={vi.fn()}
+          onInstall={vi.fn().mockResolvedValue(undefined)}
+          onCheckUpdate={vi.fn()}
+          onUpdate={vi.fn()}
+        />
+        <McpMarketDetailModal
+          template={PROMPTHUB_OFFICIAL_MCP_TEMPLATE}
           onClose={vi.fn()}
           onInstall={vi.fn().mockResolvedValue(undefined)}
           onCheckUpdate={vi.fn()}
@@ -216,7 +327,7 @@ describe("Four-in-one market trust tier and unreviewed segregation", () => {
     const unreviewed = screen.getByTestId("mcp-store-unreviewed-section");
 
     expect(
-      within(trusted).getByTestId("mcp-store-card-trust-official-fs"),
+      within(trusted).getByTestId("mcp-store-card-trust-registry-compare"),
     ).toHaveAttribute("data-trust-level", "upstream");
     expect(
       within(unreviewed).queryByTestId("mcp-store-unreviewed-banner"),
@@ -234,15 +345,25 @@ describe("Four-in-one market trust tier and unreviewed segregation", () => {
       within(unreviewed).getByTestId("mcp-store-card-trust-community-notes"),
     ).toHaveAttribute("data-trust-level", "unreviewed");
     expect(screen.getByTestId("mcp-detail-unreviewed-banner")).toBeInTheDocument();
+    const detailTrustBadges = screen.getAllByTestId("mcp-detail-trust-badge");
+    expect(
+      detailTrustBadges.some(
+        (badge) => badge.getAttribute("data-trust-level") === "curated",
+      ),
+    ).toBe(true);
   });
 
-  it("hides unreviewed plugins by default and reveals them on explicit toggle", async () => {
+  it("shows MarketTrustBadge on official Codex and PromptHub plugin cards and hides unreviewed plugins by default", async () => {
     const scrollRef = createRef<HTMLDivElement>();
 
     await renderWithI18n(
       <div ref={scrollRef}>
         <PluginStoreCatalog
-          availableEntries={[CURATED_PLUGIN, COMMUNITY_PLUGIN]}
+          availableEntries={[
+            CURATED_PLUGIN,
+            CODEX_OFFICIAL_PLUGIN,
+            COMMUNITY_PLUGIN,
+          ]}
           batchMode={false}
           installedEntries={[]}
           marketPreviews={{}}
@@ -268,6 +389,12 @@ describe("Four-in-one market trust tier and unreviewed segregation", () => {
     const unreviewed = screen.getByTestId("plugin-store-unreviewed-section");
 
     expect(within(trusted).getByText("Official Kit")).toBeInTheDocument();
+    expect(
+      within(trusted).getByTestId("plugin-store-card-trust-plugin-official"),
+    ).toHaveAttribute("data-trust-level", "curated");
+    expect(
+      within(trusted).getByTestId("plugin-store-card-trust-plugin-codex-linear"),
+    ).toHaveAttribute("data-trust-level", "curated");
     expect(within(trusted).queryByText("Community Kit")).not.toBeInTheDocument();
     expect(
       within(unreviewed).queryByTestId("plugin-store-unreviewed-banner"),

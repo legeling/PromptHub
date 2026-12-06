@@ -5,6 +5,7 @@ import type {
   CleanupSkillDanglingResult,
   SkillDanglingReason,
 } from "@prompthub/shared/types";
+import { Button } from "../ui/Button";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { sanitizeMcpUiError } from "../mcp/mcp-address-utils";
 import styles from "./SkillDanglingBanner.module.css";
@@ -121,21 +122,22 @@ export function SkillDanglingBanner({
             {errorMessage && <p className={styles.errorText}>{errorMessage}</p>}
           </div>
         </div>
-        <button
-          type="button"
+        <Button
+          variant="danger"
+          size="sm"
           disabled={isCleaning}
           data-testid="skill-dangling-cleanup-button"
           onClick={() => {
             setIsConfirmOpen(true);
           }}
-          className={styles.cleanupButton}
+          className="shrink-0 rounded-lg"
         >
           {isCleaning && (
             <Loader2Icon aria-hidden="true" className="h-3.5 w-3.5 animate-spin" />
           )}
           {!isCleaning && <Trash2Icon aria-hidden="true" className="h-3.5 w-3.5" />}
           <span>{t("skill.dangling.cleanupButton")}</span>
-        </button>
+        </Button>
       </div>
 
       <ConfirmDialog

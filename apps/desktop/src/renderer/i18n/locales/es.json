@@ -5175,6 +5175,7 @@
     "sourceCache": "En caché",
     "sourceOffline": "Copia sin conexión",
     "offlineBanner": "Mostrando selección sin conexión. Algunos ejemplos en línea y aportes de la comunidad no están disponibles.",
+    "offlineEmptyBanner": "Sin conexión. Actualiza cuando te conectes para cargar las plantillas seleccionadas.",
     "retryOnline": "Reintentar en línea",
     "emptyCatalogTitle": "Aún no hay prompts en la tienda",
     "emptyCatalogHint": "Actualiza cuando tengas conexión para cargar la selección.",

@@ -17,6 +17,7 @@ import type {
   MarketMirrorMode,
 } from "@prompthub/shared/types";
 
+import { Button } from "../ui/Button";
 import {
   TRUST_FILTER_OPTIONS,
   TYPE_FILTER_OPTIONS,
@@ -131,7 +132,12 @@ export function PromptStoreFilterBar({
     defaultValue:
       "Showing offline curated picks. Online examples and community prompts are temporarily unavailable.",
   });
-  if (fetchStatus?.warning && fetchStatus.warning.trim().length > 0) {
+  if (totalCount === 0) {
+    offlineMessage = t("promptStore.offlineEmptyBanner", {
+      defaultValue:
+        "You are offline. Refresh once connected to load curated prompts.",
+    });
+  } else if (fetchStatus?.warning && fetchStatus.warning.trim().length > 0) {
     offlineMessage = fetchStatus.warning;
   }
 
@@ -159,28 +165,30 @@ export function PromptStoreFilterBar({
         </div>
 
         <div className={styles.headerActions}>
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="sm"
             data-testid="prompt-store-mirror-toggle"
             disabled={isUpdatingMirror}
             onClick={onCycleMirrorMode}
             title={fetchStatus?.fetchedAt}
-            className={styles.actionButton}
+            className="rounded-lg font-medium"
           >
             <GlobeIcon aria-hidden="true" className="h-3.5 w-3.5" />
             <span>{routeStatusText}</span>
-          </button>
+          </Button>
 
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="sm"
             data-testid="prompt-store-refresh"
             disabled={isLoading}
             onClick={onRefresh}
-            className={styles.actionButton}
+            className="rounded-lg font-medium"
           >
             <RefreshCwIcon aria-hidden="true" className={refreshIconClass} />
             <span>{t("promptStore.refresh", { defaultValue: "Refresh" })}</span>
-          </button>
+          </Button>
         </div>
       </div>
 
@@ -280,14 +288,15 @@ export function PromptStoreFilterBar({
             <WifiOffIcon aria-hidden="true" className="h-4 w-4 shrink-0" />
             <span>{offlineMessage}</span>
           </div>
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="sm"
             disabled={isLoading}
             onClick={onRefresh}
-            className={styles.actionButton}
+            className="rounded-lg font-medium"
           >
             {t("promptStore.retryOnline", { defaultValue: "Retry online" })}
-          </button>
+          </Button>
         </div>
       )}
     </header>

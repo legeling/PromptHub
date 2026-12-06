@@ -5176,6 +5176,7 @@
     "sourceCache": "En cache",
     "sourceOffline": "Instantané hors ligne",
     "offlineBanner": "Affichage de la sélection hors ligne. Certains exemples en ligne et prompts communautaires sont indisponibles.",
+    "offlineEmptyBanner": "Hors ligne. Actualisez une fois connecté pour charger la sélection de prompts.",
     "retryOnline": "Réessayer en ligne",
     "emptyCatalogTitle": "Aucun prompt disponible pour le moment",
     "emptyCatalogHint": "Actualisez lorsque vous êtes en ligne pour charger la sélection.",

@@ -324,6 +324,33 @@ describe("PromptStoreView", () => {
     expect(emptyBox).toHaveTextContent("No prompts in the store yet");
   });
 
+  it("shows consistent offline empty banner copy when zero items are available offline", async () => {
+    api.list.mockResolvedValue({
+      items: [],
+      installedIds: [],
+      availableTags: [],
+      status: {
+        sourceLayer: "l0",
+        fetchedAt: "2026-12-06T08:00:00.000Z",
+        stale: true,
+        mirrorUsed: false,
+      },
+    });
+
+    await renderWithI18n(
+      <ToastProvider>
+        <PromptStoreView />
+      </ToastProvider>,
+      { language: "en" },
+    );
+
+    const offlineBanner = await screen.findByTestId("prompt-store-offline-banner");
+    expect(offlineBanner).toHaveTextContent(
+      "You are offline. Refresh once connected to load curated prompts.",
+    );
+    expect(offlineBanner).not.toHaveTextContent("Showing offline curated picks");
+  });
+
   it("supports zero-friction Fill & Copy, shows error toast on clipboard failure, and handles null detail", async () => {
     api.list.mockResolvedValue({
       items: [TEXT_SUMMARY, IMAGE_SUMMARY],

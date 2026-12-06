@@ -5175,6 +5175,7 @@
     "sourceCache": "本機快取",
     "sourceOffline": "離線快照",
     "offlineBanner": "目前顯示離線精選內容，部分線上範例與社群範本暫時無法使用。",
+    "offlineEmptyBanner": "目前處於離線狀態，聯網重新整理後會載入精選範本。",
     "retryOnline": "重新連線",
     "emptyCatalogTitle": "商店裡還沒有可用範本",
     "emptyCatalogHint": "連線後重新整理即可載入最新精選範本。",

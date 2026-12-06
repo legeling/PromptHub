@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
+import { Button } from "../ui/Button";
 import type { PromptStoreCollectStatus } from "./prompt-store-utils";
 import styles from "./PromptStoreDetailModal.module.css";
 
@@ -101,11 +102,12 @@ export function PromptStoreDetailFooter({
   let collectActionNode: ReactNode;
   if (collectStatus === "collecting") {
     collectActionNode = (
-      <button
-        type="button"
+      <Button
+        variant="primary"
+        size="sm"
         disabled
         data-testid="prompt-store-collect-button"
-        className={styles.primaryBtn}
+        className="h-9 rounded-lg px-4"
       >
         <Loader2Icon aria-hidden="true" className="h-4 w-4 animate-spin" />
         <span>
@@ -113,7 +115,7 @@ export function PromptStoreDetailFooter({
             defaultValue: "Checking & saving...",
           })}
         </span>
-      </button>
+      </Button>
     );
   } else if (effectiveCollected) {
     collectActionNode = (
@@ -130,10 +132,11 @@ export function PromptStoreDetailFooter({
           </span>
         </span>
         {canOpenInLibrary && (
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="sm"
             onClick={onOpenInLibrary}
-            className={styles.secondaryBtn}
+            className="h-9 rounded-lg px-3.5 font-medium"
           >
             <FolderOpenIcon aria-hidden="true" className="h-4 w-4" />
             <span>
@@ -141,7 +144,7 @@ export function PromptStoreDetailFooter({
                 defaultValue: "View in library",
               })}
             </span>
-          </button>
+          </Button>
         )}
       </>
     );
@@ -157,16 +160,17 @@ export function PromptStoreDetailFooter({
     }
 
     collectActionNode = (
-      <button
-        type="button"
+      <Button
+        variant="primary"
+        size="sm"
         disabled={hasBlockedSafety}
         data-testid="prompt-store-collect-button"
         onClick={onCollect}
-        className={styles.primaryBtn}
+        className="h-9 rounded-lg px-4"
       >
         <BookmarkPlusIcon aria-hidden="true" className="h-4 w-4" />
         <span>{collectLabel}</span>
-      </button>
+      </Button>
     );
   }
 
@@ -174,15 +178,16 @@ export function PromptStoreDetailFooter({
     <footer className={styles.footer}>
       {alertContent}
       <div className={styles.footerActions}>
-        <button
-          type="button"
+        <Button
+          variant="secondary"
+          size="sm"
           data-testid="prompt-store-try-button"
           onClick={onTryCopy}
-          className={styles.secondaryBtn}
+          className="h-9 rounded-lg px-3.5 font-medium"
         >
           <CopyIcon aria-hidden="true" className="h-4 w-4" />
           <span>{tryButtonLabel}</span>
-        </button>
+        </Button>
         {collectActionNode}
       </div>
     </footer>

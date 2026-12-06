@@ -5175,6 +5175,7 @@
     "sourceCache": "キャッシュ",
     "sourceOffline": "オフライン",
     "offlineBanner": "オフライン収録分を表示中です。一部のオンライン作例やコミュニティ項目は利用できません。",
+    "offlineEmptyBanner": "現在オフラインです。接続後に更新すると厳選テンプレートを読み込みます。",
     "retryOnline": "オンライン再試行",
     "emptyCatalogTitle": "利用できるプロンプトがまだありません",
     "emptyCatalogHint": "オンライン状態で更新すると厳選プロンプトを読み込みます。",

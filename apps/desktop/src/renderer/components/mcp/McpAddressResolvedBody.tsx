@@ -11,6 +11,8 @@ import type {
   McpAddressResolveResult,
   McpAddressSourceKind,
 } from "@prompthub/shared/types/mcp";
+import { Button } from "../ui/Button";
+import { Checkbox } from "../ui/Checkbox";
 import { McpAddressEnvFields } from "./McpAddressEnvFields";
 import styles from "./McpAddressInstallCard.module.css";
 
@@ -134,7 +136,7 @@ export function McpAddressResolvedBody({
               <div key={warning} className={styles.warningItem}>
                 <ShieldAlertIcon
                   aria-hidden="true"
-                  className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                  className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600/80 dark:text-amber-400/80"
                 />
                 <span>{warning}</span>
               </div>
@@ -166,23 +168,19 @@ export function McpAddressResolvedBody({
       )}
 
       <div className={styles.footer}>
-        <label className={styles.checkboxLabel}>
-          <input
-            type="checkbox"
-            checked={probeAfterInstall}
-            disabled={isInstalling}
-            onChange={(event) => {
-              onChangeProbeAfterInstall(event.target.checked);
-            }}
-          />
-          <span>{t("mcp.addressInstall.probeAfterInstall")}</span>
-        </label>
+        <Checkbox
+          checked={probeAfterInstall}
+          disabled={isInstalling}
+          onChange={onChangeProbeAfterInstall}
+          label={t("mcp.addressInstall.probeAfterInstall")}
+        />
         <div className={styles.actionRow}>
-          <button
-            type="button"
+          <Button
+            variant="primary"
+            size="sm"
             disabled={isInstalling}
             onClick={onInstall}
-            className={styles.primaryButton}
+            className="rounded-lg"
           >
             {isInstalling && (
               <Loader2Icon
@@ -195,7 +193,7 @@ export function McpAddressResolvedBody({
             )}
             {isInstalling && t("mcp.addressInstall.installing")}
             {!isInstalling && t("mcp.addressInstall.installButton")}
-          </button>
+          </Button>
         </div>
       </div>
     </div>
