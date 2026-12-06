@@ -8,6 +8,7 @@ import {
   McpDB,
   migrateMcpServerPaused,
 } from "@prompthub/db";
+import { MCP_REDACTED_VALUE } from "@prompthub/shared/utils/mcp-config";
 import type { McpServerConfig } from "@prompthub/shared/types/mcp";
 import {
   CoreMcpLibraryService,
@@ -323,8 +324,9 @@ describe("MCP 真实协议握手探活 (probeMcpHandshake)", () => {
     expect(result.errorReason).toContain("401");
   });
 
-  it("HTTP/SSE 正常握手时透传 Mcp-Session-Id 并解析 SSE data 帧工具列表", async () => {
+  it("HTTP/SSE 正常握手时发送 notifications/initialized、透传 Mcp-Session-Id 并解析 SSE data 帧工具列表", async () => {
     const seenSessionIds: Array<string | null> = [];
+    const seenMethods: string[] = [];
     const server: McpServerConfig = {
       id: "mcp-http-sse-ok",
       name: "remote-sse-mcp",
@@ -341,7 +343,11 @@ describe("MCP 真实协议握手探活 (probeMcpHandshake)", () => {
       fetchFn: async (_url, init) => {
         const headers = new Headers(init.headers);
         seenSessionIds.push(headers.get("Mcp-Session-Id"));
-        const body = JSON.parse(String(init.body)) as { method: string; id: number };
+        const body = JSON.parse(String(init.body)) as {
+          method: string;
+          id?: number;
+        };
+        seenMethods.push(body.method);
         if (body.method === "initialize") {
           return new Response(
             `event: message\ndata: ${JSON.stringify({
@@ -360,6 +366,9 @@ describe("MCP 真实协议握手探活 (probeMcpHandshake)", () => {
               },
             },
           );
+        }
+        if (body.method === "notifications/initialized") {
+          return new Response(null, { status: 202 });
         }
         return new Response(
           JSON.stringify({
@@ -382,7 +391,162 @@ describe("MCP 真实协议握手探活 (probeMcpHandshake)", () => {
     expect(result.tools).toEqual([
       { name: "remote_search", description: "Search docs" },
     ]);
-    expect(seenSessionIds).toEqual([null, "sess-xyz-99"]);
+    expect(seenMethods).toEqual([
+      "initialize",
+      "notifications/initialized",
+      "tools/list",
+    ]);
+    expect(seenSessionIds).toEqual([null, "sess-xyz-99", "sess-xyz-99"]);
+  });
+
+  it("长连接 SSE 读到首条匹配响应即主动 cancel 流，不等待 EOF 也不超时", async () => {
+    let streamCanceled = false;
+    const server: McpServerConfig = {
+      id: "mcp-http-sse-keepalive",
+      name: "keepalive-sse-mcp",
+      displayName: "Keepalive SSE MCP",
+      transport: "sse",
+      url: "https://mcp.example.org/keepalive-sse",
+      enabled: true,
+      source: { type: "manual" },
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+
+    const result = await probeMcpHandshake(server, {
+      timeoutMs: 1_500,
+      fetchFn: async (_url, init) => {
+        const body = JSON.parse(String(init.body)) as {
+          method: string;
+          id?: number;
+        };
+        if (body.method === "initialize") {
+          const encoder = new TextEncoder();
+          const persistentStream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(
+                encoder.encode(
+                  `event: message\ndata: ${JSON.stringify({
+                    jsonrpc: "2.0",
+                    id: body.id,
+                    result: {
+                      protocolVersion: "2025-06-18",
+                      capabilities: { tools: {} },
+                      serverInfo: { name: "persistent-sse", version: "1.0.0" },
+                    },
+                  })}\n\n`,
+                ),
+              );
+              // 刻意不调用 controller.close() 模拟永不结束的 SSE 长连接
+            },
+            cancel() {
+              streamCanceled = true;
+            },
+          });
+          return new Response(persistentStream, {
+            status: 200,
+            headers: { "Content-Type": "text/event-stream" },
+          });
+        }
+        if (body.method === "notifications/initialized") {
+          return new Response(null, { status: 204 });
+        }
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: { tools: [{ name: "ping" }] },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      },
+    });
+
+    expect(result.status).toBe("healthy");
+    expect(result.serverInfo?.name).toBe("persistent-sse");
+    expect(result.toolCount).toBe(1);
+    expect(streamCanceled).toBe(true);
+  });
+
+  it("HTTP initialize 拒绝非 JSON-RPC 2.0 任意 JSON 响应，且对错误与 oauthChallenge 执行秘钥脱敏", async () => {
+    const secretToken = "sk-live-super-secret-987654";
+    const server: McpServerConfig = {
+      id: "mcp-http-strict",
+      name: "strict-http-mcp",
+      displayName: "Strict HTTP MCP",
+      transport: "streamable-http",
+      url: "https://mcp.example.org/strict",
+      headers: { Authorization: `Bearer ${secretToken}` },
+      enabled: true,
+      source: { type: "manual" },
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+
+    const nonJsonRpcResult = await probeMcpHandshake(server, {
+      fetchFn: async () =>
+        new Response(JSON.stringify({ ok: true, status: "running" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+    });
+    expect(nonJsonRpcResult.status).toBe("failed");
+    expect(nonJsonRpcResult.errorReason).toContain("JSON-RPC 2.0");
+
+    const oauthLeakResult = await probeMcpHandshake(server, {
+      fetchFn: async () =>
+        new Response("Unauthorized", {
+          status: 401,
+          headers: {
+            "WWW-Authenticate": `Bearer error_description="rejected ${secretToken}"`,
+          },
+        }),
+    });
+    expect(oauthLeakResult.status).toBe("failed");
+    expect(oauthLeakResult.requiresOAuth).toBe(true);
+    expect(oauthLeakResult.oauthChallenge).not.toContain(secretToken);
+    expect(oauthLeakResult.oauthChallenge).toContain("[REDACTED]");
+    expect(oauthLeakResult.errorReason).not.toContain(secretToken);
+
+    const rpcErrLeakResult = await probeMcpHandshake(server, {
+      fetchFn: async () =>
+        new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            error: { code: -32000, message: `bad credential ${secretToken}` },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+    });
+    expect(rpcErrLeakResult.status).toBe("failed");
+    expect(rpcErrLeakResult.errorReason).not.toContain(secretToken);
+    expect(rpcErrLeakResult.errorReason).toContain("[REDACTED]");
+  });
+
+  it("stdio stdout 缓冲超限时立即中止子进程并返回失败", async () => {
+    const floodServer: McpServerConfig = {
+      id: "mcp-stdio-flood",
+      name: "flood-mcp",
+      displayName: "Flood MCP",
+      transport: "stdio",
+      command: process.execPath,
+      args: [
+        "-e",
+        "process.stdout.write('A'.repeat(20000)); setInterval(() => {}, 10000);",
+      ],
+      enabled: true,
+      source: { type: "manual" },
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+
+    const result = await probeMcpHandshake(floodServer, {
+      timeoutMs: 2_000,
+      maxBufferBytes: 4_096,
+    });
+    expect(result.status).toBe("failed");
+    expect(result.errorReason).toContain("超过上限");
   });
 });
 
@@ -477,6 +641,7 @@ describe("MCP SQLite v10 迁移、贴址安装与全局暂停/恢复", () => {
       );
 
       expect(installResult.probeResult?.status).toBe("healthy");
+      expect(installResult.server.env?.GITHUB_TOKEN).toBe(MCP_REDACTED_VALUE);
       const serverId = installResult.server.id;
 
       const jsonConfigPath = path.join(tempDir, "claude.json");

@@ -11,6 +11,7 @@ import type {
   SkillSameNameConflictInfo,
   SkillSameNameVariantSummary,
 } from "@prompthub/shared/types";
+import { getSkillsDir } from "../runtime-paths";
 import {
   PLATFORM_ACTIVATION_STATE_FILE,
   readActivationState,
@@ -314,13 +315,74 @@ function buildConflictBackupPath(
 }
 
 /**
+ * 解析文件系统真实路径，若目标不存在则回退到绝对规范路径。
+ *
+ * @param {string} targetPath 待解析路径
+ * @returns {Promise<string>} 解析后的真实路径或绝对路径
+ * @throws {Error} 本函数不主动抛出异常
+ */
+async function resolveCanonicalOrRawPath(targetPath: string): Promise<string> {
+  try {
+    return await fs.realpath(targetPath);
+  } catch {
+    return path.resolve(targetPath);
+  }
+}
+
+/**
+ * 核验目标路径上的悬空软链接是否确实归属于当前 Skill：
+ * - 若平台激活记录存在：仅当 `activationRecord.skillId === skill.id` 时归属当前 Skill；
+ * - 若平台激活记录缺失：仅当软链接指向当前 Skill 的 `local_repo_path` 或 PromptHub 托管库内同名目录时归属当前 Skill。
+ *
+ * @param {{ skill: SkillPlatformIdentity; targetPath: string; symlinkTarget?: string; activationRecord?: PlatformActivationRecord }} params 归属核验上下文
+ * @returns {boolean} 确属当前 Skill 时返回 true，否则返回 false
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function isOwnedBrokenSymlink(params: {
+  skill: SkillPlatformIdentity;
+  targetPath: string;
+  symlinkTarget?: string;
+  activationRecord?: PlatformActivationRecord;
+}): boolean {
+  if (params.activationRecord !== undefined) {
+    return params.activationRecord.skillId === params.skill.id;
+  }
+  const rawLinkTarget = params.symlinkTarget?.trim();
+  if (rawLinkTarget === undefined || rawLinkTarget.length === 0) {
+    return false;
+  }
+  const resolvedLinkTarget = path.resolve(
+    path.dirname(params.targetPath),
+    rawLinkTarget,
+  );
+  const localRepoPath = params.skill.local_repo_path?.trim();
+  if (
+    localRepoPath !== undefined &&
+    localRepoPath.length > 0 &&
+    !isRemoteUrl(localRepoPath) &&
+    isSameFilesystemPath(resolvedLinkTarget, localRepoPath)
+  ) {
+    return true;
+  }
+  try {
+    const managedSkillPath = path.join(getSkillsDir(), params.skill.name);
+    if (isSameFilesystemPath(resolvedLinkTarget, managedSkillPath)) {
+      return true;
+    }
+  } catch {
+    // 若运行路径未初始化则不扩大归属范围
+  }
+  return false;
+}
+
+/**
  * 双向裁决外部同名 Skill 冲突：
  * - `keep_agent`: 保留 Agent 原件不覆盖，直接跳过；
- * - `use_library`: 先将 Agent 原件完整备份至 `backups/skill-conflicts/`，再替换为 PromptHub 托管库版。
+ * - `use_library`: 校验非同路径自删后，先将 Agent 原件完整备份至 `backups/skill-conflicts/`，再替换为 PromptHub 托管库版；若替换失败则自动将原件恢复回原位。
  *
  * @param {{ skill: SkillPlatformIdentity; platform: SkillPlatform; platformSkillsDir: string; backupsDir: string; decision: SkillSameNameConflictDecision; installLibrarySkill: () => Promise<void> }} params 裁决上下文与安装回调
  * @returns {Promise<ResolveSkillSameNameConflictResult>} 裁决结果（含备份路径）
- * @throws {Error} 当 `decision` 非法、原件备份失败或库版替换失败时抛出异常
+ * @throws {Error} 当 `decision` 非法、目标与源为同一路径、原件备份失败或库版替换失败时抛出异常
  */
 export async function resolveSkillSameNameConflict(params: {
   skill: SkillPlatformIdentity;
@@ -345,7 +407,24 @@ export async function resolveSkillSameNameConflict(params: {
   }
 
   const targetDir = path.join(params.platformSkillsDir, params.skill.name);
+  const localRepoPath = params.skill.local_repo_path?.trim();
+  if (
+    localRepoPath !== undefined &&
+    localRepoPath.length > 0 &&
+    !isRemoteUrl(localRepoPath)
+  ) {
+    if (isSameFilesystemPath(targetDir, localRepoPath)) {
+      throw new Error("目标路径与 Skill 源目录指向同一位置，已拒绝覆盖删除");
+    }
+    const canonicalTarget = await resolveCanonicalOrRawPath(targetDir);
+    const canonicalSource = await resolveCanonicalOrRawPath(localRepoPath);
+    if (isSameFilesystemPath(canonicalTarget, canonicalSource)) {
+      throw new Error("目标路径与 Skill 源目录解析后指向同一位置，已拒绝覆盖删除");
+    }
+  }
+
   let backupPath: string | undefined;
+  let originalSymlinkTarget: string | undefined;
 
   let targetStat: Awaited<ReturnType<typeof fs.lstat>> | null = null;
   try {
@@ -365,6 +444,7 @@ export async function resolveSkillSameNameConflict(params: {
     await fs.mkdir(path.dirname(backupPath), { recursive: true });
     if (targetStat.isSymbolicLink()) {
       const brokenCheck = await inspectBrokenSymlink(targetDir);
+      originalSymlinkTarget = brokenCheck.symlinkTarget;
       if (brokenCheck.isBroken) {
         await fs.mkdir(backupPath, { recursive: true });
         await fs.writeFile(
@@ -382,7 +462,39 @@ export async function resolveSkillSameNameConflict(params: {
     await fs.rm(targetDir, { recursive: true, force: true });
   }
 
-  await params.installLibrarySkill();
+  try {
+    await params.installLibrarySkill();
+  } catch (installError: unknown) {
+    if (backupPath !== undefined) {
+      let targetMissing = false;
+      try {
+        await fs.lstat(targetDir);
+      } catch (statError: unknown) {
+        if (getErrorCode(statError) === "ENOENT") {
+          targetMissing = true;
+        }
+      }
+      if (targetMissing) {
+        try {
+          if (originalSymlinkTarget !== undefined) {
+            await fs.symlink(originalSymlinkTarget, targetDir, "dir");
+          } else {
+            await fs.cp(backupPath, targetDir, { recursive: true });
+          }
+        } catch {
+          // 若软链回滚失败则尽力尝试从备份副本恢复目录
+          if (originalSymlinkTarget !== undefined) {
+            try {
+              await fs.cp(backupPath, targetDir, { recursive: true });
+            } catch {
+              // 备份目录本身仍完整保留于 backups/skill-conflicts
+            }
+          }
+        }
+      }
+    }
+    throw installError;
+  }
 
   return {
     skillId: params.skill.id,
@@ -394,7 +506,7 @@ export async function resolveSkillSameNameConflict(params: {
 }
 
 /**
- * 扫描单个 Skill 的源目录与各 Agent 平台目标，识别源目录被删或软链接断链的异常状态。
+ * 扫描单个 Skill 的源目录与各 Agent 平台目标，识别源目录被删或归属本 Skill 的软链接断链异常状态。
  *
  * @param {{ skill: SkillPlatformIdentity; platforms: SkillPlatform[]; getPlatformSkillsDir: (platform: SkillPlatform) => string }} params 扫描上下文
  * @returns {Promise<SkillDanglingStatus>} 结构化断链检测结果
@@ -412,32 +524,37 @@ export async function inspectSkillDanglingStatus(params: {
   for (const platform of params.platforms) {
     const skillsDir = params.getPlatformSkillsDir(platform);
     const targetPath = path.join(skillsDir, params.skill.name);
+    const activationPath = path.join(skillsDir, PLATFORM_ACTIVATION_STATE_FILE);
+    const activationState = await readActivationState(activationPath);
+    const activationRecord = activationState[params.skill.name];
+
     const broken = await inspectBrokenSymlink(targetPath);
     if (broken.isBroken) {
-      danglingTargets.push({
-        platformId: platform.id,
-        platformName: platform.name,
+      const owned = isOwnedBrokenSymlink({
+        skill: params.skill,
         targetPath,
-        reason: "broken-symlink",
         symlinkTarget: broken.symlinkTarget,
+        activationRecord,
       });
-      continue;
-    }
-
-    if (sourceMissing) {
-      const activationPath = path.join(
-        skillsDir,
-        PLATFORM_ACTIVATION_STATE_FILE,
-      );
-      const activationState = await readActivationState(activationPath);
-      if (activationState[params.skill.name]?.skillId === params.skill.id) {
+      if (owned) {
         danglingTargets.push({
           platformId: platform.id,
           platformName: platform.name,
           targetPath,
-          reason: "source-deleted",
+          reason: "broken-symlink",
+          symlinkTarget: broken.symlinkTarget,
         });
       }
+      continue;
+    }
+
+    if (sourceMissing && activationRecord?.skillId === params.skill.id) {
+      danglingTargets.push({
+        platformId: platform.id,
+        platformName: platform.name,
+        targetPath,
+        reason: "source-deleted",
+      });
     }
   }
 
@@ -452,7 +569,7 @@ export async function inspectSkillDanglingStatus(params: {
 }
 
 /**
- * 清理 Skill 的断链目标：移除损坏软链接、清理平台失效激活记录，并按需解除已丢失源目录的孤立绑定。
+ * 清理 Skill 的断链目标：删除前复核 `lstat` 仍为归属本 Skill 的悬空软链并以 `unlink` 移除，同时清理平台失效激活记录并按需解除孤立源绑定。
  *
  * @param {{ skill: SkillPlatformIdentity; platforms: SkillPlatform[]; getPlatformSkillsDir: (platform: SkillPlatform) => string; platformIds?: string[]; clearOrphanedSourcePath?: () => void }} params 清理上下文
  * @returns {Promise<CleanupSkillDanglingResult>} 清理统计与剩余断链目标
@@ -487,22 +604,59 @@ export async function cleanupSkillDangling(params: {
     if (filterSet !== null && !filterSet.has(entry.platformId)) {
       continue;
     }
-    if (entry.reason === "broken-symlink") {
-      await fs.rm(entry.targetPath, { force: true });
-      removedPaths.push(entry.targetPath);
-    }
 
     const platform = platformById.get(entry.platformId);
+    let activationRecord: PlatformActivationRecord | undefined;
+    let activationPath: string | undefined;
+    let activationState: Record<string, PlatformActivationRecord> | undefined;
     if (platform !== undefined) {
-      const activationPath = path.join(
+      activationPath = path.join(
         params.getPlatformSkillsDir(platform),
         PLATFORM_ACTIVATION_STATE_FILE,
       );
-      const activationState = await readActivationState(activationPath);
-      if (activationState[params.skill.name]?.skillId === params.skill.id) {
-        delete activationState[params.skill.name];
-        await writeActivationState(activationPath, activationState);
+      activationState = await readActivationState(activationPath);
+      activationRecord = activationState[params.skill.name];
+    }
+
+    if (entry.reason === "broken-symlink") {
+      let currentStat: Awaited<ReturnType<typeof fs.lstat>> | null = null;
+      try {
+        currentStat = await fs.lstat(entry.targetPath);
+      } catch (error: unknown) {
+        if (getErrorCode(error) !== "ENOENT") {
+          throw error;
+        }
       }
+      if (currentStat !== null) {
+        if (!currentStat.isSymbolicLink()) {
+          // 已被替换为普通文件或目录，绝不删除
+          continue;
+        }
+        const recheck = await inspectBrokenSymlink(entry.targetPath);
+        if (!recheck.isBroken) {
+          continue;
+        }
+        const stillOwned = isOwnedBrokenSymlink({
+          skill: params.skill,
+          targetPath: entry.targetPath,
+          symlinkTarget: recheck.symlinkTarget,
+          activationRecord,
+        });
+        if (!stillOwned) {
+          continue;
+        }
+        await fs.unlink(entry.targetPath);
+        removedPaths.push(entry.targetPath);
+      }
+    }
+
+    if (
+      activationPath !== undefined &&
+      activationState !== undefined &&
+      activationState[params.skill.name]?.skillId === params.skill.id
+    ) {
+      delete activationState[params.skill.name];
+      await writeActivationState(activationPath, activationState);
     }
     cleanedPlatformIds.push(entry.platformId);
   }

@@ -11,10 +11,122 @@ export interface ProjectGitExcludeUpdateResult {
 }
 
 /**
- * 解析项目目录对应的 `.git/info/exclude` 绝对路径，完整支持标准 `.git` 目录、Git worktree `.git` 文件及 `commondir` 指针。
+ * 提取文件系统异常中的错误码。
+ *
+ * @param {unknown} error 捕获到的未知异常
+ * @returns {string | undefined} 错误码字符串
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function readFsErrorCode(error: unknown): string | undefined {
+  if (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    typeof error.code === "string"
+  ) {
+    return error.code;
+  }
+  return undefined;
+}
+
+/**
+ * 规范化比较两个文件系统路径是否一致（优先经 `realpath` 解析软链接以兼容 macOS `/var` -> `/private/var`）。
+ *
+ * @param {string} leftPath 左侧路径
+ * @param {string} rightPath 右侧路径
+ * @returns {Promise<boolean>} 同一路径返回 true
+ * @throws {Error} 本函数不主动抛出异常
+ */
+async function isSameNormalizedPath(
+  leftPath: string,
+  rightPath: string,
+): Promise<boolean> {
+  const resolveCanonical = async (target: string): Promise<string> => {
+    try {
+      return await fs.realpath(target);
+    } catch {
+      return path.resolve(target);
+    }
+  };
+  const left = await resolveCanonical(leftPath);
+  const right = await resolveCanonical(rightPath);
+  if (process.platform === "win32") {
+    return left.toLowerCase() === right.toLowerCase();
+  }
+  return left === right;
+}
+
+/**
+ * 校验目标路径是否为真实有效的完整 Git 目录（存在 `HEAD` 常规文件，且存在 `objects` 目录或 `config` 常规文件）。
+ *
+ * @param {string} dirPath 待校验目录路径
+ * @returns {Promise<boolean>} 为真实 Git 目录返回 true
+ * @throws {Error} 本函数不主动抛出异常
+ */
+async function isValidFullGitDirectory(dirPath: string): Promise<boolean> {
+  try {
+    const dirStat = await fs.stat(dirPath);
+    if (!dirStat.isDirectory()) {
+      return false;
+    }
+    const headStat = await fs.lstat(path.join(dirPath, "HEAD"));
+    if (!headStat.isFile()) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+
+  let hasObjectsDir = false;
+  try {
+    const objectsStat = await fs.stat(path.join(dirPath, "objects"));
+    hasObjectsDir = objectsStat.isDirectory();
+  } catch {
+    hasObjectsDir = false;
+  }
+  if (hasObjectsDir) {
+    return true;
+  }
+
+  try {
+    const configStat = await fs.lstat(path.join(dirPath, "config"));
+    return configStat.isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 校验目标路径自身及其父 `info` 目录均不是符号链接，防止畸形仓库通过符号链接篡改无关文件。
+ *
+ * @param {string} excludeFilePath 目标 `info/exclude` 绝对路径
+ * @returns {Promise<void>}
+ * @throws {Error} 当 `info` 目录或 `exclude` 文件本身是符号链接时抛出异常
+ */
+async function assertExcludePathNotSymlink(
+  excludeFilePath: string,
+): Promise<void> {
+  const candidates = [path.dirname(excludeFilePath), excludeFilePath];
+  for (const candidate of candidates) {
+    try {
+      const stat = await fs.lstat(candidate);
+      if (stat.isSymbolicLink()) {
+        throw new Error(`拒绝读写符号链接形式的 Git exclude 路径: ${candidate}`);
+      }
+    } catch (error: unknown) {
+      if (readFsErrorCode(error) === "ENOENT") {
+        continue;
+      }
+      throw error;
+    }
+  }
+}
+
+/**
+ * 解析项目目录对应的 `.git/info/exclude` 绝对路径，完整校验标准 `.git` 目录、Git worktree `.git` 文件、`gitdir` 反向指针及 `commondir`。
  *
  * @param {string} projectRoot 项目根目录绝对路径
- * @returns {Promise<string | null>} 若目录属于 Git 仓库则返回 `info/exclude` 路径，否则返回 null
+ * @returns {Promise<string | null>} 若目录属于有效 Git 仓库且排除路径安全则返回 `info/exclude` 路径，否则返回 null
  * @throws {Error} 当读取 `.git` 遇到非 `ENOENT` 文件系统错误时抛出异常
  */
 export async function resolveGitInfoExcludePath(
@@ -27,18 +139,16 @@ export async function resolveGitInfoExcludePath(
   try {
     stat = await fs.lstat(dotGitPath);
   } catch (error: unknown) {
-    if (
-      typeof error === "object" &&
-      error !== null &&
-      "code" in error &&
-      error.code === "ENOENT"
-    ) {
+    if (readFsErrorCode(error) === "ENOENT") {
       return null;
     }
     throw error;
   }
 
   if (stat.isDirectory()) {
+    if (!(await isValidFullGitDirectory(dotGitPath))) {
+      return null;
+    }
     return path.join(dotGitPath, "info", "exclude");
   }
 
@@ -57,25 +167,82 @@ export async function resolveGitInfoExcludePath(
     return null;
   }
   const resolvedGitDir = path.resolve(resolvedRoot, rawGitDir);
-  const commonDirPointer = path.join(resolvedGitDir, "commondir");
 
+  try {
+    const gitDirStat = await fs.stat(resolvedGitDir);
+    if (!gitDirStat.isDirectory()) {
+      return null;
+    }
+    const headStat = await fs.lstat(path.join(resolvedGitDir, "HEAD"));
+    if (!headStat.isFile()) {
+      return null;
+    }
+  } catch {
+    return null;
+  }
+
+  const backPointerPath = path.join(resolvedGitDir, "gitdir");
+  try {
+    const backPointerStat = await fs.lstat(backPointerPath);
+    if (backPointerStat.isFile()) {
+      const backPointerRaw = (
+        await fs.readFile(backPointerPath, "utf8")
+      ).trim();
+      if (backPointerRaw.length === 0) {
+        return null;
+      }
+      const resolvedBackPointer = path.resolve(resolvedGitDir, backPointerRaw);
+      const matchesDotGit = await isSameNormalizedPath(
+        resolvedBackPointer,
+        dotGitPath,
+      );
+      if (!matchesDotGit) {
+        let canonicalRoot = resolvedRoot;
+        let canonicalBack = resolvedBackPointer;
+        try {
+          canonicalRoot = await fs.realpath(resolvedRoot);
+        } catch {
+          // 保留绝对路径
+        }
+        try {
+          canonicalBack = await fs.realpath(resolvedBackPointer);
+        } catch {
+          // 保留绝对路径
+        }
+        const relToRoot = path.relative(canonicalRoot, canonicalBack);
+        if (
+          relToRoot.length === 0 ||
+          relToRoot.startsWith("..") ||
+          path.isAbsolute(relToRoot)
+        ) {
+          return null;
+        }
+      }
+    }
+  } catch (error: unknown) {
+    if (readFsErrorCode(error) !== "ENOENT") {
+      throw error;
+    }
+  }
+
+  const commonDirPointer = path.join(resolvedGitDir, "commondir");
   try {
     const commonDirRaw = (await fs.readFile(commonDirPointer, "utf8")).trim();
     if (commonDirRaw.length > 0) {
       const resolvedCommonDir = path.resolve(resolvedGitDir, commonDirRaw);
+      if (!(await isValidFullGitDirectory(resolvedCommonDir))) {
+        return null;
+      }
       return path.join(resolvedCommonDir, "info", "exclude");
     }
   } catch (error: unknown) {
-    if (
-      !(
-        typeof error === "object" &&
-        error !== null &&
-        "code" in error &&
-        error.code === "ENOENT"
-      )
-    ) {
+    if (readFsErrorCode(error) !== "ENOENT") {
       throw error;
     }
+  }
+
+  if (!(await isValidFullGitDirectory(resolvedGitDir))) {
+    return null;
   }
 
   return path.join(resolvedGitDir, "info", "exclude");
@@ -225,8 +392,10 @@ async function writeExcludeFileAtomic(
   excludeFilePath: string,
   content: string,
 ): Promise<void> {
+  await assertExcludePathNotSymlink(excludeFilePath);
   const parentDir = path.dirname(excludeFilePath);
   await fs.mkdir(parentDir, { recursive: true });
+  await assertExcludePathNotSymlink(excludeFilePath);
   const tempPath = `${excludeFilePath}.prompthub-${process.pid}-${Date.now()}.tmp`;
   await fs.writeFile(tempPath, content, "utf8");
   try {
@@ -257,19 +426,13 @@ export async function ensureProjectGitExclude(
   if (excludeFilePath === null) {
     return { updated: false };
   }
+  await assertExcludePathNotSymlink(excludeFilePath);
 
   let existingContent = "";
   try {
     existingContent = await fs.readFile(excludeFilePath, "utf8");
   } catch (error: unknown) {
-    if (
-      !(
-        typeof error === "object" &&
-        error !== null &&
-        "code" in error &&
-        error.code === "ENOENT"
-      )
-    ) {
+    if (readFsErrorCode(error) !== "ENOENT") {
       throw error;
     }
   }
@@ -311,17 +474,13 @@ export async function removeProjectGitExclude(
   if (excludeFilePath === null) {
     return { updated: false };
   }
+  await assertExcludePathNotSymlink(excludeFilePath);
 
   let existingContent = "";
   try {
     existingContent = await fs.readFile(excludeFilePath, "utf8");
   } catch (error: unknown) {
-    if (
-      typeof error === "object" &&
-      error !== null &&
-      "code" in error &&
-      error.code === "ENOENT"
-    ) {
+    if (readFsErrorCode(error) === "ENOENT") {
       return { updated: false, excludeFilePath, pattern };
     }
     throw error;

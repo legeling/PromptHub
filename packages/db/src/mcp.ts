@@ -96,12 +96,16 @@ function serverFromRow(row: ServerRow): McpStoredServer {
     transport: row.transport,
     enabled: row.enabled === 1,
     isFavorite: row.is_favorite === 1,
-    ...(row.tags_json === null ? {} : { tags: JSON.parse(row.tags_json) }),
-    ...(row.notes === null ? {} : { notes: row.notes }),
     source: JSON.parse(row.source_json),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
+  if (row.tags_json !== null) {
+    server.tags = JSON.parse(row.tags_json);
+  }
+  if (row.notes !== null) {
+    server.notes = row.notes;
+  }
   if (row.paused === 1) {
     server.paused = true;
   }

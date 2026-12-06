@@ -118,6 +118,71 @@ describe("Skill 项目级 .git/info/exclude 零 Git 污染", () => {
     await ensureProjectGitExclude(worktreeRepo, skillDir);
     expect(runGit(worktreeRepo, ["status", "--porcelain"])).toBe("");
   });
+
+  it("拒绝非法 .git 指针、错误 worktree 反向指针及符号链接形式的 info/exclude", async () => {
+    const baseDir = createTempDir("prompthub-git-invalid-");
+
+    // 1. .git 文件指向无关的非 Git 目录
+    const fakeProject = path.join(baseDir, "fake-project");
+    const unrelatedDir = path.join(baseDir, "unrelated");
+    fs.mkdirSync(fakeProject, { recursive: true });
+    fs.mkdirSync(unrelatedDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(fakeProject, ".git"),
+      `gitdir: ${unrelatedDir}\n`,
+      "utf8",
+    );
+    expect(await resolveGitInfoExcludePath(fakeProject)).toBeNull();
+    const fakeResult = await ensureProjectGitExclude(
+      fakeProject,
+      path.join(fakeProject, ".agents", "skills", "demo"),
+    );
+    expect(fakeResult.updated).toBe(false);
+    expect(fs.existsSync(path.join(unrelatedDir, "info", "exclude"))).toBe(
+      false,
+    );
+
+    // 2. worktree gitdir 反向指针指向另一个项目，必须拒绝
+    const spoofProject = path.join(baseDir, "spoof-project");
+    const otherProject = path.join(baseDir, "other-project");
+    const realGitCommon = path.join(baseDir, "real-common");
+    const realWorktreeGitDir = path.join(realGitCommon, "worktrees", "other");
+    fs.mkdirSync(spoofProject, { recursive: true });
+    fs.mkdirSync(otherProject, { recursive: true });
+    fs.mkdirSync(path.join(realGitCommon, "objects"), { recursive: true });
+    fs.mkdirSync(realWorktreeGitDir, { recursive: true });
+    fs.writeFileSync(path.join(realGitCommon, "HEAD"), "ref: refs/heads/main\n", "utf8");
+    fs.writeFileSync(path.join(realWorktreeGitDir, "HEAD"), "ref: refs/heads/wt\n", "utf8");
+    fs.writeFileSync(path.join(realWorktreeGitDir, "commondir"), "../..\n", "utf8");
+    fs.writeFileSync(
+      path.join(realWorktreeGitDir, "gitdir"),
+      `${path.join(otherProject, ".git")}\n`,
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(spoofProject, ".git"),
+      `gitdir: ${realWorktreeGitDir}\n`,
+      "utf8",
+    );
+    expect(await resolveGitInfoExcludePath(spoofProject)).toBeNull();
+
+    // 3. 真实仓库但 info/exclude 被替换为符号链接，写入必须拒绝
+    const symlinkRepo = path.join(baseDir, "symlink-repo");
+    fs.mkdirSync(symlinkRepo, { recursive: true });
+    runGit(symlinkRepo, ["init"]);
+    const sensitiveTarget = path.join(baseDir, "outside-file.txt");
+    fs.writeFileSync(sensitiveTarget, "original-content\n", "utf8");
+    const symlinkExclude = path.join(symlinkRepo, ".git", "info", "exclude");
+    fs.rmSync(symlinkExclude, { force: true });
+    fs.symlinkSync(sensitiveTarget, symlinkExclude);
+    await expect(
+      ensureProjectGitExclude(
+        symlinkRepo,
+        path.join(symlinkRepo, ".agents", "skills", "demo"),
+      ),
+    ).rejects.toThrow(/符号链接/u);
+    expect(fs.readFileSync(sensitiveTarget, "utf8")).toBe("original-content\n");
+  });
 });
 
 describe("Skill 外部同名冲突双向裁决与外部删源断链自愈", () => {
@@ -331,5 +396,111 @@ describe("Skill 外部同名冲突双向裁决与外部删源断链自愈", () =
     expect(
       fs.existsSync(path.join(platformSkillsDir, "dangling-demo")),
     ).toBe(false);
+  });
+
+  it("cleanupDangling 拒绝删除非本 Skill 悬空软链与普通文件", async () => {
+    const rootDir = createTempDir("prompthub-skill-dangling-guard-");
+    configureRuntimePaths({ userDataPath: path.join(rootDir, "user-data") });
+    const platformSkillsDir = path.join(rootDir, "agent-claude", "skills");
+    fs.mkdirSync(platformSkillsDir, { recursive: true });
+    const platform = getTestPlatform("claude");
+
+    // 场景 A: 外部同名悬空软链指向他人路径（无本 Skill 激活记录，也不指向本 Skill 源路径）
+    const foreignBrokenLink = path.join(platformSkillsDir, "shared-name");
+    fs.symlinkSync(
+      path.join(rootDir, "someone-else-deleted-dir"),
+      foreignBrokenLink,
+    );
+
+    const skillA = {
+      id: "skill-a",
+      name: "shared-name",
+      local_repo_path: path.join(rootDir, "missing-skill-a-source"),
+    };
+    const cleanupA = await cleanupSkillDangling({
+      skill: skillA,
+      platforms: [platform],
+      getPlatformSkillsDir: () => platformSkillsDir,
+    });
+    expect(cleanupA.removedPaths).toEqual([]);
+    expect(fs.lstatSync(foreignBrokenLink).isSymbolicLink()).toBe(true);
+
+    // 场景 B: 平台同名位置被替换为普通文件/目录时绝不误删
+    fs.unlinkSync(foreignBrokenLink);
+    fs.writeFileSync(foreignBrokenLink, "user-regular-file\n", "utf8");
+    const cleanupB = await cleanupSkillDangling({
+      skill: skillA,
+      platforms: [platform],
+      getPlatformSkillsDir: () => platformSkillsDir,
+    });
+    expect(cleanupB.removedPaths).toEqual([]);
+    expect(fs.readFileSync(foreignBrokenLink, "utf8")).toBe(
+      "user-regular-file\n",
+    );
+  });
+
+  it("use_library 拒绝同路径自删，且在安装回调抛错时自动将备份原件恢复回原位", async () => {
+    const rootDir = createTempDir("prompthub-skill-rollback-");
+    configureRuntimePaths({ userDataPath: path.join(rootDir, "user-data") });
+    const platformSkillsDir = path.join(rootDir, "agent-claude", "skills");
+    const backupsDir = path.join(rootDir, "backups");
+    const platform = getTestPlatform("claude");
+
+    const agentSkillDir = path.join(platformSkillsDir, "rollback-demo");
+    fs.mkdirSync(agentSkillDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(agentSkillDir, "SKILL.md"),
+      "# Agent Original Safe Content\n",
+      "utf8",
+    );
+
+    // 场景 A: local_repo_path 与 targetDir 为同一路径时直接拒绝，原件不被删除
+    await expect(
+      resolveSkillSameNameConflict({
+        skill: {
+          id: "skill-same-path",
+          name: "rollback-demo",
+          local_repo_path: agentSkillDir,
+        },
+        platform,
+        platformSkillsDir,
+        backupsDir,
+        decision: "use_library",
+        installLibrarySkill: async () => undefined,
+      }),
+    ).rejects.toThrow(/同一位置/u);
+    expect(
+      fs.readFileSync(path.join(agentSkillDir, "SKILL.md"), "utf8"),
+    ).toContain("Agent Original Safe Content");
+
+    // 场景 B: 安装回调失败时自动从备份恢复原件回原位
+    const separateLibraryDir = path.join(rootDir, "library-skills", "rollback-demo");
+    fs.mkdirSync(separateLibraryDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(separateLibraryDir, "SKILL.md"),
+      "# Library Version\n",
+      "utf8",
+    );
+
+    await expect(
+      resolveSkillSameNameConflict({
+        skill: {
+          id: "skill-rollback",
+          name: "rollback-demo",
+          local_repo_path: separateLibraryDir,
+        },
+        platform,
+        platformSkillsDir,
+        backupsDir,
+        decision: "use_library",
+        installLibrarySkill: async () => {
+          throw new Error("simulated install failure");
+        },
+      }),
+    ).rejects.toThrow("simulated install failure");
+
+    expect(
+      fs.readFileSync(path.join(agentSkillDir, "SKILL.md"), "utf8"),
+    ).toContain("Agent Original Safe Content");
   });
 });

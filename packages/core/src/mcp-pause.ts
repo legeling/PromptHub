@@ -18,6 +18,7 @@ import {
   listMcpServerNamesInJson,
   listMcpServerNamesInToml,
   parseMcpJsonConfigContent,
+  redactMcpServerConfig,
   removeCodexMcpTomlServers,
   removeMcpServersFromJson,
 } from "@prompthub/shared/utils/mcp-config";
@@ -253,7 +254,7 @@ export async function executeInstallResolvedMcp(
     );
   }
   return {
-    server: created,
+    server: redactMcpServerConfig(created),
     probeResult,
   };
 }
