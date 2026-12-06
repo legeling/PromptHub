@@ -309,15 +309,21 @@ async function collectSkillData(includeFiles = true): Promise<{
     if (includeFiles && skillApi.readFilesSnapshot) {
       filesPromise = skillApi.readFilesSnapshot(skill.id);
     }
-    let hydratedPromise: Promise<Skill | null | undefined> =
-      Promise.resolve(undefined);
-    if (
+    const shouldHydrateBody =
       Boolean(skill.local_repo_path) &&
       skill.content === undefined &&
-      skill.instructions === undefined &&
-      typeof skillApi.get === "function"
-    ) {
-      hydratedPromise = skillApi.get(skill.id);
+      skill.instructions === undefined;
+    let hydratedPromise: Promise<Skill | null | undefined> =
+      Promise.resolve(undefined);
+    if (shouldHydrateBody) {
+      if (typeof skillApi.get !== "function") {
+        readFailures.push(`skill content ${skill.name}`);
+        console.warn(
+          `Skill detail API is unavailable for content hydration: ${skill.name}`,
+        );
+      } else {
+        hydratedPromise = skillApi.get(skill.id);
+      }
     }
     const [versionsResult, filesResult, hydratedResult] =
       await Promise.allSettled([
@@ -326,10 +332,27 @@ async function collectSkillData(includeFiles = true): Promise<{
         hydratedPromise,
       ]);
 
-    if (hydratedResult.status === "fulfilled" && hydratedResult.value) {
-      const targetIndex = skillIndexById.get(skill.id);
-      if (targetIndex !== undefined) {
-        skills[targetIndex] = hydratedResult.value;
+    if (shouldHydrateBody && typeof skillApi.get === "function") {
+      if (hydratedResult.status === "rejected") {
+        readFailures.push(`skill content ${skill.name}`);
+        console.warn(
+          `Failed to read content for skill ${skill.name}:`,
+          hydratedResult.reason,
+        );
+      } else if (
+        !hydratedResult.value ||
+        (hydratedResult.value.content === undefined &&
+          hydratedResult.value.instructions === undefined)
+      ) {
+        readFailures.push(`skill content ${skill.name}`);
+        console.warn(
+          `Skill content was unavailable during backup export: ${skill.name}`,
+        );
+      } else {
+        const targetIndex = skillIndexById.get(skill.id);
+        if (targetIndex !== undefined) {
+          skills[targetIndex] = hydratedResult.value;
+        }
       }
     }
 

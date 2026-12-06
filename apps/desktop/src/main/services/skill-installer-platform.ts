@@ -1,3 +1,5 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
@@ -248,38 +250,133 @@ export interface DetectInstalledPlatformsOptions {
   pathExists?: (candidate: string) => Promise<boolean>;
   resolveExecutable?: (candidate: string) => Promise<string | null>;
   readFile?: (candidate: string) => Promise<string>;
+  readFileBuffer?: (candidate: string) => Promise<Buffer>;
+  parseBinaryPlist?: (plistPath: string) => Promise<string | null>;
   targetPlatform?: NodeJS.Platform;
 }
 
+const execFileAsync = promisify(execFile);
+const PLIST_COMMAND_TIMEOUT_MS = 2_000;
+const PLIST_COMMAND_MAX_BUFFER_BYTES = 512 * 1024;
+const XML_COMMENT_PATTERN = /<!--[\s\S]*?-->/g;
 const MAC_BUNDLE_ID_PATTERN =
   /<key>\s*CFBundleIdentifier\s*<\/key>\s*<string>\s*([^<\s]+)\s*<\/string>/i;
 
 /**
- * 从 macOS `.app` 包的 `Contents/Info.plist` 中提取 `CFBundleIdentifier`，
- * 用于严格校验 WorkBuddy / WorkBuddy AI 等桌面应用是否真正安装（避免卸载残留目录或同名应用误报）。
+ * 从 XML plist 文本中先剔除所有 XML 注释，再精确提取 `CFBundleIdentifier`。
+ *
+ * @param xmlContent XML plist 字符串
+ * @returns 提取到的 Bundle ID；未命中时返回 `null`
+ * @throws 不抛出异常
+ */
+function extractXmlBundleIdentifier(xmlContent: string): string | null {
+  const withoutComments = xmlContent.replace(XML_COMMENT_PATTERN, "");
+  const match = MAC_BUNDLE_ID_PATTERN.exec(withoutComments);
+  if (!match) {
+    return null;
+  }
+  const bundleId = match[1].trim();
+  if (bundleId.length === 0) {
+    return null;
+  }
+  return bundleId;
+}
+
+/**
+ * 在 macOS 上解析二进制 `Info.plist` 的 `CFBundleIdentifier`：
+ * 优先调用 `/usr/bin/plutil -convert json -o -`，失败时回退 `/usr/libexec/PlistBuddy`，
+ * 均设置短超时与异常兜底，不阻断整体探测。
+ *
+ * @param plistPath `Info.plist` 绝对路径
+ * @returns 提取到的 `CFBundleIdentifier`；解析失败或非字符串时返回 `null`
+ * @throws 不抛出异常
+ */
+async function defaultParseBinaryPlistBundleId(
+  plistPath: string,
+): Promise<string | null> {
+  try {
+    const { stdout } = await execFileAsync(
+      "/usr/bin/plutil",
+      ["-convert", "json", "-o", "-", plistPath],
+      {
+        timeout: PLIST_COMMAND_TIMEOUT_MS,
+        maxBuffer: PLIST_COMMAND_MAX_BUFFER_BYTES,
+      },
+    );
+    const parsed: unknown = JSON.parse(stdout);
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      !Array.isArray(parsed) &&
+      "CFBundleIdentifier" in parsed &&
+      typeof parsed.CFBundleIdentifier === "string"
+    ) {
+      const bundleId = parsed.CFBundleIdentifier.trim();
+      if (bundleId.length > 0) {
+        return bundleId;
+      }
+    }
+  } catch {
+    // Fall through to PlistBuddy fallback
+  }
+  try {
+    const { stdout } = await execFileAsync(
+      "/usr/libexec/PlistBuddy",
+      ["-c", "Print :CFBundleIdentifier", plistPath],
+      {
+        timeout: PLIST_COMMAND_TIMEOUT_MS,
+        maxBuffer: PLIST_COMMAND_MAX_BUFFER_BYTES,
+      },
+    );
+    const bundleId = stdout.trim();
+    if (bundleId.length > 0) {
+      return bundleId;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/**
+ * 从 macOS `.app` 包的 `Contents/Info.plist` 中提取 `CFBundleIdentifier`：
+ * 同时兼容二进制 plist（`bplist` 头）与 XML plist（剔除 XML 注释后精确匹配），
+ * 用于严格校验 WorkBuddy / WorkBuddy AI 等桌面应用是否真正安装。
  *
  * @param appBundlePath `.app` 包路径
  * @param pathExists 路径存在性检测函数
- * @param readFile 文本读取函数
+ * @param options 可选的文件读取与二进制 plist 解析依赖
  * @returns 提取到的 `CFBundleIdentifier`；缺失或无法解析时返回 `null`
  * @throws 不抛出异常
  */
 async function readMacBundleIdentifier(
   appBundlePath: string,
   pathExists: (candidate: string) => Promise<boolean>,
-  readFile: (candidate: string) => Promise<string>,
+  options: {
+    readFile?: (candidate: string) => Promise<string>;
+    readFileBuffer?: (candidate: string) => Promise<Buffer>;
+    parseBinaryPlist: (plistPath: string) => Promise<string | null>;
+  },
 ): Promise<string | null> {
   const plistPath = path.join(appBundlePath, "Contents", "Info.plist");
   if (!(await pathExists(plistPath))) {
     return null;
   }
   try {
-    const content = await readFile(plistPath);
-    const match = MAC_BUNDLE_ID_PATTERN.exec(content);
-    if (!match) {
-      return null;
+    if (options.readFile && !options.readFileBuffer) {
+      const content = await options.readFile(plistPath);
+      if (content.startsWith("bplist")) {
+        return options.parseBinaryPlist(plistPath);
+      }
+      return extractXmlBundleIdentifier(content);
     }
-    return match[1].trim();
+    const readBuffer =
+      options.readFileBuffer ?? ((candidate: string) => fs.readFile(candidate));
+    const raw = await readBuffer(plistPath);
+    if (raw.subarray(0, 6).toString("ascii") === "bplist") {
+      return options.parseBinaryPlist(plistPath);
+    }
+    return extractXmlBundleIdentifier(raw.toString("utf8"));
   } catch {
     return null;
   }
@@ -302,9 +399,8 @@ export async function detectInstalledPlatforms(
   const pathExists = options.pathExists ?? fileExists;
   const resolveExecutable =
     options.resolveExecutable ?? createNativeCommandRunner().resolve;
-  const readFile =
-    options.readFile ??
-    ((candidate: string) => fs.readFile(candidate, "utf-8"));
+  const parseBinaryPlist =
+    options.parseBinaryPlist ?? defaultParseBinaryPlistBundleId;
   const activePlatform = options.targetPlatform ?? process.platform;
 
   for (const platform of getSupportedPlatforms()) {
@@ -336,11 +432,11 @@ export async function detectInstalledPlatforms(
         );
         let matched = false;
         for (const appPath of appPaths) {
-          const bundleId = await readMacBundleIdentifier(
-            appPath,
-            pathExists,
-            readFile,
-          );
+          const bundleId = await readMacBundleIdentifier(appPath, pathExists, {
+            readFile: options.readFile,
+            readFileBuffer: options.readFileBuffer,
+            parseBinaryPlist,
+          });
           if (bundleId === platform.macBundleId) {
             matched = true;
             break;

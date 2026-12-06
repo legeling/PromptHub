@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
@@ -10,10 +11,23 @@ import {
 } from "jsonc-parser";
 import { getPlatformById } from "@prompthub/shared/constants/platforms";
 
+const STRICT_UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
+
 export interface JsonFieldRuleReadResult {
   exists: boolean;
   content: string | null;
   invalid: boolean;
+}
+
+/**
+ * 以严格 UTF-8 解码原始字节流，遇非法字节序列直接抛出异常，杜绝静默替换 `U+FFFD`。
+ *
+ * @param bytes 原始文件字节
+ * @returns 严格校验通过的 UTF-8 字符串
+ * @throws {TypeError} 当字节流包含非法 UTF-8 序列时抛出
+ */
+function decodeStrictUtf8(bytes: Buffer): string {
+  return STRICT_UTF8_DECODER.decode(bytes);
 }
 
 /**
@@ -44,12 +58,13 @@ function parseFieldSegments(fieldPath: string): string[] {
 
 /**
  * 从目标 JSON/JSONC 配置文件读取指定字段路径的指令文本。
- * 若文件损坏、根节点非对象或目标字段不是字符串，返回 `invalid: true` 触发 fail-closed，绝不覆盖未知数据。
+ * 若文件含非法 UTF-8 字节、空白非合法 JSON、损坏、根节点非对象，或目标字段存在但非字符串（含 `null`），
+ * 均返回 `invalid: true` 触发 fail-closed，绝不覆盖未知数据。
  *
  * @param targetPath 目标 JSON 配置文件路径
  * @param fieldPath 点分字段路径（如 `personalization.customPrompt`）
  * @returns 包含文件存在性、字段文本与合法性标记的结果对象
- * @throws 不抛出异常（IO 或语法异常归类为 `invalid: true`）
+ * @throws 不抛出异常（IO、编码或语法异常均归类为 `invalid: true`）
  */
 export function readJsonFieldRuleTarget(
   targetPath: string,
@@ -60,12 +75,12 @@ export function readJsonFieldRuleTarget(
   }
   let raw: string;
   try {
-    raw = fs.readFileSync(targetPath, "utf8");
+    raw = decodeStrictUtf8(fs.readFileSync(targetPath));
   } catch {
     return { exists: true, content: null, invalid: true };
   }
   if (raw.trim().length === 0) {
-    return { exists: true, content: "", invalid: false };
+    return { exists: true, content: null, invalid: true };
   }
   const parseErrors: ParseError[] = [];
   const root = parseTree(raw, parseErrors, {
@@ -77,7 +92,7 @@ export function readJsonFieldRuleTarget(
   }
   const segments = parseFieldSegments(fieldPath);
   const node = findNodeAtLocation(root, segments);
-  if (!node || node.type === "null") {
+  if (!node) {
     return { exists: true, content: "", invalid: false };
   }
   if (node.type !== "string" || typeof node.value !== "string") {
@@ -86,9 +101,17 @@ export function readJsonFieldRuleTarget(
   return { exists: true, content: node.value, invalid: false };
 }
 
+/**
+ * 以进程唯一临时文件（`pid` + `randomUUID()`）原子写入 UTF-8 配置文件，避免并发写碰撞。
+ *
+ * @param targetPath 目标文件路径
+ * @param content 完整 UTF-8 文本内容
+ * @returns 写入完成 Promise
+ * @throws {Error} 当创建目录、写临时文件或原子重命名失败时抛出
+ */
 async function writeAtomicUtf8(targetPath: string, content: string): Promise<void> {
   await fsp.mkdir(path.dirname(targetPath), { recursive: true });
-  const tempPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
+  const tempPath = `${targetPath}.${process.pid}.${crypto.randomUUID()}.tmp`;
   try {
     await fsp.writeFile(tempPath, content, { encoding: "utf8", mode: 0o600 });
     await fsp.rename(tempPath, targetPath);
@@ -99,14 +122,15 @@ async function writeAtomicUtf8(targetPath: string, content: string): Promise<voi
 
 /**
  * 仅更新目标 JSON 配置文件中指定字段路径的指令文本，完整保留该文件其余键、顺序与格式。
- * 当正文为空白时移除该字段，并在父对象已无其他键时顺带清理空父对象；
- * 若原文件损坏、根节点非对象或原字段非字符串，则 fail-closed 抛错并拒绝覆写。
+ * 文件不存在时正常创建；若已有文件包含非法 UTF-8 字节、为空白非合法 JSON、损坏、根节点非对象，
+ * 或已有目标字段为非字符串（含 `null`/数字/对象），则 fail-closed 抛错并拒绝覆写。
+ * 当正文为空白时移除该字段，并在父对象已无其他键时顺带清理空父对象。
  *
  * @param targetPath 目标 JSON 配置文件路径
  * @param fieldPath 点分字段路径（如 `personalization.customPrompt`）
  * @param content 待写入的指令正文
  * @returns 写入完成 Promise
- * @throws {Error} 当现有文件不是合法 JSON 对象或目标字段非字符串，或写入失败时抛出
+ * @throws {Error} 当现有文件编码非法、非合法 JSON 对象、目标字段非字符串或写入失败时抛出
  */
 export async function writeJsonFieldRuleTarget(
   targetPath: string,
@@ -120,30 +144,33 @@ export async function writeJsonFieldRuleTarget(
 
   let raw = "{}\n";
   if (fs.existsSync(targetPath)) {
-    const existing = await fsp.readFile(targetPath, "utf8");
-    if (existing.trim().length > 0) {
-      const parseErrors: ParseError[] = [];
-      const root = parseTree(existing, parseErrors, {
-        disallowComments: false,
-        allowTrailingComma: true,
-      });
-      if (!root || parseErrors.length > 0 || root.type !== "object") {
-        throw new Error(
-          `Refusing to overwrite non-JSON-object rule target: ${targetPath}`,
-        );
-      }
-      const existingNode = findNodeAtLocation(root, segments);
-      if (
-        existingNode &&
-        existingNode.type !== "null" &&
-        existingNode.type !== "string"
-      ) {
-        throw new Error(
-          `Refusing to overwrite non-string JSON rule field "${fieldPath}" in ${targetPath}`,
-        );
-      }
-      raw = existing;
+    const existingBytes = await fsp.readFile(targetPath);
+    const existing = decodeStrictUtf8(existingBytes);
+    if (existing.trim().length === 0) {
+      throw new Error(
+        `Refusing to overwrite empty or invalid JSON rule target: ${targetPath}`,
+      );
     }
+    const parseErrors: ParseError[] = [];
+    const root = parseTree(existing, parseErrors, {
+      disallowComments: false,
+      allowTrailingComma: true,
+    });
+    if (!root || parseErrors.length > 0 || root.type !== "object") {
+      throw new Error(
+        `Refusing to overwrite non-JSON-object rule target: ${targetPath}`,
+      );
+    }
+    const existingNode = findNodeAtLocation(root, segments);
+    if (
+      existingNode &&
+      (existingNode.type !== "string" || typeof existingNode.value !== "string")
+    ) {
+      throw new Error(
+        `Refusing to overwrite non-string JSON rule field "${fieldPath}" in ${targetPath}`,
+      );
+    }
+    raw = existing;
   }
 
   const formattingOptions = {

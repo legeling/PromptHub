@@ -31,6 +31,7 @@ const DEPLOYED_STATUS_CACHE_TTL_MS = 30_000;
 
 let deployedStatusRefreshPromise: Promise<void> | null = null;
 let deployedStatusLoadedAt = 0;
+let skillListLoadGeneration = 0;
 let skillBodyHydrationGeneration = 0;
 let searchBodyHydrationPromise: Promise<void> | null = null;
 let searchBodyHydrationTargetGeneration = -1;
@@ -268,19 +269,29 @@ async function loadDeployedStatus(
 function createLibraryLoadActions(set: SkillStoreSet, get: SkillStoreGet) {
   return {
     loadSkills: async (options) => {
+      skillListLoadGeneration += 1;
+      const requestGeneration = skillListLoadGeneration;
       const shouldShowLoading =
         !options?.preferCache || get().skills.length === 0;
-      set(
-        shouldShowLoading ? { isLoading: true, error: null } : { error: null },
-      );
+      if (shouldShowLoading) {
+        set({ isLoading: true, error: null });
+      } else {
+        set({ error: null });
+      }
       try {
-        skillBodyHydrationGeneration += 1;
         const skills = normalizeSkills(await window.api.skill.getAll());
+        if (requestGeneration !== skillListLoadGeneration) {
+          return;
+        }
+        skillBodyHydrationGeneration += 1;
         set({ skills, isLoading: false });
         if (get().searchQuery.trim().length > 0) {
           ensureSearchBodiesHydrated(set, get);
         }
       } catch (error) {
+        if (requestGeneration !== skillListLoadGeneration) {
+          return;
+        }
         console.error("Failed to load skills:", error);
         set({ error: String(error), isLoading: false });
       }
@@ -525,6 +536,7 @@ function recordScannedImportFailure(
 
 async function importScannedSkills(
   set: SkillStoreSet,
+  get: SkillStoreGet,
   scannedSkills: ScannedSkill[],
   userTagsByPath: Record<string, string[]> | undefined,
   importMode: "copy" | "symlink",
@@ -539,10 +551,19 @@ async function importScannedSkills(
   try {
     for (const scanned of scannedSkills)
       await importOneScannedSkill(result, scanned, userTagsByPath, importMode);
-    set({
-      skills: normalizeSkills(await window.api.skill.getAll()),
-      isLoading: false,
-    });
+    skillListLoadGeneration += 1;
+    const refreshGeneration = skillListLoadGeneration;
+    const skills = normalizeSkills(await window.api.skill.getAll());
+    if (refreshGeneration === skillListLoadGeneration) {
+      skillBodyHydrationGeneration += 1;
+      set({
+        skills,
+        isLoading: false,
+      });
+      if (get().searchQuery.trim().length > 0) {
+        ensureSearchBodiesHydrated(set, get);
+      }
+    }
     return result;
   } catch (error) {
     console.error("Failed to import scanned skills:", error);
@@ -585,11 +606,20 @@ function createLibraryScanActions(set: SkillStoreSet, get: SkillStoreGet) {
       set({ isLoading: true, error: null });
       try {
         const result: ScanLocalResult = await window.api.skill.scanLocal();
-        const skills =
-          result.imported > 0
-            ? normalizeSkills(await window.api.skill.getAll())
-            : get().skills;
-        set({ skills, isLoading: false });
+        if (result.imported > 0) {
+          skillListLoadGeneration += 1;
+          const refreshGeneration = skillListLoadGeneration;
+          const skills = normalizeSkills(await window.api.skill.getAll());
+          if (refreshGeneration === skillListLoadGeneration) {
+            skillBodyHydrationGeneration += 1;
+            set({ skills, isLoading: false });
+            if (get().searchQuery.trim().length > 0) {
+              ensureSearchBodiesHydrated(set, get);
+            }
+          }
+        } else {
+          set({ isLoading: false });
+        }
         return result;
       } catch (error) {
         console.error("Failed to scan local skills:", error);
@@ -611,7 +641,7 @@ function createLibraryScanActions(set: SkillStoreSet, get: SkillStoreGet) {
       }
     },
     importScannedSkills: (scannedSkills, userTagsByPath, importMode = "copy") =>
-      importScannedSkills(set, scannedSkills, userTagsByPath, importMode),
+      importScannedSkills(set, get, scannedSkills, userTagsByPath, importMode),
   } satisfies Pick<
     SkillLibrarySlice,
     "scanLocalSkills" | "scanLocalPreview" | "importScannedSkills"

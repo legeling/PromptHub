@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -161,6 +162,74 @@ describe("WorkBuddy & WorkBuddy AI calibration", () => {
     });
     expect(linuxDetected).toContain("workbuddy-ai");
     expect(linuxDetected).not.toContain("workbuddy");
+
+    // XML comments containing a fake CFBundleIdentifier must not trigger a false positive.
+    const commentedPlist = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<plist version="1.0"><dict>',
+      "<!-- <key>CFBundleIdentifier</key><string>com.tencent.workbuddy.mac</string> -->",
+      "<key>CFBundleIdentifier</key><string>com.example.spoof</string>",
+      "</dict></plist>",
+    ].join("");
+    const commentSpoofDetected = await detectInstalledPlatforms({
+      targetPlatform: "darwin",
+      pathExists: vi.fn(
+        async (candidate: string) =>
+          candidate === "/Applications/WorkBuddy.app/Contents/Info.plist",
+      ),
+      resolveExecutable: vi.fn().mockResolvedValue(null),
+      readFile: vi.fn(async () => commentedPlist),
+    });
+    expect(commentSpoofDetected).not.toContain("workbuddy");
+
+    // Binary plist header ("bplist00") delegates to binary plist parser and matches accurately.
+    const binaryPlistDetected = await detectInstalledPlatforms({
+      targetPlatform: "darwin",
+      pathExists: vi.fn(
+        async (candidate: string) =>
+          candidate === "/Applications/WorkBuddy AI.app/Contents/Info.plist",
+      ),
+      resolveExecutable: vi.fn().mockResolvedValue(null),
+      readFileBuffer: vi.fn(async () => Buffer.from("bplist00mock", "ascii")),
+      parseBinaryPlist: vi.fn(async () => "com.workbuddy.workbuddy-ai"),
+    });
+    expect(binaryPlistDetected).toContain("workbuddy-ai");
+    expect(binaryPlistDetected).not.toContain("workbuddy");
+
+    // On macOS, verify the real plutil binary plist reader against a genuine binary1 plist file.
+    if (process.platform === "darwin" && fs.existsSync("/usr/bin/plutil")) {
+      const binaryPlistFile = path.join(root, "Info.plist");
+      fs.writeFileSync(
+        binaryPlistFile,
+        makePlist("com.tencent.workbuddy.mac"),
+        "utf8",
+      );
+      execFileSync("/usr/bin/plutil", ["-convert", "binary1", binaryPlistFile]);
+      const realBinaryBytes = fs.readFileSync(binaryPlistFile);
+      expect(realBinaryBytes.subarray(0, 6).toString("ascii")).toBe("bplist");
+
+      const realBinaryDetected = await detectInstalledPlatforms({
+        targetPlatform: "darwin",
+        pathExists: vi.fn(
+          async (candidate: string) =>
+            candidate === "/Applications/WorkBuddy.app/Contents/Info.plist",
+        ),
+        resolveExecutable: vi.fn().mockResolvedValue(null),
+        readFileBuffer: vi.fn(async () => realBinaryBytes),
+        parseBinaryPlist: async () => {
+          const converted = execFileSync(
+            "/usr/bin/plutil",
+            ["-convert", "json", "-o", "-", binaryPlistFile],
+            { encoding: "utf8" },
+          );
+          const parsed = JSON.parse(converted) as {
+            CFBundleIdentifier?: string;
+          };
+          return parsed.CFBundleIdentifier ?? null;
+        },
+      });
+      expect(realBinaryDetected).toContain("workbuddy");
+    }
   });
 
   it("reads, writes, clears, and fails closed on personalization.customPrompt inside app/app-config.json", async () => {
@@ -283,7 +352,7 @@ describe("WorkBuddy & WorkBuddy AI calibration", () => {
       expect(failedSave.syncStatus).toBe("sync-error");
       expect(fs.readFileSync(cnConfigPath, "utf8")).toBe(corruptedRaw);
 
-      // Fail-closed: non-string personalization.customPrompt is never overwritten.
+      // Fail-closed: non-string personalization.customPrompt is never overwritten (number and null).
       const nonStringRaw = JSON.stringify(
         { personalization: { customPrompt: 42 } },
         null,
@@ -296,6 +365,52 @@ describe("WorkBuddy & WorkBuddy AI calibration", () => {
       );
       expect(nonStringSave.syncStatus).toBe("sync-error");
       expect(fs.readFileSync(cnConfigPath, "utf8")).toBe(nonStringRaw);
+
+      const nullFieldRaw = JSON.stringify(
+        { theme: "dark", personalization: { customPrompt: null } },
+        null,
+        2,
+      );
+      fs.writeFileSync(cnConfigPath, nullFieldRaw, "utf8");
+      const nullFieldSave = await service.saveRuleContent(
+        "workbuddy-global",
+        "Must not clobber null field",
+      );
+      expect(nullFieldSave.syncStatus).toBe("sync-error");
+      expect(fs.readFileSync(cnConfigPath, "utf8")).toBe(nullFieldRaw);
+
+      // Fail-closed: existing blank/whitespace-only file is invalid JSON and must not be overwritten.
+      const blankRaw = "   \n\t\n";
+      fs.writeFileSync(cnConfigPath, blankRaw, "utf8");
+      const blankSave = await service.saveRuleContent(
+        "workbuddy-global",
+        "Must not clobber blank file",
+      );
+      expect(blankSave.syncStatus).toBe("sync-error");
+      expect(fs.readFileSync(cnConfigPath, "utf8")).toBe(blankRaw);
+
+      // Fail-closed: invalid UTF-8 byte sequence must not be decoded with U+FFFD or overwritten.
+      const invalidUtf8Bytes = Buffer.from([
+        0x7b, 0x22, 0x61, 0x22, 0x3a, 0x22, 0xff, 0xfe, 0x22, 0x7d,
+      ]);
+      fs.writeFileSync(cnConfigPath, invalidUtf8Bytes);
+      const invalidUtf8Save = await service.saveRuleContent(
+        "workbuddy-global",
+        "Must not clobber non-UTF8 bytes",
+      );
+      expect(invalidUtf8Save.syncStatus).toBe("sync-error");
+      expect(fs.readFileSync(cnConfigPath).equals(invalidUtf8Bytes)).toBe(true);
+
+      // Creating from a non-existent file still succeeds cleanly.
+      fs.unlinkSync(cnConfigPath);
+      const createdFresh = await service.saveRuleContent(
+        "workbuddy-global",
+        "Fresh config file",
+      );
+      expect(createdFresh.syncStatus).toBe("synced");
+      expect(JSON.parse(fs.readFileSync(cnConfigPath, "utf8"))).toEqual({
+        personalization: { customPrompt: "Fresh config file" },
+      });
     } finally {
       database.close();
     }
