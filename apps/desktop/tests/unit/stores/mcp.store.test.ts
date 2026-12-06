@@ -600,4 +600,131 @@ describe("mcp store remote market cache persistence", () => {
     expect(useMcpStore.getState().targetSyncChecks).toEqual(targetSyncChecks);
     expect(useMcpStore.getState().preview).toBe("existing target preview");
   });
+
+  it("refreshes only the local library after createServer and updateServer without reloading market catalogs", async () => {
+    const createdServer: McpServerConfig = {
+      ...filesystemServer,
+      id: "mcp_new",
+      name: "new-server",
+      displayName: "New Server",
+      env: { API_KEY: "***REDACTED***" },
+    };
+    const updatedServer: McpServerConfig = {
+      ...createdServer,
+      displayName: "New Server Updated",
+    };
+    const libraryAfterCreate: McpLibraryFile = {
+      ...mcpLibrary,
+      servers: [...mcpLibrary.servers, createdServer],
+    };
+    const libraryAfterUpdate: McpLibraryFile = {
+      ...mcpLibrary,
+      servers: [...mcpLibrary.servers, updatedServer],
+    };
+    const getLibrary = vi
+      .fn()
+      .mockResolvedValueOnce(libraryAfterCreate)
+      .mockResolvedValueOnce(libraryAfterUpdate);
+    const listMarket = vi.fn().mockResolvedValue([]);
+    const listMarketSources = vi.fn().mockResolvedValue([]);
+    const replaceMarketSources = vi.fn().mockResolvedValue([]);
+
+    window.api.mcp = {
+      ...createWindowApiMock().mcp,
+      createServer: vi.fn().mockResolvedValue(createdServer),
+      updateServer: vi.fn().mockResolvedValue(updatedServer),
+      getLibrary,
+      listMarket,
+      listMarketSources,
+      replaceMarketSources,
+    };
+
+    const existingSources: McpMarketSource[] = [
+      {
+        id: "prompthub-official",
+        label: "Official Store",
+        url: "https://github.com/legeling/PromptHub",
+        trustLevel: "official",
+      },
+    ];
+    useMcpStore.setState({
+      library: mcpLibrary,
+      marketTemplates: [cachedTemplate],
+      marketSources: existingSources,
+      selectedTab: "market",
+    });
+
+    await useMcpStore.getState().createServer({
+      name: "new-server",
+      displayName: "New Server",
+      transport: "stdio",
+      command: "npx",
+      args: ["-y", "new-server"],
+      env: { API_KEY: "secret-raw-value" },
+    });
+
+    expect(getLibrary).toHaveBeenCalledTimes(1);
+    expect(listMarket).not.toHaveBeenCalled();
+    expect(listMarketSources).not.toHaveBeenCalled();
+    expect(replaceMarketSources).not.toHaveBeenCalled();
+    expect(useMcpStore.getState().library).toEqual(libraryAfterCreate);
+    expect(useMcpStore.getState().selectedServerId).toBe("mcp_new");
+    expect(useMcpStore.getState().selectedTab).toBe("library");
+    expect(useMcpStore.getState().marketTemplates).toEqual([cachedTemplate]);
+    expect(useMcpStore.getState().marketSources).toEqual(existingSources);
+
+    await useMcpStore.getState().updateServer("mcp_new", {
+      displayName: "New Server Updated",
+    });
+
+    expect(getLibrary).toHaveBeenCalledTimes(2);
+    expect(listMarket).not.toHaveBeenCalled();
+    expect(listMarketSources).not.toHaveBeenCalled();
+    expect(replaceMarketSources).not.toHaveBeenCalled();
+    expect(useMcpStore.getState().library).toEqual(libraryAfterUpdate);
+    expect(useMcpStore.getState().selectedServerId).toBe("mcp_new");
+  });
+
+  it("preserves failure recovery semantics when MCP write or post-write library refresh fails", async () => {
+    const getLibrary = vi.fn().mockRejectedValueOnce(new Error("library read failed"));
+    const createServer = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("validation failed"));
+    const updateServer = vi.fn().mockResolvedValue(filesystemServer);
+
+    window.api.mcp = {
+      ...createWindowApiMock().mcp,
+      createServer,
+      updateServer,
+      getLibrary,
+      listMarket: vi.fn(),
+      listMarketSources: vi.fn(),
+      replaceMarketSources: vi.fn(),
+    };
+
+    useMcpStore.setState({
+      library: mcpLibrary,
+      selectedServerId: filesystemServer.id,
+      error: null,
+    });
+
+    await expect(
+      useMcpStore.getState().createServer({
+        name: "bad",
+        transport: "stdio",
+      }),
+    ).rejects.toThrow("validation failed");
+    expect(getLibrary).not.toHaveBeenCalled();
+    expect(useMcpStore.getState().library).toEqual(mcpLibrary);
+
+    await useMcpStore.getState().updateServer(filesystemServer.id, {
+      displayName: "Filesystem 2",
+    });
+
+    expect(getLibrary).toHaveBeenCalledTimes(1);
+    expect(useMcpStore.getState().library).toEqual(mcpLibrary);
+    expect(useMcpStore.getState().error).toBe("library read failed");
+    expect(window.api.mcp.listMarket).not.toHaveBeenCalled();
+    expect(window.api.mcp.replaceMarketSources).not.toHaveBeenCalled();
+  });
 });

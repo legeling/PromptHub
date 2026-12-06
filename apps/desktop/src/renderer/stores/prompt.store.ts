@@ -21,6 +21,11 @@ import {
   reconcileDescriptionRelations,
   MENTION_RELATION_NOTE,
 } from "../components/prompt/prompt-description-relation-sync";
+import {
+  applyLocalPromptHierarchyMove,
+  collectPromptSubtreeIds,
+  patchReorderedSiblingDetails,
+} from "./prompt-hierarchy-move";
 
 // Sort method
 // 排序方式
@@ -645,15 +650,71 @@ export const usePromptStore = create<PromptState>()(
       },
 
       movePrompt: async (promptId, newParentId, newOrder) => {
-        invalidatePromptReads([promptId]);
+        let affectedDetailIds = [promptId];
+        if (newParentId !== null) {
+          affectedDetailIds = collectPromptSubtreeIds(get().prompts, promptId);
+        }
+
+        invalidatePromptReads(affectedDetailIds);
         set((state) => ({
-          promptDetailCache: removeCachedDetails(state.promptDetailCache, [
-            promptId,
-          ]),
+          promptDetailCache: removeCachedDetails(
+            state.promptDetailCache,
+            affectedDetailIds,
+          ),
         }));
+
         await db.movePrompt(promptId, newParentId, newOrder);
-        invalidatePromptReads([promptId]);
-        await get().fetchPrompts();
+
+        // 写后递增列表代际，隔离写入前发起的迟到 fetchPrompts 响应，同时仅失效受影响节点详情。
+        invalidatePromptReads(affectedDetailIds);
+
+        const localResult = applyLocalPromptHierarchyMove(
+          get().prompts,
+          promptId,
+          newParentId,
+          newOrder,
+          new Date().toISOString(),
+        );
+
+        if (localResult.canApplyLocally) {
+          set((state) => {
+            const prunedCache = removeCachedDetails(
+              state.promptDetailCache,
+              localResult.invalidatedDetailIds,
+            );
+            const nextCache = patchReorderedSiblingDetails(
+              prunedCache,
+              localResult.reorderedSiblingOrders,
+            );
+            return {
+              prompts: localResult.prompts,
+              promptDetailCache: nextCache,
+            };
+          });
+        } else {
+          // 节点尚未在本地列表加载时，仅按代际重拉摘要，不重拉关联/输出格式，也不清空未改详情缓存。
+          const generation = nextFetchGeneration();
+          const prompts = await db.getAllPromptSummaries();
+          if (generation === promptReadRuntime.fetchGeneration) {
+            const promptIds = new Set(prompts.map((prompt) => prompt.id));
+            set((state) => {
+              const nextCache: Record<string, Prompt> = {};
+              const invalidatedSet = new Set(affectedDetailIds);
+              for (const [cacheId, cachedDetail] of Object.entries(
+                state.promptDetailCache,
+              )) {
+                if (promptIds.has(cacheId) && !invalidatedSet.has(cacheId)) {
+                  nextCache[cacheId] = cachedDetail;
+                }
+              }
+              return {
+                prompts,
+                promptDetailCache: nextCache,
+              };
+            });
+          }
+        }
+
         scheduleAllSaveSync("prompt:move");
       },
 

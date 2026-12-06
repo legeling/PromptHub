@@ -9,6 +9,7 @@ import React, {
   lazy,
   Suspense,
   useId,
+  useRef,
   useState,
 } from "react";
 import { useTranslation } from "react-i18next";
@@ -51,6 +52,12 @@ import {
   SkillDeleteConfirmDialog,
   type SkillDeleteConfirmation,
 } from "./SkillDeleteConfirmDialog";
+import {
+  buildSkillLocalPathGroupSignature,
+  groupVisibleSkillsByLocalPath,
+  probeSkillLocalPathGroups,
+  type SkillLocalPathCacheEntry,
+} from "./skill-local-path-probe";
 import {
   ALL_SKILL_SOURCE_FILTER,
   EMPTY_DELETE_DISTRIBUTION_SUMMARY,
@@ -645,6 +652,21 @@ export function SkillManager() {
     runtimeCapabilities.skillDistribution,
   ]);
 
+  const localPathProbeCacheRef = useRef<Map<string, SkillLocalPathCacheEntry>>(
+    new Map(),
+  );
+  const [localPathProbeEpoch, setLocalPathProbeEpoch] = useState(0);
+  const visibleLocalPathGroups = useMemo(
+    () => groupVisibleSkillsByLocalPath(visibleSkills),
+    [visibleSkills],
+  );
+  const visibleLocalPathSignature = useMemo(
+    () => buildSkillLocalPathGroupSignature(visibleLocalPathGroups),
+    [visibleLocalPathGroups],
+  );
+  const visibleLocalPathGroupsRef = useRef(visibleLocalPathGroups);
+  visibleLocalPathGroupsRef.current = visibleLocalPathGroups;
+
   useEffect(() => {
     if (
       !runtimeCapabilities.skillPlatformIntegration ||
@@ -652,34 +674,31 @@ export function SkillManager() {
     ) {
       return;
     }
-    const candidates = visibleSkills.filter((skill) =>
-      Boolean(skill.local_repo_path?.trim()),
-    );
-    if (candidates.length === 0) {
+    const groups = visibleLocalPathGroupsRef.current;
+    if (groups.length === 0) {
       return;
     }
     let cancelled = false;
-    void Promise.all(
-      candidates.map(async (skill) => {
-        try {
-          const status = await window.api.skill.getLocalPathStatus(
-            skill.local_repo_path ?? "",
-          );
-          if (!cancelled && status && typeof status.exists === "boolean") {
-            setSkillDangling(skill.id, !status.exists);
-          }
-        } catch {
-          // 忽略单条本地路径探测失败，避免干扰列表渲染。
+    void probeSkillLocalPathGroups({
+      groups,
+      probePath: (localPath) => window.api.skill.getLocalPathStatus(localPath),
+      onPathStatus: (skillIds, status) => {
+        const isDangling = !status.exists;
+        for (const skillId of skillIds) {
+          setSkillDangling(skillId, isDangling);
         }
-      }),
-    );
+      },
+      isCancelled: () => cancelled,
+      cache: localPathProbeCacheRef.current,
+    });
     return () => {
       cancelled = true;
     };
   }, [
+    localPathProbeEpoch,
     runtimeCapabilities.skillPlatformIntegration,
     setSkillDangling,
-    visibleSkills,
+    visibleLocalPathSignature,
   ]);
 
   useEffect(() => {
@@ -1107,7 +1126,9 @@ export function SkillManager() {
     if (isRefreshingLibrary) return;
     setIsRefreshingLibrary(true);
     try {
+      localPathProbeCacheRef.current.clear();
       await loadSkills();
+      setLocalPathProbeEpoch((epoch) => epoch + 1);
       if (runtimeCapabilities.skillDistribution) {
         await loadDeployedStatus({ force: true });
       }

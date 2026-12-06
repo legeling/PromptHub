@@ -310,6 +310,151 @@ describe("prompt store read consistency", () => {
     );
   });
 
+  it("updates hierarchy locally on movePrompt without clearing unrelated detail cache or refetching relations", async () => {
+    const parentTarget = makePromptSummary("parent-b", "Parent B", {
+      folderId: "folder-b",
+      parentId: null,
+      order: 0,
+    });
+    const movedNode = makePromptSummary("node-a", "Node A", {
+      folderId: "folder-a",
+      parentId: null,
+      order: 1,
+    });
+    const descendantNode = makePromptSummary("child-a1", "Child A1", {
+      folderId: "folder-a",
+      parentId: "node-a",
+      order: 0,
+    });
+    const siblingRoot = makePromptSummary("root-c", "Root C", {
+      folderId: "folder-a",
+      parentId: null,
+      order: 2,
+    });
+    const untouchedPrompt = makePromptSummary("untouched-d", "Untouched D", {
+      folderId: "folder-z",
+      parentId: "other-parent",
+      order: 0,
+    });
+
+    const movedDetail = makePrompt("node-a", "Node A", {
+      folderId: "folder-a",
+      parentId: null,
+      order: 1,
+    });
+    const descendantDetail = makePrompt("child-a1", "Child A1", {
+      folderId: "folder-a",
+      parentId: "node-a",
+      order: 0,
+    });
+    const siblingDetail = makePrompt("root-c", "Root C", {
+      folderId: "folder-a",
+      parentId: null,
+      order: 2,
+    });
+    const untouchedDetail = makePrompt("untouched-d", "Untouched D", {
+      folderId: "folder-z",
+      parentId: "other-parent",
+      order: 0,
+    });
+
+    usePromptStore.setState({
+      prompts: [
+        parentTarget,
+        movedNode,
+        descendantNode,
+        siblingRoot,
+        untouchedPrompt,
+      ],
+      promptDetailCache: {
+        "node-a": movedDetail,
+        "child-a1": descendantDetail,
+        "root-c": siblingDetail,
+        "untouched-d": untouchedDetail,
+      },
+    });
+
+    const pendingUntouchedFetch = deferred<Prompt | undefined>();
+    const pendingListFetch = deferred<PromptSummary[]>();
+    vi.mocked(db.getAllPromptSummaries).mockReturnValueOnce(
+      pendingListFetch.promise,
+    );
+    vi.mocked(db.getPromptById).mockReturnValueOnce(
+      pendingUntouchedFetch.promise,
+    );
+
+    const lateListFetch = usePromptStore.getState().fetchPrompts();
+    const inFlightParentDetail = usePromptStore
+      .getState()
+      .getPromptDetail("parent-b");
+
+    await usePromptStore.getState().movePrompt("node-a", "parent-b", 0);
+
+    expect(db.movePrompt).toHaveBeenCalledWith("node-a", "parent-b", 0);
+    // 除测试提前手动发起的 lateListFetch 外，movePrompt 本身不应重拉摘要、关联或输出格式。
+    expect(db.getAllPromptSummaries).toHaveBeenCalledTimes(1);
+    expect(db.listPromptRelations).toHaveBeenCalledTimes(1);
+    expect(db.listOutputFormatItems).toHaveBeenCalledTimes(1);
+
+    const stateAfterMove = usePromptStore.getState();
+    const movedSummary = stateAfterMove.prompts.find((p) => p.id === "node-a");
+    const childSummary = stateAfterMove.prompts.find((p) => p.id === "child-a1");
+    const rootCSummary = stateAfterMove.prompts.find((p) => p.id === "root-c");
+
+    expect(movedSummary?.parentId).toBe("parent-b");
+    expect(movedSummary?.folderId).toBe("folder-b");
+    expect(movedSummary?.order).toBe(0);
+    expect(childSummary?.folderId).toBe("folder-b");
+    expect(rootCSummary?.order).toBe(1);
+
+    expect(stateAfterMove.promptDetailCache["node-a"]).toBeUndefined();
+    expect(stateAfterMove.promptDetailCache["child-a1"]).toBeUndefined();
+    expect(stateAfterMove.promptDetailCache["untouched-d"]).toBe(untouchedDetail);
+    expect(stateAfterMove.promptDetailCache["root-c"]?.order).toBe(1);
+
+    // 迟到的旧列表拉取被代际围栏丢弃，不能覆盖已移动的层级；未改节点的在途详情仍可正常落盘。
+    const parentDetailResult = makePrompt("parent-b", "Parent B", {
+      folderId: "folder-b",
+    });
+    pendingUntouchedFetch.resolve(parentDetailResult);
+    await expect(inFlightParentDetail).resolves.toEqual(parentDetailResult);
+    expect(usePromptStore.getState().promptDetailCache["parent-b"]).toEqual(
+      parentDetailResult,
+    );
+
+    pendingListFetch.resolve([makePromptSummary("stale", "Stale")]);
+    await lateListFetch;
+    expect(
+      usePromptStore.getState().prompts.find((p) => p.id === "node-a")?.parentId,
+    ).toBe("parent-b");
+  });
+
+  it("falls back to summary-only refresh when movePrompt target is absent locally while keeping unrelated detail cache", async () => {
+    const untouchedDetail = makePrompt("untouched-1", "Untouched 1");
+    usePromptStore.setState({
+      prompts: [makePromptSummary("untouched-1", "Untouched 1")],
+      promptDetailCache: {
+        "untouched-1": untouchedDetail,
+      },
+    });
+    vi.mocked(db.getAllPromptSummaries).mockResolvedValueOnce([
+      makePromptSummary("untouched-1", "Untouched 1"),
+      makePromptSummary("missing-node", "Missing Node", {
+        parentId: null,
+        order: 0,
+      }),
+    ]);
+
+    await usePromptStore.getState().movePrompt("missing-node", null, 0);
+
+    expect(db.getAllPromptSummaries).toHaveBeenCalledTimes(1);
+    expect(db.listPromptRelations).not.toHaveBeenCalled();
+    expect(db.listOutputFormatItems).not.toHaveBeenCalled();
+    expect(usePromptStore.getState().promptDetailCache["untouched-1"]).toBe(
+      untouchedDetail,
+    );
+  });
+
   it("does not write a late detail response after delete", async () => {
     const pendingDetail = deferred<Prompt | undefined>();
     const oldDetail = makePrompt("prompt-delete", "To delete");

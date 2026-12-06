@@ -127,7 +127,7 @@ function McpAgentRoute({ model }: McpManagerRouteProps) {
       onOpenAgentConfig={model.handleOpenAgentConfig}
       onRemoveAgentEntry={model.handleRemoveAgentMcp}
       onRefresh={async () => {
-        await model.load();
+        await model.refreshLibrary();
         await model.refreshVisibleTargetStatus();
       }}
     />

@@ -256,7 +256,7 @@ function createAddressInstallHandler(options: McpSourceActionOptions) {
       if (result.probeResult) {
         options.bindings.mcpStore.recordHandshakeResult(result.probeResult);
       }
-      await options.bindings.mcpStore.load();
+      await options.bindings.mcpStore.refreshLibrary();
       if (completeOptions?.navigateToServer !== false) {
         options.bindings.mcpStore.selectServer(result.server.id);
         options.bindings.mcpStore.setSelectedTab("library");

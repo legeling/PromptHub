@@ -86,6 +86,10 @@ interface McpState {
   isLoadingTargetInventory: boolean;
   targetInventoryError: string | null;
   load: () => Promise<void>;
+  refreshLibrary: (options?: {
+    includeTargetInventory?: boolean;
+    throwOnError?: boolean;
+  }) => Promise<McpLibraryFile | null>;
   loadTargetInventory: (options?: { force?: boolean }) => Promise<void>;
   loadMarketSource: (sourceId?: string, force?: boolean) => Promise<void>;
   loadMoreMarketSource: (sourceId?: string) => Promise<void>;
@@ -280,8 +284,49 @@ async function loadMcpWorkspaceSnapshot(library: McpLibraryFile): Promise<{
 }
 
 let mcpTargetInventoryInFlight: Promise<void> | null = null;
+let mcpLibraryRefreshSeq = 0;
 const loadMcpResources = createResourceRequest();
 const handshakeRequestSeqByServerId = new Map<string, number>();
+
+/**
+ * 解析库刷新后的当前选中服务 ID，优先保留仍然存在的旧选中项。
+ *
+ * @param {string | null} currentSelectedId 刷新前选中的服务 ID
+ * @param {McpLibraryFile} library 最新的服务端 MCP 库快照
+ * @returns {string | null} 刷新后应保持选中的服务 ID
+ * @throws {never} 纯函数不抛出异常
+ */
+function resolveSelectedServerIdAfterLibraryRefresh(
+  currentSelectedId: string | null,
+  library: McpLibraryFile,
+): string | null {
+  if (
+    currentSelectedId !== null &&
+    library.servers.some((server) => server.id === currentSelectedId)
+  ) {
+    return currentSelectedId;
+  }
+  const firstServer = library.servers[0];
+  if (firstServer) {
+    return firstServer.id;
+  }
+  return null;
+}
+
+/**
+ * 归一化异常对象，确保向调用方重新抛出标准 Error 实例。
+ *
+ * @param {unknown} error 捕获到的原始异常
+ * @param {string} message 提取后的错误文本
+ * @returns {Error} 标准 Error 实例
+ * @throws {never} 纯函数不抛出异常
+ */
+function toNormalizedError(error: unknown, message: string): Error {
+  if (error instanceof Error) {
+    return error;
+  }
+  return new Error(message);
+}
 
 function toRegisteredMcpMarketSources(
   sources: CustomStoreSource[],
@@ -437,6 +482,7 @@ export const useMcpStore = create<McpState>()(
 
       load: () =>
         loadMcpResources(async () => {
+          const refreshSeq = ++mcpLibraryRefreshSeq;
           set({ isLoading: true, error: null });
           const inventory = get()
             .loadTargetInventory({ force: true })
@@ -445,7 +491,9 @@ export const useMcpStore = create<McpState>()(
             });
           try {
             const library = await window.api.mcp.getLibrary();
-            set({ library, isLoading: false });
+            if (refreshSeq === mcpLibraryRefreshSeq) {
+              set({ library, isLoading: false });
+            }
             const snapshot = await loadMcpWorkspaceSnapshot(library);
             const migration = reconcileMcpMarketSourceMigration(
               snapshot.marketSources,
@@ -458,21 +506,32 @@ export const useMcpStore = create<McpState>()(
               get().selectedMarketSourceId,
               marketSources,
             );
+            const currentState = get();
+            let latestLibrary = snapshot.library;
+            if (
+              refreshSeq !== mcpLibraryRefreshSeq &&
+              currentState.library !== null
+            ) {
+              latestLibrary = currentState.library;
+            }
             set({
               ...snapshot,
+              library: latestLibrary,
               customStoreSources: migration.customSources,
               marketSources,
               marketError: null,
               remoteMarketEntries: pruneRemoteMarketEntriesForSources(
-                get().remoteMarketEntries,
+                currentState.remoteMarketEntries,
                 marketSources,
               ),
               selectedMarketSourceId,
               selectedTargetId:
-                get().selectedTargetId ?? get().targetPresets[0]?.id ?? null,
+                currentState.selectedTargetId ??
+                currentState.targetPresets[0]?.id ??
+                null,
               selectedServerId:
-                get().selectedServerId ??
-                snapshot.library.servers[0]?.id ??
+                currentState.selectedServerId ??
+                latestLibrary.servers[0]?.id ??
                 null,
               isLoading: false,
             });
@@ -481,6 +540,59 @@ export const useMcpStore = create<McpState>()(
           }
           await inventory;
         }),
+
+      refreshLibrary: async (options) => {
+        const refreshSeq = ++mcpLibraryRefreshSeq;
+        const shouldRefreshTargets = options?.includeTargetInventory === true;
+        const shouldThrowOnError = options?.throwOnError === true;
+        let inventoryPromise: Promise<void> | null = null;
+        if (shouldRefreshTargets) {
+          inventoryPromise = get()
+            .loadTargetInventory({ force: true })
+            .catch(() => {
+              // loadTargetInventory 保留上次目标快照并写入 targetInventoryError。
+            });
+        }
+
+        try {
+          // 仅向主进程拉取本地 MCP 库（含服务端确认与凭据脱敏），不触碰市场目录与来源注册。
+          const library = await window.api.mcp.getLibrary();
+          if (refreshSeq === mcpLibraryRefreshSeq) {
+            const currentState = get();
+            const nextSelectedServerId =
+              resolveSelectedServerIdAfterLibraryRefresh(
+                currentState.selectedServerId,
+                library,
+              );
+            const nextSelectedTargetId =
+              currentState.selectedTargetId ??
+              currentState.targetPresets[0]?.id ??
+              null;
+            set({
+              library,
+              error: null,
+              selectedServerId: nextSelectedServerId,
+              selectedTargetId: nextSelectedTargetId,
+            });
+          }
+          if (inventoryPromise !== null) {
+            await inventoryPromise;
+          }
+          return library;
+        } catch (error) {
+          const message = getErrorMessage(error);
+          if (refreshSeq === mcpLibraryRefreshSeq) {
+            set({ error: message });
+          }
+          if (inventoryPromise !== null) {
+            await inventoryPromise;
+          }
+          if (shouldThrowOnError) {
+            throw toNormalizedError(error, message);
+          }
+          return null;
+        }
+      },
 
       refreshTargetStatus: async () => {
         set({
@@ -627,14 +739,14 @@ export const useMcpStore = create<McpState>()(
 
       createServer: async (draft) => {
         const server = await window.api.mcp.createServer(draft);
-        await get().load();
+        await get().refreshLibrary();
         set({ selectedServerId: server.id, selectedTab: "library" });
         return server;
       },
 
       createFromSource: async (request) => {
         const result = await window.api.mcp.createFromSource(request);
-        await get().load();
+        await get().refreshLibrary();
         set({
           selectedServerId: result.imported[0]?.id ?? get().selectedServerId,
           selectedTab: "library",
@@ -644,7 +756,7 @@ export const useMcpStore = create<McpState>()(
 
       updateServer: async (id, draft) => {
         const server = await window.api.mcp.updateServer(id, draft);
-        await get().load();
+        await get().refreshLibrary();
         set({ selectedServerId: server.id });
         return server;
       },
@@ -852,11 +964,13 @@ export const useMcpStore = create<McpState>()(
       },
 
       installTemplate: async (templateOrId) => {
-        const server =
-          typeof templateOrId === "string"
-            ? await window.api.mcp.installTemplate(templateOrId)
-            : await window.api.mcp.installMarketTemplate(templateOrId);
-        await get().load();
+        let server: McpServerConfig;
+        if (typeof templateOrId === "string") {
+          server = await window.api.mcp.installTemplate(templateOrId);
+        } else {
+          server = await window.api.mcp.installMarketTemplate(templateOrId);
+        }
+        await get().refreshLibrary();
         set({ selectedServerId: server.id, selectedTab: "library" });
         return server;
       },
@@ -870,14 +984,14 @@ export const useMcpStore = create<McpState>()(
           template,
           force,
         );
-        await get().load();
+        await get().refreshLibrary();
         set({ selectedServerId: result.server.id });
         return result;
       },
 
       importFile: async (filePath) => {
         const result = await window.api.mcp.importFile(filePath);
-        await get().load();
+        await get().refreshLibrary();
         set({
           selectedServerId: result.imported[0]?.id ?? get().selectedServerId,
           selectedTab: "library",
@@ -890,7 +1004,7 @@ export const useMcpStore = create<McpState>()(
           envFilePath,
           selectedKeys,
         );
-        await get().load();
+        await get().refreshLibrary();
         set({ selectedServerId: result.server.id, selectedTab: "library" });
         return result;
       },
@@ -1032,7 +1146,7 @@ export const useMcpStore = create<McpState>()(
 
       syncTargets: async (identifier, options) => {
         const result = await window.api.mcp.syncTargets(identifier, options);
-        await get().load();
+        await get().refreshLibrary({ includeTargetInventory: true });
         const checks = await window.api.mcp.checkTargetSync(
           identifier,
           options,
@@ -1052,21 +1166,21 @@ export const useMcpStore = create<McpState>()(
 
       applyTarget: async (target) => {
         const result = await window.api.mcp.apply(target);
-        await get().load();
+        await get().refreshLibrary({ includeTargetInventory: true });
         set({ preview: result.content });
         return result;
       },
 
       removeTarget: async (target) => {
         const result = await window.api.mcp.remove(target);
-        await get().load();
+        await get().refreshLibrary({ includeTargetInventory: true });
         set({ preview: result.content });
         return result;
       },
 
       removeTargetNames: async (target) => {
         const result = await window.api.mcp.removeNames(target);
-        await get().load();
+        await get().refreshLibrary({ includeTargetInventory: true });
         set({ preview: result.content });
         return result;
       },

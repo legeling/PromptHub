@@ -104,7 +104,7 @@ export function McpVersionHistoryModal({
       try {
         await operation();
         if (reload) {
-          await useMcpStore.getState().load();
+          await useMcpStore.getState().refreshLibrary();
           setRevision((v) => v + 1);
         }
       } catch (reason) {
@@ -134,7 +134,7 @@ export function McpVersionHistoryModal({
       if (action === "restore")
         await window.api.mcp.restoreVersion(serverId, detail.version);
       else await window.api.mcp.deleteVersion(serverId, detail.version);
-      await useMcpStore.getState().load();
+      await useMcpStore.getState().refreshLibrary();
       setOffset(0);
       setRevision((v) => v + 1);
     });

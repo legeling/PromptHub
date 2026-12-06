@@ -236,7 +236,10 @@ function createLibraryRefresh(
     if (state.isRefreshingLibrary) return;
     state.setIsRefreshingLibrary(true);
     try {
-      await bindings.mcpStore.load();
+      await bindings.mcpStore.refreshLibrary({
+        includeTargetInventory: true,
+        throwOnError: true,
+      });
       bindings.showToast(
         bindings.t("mcp.refreshLibraryComplete", "MCP library refreshed"),
         "success",
