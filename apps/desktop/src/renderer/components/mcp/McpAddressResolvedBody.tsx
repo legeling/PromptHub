@@ -18,6 +18,7 @@ interface McpAddressResolvedBodyProps {
   resolved: McpAddressResolveResult;
   envValues: Record<string, string>;
   revealedKeys: Record<string, boolean>;
+  missingRequiredNames?: ReadonlySet<string>;
   probeAfterInstall: boolean;
   isInstalling: boolean;
   installError: string;
@@ -56,6 +57,7 @@ export function McpAddressResolvedBody({
   resolved,
   envValues,
   revealedKeys,
+  missingRequiredNames,
   probeAfterInstall,
   isInstalling,
   installError,
@@ -145,6 +147,7 @@ export function McpAddressResolvedBody({
         variables={resolved.envVariables}
         values={envValues}
         revealedKeys={revealedKeys}
+        missingRequiredNames={missingRequiredNames}
         disabled={isInstalling}
         onChangeValue={onChangeEnvValue}
         onToggleReveal={onToggleReveal}

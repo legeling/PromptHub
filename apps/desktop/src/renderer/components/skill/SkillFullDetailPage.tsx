@@ -1455,13 +1455,17 @@ export function SkillFullDetailPage({
           setActiveSameNameConflicts([]);
         }}
         onResolved={async (results) => {
-          await refreshInstallStatus();
-          showToast(
-            t("skill.sameNameConflict.resolvedToast", {
-              count: results.length,
-            }),
-            "success",
-          );
+          try {
+            await refreshInstallStatus();
+            showToast(
+              t("skill.sameNameConflict.resolvedToast", {
+                count: results.length,
+              }),
+              "success",
+            );
+          } catch {
+            showToast(t("skill.sameNameConflict.refreshFailed"), "error");
+          }
         }}
       />
 

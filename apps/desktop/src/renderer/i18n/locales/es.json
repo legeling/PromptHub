@@ -3892,7 +3892,8 @@
       "rowHint": "Ya existe un archivo con el mismo nombre. Haz clic para comparar.",
       "resolveAction": "Resolver",
       "resolveFailed": "No se pudo resolver el conflicto. Inténtalo de nuevo.",
-      "resolvedToast": "Se resolvieron {{count}} conflicto(s)"
+      "resolvedToast": "Se resolvieron {{count}} conflicto(s)",
+      "refreshFailed": "El conflicto se resolvió, pero falló al actualizar el estado. Actualiza manualmente."
     },
     "dangling": {
       "badge": "Enlace roto · detenido",
@@ -3906,7 +3907,8 @@
       "confirmMessage": "Eliminará los enlaces rotos y registros huérfanos de \"{{name}}\" en {{count}} destino(s). Tus demás archivos locales no se verán afectados.",
       "confirmButton": "Limpiar",
       "cleanupFailed": "No se pudieron limpiar los enlaces rotos. Revisa los permisos e inténtalo de nuevo.",
-      "cleanedToast": "Se limpiaron los enlaces rotos en {{count}} destino(s)"
+      "cleanedToast": "Se limpiaron los enlaces rotos en {{count}} destino(s)",
+      "projectDistributionDisabled": "La carpeta de origen fue eliminada. La distribución a proyectos está detenida hasta limpiar los enlaces rotos."
     }
   },
   "error": {
@@ -4459,7 +4461,8 @@
       "installButton": "Instalar en un clic",
       "installing": "Instalando…",
       "installFailed": "Error al instalar. Revisa la configuración e inténtalo de nuevo.",
-      "installedToast": "{{name}} instalado"
+      "installedToast": "{{name}} instalado",
+      "missingRequiredEnv": "Completa primero los campos obligatorios: {{names}}"
     },
     "handshake": {
       "sectionTitle": "Comprobación de conexión",
@@ -4473,7 +4476,8 @@
       "retry": "Reintentar",
       "viewTools": "Herramientas",
       "probeSuccessToast": "Conectado: {{count}} herramienta(s) disponible(s)",
-      "probeFailedToast": "La prueba de conexión falló. Consulta el motivo en los detalles."
+      "probeFailedToast": "La prueba de conexión falló. Consulta el motivo en los detalles.",
+      "ipcErrorFallback": "No se pudo realizar la prueba de conexión. Revisa la configuración e inténtalo de nuevo."
     },
     "pause": {
       "running": "Activo",
@@ -4484,7 +4488,9 @@
       "retainedHint": "Se conservan {{count}} vínculo(s) de Agent y variables; se restaurarán al reanudar",
       "pausedNoBindingsHint": "En pausa: se conservan los ajustes y variables de entorno",
       "pausedToast": "Pausado: se conservaron {{count}} vínculo(s) y variables",
-      "resumedToast": "Reanudado: {{count}} vínculo(s) de Agent restaurado(s)"
+      "resumedToast": "Reanudado: {{count}} vínculo(s) de Agent restaurado(s)",
+      "pausedPartialFailureToast": "En pausa, pero falló la actualización en {{failed}} destino(s) ({{succeeded}} actualizados; {{retained}} vínculos y variables conservados)",
+      "resumedPartialFailureToast": "Reanudado, pero falló la sincronización en {{failed}} destino(s) ({{succeeded}} restaurados)"
     }
   },
   "plugin": {

@@ -25,7 +25,10 @@ import type {
   McpMarketUpdateResult,
   McpServerConfig,
 } from "@prompthub/shared/types/mcp";
-import { McpAddressInstallCard } from "./McpAddressInstallCard";
+import {
+  McpAddressInstallCard,
+  type McpAddressInstallCompleteOptions,
+} from "./McpAddressInstallCard";
 import { McpMarketDetailModal } from "./McpMarketDetailModal";
 import {
   MarketTrustBadge,
@@ -75,7 +78,10 @@ interface McpMarketViewProps {
   onLoadMore?: () => void;
   onRefresh?: () => void;
   onSearchChange?: (query: string) => void;
-  onAddressInstalled?: (result: McpInstallResolvedResult) => void | Promise<void>;
+  onAddressInstalled?: (
+    result: McpInstallResolvedResult,
+    options?: McpAddressInstallCompleteOptions,
+  ) => void | Promise<void>;
   onOpenManualCreate?: () => void;
 }
 
@@ -465,8 +471,8 @@ export function McpMarketView({
 
       <McpAddressInstallCard
         input={searchDraft}
-        onInstalled={async (result) => {
-          await onAddressInstalled?.(result);
+        onInstalled={async (result, options) => {
+          await onAddressInstalled?.(result, options);
         }}
         onOpenManualCreate={onOpenManualCreate}
       />

@@ -3892,7 +3892,8 @@
       "rowHint": "Eine gleichnamige Datei existiert bereits. Zum Vergleichen klicken.",
       "resolveAction": "Lösen",
       "resolveFailed": "Konflikt konnte nicht gelöst werden. Bitte erneut versuchen.",
-      "resolvedToast": "{{count}} Konflikt(e) gelöst"
+      "resolvedToast": "{{count}} Konflikt(e) gelöst",
+      "refreshFailed": "Konflikt gelöst, aber die Statusaktualisierung ist fehlgeschlagen. Bitte manuell aktualisieren."
     },
     "dangling": {
       "badge": "Defekter Link · pausiert",
@@ -3906,7 +3907,8 @@
       "confirmMessage": "Entfernt defekte Symlinks und verwaiste Einträge für „{{name}}“ in {{count}} Agent-Ziel(en). Andere lokale Dateien bleiben unberührt.",
       "confirmButton": "Bereinigen",
       "cleanupFailed": "Bereinigung fehlgeschlagen. Prüfe die Berechtigungen und versuche es erneut.",
-      "cleanedToast": "Defekte Links auf {{count}} Ziel(en) bereinigt"
+      "cleanedToast": "Defekte Links auf {{count}} Ziel(en) bereinigt",
+      "projectDistributionDisabled": "Der Quellordner wurde entfernt. Die Projektverteilung ist pausiert, bis defekte Links bereinigt sind."
     }
   },
   "error": {
@@ -4459,7 +4461,8 @@
       "installButton": "Mit einem Klick installieren",
       "installing": "Wird installiert…",
       "installFailed": "Installation fehlgeschlagen. Prüfe die Einstellungen und versuche es erneut.",
-      "installedToast": "{{name}} installiert"
+      "installedToast": "{{name}} installiert",
+      "missingRequiredEnv": "Bitte fülle zuerst die Pflichtfelder aus: {{names}}"
     },
     "handshake": {
       "sectionTitle": "Verbindungstest",
@@ -4473,7 +4476,8 @@
       "retry": "Erneut versuchen",
       "viewTools": "Tools",
       "probeSuccessToast": "Verbunden — {{count}} Tool(s) verfügbar",
-      "probeFailedToast": "Verbindungstest fehlgeschlagen. Siehe Details für die Ursache."
+      "probeFailedToast": "Verbindungstest fehlgeschlagen. Siehe Details für die Ursache.",
+      "ipcErrorFallback": "Verbindungstest fehlgeschlagen. Prüfe die Servereinstellungen und versuche es erneut."
     },
     "pause": {
       "running": "Aktiv",
@@ -4484,7 +4488,9 @@
       "retainedHint": "{{count}} Agent-Verknüpfung(en) und Umgebungsvariablen bleiben erhalten",
       "pausedNoBindingsHint": "Pausiert — alle Einstellungen und Variablen bleiben erhalten",
       "pausedToast": "Pausiert — {{count}} Agent-Verknüpfung(en) und Variablen behalten",
-      "resumedToast": "Fortgesetzt — {{count}} Agent-Verknüpfung(en) wiederhergestellt"
+      "resumedToast": "Fortgesetzt — {{count}} Agent-Verknüpfung(en) wiederhergestellt",
+      "pausedPartialFailureToast": "Pausiert, aber {{failed}} Ziel(e) konnten nicht aktualisiert werden ({{succeeded}} erfolgreich; {{retained}} Verknüpfungen und Variablen behalten)",
+      "resumedPartialFailureToast": "Fortgesetzt, aber {{failed}} Ziel(e) konnten nicht synchronisiert werden ({{succeeded}} wiederhergestellt)"
     }
   },
   "plugin": {

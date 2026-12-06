@@ -53,6 +53,7 @@ interface SkillPlatformPanelProps {
   onRedistribute?: () => void;
   onResolveConflict?: (conflict: SkillSameNameConflictInfo) => void;
   installDetails?: SkillPlatformInstallStatusMap;
+  isDangling?: boolean;
   projects?: SkillProject[];
   getProjectDeployTargets?: (project: SkillProject) => string[];
   projectSkillImportPreferencesByProjectId?: Record<
@@ -113,6 +114,7 @@ export function SkillPlatformPanel({
   onRedistribute,
   onResolveConflict,
   installDetails,
+  isDangling = false,
   projects,
   getProjectDeployTargets,
   projectSkillImportPreferencesByProjectId = {},
@@ -129,6 +131,15 @@ export function SkillPlatformPanel({
   const showLocalSourceShortcut =
     runtimeCapabilities.desktopWindowControls && sourceMeta?.kind === "local";
   const normalizedProjects = projects ?? [];
+  const hasDanglingTarget =
+    isDangling ||
+    Object.values(installDetails ?? {}).some((detail) =>
+      Boolean(detail?.dangling),
+    );
+  let projectDeployTitle: string | undefined;
+  if (hasDanglingTarget) {
+    projectDeployTitle = t("skill.dangling.disabledTooltip");
+  }
   const hasGlobalIntegration =
     showPlatformIntegration &&
     (availablePlatforms.length > 0 || isLoading || Boolean(platformError));
@@ -617,9 +628,23 @@ export function SkillPlatformPanel({
                       })}
                     </div>
 
+                    {hasDanglingTarget && (
+                      <p
+                        role="alert"
+                        data-testid="skill-project-dangling-hint"
+                        className="rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+                      >
+                        {t("skill.dangling.projectDistributionDisabled")}
+                      </p>
+                    )}
+
                     <button
                       type="button"
+                      title={projectDeployTitle}
                       onClick={() => {
+                        if (hasDanglingTarget) {
+                          return;
+                        }
                         const selectedIds = Array.from(
                           effectiveSelectedProjectIds,
                         );
@@ -641,9 +666,10 @@ export function SkillPlatformPanel({
                       }}
                       disabled={
                         effectiveSelectedProjectIds.size === 0 ||
-                        isProjectDeploying
+                        isProjectDeploying ||
+                        hasDanglingTarget
                       }
-                      className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-primary px-4 py-3 text-sm font-medium text-white transition-colors hover:bg-primary/90 disabled:opacity-60"
+                      className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-primary px-4 py-3 text-sm font-medium text-white transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-60"
                     >
                       {isProjectDeploying ? (
                         <Loader2Icon

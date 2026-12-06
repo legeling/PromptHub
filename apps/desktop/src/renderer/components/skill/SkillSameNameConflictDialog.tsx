@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ArchiveRestoreIcon, Loader2Icon, ShieldCheckIcon } from "lucide-react";
 import type {
   ResolveSkillSameNameConflictResult,
   SkillSameNameConflictDecision,
@@ -9,7 +8,10 @@ import type {
 import { Modal } from "../ui/Modal";
 import { PlatformIcon } from "../ui/PlatformIcon";
 import { sanitizeMcpUiError } from "../mcp/mcp-address-utils";
-import { SkillSameNameComparisonCards } from "./SkillSameNameComparisonCards";
+import {
+  SkillSameNameComparisonCards,
+  SkillSameNameDecisionActions,
+} from "./SkillSameNameComparisonCards";
 import styles from "./SkillSameNameConflictDialog.module.css";
 
 interface SkillSameNameConflictDialogProps {
@@ -27,7 +29,7 @@ interface SkillSameNameConflictDialogProps {
  *
  * @param {SkillSameNameConflictDialogProps} props 弹窗入参
  * @returns {JSX.Element | null} 弹窗节点
- * @throws {Error} 本组件捕获并内联展示 IPC 裁决异常，不向渲染树抛出
+ * @throws {Error} 本组件捕获并内联展示 IPC 裁决与刷新异常，不向渲染树抛出
  */
 export function SkillSameNameConflictDialog({
   isOpen,
@@ -41,6 +43,7 @@ export function SkillSameNameConflictDialog({
   const [applyToRemaining, setApplyToRemaining] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
+  const [refreshError, setRefreshError] = useState("");
   const [completedResults, setCompletedResults] = useState<
     ResolveSkillSameNameConflictResult[]
   >([]);
@@ -53,18 +56,56 @@ export function SkillSameNameConflictDialog({
     setActiveIndex(0);
     setApplyToRemaining(false);
     setErrorMessage("");
+    setRefreshError("");
     setCompletedResults([]);
   }, [conflicts, isOpen]);
 
-  if (!isOpen || remaining.length === 0) {
+  if (!isOpen || (remaining.length === 0 && !refreshError)) {
     return null;
   }
 
-  const safeIndex = Math.min(activeIndex, remaining.length - 1);
+  const safeIndex = Math.min(activeIndex, Math.max(remaining.length - 1, 0));
   const activeConflict = remaining[safeIndex];
 
-  const handleDecision = async (decision: SkillSameNameConflictDecision) => {
+  const notifyResolvedSafely = async (
+    results: ResolveSkillSameNameConflictResult[],
+  ): Promise<boolean> => {
+    try {
+      await onResolved(results);
+      setRefreshError("");
+      return true;
+    } catch (error) {
+      const reason = sanitizeMcpUiError(error);
+      if (reason) {
+        setRefreshError(`${t("skill.sameNameConflict.refreshFailed")} (${reason})`);
+      } else {
+        setRefreshError(t("skill.sameNameConflict.refreshFailed"));
+      }
+      return false;
+    }
+  };
+
+  const handleClose = async () => {
     if (isSubmitting) {
+      return;
+    }
+    if (refreshError || completedResults.length === 0) {
+      onClose();
+      return;
+    }
+    setIsSubmitting(true);
+    try {
+      const ok = await notifyResolvedSafely(completedResults);
+      if (ok) {
+        onClose();
+      }
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleDecision = async (decision: SkillSameNameConflictDecision) => {
+    if (isSubmitting || !activeConflict) {
       return;
     }
 
@@ -75,6 +116,7 @@ export function SkillSameNameConflictDialog({
 
     setIsSubmitting(true);
     setErrorMessage("");
+    setRefreshError("");
 
     const newlyResolved: ResolveSkillSameNameConflictResult[] = [];
     const resolvedKeys = new Set<string>();
@@ -100,8 +142,10 @@ export function SkillSameNameConflictDialog({
       setActiveIndex(0);
 
       if (nextRemaining.length === 0) {
-        await onResolved(mergedResults);
-        onClose();
+        const ok = await notifyResolvedSafely(mergedResults);
+        if (ok) {
+          onClose();
+        }
       }
     } catch (error) {
       if (newlyResolved.length > 0) {
@@ -125,13 +169,7 @@ export function SkillSameNameConflictDialog({
     <Modal
       isOpen={isOpen}
       onClose={() => {
-        if (isSubmitting) {
-          return;
-        }
-        if (completedResults.length > 0) {
-          void onResolved(completedResults);
-        }
-        onClose();
+        void handleClose();
       }}
       title={t("skill.sameNameConflict.title")}
       subtitle={t("skill.sameNameConflict.subtitle")}
@@ -141,67 +179,71 @@ export function SkillSameNameConflictDialog({
       showCloseButton={!isSubmitting}
     >
       <div data-testid="skill-same-name-conflict-dialog" className={styles.body}>
-        <div className={styles.targetBar}>
-          <div className={styles.targetIdentity}>
-            <PlatformIcon platformId={activeConflict.platformId} size={24} />
-            <div>
-              <div className={styles.targetName}>
-                {activeConflict.platformName}
+        {activeConflict && (
+          <>
+            <div className={styles.targetBar}>
+              <div className={styles.targetIdentity}>
+                <PlatformIcon platformId={activeConflict.platformId} size={24} />
+                <div>
+                  <div className={styles.targetName}>
+                    {activeConflict.platformName}
+                  </div>
+                  <div className={styles.targetSkill}>
+                    {activeConflict.skillName}
+                  </div>
+                </div>
               </div>
-              <div className={styles.targetSkill}>
-                {activeConflict.skillName}
-              </div>
+
+              {remaining.length > 1 && (
+                <div className={styles.switcherRow}>
+                  {remaining.map((item, index) => {
+                    let tabClass = styles.switcherTab;
+                    if (index === safeIndex) {
+                      tabClass = `${styles.switcherTab} ${styles.switcherTabActive}`;
+                    }
+                    return (
+                      <button
+                        key={`${item.skillId}-${item.platformId}`}
+                        type="button"
+                        disabled={isSubmitting}
+                        aria-pressed={index === safeIndex}
+                        onClick={() => {
+                          setActiveIndex(index);
+                        }}
+                        className={tabClass}
+                      >
+                        <PlatformIcon platformId={item.platformId} size={14} />
+                        <span>{item.platformName}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
-          </div>
 
-          {remaining.length > 1 && (
-            <div className={styles.switcherRow}>
-              {remaining.map((item, index) => {
-                let tabClass = styles.switcherTab;
-                if (index === safeIndex) {
-                  tabClass = `${styles.switcherTab} ${styles.switcherTabActive}`;
-                }
-                return (
-                  <button
-                    key={`${item.skillId}-${item.platformId}`}
-                    type="button"
-                    disabled={isSubmitting}
-                    aria-pressed={index === safeIndex}
-                    onClick={() => {
-                      setActiveIndex(index);
-                    }}
-                    className={tabClass}
-                  >
-                    <PlatformIcon platformId={item.platformId} size={14} />
-                    <span>{item.platformName}</span>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </div>
-
-        <SkillSameNameComparisonCards
-          agentVariant={activeConflict.agentVariant}
-          libraryVariant={activeConflict.libraryVariant}
-        />
-
-        {remaining.length > 1 && (
-          <label className={styles.batchCheckbox}>
-            <input
-              type="checkbox"
-              checked={applyToRemaining}
-              disabled={isSubmitting}
-              onChange={(event) => {
-                setApplyToRemaining(event.target.checked);
-              }}
+            <SkillSameNameComparisonCards
+              agentVariant={activeConflict.agentVariant}
+              libraryVariant={activeConflict.libraryVariant}
             />
-            <span>
-              {t("skill.sameNameConflict.applyToRemaining", {
-                count: remaining.length,
-              })}
-            </span>
-          </label>
+
+            {remaining.length > 1 && (
+              <label className={styles.batchCheckbox}>
+                <input
+                  type="checkbox"
+                  checked={applyToRemaining}
+                  disabled={isSubmitting}
+                  onChange={(event) => {
+                    setApplyToRemaining(event.target.checked);
+                  }}
+                />
+                <span>
+                  {t("skill.sameNameConflict.applyToRemaining", {
+                    count: remaining.length,
+                  })}
+                </span>
+              </label>
+            )}
+          </>
         )}
 
         {errorMessage && (
@@ -210,59 +252,20 @@ export function SkillSameNameConflictDialog({
           </div>
         )}
 
-        <div className={styles.actionsGrid}>
-          <button
-            type="button"
-            disabled={isSubmitting}
-            data-testid="skill-conflict-keep-agent"
-            onClick={() => {
-              void handleDecision("keep_agent");
-            }}
-            className={`${styles.decisionButton} ${styles.keepAgentButton}`}
-          >
-            <span className={styles.decisionLabel}>
-              {isSubmitting && (
-                <Loader2Icon
-                  aria-hidden="true"
-                  className="h-4 w-4 animate-spin"
-                />
-              )}
-              {!isSubmitting && (
-                <ShieldCheckIcon aria-hidden="true" className="h-4 w-4" />
-              )}
-              <span>{t("skill.sameNameConflict.keepAgentButton")}</span>
-            </span>
-            <span className={styles.decisionHint}>
-              {t("skill.sameNameConflict.keepAgentHint")}
-            </span>
-          </button>
+        {refreshError && (
+          <div role="alert" className={styles.errorBanner}>
+            {refreshError}
+          </div>
+        )}
 
-          <button
-            type="button"
-            disabled={isSubmitting}
-            data-testid="skill-conflict-use-library"
-            onClick={() => {
-              void handleDecision("use_library");
+        {activeConflict && (
+          <SkillSameNameDecisionActions
+            isSubmitting={isSubmitting}
+            onSelectDecision={(decision) => {
+              void handleDecision(decision);
             }}
-            className={`${styles.decisionButton} ${styles.useLibraryButton}`}
-          >
-            <span className={styles.decisionLabel}>
-              {isSubmitting && (
-                <Loader2Icon
-                  aria-hidden="true"
-                  className="h-4 w-4 animate-spin"
-                />
-              )}
-              {!isSubmitting && (
-                <ArchiveRestoreIcon aria-hidden="true" className="h-4 w-4" />
-              )}
-              <span>{t("skill.sameNameConflict.useLibraryButton")}</span>
-            </span>
-            <span className={styles.decisionHint}>
-              {t("skill.sameNameConflict.useLibraryHint")}
-            </span>
-          </button>
-        </div>
+          />
+        )}
       </div>
     </Modal>
   );

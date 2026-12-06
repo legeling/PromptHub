@@ -248,14 +248,19 @@ function createTemplateInstall(options: McpSourceActionOptions) {
  * @throws {Error} 捕获刷新异常并转为 Toast 提示
  */
 function createAddressInstallHandler(options: McpSourceActionOptions) {
-  return async (result: McpInstallResolvedResult) => {
+  return async (
+    result: McpInstallResolvedResult,
+    completeOptions?: { navigateToServer?: boolean },
+  ) => {
     try {
       if (result.probeResult) {
         options.bindings.mcpStore.recordHandshakeResult(result.probeResult);
       }
       await options.bindings.mcpStore.load();
-      options.bindings.mcpStore.selectServer(result.server.id);
-      options.bindings.mcpStore.setSelectedTab("library");
+      if (completeOptions?.navigateToServer !== false) {
+        options.bindings.mcpStore.selectServer(result.server.id);
+        options.bindings.mcpStore.setSelectedTab("library");
+      }
       options.bindings.showToast(
         options.bindings.t("mcp.addressInstall.installedToast", {
           name: result.server.displayName || result.server.name,

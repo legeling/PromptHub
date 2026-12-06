@@ -3892,7 +3892,8 @@
       "rowHint": "Agent 中已有同名檔案，點擊對比並處理",
       "resolveAction": "處理衝突",
       "resolveFailed": "處理同名衝突失敗，請重試",
-      "resolvedToast": "已處理 {{count}} 項同名衝突"
+      "resolvedToast": "已處理 {{count}} 項同名衝突",
+      "refreshFailed": "衝突已處理，但重新整理最新狀態失敗，請手動重新整理確認"
     },
     "dangling": {
       "badge": "斷鏈已停發",
@@ -3906,7 +3907,8 @@
       "confirmMessage": "將移除「{{name}}」在 {{count}} 個 Agent 中的失效軟連結並清理孤立記錄，不會影響你本地其他正常檔案。",
       "confirmButton": "確認清理",
       "cleanupFailed": "清理斷鏈失敗，請檢查檔案權限後重試",
-      "cleanedToast": "已清理 {{count}} 個目標的斷鏈"
+      "cleanedToast": "已清理 {{count}} 個目標的斷鏈",
+      "projectDistributionDisabled": "外部來源檔案已被移除，專案分發已暫停，請先清理斷鏈。"
     }
   },
   "error": {
@@ -4459,7 +4461,8 @@
       "installButton": "一鍵安裝",
       "installing": "正在安裝…",
       "installFailed": "安裝失敗，請檢查設定後重試",
-      "installedToast": "已安裝 {{name}}"
+      "installedToast": "已安裝 {{name}}",
+      "missingRequiredEnv": "請先填寫必填項：{{names}}"
     },
     "handshake": {
       "sectionTitle": "連線檢測",
@@ -4473,7 +4476,8 @@
       "retry": "重試",
       "viewTools": "工具列表",
       "probeSuccessToast": "連線正常，發現 {{count}} 個可用工具",
-      "probeFailedToast": "連線檢測未通過，請檢視詳情中的原因"
+      "probeFailedToast": "連線檢測未通過，請檢視詳情中的原因",
+      "ipcErrorFallback": "無法完成連線檢測，請檢查服務設定後重試"
     },
     "pause": {
       "running": "執行中",
@@ -4484,7 +4488,9 @@
       "retainedHint": "已保留 {{count}} 個 Agent 綁定與環境變數，恢復後原樣生效",
       "pausedNoBindingsHint": "已暫停，所有設定與環境變數均已保留",
       "pausedToast": "已暫停，保留了 {{count}} 個 Agent 綁定與環境變數",
-      "resumedToast": "已恢復執行，{{count}} 個 Agent 綁定已同步"
+      "resumedToast": "已恢復執行，{{count}} 個 Agent 綁定已同步",
+      "pausedPartialFailureToast": "已暫停，但有 {{failed}} 個目標更新失敗（已成功 {{succeeded}} 個，{{retained}} 個綁定與環境變數均已保留）",
+      "resumedPartialFailureToast": "已恢復，但有 {{failed}} 個目標同步失敗（已成功 {{succeeded}} 個）"
     }
   },
   "plugin": {

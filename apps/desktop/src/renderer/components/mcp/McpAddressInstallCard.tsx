@@ -1,28 +1,33 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import {
-  AlertTriangleIcon,
-  Loader2Icon,
-  PlusIcon,
-  RefreshCwIcon,
-  XIcon,
-} from "lucide-react";
 import type {
   McpAddressResolveResult,
   McpInstallResolvedResult,
-  McpResolvedEnvVariable,
 } from "@prompthub/shared/types/mcp";
 import {
   ADDRESS_RESOLVE_DEBOUNCE_MS,
+  createInitialEnvValues,
   detectMcpAddressSourceKind,
+  findMissingRequiredEnvNames,
   sanitizeMcpUiError,
 } from "./mcp-address-utils";
 import { McpAddressResolvedBody } from "./McpAddressResolvedBody";
+import {
+  McpAddressErrorState,
+  McpAddressLoadingState,
+} from "./McpAddressStatusStates";
 import styles from "./McpAddressInstallCard.module.css";
+
+export interface McpAddressInstallCompleteOptions {
+  navigateToServer?: boolean;
+}
 
 interface McpAddressInstallCardProps {
   input: string;
-  onInstalled: (result: McpInstallResolvedResult) => void | Promise<void>;
+  onInstalled: (
+    result: McpInstallResolvedResult,
+    options?: McpAddressInstallCompleteOptions,
+  ) => void | Promise<void>;
   onOpenManualCreate?: () => void;
   onDismiss?: () => void;
 }
@@ -30,25 +35,8 @@ interface McpAddressInstallCardProps {
 type ResolveStatus = "idle" | "loading" | "success" | "error";
 
 /**
- * 根据解析出的环境变量列表初始化表单值，优先填充声明的默认值。
- *
- * @param {McpResolvedEnvVariable[]} variables 解析得到的环境变量列表
- * @returns {Record<string, string>} 环境变量初始键值对
- * @throws {Error} 本函数不主动抛出异常
- */
-function createInitialEnvValues(
-  variables: McpResolvedEnvVariable[],
-): Record<string, string> {
-  const values: Record<string, string> = {};
-  for (const variable of variables) {
-    values[variable.name] = variable.defaultValue ?? "";
-  }
-  return values;
-}
-
-/**
  * MCP 搜索框贴址即装内联预览卡。
- * 当用户在搜索框粘贴 GitHub / PyPI / npm 地址时防抖解析，展示命令与安全摘要及密文环境变量表单。
+ * 支持防抖解析、必填环境变量拦截、异步安装竞态隔离与关闭/切换即刻清空敏感输入态。
  *
  * @param {McpAddressInstallCardProps} props 组件入参
  * @returns {JSX.Element | null} 预览卡节点或空
@@ -72,31 +60,56 @@ export function McpAddressInstallCard({
   const [errorMessage, setErrorMessage] = useState<string>("");
   const [envValues, setEnvValues] = useState<Record<string, string>>({});
   const [revealedKeys, setRevealedKeys] = useState<Record<string, boolean>>({});
+  const [missingRequiredNames, setMissingRequiredNames] = useState<Set<string>>(
+    () => new Set(),
+  );
   const [probeAfterInstall, setProbeAfterInstall] = useState(true);
   const [isInstalling, setIsInstalling] = useState(false);
   const [installError, setInstallError] = useState<string>("");
   const [retryToken, setRetryToken] = useState(0);
 
   const requestSeqRef = useRef(0);
+  const installSeqRef = useRef(0);
+  const isMountedRef = useRef(true);
+  const activeInputRef = useRef(trimmedInput);
   const isDismissed =
     dismissedInput !== null && dismissedInput === trimmedInput;
+  const isDismissedRef = useRef(isDismissed);
+
+  activeInputRef.current = trimmedInput;
+  isDismissedRef.current = isDismissed;
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      requestSeqRef.current += 1;
+      installSeqRef.current += 1;
+    };
+  }, []);
 
   useEffect(() => {
     requestSeqRef.current += 1;
+    installSeqRef.current += 1;
     const currentSeq = requestSeqRef.current;
+
+    // 切换地址、清空输入或关闭预览时立即清空敏感环境变量与显隐态，并隔离旧安装竞态。
+    setEnvValues({});
+    setRevealedKeys({});
+    setMissingRequiredNames(new Set());
+    setInstallError("");
+    setIsInstalling(false);
 
     if (!detectedKind || isDismissed) {
       setStatus("idle");
       setResolved(null);
       setErrorMessage("");
-      setInstallError("");
       return;
     }
 
     setStatus("loading");
     setResolved(null);
     setErrorMessage("");
-    setInstallError("");
 
     const timer = window.setTimeout(() => {
       void (async () => {
@@ -108,6 +121,7 @@ export function McpAddressInstallCard({
           setResolved(result);
           setEnvValues(createInitialEnvValues(result.envVariables));
           setRevealedKeys({});
+          setMissingRequiredNames(new Set());
           setStatus("success");
         } catch (error) {
           if (requestSeqRef.current !== currentSeq) {
@@ -123,7 +137,6 @@ export function McpAddressInstallCard({
     }, ADDRESS_RESOLVE_DEBOUNCE_MS);
 
     return () => {
-      // 取消防抖计时器并递增序号，防止旧地址请求晚到覆盖当前结果。
       window.clearTimeout(timer);
       requestSeqRef.current += 1;
     };
@@ -135,6 +148,13 @@ export function McpAddressInstallCard({
 
   const handleClose = () => {
     requestSeqRef.current += 1;
+    installSeqRef.current += 1;
+    setEnvValues({});
+    setRevealedKeys({});
+    setMissingRequiredNames(new Set());
+    setInstallError("");
+    setIsInstalling(false);
+    setResolved(null);
     setDismissedInput(trimmedInput);
     onDismiss?.();
   };
@@ -144,8 +164,33 @@ export function McpAddressInstallCard({
       return;
     }
 
+    const missing = findMissingRequiredEnvNames(
+      resolved.envVariables,
+      envValues,
+    );
+    if (missing.length > 0) {
+      setMissingRequiredNames(new Set(missing));
+      setInstallError(
+        t("mcp.addressInstall.missingRequiredEnv", {
+          names: missing.join(", "),
+        }),
+      );
+      return;
+    }
+
+    const currentInstallSeq = installSeqRef.current + 1;
+    installSeqRef.current = currentInstallSeq;
+    const targetAddress = trimmedInput;
+    const isStillCurrent = () =>
+      isMountedRef.current &&
+      installSeqRef.current === currentInstallSeq &&
+      activeInputRef.current === targetAddress &&
+      !isDismissedRef.current;
+
     setIsInstalling(true);
     setInstallError("");
+    setMissingRequiredNames(new Set());
+
     try {
       const cleanedEnv: Record<string, string> = {};
       for (const [key, value] of Object.entries(envValues)) {
@@ -158,14 +203,24 @@ export function McpAddressInstallCard({
         envValues: cleanedEnv,
         probeAfterInstall,
       });
-      await onInstalled(result);
-      setDismissedInput(trimmedInput);
+      const currentAfterInstall = isStillCurrent();
+      await onInstalled(result, { navigateToServer: currentAfterInstall });
+      if (currentAfterInstall) {
+        setEnvValues({});
+        setRevealedKeys({});
+        setDismissedInput(targetAddress);
+      }
     } catch (error) {
+      if (!isStillCurrent()) {
+        return;
+      }
       setInstallError(
         sanitizeMcpUiError(error) || t("mcp.addressInstall.installFailed"),
       );
     } finally {
-      setIsInstalling(false);
+      if (isStillCurrent()) {
+        setIsInstalling(false);
+      }
     }
   };
 
@@ -175,79 +230,17 @@ export function McpAddressInstallCard({
       aria-live="polite"
       className={styles.card}
     >
-      {status === "loading" && (
-        <div className={styles.skeletonWrap}>
-          <div className={styles.header}>
-            <div className={styles.skeletonHeader}>
-              <Loader2Icon
-                aria-hidden="true"
-                className="h-4 w-4 animate-spin text-primary"
-              />
-              <span>{t("mcp.addressInstall.resolving")}</span>
-            </div>
-            <button
-              type="button"
-              onClick={handleClose}
-              aria-label={t("common.close")}
-              className={styles.closeButton}
-            >
-              <XIcon aria-hidden="true" className="h-4 w-4" />
-            </button>
-          </div>
-          <div className={`${styles.skeletonLine} ${styles.skeletonLineWide}`} />
-          <div
-            className={`${styles.skeletonLine} ${styles.skeletonLineShort}`}
-          />
-        </div>
-      )}
+      {status === "loading" && <McpAddressLoadingState onClose={handleClose} />}
 
       {status === "error" && (
-        <div role="alert" className={styles.errorBox}>
-          <div className={styles.header}>
-            <div className={styles.errorRow}>
-              <AlertTriangleIcon
-                aria-hidden="true"
-                className="mt-0.5 h-4 w-4 shrink-0"
-              />
-              <div>
-                <div className="font-semibold">
-                  {t("mcp.addressInstall.resolveFailedTitle")}
-                </div>
-                <div className="mt-0.5">{errorMessage}</div>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={handleClose}
-              aria-label={t("common.close")}
-              className={styles.closeButton}
-            >
-              <XIcon aria-hidden="true" className="h-4 w-4" />
-            </button>
-          </div>
-          <div className={styles.actionRow}>
-            <button
-              type="button"
-              onClick={() => {
-                setRetryToken((previous) => previous + 1);
-              }}
-              className={styles.secondaryButton}
-            >
-              <RefreshCwIcon aria-hidden="true" className="h-3.5 w-3.5" />
-              {t("common.retry")}
-            </button>
-            {onOpenManualCreate && (
-              <button
-                type="button"
-                onClick={onOpenManualCreate}
-                className={styles.primaryButton}
-              >
-                <PlusIcon aria-hidden="true" className="h-3.5 w-3.5" />
-                {t("mcp.addressInstall.manualCreateFallback")}
-              </button>
-            )}
-          </div>
-        </div>
+        <McpAddressErrorState
+          errorMessage={errorMessage}
+          onClose={handleClose}
+          onRetry={() => {
+            setRetryToken((previous) => previous + 1);
+          }}
+          onOpenManualCreate={onOpenManualCreate}
+        />
       )}
 
       {status === "success" && resolved && (
@@ -255,6 +248,7 @@ export function McpAddressInstallCard({
           resolved={resolved}
           envValues={envValues}
           revealedKeys={revealedKeys}
+          missingRequiredNames={missingRequiredNames}
           probeAfterInstall={probeAfterInstall}
           isInstalling={isInstalling}
           installError={installError}
@@ -264,6 +258,15 @@ export function McpAddressInstallCard({
               ...previous,
               [name]: nextValue,
             }));
+            setMissingRequiredNames((previous) => {
+              if (!previous.has(name)) {
+                return previous;
+              }
+              const next = new Set(previous);
+              next.delete(name);
+              return next;
+            });
+            setInstallError("");
           }}
           onToggleReveal={(name) => {
             setRevealedKeys((previous) => ({

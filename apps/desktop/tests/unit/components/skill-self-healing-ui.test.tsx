@@ -10,6 +10,8 @@ import { SkillSameNameConflictDialog } from "../../../src/renderer/components/sk
 import { SkillDanglingBanner } from "../../../src/renderer/components/skill/SkillDanglingBanner";
 import { SkillPlatformTargetRow } from "../../../src/renderer/components/skill/SkillPlatformTargetRow";
 import { SkillGalleryCard } from "../../../src/renderer/components/skill/SkillGalleryCard";
+import { SkillDistributionControls } from "../../../src/renderer/components/skill/SkillDistributionControls";
+import { SkillPlatformPanel } from "../../../src/renderer/components/skill/SkillPlatformPanel";
 import { renderWithI18n } from "../../helpers/i18n";
 import { installWindowMocks } from "../../helpers/window";
 
@@ -278,5 +280,133 @@ describe("Skill distribution self-healing UI (SPRINT-02 Part 2)", () => {
       });
       expect(onCleaned).toHaveBeenCalledWith(cleanupResult);
     });
+  });
+
+  it("disables redistribute and project distribution actions when skill is dangling", async () => {
+    const onRedistribute = vi.fn();
+    const onDeployToProjects = vi.fn();
+    const sampleProject = {
+      id: "proj-1",
+      name: "Demo Repo",
+      rootPath: "/tmp/demo-repo",
+      scanPaths: [],
+      createdAt: 1,
+      updatedAt: 1,
+    };
+
+    function DanglingHarness() {
+      const { t } = useTranslation();
+      return (
+        <>
+          <SkillDistributionControls
+            availablePlatforms={[samplePlatform]}
+            skillName={sampleSkill.name}
+            installMode="symlink"
+            setInstallMode={vi.fn()}
+            installStatus={{ [samplePlatform.id]: true }}
+            installDetails={{
+              [samplePlatform.id]: {
+                installed: true,
+                dangling: true,
+                danglingReason: "source-deleted",
+              },
+            }}
+            selectedPlatforms={new Set()}
+            isBusy={false}
+            installProgress={null}
+            onToggle={vi.fn()}
+            onSelectAll={vi.fn()}
+            onApply={vi.fn()}
+            onRedistribute={onRedistribute}
+          />
+          <SkillPlatformPanel
+            distributionOnly
+            availablePlatforms={[]}
+            handleExport={vi.fn()}
+            installMode="copy"
+            installProgress={null}
+            isBatchInstalling={false}
+            selectedPlatforms={new Set()}
+            selectedSkill={sampleSkill}
+            selectAllPlatforms={vi.fn()}
+            deselectAllPlatforms={vi.fn()}
+            setInstallMode={vi.fn()}
+            skillMdInstallStatus={{}}
+            installDetails={{
+              [samplePlatform.id]: {
+                installed: true,
+                dangling: true,
+                danglingReason: "source-deleted",
+              },
+            }}
+            t={t}
+            togglePlatformSelection={vi.fn()}
+            uninstalledPlatforms={[]}
+            onBatchInstall={vi.fn()}
+            projects={[sampleProject]}
+            getProjectDeployTargets={() => []}
+            onCreateProject={vi.fn()}
+            onDeployToProjects={onDeployToProjects}
+          />
+        </>
+      );
+    }
+
+    await renderWithI18n(<DanglingHarness />, { language: "zh" });
+
+    const redistributeButton = screen.getByRole("button", { name: "重新分发" });
+    expect(redistributeButton).toBeDisabled();
+    fireEvent.click(redistributeButton);
+    expect(onRedistribute).not.toHaveBeenCalled();
+
+    expect(
+      screen.getByTestId("skill-project-dangling-hint"),
+    ).toHaveTextContent("外部源文件已被移除，项目分发已暂停，请先清理断链。");
+
+    // 勾选项目后，项目分发提交按钮依然保持禁用
+    fireEvent.click(screen.getByText("Demo Repo"));
+    const deployProjectButton = screen.getByRole("button", {
+      name: /code-review/u,
+    });
+    expect(deployProjectButton).toBeDisabled();
+    fireEvent.click(deployProjectButton);
+    expect(onDeployToProjects).not.toHaveBeenCalled();
+  });
+
+  it("shows visible alert when onResolved refresh fails after conflict resolution without unhandled rejection", async () => {
+    const onClose = vi.fn();
+    const onResolved = vi
+      .fn()
+      .mockRejectedValue(new Error("status refresh failed"));
+    installWindowMocks({
+      api: {
+        skill: {
+          resolveSameNameConflict: vi.fn().mockResolvedValue({
+            skillId: "skill-1",
+            platformId: "claude",
+            decision: "keep_agent",
+          }),
+        },
+      },
+    });
+
+    await renderWithI18n(
+      <SkillSameNameConflictDialog
+        isOpen
+        conflicts={[claudeConflict]}
+        onClose={onClose}
+        onResolved={onResolved}
+      />,
+      { language: "zh" },
+    );
+
+    fireEvent.click(screen.getByTestId("skill-conflict-keep-agent"));
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "冲突已处理，但刷新最新状态失败，请手动刷新后确认",
+      );
+    });
+    expect(onClose).not.toHaveBeenCalled();
   });
 });

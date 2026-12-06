@@ -13,7 +13,7 @@ import type {
   McpHandshakeProbeResult,
   McpHandshakeStatus,
 } from "@prompthub/shared/types/mcp";
-import { HANDSHAKE_ERROR_PREVIEW_MAX_LENGTH } from "./mcp-address-utils";
+import { sanitizeHandshakeReason } from "./mcp-address-utils";
 import styles from "./McpHandshakeBadge.module.css";
 
 interface McpHandshakeBadgeProps {
@@ -23,21 +23,6 @@ interface McpHandshakeBadgeProps {
   compact?: boolean;
   disabled?: boolean;
   onProbe?: (serverId: string) => void | Promise<void>;
-}
-
-/**
- * 截断过长的握手失败主因，确保卡片和详情头部保持整洁。
- *
- * @param {string | undefined} reason 后端返回的脱敏失败原因
- * @returns {string} 截断后的展示文本
- * @throws {Error} 本函数不主动抛出异常
- */
-function truncateReason(reason?: string): string {
-  const normalized = (reason ?? "").trim();
-  if (normalized.length <= HANDSHAKE_ERROR_PREVIEW_MAX_LENGTH) {
-    return normalized;
-  }
-  return `${normalized.slice(0, HANDSHAKE_ERROR_PREVIEW_MAX_LENGTH - 1)}…`;
 }
 
 /**
@@ -81,7 +66,11 @@ export function McpHandshakeBadge({
 
   const isOAuthRequired =
     status === "failed" && Boolean(result?.requiresOAuth);
-  const shortReason = truncateReason(result?.errorReason);
+  const sanitizedReason = sanitizeHandshakeReason(result?.errorReason);
+  let displayFailureReason = sanitizedReason;
+  if (status === "failed" && !isOAuthRequired && !displayFailureReason) {
+    displayFailureReason = t("mcp.handshake.ipcErrorFallback");
+  }
 
   const handleProbeClick = (event: React.MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
@@ -120,7 +109,7 @@ export function McpHandshakeBadge({
     pillClassName = styles.failed;
     badgeIcon = <XCircleIcon aria-hidden="true" className="h-3.5 w-3.5" />;
     badgeLabel = t("mcp.handshake.failed");
-    tooltipText = shortReason || undefined;
+    tooltipText = displayFailureReason || undefined;
   }
 
   const showToolsToggle =
@@ -185,9 +174,9 @@ export function McpHandshakeBadge({
         <p className={styles.oauthHint}>{t("mcp.handshake.oauthHint")}</p>
       )}
 
-      {status === "failed" && !isOAuthRequired && shortReason && (
-        <p className={styles.reasonText} title={result?.errorReason}>
-          {shortReason}
+      {status === "failed" && !isOAuthRequired && displayFailureReason && (
+        <p className={styles.reasonText} title={displayFailureReason}>
+          {displayFailureReason}
         </p>
       )}
 

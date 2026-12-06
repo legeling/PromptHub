@@ -367,16 +367,26 @@ export function useSkillPlatform(
       ) {
         throw new Error("Skill platform status is not ready");
       }
+      const hasDanglingTarget = Object.values(installDetails).some((detail) =>
+        Boolean(detail?.dangling),
+      );
+      const redistributing = operation === "redistribute";
+      if (redistributing && hasDanglingTarget) {
+        throw new Error("SKILL_PLATFORM:source-dangling");
+      }
       const changes = availablePlatforms.filter((platform) =>
         selectedPlatforms.has(platform.id),
       );
-      const redistributing = operation === "redistribute";
       const installs = (redistributing ? availablePlatforms : changes)
-        .filter((platform) =>
-          redistributing
-            ? installStatus[platform.id]
-            : !installStatus[platform.id],
-        )
+        .filter((platform) => {
+          if (installDetails[platform.id]?.dangling) {
+            return false;
+          }
+          if (redistributing) {
+            return Boolean(installStatus[platform.id]);
+          }
+          return !installStatus[platform.id];
+        })
         .map((platform) => platform.id);
       const removals = (redistributing ? [] : changes)
         .filter((platform) => installStatus[platform.id])
@@ -428,6 +438,7 @@ export function useSkillPlatform(
     },
     [
       availablePlatforms,
+      installDetails,
       installMode,
       installStatus,
       isLoading,

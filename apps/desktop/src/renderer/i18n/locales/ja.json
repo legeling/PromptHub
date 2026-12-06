@@ -3892,7 +3892,8 @@
       "rowHint": "同名のファイルが既に存在します。クリックして比較・解決できます。",
       "resolveAction": "解決する",
       "resolveFailed": "競合の解決に失敗しました。再試行してください。",
-      "resolvedToast": "{{count}} 件の同名競合を解決しました"
+      "resolvedToast": "{{count}} 件の同名競合を解決しました",
+      "refreshFailed": "競合は解決しましたが、状態の更新に失敗しました。手動で更新してください。"
     },
     "dangling": {
       "badge": "リンク切れ・停止中",
@@ -3906,7 +3907,8 @@
       "confirmMessage": "「{{name}}」の {{count}} 件の Agent にある無効なリンクと残存記録を削除します。他の正常なファイルには影響しません。",
       "confirmButton": "整理する",
       "cleanupFailed": "リンク切れの整理に失敗しました。権限を確認して再試行してください。",
-      "cleanedToast": "{{count}} 件の対象のリンク切れを整理しました"
+      "cleanedToast": "{{count}} 件の対象のリンク切れを整理しました",
+      "projectDistributionDisabled": "元フォルダが削除されたため、プロジェクト配布は停止中です。先にリンク切れを整理してください。"
     }
   },
   "error": {
@@ -4459,7 +4461,8 @@
       "installButton": "ワンクリックでインストール",
       "installing": "インストール中…",
       "installFailed": "インストールに失敗しました。設定を確認して再試行してください。",
-      "installedToast": "{{name}} をインストールしました"
+      "installedToast": "{{name}} をインストールしました",
+      "missingRequiredEnv": "必須項目を先に入力してください：{{names}}"
     },
     "handshake": {
       "sectionTitle": "接続チェック",
@@ -4473,7 +4476,8 @@
       "retry": "再試行",
       "viewTools": "ツール一覧",
       "probeSuccessToast": "接続成功 — {{count}} 個のツールを確認しました",
-      "probeFailedToast": "接続確認に失敗しました。詳細は画面内の理由をご確認ください。"
+      "probeFailedToast": "接続確認に失敗しました。詳細は画面内の理由をご確認ください。",
+      "ipcErrorFallback": "接続確認を実行できませんでした。設定を確認して再試行してください。"
     },
     "pause": {
       "running": "稼働中",
@@ -4484,7 +4488,9 @@
       "retainedHint": "{{count}} 件の Agent 連携と環境変数を保持中。再開するとそのまま戻ります",
       "pausedNoBindingsHint": "一時停止中 — 設定と環境変数はすべて保持されています",
       "pausedToast": "一時停止しました（{{count}} 件の Agent 連携と環境変数を保持）",
-      "resumedToast": "再開しました（{{count}} 件の Agent 連携を復元）"
+      "resumedToast": "再開しました（{{count}} 件の Agent 連携を復元）",
+      "pausedPartialFailureToast": "一時停止しましたが、{{failed}} 件の対象で更新に失敗しました（{{succeeded}} 件成功、{{retained}} 件の連携と環境変数を保持）",
+      "resumedPartialFailureToast": "再開しましたが、{{failed}} 件の対象で同期に失敗しました（{{succeeded}} 件復元）"
     }
   },
   "plugin": {

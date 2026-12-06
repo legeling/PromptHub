@@ -10,6 +10,7 @@ import type {
 import { McpMarketView } from "../../../src/renderer/components/mcp/McpMarketView";
 import { McpHandshakeBadge } from "../../../src/renderer/components/mcp/McpHandshakeBadge";
 import { McpServerList } from "../../../src/renderer/components/mcp/McpServerList";
+import { useMcpTargetActions } from "../../../src/renderer/components/mcp/useMcpTargetActions";
 import { useMcpStore } from "../../../src/renderer/stores/mcp.store";
 import { renderWithI18n } from "../../helpers/i18n";
 import { installWindowMocks } from "../../helpers/window";
@@ -191,7 +192,280 @@ describe("MCP distribution enhancements (SPRINT-02 Part 2)", () => {
       },
       probeAfterInstall: true,
     });
-    expect(onAddressInstalled).toHaveBeenCalledWith({ server: sampleServer });
+    expect(onAddressInstalled).toHaveBeenCalledWith(
+      { server: sampleServer },
+      { navigateToServer: true },
+    );
+  });
+
+  it("blocks installResolved when a required env var is empty or whitespace-only", async () => {
+    vi.useFakeTimers();
+    const { api } = installWindowMocks({
+      api: {
+        mcp: {
+          resolveAddress: vi.fn().mockResolvedValue(sampleResolvedGithub),
+          installResolved: vi.fn(),
+        },
+      },
+    });
+
+    await renderWithI18n(
+      <McpMarketView
+        templates={[]}
+        sources={[]}
+        selectedSourceId="prompthub-official"
+        installedServers={[]}
+        onInstall={vi.fn()}
+        onCheckUpdate={vi.fn()}
+        onUpdate={vi.fn()}
+      />,
+      { language: "zh" },
+    );
+
+    const searchInput = screen.getByPlaceholderText(
+      "搜索 MCP 或粘贴 GitHub / PyPI / npm 地址",
+    );
+    fireEvent.change(searchInput, {
+      target: { value: "https://github.com/acme/demo-mcp" },
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(320);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const secretInput = screen.getByLabelText(/ACME_API_KEY/u, {
+      selector: "input",
+    }) as HTMLInputElement;
+    fireEvent.change(secretInput, { target: { value: "   " } });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "一键安装" }));
+      await Promise.resolve();
+    });
+
+    expect(api.mcp.installResolved).not.toHaveBeenCalled();
+    expect(secretInput).toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByRole("alert")).toHaveTextContent("ACME_API_KEY");
+  });
+
+  it("isolates late install errors/successes across address switch and wipes secrets on clear/close", async () => {
+    vi.useFakeTimers();
+    const installA = createDeferred<{ server: McpServerConfig }>();
+    const onAddressInstalled = vi.fn();
+    const resolveAddress = vi
+      .fn()
+      .mockResolvedValueOnce(sampleResolvedGithub)
+      .mockResolvedValueOnce({
+        ...sampleResolvedGithub,
+        sourceKind: "npm",
+        normalizedPackage: "second-mcp",
+        draft: {
+          ...sampleResolvedGithub.draft,
+          name: "second-mcp",
+          displayName: "Second MCP",
+        },
+        envVariables: [
+          {
+            name: "ACME_API_KEY",
+            required: true,
+            sensitive: true,
+          },
+        ],
+      });
+
+    installWindowMocks({
+      api: {
+        mcp: {
+          resolveAddress,
+          installResolved: vi.fn().mockReturnValueOnce(installA.promise),
+        },
+      },
+    });
+
+    await renderWithI18n(
+      <McpMarketView
+        templates={[]}
+        sources={[]}
+        selectedSourceId="prompthub-official"
+        installedServers={[]}
+        onInstall={vi.fn()}
+        onCheckUpdate={vi.fn()}
+        onUpdate={vi.fn()}
+        onAddressInstalled={onAddressInstalled}
+      />,
+      { language: "zh" },
+    );
+
+    const searchInput = screen.getByPlaceholderText(
+      "搜索 MCP 或粘贴 GitHub / PyPI / npm 地址",
+    );
+    fireEvent.change(searchInput, {
+      target: { value: "https://github.com/acme/demo-mcp" },
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(320);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const secretInputA = screen.getByLabelText(/ACME_API_KEY/u, {
+      selector: "input",
+    }) as HTMLInputElement;
+    fireEvent.click(
+      screen.getByRole("button", { name: "显示内容: ACME_API_KEY" }),
+    );
+    expect(secretInputA.type).toBe("text");
+    fireEvent.change(secretInputA, { target: { value: "top-secret-A" } });
+
+    // 发起 A 的安装，在返回前切换到地址 B
+    fireEvent.click(screen.getByRole("button", { name: "一键安装" }));
+
+    fireEvent.change(searchInput, {
+      target: { value: "https://www.npmjs.com/package/second-mcp" },
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(320);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(screen.getByText("Second MCP")).toBeInTheDocument();
+    const secretInputB = screen.getByLabelText(/ACME_API_KEY/u, {
+      selector: "input",
+    }) as HTMLInputElement;
+    // 切换后敏感值与显隐态均已重置
+    expect(secretInputB.value).toBe("");
+    expect(secretInputB.type).toBe("password");
+
+    // A 迟到成功返回：仅通知不强制跳转，且不破坏 B 预览
+    await act(async () => {
+      installA.resolve({ server: sampleServer });
+      await Promise.resolve();
+    });
+
+    expect(onAddressInstalled).toHaveBeenCalledWith(
+      { server: sampleServer },
+      { navigateToServer: false },
+    );
+    expect(screen.getByText("Second MCP")).toBeInTheDocument();
+
+    // 验证 A 迟到报错不污染 B 预览，且关闭/清空彻底重置敏感状态
+    const installB = createDeferred<{ server: McpServerConfig }>();
+    (window.api.mcp.installResolved as ReturnType<typeof vi.fn>).mockReturnValueOnce(
+      installB.promise,
+    );
+    fireEvent.change(secretInputB, { target: { value: "secret-B" } });
+    fireEvent.click(screen.getByRole("button", { name: "一键安装" }));
+    fireEvent.click(screen.getByRole("button", { name: "关闭" }));
+
+    await act(async () => {
+      installB.reject(new Error("late B failure"));
+      await Promise.resolve();
+    });
+
+    expect(screen.queryByText("late B failure")).not.toBeInTheDocument();
+  });
+
+  it("sanitizes IPC handshake throw and never leaks raw secrets or paths in badge or title", async () => {
+    installWindowMocks({
+      api: {
+        mcp: {
+          probeHandshake: vi
+            .fn()
+            .mockRejectedValue(
+              new Error(
+                "Error invoking remote method 'mcp:probeHandshake': Bearer sk-live-secret-999 at /Users/alice/.env",
+              ),
+            ),
+        },
+      },
+    });
+
+    await expect(
+      useMcpStore.getState().probeHandshake("srv-ipc-err"),
+    ).rejects.toThrow();
+
+    const stored = useMcpStore.getState().handshakeResults["srv-ipc-err"];
+    expect(stored?.status).toBe("failed");
+    expect(stored?.errorReason).toBeUndefined();
+
+    await renderWithI18n(
+      <McpHandshakeBadge
+        serverId="srv-ipc-err"
+        status="failed"
+        result={stored}
+        compact={false}
+      />,
+      { language: "zh" },
+    );
+
+    const badge = screen.getByTestId("mcp-handshake-badge-srv-ipc-err");
+    expect(badge.textContent).not.toContain("sk-live-secret-999");
+    expect(badge.textContent).not.toContain("/Users/alice");
+    expect(badge).toHaveTextContent("无法完成连接检测，请检查服务配置后重试");
+  });
+
+  it("shows warning toast when pause or resume has partial failed targets", async () => {
+    const showToast = vi.fn();
+    const setServerPaused = vi.fn().mockResolvedValue({
+      server: { ...sampleServer, paused: true },
+      paused: true,
+      retainedBindingCount: 2,
+      affectedTargets: [
+        {
+          bindingId: "b1",
+          target: "codex",
+          path: codexPreset.path,
+          action: "withdrawn",
+        },
+        {
+          bindingId: "b2",
+          target: "claude",
+          path: claudePreset.path,
+          action: "failed",
+          reason: "permission denied",
+        },
+      ],
+    });
+
+    let toggleFn: ((serverId: string, paused: boolean) => Promise<void>) | null =
+      null;
+
+    function ActionHarness() {
+      const actions = useMcpTargetActions({
+        bindings: {
+          mcpStore: { setServerPaused } as never,
+          showToast,
+          t: ((key: string, params?: Record<string, unknown>) =>
+            `${key}:${JSON.stringify(params ?? {})}`) as never,
+          disabledPlatformIds: [],
+        } as never,
+        openServerDetail: vi.fn(),
+        reportError: vi.fn(),
+        state: {} as never,
+        targets: {} as never,
+      });
+      toggleFn = actions.handleTogglePaused;
+      return null;
+    }
+
+    await renderWithI18n(<ActionHarness />, { language: "zh" });
+    await act(async () => {
+      await toggleFn?.("mcp-1", true);
+    });
+
+    expect(showToast).toHaveBeenCalledWith(
+      expect.stringContaining("mcp.pause.pausedPartialFailureToast"),
+      "warning",
+    );
+    expect(showToast).toHaveBeenCalledWith(
+      expect.stringContaining('"succeeded":1,"failed":1,"retained":2'),
+      "warning",
+    );
   });
 
   it("discards stale address resolve responses when input changes rapidly", async () => {

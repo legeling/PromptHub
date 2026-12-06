@@ -15,6 +15,7 @@ import type {
 import { SkillStoreSourceForm } from "../skill/SkillStoreSourceForm";
 import { McpMarketView } from "./McpMarketView";
 import type { McpMarketScrollPosition } from "./McpMarketView";
+import type { McpAddressInstallCompleteOptions } from "./McpAddressInstallCard";
 import type { MutableRefObject } from "react";
 import { McpViewTransition } from "./mcp-manager-utils";
 
@@ -70,7 +71,10 @@ interface McpStoreWorkspaceProps {
   onLoadMore: () => void;
   onRefresh: () => void;
   onSearchChange: (query: string) => void;
-  onAddressInstalled?: (result: McpInstallResolvedResult) => void | Promise<void>;
+  onAddressInstalled?: (
+    result: McpInstallResolvedResult,
+    options?: McpAddressInstallCompleteOptions,
+  ) => void | Promise<void>;
   onOpenManualCreate?: () => void;
 }
 

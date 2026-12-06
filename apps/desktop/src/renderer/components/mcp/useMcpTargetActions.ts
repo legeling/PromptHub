@@ -421,6 +421,36 @@ function createPauseToggle(options: McpTargetActionOptions) {
         serverId,
         paused,
       );
+      const failedCount = result.affectedTargets.filter(
+        (target) => target.action === "failed",
+      ).length;
+      const succeededCount = result.affectedTargets.filter(
+        (target) =>
+          target.action === "withdrawn" || target.action === "restored",
+      ).length;
+
+      if (failedCount > 0) {
+        if (result.paused) {
+          options.bindings.showToast(
+            options.bindings.t("mcp.pause.pausedPartialFailureToast", {
+              succeeded: succeededCount,
+              failed: failedCount,
+              retained: result.retainedBindingCount,
+            }),
+            "warning",
+          );
+          return;
+        }
+        options.bindings.showToast(
+          options.bindings.t("mcp.pause.resumedPartialFailureToast", {
+            succeeded: succeededCount,
+            failed: failedCount,
+          }),
+          "warning",
+        );
+        return;
+      }
+
       if (result.paused) {
         options.bindings.showToast(
           options.bindings.t("mcp.pause.pausedToast", {

@@ -197,6 +197,9 @@ export function SkillDistributionControls(
     installStatus,
     selectedPlatforms,
   );
+  const hasDanglingTarget = Object.values(installDetails).some((detail) =>
+    Boolean(detail?.dangling),
+  );
   return (
     <div className="space-y-5">
       <DistributionMode
@@ -285,6 +288,7 @@ export function SkillDistributionControls(
           installStatus={installStatus}
           selectedPlatforms={selectedPlatforms}
           isBusy={isBusy}
+          hasDanglingTarget={hasDanglingTarget}
           installProgress={installProgress}
           onApply={onApply}
           onRedistribute={onRedistribute}
@@ -301,6 +305,7 @@ export function SkillDistributionFooter({
   installStatus,
   selectedPlatforms,
   isBusy,
+  hasDanglingTarget = false,
   installProgress,
   onApply,
   onRedistribute,
@@ -317,7 +322,9 @@ export function SkillDistributionFooter({
   | "onRedistribute"
   | "onCancel"
   | "layout"
->): JSX.Element {
+> & {
+  hasDanglingTarget?: boolean;
+}): JSX.Element {
   const { t } = useTranslation();
   const summary = summarizeDistributionSelection(
     availablePlatforms,
@@ -327,6 +334,10 @@ export function SkillDistributionFooter({
   const redistributionCount = availablePlatforms.filter(
     (platform) => installStatus[platform.id],
   ).length;
+  let redistributeTitle: string | undefined;
+  if (hasDanglingTarget) {
+    redistributeTitle = t("skill.dangling.disabledTooltip");
+  }
   return (
     <footer
       className={`border-t border-border bg-card pt-4 ${layout === "grid" ? "flex flex-wrap items-center justify-between gap-3 pb-1" : "space-y-3 pb-1"}`}
@@ -367,9 +378,10 @@ export function SkillDistributionFooter({
         {onRedistribute && redistributionCount > 0 && (
           <button
             type="button"
-            disabled={isBusy || selectedPlatforms.size > 0}
+            disabled={isBusy || selectedPlatforms.size > 0 || hasDanglingTarget}
+            title={redistributeTitle}
             onClick={onRedistribute}
-            className="flex items-center justify-center gap-2 rounded-lg border border-border px-3 py-2.5 text-sm hover:bg-accent disabled:opacity-50"
+            className="flex items-center justify-center gap-2 rounded-lg border border-border px-3 py-2.5 text-sm hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
           >
             <SendIcon aria-hidden="true" className="h-4 w-4" />
             {t("skill.distribution.redistribute")}

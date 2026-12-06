@@ -227,6 +227,7 @@ export function SkillQuickInstall({ skill, onClose }: SkillQuickInstallProps) {
             installStatus={installStatus}
             selectedPlatforms={selectedPlatforms}
             isBusy={isInstalling}
+            hasDanglingTarget={danglingTargets.length > 0}
             installProgress={installProgress}
             onApply={() => void handleInstall()}
             onRedistribute={() => void handleInstall(true)}
@@ -289,6 +290,7 @@ export function SkillQuickInstall({ skill, onClose }: SkillQuickInstallProps) {
       {scope === "project" ? (
         <SkillQuickProjectDistribution
           skill={skill}
+          isDangling={danglingTargets.length > 0}
           onClose={onClose}
           onBusyChange={setIsProjectBusy}
         />
@@ -342,13 +344,17 @@ export function SkillQuickInstall({ skill, onClose }: SkillQuickInstallProps) {
               setActiveConflicts([]);
             }}
             onResolved={async (results) => {
-              await refreshInstallStatus();
-              showToast(
-                t("skill.sameNameConflict.resolvedToast", {
-                  count: results.length,
-                }),
-                "success",
-              );
+              try {
+                await refreshInstallStatus();
+                showToast(
+                  t("skill.sameNameConflict.resolvedToast", {
+                    count: results.length,
+                  }),
+                  "success",
+                );
+              } catch {
+                showToast(t("skill.sameNameConflict.refreshFailed"), "error");
+              }
             }}
           />
         </div>

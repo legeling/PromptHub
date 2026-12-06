@@ -8,6 +8,7 @@ interface McpAddressEnvFieldsProps {
   variables: McpResolvedEnvVariable[];
   values: Record<string, string>;
   revealedKeys: Record<string, boolean>;
+  missingRequiredNames?: ReadonlySet<string>;
   disabled: boolean;
   onChangeValue: (name: string, value: string) => void;
   onToggleReveal: (name: string) => void;
@@ -25,6 +26,7 @@ export function McpAddressEnvFields({
   variables,
   values,
   revealedKeys,
+  missingRequiredNames,
   disabled,
   onChangeValue,
   onToggleReveal,
@@ -50,6 +52,13 @@ export function McpAddressEnvFields({
           }
 
           const inputId = `mcp-address-env-${variable.name}`;
+          const isMissingRequired = Boolean(
+            missingRequiredNames?.has(variable.name),
+          );
+          let inputClass = styles.envInput;
+          if (isMissingRequired) {
+            inputClass = `${styles.envInput} ${styles.envInputInvalid}`;
+          }
           let toggleLabel = t("mcp.addressInstall.showSecret");
           if (isRevealed) {
             toggleLabel = t("mcp.addressInstall.hideSecret");
@@ -76,11 +85,13 @@ export function McpAddressEnvFields({
                     variable.placeholder ||
                     t("mcp.addressInstall.envPlaceholder")
                   }
+                  aria-required={variable.required}
+                  aria-invalid={isMissingRequired}
                   disabled={disabled}
                   onChange={(event) => {
                     onChangeValue(variable.name, event.target.value);
                   }}
-                  className={styles.envInput}
+                  className={inputClass}
                 />
                 {sensitive && (
                   <button

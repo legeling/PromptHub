@@ -3893,7 +3893,8 @@
       "rowHint": "Un fichier du même nom existe déjà. Cliquez pour comparer.",
       "resolveAction": "Résoudre",
       "resolveFailed": "Impossible de résoudre le conflit. Veuillez réessayer.",
-      "resolvedToast": "{{count}} conflit(s) résolu(s)"
+      "resolvedToast": "{{count}} conflit(s) résolu(s)",
+      "refreshFailed": "Conflit résolu, mais l'actualisation du statut a échoué. Veuillez actualiser manuellement."
     },
     "dangling": {
       "badge": "Lien cassé · suspendu",
@@ -3907,7 +3908,8 @@
       "confirmMessage": "Supprime les liens cassés et entrées orphelines de « {{name}} » sur {{count}} cible(s) Agent. Vos autres fichiers locaux ne sont pas touchés.",
       "confirmButton": "Nettoyer",
       "cleanupFailed": "Échec du nettoyage des liens cassés. Vérifiez les permissions et réessayez.",
-      "cleanedToast": "Liens cassés nettoyés sur {{count}} cible(s)"
+      "cleanedToast": "Liens cassés nettoyés sur {{count}} cible(s)",
+      "projectDistributionDisabled": "Le dossier source a été supprimé. La distribution aux projets est suspendue jusqu'au nettoyage des liens cassés."
     }
   },
   "error": {
@@ -4460,7 +4462,8 @@
       "installButton": "Installer en un clic",
       "installing": "Installation…",
       "installFailed": "Échec de l'installation. Vérifiez les réglages et réessayez.",
-      "installedToast": "{{name}} installé"
+      "installedToast": "{{name}} installé",
+      "missingRequiredEnv": "Veuillez d'abord renseigner les champs obligatoires : {{names}}"
     },
     "handshake": {
       "sectionTitle": "Vérification de connexion",
@@ -4474,7 +4477,8 @@
       "retry": "Réessayer",
       "viewTools": "Outils",
       "probeSuccessToast": "Connecté — {{count}} outil(s) disponible(s)",
-      "probeFailedToast": "La vérification de connexion a échoué. Consultez les détails."
+      "probeFailedToast": "La vérification de connexion a échoué. Consultez les détails.",
+      "ipcErrorFallback": "Impossible de vérifier la connexion. Vérifiez la configuration et réessayez."
     },
     "pause": {
       "running": "Actif",
@@ -4485,7 +4489,9 @@
       "retainedHint": "{{count}} liaison(s) Agent et variables conservées — reprise immédiate",
       "pausedNoBindingsHint": "En pause — réglages et variables conservés",
       "pausedToast": "Mis en pause — {{count}} liaison(s) Agent et variables conservées",
-      "resumedToast": "Repris — {{count}} liaison(s) Agent restaurée(s)"
+      "resumedToast": "Repris — {{count}} liaison(s) Agent restaurée(s)",
+      "pausedPartialFailureToast": "Mis en pause, mais la mise à jour a échoué sur {{failed}} cible(s) ({{succeeded}} réussies ; {{retained}} liaisons et variables conservées)",
+      "resumedPartialFailureToast": "Repris, mais la synchronisation a échoué sur {{failed}} cible(s) ({{succeeded}} restaurées)"
     }
   },
   "plugin": {

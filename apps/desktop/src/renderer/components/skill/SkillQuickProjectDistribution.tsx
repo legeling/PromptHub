@@ -11,10 +11,12 @@ import {
 
 export function SkillQuickProjectDistribution({
   skill,
+  isDangling = false,
   onClose,
   onBusyChange,
 }: {
   skill: Skill;
+  isDangling?: boolean;
   onClose: () => void;
   onBusyChange: (busy: boolean) => void;
 }): JSX.Element {
@@ -35,6 +37,7 @@ export function SkillQuickProjectDistribution({
         distributionOnly
         availablePlatforms={[]}
         selectedSkill={skill}
+        isDangling={isDangling}
         t={t}
         handleExport={() => undefined}
         installMode="copy"

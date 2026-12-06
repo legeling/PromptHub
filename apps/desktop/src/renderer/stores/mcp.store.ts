@@ -949,10 +949,10 @@ export const useMcpStore = create<McpState>()(
           return result;
         } catch (error) {
           if (handshakeRequestSeqByServerId.get(serverId) === nextSeq) {
-            const errorMessage = getErrorMessage(error);
             const existingServer = get().library?.servers.find(
               (item) => item.id === serverId,
             );
+            // IPC 异常不把原始 error.message 暴露到徽章或 tooltip，由前端展示统一脱敏兜底文案。
             set((state) => ({
               handshakeResults: {
                 ...state.handshakeResults,
@@ -965,7 +965,7 @@ export const useMcpStore = create<McpState>()(
                   durationMs: 0,
                   checkedAt: new Date().toISOString(),
                   requiresOAuth: false,
-                  errorReason: errorMessage,
+                  errorReason: undefined,
                 },
               },
               probingServerIds: {

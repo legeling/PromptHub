@@ -3902,7 +3902,8 @@
       "rowHint": "Another file with the same name exists here. Click to compare.",
       "resolveAction": "Resolve",
       "resolveFailed": "Could not resolve conflict. Please try again.",
-      "resolvedToast": "Resolved {{count}} conflict(s)"
+      "resolvedToast": "Resolved {{count}} conflict(s)",
+      "refreshFailed": "Conflict resolved, but refreshing status failed. Please refresh manually."
     },
     "dangling": {
       "badge": "Broken link · paused",
@@ -3916,7 +3917,8 @@
       "confirmMessage": "Removes broken symlinks and orphaned records for \"{{name}}\" across {{count}} Agent target(s). Your other local files are untouched.",
       "confirmButton": "Clean up",
       "cleanupFailed": "Could not clean up broken links. Check permissions and try again.",
-      "cleanedToast": "Cleaned broken links on {{count}} target(s)"
+      "cleanedToast": "Cleaned broken links on {{count}} target(s)",
+      "projectDistributionDisabled": "Source folder was removed. Project distribution is paused until broken links are cleaned."
     }
   },
   "error": {
@@ -4499,7 +4501,8 @@
       "installButton": "One-click install",
       "installing": "Installing…",
       "installFailed": "Install failed. Check the settings and try again.",
-      "installedToast": "Installed {{name}}"
+      "installedToast": "Installed {{name}}",
+      "missingRequiredEnv": "Please fill in the required fields first: {{names}}"
     },
     "handshake": {
       "sectionTitle": "Connection check",
@@ -4513,7 +4516,8 @@
       "retry": "Retry",
       "viewTools": "Tools",
       "probeSuccessToast": "Connected — {{count}} tool(s) available",
-      "probeFailedToast": "Connection check failed. See details for the reason."
+      "probeFailedToast": "Connection check failed. See details for the reason.",
+      "ipcErrorFallback": "Could not run connection check. Check your server settings and try again."
     },
     "pause": {
       "running": "Active",
@@ -4524,7 +4528,9 @@
       "retainedHint": "{{count}} Agent binding(s) and env vars kept — resume anytime",
       "pausedNoBindingsHint": "Paused — all settings and env vars are preserved",
       "pausedToast": "Paused — kept {{count}} Agent binding(s) and env vars",
-      "resumedToast": "Resumed — {{count}} Agent binding(s) restored"
+      "resumedToast": "Resumed — {{count}} Agent binding(s) restored",
+      "pausedPartialFailureToast": "Paused, but {{failed}} target(s) failed to update ({{succeeded}} updated; {{retained}} binding(s) and env vars kept)",
+      "resumedPartialFailureToast": "Resumed, but {{failed}} target(s) failed to sync ({{succeeded}} restored)"
     }
   },
   "plugin": {

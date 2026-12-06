@@ -3902,7 +3902,8 @@
       "rowHint": "Agent 中已有同名文件，点击对比并处理",
       "resolveAction": "处理冲突",
       "resolveFailed": "处理同名冲突失败，请重试",
-      "resolvedToast": "已处理 {{count}} 项同名冲突"
+      "resolvedToast": "已处理 {{count}} 项同名冲突",
+      "refreshFailed": "冲突已处理，但刷新最新状态失败，请手动刷新后确认"
     },
     "dangling": {
       "badge": "断链已停发",
@@ -3916,7 +3917,8 @@
       "confirmMessage": "将移除「{{name}}」在 {{count}} 个 Agent 中的失效软链接并清理孤立记录，不会影响你本地其他正常文件。",
       "confirmButton": "确认清理",
       "cleanupFailed": "清理断链失败，请检查文件权限后重试",
-      "cleanedToast": "已清理 {{count}} 个目标的断链"
+      "cleanedToast": "已清理 {{count}} 个目标的断链",
+      "projectDistributionDisabled": "外部源文件已被移除，项目分发已暂停，请先清理断链。"
     }
   },
   "error": {
@@ -4497,7 +4499,8 @@
       "installButton": "一键安装",
       "installing": "正在安装…",
       "installFailed": "安装失败，请检查配置后重试",
-      "installedToast": "已安装 {{name}}"
+      "installedToast": "已安装 {{name}}",
+      "missingRequiredEnv": "请先填写必填项：{{names}}"
     },
     "handshake": {
       "sectionTitle": "连接检测",
@@ -4511,7 +4514,8 @@
       "retry": "重试",
       "viewTools": "工具列表",
       "probeSuccessToast": "连接正常，发现 {{count}} 个可用工具",
-      "probeFailedToast": "连接检测未通过，请查看详情中的原因"
+      "probeFailedToast": "连接检测未通过，请查看详情中的原因",
+      "ipcErrorFallback": "无法完成连接检测，请检查服务配置后重试"
     },
     "pause": {
       "running": "运行中",
@@ -4522,7 +4526,9 @@
       "retainedHint": "已保留 {{count}} 个 Agent 绑定与环境变量，恢复后原样生效",
       "pausedNoBindingsHint": "已暂停，所有配置与环境变量均已保留",
       "pausedToast": "已暂停，保留了 {{count}} 个 Agent 绑定与环境变量",
-      "resumedToast": "已恢复运行，{{count}} 个 Agent 绑定已同步"
+      "resumedToast": "已恢复运行，{{count}} 个 Agent 绑定已同步",
+      "pausedPartialFailureToast": "已暂停，但有 {{failed}} 个目标更新失败（已成功 {{succeeded}} 个，{{retained}} 个绑定与环境变量均已保留）",
+      "resumedPartialFailureToast": "已恢复，但有 {{failed}} 个目标同步失败（已成功 {{succeeded}} 个）"
     }
   },
   "plugin": {

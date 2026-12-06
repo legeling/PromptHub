@@ -34,6 +34,12 @@ const SENSITIVE_ENV_NAME_PATTERN =
 const ELECTRON_IPC_ERROR_PREFIX =
   /^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i;
 
+const SENSITIVE_VALUE_INLINE_PATTERN =
+  /\b(?:bearer\s+\S+|(?:api[_-]?key|token|secret|password|passwd|authorization|cookie)\s*[:=]\s*\S+)/gi;
+
+const LOCAL_FILE_PATH_PATTERN =
+  /(?:[A-Za-z]:\\[^\s'"]+|(?:\/(?:Users|home|var|tmp|etc|opt|private)\/[^\s'"]+)|~\/[^\s'"]+)/g;
+
 /**
  * 识别输入文本是否为支持的 GitHub / PyPI / npm MCP 地址，并返回对应来源类型。
  *
@@ -124,6 +130,77 @@ export function sanitizeMcpUiError(error: unknown): string {
   }
 
   return firstLine;
+}
+
+/**
+ * 对握手探活返回的错误原因做脱敏与截断，移除敏感凭据片段、本机路径与 Electron IPC 前缀。
+ *
+ * @param {string | undefined} reason 原始错误原因
+ * @returns {string} 可安全展示在正文与 tooltip 中的简洁原因
+ * @throws {Error} 本函数不主动抛出异常
+ */
+export function sanitizeHandshakeReason(reason?: string): string {
+  const firstLine = (reason ?? "")
+    .replace(ELECTRON_IPC_ERROR_PREFIX, "")
+    .split(/\r?\n/)[0]
+    ?.trim();
+
+  if (!firstLine) {
+    return "";
+  }
+
+  const redacted = firstLine
+    .replace(SENSITIVE_VALUE_INLINE_PATTERN, "[redacted]")
+    .replace(LOCAL_FILE_PATH_PATTERN, "[path]")
+    .trim();
+
+  if (redacted.length > HANDSHAKE_ERROR_PREVIEW_MAX_LENGTH) {
+    return `${redacted.slice(0, HANDSHAKE_ERROR_PREVIEW_MAX_LENGTH - 1)}…`;
+  }
+
+  return redacted;
+}
+
+/**
+ * 根据解析出的环境变量列表初始化表单值，优先填充声明的默认值。
+ *
+ * @param {McpResolvedEnvVariable[]} variables 解析得到的环境变量列表
+ * @returns {Record<string, string>} 环境变量初始键值对
+ * @throws {Error} 本函数不主动抛出异常
+ */
+export function createInitialEnvValues(
+  variables: McpResolvedEnvVariable[],
+): Record<string, string> {
+  const values: Record<string, string> = {};
+  for (const variable of variables) {
+    values[variable.name] = variable.defaultValue ?? "";
+  }
+  return values;
+}
+
+/**
+ * 查找所有声明为必填但当前未填写（空字符串或全空白）的环境变量名称。
+ *
+ * @param {McpResolvedEnvVariable[]} variables 解析得到的环境变量声明
+ * @param {Record<string, string>} envValues 当前表单输入值
+ * @returns {string[]} 缺失的必填环境变量名列表
+ * @throws {Error} 本函数不主动抛出异常
+ */
+export function findMissingRequiredEnvNames(
+  variables: McpResolvedEnvVariable[],
+  envValues: Record<string, string>,
+): string[] {
+  const missing: string[] = [];
+  for (const variable of variables) {
+    if (!variable.required) {
+      continue;
+    }
+    const currentValue = (envValues[variable.name] ?? "").trim();
+    if (currentValue.length === 0) {
+      missing.push(variable.name);
+    }
+  }
+  return missing;
 }
 
 /**
