@@ -3,6 +3,7 @@ import * as path from "node:path";
 
 const GIT_EXCLUDE_BLOCK_START = "# >>> PromptHub managed skills";
 const GIT_EXCLUDE_BLOCK_END = "# <<< PromptHub managed skills";
+const MAX_GIT_ROOT_SEARCH_DEPTH = 32;
 
 export interface ProjectGitExcludeUpdateResult {
   updated: boolean;
@@ -145,14 +146,14 @@ export async function resolveGitInfoExcludePath(
     throw error;
   }
 
-  if (stat.isDirectory()) {
+  if (typeof stat.isDirectory === "function" && stat.isDirectory()) {
     if (!(await isValidFullGitDirectory(dotGitPath))) {
       return null;
     }
     return path.join(dotGitPath, "info", "exclude");
   }
 
-  if (!stat.isFile()) {
+  if (typeof stat.isFile !== "function" || !stat.isFile()) {
     return null;
   }
 
@@ -501,4 +502,116 @@ export async function removeProjectGitExclude(
   );
   await writeExcludeFileAtomic(excludeFilePath, nextContent);
   return { updated: true, excludeFilePath, pattern };
+}
+
+/**
+ * 从目标路径向上逐级查找所属的合法 Git 仓库根目录（严格复用 `resolveGitInfoExcludePath` 的目录、worktree 指针安全校验）。
+ *
+ * @param {string} targetPath 项目内分发或待清理的目标路径
+ * @returns {Promise<string | null>} 若位于合法 Git 仓库内则返回仓库根目录绝对路径，否则返回 null
+ * @throws {Error} 当探测 `.git` 遇到非 `ENOENT` 系统异常时抛出异常
+ */
+export async function findEnclosingGitProjectRoot(
+  targetPath: string,
+): Promise<string | null> {
+  let currentDir = path.dirname(path.resolve(targetPath));
+  for (let depth = 0; depth < MAX_GIT_ROOT_SEARCH_DEPTH; depth += 1) {
+    const excludePath = await resolveGitInfoExcludePath(currentDir);
+    if (excludePath !== null) {
+      return currentDir;
+    }
+    const parentDir = path.dirname(currentDir);
+    if (parentDir === currentDir) {
+      break;
+    }
+    currentDir = parentDir;
+  }
+  return null;
+}
+
+/**
+ * 解析目标路径的父目录真实路径并拼接末级名称（既识别父路径符号链接逃逸，又保留目标自身作为目录软链的路径语义）。
+ *
+ * @param {string} targetPath 原始目标路径
+ * @returns {Promise<string>} 规范化后的目标路径
+ * @throws {Error} 本函数不主动抛出异常
+ */
+async function resolveTargetPathWithCanonicalParent(
+  targetPath: string,
+): Promise<string> {
+  const resolved = path.resolve(targetPath);
+  const parentDir = path.dirname(resolved);
+  const baseName = path.basename(resolved);
+  try {
+    const realParent = await fs.realpath(parentDir);
+    return path.join(realParent, baseName);
+  } catch {
+    return resolved;
+  }
+}
+
+/**
+ * 校验逻辑目标路径与真实父目录解析路径同属一个合法 Git 仓库（防止父目录软链接逃逸篡改外部仓库），并返回仓库根与规范化目标路径。
+ *
+ * @param {string} targetPath 项目内 Skill 目标路径
+ * @returns {Promise<{ gitRoot: string; canonicalTargetPath: string } | null>} 同属合法 Git 仓库时返回上下文，否则返回 null
+ * @throws {Error} 当探测 `.git` 遇到非 `ENOENT` 系统异常时抛出异常
+ */
+async function resolveVerifiedEnclosingGitTarget(
+  targetPath: string,
+): Promise<{ gitRoot: string; canonicalTargetPath: string } | null> {
+  const logicalTargetPath = path.resolve(targetPath);
+  const canonicalTargetPath =
+    await resolveTargetPathWithCanonicalParent(logicalTargetPath);
+  const logicalGitRoot = await findEnclosingGitProjectRoot(logicalTargetPath);
+  if (logicalGitRoot === null) {
+    return null;
+  }
+  const canonicalGitRoot =
+    await findEnclosingGitProjectRoot(canonicalTargetPath);
+  if (canonicalGitRoot === null) {
+    return null;
+  }
+  const sameRepo = await isSameNormalizedPath(logicalGitRoot, canonicalGitRoot);
+  if (!sameRepo) {
+    return null;
+  }
+  return {
+    gitRoot: canonicalGitRoot,
+    canonicalTargetPath,
+  };
+}
+
+/**
+ * 自动识别目标路径所属的合法 Git 仓库并将该路径加入 `.git/info/exclude` 托管块；非 Git 目录或跨仓软链逃逸时静默跳过。
+ *
+ * @param {string} targetPath 已分发的项目级 Skill 目标目录路径
+ * @returns {Promise<ProjectGitExcludeUpdateResult>} 是否更新及对应排除文件路径与规则
+ * @throws {Error} 当目标仓库的 `info/exclude` 为符号链接或写入失败时抛出异常
+ */
+export async function ensureGitExcludeForTargetPath(
+  targetPath: string,
+): Promise<ProjectGitExcludeUpdateResult> {
+  const verified = await resolveVerifiedEnclosingGitTarget(targetPath);
+  if (verified === null) {
+    return { updated: false };
+  }
+  return ensureProjectGitExclude(verified.gitRoot, verified.canonicalTargetPath);
+}
+
+/**
+ * 自动识别被移除目标路径所属的合法 Git 仓库，并从 `.git/info/exclude` 托管块干净回收对应条目（保留用户原有忽略规则）。
+ *
+ * @param {string} targetPath 已被移除的项目级 Skill 目标目录路径
+ * @returns {Promise<ProjectGitExcludeUpdateResult>} 是否更新及对应排除文件路径与规则
+ * @throws {Error} 当目标仓库的 `info/exclude` 为符号链接或写入失败时抛出异常
+ */
+export async function removeGitExcludeForTargetPath(
+  targetPath: string,
+): Promise<ProjectGitExcludeUpdateResult> {
+  const verified = await resolveVerifiedEnclosingGitTarget(targetPath);
+  if (verified === null) {
+    return { updated: false };
+  }
+  return removeProjectGitExclude(verified.gitRoot, verified.canonicalTargetPath);
 }

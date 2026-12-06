@@ -7,6 +7,10 @@
 import * as fs from "fs/promises";
 import * as path from "path";
 import {
+  ensureGitExcludeForTargetPath,
+  removeGitExcludeForTargetPath,
+} from "@prompthub/core";
+import {
   decodeSkillFileSnapshot,
   validateSkillFileSnapshots,
 } from "@prompthub/shared/utils/skill-file-snapshot";
@@ -43,6 +47,7 @@ import {
 export interface CopyRepoByPathToDirectoryOptions {
   ifExists?: "overwrite" | "skip" | "error";
   mode?: "copy" | "symlink";
+  manageGitExclude?: boolean;
 }
 
 // ==================== Constants ====================
@@ -651,6 +656,9 @@ export async function copyRepoByPathToDirectory(
 
   if (options.mode === "symlink") {
     await fs.symlink(canonicalSourceDir, targetDir, "dir");
+    if (options.manageGitExclude !== false) {
+      await ensureGitExcludeForTargetPath(targetDir);
+    }
     return targetDir;
   }
 
@@ -675,6 +683,10 @@ export async function copyRepoByPathToDirectory(
       }
     },
   });
+
+  if (options.manageGitExclude !== false) {
+    await ensureGitExcludeForTargetPath(targetDir);
+  }
 
   return targetDir;
 }
@@ -998,6 +1010,9 @@ export async function deleteLocalRepoFileByPath(
     { allowOutsideSkillsDir: true },
   );
   await fs.rm(fullPath, { recursive: true, force: true });
+  if (normalizedRelativePath === "." || normalizedRelativePath === "") {
+    await removeGitExcludeForTargetPath(fullPath);
+  }
 }
 
 // ==================== Directory creation ====================

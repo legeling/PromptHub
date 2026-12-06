@@ -127,6 +127,7 @@ async function persistStagedPackage(
   if (targetRootDir) {
     return copyRepoByPathToDirectory(skillDir, "repo", targetRootDir, {
       ifExists: "error",
+      manageGitExclude: false,
     });
   }
   return saveToLocalRepoBySkillId(skill, skillDir, "copy");

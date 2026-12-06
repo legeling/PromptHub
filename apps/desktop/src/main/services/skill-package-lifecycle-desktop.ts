@@ -167,7 +167,7 @@ async function materializeNonRemoteSource(
       source.directory,
       "repo",
       stagingRoot,
-      { ifExists: "error" },
+      { ifExists: "error", manageGitExclude: false },
     );
   }
   const repoPath = path.join(stagingRoot, "repo");
