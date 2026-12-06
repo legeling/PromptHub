@@ -26,6 +26,7 @@ import {
 } from "@prompthub/shared/types";
 import {
   assertSafeMarketUrl,
+  assertSafeRedirectTargetUrl,
   assertSafeRelativeMediaPath,
   assertValidMarketSlug,
   assertValidSha256Hex,
@@ -483,6 +484,168 @@ function buildCandidateMediaUrls(
 }
 
 /**
+ * 将条目中的相对或绝对媒体路径安全解析为前端可直接渲染的预览 URL（`https://` 或可选 `data:image/*`）。
+ *
+ * 若路径非法、命中不可信代理/私网，或相对路径缺少受控媒体基址，则安全返回 `undefined` 且不抛出未捕获异常。
+ *
+ * @param rawValue - 原始媒体路径或 URL（如 `prompts/<slug>/media/cover.png`、`https://...` 或 `data:image/...`）
+ * @param primaryMediaBaseUrl - 当前生效的首选受控媒体基址（如 `https://market.example.com/v1/media`）
+ * @param allowDataImage - 是否允许内联 `data:image/*;base64`
+ * @returns 可安全透传给前端渲染的 URL；无法解析或非法时返回 `undefined`
+ */
+function resolveSafeMediaPreviewUrl(
+  rawValue: string | undefined,
+  primaryMediaBaseUrl: string | undefined,
+  allowDataImage: boolean,
+): string | undefined {
+  if (rawValue === undefined) {
+    return undefined;
+  }
+
+  const trimmed = rawValue.trim();
+  if (trimmed.length === 0) {
+    return undefined;
+  }
+
+  if (trimmed.startsWith("data:")) {
+    if (!allowDataImage) {
+      return undefined;
+    }
+
+    try {
+      return assertSafeMarketUrl(trimmed, {
+        allowDataImage: true,
+      });
+    } catch {
+      return undefined;
+    }
+  }
+
+  if (trimmed.startsWith("https://") || trimmed.startsWith("http://")) {
+    try {
+      return assertSafeRedirectTargetUrl(trimmed);
+    } catch {
+      return undefined;
+    }
+  }
+
+  if (primaryMediaBaseUrl === undefined || primaryMediaBaseUrl.trim().length === 0) {
+    return undefined;
+  }
+
+  try {
+    const safeRelative = assertSafeRelativeMediaPath(trimmed);
+    const safeBase = assertSafeRedirectTargetUrl(primaryMediaBaseUrl).replace(
+      /\/+$/,
+      "",
+    );
+    const encodedRelative = safeRelative
+      .split("/")
+      .map((segment) => encodeURIComponent(segment))
+      .join("/");
+    return assertSafeRedirectTargetUrl(`${safeBase}/${encodedRelative}`);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * 将商店条目中的封面与样例媒体路径解析为前端可直接展示的安全 URL 投影，不修改原始目录对象。
+ *
+ * @param entry - 原始商店条目详情
+ * @param primaryMediaBaseUrl - 当前生效的首选受控媒体基址
+ * @returns 媒体字段已规范化解析的详情副本
+ */
+function resolveEntryMediaForDisplay(
+  entry: PromptStoreEntryDetail,
+  primaryMediaBaseUrl: string | undefined,
+): PromptStoreEntryDetail {
+  const rawCoverCandidate = entry.media.coverDataUri ?? entry.coverUrl ?? entry.media.cover;
+  const resolvedCoverUrl = resolveSafeMediaPreviewUrl(
+    rawCoverCandidate,
+    primaryMediaBaseUrl,
+    true,
+  );
+  const resolvedCoverDataUri = resolveSafeMediaPreviewUrl(
+    entry.media.coverDataUri,
+    primaryMediaBaseUrl,
+    true,
+  );
+
+  const resolvedExamples = [];
+  for (const example of entry.media.examples ?? []) {
+    const resolvedExampleUrl = resolveSafeMediaPreviewUrl(
+      example.path,
+      primaryMediaBaseUrl,
+      false,
+    );
+    const resolvedPosterUrl = resolveSafeMediaPreviewUrl(
+      example.poster,
+      primaryMediaBaseUrl,
+      false,
+    );
+    const resolvedDataUri = resolveSafeMediaPreviewUrl(
+      example.dataUri,
+      primaryMediaBaseUrl,
+      true,
+    );
+
+    const nextExample = {
+      ...example,
+      path: resolvedExampleUrl ?? "",
+    };
+    if (resolvedPosterUrl !== undefined) {
+      nextExample.poster = resolvedPosterUrl;
+    } else {
+      delete nextExample.poster;
+    }
+    if (resolvedDataUri !== undefined) {
+      nextExample.dataUri = resolvedDataUri;
+    } else {
+      delete nextExample.dataUri;
+    }
+    resolvedExamples.push(nextExample);
+  }
+
+  const nextMedia = {
+    ...entry.media,
+  };
+  if (resolvedCoverDataUri !== undefined) {
+    nextMedia.coverDataUri = resolvedCoverDataUri;
+  } else {
+    delete nextMedia.coverDataUri;
+  }
+  if (entry.media.cover !== undefined) {
+    const resolvedMediaCover = resolveSafeMediaPreviewUrl(
+      entry.media.cover,
+      primaryMediaBaseUrl,
+      false,
+    );
+    if (resolvedMediaCover !== undefined) {
+      nextMedia.cover = resolvedMediaCover;
+    } else {
+      delete nextMedia.cover;
+    }
+  }
+  if (entry.media.examples !== undefined) {
+    nextMedia.examples = resolvedExamples;
+  }
+
+  const nextDetail: PromptStoreEntryDetail = {
+    ...entry,
+    media: nextMedia,
+    safetyWarnings: mergeSafetyWarnings(entry),
+  };
+  if (resolvedCoverUrl !== undefined) {
+    nextDetail.coverUrl = resolvedCoverUrl;
+  } else {
+    delete nextDetail.coverUrl;
+  }
+
+  return nextDetail;
+}
+
+/**
  * 规范化并校验可选的 Edge Worker 根地址（移除尾部斜杠）。
  *
  * @param rawUrl - 原始 URL 字符串
@@ -800,6 +963,7 @@ export function createPromptStoreService(
       }
     }
 
+    const primaryMediaBaseUrl = resolveMediaBaseUrls(prefs)[0];
     const normalizedQuery = (query.query ?? "").trim().toLowerCase();
     const normalizedTag = (query.tag ?? "").trim().toLowerCase();
     const summaries = [];
@@ -834,7 +998,16 @@ export function createPromptStoreService(
         continue;
       }
 
-      summaries.push(toPromptStoreSummary(entry, popularityCounts[entry.id]));
+      const rawCoverCandidate =
+        entry.media.coverDataUri ?? entry.coverUrl ?? entry.media.cover;
+      const resolvedCoverUrl = resolveSafeMediaPreviewUrl(
+        rawCoverCandidate,
+        primaryMediaBaseUrl,
+        true,
+      );
+      summaries.push(
+        toPromptStoreSummary(entry, popularityCounts[entry.id], resolvedCoverUrl),
+      );
     }
 
     return {
@@ -847,10 +1020,9 @@ export function createPromptStoreService(
     };
   };
 
-  const getDetail = async (
-    id: string,
+  const findRawEntryWithSafety = async (
+    safeId: string,
   ): Promise<PromptStoreEntryDetail | null> => {
-    const safeId = assertValidMarketSlug(id);
     const loaded = await loadPromptCatalog(false);
     const found = loaded.data.items.find((entry) => entry.id === safeId);
 
@@ -862,6 +1034,21 @@ export function createPromptStoreService(
       ...found,
       safetyWarnings: mergeSafetyWarnings(found),
     };
+  };
+
+  const getDetail = async (
+    id: string,
+  ): Promise<PromptStoreEntryDetail | null> => {
+    const safeId = assertValidMarketSlug(id);
+    const rawDetail = await findRawEntryWithSafety(safeId);
+
+    if (rawDetail === null) {
+      return null;
+    }
+
+    const prefs = getPreferences();
+    const primaryMediaBaseUrl = resolveMediaBaseUrls(prefs)[0];
+    return resolveEntryMediaForDisplay(rawDetail, primaryMediaBaseUrl);
   };
 
   const resolveMediaBaseUrls = (prefs: MarketMirrorPreferences): string[] => {
@@ -937,7 +1124,7 @@ export function createPromptStoreService(
     safeId: string,
     request: PromptStoreInstallRequest,
   ): Promise<PromptStoreInstallResult> => {
-    const detail = await getDetail(safeId);
+    const detail = await findRawEntryWithSafety(safeId);
 
     if (detail === null) {
       throw new Error(`Prompt store entry not found: ${safeId}`);

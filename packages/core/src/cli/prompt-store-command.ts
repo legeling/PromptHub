@@ -26,7 +26,7 @@ const PROMPT_STORE_HELP = [
   "  prompthub prompt store install <id> [--locale zh|en] [--folder-id <id>]",
   "",
   "说明:",
-  "  基于零后端静态分发与内置 32 条多模态种子库，离线也可检索、预览与收藏。",
+  "  基于零后端静态分发与本地缓存，支持检索、预览与收藏（默认离线空态，接入静态市场源后加载社区精选与上游条目）。",
   "  收藏入库时会自动校验媒体 SHA-256，并写入 source = prompthub-store:<id>@<version>（重复收藏幂等）。",
 ].join("\n");
 

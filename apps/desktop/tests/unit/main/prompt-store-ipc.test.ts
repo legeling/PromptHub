@@ -7,14 +7,21 @@ import path from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeDatabase, initDatabase, PromptDB } from "@prompthub/db";
-import { configureRuntimePaths, resetRuntimePaths } from "@prompthub/core";
+import {
+  computeSha256Hex,
+  configureRuntimePaths,
+  createPromptStoreService,
+  resetRuntimePaths,
+} from "@prompthub/core";
 import { IPC_CHANNELS } from "@prompthub/shared/constants/ipc-channels";
-import type {
-  MarketMirrorPreferences,
-  MarketUpstreamListResponse,
-  PromptStoreEntryDetail,
-  PromptStoreInstallResult,
-  PromptStoreListResponse,
+import {
+  MARKET_DEFAULTS,
+  type MarketMirrorPreferences,
+  type MarketUpstreamListResponse,
+  type PromptStoreEntryDetail,
+  type PromptStoreIndexDocument,
+  type PromptStoreInstallResult,
+  type PromptStoreListResponse,
 } from "@prompthub/shared/types";
 
 type IpcHandlerFn = (
@@ -40,8 +47,74 @@ vi.mock("electron", () => ({
 
 import { registerPromptStoreIPC } from "../../../src/main/ipc/prompt-store.ipc";
 
+const MINIMAL_PNG_BASE64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+const MINIMAL_PNG_DATA_URI = `data:image/png;base64,${MINIMAL_PNG_BASE64}`;
+const MINIMAL_PNG_SHA256 = computeSha256Hex(
+  Buffer.from(MINIMAL_PNG_BASE64, "base64"),
+);
+
+/**
+ * 构造用于 Desktop IPC 单元测试的最小测试夹具索引。
+ *
+ * @returns 仅用于单测的 1 条视频 Prompt 夹具索引
+ */
+function buildIpcTestFixtureIndex(): PromptStoreIndexDocument {
+  return {
+    schemaVersion: MARKET_DEFAULTS.PROMPT_STORE_SCHEMA_VERSION,
+    generatedAt: "2026-04-01T00:00:00.000Z",
+    version: "1.0.0-ipc-fixture",
+    items: [
+      {
+        schemaVersion: MARKET_DEFAULTS.PROMPT_STORE_SCHEMA_VERSION,
+        id: "ipc-fixture-video",
+        version: "1.0.0",
+        promptType: "video",
+        title: {
+          zh: "IPC 测试视频模板",
+          en: "IPC Fixture Video",
+        },
+        description: {
+          zh: "测试 IPC 详情与收藏流程",
+          en: "Test IPC detail and install flow",
+        },
+        tags: ["video", "test"],
+        variableCount: 0,
+        recommendedModels: ["Veo 3"],
+        aspectRatio: "16:9",
+        cameraMotion: "Slow pan",
+        durationSec: 5,
+        coverUrl: MINIMAL_PNG_DATA_URI,
+        coverSha256: MINIMAL_PNG_SHA256,
+        author: {
+          name: "IPC Test",
+        },
+        license: "CC-BY-4.0",
+        trust: "curated",
+        systemPrompt: {
+          zh: "",
+          en: "",
+        },
+        userPrompt: {
+          zh: "测试视频提示词",
+          en: "Fixture video prompt",
+        },
+        variables: [],
+        media: {
+          cover: "prompts/ipc-fixture-video/media/cover.png",
+          coverSha256: MINIMAL_PNG_SHA256,
+          coverDataUri: MINIMAL_PNG_DATA_URI,
+          examples: [],
+        },
+        safetyWarnings: [],
+      },
+    ],
+  };
+}
+
 describe("prompt-store IPC handlers", () => {
   let tempRoot: string;
+  let promptDb: PromptDB;
 
   beforeEach(() => {
     ipcMocks.handlers.clear();
@@ -55,8 +128,7 @@ describe("prompt-store IPC handlers", () => {
     });
 
     const db = initDatabase(path.join(tempRoot, "prompthub.db"));
-    const promptDb = new PromptDB(db);
-    registerPromptStoreIPC(promptDb);
+    promptDb = new PromptDB(db);
   });
 
   afterEach(() => {
@@ -65,7 +137,22 @@ describe("prompt-store IPC handlers", () => {
     fs.rmSync(tempRoot, { recursive: true, force: true });
   });
 
-  it("registers all 7 prompt store and market IPC channels and serves offline L0 list/detail/install", async () => {
+  it("returns empty L0 catalog by default when registered with production defaults", async () => {
+    registerPromptStoreIPC(promptDb);
+
+    const listHandler = ipcMocks.handlers.get(IPC_CHANNELS.PROMPT_STORE_LIST);
+    const listResult = (await listHandler?.(null, {})) as PromptStoreListResponse;
+    expect(listResult.items).toEqual([]);
+    expect(listResult.status.sourceLayer).toBe("l0");
+  });
+
+  it("registers all 7 prompt store and market IPC channels and serves list/detail/install with test fixtures", async () => {
+    const fixtureService = createPromptStoreService({
+      promptDb,
+      builtInIndex: buildIpcTestFixtureIndex(),
+    });
+    registerPromptStoreIPC(promptDb, fixtureService);
+
     const listHandler = ipcMocks.handlers.get(IPC_CHANNELS.PROMPT_STORE_LIST);
     const detailHandler = ipcMocks.handlers.get(
       IPC_CHANNELS.PROMPT_STORE_GET_DETAIL,
@@ -97,31 +184,33 @@ describe("prompt-store IPC handlers", () => {
     const listResult = (await listHandler?.(null, {
       promptType: "video",
     })) as PromptStoreListResponse;
-    expect(listResult.items.length).toBe(8);
+    expect(listResult.items).toHaveLength(1);
     expect(listResult.status.sourceLayer).toBe("l0");
 
     const detail = (await detailHandler?.(
       null,
-      "fpv-drone-coastal-cliff",
+      "ipc-fixture-video",
     )) as PromptStoreEntryDetail | null;
-    expect(detail?.id).toBe("fpv-drone-coastal-cliff");
-    expect(detail?.cameraMotion).toBeDefined();
+    expect(detail?.id).toBe("ipc-fixture-video");
+    expect(detail?.cameraMotion).toBe("Slow pan");
 
     const firstInstall = (await installHandler?.(null, {
-      id: "fpv-drone-coastal-cliff",
+      id: "ipc-fixture-video",
       locale: "zh",
     })) as PromptStoreInstallResult;
     expect(firstInstall.alreadyInstalled).toBe(false);
-    expect(firstInstall.copiedImages.length).toBeGreaterThanOrEqual(1);
+    expect(firstInstall.copiedImages).toEqual([
+      "store-ipc-fixture-video-cover.png",
+    ]);
 
     const repeatInstall = (await installHandler?.(null, {
-      id: "fpv-drone-coastal-cliff",
+      id: "ipc-fixture-video",
     })) as PromptStoreInstallResult;
     expect(repeatInstall.alreadyInstalled).toBe(true);
     expect(repeatInstall.prompt.id).toBe(firstInstall.prompt.id);
 
     const installedIds = (await installedIdsHandler?.(null)) as string[];
-    expect(installedIds).toEqual(["fpv-drone-coastal-cliff"]);
+    expect(installedIds).toEqual(["ipc-fixture-video"]);
 
     const prefs = (await setPrefsHandler?.(null, {
       mirrorMode: "official",
@@ -141,6 +230,8 @@ describe("prompt-store IPC handlers", () => {
   });
 
   it("rejects malformed IPC inputs with descriptive errors", async () => {
+    registerPromptStoreIPC(promptDb);
+
     const listHandler = ipcMocks.handlers.get(IPC_CHANNELS.PROMPT_STORE_LIST);
     const detailHandler = ipcMocks.handlers.get(
       IPC_CHANNELS.PROMPT_STORE_GET_DETAIL,
@@ -156,7 +247,7 @@ describe("prompt-store IPC handlers", () => {
       /non-empty string/i,
     );
     await expect(
-      installHandler?.(null, { id: "code-review-architect", locale: "fr" }),
+      installHandler?.(null, { id: "ipc-fixture-video", locale: "fr" }),
     ).rejects.toThrow(/Invalid locale/i);
   });
 });

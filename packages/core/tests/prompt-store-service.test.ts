@@ -9,8 +9,8 @@ import type {
   PromptStoreEntryDetail,
   PromptStoreIndexDocument,
 } from "@prompthub/shared/types";
-
 import { parseMarketIntegrityError } from "@prompthub/shared/utils/market-security";
+
 import {
   BUILT_IN_PROMPT_STORE_SEEDS,
   buildBuiltInPromptStoreIndex,
@@ -20,6 +20,11 @@ import {
   MarketIntegrityError,
   type MarketHttpResponse,
 } from "../src/market";
+import {
+  buildTestPromptStoreFixtureIndex,
+  TEST_MINIMAL_PNG_BYTES,
+  TEST_MINIMAL_PNG_SHA256,
+} from "./fixtures/prompt-store-fixtures";
 
 const PNG_MAGIC_HEX = "89504e470d0a1a0a";
 const BAD_SHA256 = "f".repeat(64);
@@ -78,63 +83,12 @@ afterEach(() => {
   }
 });
 
-describe("prompt store built-in seeds and core service", () => {
-  it("ships 32 curated multimodal seeds with valid PNG media and exact SHA-256", () => {
-    expect(BUILT_IN_PROMPT_STORE_SEEDS.length).toBeGreaterThanOrEqual(30);
+describe("prompt store production empty L0 and core service", () => {
+  it("keeps production built-in L0 index strictly empty with zero fabricated seeds", async () => {
+    expect(BUILT_IN_PROMPT_STORE_SEEDS).toEqual([]);
+    const builtIn = buildBuiltInPromptStoreIndex();
+    expect(builtIn.items).toEqual([]);
 
-    let textCount = 0;
-    let imageCount = 0;
-    let videoCount = 0;
-    const seenIds = new Set<string>();
-
-    for (const seed of BUILT_IN_PROMPT_STORE_SEEDS) {
-      expect(seenIds.has(seed.id)).toBe(false);
-      seenIds.add(seed.id);
-      expect(seed.trust).toBe("curated");
-      expect(seed.title.zh.length).toBeGreaterThan(0);
-      expect(seed.title.en.length).toBeGreaterThan(0);
-      expect(seed.userPrompt.zh.length).toBeGreaterThan(0);
-      expect(seed.userPrompt.en.length).toBeGreaterThan(0);
-      expect(seed.recommendedModels.length).toBeGreaterThan(0);
-
-      if (seed.promptType === "text") {
-        textCount += 1;
-      } else if (seed.promptType === "image") {
-        imageCount += 1;
-      } else {
-        videoCount += 1;
-      }
-
-      if (seed.promptType === "image" || seed.promptType === "video") {
-        expect(seed.aspectRatio).toBeDefined();
-        expect(seed.media.coverDataUri).toMatch(/^data:image\/png;base64,/);
-        expect(seed.media.coverSha256).toMatch(/^[a-f0-9]{64}$/);
-
-        const base64Body = (seed.media.coverDataUri ?? "").split(",")[1] ?? "";
-        const pngBytes = Buffer.from(base64Body, "base64");
-        expect(pngBytes.subarray(0, 8).toString("hex")).toBe(PNG_MAGIC_HEX);
-        expect(computeSha256Hex(pngBytes)).toBe(seed.media.coverSha256);
-
-        expect(seed.media.examples?.length ?? 0).toBeGreaterThanOrEqual(1);
-        const firstExample = seed.media.examples?.[0];
-        const exampleBase64 = (firstExample?.dataUri ?? "").split(",")[1] ?? "";
-        const exampleBytes = Buffer.from(exampleBase64, "base64");
-        expect(exampleBytes.subarray(0, 8).toString("hex")).toBe(PNG_MAGIC_HEX);
-        expect(computeSha256Hex(exampleBytes)).toBe(firstExample?.sha256);
-      }
-
-      if (seed.promptType === "video") {
-        expect(seed.cameraMotion).toBeDefined();
-        expect(seed.durationSec).toBeGreaterThan(0);
-      }
-    }
-
-    expect(textCount).toBe(12);
-    expect(imageCount).toBe(12);
-    expect(videoCount).toBe(8);
-  });
-
-  it("supports offline L0 list filtering, detail inspection, and idempotent install with verified media persistence", async () => {
     const fixture = createIsolatedFixture();
     const service = createPromptStoreService({
       promptDb: fixture.promptDb,
@@ -144,32 +98,155 @@ describe("prompt store built-in seeds and core service", () => {
       videosDir: fixture.videosDir,
     });
 
+    const emptyList = await service.list();
+    expect(emptyList.status.sourceLayer).toBe("l0");
+    expect(emptyList.items).toEqual([]);
+    expect(emptyList.availableTags).toEqual([]);
+    expect(await service.getDetail("fixture-code-review")).toBeNull();
+  });
+
+  it("resolves safe relative media paths to https URLs in list/detail and safely blanks unsafe or unconfigured paths", async () => {
+    const fixture = createIsolatedFixture();
+    const remoteFixtureIndex = buildTestPromptStoreFixtureIndex({
+      inlineDataUri: false,
+    });
+    const unsafeMediaEntry: PromptStoreEntryDetail = {
+      ...remoteFixtureIndex.items[1],
+      id: "fixture-unsafe-media",
+      coverUrl: "../outside-secret.png",
+      media: {
+        cover: "../outside-secret.png",
+        coverSha256: TEST_MINIMAL_PNG_SHA256,
+        examples: [
+          {
+            kind: "image",
+            path: "javascript:alert(1)",
+            sha256: TEST_MINIMAL_PNG_SHA256,
+          },
+        ],
+      },
+    };
+
+    const indexWithBoth: PromptStoreIndexDocument = {
+      ...remoteFixtureIndex,
+      items: [...remoteFixtureIndex.items, unsafeMediaEntry],
+    };
+
+    const serviceWithBase = createPromptStoreService({
+      promptDb: fixture.promptDb,
+      cacheDir: fixture.cacheDir,
+      configDir: fixture.configDir,
+      imagesDir: fixture.imagesDir,
+      videosDir: fixture.videosDir,
+      mediaBaseUrls: ["https://market.prompthub.dev/v1/media/"],
+      builtInIndex: indexWithBoth,
+      fetchFn: vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        arrayBuffer: async () => Uint8Array.from(TEST_MINIMAL_PNG_BYTES).buffer,
+      })),
+    });
+
+    const listed = await serviceWithBase.list({
+      promptType: "image",
+    });
+    const safePoster = listed.items.find(
+      (item) => item.id === "fixture-image-poster",
+    );
+    expect(safePoster?.coverUrl).toBe(
+      "https://market.prompthub.dev/v1/media/prompts/fixture-image-poster/media/cover.png",
+    );
+    const unsafePoster = listed.items.find(
+      (item) => item.id === "fixture-unsafe-media",
+    );
+    expect(unsafePoster?.coverUrl).toBeUndefined();
+
+    const posterDetail = await serviceWithBase.getDetail("fixture-image-poster");
+    expect(posterDetail?.coverUrl).toBe(
+      "https://market.prompthub.dev/v1/media/prompts/fixture-image-poster/media/cover.png",
+    );
+    expect(posterDetail?.media.examples?.[0]?.path).toBe(
+      "https://market.prompthub.dev/v1/media/prompts/fixture-image-poster/media/example-01.png",
+    );
+
+    const videoDetail = await serviceWithBase.getDetail("fixture-video-aerial");
+    expect(videoDetail?.media.examples?.[0]?.path).toBe(
+      "https://market.prompthub.dev/v1/media/prompts/fixture-video-aerial/media/preview.mp4",
+    );
+    expect(videoDetail?.media.examples?.[0]?.poster).toBe(
+      "https://market.prompthub.dev/v1/media/prompts/fixture-video-aerial/media/cover.png",
+    );
+
+    const unsafeDetail = await serviceWithBase.getDetail("fixture-unsafe-media");
+    expect(unsafeDetail?.coverUrl).toBeUndefined();
+    expect(unsafeDetail?.media.examples?.[0]?.path).toBe("");
+
+    // install() 仍基于原始相对路径下载并落盘，不因展示 URL 转换退化
+    const installed = await serviceWithBase.install({
+      id: "fixture-image-poster",
+    });
+    expect(installed.copiedImages).toEqual([
+      "store-fixture-image-poster-cover.png",
+      "store-fixture-image-poster-example-01.png",
+    ]);
+
+    // 无受控媒体基址时相对路径安全置空且不抛出未捕获异常
+    const serviceWithoutBase = createPromptStoreService({
+      promptDb: fixture.promptDb,
+      cacheDir: fixture.cacheDir,
+      configDir: fixture.configDir,
+      imagesDir: fixture.imagesDir,
+      videosDir: fixture.videosDir,
+      builtInIndex: remoteFixtureIndex,
+    });
+    const noBaseList = await serviceWithoutBase.list({
+      promptType: "image",
+    });
+    expect(noBaseList.items[0]?.coverUrl).toBeUndefined();
+    const noBaseDetail = await serviceWithoutBase.getDetail(
+      "fixture-image-poster",
+    );
+    expect(noBaseDetail?.coverUrl).toBeUndefined();
+    expect(noBaseDetail?.media.examples?.[0]?.path).toBe("");
+  });
+
+  it("supports fixture list filtering, detail inspection, and idempotent install with verified media persistence", async () => {
+    const fixture = createIsolatedFixture();
+    const service = createPromptStoreService({
+      promptDb: fixture.promptDb,
+      cacheDir: fixture.cacheDir,
+      configDir: fixture.configDir,
+      imagesDir: fixture.imagesDir,
+      videosDir: fixture.videosDir,
+      builtInIndex: buildTestPromptStoreFixtureIndex({ inlineDataUri: true }),
+    });
+
     const imageList = await service.list({
       promptType: "image",
-      query: "Bauhaus",
+      query: "Minimal Poster",
     });
     expect(imageList.status.sourceLayer).toBe("l0");
     expect(imageList.items).toHaveLength(1);
-    expect(imageList.items[0].id).toBe("swiss-bauhaus-event-poster");
+    expect(imageList.items[0].id).toBe("fixture-image-poster");
     expect(imageList.installedIds).toEqual([]);
 
-    const detail = await service.getDetail("swiss-bauhaus-event-poster");
+    const detail = await service.getDetail("fixture-image-poster");
     expect(detail).not.toBeNull();
     expect(detail?.variables.length).toBeGreaterThan(0);
     expect(detail?.safetyWarnings).toEqual([]);
 
     const firstInstall = await service.install({
-      id: "swiss-bauhaus-event-poster",
+      id: "fixture-image-poster",
       locale: "zh",
     });
     expect(firstInstall.alreadyInstalled).toBe(false);
     expect(firstInstall.sourceRef).toBe(
-      "prompthub-store:swiss-bauhaus-event-poster@1.0.0",
+      "prompthub-store:fixture-image-poster@1.0.0",
     );
     expect(firstInstall.prompt.source).toBe(firstInstall.sourceRef);
     expect(firstInstall.copiedImages).toEqual([
-      "store-swiss-bauhaus-event-poster-cover.png",
-      "store-swiss-bauhaus-event-poster-example-01.png",
+      "store-fixture-image-poster-cover.png",
+      "store-fixture-image-poster-example-01.png",
     ]);
 
     for (const fileName of firstInstall.copiedImages) {
@@ -179,10 +256,10 @@ describe("prompt store built-in seeds and core service", () => {
       expect(savedBytes.subarray(0, 8).toString("hex")).toBe(PNG_MAGIC_HEX);
     }
 
-    expect(service.listInstalledIds()).toEqual(["swiss-bauhaus-event-poster"]);
+    expect(service.listInstalledIds()).toEqual(["fixture-image-poster"]);
 
     const secondInstall = await service.install({
-      id: "swiss-bauhaus-event-poster",
+      id: "fixture-image-poster",
       locale: "en",
     });
     expect(secondInstall.alreadyInstalled).toBe(true);
@@ -190,23 +267,20 @@ describe("prompt store built-in seeds and core service", () => {
     expect(fixture.promptDb.getAllMeta()).toHaveLength(1);
   });
 
-  it("aborts install and rolls back partial media files when SHA-256 fails", async () => {
+  it("aborts install, rolls back partial media files, and preserves IPC-parseable SHA-256 error", async () => {
     const fixture = createIsolatedFixture();
-    const baseIndex = buildBuiltInPromptStoreIndex();
-    const targetSeed = baseIndex.items.find(
-      (item) => item.id === "editorial-product-studio",
-    );
-    expect(targetSeed).toBeDefined();
+    const baseIndex = buildTestPromptStoreFixtureIndex({ inlineDataUri: true });
+    const targetSeed = baseIndex.items[1];
 
     const tamperedSeed: PromptStoreEntryDetail = {
-      ...(targetSeed as PromptStoreEntryDetail),
+      ...targetSeed,
       media: {
-        ...targetSeed?.media,
+        ...targetSeed.media,
         examples: [
           {
-            ...(targetSeed?.media.examples?.[0] ?? {
+            ...(targetSeed.media.examples?.[0] ?? {
               kind: "image",
-              path: "prompts/editorial-product-studio/media/example-01.png",
+              path: "prompts/fixture-image-poster/media/example-01.png",
               sha256: BAD_SHA256,
             }),
             sha256: BAD_SHA256,
@@ -215,24 +289,22 @@ describe("prompt store built-in seeds and core service", () => {
       },
     };
 
-    const tamperedIndex: PromptStoreIndexDocument = {
-      ...baseIndex,
-      items: [tamperedSeed],
-    };
-
     const service = createPromptStoreService({
       promptDb: fixture.promptDb,
       cacheDir: fixture.cacheDir,
       configDir: fixture.configDir,
       imagesDir: fixture.imagesDir,
       videosDir: fixture.videosDir,
-      builtInIndex: tamperedIndex,
+      builtInIndex: {
+        ...baseIndex,
+        items: [tamperedSeed],
+      },
     });
 
     let caughtError: unknown;
     try {
       await service.install({
-        id: "editorial-product-studio",
+        id: "fixture-image-poster",
       });
     } catch (error) {
       caughtError = error;
@@ -241,20 +313,19 @@ describe("prompt store built-in seeds and core service", () => {
     expect(caughtError).toBeInstanceOf(MarketIntegrityError);
     const integrityError = caughtError as MarketIntegrityError;
     expect(integrityError.code).toBe(MARKET_SHA256_MISMATCH_CODE);
-    expect(integrityError.assetName).toBe(
-      "editorial-product-studio:example-01",
-    );
+    expect(integrityError.assetName).toBe("fixture-image-poster:example-01");
     expect(integrityError.assetName.includes("/")).toBe(false);
 
-    // 模拟 Electron IPC 跨进程序列化丢失自定义字段，仅保留包装后的 Error.message。
     const ipcSerializedError = new Error(
       `Error invoking remote method 'promptStore:install': Error: ${integrityError.message}`,
     );
     expect(parseMarketIntegrityError(ipcSerializedError)).toEqual({
       code: MARKET_SHA256_MISMATCH_CODE,
-      assetName: "editorial-product-studio:example-01",
+      assetName: "fixture-image-poster:example-01",
     });
-    expect(parseMarketIntegrityError(new Error("unrelated network error"))).toBeNull();
+    expect(
+      parseMarketIntegrityError(new Error("unrelated network error")),
+    ).toBeNull();
 
     expect(fixture.promptDb.getAllMeta()).toHaveLength(0);
     if (fs.existsSync(fixture.imagesDir)) {
@@ -265,46 +336,16 @@ describe("prompt store built-in seeds and core service", () => {
   it("deduplicates concurrent installs of the same prompt ID via single-flight without duplicating DB rows", async () => {
     const fixture = createIsolatedFixture();
     const createSpy = vi.spyOn(fixture.promptDb, "create");
-    const baseIndex = buildBuiltInPromptStoreIndex();
-    const targetSeed = baseIndex.items.find(
-      (item) => item.id === "editorial-product-studio",
-    );
-    expect(targetSeed).toBeDefined();
+    const remoteIndex = buildTestPromptStoreFixtureIndex({
+      inlineDataUri: false,
+    });
 
-    const coverBase64 = (targetSeed?.media.coverDataUri ?? "").split(",")[1] ?? "";
-    const coverBytes = Buffer.from(coverBase64, "base64");
-    const exampleBase64 =
-      (targetSeed?.media.examples?.[0]?.dataUri ?? "").split(",")[1] ?? "";
-    const exampleBytes = Buffer.from(exampleBase64, "base64");
-
-    const remoteSeed: PromptStoreEntryDetail = {
-      ...(targetSeed as PromptStoreEntryDetail),
-      media: {
-        cover: "prompts/editorial-product-studio/media/cover.png",
-        coverSha256: computeSha256Hex(coverBytes),
-        examples: [
-          {
-            kind: "image",
-            path: "prompts/editorial-product-studio/media/example-01.png",
-            sha256: computeSha256Hex(exampleBytes),
-          },
-        ],
-      },
-    };
-
-    const fetchMock = vi.fn(async (url: string) => {
+    const fetchMock = vi.fn(async () => {
       await new Promise((resolve) => setTimeout(resolve, 25));
-      if (url.endsWith("cover.png")) {
-        return {
-          ok: true,
-          status: 200,
-          arrayBuffer: async () => Uint8Array.from(coverBytes).buffer,
-        };
-      }
       return {
         ok: true,
         status: 200,
-        arrayBuffer: async () => Uint8Array.from(exampleBytes).buffer,
+        arrayBuffer: async () => Uint8Array.from(TEST_MINIMAL_PNG_BYTES).buffer,
       };
     });
 
@@ -316,26 +357,29 @@ describe("prompt store built-in seeds and core service", () => {
       videosDir: fixture.videosDir,
       mediaBaseUrls: ["https://market.prompthub.dev/v1/media"],
       builtInIndex: {
-        ...baseIndex,
-        items: [remoteSeed],
+        ...remoteIndex,
+        items: [remoteIndex.items[1]],
       },
       fetchFn: fetchMock,
     });
 
     const [firstResult, secondResult] = await Promise.all([
-      service.install({ id: "editorial-product-studio" }),
-      service.install({ id: "editorial-product-studio" }),
+      service.install({ id: "fixture-image-poster" }),
+      service.install({ id: "fixture-image-poster" }),
     ]);
 
     expect(firstResult.prompt.id).toBe(secondResult.prompt.id);
     expect(createSpy).toHaveBeenCalledTimes(1);
     expect(fixture.promptDb.getAllMeta()).toHaveLength(1);
     expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(computeSha256Hex(TEST_MINIMAL_PNG_BYTES)).toBe(
+      TEST_MINIMAL_PNG_SHA256,
+    );
   });
 
   it("blocks installing entries flagged with blocked safety warnings", async () => {
     const fixture = createIsolatedFixture();
-    const baseIndex = buildBuiltInPromptStoreIndex();
+    const baseIndex = buildTestPromptStoreFixtureIndex({ inlineDataUri: true });
     const unsafeSeed: PromptStoreEntryDetail = {
       ...baseIndex.items[0],
       id: "unsafe-shell-prompt",
@@ -372,6 +416,9 @@ describe("prompt store built-in seeds and core service", () => {
 
   it("persists preferences, merges popularity stats, reports anonymous install, and filters upstream catalog", async () => {
     const fixture = createIsolatedFixture();
+    const remoteIndex = buildTestPromptStoreFixtureIndex({
+      inlineDataUri: false,
+    });
     const aggregateIndex: MarketAggregateIndexDocument = {
       schemaVersion: 1,
       generatedAt: "2026-04-01T00:00:00.000Z",
@@ -399,7 +446,7 @@ describe("prompt store built-in seeds and core service", () => {
 
     const fetchMock = vi.fn(async (url: string) => {
       if (url.includes("/v1/index/prompts")) {
-        return createJsonResponse(buildBuiltInPromptStoreIndex());
+        return createJsonResponse(remoteIndex);
       }
       if (url.includes("/v1/index/aggregate")) {
         return createJsonResponse(aggregateIndex);
@@ -409,7 +456,7 @@ describe("prompt store built-in seeds and core service", () => {
           domain: "prompt",
           updatedAt: "2026-04-01T00:00:00.000Z",
           counts: {
-            "code-review-architect": 42,
+            "fixture-code-review": 42,
           },
         });
       }
@@ -449,13 +496,13 @@ describe("prompt store built-in seeds and core service", () => {
     });
 
     const listed = await service.list({
-      query: "code-review-architect",
+      query: "fixture-code-review",
     });
     expect(listed.items).toHaveLength(1);
     expect(listed.items[0].installCount).toBe(42);
 
     const installed = await service.install({
-      id: "code-review-architect",
+      id: "fixture-code-review",
     });
     expect(installed.alreadyInstalled).toBe(false);
 

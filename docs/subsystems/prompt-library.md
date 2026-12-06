@@ -24,7 +24,7 @@
 | FTS5 索引 | `packages/db/src/prompt-search-index.ts` | `PROMPT_SEARCH_TABLE`、`promptSearchIndexNeedsRecovery`、`recoverPromptSearchIndex` |
 | 关联与版本 | `packages/db/src/prompt-relation.ts`、`packages/db/src/prompt-output-format.ts`、`packages/db/src/prompt-version-consistency.ts` | Prompt 关系映射、输出格式绑定与版本链自愈 |
 | Desktop IPC | `apps/desktop/src/main/ipc/prompt.ipc.ts`、`apps/desktop/src/preload/api/prompt.ts` | 桌面主进程 Prompt CRUD、条件更新、搜索、版本与媒体引用桥接 |
-| 零后端 Prompt 商店 | `packages/shared/types/market.ts`、`packages/shared/utils/market-security.ts`、`packages/core/src/market/prompt-store-seeds.ts`、`packages/core/src/market/prompt-store-service.ts`、`apps/desktop/src/main/ipc/prompt-store.ipc.ts`、`apps/desktop/src/preload/api/prompt-store.ts` | 32 条内置多模态种子（12 文本 / 12 生图 / 8 生视频）、L0 离线兜底 + 10m SWR + 5s 镜像竞速、SHA-256 媒体校验落盘、`prompthub-store:<id>@<version>` 幂等收藏及 `window.api.promptStore` / `window.api.market` Preload 契约 |
+| 零后端 Prompt 商店 | `packages/shared/types/market.ts`、`packages/shared/utils/market-security.ts`、`packages/core/src/market/prompt-store-seeds.ts`、`packages/core/src/market/prompt-store-service.ts`、`apps/desktop/src/main/ipc/prompt-store.ipc.ts`、`apps/desktop/src/preload/api/prompt-store.ts` | 默认空态 L0 兜底 + 社区静态索引驱动（10m SWR + 5s 镜像竞速）、相对媒体路径安全解析为受控 `https://` 预览 URL、SHA-256 媒体校验落盘、`prompthub-store:<id>@<version>` 幂等收藏及 `window.api.promptStore` / `window.api.market` Preload 契约 |
 | Desktop 状态 | `apps/desktop/src/renderer/stores/prompt.store.ts` | `usePromptStore`（列表 `prompts`、`promptDetailCache`、`fetchPrompts`、`getPromptDetail`） |
 | 详情与复制流 | `apps/desktop/src/renderer/components/layout/PromptDetailActionBar.tsx`、`apps/desktop/src/renderer/components/layout/PromptWorkspaceDetailRoute.tsx`、`apps/desktop/src/renderer/components/layout/usePromptWorkspaceCopyFlow.ts` | 主按钮「填充并复制」（`Fill & Copy`）/「复制」（`Copy`）状态派生、变量填值弹窗与一次剪贴板写入 |
 | 快速添加与分析 | `apps/desktop/src/renderer/components/prompt/QuickAddModal.tsx`、`apps/desktop/src/renderer/components/prompt/PromptDetailModal.tsx`、`apps/desktop/src/renderer/components/prompt/useAnalysisFeedback.ts`、`apps/desktop/src/renderer/components/prompt/quick-add-utils.ts` | 快速保存、AI 标题/标签分析失败分类与重试、含花括号前言 JSON 提取 |
@@ -56,8 +56,9 @@
 
 ### 3.5 零后端多模态 Prompt 商店（Prompt Store）
 
-- 内置 32 条精选多模态 L0 种子（`text` 12 / `image` 12 / `video` 8），含完整中英双语模板、变量声明与带精确 SHA-256 的有效 PNG 预览资产，断网冷启动即可直接检索、`Fill & Copy` 试用与一键收藏。
+- 生产环境 L0 内置快照默认留空（`[]`，绝不预制编造模板或程序画色块图），全部商店条目由官方社区静态索引或用户配置的市场源驱动，断网且无缓存时诚实展示空态。
 - 远端索引采用 10 分钟磁盘 SWR 缓存、进程内 Single-Flight 去重与 5 秒官方宽限镜像竞速（`packages/core/src/market/market-engine.ts`）；发往可信镜像的请求强制剥离认证/Cookie 头，并拒绝不可信第三方代理域名。
+- 相对媒体路径（如 `prompts/<slug>/media/cover.png`）在 `list()` 与 `getDetail()` 返回前经 `assertSafeRelativeMediaPath` 校验并基于受控媒体基址解析为完整 `https://` URL；无受控基址或路径非法时安全置空而不抛未捕获异常。
 - 一键收藏前执行实时安全预检与媒体字节上限 + SHA-256 校验，先验证再原子落盘至 `images` / `videos` 运行目录，写入 SQLite `source = prompthub-store:<id>@<version>`；重复收藏幂等返回已有 Prompt，校验或落盘失败自动回滚已写媒体文件。
 
 ---
