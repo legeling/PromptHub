@@ -17,6 +17,11 @@ import type {
 } from "@prompthub/shared/types/plugin";
 import { Modal } from "../ui/Modal";
 import {
+  MarketTrustBadge,
+  normalizePluginTrustLevel,
+} from "../ui/MarketTrustBadge";
+import { MarketUnreviewedBanner } from "../ui/MarketUnreviewedBanner";
+import {
   MARKET_CATALOG_VIRTUALIZE_THRESHOLD,
   MARKET_GRID_BOTTOM_GUTTER_PX,
   MARKET_GRID_GAP_PX,
@@ -30,7 +35,6 @@ import {
   getMarketSourceLabel,
   getPluginCategoryLabel,
   getPluginPolicyValueLabel,
-  getPluginTrustLabel,
   shouldShowMarketTrustBadge,
 } from "./plugin-manager-utils";
 
@@ -134,9 +138,15 @@ export function MarketCard({
               </span>
             ) : null}
             {shouldShowMarketTrustBadge(activeEntry) ? (
-              <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
-                {getPluginTrustLabel(activeEntry.trustLevel, t)}
-              </span>
+              <MarketTrustBadge
+                trust={normalizePluginTrustLevel(activeEntry.trustLevel)}
+                sourceLabel={getMarketSourceLabel(
+                  activeEntry.marketplaceId,
+                  activeEntry.source.label || activeEntry.marketplaceId,
+                  t,
+                )}
+                testId={`plugin-store-card-trust-${activeEntry.id}`}
+              />
             ) : null}
             {installed ? (
               <span className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-300">
@@ -176,6 +186,24 @@ export function PluginStoreCatalog({
   const totalCount = installedEntries.length + availableEntries.length;
   const installedLabel = t("plugin.installedSection", "Installed");
   const availableLabel = t("plugin.availableSection", "Available");
+  const unreviewedLabel = t("marketTrust.unreviewedSectionTitle", {
+    defaultValue: "Community Unreviewed",
+  });
+  const partitionedAvailable = useMemo(() => {
+    const trusted: PluginMarketEntry[] = [];
+    const unreviewed: PluginMarketEntry[] = [];
+    for (const entry of availableEntries) {
+      if (normalizePluginTrustLevel(entry.trustLevel) === "unreviewed") {
+        unreviewed.push(entry);
+      } else {
+        trusted.push(entry);
+      }
+    }
+    return {
+      trusted,
+      unreviewed,
+    };
+  }, [availableEntries]);
 
   useEffect(() => {
     const node = scrollRef.current;
@@ -204,41 +232,44 @@ export function PluginStoreCatalog({
   const rows = useMemo(
     () =>
       buildPluginStoreCatalogRows({
-        availableEntries,
+        availableEntries: partitionedAvailable.trusted,
         availableLabel,
         columns,
         installedEntries,
         installedLabel,
       }),
     [
-      availableEntries,
       availableLabel,
       columns,
       installedEntries,
       installedLabel,
+      partitionedAvailable.trusted,
     ],
   );
 
   const renderSectionHeader = (
     label: string,
     count: number,
-    tone: "installed" | "available",
-  ) => (
-    <div className="mb-4 flex items-center gap-2">
-      <h2 className="text-sm font-bold uppercase tracking-wider text-foreground">
-        {label}
-      </h2>
-      <span
-        className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-          tone === "installed"
-            ? "bg-emerald-500/10 text-emerald-500"
-            : "bg-primary/10 text-primary"
-        }`}
-      >
-        {count}
-      </span>
-    </div>
-  );
+    tone: "installed" | "available" | "unreviewed",
+  ) => {
+    let badgeClass = "bg-primary/10 text-primary";
+    if (tone === "installed") {
+      badgeClass = "bg-emerald-500/10 text-emerald-500";
+    } else if (tone === "unreviewed") {
+      badgeClass = "bg-amber-500/15 text-amber-700 dark:text-amber-300";
+    }
+
+    return (
+      <div className="mb-4 flex items-center gap-2">
+        <h2 className="text-sm font-bold uppercase tracking-wider text-foreground">
+          {label}
+        </h2>
+        <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${badgeClass}`}>
+          {count}
+        </span>
+      </div>
+    );
+  };
 
   const renderCard = (entry: PluginMarketEntry, installed: boolean) => (
     <MarketCard
@@ -283,15 +314,36 @@ export function PluginStoreCatalog({
           </section>
         ) : null}
 
-        {availableEntries.length > 0 ? (
-          <section>
+        {partitionedAvailable.trusted.length > 0 ? (
+          <section data-testid="plugin-store-trusted-section">
             {renderSectionHeader(
               availableLabel,
-              availableEntries.length,
+              partitionedAvailable.trusted.length,
               "available",
             )}
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-              {availableEntries.map((entry) => renderCard(entry, false))}
+              {partitionedAvailable.trusted.map((entry) =>
+                renderCard(entry, false),
+              )}
+            </div>
+          </section>
+        ) : null}
+
+        {partitionedAvailable.unreviewed.length > 0 ? (
+          <section data-testid="plugin-store-unreviewed-section">
+            {renderSectionHeader(
+              unreviewedLabel,
+              partitionedAvailable.unreviewed.length,
+              "unreviewed",
+            )}
+            <MarketUnreviewedBanner
+              className="mb-4"
+              testId="plugin-store-unreviewed-banner"
+            />
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+              {partitionedAvailable.unreviewed.map((entry) =>
+                renderCard(entry, false),
+              )}
             </div>
           </section>
         ) : null}
@@ -300,57 +352,80 @@ export function PluginStoreCatalog({
   }
 
   return (
-    <div
-      ref={catalogRef}
-      className="relative w-full"
-      data-testid="plugin-store-virtual-catalog"
-      style={{ height: `${totalHeight + MARKET_GRID_BOTTOM_GUTTER_PX}px` }}
-    >
-      {virtualRows.map((virtualRow) => {
-        const row = rows[virtualRow.index];
-        if (!row) return null;
+    <div className="space-y-8">
+      <div
+        ref={catalogRef}
+        className="relative w-full"
+        data-testid="plugin-store-virtual-catalog"
+        style={{ height: `${totalHeight + MARKET_GRID_BOTTOM_GUTTER_PX}px` }}
+      >
+        {virtualRows.map((virtualRow) => {
+          const row = rows[virtualRow.index];
+          if (!row) {
+            return null;
+          }
 
-        return (
-          <div
-            key={virtualRow.key}
-            data-index={virtualRow.index}
-            data-testid="plugin-store-virtual-row"
-            ref={rowVirtualizer.measureElement}
-            className="absolute left-0 right-0"
-            style={{
-              top: 0,
-              transform: `translateY(${virtualRow.start - scrollMargin}px)`,
-            }}
-          >
-            {row.type === "section" ? (
-              <div className="flex items-center gap-2">
-                <h2 className="text-sm font-bold uppercase tracking-wider text-foreground">
-                  {row.label}
-                </h2>
-                <span
-                  className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                    row.tone === "installed"
-                      ? "bg-emerald-500/10 text-emerald-500"
-                      : "bg-primary/10 text-primary"
-                  }`}
+          return (
+            <div
+              key={virtualRow.key}
+              data-index={virtualRow.index}
+              data-testid="plugin-store-virtual-row"
+              ref={rowVirtualizer.measureElement}
+              className="absolute left-0 right-0"
+              style={{
+                top: 0,
+                transform: `translateY(${virtualRow.start - scrollMargin}px)`,
+              }}
+            >
+              {row.type === "section" ? (
+                <div className="flex items-center gap-2">
+                  <h2 className="text-sm font-bold uppercase tracking-wider text-foreground">
+                    {row.label}
+                  </h2>
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                      row.tone === "installed"
+                        ? "bg-emerald-500/10 text-emerald-500"
+                        : "bg-primary/10 text-primary"
+                    }`}
+                  >
+                    {row.count}
+                  </span>
+                </div>
+              ) : (
+                <div
+                  className="grid"
+                  style={{
+                    gap: `${MARKET_GRID_GAP_PX}px`,
+                    gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
+                  }}
                 >
-                  {row.count}
-                </span>
-              </div>
-            ) : (
-              <div
-                className="grid"
-                style={{
-                  gap: `${MARKET_GRID_GAP_PX}px`,
-                  gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
-                }}
-              >
-                {row.entries.map((entry) => renderCard(entry, row.installed))}
-              </div>
+                  {row.entries.map((entry) => renderCard(entry, row.installed))}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      {partitionedAvailable.unreviewed.length > 0 && (
+        <section data-testid="plugin-store-unreviewed-section">
+          {renderSectionHeader(
+            unreviewedLabel,
+            partitionedAvailable.unreviewed.length,
+            "unreviewed",
+          )}
+          <MarketUnreviewedBanner
+            className="mb-4"
+            testId="plugin-store-unreviewed-banner"
+          />
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+            {partitionedAvailable.unreviewed.map((entry) =>
+              renderCard(entry, false),
             )}
           </div>
-        );
-      })}
+        </section>
+      )}
     </div>
   );
 }
@@ -374,9 +449,12 @@ function PluginDetailBadges({
           {getPluginCategoryLabel(entry.category, t)}
         </span>
       ) : null}
-      <span className="rounded-full bg-muted px-2.5 py-1 font-medium text-muted-foreground">
-        {getPluginTrustLabel(entry.trustLevel, t)}
-      </span>
+      <MarketTrustBadge
+        trust={normalizePluginTrustLevel(entry.trustLevel)}
+        sourceLabel={sourceLabel}
+        size="md"
+        testId="plugin-detail-trust-badge"
+      />
       {entry.version ? (
         <span className="rounded-full bg-muted px-2.5 py-1 font-medium text-muted-foreground">
           v{entry.version}
@@ -443,6 +521,13 @@ export function PluginStoreDetailModal({
                 entry={activeEntry}
                 sourceLabel={sourceLabel}
               />
+              {normalizePluginTrustLevel(activeEntry.trustLevel) ===
+                "unreviewed" && (
+                <MarketUnreviewedBanner
+                  compact
+                  testId="plugin-detail-unreviewed-banner"
+                />
+              )}
               {previewing ? (
                 <div className="inline-flex items-center gap-2 rounded-full border border-border bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground">
                   <Loader2Icon className="h-3.5 w-3.5 animate-spin" />

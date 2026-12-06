@@ -19,6 +19,11 @@ import type {
   McpServerConfig,
 } from "@prompthub/shared/types/mcp";
 import { copyTextToClipboard } from "../../utils/clipboard";
+import {
+  MarketTrustBadge,
+  normalizeMcpTrustLevel,
+} from "../ui/MarketTrustBadge";
+import { MarketUnreviewedBanner } from "../ui/MarketUnreviewedBanner";
 import { getMcpTemplateSourceLabel } from "./mcp-market-labels";
 
 interface McpMarketDetailModalProps {
@@ -540,7 +545,7 @@ export function McpMarketDetailModal({
                     <a
                       href={template.documentationUrl}
                       target="_blank"
-                      rel="noreferrer"
+                      rel="noopener noreferrer"
                       className="inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-border text-sm font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                     >
                       <ExternalLinkIcon
@@ -556,7 +561,7 @@ export function McpMarketDetailModal({
                     <a
                       href={template.repository}
                       target="_blank"
-                      rel="noreferrer"
+                      rel="noopener noreferrer"
                       className="inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-border text-sm font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                     >
                       <ExternalLinkIcon
@@ -571,12 +576,23 @@ export function McpMarketDetailModal({
                   <div className="break-words font-mono text-xs text-foreground/80">
                     {template.source?.url || template.homepage || template.id}
                   </div>
-                  {template.source?.trustLevel ? (
-                    <div className="mt-2 inline-flex rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary">
-                      {template.source.trustLevel}
-                    </div>
-                  ) : null}
+                  <div className="mt-2">
+                    <MarketTrustBadge
+                      trust={normalizeMcpTrustLevel(template.source?.trustLevel)}
+                      sourceLabel={getMcpTemplateSourceLabel(template, null, t)}
+                      size="md"
+                      testId="mcp-detail-trust-badge"
+                    />
+                  </div>
                 </div>
+                {normalizeMcpTrustLevel(template.source?.trustLevel) ===
+                  "unreviewed" && (
+                  <MarketUnreviewedBanner
+                    compact
+                    className="mt-3"
+                    testId="mcp-detail-unreviewed-banner"
+                  />
+                )}
               </div>
             </section>
 

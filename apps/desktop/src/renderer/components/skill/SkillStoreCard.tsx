@@ -10,6 +10,10 @@ import { SkillIcon } from "./SkillIcon";
 import { SkillVariantBadgeList } from "./SkillVariantBadgeList";
 import { buildSkillVariantBadges } from "../../services/skill-variant-badges";
 import { CardStatusBadge } from "../ui/CardStatusBadge";
+import {
+  MarketTrustBadge,
+  normalizeSkillStoreTrustLevel,
+} from "../ui/MarketTrustBadge";
 
 const MAX_STAGGERED_STORE_CARDS = 12;
 
@@ -150,11 +154,20 @@ export function SkillStoreCard({
           <p className="text-[11px] text-muted-foreground truncate mt-0.5">
             {skill.description}
           </p>
-          <SkillVariantBadgeList
-            aria-hidden="true"
-            badges={badges}
-            className="mt-2 flex flex-wrap gap-1"
-          />
+          <div className="mt-2 flex flex-wrap items-center gap-1">
+            {storeTone && (
+              <MarketTrustBadge
+                trust={normalizeSkillStoreTrustLevel(storeTone)}
+                sourceLabel={storeLabel}
+                testId={`skill-store-card-trust-${skill.slug}`}
+              />
+            )}
+            <SkillVariantBadgeList
+              aria-hidden="true"
+              badges={badges}
+              className="flex flex-wrap gap-1"
+            />
+          </div>
           {skill.weekly_installs && (
             <div className="mt-1.5 inline-flex items-center rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary">
               {skill.weekly_installs}/wk

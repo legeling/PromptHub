@@ -1,12 +1,16 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer, type VirtualItem } from "@tanstack/react-virtual";
+import { useTranslation } from "react-i18next";
 import type { RegistrySkill } from "@prompthub/shared/types";
+import { normalizeSkillStoreTrustLevel } from "../ui/MarketTrustBadge";
+import { MarketUnreviewedBanner } from "../ui/MarketUnreviewedBanner";
 import { SkillStoreCard } from "./SkillStoreCard";
 import { getRegistrySkillSelectionId } from "./skill-store-identifiers";
 
 const STORE_GRID_GAP_PX = 12;
 const STORE_GRID_ROW_HEIGHT_PX = 118;
 const STORE_GRID_HEADER_HEIGHT_PX = 36;
+const STORE_GRID_BANNER_HEIGHT_PX = 76;
 const STORE_GRID_BOTTOM_GUTTER_PX = 24;
 const STORE_CATALOG_VIRTUALIZE_THRESHOLD = 240;
 
@@ -16,7 +20,11 @@ type StoreCatalogRow =
       key: string;
       label: string;
       count: number;
-      tone: "installed" | "available";
+      tone: "installed" | "available" | "unreviewed";
+    }
+  | {
+      type: "unreviewed-banner";
+      key: string;
     }
   | {
       type: "skills";
@@ -57,6 +65,35 @@ function getStoreGridColumns(width: number): number {
   return 1;
 }
 
+/**
+ * 将商店推荐 Skill 按信任级别拆分为受信推荐与社区未审，避免未审项与官方精选混排。
+ *
+ * @param {RegistrySkill[]} skills 待分区的 Skill 列表
+ * @param {SkillStoreCatalogProps["storeTone"]} storeTone 当前商店来源色调
+ * @returns {{ trusted: RegistrySkill[]; unreviewed: RegistrySkill[] }} 分区后的两组 Skill
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function partitionRecommendedSkills(
+  skills: RegistrySkill[],
+  storeTone: SkillStoreCatalogProps["storeTone"],
+): {
+  trusted: RegistrySkill[];
+  unreviewed: RegistrySkill[];
+} {
+  const defaultTrust = normalizeSkillStoreTrustLevel(storeTone);
+  if (defaultTrust === "unreviewed") {
+    return {
+      trusted: [],
+      unreviewed: skills,
+    };
+  }
+
+  return {
+    trusted: skills,
+    unreviewed: [],
+  };
+}
+
 function appendStoreSectionRows(
   rows: StoreCatalogRow[],
   columns: number,
@@ -64,15 +101,27 @@ function appendStoreSectionRows(
   label: string,
   skills: RegistrySkill[],
   installed: boolean,
+  tone: "installed" | "available" | "unreviewed",
 ) {
-  if (skills.length === 0) return;
+  if (skills.length === 0) {
+    return;
+  }
+
   rows.push({
     type: "section",
     key: `${key}-header`,
     label,
     count: skills.length,
-    tone: installed ? "installed" : "available",
+    tone,
   });
+
+  if (tone === "unreviewed") {
+    rows.push({
+      type: "unreviewed-banner",
+      key: `${key}-banner`,
+    });
+  }
+
   for (let index = 0; index < skills.length; index += columns) {
     const rowSkills = skills.slice(index, index + columns);
     rows.push({
@@ -85,8 +134,16 @@ function appendStoreSectionRows(
   }
 }
 
-function buildStoreCatalogRows(props: SkillStoreCatalogProps, columns: number) {
+function buildStoreCatalogRows(
+  props: SkillStoreCatalogProps,
+  columns: number,
+  unreviewedLabel: string,
+) {
   const rows: StoreCatalogRow[] = [];
+  const partitioned = partitionRecommendedSkills(
+    props.recommended,
+    props.storeTone,
+  );
   appendStoreSectionRows(
     rows,
     columns,
@@ -94,14 +151,25 @@ function buildStoreCatalogRows(props: SkillStoreCatalogProps, columns: number) {
     props.importedLabel,
     props.installed,
     true,
+    "installed",
   );
   appendStoreSectionRows(
     rows,
     columns,
     "available",
     props.availableLabel,
-    props.recommended,
+    partitioned.trusted,
     false,
+    "available",
+  );
+  appendStoreSectionRows(
+    rows,
+    columns,
+    "unreviewed",
+    unreviewedLabel,
+    partitioned.unreviewed,
+    false,
+    "unreviewed",
   );
   return rows;
 }
@@ -141,21 +209,41 @@ function StaticCatalogSection({
   installed,
   label,
   skills,
+  showUnreviewedBanner = false,
+  sectionTestId,
   ...props
-}: CardGridProps & { label: string }) {
-  if (skills.length === 0) return null;
+}: CardGridProps & {
+  label: string;
+  showUnreviewedBanner?: boolean;
+  sectionTestId?: string;
+}) {
+  if (skills.length === 0) {
+    return null;
+  }
+
+  let badgeClass = "bg-primary/10 text-primary";
+  if (installed) {
+    badgeClass = "bg-green-500/10 text-green-500";
+  } else if (showUnreviewedBanner) {
+    badgeClass = "bg-amber-500/15 text-amber-700 dark:text-amber-300";
+  }
+
   return (
-    <section>
+    <section data-testid={sectionTestId}>
       <div className="mb-4 flex items-center gap-2">
         <h3 className="text-sm font-bold uppercase tracking-wider text-foreground">
           {label}
         </h3>
-        <span
-          className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${installed ? "bg-green-500/10 text-green-500" : "bg-primary/10 text-primary"}`}
-        >
+        <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${badgeClass}`}>
           {skills.length}
         </span>
       </div>
+      {showUnreviewedBanner && (
+        <MarketUnreviewedBanner
+          className="mb-4"
+          testId="skill-store-unreviewed-banner"
+        />
+      )}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
         <SkillStoreCardGrid
           {...props}
@@ -168,7 +256,14 @@ function StaticCatalogSection({
   );
 }
 
-function StaticSkillStoreCatalog(props: SkillStoreCatalogProps) {
+function StaticSkillStoreCatalog(
+  props: SkillStoreCatalogProps & { unreviewedLabel: string },
+) {
+  const partitioned = partitionRecommendedSkills(
+    props.recommended,
+    props.storeTone,
+  );
+
   return (
     <div className="space-y-8">
       <StaticCatalogSection
@@ -182,7 +277,16 @@ function StaticSkillStoreCatalog(props: SkillStoreCatalogProps) {
         {...props}
         installed={false}
         label={props.availableLabel}
-        skills={props.recommended}
+        skills={partitioned.trusted}
+        startIndex={0}
+      />
+      <StaticCatalogSection
+        {...props}
+        installed={false}
+        label={props.unreviewedLabel}
+        skills={partitioned.unreviewed}
+        showUnreviewedBanner
+        sectionTestId="skill-store-unreviewed-section"
         startIndex={0}
       />
     </div>
@@ -216,14 +320,19 @@ function VirtualSectionHeader({
 }: {
   row: Extract<StoreCatalogRow, { type: "section" }>;
 }) {
+  let badgeClass = "bg-primary/10 text-primary";
+  if (row.tone === "installed") {
+    badgeClass = "bg-green-500/10 text-green-500";
+  } else if (row.tone === "unreviewed") {
+    badgeClass = "bg-amber-500/15 text-amber-700 dark:text-amber-300";
+  }
+
   return (
     <div className="flex items-center gap-2">
       <h3 className="text-sm font-bold uppercase tracking-wider text-foreground">
         {row.label}
       </h3>
-      <span
-        className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${row.tone === "installed" ? "bg-green-500/10 text-green-500" : "bg-primary/10 text-primary"}`}
-      >
+      <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${badgeClass}`}>
         {row.count}
       </span>
     </div>
@@ -242,6 +351,34 @@ function VirtualCatalogRow({
   scrollMargin: number;
   virtualRow: VirtualItem;
 }) {
+  let rowBody: JSX.Element;
+  if (row.type === "section") {
+    rowBody = <VirtualSectionHeader row={row} />;
+  } else if (row.type === "unreviewed-banner") {
+    rowBody = (
+      <div className="pb-3">
+        <MarketUnreviewedBanner testId="skill-store-unreviewed-banner" />
+      </div>
+    );
+  } else {
+    rowBody = (
+      <div
+        className="grid"
+        style={{
+          gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
+          gap: `${STORE_GRID_GAP_PX}px`,
+        }}
+      >
+        <SkillStoreCardGrid
+          {...props}
+          installed={row.installed}
+          skills={row.skills}
+          startIndex={row.startIndex}
+        />
+      </div>
+    );
+  }
+
   return (
     <div
       data-index={virtualRow.index}
@@ -253,24 +390,7 @@ function VirtualCatalogRow({
         transform: `translateY(${virtualRow.start - props.scrollMargin}px)`,
       }}
     >
-      {row.type === "section" ? (
-        <VirtualSectionHeader row={row} />
-      ) : (
-        <div
-          className="grid"
-          style={{
-            gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
-            gap: `${STORE_GRID_GAP_PX}px`,
-          }}
-        >
-          <SkillStoreCardGrid
-            {...props}
-            installed={row.installed}
-            skills={row.skills}
-            startIndex={row.startIndex}
-          />
-        </div>
-      )}
+      {rowBody}
     </div>
   );
 }
@@ -287,10 +407,16 @@ function VirtualizedSkillStoreCatalog(props: VirtualCatalogProps) {
     count: props.rows.length,
     getScrollElement: () => props.scrollRef.current,
     scrollMargin: props.scrollMargin,
-    estimateSize: (index) =>
-      props.rows[index]?.type === "section"
-        ? STORE_GRID_HEADER_HEIGHT_PX
-        : STORE_GRID_ROW_HEIGHT_PX + STORE_GRID_GAP_PX,
+    estimateSize: (index) => {
+      const targetRow = props.rows[index];
+      if (targetRow?.type === "section") {
+        return STORE_GRID_HEADER_HEIGHT_PX;
+      }
+      if (targetRow?.type === "unreviewed-banner") {
+        return STORE_GRID_BANNER_HEIGHT_PX;
+      }
+      return STORE_GRID_ROW_HEIGHT_PX + STORE_GRID_GAP_PX;
+    },
     overscan: 5,
     getItemKey: (index) => props.rows[index]?.key ?? `store-row-${index}`,
   });
@@ -323,24 +449,32 @@ function VirtualizedSkillStoreCatalog(props: VirtualCatalogProps) {
 }
 
 function SkillStoreCatalogView(props: SkillStoreCatalogProps) {
+  const { t } = useTranslation();
   const catalogRef = useRef<HTMLDivElement | null>(null);
   const { width, margin } = useCatalogMeasurements(props.scrollRef, catalogRef);
   const columns = useMemo(() => getStoreGridColumns(width || 1024), [width]);
+  const unreviewedLabel = t("marketTrust.unreviewedSectionTitle", {
+    defaultValue: "Community Unreviewed",
+  });
   const rows = useMemo(
-    () => buildStoreCatalogRows(props, columns),
+    () => buildStoreCatalogRows(props, columns, unreviewedLabel),
     [
       columns,
       props.availableLabel,
       props.importedLabel,
       props.installed,
       props.recommended,
+      props.storeTone,
+      unreviewedLabel,
     ],
   );
   if (
     props.installed.length + props.recommended.length <=
     STORE_CATALOG_VIRTUALIZE_THRESHOLD
   ) {
-    return <StaticSkillStoreCatalog {...props} />;
+    return (
+      <StaticSkillStoreCatalog {...props} unreviewedLabel={unreviewedLabel} />
+    );
   }
   return (
     <VirtualizedSkillStoreCatalog
