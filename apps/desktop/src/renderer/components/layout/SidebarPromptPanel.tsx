@@ -12,6 +12,7 @@ import {
   SettingsIcon,
   SparklesIcon,
   StarIcon,
+  StoreIcon,
   XIcon,
 } from "lucide-react";
 import type { ReactNode } from "react";
@@ -28,7 +29,8 @@ function isPromptFilterActive(
     controller.currentPage === "home" &&
     controller.promptTypeFilter === filter &&
     controller.promptViewMode !== "graph" &&
-    controller.promptViewMode !== "generation"
+    controller.promptViewMode !== "generation" &&
+    controller.promptViewMode !== "store"
   );
 }
 
@@ -182,7 +184,8 @@ function SidebarPromptStaticNavigation({
         active={
           controller.selectedFolderId === "favorites" &&
           controller.currentPage === "home" &&
-          controller.promptViewMode !== "graph"
+          controller.promptViewMode !== "graph" &&
+          controller.promptViewMode !== "store"
         }
         collapsed={controller.isCollapsed}
         onClick={() => controller.openPromptFolder("favorites")}
@@ -208,6 +211,23 @@ function SidebarPromptStaticNavigation({
         collapsed={controller.isCollapsed}
         onClick={controller.openGenerationWorkbench}
       />
+      {controller.runtimeCapabilities.promptStore && (
+        <>
+          <div className="h-px app-wallpaper-panel-strong-border/50 my-2" />
+          <SidebarNavigationItem
+            icon={<StoreIcon className="w-5 h-5" />}
+            label={controller.t("nav.promptStore", {
+              defaultValue: "Prompt Store",
+            })}
+            active={
+              controller.promptViewMode === "store" &&
+              controller.currentPage === "home"
+            }
+            collapsed={controller.isCollapsed}
+            onClick={controller.openPromptStore}
+          />
+        </>
+      )}
     </>
   );
 }

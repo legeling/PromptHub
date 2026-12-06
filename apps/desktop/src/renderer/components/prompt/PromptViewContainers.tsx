@@ -33,6 +33,11 @@ const ImageGenerationWorkbench = lazy(() =>
     default: module.ImageGenerationWorkbench,
   })),
 );
+const PromptStoreView = lazy(() =>
+  import("../prompt-store/PromptStoreView").then((module) => ({
+    default: module.PromptStoreView,
+  })),
+);
 
 const loadingFallback = (
   <div className="flex-1 flex items-center justify-center">
@@ -103,6 +108,16 @@ export function PromptViewContainers({
       <div className="absolute inset-0 flex flex-col">
         <Suspense fallback={loadingFallback}>
           <ImageGenerationWorkbench />
+        </Suspense>
+      </div>
+    );
+  }
+
+  if (viewMode === "store") {
+    return (
+      <div className="absolute inset-0 flex flex-col">
+        <Suspense fallback={loadingFallback}>
+          <PromptStoreView />
         </Suspense>
       </div>
     );

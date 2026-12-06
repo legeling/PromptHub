@@ -6,6 +6,7 @@ export interface PromptHubRuntimeCapabilities {
   dataRecovery: boolean;
   desktopWindowControls: boolean;
   promptHubCloud: boolean;
+  promptStore: boolean;
   skillDistribution: boolean;
   skillFileEditing: boolean;
   skillLocalScan: boolean;
@@ -57,6 +58,7 @@ export function getRuntimeCapabilities(): PromptHubRuntimeCapabilities {
       dataRecovery: false,
       desktopWindowControls: false,
       promptHubCloud: false,
+      promptStore: false,
       skillDistribution: false,
       skillFileEditing:
         getWebContext()?.capabilities?.skillFileEditing === true,
@@ -75,6 +77,7 @@ export function getRuntimeCapabilities(): PromptHubRuntimeCapabilities {
     dataRecovery: true,
     desktopWindowControls: true,
     promptHubCloud: isPromptHubCloudEnabled(),
+    promptStore: true,
     skillDistribution: true,
     skillFileEditing: true,
     skillLocalScan: true,

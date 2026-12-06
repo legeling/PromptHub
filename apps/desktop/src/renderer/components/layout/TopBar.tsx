@@ -178,6 +178,7 @@ export function TopBar({
   const isPromptView = appModule === "prompt";
   const isAgentsView = appModule === "agents";
   const isGenerationWorkbench = isPromptView && promptViewMode === "generation";
+  const isPromptStoreView = isPromptView && promptViewMode === "store";
   const isSecondarySidebarCollapsed = isGenerationWorkbench
     ? !isWorkbenchSidebarExpanded
     : isSidebarCollapsed;
@@ -189,9 +190,13 @@ export function TopBar({
     setSidebarCollapsed(!isSidebarCollapsed);
   };
   const showTopBarSearch =
-    !isSkillStoreCatalogView && !isAgentsView && !isGenerationWorkbench;
+    !isSkillStoreCatalogView &&
+    !isAgentsView &&
+    !isGenerationWorkbench &&
+    !isPromptStoreView;
   const showCreateButton =
     !isGenerationWorkbench &&
+    !isPromptStoreView &&
     !(webRuntime && isPluginView) &&
     (isPromptView || isSkillView || isMcpView || isPluginView);
   const selectedPromptForCreate = useMemo(() => {
