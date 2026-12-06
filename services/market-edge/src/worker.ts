@@ -302,9 +302,10 @@ async function readStaticObjectWithFallback(
     headers: {
       Accept: "*/*",
     },
+    redirect: "manual",
   });
 
-  if (!response.ok) {
+  if (!response.ok || (response.status >= 300 && response.status < 400)) {
     return null;
   }
 

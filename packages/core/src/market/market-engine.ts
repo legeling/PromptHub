@@ -6,7 +6,7 @@ import {
   type MarketPopularityResponse,
 } from "@prompthub/shared/types";
 import {
-  assertSafeMarketUrl,
+  assertSafeRedirectTargetUrl,
   assertValidMarketSlug,
   buildPublicMarketHeaders,
 } from "@prompthub/shared/utils/market-security";
@@ -23,11 +23,14 @@ import {
 
 const FALLBACK_L0_FETCHED_AT = "1970-01-01T00:00:00.000Z";
 const DEFAULT_STATS_LIMIT = 50;
+const DEFAULT_MAX_INDEX_BYTES = 4 * 1024 * 1024;
+const MAX_STATS_RESPONSE_BYTES = 512 * 1024;
 
 export interface StaticMarketEngineOptions<TData> {
   cacheKey: string;
   cacheDir: string;
   ttlMs?: number;
+  maxBytes?: number;
   officialUrl?: string;
   mirrorUrls?: string[];
   mirrorMode?: MarketMirrorMode;
@@ -213,6 +216,7 @@ export function createStaticMarketEngine<TData>(
           headers: options.headers,
           graceMs: options.graceMs,
           timeoutMs: options.timeoutMs,
+          maxBytes: options.maxBytes ?? DEFAULT_MAX_INDEX_BYTES,
           fetchFn: options.fetchFn,
         });
 
@@ -342,9 +346,10 @@ export async function fetchMarketPopularityStats(
     return {};
   }
 
-  const normalizedBase = assertSafeMarketUrl(edgeBaseUrl, {
-    allowDataImage: false,
-  }).replace(/\/+$/, "");
+  const normalizedBase = assertSafeRedirectTargetUrl(edgeBaseUrl).replace(
+    /\/+$/,
+    "",
+  );
   const limit = options.limit ?? DEFAULT_STATS_LIMIT;
   const statsUrl = `${normalizedBase}/v1/stats/popular?domain=${encodeURIComponent(options.domain)}&limit=${limit}`;
 
@@ -352,6 +357,7 @@ export async function fetchMarketPopularityStats(
     cacheKey: `stats:${options.domain}:${normalizedBase}:limit=${limit}`,
     cacheDir: options.cacheDir,
     ttlMs: options.ttlMs ?? MARKET_DEFAULTS.STATS_TTL_MS,
+    maxBytes: MAX_STATS_RESPONSE_BYTES,
     officialUrl: statsUrl,
     mirrorMode: "official",
     timeoutMs: options.timeoutMs,
@@ -392,9 +398,10 @@ export async function reportMarketInstallEvent(
   }
 
   try {
-    const safeBase = assertSafeMarketUrl(edgeBaseUrl, {
-      allowDataImage: false,
-    }).replace(/\/+$/, "");
+    const safeBase = assertSafeRedirectTargetUrl(edgeBaseUrl).replace(
+      /\/+$/,
+      "",
+    );
     const safeMarketId = assertValidMarketSlug(options.marketId);
     const endpoint = `${safeBase}/v1/stats/install`;
     const timeoutMs = options.timeoutMs ?? MARKET_DEFAULTS.OFFICIAL_GRACE_MS;

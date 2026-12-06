@@ -265,6 +265,60 @@ describe("zero-backend static market engine and security guard", () => {
     ).rejects.toThrow(/exceeds max allowed 100 bytes/i);
     expect(cancelCalled).toBe(true);
     expect(pulledChunks).toBe(2);
+
+    const unusedFetch: MarketFetchFn = vi.fn(async () =>
+      createMockResponse({ ok: true }),
+    );
+    await expect(
+      fetchWithMirrorRace({
+        officialUrl: "http://cdn.jsdelivr.net/insecure.json",
+        mirrorMode: "official",
+        fetchFn: unusedFetch,
+      }),
+    ).rejects.toThrow(/https protocol/i);
+    await expect(
+      fetchWithMirrorRace({
+        officialUrl: "https://127.0.0.1/private.json",
+        mirrorMode: "official",
+        fetchFn: unusedFetch,
+      }),
+    ).rejects.toThrow(/private or loopback/i);
+    expect(unusedFetch).not.toHaveBeenCalled();
+
+    const oversizedIndexCacheDir = createTempCacheDir();
+    let indexStreamCancelled = false;
+    const oversizedIndexEngine = createStaticMarketEngine<{ items: string[] }>({
+      cacheKey: "catalog:oversized",
+      cacheDir: oversizedIndexCacheDir,
+      maxBytes: 128,
+      officialUrl: OFFICIAL_INDEX_URL,
+      mirrorMode: "official",
+      loadBuiltinSnapshot: () => ({ items: ["l0-safe"] }),
+      parseRemotePayload: (raw) => raw as { items: string[] },
+      fetchFn: vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        body: new ReadableStream<Uint8Array>(
+          {
+            pull(controller) {
+              controller.enqueue(new Uint8Array(100));
+            },
+            cancel() {
+              indexStreamCancelled = true;
+            },
+          },
+          {
+            highWaterMark: 0,
+          },
+        ),
+        arrayBuffer: async () => new ArrayBuffer(0),
+      })),
+    });
+
+    const fallbackResult = await oversizedIndexEngine.load();
+    expect(indexStreamCancelled).toBe(true);
+    expect(fallbackResult.status.sourceLayer).toBe("l0");
+    expect(fallbackResult.data.items).toEqual(["l0-safe"]);
   });
 
   it("isolates disk caches across source URLs, mirror modes, limits, and discards corrupt cached payloads", async () => {

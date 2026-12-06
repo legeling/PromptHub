@@ -10,6 +10,7 @@ import type {
   PromptStoreIndexDocument,
 } from "@prompthub/shared/types";
 
+import { parseMarketIntegrityError } from "@prompthub/shared/utils/market-security";
 import {
   BUILT_IN_PROMPT_STORE_SEEDS,
   buildBuiltInPromptStoreIndex,
@@ -244,6 +245,16 @@ describe("prompt store built-in seeds and core service", () => {
       "editorial-product-studio:example-01",
     );
     expect(integrityError.assetName.includes("/")).toBe(false);
+
+    // 模拟 Electron IPC 跨进程序列化丢失自定义字段，仅保留包装后的 Error.message。
+    const ipcSerializedError = new Error(
+      `Error invoking remote method 'promptStore:install': Error: ${integrityError.message}`,
+    );
+    expect(parseMarketIntegrityError(ipcSerializedError)).toEqual({
+      code: MARKET_SHA256_MISMATCH_CODE,
+      assetName: "editorial-product-studio:example-01",
+    });
+    expect(parseMarketIntegrityError(new Error("unrelated network error"))).toBeNull();
 
     expect(fixture.promptDb.getAllMeta()).toHaveLength(0);
     if (fs.existsSync(fixture.imagesDir)) {

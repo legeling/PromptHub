@@ -61,6 +61,107 @@ const ALLOWED_HTTP_PROTOCOLS = new Set([
   "https:",
 ]);
 
+/** SHA-256 完整性校验失败的结构化错误码（跨 IPC 序列化稳定保留）。 */
+export const MARKET_SHA256_MISMATCH_CODE = "MARKET_SHA256_MISMATCH" as const;
+
+const INTEGRITY_ERROR_TAG_PATTERN =
+  /\[MARKET_SHA256_MISMATCH:([^\]\s/\\]+)\]/;
+
+/** 跨 IPC 解析后的 SHA-256 完整性错误载荷。 */
+export interface ParsedMarketIntegrityError {
+  code: typeof MARKET_SHA256_MISMATCH_CODE;
+  assetName: string;
+}
+
+/**
+ * 将资源标签脱敏为安全短名称（剔除路径分隔符与潜在目录前缀），避免向渲染进程透出本地路径。
+ *
+ * @param {string} rawLabel 原始资源标签
+ * @returns {string} 脱敏后的安全资源标识
+ * @throws {Error} 本函数不主动抛出异常
+ */
+export function sanitizeMarketAssetName(rawLabel: string): string {
+  const normalized = rawLabel.replace(/\\/g, "/").trim();
+  const segments = normalized.split("/").filter((part) => part.length > 0);
+  if (segments.length === 0) {
+    return "market-asset";
+  }
+
+  return segments[segments.length - 1].replace(/[\s[\]]+/g, "_");
+}
+
+/**
+ * 构造可经 Electron IPC 稳定透传的 SHA-256 校验失败消息（头部携带 `[MARKET_SHA256_MISMATCH:<assetName>]`）。
+ *
+ * @param {string} assetLabel 原始资源标识
+ * @param {string} expectedSha256 期望摘要
+ * @param {string} actualSha256 实际摘要
+ * @returns {string} 带结构化前缀的可读错误文本
+ * @throws {Error} 本函数不主动抛出异常
+ */
+export function formatMarketIntegrityErrorMessage(
+  assetLabel: string,
+  expectedSha256: string,
+  actualSha256: string,
+): string {
+  const safeAssetName = sanitizeMarketAssetName(assetLabel);
+  return `[${MARKET_SHA256_MISMATCH_CODE}:${safeAssetName}] SHA-256 mismatch for ${safeAssetName}: expected ${expectedSha256}, got ${actualSha256}`;
+}
+
+/**
+ * 从本地异常或 Electron IPC 序列化后的错误对象中解析结构化 SHA-256 完整性错误。
+ *
+ * 兼容直接抛出的 `MarketIntegrityError` 对象，以及被 Electron 包装为
+ * `Error invoking remote method '...': Error: [MARKET_SHA256_MISMATCH:<assetName>] ...` 的跨进程错误。
+ *
+ * @param {unknown} error 捕获到的未知异常或错误文本
+ * @returns {ParsedMarketIntegrityError | null} 解析成功返回 `{ code, assetName }`，否则返回 `null`
+ * @throws {Error} 本函数不主动抛出异常
+ */
+export function parseMarketIntegrityError(
+  error: unknown,
+): ParsedMarketIntegrityError | null {
+  if (error !== null && typeof error === "object") {
+    const candidate = error as {
+      code?: unknown;
+      assetName?: unknown;
+      message?: unknown;
+    };
+    if (
+      candidate.code === MARKET_SHA256_MISMATCH_CODE &&
+      typeof candidate.assetName === "string" &&
+      candidate.assetName.trim().length > 0
+    ) {
+      return {
+        code: MARKET_SHA256_MISMATCH_CODE,
+        assetName: sanitizeMarketAssetName(candidate.assetName),
+      };
+    }
+
+    if (typeof candidate.message === "string") {
+      const match = INTEGRITY_ERROR_TAG_PATTERN.exec(candidate.message);
+      if (match !== null) {
+        return {
+          code: MARKET_SHA256_MISMATCH_CODE,
+          assetName: sanitizeMarketAssetName(match[1]),
+        };
+      }
+    }
+  }
+
+  if (typeof error === "string") {
+    const match = INTEGRITY_ERROR_TAG_PATTERN.exec(error);
+    if (match !== null) {
+      return {
+        code: MARKET_SHA256_MISMATCH_CODE,
+        assetName: sanitizeMarketAssetName(match[1]),
+      };
+    }
+  }
+
+  return null;
+}
+
 /**
  * 从未知异常中提取可读错误描述，避免在校验分支中重复三元判断。
  *

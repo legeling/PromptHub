@@ -4,39 +4,25 @@ import {
   type MarketMirrorMode,
 } from "@prompthub/shared/types";
 import {
-  assertSafeMarketUrl,
   assertSafeRedirectTargetUrl,
   assertValidSha256Hex,
   buildPublicMarketHeaders,
+  formatMarketIntegrityErrorMessage,
+  MARKET_SHA256_MISMATCH_CODE,
+  parseMarketIntegrityError,
+  sanitizeMarketAssetName,
 } from "@prompthub/shared/utils/market-security";
+
+export { MARKET_SHA256_MISMATCH_CODE, parseMarketIntegrityError };
 
 const HTTP_STATUS_OK_MIN = 200;
 const HTTP_STATUS_OK_MAX = 299;
 const MAX_REDIRECT_HOPS = 3;
 const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
 
-/** SHA-256 完整性校验失败的结构化错误码（供前端展示红条与重试按钮）。 */
-export const MARKET_SHA256_MISMATCH_CODE = "MARKET_SHA256_MISMATCH";
-
 /**
- * 将资源标签脱敏为安全短名称（去除路径分隔符与潜在目录前缀），避免向前端透出本地路径。
- *
- * @param {string} rawLabel 原始资源标签
- * @returns {string} 脱敏后的安全资源标识
- * @throws {Error} 本函数不主动抛出异常
- */
-function sanitizeIntegrityAssetName(rawLabel: string): string {
-  const normalized = rawLabel.replace(/\\/g, "/").trim();
-  const segments = normalized.split("/").filter((part) => part.length > 0);
-  if (segments.length === 0) {
-    return "market-asset";
-  }
-
-  return segments[segments.length - 1];
-}
-
-/**
- * 市场静态资源 SHA-256 完整性校验失败的结构化错误。
+ * 市场静态资源 SHA-256 完整性校验失败的结构化错误（消息头部采用 `[MARKET_SHA256_MISMATCH:<assetName>]`，
+ * 确保经 Electron IPC 序列化丢失自定义字段后仍可被 `parseMarketIntegrityError` 精准还原）。
  */
 export class MarketIntegrityError extends Error {
   readonly code = MARKET_SHA256_MISMATCH_CODE;
@@ -54,9 +40,13 @@ export class MarketIntegrityError extends Error {
     expectedSha256: string,
     actualSha256: string,
   ) {
-    const safeAssetName = sanitizeIntegrityAssetName(assetLabel);
+    const safeAssetName = sanitizeMarketAssetName(assetLabel);
     super(
-      `SHA-256 mismatch for ${safeAssetName}: expected ${expectedSha256}, got ${actualSha256}`,
+      formatMarketIntegrityErrorMessage(
+        safeAssetName,
+        expectedSha256,
+        actualSha256,
+      ),
     );
     this.name = "MarketIntegrityError";
     this.assetName = safeAssetName;
@@ -262,9 +252,8 @@ async function fetchSingleSource(
   maxBytes: number | undefined,
   fetchFn: MarketFetchFn,
 ): Promise<MarketRaceFetchResult> {
-  let currentUrl = assertSafeMarketUrl(rawUrl, {
-    allowDataImage: false,
-  });
+  // 首跳与后续重定向逐跳统一要求 https 协议、非不可信代理且非回环/私网地址。
+  let currentUrl = assertSafeRedirectTargetUrl(rawUrl);
 
   // 所有公开市场静态请求（含官方与镜像）统一只发最小白名单头，不透传调用方任意头或凭据。
   const safeHeaders = buildPublicMarketHeaders(headers);

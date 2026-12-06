@@ -122,6 +122,28 @@ describe("Cloudflare market-edge Worker", () => {
     expect(forwardedInit?.headers).toEqual({
       Accept: "*/*",
     });
+    expect(forwardedInit?.redirect).toBe("manual");
+
+    const redirectSpy = vi.fn(
+      async (_input: RequestInfo | URL, init?: RequestInit) => {
+        expect(init?.redirect).toBe("manual");
+        return new Response(null, {
+          status: 302,
+          headers: {
+            Location: "https://evil.example.com/hijack.json",
+          },
+        });
+      },
+    );
+    const redirectWorker = createMarketEdgeWorker({
+      fetchFn: redirectSpy as unknown as typeof fetch,
+    });
+    const redirectResponse = await redirectWorker.fetch(
+      new Request(`${BASE_WORKER_URL}/v1/index/prompts`),
+      envWithoutR2,
+    );
+    expect(redirectResponse.status).toBe(404);
+    expect(redirectSpy).toHaveBeenCalledTimes(1);
   });
 
   it("blocks path traversal and malformed encodings on media proxy and enforces upstream prefix", async () => {
