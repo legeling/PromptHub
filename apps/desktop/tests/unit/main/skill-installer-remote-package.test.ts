@@ -263,7 +263,7 @@ describe("remote Skill package adapter", () => {
       expect.stringMatching(/skills[\\/]writer$/),
       "repo",
       "/target",
-      { ifExists: "error" },
+      { ifExists: "error", manageGitExclude: false },
     );
     expect(onSafetyReport).not.toHaveBeenCalled();
   });

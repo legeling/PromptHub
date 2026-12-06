@@ -144,7 +144,14 @@ async function resolveFromLoginShell(
         maxBuffer: 64 * 1024,
       },
     );
-    return stdout.trim() || null;
+    const lines = stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0);
+    if (lines.length === 0) {
+      return null;
+    }
+    return lines[lines.length - 1];
   } catch {
     return null;
   }

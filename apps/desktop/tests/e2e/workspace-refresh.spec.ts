@@ -30,7 +30,7 @@ async function cli(profile: string, ...args: string[]): Promise<void> {
 async function cancelRefresh(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
   const confirmation = page.getByRole("alertdialog");
-  await expect(confirmation).toContainText("There are unsaved changes");
+  await expect(confirmation).toContainText("You have unsaved changes");
   await confirmation
     .getByRole("button", { name: "Cancel", exact: true })
     .click();

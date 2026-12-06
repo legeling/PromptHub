@@ -65,9 +65,10 @@ vi.mock("../../src/renderer/stores/settings.store", () => ({
       ).map((p) => p.id),
     }),
 }));
+const setSkillDangling = vi.hoisted(() => vi.fn());
 vi.mock("../../src/renderer/stores/skill.store", () => ({
   useSkillStore: (selector: (state: object) => unknown) =>
-    selector({ loadDeployedStatus: refreshBadges }),
+    selector({ loadDeployedStatus: refreshBadges, setSkillDangling }),
 }));
 
 // Native storage reads share the test deadline instead of the UI library's one-second wait.

@@ -15,7 +15,7 @@
 [![许可证](https://img.shields.io/badge/license-AGPL--3.0-blue?style=for-the-badge)](./LICENSE)
 [![开发版本](https://img.shields.io/badge/development-main-8B5CF6?style=for-the-badge)](./CHANGELOG.md#unreleased)
 
-最新稳定版为 `0.6.3`，已于 2026-11-21 发布。
+当前开发版本为 `0.6.4`（尚未发布），最新稳定版为 `0.6.3`（发布于 2026-11-21）。
 
 [预览版发布](https://github.com/legeling/PromptHub/releases/tag/v0.6.4-beta.1) · `0.6.4-beta.1`
 

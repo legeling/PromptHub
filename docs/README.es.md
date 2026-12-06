@@ -13,7 +13,7 @@ Un espacio de trabajo local-first para prompts, skills y assets de codificación
 [![License](https://img.shields.io/badge/license-AGPL--3.0-blue?style=for-the-badge)](../LICENSE)
 [![Desarrollo](https://img.shields.io/badge/development-main-8B5CF6?style=for-the-badge)](../CHANGELOG.md#unreleased)
 
-La última versión estable es `0.6.3`, publicada el 2026-11-21.
+La versión de desarrollo actual es `0.6.4` (sin publicar). La última versión estable es `0.6.3`, publicada el 2026-11-21.
 
 [Versión preliminar publicada](https://github.com/legeling/PromptHub/releases/tag/v0.6.4-beta.1) · `0.6.4-beta.1`
 

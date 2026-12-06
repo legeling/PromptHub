@@ -266,6 +266,8 @@ describe("SkillStore remote loading", () => {
       ).toHaveLength(24);
     });
 
+    fireEvent.click(screen.getByTestId("skill-store-unreviewed-toggle"));
+
     const scrollContainer = screen.getByTestId("skill-store-scroll");
     Object.defineProperties(scrollContainer, {
       clientHeight: { configurable: true, value: 500 },

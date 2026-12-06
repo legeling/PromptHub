@@ -769,9 +769,7 @@ describe("AISettingsPrototype", () => {
         model: "gpt-4.1",
       });
       expect(showToast).toHaveBeenCalledWith(
-        expect.stringContaining(
-          "Browser blocked this cross-origin request (CORS).",
-        ),
+        expect.stringContaining("The browser blocked this request from"),
         "error",
       );
       expect(showToast).toHaveBeenCalledWith(

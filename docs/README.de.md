@@ -13,7 +13,7 @@ Ein Local-First-Arbeitsbereich für Prompts, Skills und KI-Coding-Assets.
 [![License](https://img.shields.io/badge/license-AGPL--3.0-blue?style=for-the-badge)](../LICENSE)
 [![Entwicklung](https://img.shields.io/badge/development-main-8B5CF6?style=for-the-badge)](../CHANGELOG.md#unreleased)
 
-Die aktuelle stabile Version ist `0.6.3`, veröffentlicht am 2026-11-21.
+Die aktuelle Entwicklungsversion ist `0.6.4` (unveröffentlicht). Die aktuelle stabile Version ist `0.6.3`, veröffentlicht am 2026-11-21.
 
 [Vorschau-Release](https://github.com/legeling/PromptHub/releases/tag/v0.6.4-beta.1) · `0.6.4-beta.1`
 

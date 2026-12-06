@@ -87,11 +87,19 @@ it("keeps Tab focus inside the version dialog and returns it after cancellation"
   );
   expect(last).toHaveFocus();
   expect(window.api.mcp.restoreVersion).not.toHaveBeenCalled();
-  const load = vi.spyOn(useMcpStore.getState(), "load").mockResolvedValue();
+  const refreshLibrary = vi
+    .spyOn(useMcpStore.getState(), "refreshLibrary")
+    .mockResolvedValue({
+      kind: "prompthub-mcp-library",
+      version: 1,
+      updatedAt: new Date(0).toISOString(),
+      servers: [],
+      bindings: [],
+    });
   await user.click(last);
   const accepted = await screen.findByRole("alertdialog");
   await user.click(within(accepted).getByRole("button", { name: "Confirm" }));
-  await waitFor(() => expect(load).toHaveBeenCalled());
+  await waitFor(() => expect(refreshLibrary).toHaveBeenCalled());
   await waitFor(() =>
     expect(
       within(dialog).getByRole("button", { name: "Restore version" }),
@@ -99,5 +107,5 @@ it("keeps Tab focus inside the version dialog and returns it after cancellation"
   );
   expect(window.api.mcp.restoreVersion).toHaveBeenCalledWith("focus", 1);
   expect(dialog.contains(document.activeElement)).toBe(true);
-  load.mockRestore();
+  refreshLibrary.mockRestore();
 });

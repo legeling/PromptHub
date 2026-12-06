@@ -13,7 +13,7 @@
 [![License](https://img.shields.io/badge/license-AGPL--3.0-blue?style=for-the-badge)](../LICENSE)
 [![開発版](https://img.shields.io/badge/development-main-8B5CF6?style=for-the-badge)](../CHANGELOG.md#unreleased)
 
-最新安定版は `0.6.3` です（2026-11-21 公開）。
+現在の開発バージョンは `0.6.4`（未リリース）、最新安定版は `0.6.3` です（2026-11-21 公開）。
 
 [プレビュー版リリース](https://github.com/legeling/PromptHub/releases/tag/v0.6.4-beta.1) · `0.6.4-beta.1`
 

@@ -109,8 +109,8 @@
     {
       "name": "renderer css total",
       "pattern": "assets/*.css",
-      "maxGzipBytes": 30720,
-      "$baseline": "~20 KB gzip estimated on 2026-05-16 (raw 99 KB)."
+      "maxGzipBytes": 36864,
+      "$baseline": "31.96 KB gzip on 2026-12-06 after Prompt Store, MCP URL/handshake/pause, and Skill self-heal CSS modules."
     }
   ]
 }
