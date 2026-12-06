@@ -37,8 +37,8 @@ describe("BuiltinAgentEditor", () => {
     expect(screen.getByLabelText("Root directory")).toBeInTheDocument();
     expect(screen.getByLabelText("Skills")).toBeInTheDocument();
     expect(screen.getByLabelText("MCP")).toBeInTheDocument();
+    expect(screen.getByLabelText("Rules")).toBeInTheDocument();
     expect(screen.getByLabelText("Config")).toBeInTheDocument();
-    expect(screen.queryByLabelText("Rules")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Plugins")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Agents")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Commands")).not.toBeInTheDocument();

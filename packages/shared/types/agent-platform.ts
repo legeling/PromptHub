@@ -48,6 +48,8 @@ export interface SkillPlatform {
   legacyRootEnvironmentVariable?: string;
   rootDirFallbacks?: Partial<Record<SkillPlatformOsKey, string[]>>;
   launchPaths?: Partial<Record<SkillPlatformOsKey, string[]>>;
+  /** Verified macOS CFBundleIdentifier when macOS installation must be confirmed by its .app bundle. */
+  macBundleId?: string;
   resolvedRootPath?: string;
   skillsRelativePath: string;
   assetModel?: "directory" | "plugin-harness";
@@ -61,6 +63,8 @@ export interface SkillPlatform {
   agentsRelativePath?: string;
   commandsRelativePath?: string;
   globalRuleFile?: string;
+  /** Dot-separated JSON field path when global rules are stored inside a JSON settings file (e.g. personalization.customPrompt). */
+  globalRuleJsonField?: string;
   projectRuleFile?: string;
   projectRuleKind?: "workspace" | "cursor";
   configFiles?: string[];

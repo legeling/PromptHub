@@ -44,6 +44,7 @@ const PRIMARY_TARGET_IDS = [
   "kiro",
   "cline",
   "workbuddy",
+  "workbuddy-ai",
   "codebuddy",
 ] as const;
 

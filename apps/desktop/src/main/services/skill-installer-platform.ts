@@ -247,8 +247,54 @@ export function getSupportedPlatforms(): SkillPlatform[] {
 export interface DetectInstalledPlatformsOptions {
   pathExists?: (candidate: string) => Promise<boolean>;
   resolveExecutable?: (candidate: string) => Promise<string | null>;
+  readFile?: (candidate: string) => Promise<string>;
+  targetPlatform?: NodeJS.Platform;
 }
 
+const MAC_BUNDLE_ID_PATTERN =
+  /<key>\s*CFBundleIdentifier\s*<\/key>\s*<string>\s*([^<\s]+)\s*<\/string>/i;
+
+/**
+ * 从 macOS `.app` 包的 `Contents/Info.plist` 中提取 `CFBundleIdentifier`，
+ * 用于严格校验 WorkBuddy / WorkBuddy AI 等桌面应用是否真正安装（避免卸载残留目录或同名应用误报）。
+ *
+ * @param appBundlePath `.app` 包路径
+ * @param pathExists 路径存在性检测函数
+ * @param readFile 文本读取函数
+ * @returns 提取到的 `CFBundleIdentifier`；缺失或无法解析时返回 `null`
+ * @throws 不抛出异常
+ */
+async function readMacBundleIdentifier(
+  appBundlePath: string,
+  pathExists: (candidate: string) => Promise<boolean>,
+  readFile: (candidate: string) => Promise<string>,
+): Promise<string | null> {
+  const plistPath = path.join(appBundlePath, "Contents", "Info.plist");
+  if (!(await pathExists(plistPath))) {
+    return null;
+  }
+  try {
+    const content = await readFile(plistPath);
+    const match = MAC_BUNDLE_ID_PATTERN.exec(content);
+    if (!match) {
+      return null;
+    }
+    return match[1].trim();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 探测当前宿主机已安装的 AI Agent 平台列表。
+ * 对于声明了 `macBundleId` 的 macOS 桌面 Agent（如 WorkBuddy / WorkBuddy AI），
+ * 在 macOS 上严格按 `.app` 包及其 `CFBundleIdentifier` 判定安装状态，避免卸载残留数据目录导致误报；
+ * 在非 macOS 平台上继续按平台根目录探测。
+ *
+ * @param options 可选的文件系统、命令解析与平台覆盖注入项
+ * @returns 已探测到的平台 ID 列表
+ * @throws 当调用方注入的异步探测回调抛出未捕获异常时向上传播
+ */
 export async function detectInstalledPlatforms(
   options: DetectInstalledPlatformsOptions = {},
 ): Promise<string[]> {
@@ -256,14 +302,18 @@ export async function detectInstalledPlatforms(
   const pathExists = options.pathExists ?? fileExists;
   const resolveExecutable =
     options.resolveExecutable ?? createNativeCommandRunner().resolve;
+  const readFile =
+    options.readFile ??
+    ((candidate: string) => fs.readFile(candidate, "utf-8"));
+  const activePlatform = options.targetPlatform ?? process.platform;
 
   for (const platform of getSupportedPlatforms()) {
     if (platform.id === "antigravity") {
       // Shared customizations can be created by the CLI; they are not desktop installation evidence.
-      const osKey =
-        process.platform === "darwin" || process.platform === "win32"
-          ? process.platform
-          : "linux";
+      let osKey: "darwin" | "win32" | "linux" = "linux";
+      if (activePlatform === "darwin" || activePlatform === "win32") {
+        osKey = activePlatform;
+      }
       const appPaths = (platform.launchPaths?.[osKey] ?? []).map((candidate) =>
         candidate.replace(/^~/, os.homedir()),
       );
@@ -277,6 +327,33 @@ export async function detectInstalledPlatforms(
         )
       )
         installed.push(platform.id);
+      continue;
+    }
+    if (platform.macBundleId) {
+      if (activePlatform === "darwin") {
+        const appPaths = (platform.launchPaths?.darwin ?? []).map((candidate) =>
+          candidate.replace(/^~/, os.homedir()),
+        );
+        let matched = false;
+        for (const appPath of appPaths) {
+          const bundleId = await readMacBundleIdentifier(
+            appPath,
+            pathExists,
+            readFile,
+          );
+          if (bundleId === platform.macBundleId) {
+            matched = true;
+            break;
+          }
+        }
+        if (matched) {
+          installed.push(platform.id);
+        }
+        continue;
+      }
+      if (await pathExists(getPlatformRootDir(platform))) {
+        installed.push(platform.id);
+      }
       continue;
     }
     if (

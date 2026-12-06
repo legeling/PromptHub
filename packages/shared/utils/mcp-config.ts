@@ -37,6 +37,7 @@ export const MCP_JSON_TARGETS: McpTargetKind[] = [
   "kiro",
   "kilo",
   "workbuddy",
+  "workbuddy-ai",
   "codebuddy",
   "kimi",
   "augment",

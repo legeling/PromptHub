@@ -83,6 +83,7 @@ const PLATFORM_ICONS: Record<string, PlatformIconSource> = {
   "trae-cn": traeIcon,
   "trae-work-cn": traeIcon,
   workbuddy: workbuddyIcon,
+  "workbuddy-ai": workbuddyIcon,
   opencode: opencodeIcon,
   codex: {
     light: codexIcon,
@@ -162,6 +163,7 @@ const FALLBACK_ICONS: Record<string, React.ReactNode> = {
   reasonix: <CodeIcon />,
   augment: <BracesIcon />,
   workbuddy: <BotIcon />,
+  "workbuddy-ai": <BotIcon />,
   codebuddy: <BotIcon />,
   hermes: <BotIcon />,
   "cherry-studio": <BotIcon />,

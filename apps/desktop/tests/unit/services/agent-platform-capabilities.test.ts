@@ -63,6 +63,7 @@ const expectedPlannedSessionAdapters = [
   "trae-work",
   "trae-work-cn",
   "workbuddy",
+  "workbuddy-ai",
   "zcode",
 ];
 

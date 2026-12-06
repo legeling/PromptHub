@@ -39,6 +39,7 @@
 - Desktop 与 CLI 将 Agent 相关设置持久化在 SQLite 四个键中：`builtinAgentOverrides`、`customAgents`、`disabledPlatformIds`、`skillPlatformOrder`（通过 `agent-settings-repository.ts` 读写）。
 - 升级或导入旧备份中的 `customSkillScanPaths`、`customPlatformRootPaths`、`customAgentRootPaths` 等历史字段时，统一经 `legacy-custom-agents.ts` 与 `agent-settings-v1.ts` 解析，保留顺序且不丢弃冲突或未识别的旧数据。
 - Antigravity 桌面端与 Antigravity CLI 作为独立平台身份区分（`antigravity` vs `antigravity-cli`），避免 CLI 配置被误写入桌面端目录。
+- WorkBuddy 家族按发行版区分国内版（`workbuddy`，`$WORKBUDDY_CONFIG_DIR` / `~/.workbuddy`，macOS bundle `com.tencent.workbuddy.mac`）与国际版（`workbuddy-ai`，`~/.workbuddy-ai`，macOS bundle `com.workbuddy.workbuddy-ai`）：macOS 安装探测校验 `.app` 的 `Contents/Info.plist` `CFBundleIdentifier` 以避免卸载残留目录误报；全局指令通过 JSON 字段同步（`app/app-config.json` 的 `personalization.customPrompt`）无损保留应用其余键并在损坏 JSON 或非字符串字段时 fail-closed 拒绝覆写。
 
 ### 3.3 Prompt 中文标题前缀检索
 

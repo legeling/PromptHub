@@ -13,6 +13,7 @@ export const MCP_TARGET_KINDS = [
   "kiro",
   "kilo",
   "workbuddy",
+  "workbuddy-ai",
   "codebuddy",
   "kimi",
   "augment",

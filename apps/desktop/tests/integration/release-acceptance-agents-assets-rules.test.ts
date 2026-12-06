@@ -41,7 +41,22 @@ describe("Rules every registered global entry", () => {
         platform.globalRuleFile,
       );
       fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-      fs.writeFileSync(targetPath, "# Existing global rule\n");
+      if (platform.globalRuleJsonField) {
+        fs.writeFileSync(
+          targetPath,
+          JSON.stringify(
+            {
+              personalization: {
+                customPrompt: "# Existing global rule",
+              },
+            },
+            null,
+            2,
+          ),
+        );
+      } else {
+        fs.writeFileSync(targetPath, "# Existing global rule\n");
+      }
       const scanned = await rulesApi.scan();
       const descriptor = scanned.find((d) => d.id === template.id);
       expect(descriptor).toBeDefined();
@@ -51,7 +66,14 @@ describe("Rules every registered global entry", () => {
       );
       const text = "# Acceptance " + template.id + "\n";
       await rulesApi.save(template.id, text);
-      expect(fs.readFileSync(descriptor.targetPath, "utf8")).toBe(text);
+      if (platform.globalRuleJsonField) {
+        const parsed = JSON.parse(
+          fs.readFileSync(descriptor.targetPath, "utf8"),
+        ) as { personalization?: { customPrompt?: string } };
+        expect(parsed.personalization?.customPrompt).toBe(text.trim());
+      } else {
+        expect(fs.readFileSync(descriptor.targetPath, "utf8")).toBe(text);
+      }
       expect(new RuleDB(getDatabase()).getById(template.id)).toMatchObject({
         targetPath: descriptor.targetPath,
       });

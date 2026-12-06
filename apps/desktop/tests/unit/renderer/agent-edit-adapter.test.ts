@@ -96,7 +96,7 @@ describe("Agent edit adapter", () => {
     const platform = SKILL_PLATFORMS.find(({ id }) => id === "workbuddy")!;
     const override = buildBuiltinAgentPathOverride(platform, "~/.workbuddy", {
       skillsPath: "skills",
-      rulesPath: "",
+      rulesPath: "app/app-config.json",
       mcpPath: "mcp.json",
       pluginsPath: "",
       agentsPath: "",
@@ -107,6 +107,7 @@ describe("Agent edit adapter", () => {
     expect(override).toEqual({
       rootPath: "~/.workbuddy",
       skillsRelativePath: "skills",
+      rulesRelativePath: "app/app-config.json",
       mcpRelativePath: "mcp.json",
       configRelativePaths: ["mcp.json"],
     });

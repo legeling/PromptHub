@@ -36,6 +36,11 @@ import {
 } from "./claude-scoped-rules";
 import { validateRuleVersionSnapshot } from "./rule-resource-schema";
 import {
+  getGlobalRuleJsonField,
+  readJsonFieldRuleTarget,
+  writeJsonFieldRuleTarget,
+} from "./rules-json-field";
+import {
   RULE_VERSION_LIMIT,
   SAFE_PROJECT_ID_PATTERN,
   assertSafeProjectId,
@@ -199,6 +204,25 @@ export function createRulesWorkspaceService(
     if (!meta.targetPath || !fs.existsSync(meta.targetPath)) {
       return { exists: false, syncStatus: "target-missing" };
     }
+    const jsonField = getGlobalRuleJsonField(meta.platformId);
+    if (jsonField && meta.scope === "global") {
+      const readResult = readJsonFieldRuleTarget(meta.targetPath, jsonField);
+      if (!readResult.exists) {
+        return { exists: false, syncStatus: "target-missing" };
+      }
+      if (readResult.invalid || readResult.content === null) {
+        return { exists: true, syncStatus: "sync-error" };
+      }
+      let syncStatus: RuleSyncStatus = "out-of-sync";
+      if (readResult.content.trim() === managedContent.trim()) {
+        syncStatus = "synced";
+      }
+      return {
+        exists: true,
+        syncStatus,
+        targetContent: readResult.content,
+      };
+    }
     try {
       const target = fs.readFileSync(meta.targetPath, "utf8");
       let syncStatus: RuleSyncStatus = "out-of-sync";
@@ -298,11 +322,25 @@ export function createRulesWorkspaceService(
       }
       return current;
     }
-    const content = fs.existsSync(base.targetPath)
-      ? fs.readFileSync(base.targetPath, "utf8")
-      : null;
-    const versions = content === null ? [] : [createVersion(content, "create")];
-    base.syncStatus = content === null ? "target-missing" : "synced";
+    let content: string | null = null;
+    if (fs.existsSync(base.targetPath)) {
+      const jsonField = getGlobalRuleJsonField(base.platformId);
+      if (jsonField) {
+        const readResult = readJsonFieldRuleTarget(base.targetPath, jsonField);
+        if (!readResult.invalid && readResult.content !== null) {
+          content = readResult.content;
+        }
+      } else {
+        content = fs.readFileSync(base.targetPath, "utf8");
+      }
+    }
+    let versions: RuleVersionSnapshot[] = [];
+    if (content !== null) {
+      versions = [createVersion(content, "create")];
+      base.syncStatus = "synced";
+    } else {
+      base.syncStatus = "target-missing";
+    }
     const next = graph(
       current
         ? {
@@ -432,7 +470,15 @@ export function createRulesWorkspaceService(
       if (state.targetContent !== undefined) {
         targetContent = state.targetContent;
       } else {
-        targetContent = fs.readFileSync(meta.targetPath, "utf8");
+        const jsonField = getGlobalRuleJsonField(meta.platformId);
+        if (jsonField && meta.scope === "global") {
+          const readResult = readJsonFieldRuleTarget(meta.targetPath, jsonField);
+          if (!readResult.invalid && readResult.content !== null) {
+            targetContent = readResult.content;
+          }
+        } else {
+          targetContent = fs.readFileSync(meta.targetPath, "utf8");
+        }
       }
     }
     return {
@@ -450,6 +496,15 @@ export function createRulesWorkspaceService(
     assertStorageAvailable();
     if (!meta.targetPath) return "target-missing";
     if (pathsEqual(meta.targetPath, meta.managedPath)) return "synced";
+    const jsonField = getGlobalRuleJsonField(meta.platformId);
+    if (jsonField && meta.scope === "global") {
+      try {
+        await writeJsonFieldRuleTarget(meta.targetPath, jsonField, content);
+        return "synced";
+      } catch {
+        return "sync-error";
+      }
+    }
     try {
       await fsp.mkdir(path.dirname(meta.targetPath), { recursive: true });
       await fsp.writeFile(meta.targetPath, content, "utf8");
@@ -501,6 +556,20 @@ export function createRulesWorkspaceService(
       );
     }
     await fsp.mkdir(path.dirname(meta.targetPath), { recursive: true });
+    const jsonField = getGlobalRuleJsonField(meta.platformId);
+    if (jsonField && meta.scope === "global") {
+      const existingField = readJsonFieldRuleTarget(meta.targetPath, jsonField);
+      if (existingField.invalid) {
+        throw new Error(
+          `Cannot deploy JSON field rule because target file is invalid: ${meta.targetPath}`,
+        );
+      }
+      if (!existingField.exists || !existingField.content?.trim()) {
+        const managed = readManaged(meta);
+        await writeJsonFieldRuleTarget(meta.targetPath, jsonField, managed);
+      }
+      return readRuleContent(ruleId);
+    }
     try {
       await fsp.copyFile(
         meta.managedPath,
@@ -540,7 +609,19 @@ export function createRulesWorkspaceService(
       throw new Error(
         `Cannot resolve rule conflict because target file is missing: ${meta.targetPath}`,
       );
-    const content = fs.readFileSync(meta.targetPath, "utf8");
+    const jsonField = getGlobalRuleJsonField(meta.platformId);
+    let content: string;
+    if (jsonField && meta.scope === "global") {
+      const readResult = readJsonFieldRuleTarget(meta.targetPath, jsonField);
+      if (readResult.invalid || readResult.content === null) {
+        throw new Error(
+          `Cannot read JSON rule field "${jsonField}" from ${meta.targetPath}`,
+        );
+      }
+      content = readResult.content;
+    } else {
+      content = fs.readFileSync(meta.targetPath, "utf8");
+    }
     const versions = nextVersions(ruleId, content, "manual-save");
     publish([
       graph(

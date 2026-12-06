@@ -28,6 +28,8 @@ const openclawPlatform = requirePlatform("openclaw");
 const qclawPlatform = requirePlatform("qclaw");
 const hermesPlatform = requirePlatform("hermes");
 const codebuddyPlatform = requirePlatform("codebuddy");
+const workbuddyPlatform = requirePlatform("workbuddy");
+const workbuddyAiPlatform = requirePlatform("workbuddy-ai");
 const ampPlatform = requirePlatform("amp");
 const kiloPlatform = requirePlatform("kilo");
 const cursorPlatform = requirePlatform("cursor");
@@ -73,6 +75,8 @@ export const RULE_PLATFORM_ORDER = [
   "qclaw",
   "hermes",
   "codebuddy",
+  "workbuddy",
+  "workbuddy-ai",
   "amp",
   "kilo",
 ] as const;
@@ -312,6 +316,30 @@ export const KNOWN_RULE_FILE_TEMPLATES = {
     name: "CODEBUDDY.md",
     description:
       "Global CodeBuddy instructions loaded from the local CodeBuddy configuration.",
+    group: "assistant",
+  },
+  "workbuddy-global": {
+    id: "workbuddy-global",
+    platformId: "workbuddy",
+    platformName: workbuddyPlatform.name,
+    platformIcon: workbuddyPlatform.icon,
+    platformDescription:
+      "Global Tencent WorkBuddy custom instructions stored in app/app-config.json (personalization.customPrompt).",
+    name: "app-config.json",
+    description:
+      "Global Tencent WorkBuddy custom instructions synchronized to personalization.customPrompt in app/app-config.json.",
+    group: "assistant",
+  },
+  "workbuddy-ai-global": {
+    id: "workbuddy-ai-global",
+    platformId: "workbuddy-ai",
+    platformName: workbuddyAiPlatform.name,
+    platformIcon: workbuddyAiPlatform.icon,
+    platformDescription:
+      "Global WorkBuddy AI custom instructions stored in app/app-config.json (personalization.customPrompt).",
+    name: "app-config.json",
+    description:
+      "Global WorkBuddy AI custom instructions synchronized to personalization.customPrompt in app/app-config.json.",
     group: "assistant",
   },
   "amp-global": {

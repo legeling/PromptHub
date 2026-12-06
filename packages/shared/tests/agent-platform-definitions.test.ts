@@ -56,6 +56,7 @@ const expectedIds = [
   "hermes",
   "codebuddy",
   "workbuddy",
+  "workbuddy-ai",
 ];
 
 test("keeps every built-in identity and registration order in one definition", () => {
@@ -152,6 +153,49 @@ test("exposes Qwen Work assets without disabled implemented depth capabilities",
   assert.equal(definition.platform.pluginsRelativePath, undefined);
   assert.equal(definition.modelConfig, undefined);
   assert.equal(definition.platform.cli, undefined);
+});
+
+test("calibrates WorkBuddy and WorkBuddy AI as separate builds with macOS bundle IDs and JSON rule fields", () => {
+  const cn = getPlatformById("workbuddy");
+  const intl = getPlatformById("workbuddy-ai");
+  assert.ok(cn && intl);
+  assert.equal(cn.rootEnvironmentVariable, "WORKBUDDY_CONFIG_DIR");
+  assert.equal(cn.rootDir.darwin, "~/.workbuddy");
+  assert.equal(cn.macBundleId, "com.tencent.workbuddy.mac");
+  assert.equal(cn.globalRuleFile, "app/app-config.json");
+  assert.equal(cn.globalRuleJsonField, "personalization.customPrompt");
+  assert.deepEqual(cn.configFiles, [
+    "mcp.json",
+    "models.json",
+    "app/app-config.json",
+  ]);
+  assert.deepEqual(cn.launchPaths?.darwin, [
+    "/Applications/WorkBuddy.app",
+    "~/Applications/WorkBuddy.app",
+  ]);
+
+  assert.equal(intl.rootEnvironmentVariable, undefined);
+  assert.equal(intl.rootDir.darwin, "~/.workbuddy-ai");
+  assert.equal(intl.macBundleId, "com.workbuddy.workbuddy-ai");
+  assert.equal(intl.globalRuleFile, "app/app-config.json");
+  assert.equal(intl.globalRuleJsonField, "personalization.customPrompt");
+  assert.deepEqual(intl.configFiles, [
+    "mcp.json",
+    "models.json",
+    "app/app-config.json",
+  ]);
+  assert.deepEqual(intl.launchPaths?.darwin, [
+    "/Applications/WorkBuddy AI.app",
+    "~/Applications/WorkBuddy AI.app",
+  ]);
+
+  for (const platform of [cn, intl]) {
+    const inventory = getAgentPlatformCapabilityInventory(platform);
+    assert.equal(inventory.skills.status, "partial");
+    assert.equal(inventory.mcp.status, "partial");
+    assert.equal(inventory.rules.status, "partial");
+    assert.equal(inventory.launch.status, "supported");
+  }
 });
 
 test("keeps path declarations and existing template consumers unchanged", () => {

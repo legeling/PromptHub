@@ -143,14 +143,19 @@ describe("PlatformIcon", () => {
     }
   });
 
-  it("renders the WorkBuddy icon instead of the generic fallback", () => {
-    render(<PlatformIcon platformId="workbuddy" size={20} />);
+  it("renders the WorkBuddy icon for both WorkBuddy and WorkBuddy AI instead of the generic fallback", () => {
+    for (const platformId of ["workbuddy", "workbuddy-ai"]) {
+      const { unmount } = render(
+        <PlatformIcon platformId={platformId} size={20} />,
+      );
 
-    const icon = screen.getByRole("img", { name: "workbuddy icon" });
-    expect(icon).toHaveAttribute(
-      "src",
-      expect.stringContaining("workbuddy.svg"),
-    );
+      const icon = screen.getByRole("img", { name: `${platformId} icon` });
+      expect(icon).toHaveAttribute(
+        "src",
+        expect.stringContaining("workbuddy.svg"),
+      );
+      unmount();
+    }
   });
 
   it("renders the official ZCode mark", () => {

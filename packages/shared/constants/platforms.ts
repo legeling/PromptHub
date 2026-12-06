@@ -156,6 +156,7 @@ export const DEFAULT_SKILL_PLATFORM_ORDER = [
   "qoder",
   "qoderwork",
   "workbuddy",
+  "workbuddy-ai",
   "codebuddy",
   "hermes",
 ] as const;
