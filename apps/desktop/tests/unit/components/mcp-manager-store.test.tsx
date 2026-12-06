@@ -769,7 +769,9 @@ describe("McpManager", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByPlaceholderText("搜索 MCP 服务..."),
+        screen.getByPlaceholderText(
+          "搜索 MCP 或粘贴 GitHub / PyPI / npm 地址",
+        ),
       ).toBeInTheDocument();
       expect(screen.getAllByText("正在加载远程 MCP 目录...").length).toBe(2);
       expect(

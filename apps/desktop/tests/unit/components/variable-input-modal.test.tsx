@@ -469,4 +469,35 @@ describe("VariableInputModal", () => {
     expect(screen.queryByText("huge.png")).not.toBeInTheDocument();
   });
 
+  it("does not show copied feedback when onCopy catches clipboard failure and returns false", async () => {
+    const onCopy = vi.fn().mockResolvedValue(false);
+
+    await renderWithI18n(
+      <VariableInputModal
+        isOpen
+        onClose={vi.fn()}
+        promptId="prompt-copy-false-return"
+        userPrompt="Write about {{topic}}"
+        mode="copy"
+        onCopy={onCopy}
+      />,
+      { language: "en" },
+    );
+
+    fireEvent.change(screen.getByPlaceholderText(/topic/u), {
+      target: { value: "handled failure" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Copy Result/u }));
+
+    await waitFor(() => {
+      expect(onCopy).toHaveBeenCalledWith("Write about handled failure");
+    });
+
+    expect(
+      screen.getByRole("button", { name: /Copy Result/u }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /Copied/u }),
+    ).not.toBeInTheDocument();
+  });
 });

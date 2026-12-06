@@ -3874,6 +3874,39 @@
       "redistribute": "重新分發",
       "redistributeHint": "使用目前方式更新 {{count}} 個已勾選目標。",
       "noChanges": "沒有待套用的變更。可重新分發以更新已安裝副本。"
+    },
+    "sameNameConflict": {
+      "title": "發現同名 Skill，請選擇保留哪一個",
+      "subtitle": "目標 Agent 中已有同名 Skill，不會自動覆蓋，請對比後決定。",
+      "agentSideTitle": "Agent 現有原件",
+      "librarySideTitle": "PromptHub 託管庫版",
+      "updatedAt": "更新時間：{{time}}",
+      "fileCount": "包含 {{count}} 個檔案",
+      "emptyExcerpt": "暫無說明內容",
+      "applyToRemaining": "對剩餘 {{count}} 個同名衝突套用相同選擇",
+      "keepAgentButton": "保留 Agent 原件",
+      "keepAgentHint": "略過此次下發，保持 Agent 裡現有檔案不變",
+      "useLibraryButton": "備份原件後改用庫版",
+      "useLibraryHint": "先將原件歸檔到備份目錄不丟資料，再下發庫版",
+      "rowBadge": "存在同名衝突",
+      "rowHint": "Agent 中已有同名檔案，點擊對比並處理",
+      "resolveAction": "處理衝突",
+      "resolveFailed": "處理同名衝突失敗，請重試",
+      "resolvedToast": "已處理 {{count}} 項同名衝突"
+    },
+    "dangling": {
+      "badge": "斷鏈已停發",
+      "disabledTooltip": "外部來源檔案已被移除，已自動停發，請先清理斷鏈",
+      "sourceDeletedHint": "來源檔案已被外部移除，無法繼續下發",
+      "brokenSymlinkHint": "目標軟連結已失效，建議立即清理",
+      "bannerTitle": "來源檔案已移除，斷鏈目標已自動停發",
+      "bannerDescription": "「{{name}}」在 {{platforms}} 等 {{count}} 個目標上存在失效連結，繼續下發已被阻止。可一鍵清理失效連結和殘留記錄。",
+      "cleanupButton": "一鍵清理斷鏈",
+      "confirmTitle": "確認清理斷鏈",
+      "confirmMessage": "將移除「{{name}}」在 {{count}} 個 Agent 中的失效軟連結並清理孤立記錄，不會影響你本地其他正常檔案。",
+      "confirmButton": "確認清理",
+      "cleanupFailed": "清理斷鏈失敗，請檢查檔案權限後重試",
+      "cleanedToast": "已清理 {{count}} 個目標的斷鏈"
     }
   },
   "error": {
@@ -4408,6 +4441,50 @@
       "save": "JSON 儲存失敗，草稿已保留，請重試。",
       "copy": "JSON 複製失敗，請重試。",
       "stale": "編輯期間此服務已變更，請取消並重新開啟編輯器以載入最新設定。"
+    },
+    "addressInstall": {
+      "searchPlaceholder": "搜尋 MCP 或貼上 GitHub / PyPI / npm 網址",
+      "resolving": "正在讀取倉庫設定與所需環境變數…",
+      "resolveFailedTitle": "無法識別此網址",
+      "resolveFailedFallback": "請檢查連結是否可公開存取，或改用手動新增。",
+      "manualCreateFallback": "改為手動新增 MCP",
+      "safetySummaryTitle": "啟動指令與安全預覽",
+      "externalDomains": "涉及外連網域",
+      "envSectionTitle": "所需環境變數",
+      "envPlaceholder": "輸入對應的值",
+      "requiredField": "必填",
+      "showSecret": "顯示內容",
+      "hideSecret": "隱藏內容",
+      "probeAfterInstall": "安裝後立即檢測連線",
+      "installButton": "一鍵安裝",
+      "installing": "正在安裝…",
+      "installFailed": "安裝失敗，請檢查設定後重試",
+      "installedToast": "已安裝 {{name}}"
+    },
+    "handshake": {
+      "sectionTitle": "連線檢測",
+      "unchecked": "未檢測",
+      "probing": "檢測中…",
+      "healthyWithTools": "可用 · {{count}} 個工具",
+      "failed": "連線失敗",
+      "requiresOAuth": "需原生登入",
+      "oauthHint": "此服務需要你在對應的 Agent 用戶端中完成登入授權後才能使用。",
+      "probeNow": "立即檢測",
+      "retry": "重試",
+      "viewTools": "工具列表",
+      "probeSuccessToast": "連線正常，發現 {{count}} 個可用工具",
+      "probeFailedToast": "連線檢測未通過，請檢視詳情中的原因"
+    },
+    "pause": {
+      "running": "執行中",
+      "paused": "已暫停",
+      "pauseAction": "暫停 {{name}}",
+      "resumeAction": "恢復 {{name}}",
+      "resumeButton": "恢復執行",
+      "retainedHint": "已保留 {{count}} 個 Agent 綁定與環境變數，恢復後原樣生效",
+      "pausedNoBindingsHint": "已暫停，所有設定與環境變數均已保留",
+      "pausedToast": "已暫停，保留了 {{count}} 個 Agent 綁定與環境變數",
+      "resumedToast": "已恢復執行，{{count}} 個 Agent 綁定已同步"
     }
   },
   "plugin": {

@@ -16,6 +16,7 @@ import { SkillVariantBadgeList } from "./SkillVariantBadgeList";
 import { buildMySkillSourceBadges } from "../../services/skill-source-badges";
 import { PlatformIcon } from "../ui/PlatformIcon";
 import { CardStatusBadge } from "../ui/CardStatusBadge";
+import { SkillDanglingBadge } from "./SkillDanglingBanner";
 import { useSettingsStore } from "../../stores/settings.store";
 import { getSkillFilterTags } from "../../services/skill-stats";
 
@@ -23,6 +24,7 @@ interface SkillGalleryCardProps {
   animationDelayMs: number;
   distributedPlatforms?: Array<Pick<SkillPlatform, "id" | "name">>;
   hasStoreUpdate?: boolean;
+  isDangling?: boolean;
   isSelected: boolean;
   isSelectionMode: boolean;
   onDelete: (skill: Skill) => void;
@@ -38,6 +40,7 @@ interface SkillGalleryCardProps {
 function SkillGalleryCardComponent({
   distributedPlatforms,
   hasStoreUpdate = false,
+  isDangling = false,
   isSelected,
   isSelectionMode,
   onDelete,
@@ -67,6 +70,10 @@ function SkillGalleryCardComponent({
   const favoriteLabel = skill.is_favorite
     ? t("skill.removeFavorite", "取消收藏")
     : t("skill.addFavorite", "添加收藏");
+  let quickInstallTitle = t("skill.quickInstall", "快速安装");
+  if (isDangling) {
+    quickInstallTitle = t("skill.dangling.disabledTooltip");
+  }
   const primaryActionLabel = isSelectionMode
     ? `${selectLabel}: ${skill.name}`
     : `${t("skill.viewDetail", "View Details")}: ${skill.name}`;
@@ -158,6 +165,9 @@ function SkillGalleryCardComponent({
             data-testid="skill-card-header-meta"
             className="flex min-w-0 flex-1 flex-col items-end gap-2"
           >
+            {isDangling && (
+              <SkillDanglingBadge testId={`skill-card-dangling-${skill.id}`} />
+            )}
             {hasStoreUpdate ? (
               <CardStatusBadge
                 label={t("skill.updateAvailable", "Update available")}
@@ -197,13 +207,17 @@ function SkillGalleryCardComponent({
               {runtimeCapabilities.skillPlatformIntegration && (
                 <button
                   type="button"
+                  disabled={isDangling}
                   onClick={(event) => {
                     event.stopPropagation();
+                    if (isDangling) {
+                      return;
+                    }
                     onQuickInstall(skill);
                   }}
                   aria-label={t("skill.quickInstall", "快速安装")}
-                  className="opacity-0 group-hover:opacity-100 p-2 text-muted-foreground hover:text-primary hover:bg-primary/10 rounded-lg transition-all active:scale-press-in"
-                  title={t("skill.quickInstall", "快速安装")}
+                  className="opacity-0 group-hover:opacity-100 p-2 text-muted-foreground hover:text-primary hover:bg-primary/10 rounded-lg transition-all active:scale-press-in disabled:cursor-not-allowed disabled:opacity-40"
+                  title={quickInstallTitle}
                 >
                   <SendIcon aria-hidden="true" className="w-4 h-4" />
                 </button>

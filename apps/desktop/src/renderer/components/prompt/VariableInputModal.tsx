@@ -43,7 +43,7 @@ interface VariableInputModalProps {
   systemPrompt?: string;
   userPrompt: string;
   mode?: ModalMode;
-  onCopy?: (filledPrompt: string) => void | Promise<void>;
+  onCopy?: (filledPrompt: string) => void | boolean | Promise<void | boolean>;
   onAiTest?: (
     filledSystemPrompt: string | undefined,
     filledUserPrompt: string,
@@ -328,8 +328,14 @@ export function VariableInputModal({
     try {
       // The workspace collects queue items before one final clipboard write.
       // A supplied callback owns copying; this modal must not publish an item.
-      if (onCopy) await onCopy(result);
-      else await copyTextToClipboard(result);
+      if (onCopy) {
+        const copyResult = await onCopy(result);
+        if (copyResult === false) {
+          return;
+        }
+      } else {
+        await copyTextToClipboard(result);
+      }
     } catch (error) {
       console.error('Failed to copy filled prompt', error);
       if (canApplyAsyncResult(copySession)) {

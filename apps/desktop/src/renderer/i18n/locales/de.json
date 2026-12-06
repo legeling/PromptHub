@@ -3874,6 +3874,39 @@
       "redistribute": "Erneut verteilen",
       "redistributeHint": "{{count}} markierte Ziele mit der gewählten Methode aktualisieren.",
       "noChanges": "Keine ausstehenden Änderungen. Erneut verteilen, um installierte Kopien zu aktualisieren."
+    },
+    "sameNameConflict": {
+      "title": "Gleichnamiger Skill gefunden",
+      "subtitle": "Dieser Agent enthält bereits einen Skill mit demselben Namen. Vergleiche beide Versionen vor deiner Wahl.",
+      "agentSideTitle": "Vorhanden im Agent",
+      "librarySideTitle": "PromptHub-Bibliotheksversion",
+      "updatedAt": "Aktualisiert: {{time}}",
+      "fileCount": "{{count}} Datei(en)",
+      "emptyExcerpt": "Keine Beschreibung vorhanden",
+      "applyToRemaining": "Diese Auswahl auf alle {{count}} verbleibenden Konflikte anwenden",
+      "keepAgentButton": "Agent-Original behalten",
+      "keepAgentHint": "Überspringen und die vorhandene Datei im Agent unverändert lassen.",
+      "useLibraryButton": "Original sichern & Bibliothek verwenden",
+      "useLibraryHint": "Sichert das Original zuerst im Backup-Ordner und stellt dann die Bibliotheksversion bereit.",
+      "rowBadge": "Namenskonflikt",
+      "rowHint": "Eine gleichnamige Datei existiert bereits. Zum Vergleichen klicken.",
+      "resolveAction": "Lösen",
+      "resolveFailed": "Konflikt konnte nicht gelöst werden. Bitte erneut versuchen.",
+      "resolvedToast": "{{count}} Konflikt(e) gelöst"
+    },
+    "dangling": {
+      "badge": "Defekter Link · pausiert",
+      "disabledTooltip": "Der Quellordner wurde entfernt. Die Verteilung ist pausiert, bis defekte Links bereinigt sind.",
+      "sourceDeletedHint": "Quellordner fehlt; Verteilung pausiert",
+      "brokenSymlinkHint": "Defekter Symlink erkannt — Bereinigung empfohlen",
+      "bannerTitle": "Quelle entfernt — defekte Links pausiert",
+      "bannerDescription": "{{name}} hat defekte Links auf {{count}} Ziel(en) ({{platforms}}). Du kannst defekte Links und verwaiste Einträge mit einem Klick bereinigen.",
+      "cleanupButton": "Defekte Links bereinigen",
+      "confirmTitle": "Defekte Links bereinigen?",
+      "confirmMessage": "Entfernt defekte Symlinks und verwaiste Einträge für „{{name}}“ in {{count}} Agent-Ziel(en). Andere lokale Dateien bleiben unberührt.",
+      "confirmButton": "Bereinigen",
+      "cleanupFailed": "Bereinigung fehlgeschlagen. Prüfe die Berechtigungen und versuche es erneut.",
+      "cleanedToast": "Defekte Links auf {{count}} Ziel(en) bereinigt"
     }
   },
   "error": {
@@ -4408,6 +4441,50 @@
       "save": "JSON konnte nicht gespeichert werden. Der Entwurf bleibt erhalten. Erneut versuchen.",
       "copy": "JSON konnte nicht kopiert werden. Erneut versuchen.",
       "stale": "Der Server wurde während der Bearbeitung geändert. Abbrechen und den Editor erneut öffnen."
+    },
+    "addressInstall": {
+      "searchPlaceholder": "MCP suchen oder GitHub- / PyPI- / npm-URL einfügen",
+      "resolving": "Paketkonfiguration und benötigte Umgebungsvariablen werden gelesen…",
+      "resolveFailedTitle": "Diese Adresse konnte nicht gelesen werden",
+      "resolveFailedFallback": "Prüfe, ob der Link öffentlich erreichbar ist, oder füge den Server manuell hinzu.",
+      "manualCreateFallback": "MCP manuell erstellen",
+      "safetySummaryTitle": "Startbefehl & Sicherheitsvorschau",
+      "externalDomains": "Externe Domains",
+      "envSectionTitle": "Umgebungsvariablen",
+      "envPlaceholder": "Wert eingeben",
+      "requiredField": "Erforderlich",
+      "showSecret": "Wert anzeigen",
+      "hideSecret": "Wert ausblenden",
+      "probeAfterInstall": "Verbindung direkt nach der Installation testen",
+      "installButton": "Mit einem Klick installieren",
+      "installing": "Wird installiert…",
+      "installFailed": "Installation fehlgeschlagen. Prüfe die Einstellungen und versuche es erneut.",
+      "installedToast": "{{name}} installiert"
+    },
+    "handshake": {
+      "sectionTitle": "Verbindungstest",
+      "unchecked": "Nicht getestet",
+      "probing": "Wird getestet…",
+      "healthyWithTools": "Bereit · {{count}} Tools",
+      "failed": "Verbindung fehlgeschlagen",
+      "requiresOAuth": "Anmeldung erforderlich",
+      "oauthHint": "Melde dich direkt in deiner Agent-App an, um diesen Server zu autorisieren.",
+      "probeNow": "Jetzt testen",
+      "retry": "Erneut versuchen",
+      "viewTools": "Tools",
+      "probeSuccessToast": "Verbunden — {{count}} Tool(s) verfügbar",
+      "probeFailedToast": "Verbindungstest fehlgeschlagen. Siehe Details für die Ursache."
+    },
+    "pause": {
+      "running": "Aktiv",
+      "paused": "Pausiert",
+      "pauseAction": "{{name}} pausieren",
+      "resumeAction": "{{name}} fortsetzen",
+      "resumeButton": "Fortsetzen",
+      "retainedHint": "{{count}} Agent-Verknüpfung(en) und Umgebungsvariablen bleiben erhalten",
+      "pausedNoBindingsHint": "Pausiert — alle Einstellungen und Variablen bleiben erhalten",
+      "pausedToast": "Pausiert — {{count}} Agent-Verknüpfung(en) und Variablen behalten",
+      "resumedToast": "Fortgesetzt — {{count}} Agent-Verknüpfung(en) wiederhergestellt"
     }
   },
   "plugin": {

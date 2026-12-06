@@ -128,7 +128,25 @@ function createLibraryLoadActions(set: SkillStoreSet, get: SkillStoreGet) {
       }
     },
     loadDeployedStatus: (options) => loadDeployedStatus(set, get, options),
-  } satisfies Pick<SkillLibrarySlice, "loadSkills" | "loadDeployedStatus">;
+    setSkillDangling: (skillId, dangling) => {
+      set((state) => {
+        const hasCurrent = state.danglingSkillIds.has(skillId);
+        if (hasCurrent === dangling) {
+          return {};
+        }
+        const next = new Set(state.danglingSkillIds);
+        if (dangling) {
+          next.add(skillId);
+        } else {
+          next.delete(skillId);
+        }
+        return { danglingSkillIds: next };
+      });
+    },
+  } satisfies Pick<
+    SkillLibrarySlice,
+    "loadSkills" | "loadDeployedStatus" | "setSkillDangling"
+  >;
 }
 
 function createLibrarySelectionActions(set: SkillStoreSet, get: SkillStoreGet) {
@@ -653,6 +671,7 @@ export function createSkillLibraryActions(
   | "filterType"
   | "filterTags"
   | "deployedSkillNames"
+  | "danglingSkillIds"
   | "skillPlatformStatuses"
   | "distributionStatusError"
   | "pendingPluginChildDeploySkillIds"

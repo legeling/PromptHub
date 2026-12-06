@@ -3875,6 +3875,39 @@
       "redistribute": "Redistribuer",
       "redistributeHint": "Actualiser les {{count}} cibles cochées avec la méthode choisie.",
       "noChanges": "Aucune modification en attente. Redistribuez pour mettre à jour les copies installées."
+    },
+    "sameNameConflict": {
+      "title": "Skill du même nom détecté",
+      "subtitle": "Cet Agent possède déjà un Skill portant ce nom. Comparez les deux versions avant de choisir.",
+      "agentSideTitle": "Version actuelle dans l'Agent",
+      "librarySideTitle": "Version de la bibliothèque PromptHub",
+      "updatedAt": "Mis à jour : {{time}}",
+      "fileCount": "{{count}} fichier(s)",
+      "emptyExcerpt": "Aucune description disponible",
+      "applyToRemaining": "Appliquer ce choix aux {{count}} conflits restants",
+      "keepAgentButton": "Conserver l'original de l'Agent",
+      "keepAgentHint": "Ignorer le remplacement et laisser le fichier de l'Agent intact.",
+      "useLibraryButton": "Sauvegarder l'original et utiliser la bibliothèque",
+      "useLibraryHint": "Archive d'abord l'original dans les sauvegardes, puis déploie la version de la bibliothèque.",
+      "rowBadge": "Conflit de nom",
+      "rowHint": "Un fichier du même nom existe déjà. Cliquez pour comparer.",
+      "resolveAction": "Résoudre",
+      "resolveFailed": "Impossible de résoudre le conflit. Veuillez réessayer.",
+      "resolvedToast": "{{count}} conflit(s) résolu(s)"
+    },
+    "dangling": {
+      "badge": "Lien cassé · suspendu",
+      "disabledTooltip": "Le dossier source a été supprimé. La distribution est suspendue jusqu'au nettoyage des liens cassés.",
+      "sourceDeletedHint": "Dossier source introuvable ; distribution suspendue",
+      "brokenSymlinkHint": "Lien symbolique cassé — nettoyage recommandé",
+      "bannerTitle": "Source supprimée — liens cassés suspendus",
+      "bannerDescription": "{{name}} comporte des liens cassés sur {{count}} cible(s) ({{platforms}}). Vous pouvez nettoyer les liens cassés et entrées orphelines en un clic.",
+      "cleanupButton": "Nettoyer les liens cassés",
+      "confirmTitle": "Nettoyer les liens cassés ?",
+      "confirmMessage": "Supprime les liens cassés et entrées orphelines de « {{name}} » sur {{count}} cible(s) Agent. Vos autres fichiers locaux ne sont pas touchés.",
+      "confirmButton": "Nettoyer",
+      "cleanupFailed": "Échec du nettoyage des liens cassés. Vérifiez les permissions et réessayez.",
+      "cleanedToast": "Liens cassés nettoyés sur {{count}} cible(s)"
     }
   },
   "error": {
@@ -4409,6 +4442,50 @@
       "save": "Impossible d’enregistrer le JSON. Le brouillon est conservé. Réessayez.",
       "copy": "Impossible de copier le JSON. Réessayez.",
       "stale": "Le serveur a changé pendant la modification. Annulez et rouvrez l’éditeur."
+    },
+    "addressInstall": {
+      "searchPlaceholder": "Rechercher un MCP ou coller une URL GitHub / PyPI / npm",
+      "resolving": "Lecture de la configuration et des variables d'environnement requises…",
+      "resolveFailedTitle": "Impossible de lire cette adresse",
+      "resolveFailedFallback": "Vérifiez que le lien est public ou ajoutez le serveur manuellement.",
+      "manualCreateFallback": "Créer un MCP manuellement",
+      "safetySummaryTitle": "Commande de démarrage et aperçu de sécurité",
+      "externalDomains": "Domaines externes",
+      "envSectionTitle": "Variables d'environnement",
+      "envPlaceholder": "Saisir une valeur",
+      "requiredField": "Obligatoire",
+      "showSecret": "Afficher la valeur",
+      "hideSecret": "Masquer la valeur",
+      "probeAfterInstall": "Tester la connexion juste après l'installation",
+      "installButton": "Installer en un clic",
+      "installing": "Installation…",
+      "installFailed": "Échec de l'installation. Vérifiez les réglages et réessayez.",
+      "installedToast": "{{name}} installé"
+    },
+    "handshake": {
+      "sectionTitle": "Vérification de connexion",
+      "unchecked": "Non testé",
+      "probing": "Test en cours…",
+      "healthyWithTools": "Prêt · {{count}} outils",
+      "failed": "Échec de connexion",
+      "requiresOAuth": "Connexion requise",
+      "oauthHint": "Connectez-vous directement dans votre application Agent pour autoriser ce serveur.",
+      "probeNow": "Tester",
+      "retry": "Réessayer",
+      "viewTools": "Outils",
+      "probeSuccessToast": "Connecté — {{count}} outil(s) disponible(s)",
+      "probeFailedToast": "La vérification de connexion a échoué. Consultez les détails."
+    },
+    "pause": {
+      "running": "Actif",
+      "paused": "En pause",
+      "pauseAction": "Mettre {{name}} en pause",
+      "resumeAction": "Reprendre {{name}}",
+      "resumeButton": "Reprendre",
+      "retainedHint": "{{count}} liaison(s) Agent et variables conservées — reprise immédiate",
+      "pausedNoBindingsHint": "En pause — réglages et variables conservés",
+      "pausedToast": "Mis en pause — {{count}} liaison(s) Agent et variables conservées",
+      "resumedToast": "Repris — {{count}} liaison(s) Agent restaurée(s)"
     }
   },
   "plugin": {

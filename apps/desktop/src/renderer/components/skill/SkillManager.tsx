@@ -130,6 +130,8 @@ export function SkillManager() {
     (state) => state.distributionStatusError,
   );
   const deployedSkillNames = useSkillStore((state) => state.deployedSkillNames);
+  const danglingSkillIds = useSkillStore((state) => state.danglingSkillIds);
+  const setSkillDangling = useSkillStore((state) => state.setSkillDangling);
   const loadDeployedStatus = useSkillStore((state) => state.loadDeployedStatus);
   const skillFilterTags = useSkillStore((state) => state.filterTags);
   const toggleSkillFilterTag = useSkillStore((state) => state.toggleFilterTag);
@@ -641,6 +643,43 @@ export function SkillManager() {
     loadSkills,
     loadDeployedStatus,
     runtimeCapabilities.skillDistribution,
+  ]);
+
+  useEffect(() => {
+    if (
+      !runtimeCapabilities.skillPlatformIntegration ||
+      typeof window.api?.skill?.getLocalPathStatus !== "function"
+    ) {
+      return;
+    }
+    const candidates = visibleSkills.filter((skill) =>
+      Boolean(skill.local_repo_path?.trim()),
+    );
+    if (candidates.length === 0) {
+      return;
+    }
+    let cancelled = false;
+    void Promise.all(
+      candidates.map(async (skill) => {
+        try {
+          const status = await window.api.skill.getLocalPathStatus(
+            skill.local_repo_path ?? "",
+          );
+          if (!cancelled && status && typeof status.exists === "boolean") {
+            setSkillDangling(skill.id, !status.exists);
+          }
+        } catch {
+          // 忽略单条本地路径探测失败，避免干扰列表渲染。
+        }
+      }),
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    runtimeCapabilities.skillPlatformIntegration,
+    setSkillDangling,
+    visibleSkills,
   ]);
 
   useEffect(() => {
@@ -1255,6 +1294,7 @@ export function SkillManager() {
           selectedSkillIds={selectedSkillIds}
           skillGalleryGridStyle={skillGalleryGridStyle}
           skillsWithStoreUpdates={skillsWithStoreUpdates}
+          danglingSkillIds={danglingSkillIds}
           t={t}
           totalPages={totalPages}
           viewMode={viewMode}

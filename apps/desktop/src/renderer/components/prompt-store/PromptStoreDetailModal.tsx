@@ -238,6 +238,7 @@ export function PromptStoreDetailModal({
                 "success",
               );
               setIsVariableModalOpen(false);
+              return true;
             } catch {
               showToast(
                 t("promptStore.detailCopyError", {
@@ -245,6 +246,7 @@ export function PromptStoreDetailModal({
                 }),
                 "error",
               );
+              return false;
             }
           }}
         />

@@ -1,6 +1,7 @@
 import { DatabaseIcon, GlobeIcon, Settings2Icon } from "lucide-react";
 import type { TFunction } from "i18next";
 import type {
+  McpInstallResolvedResult,
   McpMarketSource,
   McpMarketTemplate,
   McpMarketUpdateCheck,
@@ -69,6 +70,8 @@ interface McpStoreWorkspaceProps {
   onLoadMore: () => void;
   onRefresh: () => void;
   onSearchChange: (query: string) => void;
+  onAddressInstalled?: (result: McpInstallResolvedResult) => void | Promise<void>;
+  onOpenManualCreate?: () => void;
 }
 
 export function McpStoreWorkspace({
@@ -105,6 +108,8 @@ export function McpStoreWorkspace({
   onLoadMore,
   onRefresh,
   onSearchChange,
+  onAddressInstalled,
+  onOpenManualCreate,
 }: McpStoreWorkspaceProps) {
   return (
     <McpViewTransition viewKey="store">
@@ -160,6 +165,8 @@ export function McpStoreWorkspace({
             onInstall={onInstall}
             onCheckUpdate={onCheckUpdate}
             onUpdate={onUpdate}
+            onAddressInstalled={onAddressInstalled}
+            onOpenManualCreate={onOpenManualCreate}
           />
         </div>
       )}

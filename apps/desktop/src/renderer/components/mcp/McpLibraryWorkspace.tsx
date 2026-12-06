@@ -17,8 +17,10 @@ import {
 import type { TFunction } from "i18next";
 import type { McpTargetPreset } from "@prompthub/core";
 import type {
+  McpHandshakeProbeResult,
   McpHealthCheckResult,
   McpServerConfig,
+  McpTargetBinding,
   McpTargetStatusEntry,
 } from "@prompthub/shared/types/mcp";
 import { Select, type SelectOption } from "../ui/Select";
@@ -48,6 +50,10 @@ interface McpLibraryWorkspaceProps {
   galleryGridStyle: CSSProperties;
   hasActiveSourceFilter: boolean;
   healthChecks: McpHealthCheckResult[];
+  bindings?: McpTargetBinding[];
+  handshakeResults?: Record<string, McpHandshakeProbeResult>;
+  probingServerIds?: Record<string, boolean>;
+  pausingServerIds?: Record<string, boolean>;
   isDropTargetActive: boolean;
   isRefreshingLibrary: boolean;
   isSelectionMode: boolean;
@@ -86,12 +92,18 @@ interface McpLibraryWorkspaceProps {
   onToggleFavorite: (server: McpServerConfig) => Promise<void>;
   onToggleSelection: (serverId: string) => void;
   onToggleSelectionMode: () => void;
+  onProbeHandshake?: (serverId: string) => void | Promise<void>;
+  onTogglePaused?: (serverId: string, paused: boolean) => void | Promise<void>;
 }
 
 function McpLibraryResults({
+  bindings,
   galleryGridStyle,
+  handshakeResults,
   healthChecks,
   isSelectionMode,
+  pausingServerIds,
+  probingServerIds,
   selectedServerId,
   selectedServerIds,
   targetPresets,
@@ -99,15 +111,21 @@ function McpLibraryResults({
   viewMode,
   visibleServers,
   onDeleteServer,
+  onProbeHandshake,
   onQuickDeploy,
   onSelectServer,
   onToggleFavorite,
+  onTogglePaused,
   onToggleSelection,
 }: Pick<
   McpLibraryWorkspaceProps,
+  | "bindings"
   | "galleryGridStyle"
+  | "handshakeResults"
   | "healthChecks"
   | "isSelectionMode"
+  | "pausingServerIds"
+  | "probingServerIds"
   | "selectedServerId"
   | "selectedServerIds"
   | "targetPresets"
@@ -115,16 +133,22 @@ function McpLibraryResults({
   | "viewMode"
   | "visibleServers"
   | "onDeleteServer"
+  | "onProbeHandshake"
   | "onQuickDeploy"
   | "onSelectServer"
   | "onToggleFavorite"
+  | "onTogglePaused"
   | "onToggleSelection"
 >) {
   const list = (
     <McpServerList
       servers={visibleServers}
+      bindings={bindings}
       selectedServerId={selectedServerId}
       healthChecks={healthChecks}
+      handshakeResults={handshakeResults}
+      probingServerIds={probingServerIds}
+      pausingServerIds={pausingServerIds}
       targetPresets={targetPresets}
       targetStatus={targetStatus}
       gridStyle={galleryGridStyle}
@@ -136,6 +160,8 @@ function McpLibraryResults({
       onToggleFavorite={onToggleFavorite}
       onQuickDeploy={onQuickDeploy}
       onDelete={onDeleteServer}
+      onProbeHandshake={onProbeHandshake}
+      onTogglePaused={onTogglePaused}
     />
   );
 

@@ -17,6 +17,7 @@ function createSkillLibraryState(): Pick<
   | "filterType"
   | "filterTags"
   | "deployedSkillNames"
+  | "danglingSkillIds"
   | "skillPlatformStatuses"
   | "distributionStatusError"
   | "pendingPluginChildDeploySkillIds"
@@ -32,6 +33,7 @@ function createSkillLibraryState(): Pick<
     filterType: "all",
     filterTags: [],
     deployedSkillNames: new Set<string>(),
+    danglingSkillIds: new Set<string>(),
     skillPlatformStatuses: {},
     distributionStatusError: null,
     pendingPluginChildDeploySkillIds: [],

@@ -146,6 +146,7 @@ export function useSkillPlatform(
 ) {
   const skillId = skill?.id;
   const loadDeployedStatus = useSkillStore((state) => state.loadDeployedStatus);
+  const setSkillDangling = useSkillStore((state) => state.setSkillDangling);
   const skillPlatformOrder =
     useSettingsStore((state) => state.skillPlatformOrder) ?? [];
   const disabledPlatformIds =
@@ -219,10 +220,15 @@ export function useSkillPlatform(
     setInstallDetails(details);
     setInstallStatus(status);
     setSelectedPlatforms(new Set());
+    const hasDanglingTarget = Object.values(details).some((entry) =>
+      Boolean(entry.dangling),
+    );
+    setSkillDangling(skillId, hasDanglingTarget);
     await loadDeployedStatus({ force: true });
   }, [
     loadDeployedStatus,
     runtimeCapabilities.skillPlatformIntegration,
+    setSkillDangling,
     skillId,
   ]);
 
@@ -281,14 +287,17 @@ export function useSkillPlatform(
   }, []);
 
   const selectAllPlatforms = useCallback(() => {
+    const selectablePlatforms = availablePlatforms.filter(
+      (platform) => !installDetails[platform.id]?.dangling,
+    );
     setSelectedPlatforms((previous) =>
       selectNativeDistributionTargets(
-        availablePlatforms,
+        selectablePlatforms,
         installStatus,
         previous,
       ),
     );
-  }, [availablePlatforms, installStatus]);
+  }, [availablePlatforms, installDetails, installStatus]);
 
   const deselectAllPlatforms = useCallback(() => {
     setSelectedPlatforms(new Set());

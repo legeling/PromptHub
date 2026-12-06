@@ -38,6 +38,7 @@ interface SkillManagerLibraryContentProps {
   selectedSkillIds: Set<string>;
   skillGalleryGridStyle: React.CSSProperties;
   skillsWithStoreUpdates: Set<string>;
+  danglingSkillIds?: Set<string>;
   t: TFunction;
   totalPages: number;
   viewMode: "gallery" | "list";
@@ -55,6 +56,7 @@ type LibraryListProps = Pick<
   | "onToggleSelection"
   | "selectedSkillIds"
   | "skillsWithStoreUpdates"
+  | "danglingSkillIds"
   | "visibleSkills"
 >;
 
@@ -70,6 +72,7 @@ function SkillLibraryList(props: LibraryListProps) {
       <SkillListView
         skills={props.visibleSkills}
         skillsWithStoreUpdates={props.skillsWithStoreUpdates}
+        danglingSkillIds={props.danglingSkillIds}
         onContextMenu={props.onContextMenu}
         onDropTag={props.onAddTag}
         onQuickInstall={props.onQuickInstall}
@@ -95,6 +98,7 @@ type GalleryItemProps = Pick<
   | "onToggleSelection"
   | "selectedSkillIds"
   | "skillsWithStoreUpdates"
+  | "danglingSkillIds"
 > & { index: number; skill: Skill };
 
 function SkillGalleryItem({ index, skill, ...props }: GalleryItemProps) {
@@ -103,6 +107,7 @@ function SkillGalleryItem({ index, skill, ...props }: GalleryItemProps) {
       animationDelayMs={Math.min(index, MAX_STAGGERED_CARDS) * CARD_STAGGER_MS}
       distributedPlatforms={props.distributedPlatformsBySkillId.get(skill.id)}
       hasStoreUpdate={props.skillsWithStoreUpdates.has(skill.id)}
+      isDangling={Boolean(props.danglingSkillIds?.has(skill.id))}
       isSelected={props.selectedSkillIds.has(skill.id)}
       isSelectionMode={props.isSelectionMode}
       onDelete={(selected) =>
@@ -136,6 +141,7 @@ type GalleryProps = Pick<
   | "selectedSkillIds"
   | "skillGalleryGridStyle"
   | "skillsWithStoreUpdates"
+  | "danglingSkillIds"
   | "visibleSkills"
 >;
 

@@ -1,0 +1,153 @@
+.wrapper {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  min-width: 0;
+}
+
+.row {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3125rem;
+  border-radius: 9999px;
+  padding: 0.1875rem 0.5625rem;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+.unchecked {
+  background: var(--muted);
+  color: var(--muted-foreground);
+}
+
+.probing {
+  background: rgba(59, 130, 246, 0.12);
+  color: #1d4ed8;
+}
+
+:global(.dark) .probing {
+  background: rgba(59, 130, 246, 0.2);
+  color: #93c5fd;
+}
+
+.healthy {
+  background: rgba(16, 185, 129, 0.12);
+  color: #047857;
+}
+
+:global(.dark) .healthy {
+  background: rgba(16, 185, 129, 0.2);
+  color: #6ee7b7;
+}
+
+.oauth {
+  background: rgba(245, 158, 11, 0.16);
+  color: #92400e;
+  border: 1px solid rgba(245, 158, 11, 0.35);
+}
+
+:global(.dark) .oauth {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fcd34d;
+  border-color: rgba(245, 158, 11, 0.4);
+}
+
+.failed {
+  background: color-mix(in srgb, var(--destructive) 12%, transparent);
+  color: var(--destructive);
+}
+
+.dot {
+  width: 0.4375rem;
+  height: 0.4375rem;
+  border-radius: 9999px;
+  background: currentColor;
+  opacity: 0.65;
+}
+
+.duration {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.6875rem;
+  color: var(--muted-foreground);
+}
+
+.actionButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  border-radius: 0.5rem;
+  border: 1px solid var(--border);
+  background: var(--background);
+  color: var(--foreground);
+  padding: 0.1875rem 0.5rem;
+  font-size: 0.6875rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.actionButton:hover:not(:disabled) {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.actionButton:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.reasonText {
+  font-size: 0.75rem;
+  line-height: 1.4;
+  color: var(--destructive);
+  word-break: break-word;
+}
+
+.oauthHint {
+  font-size: 0.75rem;
+  line-height: 1.45;
+  color: #92400e;
+}
+
+:global(.dark) .oauthHint {
+  color: #fcd34d;
+}
+
+.toolsList {
+  margin-top: 0.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  border-radius: 0.75rem;
+  border: 1px solid var(--border);
+  background: var(--background);
+  padding: 0.625rem 0.75rem;
+  max-height: 14rem;
+  overflow-y: auto;
+}
+
+.toolItem {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  font-size: 0.75rem;
+}
+
+.toolName {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.toolDesc {
+  font-size: 0.6875rem;
+  color: var(--muted-foreground);
+}

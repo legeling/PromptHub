@@ -49,7 +49,10 @@ import {
 import { scheduleAllSaveSync } from "../../services/webdav-save-sync";
 import { useSkillPlatform } from "./use-skill-platform";
 import { SkillVersionHistoryModal } from "./SkillVersionHistoryModal";
-import type { SkillSafetyReport } from "@prompthub/shared/types";
+import type {
+  SkillSafetyReport,
+  SkillSameNameConflictInfo,
+} from "@prompthub/shared/types";
 import { type ProjectDeployedSkillTarget } from "../../services/project-skill-targets";
 import { getRuntimeCapabilities } from "../../runtime";
 import { copyTextToClipboard } from "../../utils/clipboard";
@@ -61,6 +64,11 @@ import {
   useSkillProjectDistribution,
 } from "./useSkillProjectDistribution";
 import { SkillSafetyReportModal } from "./SkillSafetyReportModal";
+import {
+  SkillDanglingBanner,
+  type SkillDanglingTargetSummary,
+} from "./SkillDanglingBanner";
+import { SkillSameNameConflictDialog } from "./SkillSameNameConflictDialog";
 import { SkillDetailHeader } from "./SkillDetailHeader";
 import { SkillDetailTabs } from "./SkillDetailTabs";
 import { SkillDetailContent } from "./SkillDetailContent";
@@ -259,6 +267,9 @@ export function SkillFullDetailPage({
   const deleteInFlightRef = useRef(false);
   const platformInstallInFlightRef = useRef(false);
   const [isRetranslatePromptOpen, setIsRetranslatePromptOpen] = useState(false);
+  const [activeSameNameConflicts, setActiveSameNameConflicts] = useState<
+    SkillSameNameConflictInfo[]
+  >([]);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -582,11 +593,50 @@ export function SkillFullDetailPage({
     installDetails: skillMdInstallDetails = {},
     installStatus: skillMdInstallStatus,
     isBatchInstalling,
+    refreshInstallStatus,
     selectedPlatforms,
     selectAllPlatforms,
     togglePlatformSelection,
     uninstalledPlatforms,
   } = useSkillPlatform(selectedSkill, installMode);
+
+  const danglingTargets = useMemo<SkillDanglingTargetSummary[]>(() => {
+    const list: SkillDanglingTargetSummary[] = [];
+    for (const [platformId, status] of Object.entries(skillMdInstallDetails)) {
+      if (!status.dangling) {
+        continue;
+      }
+      const platform = availablePlatforms.find(
+        (entry) => entry.id === platformId,
+      );
+      list.push({
+        platformId,
+        platformName: platform?.name ?? platformId,
+        reason: status.danglingReason,
+      });
+    }
+    return list;
+  }, [availablePlatforms, skillMdInstallDetails]);
+
+  const allSameNameConflicts = useMemo<SkillSameNameConflictInfo[]>(() => {
+    const conflicts: SkillSameNameConflictInfo[] = [];
+    for (const status of Object.values(skillMdInstallDetails)) {
+      if (status.sameNameConflict) {
+        conflicts.push(status.sameNameConflict);
+      }
+    }
+    return conflicts;
+  }, [skillMdInstallDetails]);
+
+  const openConflictDialog = useCallback(
+    (focusedConflict: SkillSameNameConflictInfo) => {
+      const others = allSameNameConflicts.filter(
+        (item) => item.platformId !== focusedConflict.platformId,
+      );
+      setActiveSameNameConflicts([focusedConflict, ...others]);
+    },
+    [allSameNameConflicts],
+  );
 
   const batchInstall = async (redistribute = false) => {
     if (platformInstallInFlightRef.current) {
@@ -636,6 +686,15 @@ export function SkillFullDetailPage({
       // saw e.g. "2/3" in the toast but had no idea which platform failed
       // or why. See #93.
       if (result.failures.length > 0) {
+        const failedPlatformIds = new Set(
+          result.failures.map((failure) => failure.platformId),
+        );
+        const matchedConflicts = allSameNameConflicts.filter((conflict) =>
+          failedPlatformIds.has(conflict.platformId),
+        );
+        if (matchedConflicts.length > 0) {
+          setActiveSameNameConflicts(matchedConflicts);
+        }
         const details = result.failures
           .map((failure) => {
             const platform = availablePlatforms.find(
@@ -1038,6 +1097,23 @@ export function SkillFullDetailPage({
           else requestLeaveFileEditing(() => setActiveTab(tab));
         }}
       />
+      {!isExternalDetail && danglingTargets.length > 0 && (
+        <SkillDanglingBanner
+          skillId={selectedSkill.id}
+          skillName={selectedSkill.name}
+          danglingTargets={danglingTargets}
+          onCleaned={async (cleanupResult) => {
+            await refreshInstallStatus();
+            await loadSkills();
+            showToast(
+              t("skill.dangling.cleanedToast", {
+                count: cleanupResult.cleanedPlatformIds.length,
+              }),
+              "success",
+            );
+          }}
+        />
+      )}
       <SkillDetailContent
         activeTab={activeTab}
         agentActions={agentActions}
@@ -1084,6 +1160,7 @@ export function SkillFullDetailPage({
           skillMdInstallStatus,
           installDetails: skillMdInstallDetails,
           onRedistribute: () => void batchInstall(true),
+          onResolveConflict: openConflictDialog,
           t,
           togglePlatformSelection,
           getProjectDeployTargets,
@@ -1370,6 +1447,23 @@ export function SkillFullDetailPage({
           </div>
         </div>
       </Modal>
+
+      <SkillSameNameConflictDialog
+        isOpen={activeSameNameConflicts.length > 0}
+        conflicts={activeSameNameConflicts}
+        onClose={() => {
+          setActiveSameNameConflicts([]);
+        }}
+        onResolved={async (results) => {
+          await refreshInstallStatus();
+          showToast(
+            t("skill.sameNameConflict.resolvedToast", {
+              count: results.length,
+            }),
+            "success",
+          );
+        }}
+      />
 
       <SkillSafetyReportModal
         isOpen={isSafetyModalOpen}

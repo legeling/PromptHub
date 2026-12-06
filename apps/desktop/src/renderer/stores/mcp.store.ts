@@ -8,6 +8,7 @@ import type {
   McpCreateFromSourceRequest,
   McpCreateFromSourceResult,
   McpEnvImportResult,
+  McpHandshakeProbeResult,
   McpHealthCheckResult,
   McpApplyResult,
   McpApplyTarget,
@@ -20,6 +21,7 @@ import type {
   McpRemoveTargetNames,
   McpServerConfig,
   McpServerDraft,
+  McpSetPausedResult,
   McpTargetKind,
   McpTargetSyncApplyResult,
   McpTargetSyncCheck,
@@ -64,6 +66,9 @@ interface McpState {
   deployablePlatformIds: string[];
   targetStatus: McpTargetStatusEntry[];
   healthChecks: McpHealthCheckResult[];
+  handshakeResults: Record<string, McpHandshakeProbeResult>;
+  probingServerIds: Record<string, boolean>;
+  pausingServerIds: Record<string, boolean>;
   targetSyncChecks: McpTargetSyncCheck[];
   lastTargetSyncResult: McpTargetSyncApplyResult | null;
   selectedServerId: string | null;
@@ -137,6 +142,12 @@ interface McpState {
   ) => Promise<McpEnvImportResult>;
   checkServer: (identifier: string) => Promise<McpHealthCheckResult>;
   checkAllServers: () => Promise<McpHealthCheckResult[]>;
+  probeHandshake: (serverId: string) => Promise<McpHandshakeProbeResult>;
+  recordHandshakeResult: (result: McpHandshakeProbeResult) => void;
+  setServerPaused: (
+    serverId: string,
+    paused: boolean,
+  ) => Promise<McpSetPausedResult>;
   checkTargetSync: (
     identifier: string,
     options?: McpTargetSyncOptions,
@@ -270,6 +281,7 @@ async function loadMcpWorkspaceSnapshot(library: McpLibraryFile): Promise<{
 
 let mcpTargetInventoryInFlight: Promise<void> | null = null;
 const loadMcpResources = createResourceRequest();
+const handshakeRequestSeqByServerId = new Map<string, number>();
 
 function toRegisteredMcpMarketSources(
   sources: CustomStoreSource[],
@@ -350,6 +362,9 @@ export const useMcpStore = create<McpState>()(
       deployablePlatformIds: [],
       targetStatus: [],
       healthChecks: [],
+      handshakeResults: {},
+      probingServerIds: {},
+      pausingServerIds: {},
       targetSyncChecks: [],
       lastTargetSyncResult: null,
       selectedServerId: null,
@@ -897,6 +912,113 @@ export const useMcpStore = create<McpState>()(
         const healthChecks = await window.api.mcp.checkAllServers();
         set({ healthChecks });
         return healthChecks;
+      },
+
+      recordHandshakeResult: (result) => {
+        set((state) => ({
+          handshakeResults: {
+            ...state.handshakeResults,
+            [result.serverId]: result,
+          },
+        }));
+      },
+
+      probeHandshake: async (serverId) => {
+        const nextSeq = (handshakeRequestSeqByServerId.get(serverId) ?? 0) + 1;
+        handshakeRequestSeqByServerId.set(serverId, nextSeq);
+        set((state) => ({
+          probingServerIds: {
+            ...state.probingServerIds,
+            [serverId]: true,
+          },
+        }));
+        try {
+          const result = await window.api.mcp.probeHandshake(serverId);
+          if (handshakeRequestSeqByServerId.get(serverId) === nextSeq) {
+            set((state) => ({
+              handshakeResults: {
+                ...state.handshakeResults,
+                [serverId]: result,
+              },
+              probingServerIds: {
+                ...state.probingServerIds,
+                [serverId]: false,
+              },
+            }));
+          }
+          return result;
+        } catch (error) {
+          if (handshakeRequestSeqByServerId.get(serverId) === nextSeq) {
+            const errorMessage = getErrorMessage(error);
+            const existingServer = get().library?.servers.find(
+              (item) => item.id === serverId,
+            );
+            set((state) => ({
+              handshakeResults: {
+                ...state.handshakeResults,
+                [serverId]: {
+                  serverId,
+                  serverName: existingServer?.name ?? serverId,
+                  status: "failed",
+                  tools: [],
+                  toolCount: 0,
+                  durationMs: 0,
+                  checkedAt: new Date().toISOString(),
+                  requiresOAuth: false,
+                  errorReason: errorMessage,
+                },
+              },
+              probingServerIds: {
+                ...state.probingServerIds,
+                [serverId]: false,
+              },
+            }));
+          }
+          throw error;
+        }
+      },
+
+      setServerPaused: async (serverId, paused) => {
+        if (get().pausingServerIds[serverId]) {
+          throw new Error("Pause state update is already in progress");
+        }
+        set((state) => ({
+          pausingServerIds: {
+            ...state.pausingServerIds,
+            [serverId]: true,
+          },
+        }));
+        try {
+          const result = await window.api.mcp.setPaused(serverId, paused);
+          set((state) => {
+            if (!state.library) {
+              return {};
+            }
+            const nextServers = state.library.servers.map((server) => {
+              if (server.id === serverId) {
+                return result.server;
+              }
+              return server;
+            });
+            return {
+              library: {
+                ...state.library,
+                servers: nextServers,
+              },
+            };
+          });
+          await get()
+            .refreshTargetStatus()
+            .catch(() => undefined);
+          return result;
+        } finally {
+          set((state) => ({
+            pausingServerIds: {
+              ...state.pausingServerIds,
+              [serverId]: false,
+            },
+          }));
+        }
       },
 
       checkTargetSync: async (identifier, options) => {

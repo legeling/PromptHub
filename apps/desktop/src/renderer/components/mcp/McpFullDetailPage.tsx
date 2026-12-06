@@ -29,6 +29,7 @@ import {
 } from "lucide-react";
 import type {
   McpEnvImportResult,
+  McpHandshakeProbeResult,
   McpHealthCheckResult,
   McpServerConfig,
   McpServerDraft,
@@ -46,17 +47,27 @@ import { DETAIL_PAGE_CONTENT_CLASS } from "../layout/detailPageLayout";
 import { Textarea } from "../ui";
 import { McpServerForm } from "./McpServerForm";
 import { McpJsonEditor } from "./McpJsonEditor";
+import { McpHandshakeBadge } from "./McpHandshakeBadge";
+import { McpPauseToggle } from "./McpPauseToggle";
+import pauseStyles from "./McpPauseToggle.module.css";
+import { resolveHandshakeStatus } from "./mcp-address-utils";
 import { buildMcpEditableJson } from "@prompthub/shared/utils/mcp-json-editor";
 
 type McpDetailTab = "preview" | "code" | "files";
 
 interface McpFullDetailPageProps {
   distributedTargetCount: number;
+  retainedBindingCount?: number;
   platformPanel: ReactNode;
   server: McpServerConfig;
   healthCheck?: McpHealthCheckResult;
+  handshakeResult?: McpHandshakeProbeResult;
+  isProbingHandshake?: boolean;
+  isPausingServer?: boolean;
   onBack: () => void;
   onCheckServer: (serverId: string) => Promise<McpHealthCheckResult>;
+  onProbeHandshake?: (serverId: string) => void | Promise<void>;
+  onTogglePaused?: (serverId: string, paused: boolean) => void | Promise<void>;
   onDelete: (serverId: string) => Promise<void>;
   onImportEnv: (
     serverId: string,
@@ -242,19 +253,6 @@ function DetailItem({
   );
 }
 
-function getHealthBadgeClass(status?: McpHealthCheckResult["status"]): string {
-  if (status === "ok") {
-    return "bg-emerald-500/10 text-emerald-600";
-  }
-  if (status === "warning") {
-    return "bg-amber-500/10 text-amber-600";
-  }
-  if (status === "error") {
-    return "bg-destructive/10 text-destructive";
-  }
-  return "bg-muted text-muted-foreground";
-}
-
 /**
  * Full-width MCP detail page that mirrors SkillFullDetailPage's visual shell:
  * sticky header, icon/action strip, tab row, preview/source areas, and the
@@ -262,11 +260,17 @@ function getHealthBadgeClass(status?: McpHealthCheckResult["status"]): string {
  */
 export function McpFullDetailPage({
   distributedTargetCount,
+  retainedBindingCount,
   healthCheck,
+  handshakeResult,
+  isProbingHandshake = false,
+  isPausingServer = false,
   platformPanel,
   server,
   onBack,
   onCheckServer,
+  onProbeHandshake,
+  onTogglePaused,
   onDelete,
   onImportEnv,
   onSave,
@@ -330,6 +334,13 @@ export function McpFullDetailPage({
     [healthCheck?.issues],
   );
   const displayName = server.displayName || server.name;
+  const isPaused = Boolean(server.paused);
+  const effectiveRetainedBindingCount =
+    retainedBindingCount ?? distributedTargetCount;
+  const handshakeStatus = resolveHandshakeStatus(
+    isProbingHandshake,
+    handshakeResult,
+  );
   const targetSyncSummary = useMemo(
     () => summarizeTargetSyncChecks(targetSyncChecks),
     [targetSyncChecks],
@@ -498,19 +509,48 @@ export function McpFullDetailPage({
                     })
                   : t("mcp.notDistributed", "Not distributed")}
               </span>
-              <span
-                className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${getHealthBadgeClass(
-                  healthCheck?.status,
-                )}`}
-              >
-                {healthCheck?.status
-                  ? t(`mcp.health.${healthCheck.status}`, healthCheck.status)
-                  : t("mcp.health.unchecked", "Unchecked")}
-              </span>
+              <McpHandshakeBadge
+                serverId={server.id}
+                status={handshakeStatus}
+                result={handshakeResult}
+                compact
+                disabled={isPaused}
+                onProbe={onProbeHandshake}
+              />
             </div>
           </div>
         </div>
         <div className="flex items-center gap-2">
+          {onTogglePaused && (
+            <McpPauseToggle
+              serverId={server.id}
+              serverName={displayName}
+              paused={isPaused}
+              isUpdating={isPausingServer}
+              onToggle={onTogglePaused}
+            />
+          )}
+          {onProbeHandshake && (
+            <button
+              type="button"
+              disabled={isProbingHandshake || isPaused}
+              onClick={() => {
+                void onProbeHandshake(server.id);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-2 text-sm hover:bg-accent disabled:opacity-50"
+            >
+              {isProbingHandshake && (
+                <Loader2Icon
+                  aria-hidden="true"
+                  className="h-4 w-4 animate-spin"
+                />
+              )}
+              {!isProbingHandshake && (
+                <RefreshCwIcon aria-hidden="true" className="h-4 w-4" />
+              )}
+              {t("mcp.handshake.probeNow")}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setIsHistoryOpen(true)}
@@ -551,6 +591,33 @@ export function McpFullDetailPage({
         </div>
       </div>
 
+      {isPaused && (
+        <div
+          data-testid="mcp-detail-paused-banner"
+          className={pauseStyles.pausedBanner}
+        >
+          <span>
+            {effectiveRetainedBindingCount > 0 &&
+              t("mcp.pause.retainedHint", {
+                count: effectiveRetainedBindingCount,
+              })}
+            {effectiveRetainedBindingCount === 0 &&
+              t("mcp.pause.pausedNoBindingsHint")}
+          </span>
+          {onTogglePaused && (
+            <button
+              type="button"
+              disabled={isPausingServer}
+              onClick={() => {
+                void onTogglePaused(server.id, false);
+              }}
+              className="rounded-lg border border-amber-500/40 bg-background/80 px-3 py-1 text-xs font-medium text-foreground hover:bg-background disabled:opacity-50"
+            >
+              {t("mcp.pause.resumeButton")}
+            </button>
+          )}
+        </div>
+      )}
       {saveError && (
         <p role="alert" className="px-6 py-2 text-sm text-destructive">
           {t("mcp.saveFailed")}
@@ -644,6 +711,24 @@ export function McpFullDetailPage({
                         </span>
                       ))}
                     </div>
+                  </div>
+                </section>
+
+                <section className="shrink-0 space-y-4">
+                  <div className="flex items-center justify-between gap-3">
+                    <h3 className="text-xs font-bold text-muted-foreground uppercase tracking-[0.2em] flex items-center gap-2">
+                      {t("mcp.handshake.sectionTitle")}
+                    </h3>
+                  </div>
+                  <div className="app-wallpaper-panel rounded-2xl border border-border p-4">
+                    <McpHandshakeBadge
+                      serverId={server.id}
+                      status={handshakeStatus}
+                      result={handshakeResult}
+                      compact={false}
+                      disabled={isPaused}
+                      onProbe={onProbeHandshake}
+                    />
                   </div>
                 </section>
 

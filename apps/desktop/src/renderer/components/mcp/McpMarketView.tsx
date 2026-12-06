@@ -18,12 +18,14 @@ import {
 } from "lucide-react";
 import type { FormEvent, MutableRefObject, UIEvent } from "react";
 import type {
+  McpInstallResolvedResult,
   McpMarketSource,
   McpMarketTemplate,
   McpMarketUpdateCheck,
   McpMarketUpdateResult,
   McpServerConfig,
 } from "@prompthub/shared/types/mcp";
+import { McpAddressInstallCard } from "./McpAddressInstallCard";
 import { McpMarketDetailModal } from "./McpMarketDetailModal";
 import {
   MarketTrustBadge,
@@ -73,6 +75,8 @@ interface McpMarketViewProps {
   onLoadMore?: () => void;
   onRefresh?: () => void;
   onSearchChange?: (query: string) => void;
+  onAddressInstalled?: (result: McpInstallResolvedResult) => void | Promise<void>;
+  onOpenManualCreate?: () => void;
 }
 
 function matchesTemplateSearch(
@@ -127,6 +131,8 @@ export function McpMarketView({
   onLoadMore,
   onRefresh,
   onSearchChange,
+  onAddressInstalled,
+  onOpenManualCreate,
 }: McpMarketViewProps) {
   const { t } = useTranslation();
   const [selectedTemplate, setSelectedTemplate] =
@@ -417,12 +423,15 @@ export function McpMarketView({
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          <form onSubmit={submitSearch} className="relative w-64 max-w-[32vw]">
+          <form onSubmit={submitSearch} className="relative w-80 max-w-[38vw]">
             <SearchIcon className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
             <input
               value={searchDraft}
               onChange={(event) => setSearchDraft(event.target.value)}
-              placeholder={t("mcp.searchStore", "Search MCP servers...")}
+              placeholder={t(
+                "mcp.addressInstall.searchPlaceholder",
+                "Search MCP or paste GitHub / PyPI / npm URL",
+              )}
               aria-label={t("mcp.searchStore", "Search MCP servers...")}
               className="h-9 w-full rounded-xl border border-border bg-background/60 pl-9 pr-9 text-sm outline-none transition focus:border-primary/50 focus:ring-2 focus:ring-primary/10"
             />
@@ -453,6 +462,14 @@ export function McpMarketView({
           </button>
         </div>
       </div>
+
+      <McpAddressInstallCard
+        input={searchDraft}
+        onInstalled={async (result) => {
+          await onAddressInstalled?.(result);
+        }}
+        onOpenManualCreate={onOpenManualCreate}
+      />
 
       <div
         ref={scrollContainerRef}

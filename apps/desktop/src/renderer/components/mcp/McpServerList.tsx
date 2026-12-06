@@ -10,21 +10,34 @@ import {
   TrashIcon,
 } from "lucide-react";
 import type {
+  McpHandshakeProbeResult,
   McpHealthCheckResult,
   McpServerConfig,
+  McpTargetBinding,
   McpTargetStatusEntry,
 } from "@prompthub/shared/types/mcp";
 import type { McpTargetPreset } from "@prompthub/core";
 import { PlatformIcon } from "../ui/PlatformIcon";
 import { getDistributedPresets } from "./mcp-form-utils";
 import { AUTO_GALLERY_GRID_STYLE } from "../ui/gallery-layout";
+import { McpHandshakeBadge } from "./McpHandshakeBadge";
+import { McpPauseToggle } from "./McpPauseToggle";
+import pauseStyles from "./McpPauseToggle.module.css";
+import {
+  resolveHandshakeStatus,
+  resolveRetainedMcpPresets,
+} from "./mcp-address-utils";
 
 export type McpServerViewMode = "gallery" | "list";
 
 interface McpServerListProps {
   servers: McpServerConfig[];
+  bindings?: McpTargetBinding[];
   selectedServerId: string | null;
   healthChecks?: McpHealthCheckResult[];
+  handshakeResults?: Record<string, McpHandshakeProbeResult>;
+  probingServerIds?: Record<string, boolean>;
+  pausingServerIds?: Record<string, boolean>;
   targetPresets: McpTargetPreset[];
   targetStatus: McpTargetStatusEntry[];
   gridStyle?: CSSProperties;
@@ -36,13 +49,19 @@ interface McpServerListProps {
   onToggleFavorite?: (server: McpServerConfig) => void | Promise<void>;
   onQuickDeploy?: (server: McpServerConfig) => void;
   onDelete?: (server: McpServerConfig) => void;
+  onProbeHandshake?: (serverId: string) => void | Promise<void>;
+  onTogglePaused?: (serverId: string, paused: boolean) => void | Promise<void>;
 }
 
 interface McpServerItemProps {
   server: McpServerConfig;
   selectedServerId: string | null;
   healthCheck?: McpHealthCheckResult;
+  handshakeResult?: McpHandshakeProbeResult;
+  isProbing?: boolean;
+  isPausing?: boolean;
   distributedPresets: McpTargetPreset[];
+  retainedPresets: McpTargetPreset[];
   distributionKnown?: boolean;
   targetPresets: McpTargetPreset[];
   isFirstRow?: boolean;
@@ -53,6 +72,8 @@ interface McpServerItemProps {
   onToggleFavorite?: (server: McpServerConfig) => void | Promise<void>;
   onQuickDeploy?: (server: McpServerConfig) => void;
   onDelete?: (server: McpServerConfig) => void;
+  onProbeHandshake?: (serverId: string) => void | Promise<void>;
+  onTogglePaused?: (serverId: string, paused: boolean) => void | Promise<void>;
 }
 
 function getSourceBadgeLabel(
@@ -81,19 +102,6 @@ function getRuntimeSummary(server: McpServerConfig): string {
     return server.url || server.transport;
   }
   return [server.command, ...(server.args ?? [])].filter(Boolean).join(" ");
-}
-
-function getHealthBadgeClass(status?: McpHealthCheckResult["status"]): string {
-  if (status === "ok") {
-    return "bg-emerald-500/10 text-emerald-600";
-  }
-  if (status === "warning") {
-    return "bg-amber-500/10 text-amber-600";
-  }
-  if (status === "error") {
-    return "bg-destructive/10 text-destructive";
-  }
-  return "bg-muted text-muted-foreground";
 }
 
 function buildLabels(
@@ -129,23 +137,43 @@ function ServerIconBlock({ server }: { server: McpServerConfig }) {
 
 function DistributionIndicators({
   distributedPresets,
+  retainedPresets = distributedPresets,
+  isPaused = false,
   distributionKnown = true,
   className = "",
   testId,
 }: {
   distributedPresets: McpTargetPreset[];
+  retainedPresets?: McpTargetPreset[];
+  isPaused?: boolean;
   distributionKnown?: boolean;
   className?: string;
   testId?: string;
 }) {
   const { t } = useTranslation();
+  let visiblePresets = distributedPresets;
+  if (isPaused) {
+    visiblePresets = retainedPresets;
+  }
+  let iconsClassName = "";
+  if (isPaused) {
+    iconsClassName = pauseStyles.pausedIcons;
+  }
+  let containerTitle: string | undefined;
+  if (isPaused && visiblePresets.length > 0) {
+    containerTitle = t("mcp.pause.retainedHint", {
+      count: visiblePresets.length,
+    });
+  }
+
   return (
     <div
       data-testid={testId}
-      className={`flex min-h-8 items-center gap-1.5 ${className}`}
+      title={containerTitle}
+      className={`flex min-h-8 items-center gap-1.5 ${iconsClassName} ${className}`.trim()}
     >
-      {distributedPresets.length > 0 ? (
-        distributedPresets
+      {visiblePresets.length > 0 &&
+        visiblePresets
           .slice(0, 3)
           .map((preset) => (
             <PlatformIcon
@@ -154,21 +182,18 @@ function DistributionIndicators({
               size={18}
               title={preset.label}
             />
-          ))
-      ) : (
+          ))}
+      {visiblePresets.length === 0 && (
         <span className="rounded-full bg-muted px-2 py-1 text-[10px] font-medium text-muted-foreground">
-          {t(
-            distributionKnown
-              ? "mcp.notDistributed"
-              : "resourceLibrary.statusUnknown",
-          )}
+          {distributionKnown && t("mcp.notDistributed")}
+          {!distributionKnown && t("resourceLibrary.statusUnknown")}
         </span>
       )}
-      {distributedPresets.length > 3 ? (
+      {visiblePresets.length > 3 && (
         <span className="text-[10px] text-muted-foreground">
-          +{distributedPresets.length - 3}
+          +{visiblePresets.length - 3}
         </span>
-      ) : null}
+      )}
     </div>
   );
 }
@@ -220,37 +245,31 @@ function ListDistributionIndicators({
 
 function MetadataBadges({
   server,
-  healthCheck,
+  handshakeResult,
+  isProbing = false,
+  onProbeHandshake,
 }: {
   server: McpServerConfig;
-  healthCheck?: McpHealthCheckResult;
+  handshakeResult?: McpHandshakeProbeResult;
+  isProbing?: boolean;
+  onProbeHandshake?: (serverId: string) => void | Promise<void>;
 }) {
   const { t } = useTranslation();
+  const handshakeStatus = resolveHandshakeStatus(isProbing, handshakeResult);
+
   return (
-    <div className="mb-3 flex flex-wrap gap-1.5">
+    <div className="mb-3 flex flex-wrap items-center gap-1.5">
       <span className="rounded-full bg-primary/10 px-2 py-1 text-[10px] font-medium text-primary">
         {getSourceBadgeLabel(server, t)}
       </span>
-      <span
-        className={`rounded-full px-2 py-1 text-[10px] font-medium ${
-          server.enabled
-            ? "bg-emerald-500/10 text-emerald-600"
-            : "bg-muted text-muted-foreground"
-        }`}
-      >
-        {server.enabled
-          ? t("common.enabled", "Enabled")
-          : t("common.disabled", "Disabled")}
-      </span>
-      <span
-        className={`rounded-full px-2 py-1 text-[10px] font-medium ${getHealthBadgeClass(
-          healthCheck?.status,
-        )}`}
-      >
-        {healthCheck?.status
-          ? t(`mcp.health.${healthCheck.status}`, healthCheck.status)
-          : t("mcp.health.unchecked", "Unchecked")}
-      </span>
+      <McpHandshakeBadge
+        serverId={server.id}
+        status={handshakeStatus}
+        result={handshakeResult}
+        compact
+        disabled={Boolean(server.paused)}
+        onProbe={onProbeHandshake}
+      />
     </div>
   );
 }
@@ -333,8 +352,11 @@ function McpServerCard({
   distributionKnown = true,
   server,
   selectedServerId,
-  healthCheck,
+  handshakeResult,
+  isProbing = false,
+  isPausing = false,
   distributedPresets,
+  retainedPresets,
   selectionMode,
   selectedServerIds,
   onSelect,
@@ -342,12 +364,30 @@ function McpServerCard({
   onToggleFavorite,
   onQuickDeploy,
   onDelete,
+  onProbeHandshake,
+  onTogglePaused,
 }: McpServerItemProps) {
   const { t } = useTranslation();
   const isActive = selectedServerId === server.id;
   const isChecked = selectedServerIds.has(server.id);
+  const isPaused = Boolean(server.paused);
   const { displayName, selectionLabel, primaryLabel, favoriteLabel } =
     buildLabels(server, selectionMode, isChecked, t);
+
+  let pausedCardClass = "";
+  if (isPaused) {
+    pausedCardClass = pauseStyles.pausedCard;
+  }
+
+  let selectedState = isActive;
+  if (selectionMode) {
+    selectedState = isChecked;
+  }
+
+  let listIconsClass = "";
+  if (isPaused) {
+    listIconsClass = pauseStyles.pausedIcons;
+  }
 
   const handlePrimaryAction = () => {
     if (selectionMode) {
@@ -370,16 +410,18 @@ function McpServerCard({
   return (
     <ResourceLibraryItem
       data-testid={`mcp-server-card-${server.id}`}
+      data-paused={isPaused}
       role="button"
       tabIndex={0}
       aria-label={primaryLabel}
-      aria-pressed={selectionMode ? isChecked : isActive}
+      aria-pressed={selectedState}
       onClick={handlePrimaryAction}
       onKeyDown={handleKeyDown}
       view="gallery"
-      selected={selectionMode ? isChecked : isActive}
+      selected={selectedState}
+      className={pausedCardClass}
     >
-      {selectionMode ? (
+      {selectionMode && (
         <button
           type="button"
           aria-pressed={isChecked}
@@ -395,27 +437,40 @@ function McpServerCard({
           }`}
           title={selectionLabel}
         >
-          {isChecked ? (
+          {isChecked && (
             <CheckSquareIcon aria-hidden="true" className="w-4 h-4" />
-          ) : (
-            <SquareIcon aria-hidden="true" className="w-4 h-4" />
           )}
+          {!isChecked && <SquareIcon aria-hidden="true" className="w-4 h-4" />}
         </button>
-      ) : null}
+      )}
 
       <div className="flex items-start justify-between gap-3 mb-4">
         <ServerIconBlock server={server} />
-        {!selectionMode ? (
+        {!selectionMode && (
           <div
             data-testid="mcp-card-header-meta"
             className="flex min-w-0 flex-1 flex-col items-end gap-2"
           >
-            <DistributionIndicators
-              distributionKnown={distributionKnown}
-              distributedPresets={distributedPresets}
-              testId="mcp-distributed-targets"
-              className="max-w-full flex-nowrap justify-end"
-            />
+            <div className="flex max-w-full items-center justify-end gap-2">
+              {onTogglePaused && (
+                <McpPauseToggle
+                  serverId={server.id}
+                  serverName={displayName}
+                  paused={isPaused}
+                  isUpdating={isPausing}
+                  compact
+                  onToggle={onTogglePaused}
+                />
+              )}
+              <DistributionIndicators
+                distributionKnown={distributionKnown}
+                distributedPresets={distributedPresets}
+                retainedPresets={retainedPresets}
+                isPaused={isPaused}
+                testId="mcp-distributed-targets"
+                className="max-w-full flex-nowrap justify-end"
+              />
+            </div>
             <ServerActions
               server={server}
               favoriteLabel={favoriteLabel}
@@ -425,7 +480,7 @@ function McpServerCard({
               variant="card"
             />
           </div>
-        ) : null}
+        )}
       </div>
 
       <h3
@@ -438,7 +493,25 @@ function McpServerCard({
         {server.description ||
           t("mcp.defaultDescription", "MCP server configuration")}
       </p>
-      <MetadataBadges server={server} healthCheck={healthCheck} />
+      <MetadataBadges
+        server={server}
+        handshakeResult={handshakeResult}
+        isProbing={isProbing}
+        onProbeHandshake={onProbeHandshake}
+      />
+      {isPaused && (
+        <div
+          data-testid={`mcp-paused-hint-${server.id}`}
+          className={`${pauseStyles.retainedHint} mb-3`}
+        >
+          {retainedPresets.length > 0 &&
+            t("mcp.pause.retainedHint", {
+              count: retainedPresets.length,
+            })}
+          {retainedPresets.length === 0 &&
+            t("mcp.pause.pausedNoBindingsHint")}
+        </div>
+      )}
       <div className="flex flex-wrap gap-1.5">
         <span className="rounded-full bg-muted px-2 py-1 font-mono text-[10px] font-medium text-muted-foreground">
           {server.transport}
@@ -459,10 +532,12 @@ function McpServerCard({
 function McpServerRow({
   server,
   selectedServerId,
-  healthCheck,
+  handshakeResult,
+  isProbing = false,
+  isPausing = false,
   distributedPresets,
+  retainedPresets,
   targetPresets,
-  isFirstRow = false,
   selectionMode,
   selectedServerIds,
   onSelect,
@@ -470,13 +545,37 @@ function McpServerRow({
   onToggleFavorite,
   onQuickDeploy,
   onDelete,
+  onProbeHandshake,
+  onTogglePaused,
 }: McpServerItemProps) {
   const { t } = useTranslation();
   const isActive = selectedServerId === server.id;
   const isChecked = selectedServerIds.has(server.id);
+  const isPaused = Boolean(server.paused);
   const { displayName, selectionLabel, primaryLabel, favoriteLabel } =
     buildLabels(server, selectionMode, isChecked, t);
   const runtimeSummary = getRuntimeSummary(server);
+  const handshakeStatus = resolveHandshakeStatus(isProbing, handshakeResult);
+
+  let pausedRowClass = "";
+  if (isPaused) {
+    pausedRowClass = pauseStyles.pausedCard;
+  }
+
+  let selectedState = isActive;
+  if (selectionMode) {
+    selectedState = isChecked;
+  }
+
+  let indicatorPresets = distributedPresets;
+  if (isPaused) {
+    indicatorPresets = retainedPresets;
+  }
+
+  let listIconsClass = "";
+  if (isPaused) {
+    listIconsClass = pauseStyles.pausedIcons;
+  }
 
   const handlePrimaryAction = () => {
     if (selectionMode) {
@@ -489,10 +588,12 @@ function McpServerRow({
   return (
     <ResourceLibraryItem
       data-testid={`mcp-server-row-${server.id}`}
+      data-paused={isPaused}
       view="list"
-      selected={selectionMode ? isChecked : isActive}
+      selected={selectedState}
+      className={pausedRowClass}
     >
-      {selectionMode ? (
+      {selectionMode && (
         <button
           type="button"
           aria-pressed={isChecked}
@@ -508,13 +609,12 @@ function McpServerRow({
           }`}
           title={selectionLabel}
         >
-          {isChecked ? (
+          {isChecked && (
             <CheckSquareIcon aria-hidden="true" className="w-4 h-4" />
-          ) : (
-            <SquareIcon aria-hidden="true" className="w-4 h-4" />
           )}
+          {!isChecked && <SquareIcon aria-hidden="true" className="w-4 h-4" />}
         </button>
-      ) : null}
+      )}
 
       <button
         type="button"
@@ -545,38 +645,51 @@ function McpServerRow({
             {server.description ||
               t("mcp.defaultDescription", "MCP server configuration")}
           </p>
-          {runtimeSummary ? (
+          {runtimeSummary && (
             <p className="mt-1 truncate font-mono text-[11px] text-muted-foreground/80">
               {runtimeSummary}
             </p>
-          ) : null}
+          )}
         </div>
-        {!selectionMode ? (
-          <ListDistributionIndicators
-            distributedPresets={distributedPresets}
-            targetPresets={targetPresets}
-          />
-        ) : null}
-        <span
-          className={`shrink-0 rounded-full px-2 py-1 text-[10px] font-medium ${getHealthBadgeClass(
-            healthCheck?.status,
-          )}`}
-        >
-          {healthCheck?.status
-            ? t(`mcp.health.${healthCheck.status}`, healthCheck.status)
-            : t("mcp.health.unchecked", "Unchecked")}
-        </span>
+        {!selectionMode && (
+          <div className={listIconsClass}>
+            <ListDistributionIndicators
+              distributedPresets={indicatorPresets}
+              targetPresets={targetPresets}
+            />
+          </div>
+        )}
       </button>
 
-      {!selectionMode ? (
-        <ServerActions
-          server={server}
-          favoriteLabel={favoriteLabel}
-          onToggleFavorite={onToggleFavorite}
-          onQuickDeploy={onQuickDeploy}
-          onDelete={onDelete}
-        />
-      ) : null}
+      {!selectionMode && (
+        <div className="flex shrink-0 items-center gap-2">
+          <McpHandshakeBadge
+            serverId={server.id}
+            status={handshakeStatus}
+            result={handshakeResult}
+            compact
+            disabled={isPaused}
+            onProbe={onProbeHandshake}
+          />
+          {onTogglePaused && (
+            <McpPauseToggle
+              serverId={server.id}
+              serverName={displayName}
+              paused={isPaused}
+              isUpdating={isPausing}
+              compact
+              onToggle={onTogglePaused}
+            />
+          )}
+          <ServerActions
+            server={server}
+            favoriteLabel={favoriteLabel}
+            onToggleFavorite={onToggleFavorite}
+            onQuickDeploy={onQuickDeploy}
+            onDelete={onDelete}
+          />
+        </div>
+      )}
     </ResourceLibraryItem>
   );
 }
@@ -587,8 +700,12 @@ function McpServerRow({
  */
 export function McpServerList({
   servers,
+  bindings = [],
   selectedServerId,
   healthChecks = [],
+  handshakeResults = {},
+  probingServerIds = {},
+  pausingServerIds = {},
   targetPresets,
   targetStatus,
   gridStyle,
@@ -600,6 +717,8 @@ export function McpServerList({
   onToggleFavorite,
   onQuickDeploy,
   onDelete,
+  onProbeHandshake,
+  onTogglePaused,
 }: McpServerListProps) {
   const { t } = useTranslation();
 
@@ -628,15 +747,28 @@ export function McpServerList({
       (status) => status.presetId === preset.id && !status.error,
     ),
   );
-  const items = servers.map((server) => ({
-    server,
-    distributedPresets: getDistributedPresets(
+  const items = servers.map((server) => {
+    const distributedPresets = getDistributedPresets(
       targetStatus,
       targetPresets,
       server.name,
-    ),
-    healthCheck: healthChecks.find((item) => item.serverId === server.id),
-  }));
+    );
+    const retainedPresets = resolveRetainedMcpPresets(
+      server,
+      distributedPresets,
+      targetPresets,
+      bindings,
+    );
+    return {
+      server,
+      distributedPresets,
+      retainedPresets,
+      healthCheck: healthChecks.find((item) => item.serverId === server.id),
+      handshakeResult: handshakeResults[server.id],
+      isProbing: Boolean(probingServerIds[server.id]),
+      isPausing: Boolean(pausingServerIds[server.id]),
+    };
+  });
 
   if (viewMode === "list") {
     return (
@@ -650,7 +782,11 @@ export function McpServerList({
             server={item.server}
             selectedServerId={selectedServerId}
             healthCheck={item.healthCheck}
+            handshakeResult={item.handshakeResult}
+            isProbing={item.isProbing}
+            isPausing={item.isPausing}
             distributedPresets={item.distributedPresets}
+            retainedPresets={item.retainedPresets}
             targetPresets={targetPresets}
             isFirstRow={index === 0}
             selectionMode={selectionMode}
@@ -660,6 +796,8 @@ export function McpServerList({
             onToggleFavorite={onToggleFavorite}
             onQuickDeploy={onQuickDeploy}
             onDelete={onDelete}
+            onProbeHandshake={onProbeHandshake}
+            onTogglePaused={onTogglePaused}
           />
         ))}
       </div>
@@ -675,7 +813,11 @@ export function McpServerList({
           server={item.server}
           selectedServerId={selectedServerId}
           healthCheck={item.healthCheck}
+          handshakeResult={item.handshakeResult}
+          isProbing={item.isProbing}
+          isPausing={item.isPausing}
           distributedPresets={item.distributedPresets}
+          retainedPresets={item.retainedPresets}
           targetPresets={targetPresets}
           selectionMode={selectionMode}
           selectedServerIds={selectedServerIds}
@@ -684,6 +826,8 @@ export function McpServerList({
           onToggleFavorite={onToggleFavorite}
           onQuickDeploy={onQuickDeploy}
           onDelete={onDelete}
+          onProbeHandshake={onProbeHandshake}
+          onTogglePaused={onTogglePaused}
         />
       ))}
     </div>

@@ -18,6 +18,7 @@ import type {
   Skill,
   SkillProject,
   SkillPlatformInstallStatusMap,
+  SkillSameNameConflictInfo,
 } from "@prompthub/shared/types";
 import type { SkillPlatform } from "@prompthub/shared/constants/platforms";
 import { getSkillSourceMeta } from "./detail-utils";
@@ -50,6 +51,7 @@ interface SkillPlatformPanelProps {
   uninstalledPlatforms: SkillPlatform[];
   onBatchInstall: () => void;
   onRedistribute?: () => void;
+  onResolveConflict?: (conflict: SkillSameNameConflictInfo) => void;
   installDetails?: SkillPlatformInstallStatusMap;
   projects?: SkillProject[];
   getProjectDeployTargets?: (project: SkillProject) => string[];
@@ -109,6 +111,7 @@ export function SkillPlatformPanel({
   togglePlatformSelection,
   onBatchInstall,
   onRedistribute,
+  onResolveConflict,
   installDetails,
   projects,
   getProjectDeployTargets,
@@ -680,6 +683,7 @@ export function SkillPlatformPanel({
                 onSelectAll={selectAllPlatforms}
                 onApply={onBatchInstall}
                 onCancel={onCancel}
+                onResolveConflict={onResolveConflict}
                 layout={distributionLayout}
               />
             )}

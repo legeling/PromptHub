@@ -2,6 +2,7 @@ import { useCallback } from "react";
 import type {
   McpCreateFromSourceRequest,
   McpCreateFromSourceResult,
+  McpInstallResolvedResult,
   McpServerDraft,
 } from "@prompthub/shared/types/mcp";
 import type { CustomStoreSourceType } from "../../services/custom-store-source";
@@ -239,6 +240,34 @@ function createTemplateInstall(options: McpSourceActionOptions) {
   };
 }
 
+/**
+ * 创建贴址即装完成后的收尾处理器：刷新 MCP 库、记录安装后探活结果并定位到新装服务。
+ *
+ * @param {McpSourceActionOptions} options 动作依赖集合
+ * @returns {(result: McpInstallResolvedResult) => Promise<void>} 安装完成回调
+ * @throws {Error} 捕获刷新异常并转为 Toast 提示
+ */
+function createAddressInstallHandler(options: McpSourceActionOptions) {
+  return async (result: McpInstallResolvedResult) => {
+    try {
+      if (result.probeResult) {
+        options.bindings.mcpStore.recordHandshakeResult(result.probeResult);
+      }
+      await options.bindings.mcpStore.load();
+      options.bindings.mcpStore.selectServer(result.server.id);
+      options.bindings.mcpStore.setSelectedTab("library");
+      options.bindings.showToast(
+        options.bindings.t("mcp.addressInstall.installedToast", {
+          name: result.server.displayName || result.server.name,
+        }),
+        "success",
+      );
+    } catch (error) {
+      options.reportError(error);
+    }
+  };
+}
+
 export function useMcpSourceActions(options: McpSourceActionOptions) {
   return {
     handleAddCustomSource: createCustomSourceAdd(options),
@@ -249,6 +278,7 @@ export function useMcpSourceActions(options: McpSourceActionOptions) {
     handleCreateFromSource: createSourceImport(options),
     handleDropImport: useCallback(createDropImport(options), [options]),
     handleInstallTemplate: createTemplateInstall(options),
+    handleAddressInstalled: createAddressInstallHandler(options),
   };
 }
 

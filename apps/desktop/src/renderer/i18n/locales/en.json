@@ -3884,6 +3884,39 @@
       "redistribute": "Redistribute",
       "redistributeHint": "Refresh {{count}} checked targets using the selected method.",
       "noChanges": "No pending changes. Redistribute to update installed copies."
+    },
+    "sameNameConflict": {
+      "title": "Same-name Skill found — choose which to keep",
+      "subtitle": "This Agent already has a Skill with the same name. Compare both versions before deciding.",
+      "agentSideTitle": "Existing in Agent",
+      "librarySideTitle": "PromptHub library version",
+      "updatedAt": "Updated: {{time}}",
+      "fileCount": "{{count}} file(s)",
+      "emptyExcerpt": "No description available",
+      "applyToRemaining": "Apply this choice to all {{count}} remaining conflicts",
+      "keepAgentButton": "Keep Agent original",
+      "keepAgentHint": "Skip replacing it and leave the Agent folder untouched.",
+      "useLibraryButton": "Back up original & use library",
+      "useLibraryHint": "Archives the Agent original safely to backups first, then deploys the library version.",
+      "rowBadge": "Name conflict",
+      "rowHint": "Another file with the same name exists here. Click to compare.",
+      "resolveAction": "Resolve",
+      "resolveFailed": "Could not resolve conflict. Please try again.",
+      "resolvedToast": "Resolved {{count}} conflict(s)"
+    },
+    "dangling": {
+      "badge": "Broken link · paused",
+      "disabledTooltip": "Source folder was removed. Distribution is paused until broken links are cleaned.",
+      "sourceDeletedHint": "Source folder is missing; distribution paused",
+      "brokenSymlinkHint": "Broken symlink detected — clean up recommended",
+      "bannerTitle": "Source removed — broken links paused",
+      "bannerDescription": "{{name}} has broken links on {{count}} target(s) ({{platforms}}). Distribution is paused until you clean up the broken links.",
+      "cleanupButton": "Clean up broken links",
+      "confirmTitle": "Clean up broken links?",
+      "confirmMessage": "Removes broken symlinks and orphaned records for \"{{name}}\" across {{count}} Agent target(s). Your other local files are untouched.",
+      "confirmButton": "Clean up",
+      "cleanupFailed": "Could not clean up broken links. Check permissions and try again.",
+      "cleanedToast": "Cleaned broken links on {{count}} target(s)"
     }
   },
   "error": {
@@ -4448,6 +4481,50 @@
       "save": "Could not save JSON. Your draft is retained; please try again.",
       "copy": "Could not copy JSON. Please try again.",
       "stale": "This server changed while editing. Cancel and reopen the editor to use the latest configuration."
+    },
+    "addressInstall": {
+      "searchPlaceholder": "Search MCP or paste GitHub / PyPI / npm URL",
+      "resolving": "Reading package config and required environment variables…",
+      "resolveFailedTitle": "Could not read this address",
+      "resolveFailedFallback": "Check that the link is public, or add the server manually.",
+      "manualCreateFallback": "Create MCP manually",
+      "safetySummaryTitle": "Startup command & safety preview",
+      "externalDomains": "External domains",
+      "envSectionTitle": "Environment variables",
+      "envPlaceholder": "Enter value",
+      "requiredField": "Required",
+      "showSecret": "Show value",
+      "hideSecret": "Hide value",
+      "probeAfterInstall": "Test connection right after install",
+      "installButton": "One-click install",
+      "installing": "Installing…",
+      "installFailed": "Install failed. Check the settings and try again.",
+      "installedToast": "Installed {{name}}"
+    },
+    "handshake": {
+      "sectionTitle": "Connection check",
+      "unchecked": "Not tested",
+      "probing": "Testing…",
+      "healthyWithTools": "Ready · {{count}} tools",
+      "failed": "Connection failed",
+      "requiresOAuth": "Sign-in required",
+      "oauthHint": "Sign in directly in your Agent app to authorize this server.",
+      "probeNow": "Test now",
+      "retry": "Retry",
+      "viewTools": "Tools",
+      "probeSuccessToast": "Connected — {{count}} tool(s) available",
+      "probeFailedToast": "Connection check failed. See details for the reason."
+    },
+    "pause": {
+      "running": "Active",
+      "paused": "Paused",
+      "pauseAction": "Pause {{name}}",
+      "resumeAction": "Resume {{name}}",
+      "resumeButton": "Resume",
+      "retainedHint": "{{count}} Agent binding(s) and env vars kept — resume anytime",
+      "pausedNoBindingsHint": "Paused — all settings and env vars are preserved",
+      "pausedToast": "Paused — kept {{count}} Agent binding(s) and env vars",
+      "resumedToast": "Resumed — {{count}} Agent binding(s) restored"
     }
   },
   "plugin": {

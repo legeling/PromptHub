@@ -3874,6 +3874,39 @@
       "redistribute": "再配布",
       "redistributeHint": "選択した方法でチェック済みの {{count}} 件を更新します。",
       "noChanges": "適用する変更はありません。再配布でインストール済みのコピーを更新できます。"
+    },
+    "sameNameConflict": {
+      "title": "同名の Skill が見つかりました",
+      "subtitle": "対象の Agent に同名の Skill があります。自動で上書きせず、比較して選べます。",
+      "agentSideTitle": "Agent の既存バージョン",
+      "librarySideTitle": "PromptHub ライブラリ版",
+      "updatedAt": "更新日時: {{time}}",
+      "fileCount": "{{count}} 個のファイル",
+      "emptyExcerpt": "説明はありません",
+      "applyToRemaining": "残り {{count}} 件の同名競合にも同じ選択を適用する",
+      "keepAgentButton": "Agent の原版をそのまま残す",
+      "keepAgentHint": "上書きをスキップし、Agent 側の既存ファイルを維持します。",
+      "useLibraryButton": "原版をバックアップしてライブラリ版を使う",
+      "useLibraryHint": "原版を安全なバックアップ先に保存してからライブラリ版を適用します。",
+      "rowBadge": "同名競合",
+      "rowHint": "同名のファイルが既に存在します。クリックして比較・解決できます。",
+      "resolveAction": "解決する",
+      "resolveFailed": "競合の解決に失敗しました。再試行してください。",
+      "resolvedToast": "{{count}} 件の同名競合を解決しました"
+    },
+    "dangling": {
+      "badge": "リンク切れ・停止中",
+      "disabledTooltip": "元のフォルダが削除されたため配布を停止しています。先にリンク切れを整理してください。",
+      "sourceDeletedHint": "元フォルダが見つからないため配布停止中",
+      "brokenSymlinkHint": "無効なシンボリックリンクです。整理をおすすめします",
+      "bannerTitle": "元ファイルが削除されたため、リンク切れの配布を停止しました",
+      "bannerDescription": "「{{name}}」は {{platforms}} など {{count}} 件の対象でリンク切れになっています。無効なリンクと残存記録をまとめて整理できます。",
+      "cleanupButton": "リンク切れを一括整理",
+      "confirmTitle": "リンク切れを整理しますか？",
+      "confirmMessage": "「{{name}}」の {{count}} 件の Agent にある無効なリンクと残存記録を削除します。他の正常なファイルには影響しません。",
+      "confirmButton": "整理する",
+      "cleanupFailed": "リンク切れの整理に失敗しました。権限を確認して再試行してください。",
+      "cleanedToast": "{{count}} 件の対象のリンク切れを整理しました"
     }
   },
   "error": {
@@ -4408,6 +4441,50 @@
       "save": "JSON を保存できませんでした。下書きは保持されています。再試行してください。",
       "copy": "JSON をコピーできませんでした。再試行してください。",
       "stale": "編集中にサービスが変更されました。キャンセルしてエディターを開き直してください。"
+    },
+    "addressInstall": {
+      "searchPlaceholder": "MCP を検索、または GitHub / PyPI / npm の URL を貼り付け",
+      "resolving": "パッケージ設定と必要な環境変数を読み込んでいます…",
+      "resolveFailedTitle": "この URL を読み取れませんでした",
+      "resolveFailedFallback": "公開リンクか確認するか、手動で追加してください。",
+      "manualCreateFallback": "手動で MCP を作成",
+      "safetySummaryTitle": "起動コマンドと安全プレビュー",
+      "externalDomains": "外部接続ドメイン",
+      "envSectionTitle": "必要な環境変数",
+      "envPlaceholder": "値を入力",
+      "requiredField": "必須",
+      "showSecret": "値を表示",
+      "hideSecret": "値を隠す",
+      "probeAfterInstall": "インストール直後に接続を確認する",
+      "installButton": "ワンクリックでインストール",
+      "installing": "インストール中…",
+      "installFailed": "インストールに失敗しました。設定を確認して再試行してください。",
+      "installedToast": "{{name}} をインストールしました"
+    },
+    "handshake": {
+      "sectionTitle": "接続チェック",
+      "unchecked": "未確認",
+      "probing": "確認中…",
+      "healthyWithTools": "利用可能 · {{count}} 個のツール",
+      "failed": "接続に失敗",
+      "requiresOAuth": "ログインが必要",
+      "oauthHint": "このサーバーを使うには、対応する Agent アプリ側で直接ログイン認証してください。",
+      "probeNow": "今すぐ確認",
+      "retry": "再試行",
+      "viewTools": "ツール一覧",
+      "probeSuccessToast": "接続成功 — {{count}} 個のツールを確認しました",
+      "probeFailedToast": "接続確認に失敗しました。詳細は画面内の理由をご確認ください。"
+    },
+    "pause": {
+      "running": "稼働中",
+      "paused": "一時停止中",
+      "pauseAction": "{{name}} を一時停止",
+      "resumeAction": "{{name}} を再開",
+      "resumeButton": "再開する",
+      "retainedHint": "{{count}} 件の Agent 連携と環境変数を保持中。再開するとそのまま戻ります",
+      "pausedNoBindingsHint": "一時停止中 — 設定と環境変数はすべて保持されています",
+      "pausedToast": "一時停止しました（{{count}} 件の Agent 連携と環境変数を保持）",
+      "resumedToast": "再開しました（{{count}} 件の Agent 連携を復元）"
     }
   },
   "plugin": {

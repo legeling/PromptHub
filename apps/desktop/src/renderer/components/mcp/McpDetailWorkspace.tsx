@@ -1,6 +1,7 @@
 import type { McpTargetPreset } from "@prompthub/core";
 import type {
   McpEnvImportResult,
+  McpHandshakeProbeResult,
   McpHealthCheckResult,
   McpServerConfig,
   McpServerDraft,
@@ -14,7 +15,11 @@ import { McpViewTransition } from "./mcp-manager-utils";
 
 interface McpDetailWorkspaceProps {
   distributedTargetCount: number;
+  retainedBindingCount?: number;
   healthCheck?: McpHealthCheckResult;
+  handshakeResult?: McpHandshakeProbeResult;
+  isProbingHandshake?: boolean;
+  isPausingServer?: boolean;
   server: McpServerConfig;
   targetPresets: McpTargetPreset[];
   targetStatus: McpTargetStatusEntry[];
@@ -22,6 +27,8 @@ interface McpDetailWorkspaceProps {
   onApply: (presets: McpTargetPreset[]) => Promise<void>;
   onBack: () => void;
   onCheckServer: (serverId: string) => Promise<McpHealthCheckResult>;
+  onProbeHandshake?: (serverId: string) => void | Promise<void>;
+  onTogglePaused?: (serverId: string, paused: boolean) => void | Promise<void>;
   onCheckTargetSync: (serverId: string) => Promise<McpTargetSyncCheck[]>;
   onDelete: (serverId: string) => Promise<void>;
   onImportEnv: (
@@ -36,7 +43,11 @@ interface McpDetailWorkspaceProps {
 
 export function McpDetailWorkspace({
   distributedTargetCount,
+  retainedBindingCount,
   healthCheck,
+  handshakeResult,
+  isProbingHandshake,
+  isPausingServer,
   server,
   targetPresets,
   targetStatus,
@@ -44,6 +55,8 @@ export function McpDetailWorkspace({
   onApply,
   onBack,
   onCheckServer,
+  onProbeHandshake,
+  onTogglePaused,
   onCheckTargetSync,
   onDelete,
   onImportEnv,
@@ -56,7 +69,11 @@ export function McpDetailWorkspace({
       <McpFullDetailPage
         server={server}
         healthCheck={healthCheck}
+        handshakeResult={handshakeResult}
+        isProbingHandshake={isProbingHandshake}
+        isPausingServer={isPausingServer}
         distributedTargetCount={distributedTargetCount}
+        retainedBindingCount={retainedBindingCount}
         targetSyncChecks={targetSyncChecks}
         platformPanel={
           <McpPlatformPanel
@@ -70,6 +87,8 @@ export function McpDetailWorkspace({
         onBack={onBack}
         onSave={onSave}
         onCheckServer={onCheckServer}
+        onProbeHandshake={onProbeHandshake}
+        onTogglePaused={onTogglePaused}
         onCheckTargetSync={onCheckTargetSync}
         onSyncTargets={onSyncTargets}
         onImportEnv={onImportEnv}

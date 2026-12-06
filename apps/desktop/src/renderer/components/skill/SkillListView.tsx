@@ -24,6 +24,7 @@ import { getRuntimeCapabilities } from "../../runtime";
 import { SkillVariantBadgeList } from "./SkillVariantBadgeList";
 import { buildMySkillSourceBadges } from "../../services/skill-source-badges";
 import { CardStatusBadge } from "../ui/CardStatusBadge";
+import { SkillDanglingBadge } from "./SkillDanglingBanner";
 import { getSkillFilterTags } from "../../services/skill-stats";
 
 // Estimated row height for the virtualizer. Real heights are measured via
@@ -69,6 +70,7 @@ function getSafetyIconProps(level: SkillSafetyLevel): {
 interface SkillListViewProps {
   skills: Skill[];
   skillsWithStoreUpdates?: Set<string>;
+  danglingSkillIds?: Set<string>;
   onContextMenu?: (event: React.MouseEvent, skill: Skill) => void;
   onDropTag?: (skill: Skill, tag: string) => void;
   onQuickInstall: (skill: Skill) => void;
@@ -92,6 +94,7 @@ interface SkillListViewProps {
 export function SkillListView({
   skills,
   skillsWithStoreUpdates = new Set<string>(),
+  danglingSkillIds,
   onContextMenu,
   onDropTag,
   onQuickInstall,
@@ -117,6 +120,10 @@ export function SkillListView({
   // Platform status cache
   const platformStatuses =
     useSkillStore((state) => state.skillPlatformStatuses) ?? {};
+  const storeDanglingSkillIds = useSkillStore(
+    (state) => state.danglingSkillIds,
+  );
+  const effectiveDanglingSkillIds = danglingSkillIds ?? storeDanglingSkillIds;
   const loadDeployedStatus = useSkillStore((state) => state.loadDeployedStatus);
   const [supportedPlatforms, setSupportedPlatforms] = useState<SkillPlatform[]>(
     [],
@@ -240,6 +247,11 @@ export function SkillListView({
           const installCount = getInstallCount(skill.id);
           const totalPlatforms = availablePlatforms.length;
           const hasStoreUpdate = skillsWithStoreUpdates.has(skill.id);
+          const isDangling = Boolean(effectiveDanglingSkillIds?.has(skill.id));
+          let quickInstallTitle = t("skill.quickInstall", "快速安装");
+          if (isDangling) {
+            quickInstallTitle = t("skill.dangling.disabledTooltip");
+          }
           const visibleTags = getSkillFilterTags(
             skill,
             skillTagFilterIncludeFrontmatter,
@@ -358,6 +370,11 @@ export function SkillListView({
                     >
                       {skill.name}
                     </h3>
+                    {isDangling && (
+                      <SkillDanglingBadge
+                        testId={`skill-row-dangling-${skill.id}`}
+                      />
+                    )}
                     {hasStoreUpdate ? (
                       <CardStatusBadge
                         label={t("skill.updateAvailable", "Update available")}
@@ -452,13 +469,17 @@ export function SkillListView({
                   {runtimeCapabilities.skillPlatformIntegration && (
                     <button
                       type="button"
+                      disabled={isDangling}
                       onClick={(e) => {
                         e.stopPropagation();
+                        if (isDangling) {
+                          return;
+                        }
                         onQuickInstall(skill);
                       }}
                       aria-label={t("skill.quickInstall", "快速安装")}
-                      className="p-2 text-muted-foreground hover:text-primary hover:bg-primary/10 rounded-lg transition-all active:scale-press-in"
-                      title={t("skill.quickInstall", "快速安装")}
+                      className="p-2 text-muted-foreground hover:text-primary hover:bg-primary/10 rounded-lg transition-all active:scale-press-in disabled:cursor-not-allowed disabled:opacity-40"
+                      title={quickInstallTitle}
                     >
                       <SendIcon aria-hidden="true" className="w-4 h-4" />
                     </button>

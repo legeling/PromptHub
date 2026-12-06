@@ -4,16 +4,24 @@ import {
   getSkillPlatformErrorFeedback,
 } from "../../services/skill-platform-error";
 import { useTranslation } from "react-i18next";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSettingsStore } from "../../stores/settings.store";
 import { useToast } from "../ui/Toast";
-import type { Skill } from "@prompthub/shared/types";
+import type {
+  Skill,
+  SkillSameNameConflictInfo,
+} from "@prompthub/shared/types";
 import { Modal } from "../ui/Modal";
 import {
   SkillDistributionControls,
   SkillDistributionFooter,
 } from "./SkillDistributionControls";
 import { SkillQuickProjectDistribution } from "./SkillQuickProjectDistribution";
+import { SkillSameNameConflictDialog } from "./SkillSameNameConflictDialog";
+import {
+  SkillDanglingBanner,
+  type SkillDanglingTargetSummary,
+} from "./SkillDanglingBanner";
 import { useSkillPlatform, type SkillInstallMode } from "./use-skill-platform";
 
 interface SkillQuickInstallProps {
@@ -37,6 +45,9 @@ export function SkillQuickInstall({ skill, onClose }: SkillQuickInstallProps) {
   const [isInstallPending, setIsInstallPending] = useState(false);
   const [installMode, setInstallMode] =
     useState<SkillInstallMode>(skillInstallMethod);
+  const [activeConflicts, setActiveConflicts] = useState<
+    SkillSameNameConflictInfo[]
+  >([]);
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const installPendingRef = useRef(false);
   const {
@@ -48,10 +59,49 @@ export function SkillQuickInstall({ skill, onClose }: SkillQuickInstallProps) {
     installStatus,
     installDetails,
     isBatchInstalling,
+    refreshInstallStatus,
     selectedPlatforms,
     selectAllPlatforms,
     togglePlatformSelection,
   } = useSkillPlatform(skill, installMode);
+
+  const danglingTargets = useMemo<SkillDanglingTargetSummary[]>(() => {
+    const list: SkillDanglingTargetSummary[] = [];
+    for (const [platformId, status] of Object.entries(installDetails)) {
+      if (!status.dangling) {
+        continue;
+      }
+      const platform = availablePlatforms.find(
+        (entry) => entry.id === platformId,
+      );
+      list.push({
+        platformId,
+        platformName: platform?.name ?? platformId,
+        reason: status.danglingReason,
+      });
+    }
+    return list;
+  }, [availablePlatforms, installDetails]);
+
+  const allConflicts = useMemo<SkillSameNameConflictInfo[]>(() => {
+    const list: SkillSameNameConflictInfo[] = [];
+    for (const status of Object.values(installDetails)) {
+      if (status.sameNameConflict) {
+        list.push(status.sameNameConflict);
+      }
+    }
+    return list;
+  }, [installDetails]);
+
+  const handleOpenConflict = useCallback(
+    (focusedConflict: SkillSameNameConflictInfo) => {
+      const others = allConflicts.filter(
+        (item) => item.platformId !== focusedConflict.platformId,
+      );
+      setActiveConflicts([focusedConflict, ...others]);
+    },
+    [allConflicts],
+  );
 
   const clearCloseTimer = useCallback(() => {
     if (closeTimerRef.current) {
@@ -100,6 +150,15 @@ export function SkillQuickInstall({ skill, onClose }: SkillQuickInstallProps) {
       // this handler closed the modal after the success toast without ever
       // reading `result.failures` (review feedback on #124).
       if (result.failures.length > 0) {
+        const failedPlatformIds = new Set(
+          result.failures.map((failure) => failure.platformId),
+        );
+        const matchedConflicts = allConflicts.filter((conflict) =>
+          failedPlatformIds.has(conflict.platformId),
+        );
+        if (matchedConflicts.length > 0) {
+          setActiveConflicts(matchedConflicts);
+        }
         const details = result.failures
           .map((failure) => {
             const platform = availablePlatforms.find(
@@ -240,24 +299,59 @@ export function SkillQuickInstall({ skill, onClose }: SkillQuickInstallProps) {
       ) : isLoading ? (
         <p role="status">{t("common.loading")}</p>
       ) : (
-        <SkillDistributionControls
-          availablePlatforms={availablePlatforms}
-          skillName={skill.name}
-          installMode={installMode}
-          setInstallMode={setInstallMode}
-          installStatus={installStatus}
-          installDetails={installDetails}
-          selectedPlatforms={selectedPlatforms}
-          isBusy={isInstalling}
-          installProgress={installProgress}
-          onToggle={togglePlatformSelection}
-          onSelectAll={selectAllPlatforms}
-          onApply={() => void handleInstall()}
-          onRedistribute={() => void handleInstall(true)}
-          onCancel={onClose}
-          layout="grid"
-          hideFooter
-        />
+        <div className="space-y-4">
+          {danglingTargets.length > 0 && (
+            <SkillDanglingBanner
+              skillId={skill.id}
+              skillName={skill.name}
+              danglingTargets={danglingTargets}
+              onCleaned={async (cleanupResult) => {
+                await refreshInstallStatus();
+                showToast(
+                  t("skill.dangling.cleanedToast", {
+                    count: cleanupResult.cleanedPlatformIds.length,
+                  }),
+                  "success",
+                );
+              }}
+            />
+          )}
+          <SkillDistributionControls
+            availablePlatforms={availablePlatforms}
+            skillName={skill.name}
+            installMode={installMode}
+            setInstallMode={setInstallMode}
+            installStatus={installStatus}
+            installDetails={installDetails}
+            selectedPlatforms={selectedPlatforms}
+            isBusy={isInstalling}
+            installProgress={installProgress}
+            onToggle={togglePlatformSelection}
+            onSelectAll={selectAllPlatforms}
+            onApply={() => void handleInstall()}
+            onRedistribute={() => void handleInstall(true)}
+            onCancel={onClose}
+            onResolveConflict={handleOpenConflict}
+            layout="grid"
+            hideFooter
+          />
+          <SkillSameNameConflictDialog
+            isOpen={activeConflicts.length > 0}
+            conflicts={activeConflicts}
+            onClose={() => {
+              setActiveConflicts([]);
+            }}
+            onResolved={async (results) => {
+              await refreshInstallStatus();
+              showToast(
+                t("skill.sameNameConflict.resolvedToast", {
+                  count: results.length,
+                }),
+                "success",
+              );
+            }}
+          />
+        </div>
       )}
     </Modal>
   );

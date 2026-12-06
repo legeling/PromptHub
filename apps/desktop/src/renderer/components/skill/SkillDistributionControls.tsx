@@ -16,6 +16,7 @@ import type { SkillPlatform } from "@prompthub/shared/constants/platforms";
 import type {
   SkillInstallMode,
   SkillPlatformInstallStatusMap,
+  SkillSameNameConflictInfo,
 } from "@prompthub/shared/types";
 import {
   DistributionCheck,
@@ -42,6 +43,7 @@ interface SkillDistributionControlsProps {
   onApply: () => void;
   onRedistribute?: () => void;
   onCancel?: () => void;
+  onResolveConflict?: (conflict: SkillSameNameConflictInfo) => void;
   hideFooter?: boolean;
   layout?: "grid" | "list";
 }
@@ -182,6 +184,7 @@ export function SkillDistributionControls(
     onApply,
     onRedistribute,
     onCancel,
+    onResolveConflict,
     hideFooter = false,
     layout = "list",
   } = props;
@@ -227,22 +230,29 @@ export function SkillDistributionControls(
               : "space-y-2"
           }
         >
-          {nativePlatforms.map((platform) => (
-            <SkillPlatformTargetRow
-              key={platform.id}
-              platform={platform}
-              t={t}
-              isInstalled={Boolean(installStatus[platform.id])}
-              contentState={installDetails[platform.id]?.contentState}
-              isSelected={isDistributionTargetSelected(
-                platform.id,
-                installStatus,
-                selectedPlatforms,
-              )}
-              isBatchInstalling={isBusy}
-              onToggle={() => onToggle(platform.id)}
-            />
-          ))}
+          {nativePlatforms.map((platform) => {
+            const detail = installDetails[platform.id];
+            return (
+              <SkillPlatformTargetRow
+                key={platform.id}
+                platform={platform}
+                t={t}
+                isInstalled={Boolean(installStatus[platform.id])}
+                contentState={detail?.contentState}
+                isDangling={Boolean(detail?.dangling)}
+                danglingReason={detail?.danglingReason}
+                sameNameConflict={detail?.sameNameConflict}
+                isSelected={isDistributionTargetSelected(
+                  platform.id,
+                  installStatus,
+                  selectedPlatforms,
+                )}
+                isBatchInstalling={isBusy}
+                onToggle={() => onToggle(platform.id)}
+                onResolveConflict={onResolveConflict}
+              />
+            );
+          })}
         </div>
         {nativePlatforms.length === 0 && (
           <p className="text-xs text-muted-foreground">

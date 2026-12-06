@@ -281,9 +281,11 @@ export interface SkillState {
   // Deployed tracking
   // 已分发到平台的技能名称集合
   deployedSkillNames: Set<string>;
+  danglingSkillIds: Set<string>;
   skillPlatformStatuses: Record<string, Record<string, boolean>>;
   distributionStatusError: string | null;
   loadDeployedStatus: (options?: { force?: boolean }) => Promise<void>;
+  setSkillDangling: (skillId: string, dangling: boolean) => void;
 
   // Translation cache (with TTL + size limit)
   // 翻译缓存（带 TTL + 大小限制）
@@ -324,11 +326,13 @@ export type SkillLibrarySlice = Pick<
   | "filterType"
   | "filterTags"
   | "deployedSkillNames"
+  | "danglingSkillIds"
   | "skillPlatformStatuses"
   | "distributionStatusError"
   | "pendingPluginChildDeploySkillIds"
   | "loadSkills"
   | "loadDeployedStatus"
+  | "setSkillDangling"
   | "selectSkill"
   | "requestPluginChildSkillDeploy"
   | "consumePluginChildSkillDeployRequest"

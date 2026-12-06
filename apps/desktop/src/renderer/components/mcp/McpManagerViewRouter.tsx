@@ -11,11 +11,24 @@ interface McpManagerRouteProps {
 
 function McpDetailRoute({ model }: McpManagerRouteProps) {
   if (!model.detailServer) return null;
+  const serverId = model.detailServer.id;
+  const retainedBindingCount = (model.library?.bindings ?? []).filter(
+    (binding) => binding.serverIds.includes(serverId),
+  ).length;
+  let effectiveBindingCount = model.selectedServerTargetCount;
+  if (retainedBindingCount > effectiveBindingCount) {
+    effectiveBindingCount = retainedBindingCount;
+  }
+
   return (
     <McpDetailWorkspace
       server={model.detailServer}
       healthCheck={model.selectedServerHealth}
+      handshakeResult={model.handshakeResults[serverId]}
+      isProbingHandshake={Boolean(model.probingServerIds[serverId])}
+      isPausingServer={Boolean(model.pausingServerIds[serverId])}
       distributedTargetCount={model.selectedServerTargetCount}
+      retainedBindingCount={effectiveBindingCount}
       targetSyncChecks={model.selectedServerTargetSyncChecks}
       targetPresets={model.visibleTargetPresets}
       targetStatus={model.visibleTargetStatus}
@@ -31,6 +44,8 @@ function McpDetailRoute({ model }: McpManagerRouteProps) {
       }}
       onSave={model.handleSave}
       onCheckServer={model.handleCheckServer}
+      onProbeHandshake={model.handleProbeHandshake}
+      onTogglePaused={model.handleTogglePaused}
       onCheckTargetSync={model.handleCheckTargetSync}
       onSyncTargets={model.handleSyncTargets}
       onImportEnv={model.handleImportEnv}
@@ -80,6 +95,10 @@ function getMcpStoreActionProps(model: McpManagerViewModel) {
     onInstall: model.handleInstallTemplate,
     onCheckUpdate: model.checkMarketUpdate,
     onUpdate: model.applyMarketUpdate,
+    onAddressInstalled: model.handleAddressInstalled,
+    onOpenManualCreate: () => {
+      model.setIsCreateModalOpen(true);
+    },
   } satisfies Partial<ComponentProps<typeof McpStoreWorkspace>>;
 }
 
@@ -127,6 +146,10 @@ function getMcpLibraryDataProps(model: McpManagerViewModel) {
     galleryGridStyle: model.mcpGalleryGridStyle,
     hasActiveSourceFilter: model.hasActiveSourceFilter,
     healthChecks: model.healthChecks,
+    bindings: model.library?.bindings ?? [],
+    handshakeResults: model.handshakeResults,
+    probingServerIds: model.probingServerIds,
+    pausingServerIds: model.pausingServerIds,
     isDropTargetActive: model.isDropTargetActive,
     isRefreshingLibrary: model.isRefreshingLibrary,
     isSelectionMode: model.isSelectionMode,
@@ -171,6 +194,8 @@ function getMcpLibraryActionProps(model: McpManagerViewModel) {
     onToggleFavorite: model.handleToggleFavorite,
     onToggleSelection: model.toggleServerSelection,
     onToggleSelectionMode: model.toggleSelectionMode,
+    onProbeHandshake: model.handleProbeHandshake,
+    onTogglePaused: model.handleTogglePaused,
   } satisfies Partial<ComponentProps<typeof McpLibraryWorkspace>>;
 }
 

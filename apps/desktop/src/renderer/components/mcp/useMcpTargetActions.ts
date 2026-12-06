@@ -370,6 +370,78 @@ function createAgentDeploy(
   };
 }
 
+/**
+ * 创建 MCP 真实协议握手探活处理器，并按探活结果反馈简洁提示。
+ *
+ * @param {McpTargetActionOptions} options 动作依赖集合
+ * @returns {(serverId: string) => Promise<void>} 探活执行回调
+ * @throws {Error} 捕获探活异常并上报 Toast
+ */
+function createHandshakeProbe(options: McpTargetActionOptions) {
+  return async (serverId: string) => {
+    try {
+      const result = await options.bindings.mcpStore.probeHandshake(serverId);
+      if (result.status === "healthy") {
+        options.bindings.showToast(
+          options.bindings.t("mcp.handshake.probeSuccessToast", {
+            count: result.toolCount,
+          }),
+          "success",
+        );
+        return;
+      }
+      if (result.requiresOAuth) {
+        options.bindings.showToast(
+          options.bindings.t("mcp.handshake.requiresOAuth"),
+          "warning",
+        );
+        return;
+      }
+      options.bindings.showToast(
+        options.bindings.t("mcp.handshake.probeFailedToast"),
+        "error",
+      );
+    } catch (error) {
+      options.reportError(error);
+    }
+  };
+}
+
+/**
+ * 创建 MCP 全局暂停/恢复切换处理器，暂停时明示已保留全部绑定与环境变量。
+ *
+ * @param {McpTargetActionOptions} options 动作依赖集合
+ * @returns {(serverId: string, paused: boolean) => Promise<void>} 切换回调
+ * @throws {Error} 捕获切换异常并上报 Toast
+ */
+function createPauseToggle(options: McpTargetActionOptions) {
+  return async (serverId: string, paused: boolean) => {
+    try {
+      const result = await options.bindings.mcpStore.setServerPaused(
+        serverId,
+        paused,
+      );
+      if (result.paused) {
+        options.bindings.showToast(
+          options.bindings.t("mcp.pause.pausedToast", {
+            count: result.retainedBindingCount,
+          }),
+          "info",
+        );
+        return;
+      }
+      options.bindings.showToast(
+        options.bindings.t("mcp.pause.resumedToast", {
+          count: result.retainedBindingCount,
+        }),
+        "success",
+      );
+    } catch (error) {
+      options.reportError(error);
+    }
+  };
+}
+
 export function useMcpTargetActions(options: McpTargetActionOptions) {
   const applyPresetsToServers = createApplyPresetsToServers(options);
   return {
@@ -388,6 +460,8 @@ export function useMcpTargetActions(options: McpTargetActionOptions) {
     handleRemoveAgentMcp: createAgentRemovalRequest(options.state),
     confirmRemoveAgentMcp: createAgentRemovalConfirm(options),
     handleCheckServer: createServerHealthCheck(options),
+    handleProbeHandshake: createHandshakeProbe(options),
+    handleTogglePaused: createPauseToggle(options),
     handleCheckTargetSync: createTargetSyncCheck(options),
     handleSyncTargets: createTargetSync(options),
     handleImportEnv: createEnvImport(options),
