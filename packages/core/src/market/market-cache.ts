@@ -55,6 +55,7 @@ export function readMarketDiskCache<TData>(
   cacheKey: string,
   ttlMs: number,
   nowMs: number,
+  validateData?: (raw: unknown) => TData,
 ): MarketDiskCacheReadResult<TData> | null {
   const filePath = resolveCacheFilePath(cacheDir, cacheKey);
   if (!fs.existsSync(filePath)) {
@@ -79,16 +80,30 @@ export function readMarketDiskCache<TData>(
     return null;
   }
 
-  const record = parsed as Partial<MarketCacheEnvelope<TData>>;
+  const record = parsed as Partial<MarketCacheEnvelope<unknown>>;
   if (
     record.schemaVersion !== CACHE_SCHEMA_VERSION ||
     typeof record.fetchedAtMs !== "number" ||
+    !Number.isFinite(record.fetchedAtMs) ||
     typeof record.fetchedAt !== "string" ||
     (record.sourceLayer !== "official" && record.sourceLayer !== "mirror") ||
     typeof record.mirrorUsed !== "boolean" ||
-    record.data === undefined
+    record.data === undefined ||
+    record.data === null ||
+    typeof record.data !== "object"
   ) {
     return null;
+  }
+
+  let validatedData: TData;
+  if (validateData !== undefined) {
+    try {
+      validatedData = validateData(record.data);
+    } catch {
+      return null;
+    }
+  } else {
+    validatedData = record.data as TData;
   }
 
   const ageMs = nowMs - record.fetchedAtMs;
@@ -101,7 +116,7 @@ export function readMarketDiskCache<TData>(
       fetchedAt: record.fetchedAt,
       sourceLayer: record.sourceLayer,
       mirrorUsed: record.mirrorUsed,
-      data: record.data,
+      data: validatedData,
     },
     isFresh,
   };
@@ -126,7 +141,7 @@ export function writeMarketDiskCache<TData>(
   });
 
   const targetPath = resolveCacheFilePath(cacheDir, cacheKey);
-  const tempPath = `${targetPath}.${process.pid}.${Date.now()}${TEMP_FILE_SUFFIX}`;
+  const tempPath = `${targetPath}.${process.pid}.${crypto.randomUUID()}${TEMP_FILE_SUFFIX}`;
   const document: MarketCacheEnvelope<TData> = {
     schemaVersion: CACHE_SCHEMA_VERSION,
     fetchedAtMs: payload.fetchedAtMs,

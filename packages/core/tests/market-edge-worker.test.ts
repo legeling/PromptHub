@@ -124,17 +124,54 @@ describe("Cloudflare market-edge Worker", () => {
     });
   });
 
-  it("blocks path traversal on media proxy endpoints", async () => {
-    const worker = createMarketEdgeWorker();
+  it("blocks path traversal and malformed encodings on media proxy and enforces upstream prefix", async () => {
+    const fetchSpy = vi.fn(
+      async (_input: RequestInfo | URL, _init?: RequestInit) => {
+        return new Response(new Uint8Array([137, 80, 78, 71]), {
+          status: 200,
+          headers: {
+            "Content-Type": "image/png",
+          },
+        });
+      },
+    );
+    const worker = createMarketEdgeWorker({
+      fetchFn: fetchSpy as unknown as typeof fetch,
+    });
     const env: MarketEdgeEnv = {
-      MARKET_BUCKET: createMemoryR2({}),
+      GITHUB_DIST_RAW_BASE_URL: GITHUB_RAW_BASE,
     };
 
-    const response = await worker.fetch(
-      new Request(`${BASE_WORKER_URL}/v1/media/..%2F..%2Fsecrets.png`),
+    const maliciousPaths = [
+      "..%2F..%2Fsecrets.png",
+      "prompts/demo/%2e%2e%2fsecret.png",
+      "prompts/demo/a%5Cb.png",
+      "prompts/demo/%252e%252e/cover.png",
+      "prompts/demo/bad%00.png",
+      "prompts//demo/cover.png",
+    ];
+
+    for (const badPath of maliciousPaths) {
+      const response = await worker.fetch(
+        new Request(`${BASE_WORKER_URL}/v1/media/${badPath}`),
+        env,
+      );
+      expect(response.status).toBe(400);
+    }
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    const validResponse = await worker.fetch(
+      new Request(
+        `${BASE_WORKER_URL}/v1/media/prompts/studio-shot/media/cover.png`,
+      ),
       env,
     );
-    expect(response.status).toBe(400);
+    expect(validResponse.status).toBe(200);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const fetchedUrl = String(fetchSpy.mock.calls[0]?.[0]);
+    expect(fetchedUrl).toBe(
+      `${GITHUB_RAW_BASE}/dist/media/prompts/studio-shot/media/cover.png`,
+    );
   });
 
   it("counts anonymous installs only for allowlisted public IDs, rejects extra privacy fields, and enforces rate limit", async () => {

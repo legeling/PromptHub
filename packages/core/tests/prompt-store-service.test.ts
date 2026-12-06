@@ -15,6 +15,8 @@ import {
   buildBuiltInPromptStoreIndex,
   computeSha256Hex,
   createPromptStoreService,
+  MARKET_SHA256_MISMATCH_CODE,
+  MarketIntegrityError,
   type MarketHttpResponse,
 } from "../src/market";
 
@@ -226,16 +228,98 @@ describe("prompt store built-in seeds and core service", () => {
       builtInIndex: tamperedIndex,
     });
 
-    await expect(
-      service.install({
+    let caughtError: unknown;
+    try {
+      await service.install({
         id: "editorial-product-studio",
-      }),
-    ).rejects.toThrow(/SHA-256 mismatch/i);
+      });
+    } catch (error) {
+      caughtError = error;
+    }
+
+    expect(caughtError).toBeInstanceOf(MarketIntegrityError);
+    const integrityError = caughtError as MarketIntegrityError;
+    expect(integrityError.code).toBe(MARKET_SHA256_MISMATCH_CODE);
+    expect(integrityError.assetName).toBe(
+      "editorial-product-studio:example-01",
+    );
+    expect(integrityError.assetName.includes("/")).toBe(false);
 
     expect(fixture.promptDb.getAllMeta()).toHaveLength(0);
     if (fs.existsSync(fixture.imagesDir)) {
       expect(fs.readdirSync(fixture.imagesDir)).toEqual([]);
     }
+  });
+
+  it("deduplicates concurrent installs of the same prompt ID via single-flight without duplicating DB rows", async () => {
+    const fixture = createIsolatedFixture();
+    const createSpy = vi.spyOn(fixture.promptDb, "create");
+    const baseIndex = buildBuiltInPromptStoreIndex();
+    const targetSeed = baseIndex.items.find(
+      (item) => item.id === "editorial-product-studio",
+    );
+    expect(targetSeed).toBeDefined();
+
+    const coverBase64 = (targetSeed?.media.coverDataUri ?? "").split(",")[1] ?? "";
+    const coverBytes = Buffer.from(coverBase64, "base64");
+    const exampleBase64 =
+      (targetSeed?.media.examples?.[0]?.dataUri ?? "").split(",")[1] ?? "";
+    const exampleBytes = Buffer.from(exampleBase64, "base64");
+
+    const remoteSeed: PromptStoreEntryDetail = {
+      ...(targetSeed as PromptStoreEntryDetail),
+      media: {
+        cover: "prompts/editorial-product-studio/media/cover.png",
+        coverSha256: computeSha256Hex(coverBytes),
+        examples: [
+          {
+            kind: "image",
+            path: "prompts/editorial-product-studio/media/example-01.png",
+            sha256: computeSha256Hex(exampleBytes),
+          },
+        ],
+      },
+    };
+
+    const fetchMock = vi.fn(async (url: string) => {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      if (url.endsWith("cover.png")) {
+        return {
+          ok: true,
+          status: 200,
+          arrayBuffer: async () => Uint8Array.from(coverBytes).buffer,
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        arrayBuffer: async () => Uint8Array.from(exampleBytes).buffer,
+      };
+    });
+
+    const service = createPromptStoreService({
+      promptDb: fixture.promptDb,
+      cacheDir: fixture.cacheDir,
+      configDir: fixture.configDir,
+      imagesDir: fixture.imagesDir,
+      videosDir: fixture.videosDir,
+      mediaBaseUrls: ["https://market.prompthub.dev/v1/media"],
+      builtInIndex: {
+        ...baseIndex,
+        items: [remoteSeed],
+      },
+      fetchFn: fetchMock,
+    });
+
+    const [firstResult, secondResult] = await Promise.all([
+      service.install({ id: "editorial-product-studio" }),
+      service.install({ id: "editorial-product-studio" }),
+    ]);
+
+    expect(firstResult.prompt.id).toBe(secondResult.prompt.id);
+    expect(createSpy).toHaveBeenCalledTimes(1);
+    expect(fixture.promptDb.getAllMeta()).toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it("blocks installing entries flagged with blocked safety warnings", async () => {
@@ -377,6 +461,7 @@ describe("prompt store built-in seeds and core service", () => {
     const upstreamDisabled = await service.listUpstream({
       forceRefresh: true,
     });
-    expect(upstreamDisabled.status.sourceLayer).toBe("cache");
+    expect(upstreamDisabled.status.sourceLayer).toBe("l0");
+    expect(upstreamDisabled.items).toEqual([]);
   });
 });

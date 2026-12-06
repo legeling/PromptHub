@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -122,7 +123,7 @@ function writeFileAtomically(
 ): void {
   const dir = path.dirname(targetPath);
   fs.mkdirSync(dir, { recursive: true });
-  const tempPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
+  const tempPath = `${targetPath}.${process.pid}.${crypto.randomUUID()}.tmp`;
 
   try {
     fs.writeFileSync(tempPath, payload);
@@ -133,6 +134,33 @@ function writeFileAtomically(
     }
     throw error;
   }
+}
+
+/**
+ * 将已校验通过的媒体字节写入本次安装专属临时文件，便于全量校验通过后再统一原子落盘。
+ *
+ * @param targetDir - 目标图片或视频目录
+ * @param finalFileName - 目标落盘文件名
+ * @param payload - 已通过 SHA-256 校验的字节内容
+ * @returns 本次暂存文件与最终目标路径记录
+ * @throws {Error} 当目录创建或临时文件写入失败时抛出错误
+ */
+function stageVerifiedMediaTempFile(
+  targetDir: string,
+  finalFileName: string,
+  payload: Buffer,
+): { tempPath: string; finalPath: string } {
+  fs.mkdirSync(targetDir, { recursive: true });
+  const finalPath = path.join(targetDir, finalFileName);
+  const tempPath = path.join(
+    targetDir,
+    `.${finalFileName}.${process.pid}.${crypto.randomUUID()}.tmp`,
+  );
+  fs.writeFileSync(tempPath, payload);
+  return {
+    tempPath,
+    finalPath,
+  };
 }
 
 /**
@@ -516,6 +544,7 @@ export function createPromptStoreService(
   };
 
   const singleFlight = createSingleFlightRunner();
+  const inFlightInstalls = new Map<string, Promise<PromptStoreInstallResult>>();
   const getNowMs = options.nowMs ?? (() => Date.now());
   const builtInPromptIndex =
     options.builtInIndex ?? buildBuiltInPromptStoreIndex();
@@ -904,10 +933,10 @@ export function createPromptStoreService(
     return downloaded.buffer;
   };
 
-  const install = async (
+  const executeInstall = async (
+    safeId: string,
     request: PromptStoreInstallRequest,
   ): Promise<PromptStoreInstallResult> => {
-    const safeId = assertValidMarketSlug(request.id);
     const detail = await getDetail(safeId);
 
     if (detail === null) {
@@ -943,7 +972,8 @@ export function createPromptStoreService(
     const videosDir = resolveVideosDir();
     const copiedImages: string[] = [];
     const copiedVideos: string[] = [];
-    const writtenAbsolutePaths: string[] = [];
+    const stagedFiles: Array<{ tempPath: string; finalPath: string }> = [];
+    const newlyCommittedPaths: string[] = [];
 
     try {
       if (
@@ -966,9 +996,9 @@ export function createPromptStoreService(
 
         const coverExt = resolveSafeExtension(detail.media.cover, ".png");
         const coverFileName = `store-${detail.id}-cover${coverExt}`;
-        const coverAbsPath = path.join(imagesDir, coverFileName);
-        writeFileAtomically(coverAbsPath, coverBytes);
-        writtenAbsolutePaths.push(coverAbsPath);
+        stagedFiles.push(
+          stageVerifiedMediaTempFile(imagesDir, coverFileName, coverBytes),
+        );
         copiedImages.push(coverFileName);
       }
 
@@ -988,9 +1018,9 @@ export function createPromptStoreService(
           });
           const ext = resolveSafeExtension(example.path, ".png");
           const fileName = `store-${detail.id}-example-${slotNumber}${ext}`;
-          const absPath = path.join(imagesDir, fileName);
-          writeFileAtomically(absPath, exampleBytes);
-          writtenAbsolutePaths.push(absPath);
+          stagedFiles.push(
+            stageVerifiedMediaTempFile(imagesDir, fileName, exampleBytes),
+          );
           copiedImages.push(fileName);
         } else {
           const videoBytes = await materializeMediaAsset({
@@ -1003,10 +1033,19 @@ export function createPromptStoreService(
           });
           const ext = resolveSafeExtension(example.path, ".mp4");
           const fileName = `store-${detail.id}-video-${slotNumber}${ext}`;
-          const absPath = path.join(videosDir, fileName);
-          writeFileAtomically(absPath, videoBytes);
-          writtenAbsolutePaths.push(absPath);
+          stagedFiles.push(
+            stageVerifiedMediaTempFile(videosDir, fileName, videoBytes),
+          );
           copiedVideos.push(fileName);
+        }
+      }
+
+      // 全部媒体 SHA-256 校验通过后，再将本次专属临时文件原子切换至最终路径。
+      for (const staged of stagedFiles) {
+        const existedBefore = fs.existsSync(staged.finalPath);
+        fs.renameSync(staged.tempPath, staged.finalPath);
+        if (!existedBefore) {
+          newlyCommittedPaths.push(staged.finalPath);
         }
       }
 
@@ -1054,17 +1093,45 @@ export function createPromptStoreService(
         copiedVideos,
       };
     } catch (error) {
-      for (const writtenPath of writtenAbsolutePaths) {
+      for (const staged of stagedFiles) {
         try {
-          if (fs.existsSync(writtenPath)) {
-            fs.unlinkSync(writtenPath);
+          if (fs.existsSync(staged.tempPath)) {
+            fs.unlinkSync(staged.tempPath);
           }
         } catch {
-          // 清理失败不覆盖原始根因异常
+          // 清理临时文件失败不覆盖原始根因异常
+        }
+      }
+      for (const committedPath of newlyCommittedPaths) {
+        try {
+          if (fs.existsSync(committedPath)) {
+            fs.unlinkSync(committedPath);
+          }
+        } catch {
+          // 清理本次新建文件失败不覆盖原始根因异常
         }
       }
       throw error;
     }
+  };
+
+  const install = async (
+    request: PromptStoreInstallRequest,
+  ): Promise<PromptStoreInstallResult> => {
+    const safeId = assertValidMarketSlug(request.id);
+    const existingFlight = inFlightInstalls.get(safeId);
+    if (existingFlight !== undefined) {
+      return existingFlight;
+    }
+
+    const flight = Promise.resolve()
+      .then(() => executeInstall(safeId, request))
+      .finally(() => {
+        inFlightInstalls.delete(safeId);
+      });
+
+    inFlightInstalls.set(safeId, flight);
+    return flight;
   };
 
   const listUpstream = async (

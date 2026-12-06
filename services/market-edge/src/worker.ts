@@ -99,42 +99,121 @@ function jsonResponse(
   });
 }
 
+const CONTROL_CHAR_PATTERN = /[\u0000-\u001F\u007F]/;
+
 /**
- * 校验并规范化静态媒体相对路径，阻断路径穿越、空字节与非媒体扩展名。
+ * 逐段解码并校验静态媒体路径，阻断路径穿越、控制字符、编码斜杠、反斜杠与非媒体扩展名。
  *
- * @param {string} rawRelativePath URL 解码后的相对路径
- * @returns {string | null} 安全相对路径；非法时返回 null
+ * @param {string} rawRelativePath `/v1/media/` 之后的原始未解码路径段串
+ * @returns {string[] | null} 校验通过的规范化路径段数组；非法时返回 null
  * @throws {Error} 本函数不主动抛出异常
  */
-function sanitizeMediaRelativePath(rawRelativePath: string): string | null {
-  const trimmed = rawRelativePath.replace(/^\/+/, "").trim();
+function sanitizeMediaPathSegments(rawRelativePath: string): string[] | null {
   if (
-    trimmed.length === 0 ||
-    trimmed.includes("\0") ||
-    trimmed.includes("\\") ||
-    trimmed.includes(":")
+    rawRelativePath.length === 0 ||
+    rawRelativePath.startsWith("/") ||
+    rawRelativePath.endsWith("/")
   ) {
     return null;
   }
 
-  const segments = trimmed.split("/");
-  for (const segment of segments) {
-    if (segment === "" || segment === "." || segment === "..") {
+  const rawSegments = rawRelativePath.split("/");
+  const decodedSegments: string[] = [];
+
+  for (const rawSegment of rawSegments) {
+    if (rawSegment.length === 0) {
       return null;
     }
+
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(rawSegment);
+    } catch {
+      return null;
+    }
+
+    if (
+      decoded.length === 0 ||
+      decoded === "." ||
+      decoded === ".." ||
+      decoded.includes("/") ||
+      decoded.includes("\\") ||
+      decoded.includes(":") ||
+      decoded.includes("?") ||
+      decoded.includes("#") ||
+      decoded.includes("%") ||
+      CONTROL_CHAR_PATTERN.test(decoded)
+    ) {
+      return null;
+    }
+
+    decodedSegments.push(decoded);
   }
 
-  const dotIndex = trimmed.lastIndexOf(".");
-  if (dotIndex === -1) {
+  const lastSegment = decodedSegments[decodedSegments.length - 1];
+  const dotIndex = lastSegment.lastIndexOf(".");
+  if (dotIndex <= 0) {
     return null;
   }
 
-  const extension = trimmed.slice(dotIndex).toLowerCase();
+  const extension = lastSegment.slice(dotIndex).toLowerCase();
   if (!SAFE_MEDIA_EXTENSIONS.has(extension)) {
     return null;
   }
 
-  return trimmed;
+  return decodedSegments;
+}
+
+/**
+ * 构造并强约束 GitHub Raw 回源 URL，断言解析后的 origin 不变且 pathname 严格以受控前缀开头。
+ *
+ * @param {string} rawBase 已验证的 https 回源基地址
+ * @param {string[]} pathSegments 已通过逐段校验的对象路径段数组
+ * @param {string} requiredPrefix 强制要求的相对前缀（如 `dist/media/` 或 `dist/`）
+ * @returns {string | null} 安全的回源 URL；越界时返回 null
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function buildValidatedUpstreamUrl(
+  rawBase: string,
+  pathSegments: string[],
+  requiredPrefix: string,
+): string | null {
+  let parsedBase: URL;
+  try {
+    parsedBase = new URL(rawBase);
+  } catch {
+    return null;
+  }
+
+  if (parsedBase.protocol !== "https:") {
+    return null;
+  }
+
+  const encodedPath = pathSegments
+    .map((segment) => encodeURIComponent(segment))
+    .join("/");
+  const normalizedBase = parsedBase.toString().replace(/\/+$/, "");
+  const normalizedBasePath = parsedBase.pathname.replace(/\/+$/, "");
+  const expectedPathPrefix = `${normalizedBasePath}/${requiredPrefix}`;
+
+  let parsedTarget: URL;
+  try {
+    parsedTarget = new URL(`${normalizedBase}/${encodedPath}`);
+  } catch {
+    return null;
+  }
+
+  if (
+    parsedTarget.protocol !== "https:" ||
+    parsedTarget.origin !== parsedBase.origin ||
+    !parsedTarget.pathname.startsWith(expectedPathPrefix) ||
+    parsedTarget.search.length > 0 ||
+    parsedTarget.hash.length > 0
+  ) {
+    return null;
+  }
+
+  return parsedTarget.toString();
 }
 
 /**
@@ -172,7 +251,8 @@ function resolveGithubRawBaseUrl(env: MarketEdgeEnv): string | null {
  * @throws {Error} 本函数在回退链路失败时返回 null 由调用方映射为 404/502
  */
 async function readStaticObjectWithFallback(
-  objectKey: string,
+  pathSegments: string[],
+  requiredPrefix: string,
   env: MarketEdgeEnv,
   fetchFn: typeof fetch,
 ): Promise<{
@@ -181,6 +261,8 @@ async function readStaticObjectWithFallback(
   etag?: string;
   source: "r2" | "github-raw";
 } | null> {
+  const objectKey = pathSegments.join("/");
+
   if (env.MARKET_BUCKET) {
     try {
       const r2Object: R2ObjectBodyLike | null = await env.MARKET_BUCKET.get(
@@ -205,8 +287,16 @@ async function readStaticObjectWithFallback(
     return null;
   }
 
-  // 严格构造最小无凭据请求头，绝不向 GitHub Raw 透传入站 Authorization / Cookie。
-  const upstreamUrl = `${rawBase}/${objectKey}`;
+  // 严格按编码路径段构造回源 URL 并断言 pathname 前缀，绝不向 GitHub Raw 透传入站凭据。
+  const upstreamUrl = buildValidatedUpstreamUrl(
+    rawBase,
+    pathSegments,
+    requiredPrefix,
+  );
+  if (upstreamUrl === null) {
+    return null;
+  }
+
   const response = await fetchFn(upstreamUrl, {
     method: "GET",
     headers: {
@@ -244,7 +334,8 @@ async function isKnownPublicMarketId(
 ): Promise<boolean> {
   const catalog = DOMAIN_TO_CATALOG[domain];
   const indexObject = await readStaticObjectWithFallback(
-    `dist/${catalog}-index.json`,
+    ["dist", `${catalog}-index.json`],
+    "dist/",
     env,
     fetchFn,
   );
@@ -664,7 +755,8 @@ export function createMarketEdgeWorker(
 
         const typedCatalog = catalog as MarketEdgeCatalogName;
         const result = await readStaticObjectWithFallback(
-          `dist/${typedCatalog}-index.json`,
+          ["dist", `${typedCatalog}-index.json`],
+          "dist/",
           env,
           fetchFn,
         );
@@ -695,20 +787,9 @@ export function createMarketEdgeWorker(
       }
 
       if (request.method === "GET" && pathname.startsWith("/v1/media/")) {
-        let decodedPath: string;
-        try {
-          decodedPath = decodeURIComponent(pathname.slice("/v1/media/".length));
-        } catch {
-          return jsonResponse(
-            {
-              error: "Invalid media path encoding",
-            },
-            400,
-          );
-        }
-
-        const safeRelative = sanitizeMediaRelativePath(decodedPath);
-        if (safeRelative === null) {
+        const rawMediaTail = pathname.slice("/v1/media/".length);
+        const safeSegments = sanitizeMediaPathSegments(rawMediaTail);
+        if (safeSegments === null) {
           return jsonResponse(
             {
               error: "Unsafe or unsupported media path",
@@ -718,7 +799,8 @@ export function createMarketEdgeWorker(
         }
 
         const result = await readStaticObjectWithFallback(
-          `dist/media/${safeRelative}`,
+          ["dist", "media", ...safeSegments],
+          "dist/media/",
           env,
           fetchFn,
         );
@@ -731,7 +813,10 @@ export function createMarketEdgeWorker(
           );
         }
 
-        const extension = safeRelative.slice(safeRelative.lastIndexOf(".")).toLowerCase();
+        const lastSegment = safeSegments[safeSegments.length - 1];
+        const extension = lastSegment
+          .slice(lastSegment.lastIndexOf("."))
+          .toLowerCase();
         const contentType =
           result.contentType ??
           MEDIA_CONTENT_TYPES[extension] ??

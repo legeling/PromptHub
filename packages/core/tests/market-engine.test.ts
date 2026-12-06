@@ -110,6 +110,26 @@ describe("zero-backend static market engine and security guard", () => {
     const mirrorHeaders = observedHeaders.get(TRUSTED_MIRROR_URL);
     expect(mirrorHeaders).toEqual({
       Accept: "application/json",
+      "User-Agent": "PromptHub-Market/1.0",
+    });
+
+    await fetchWithMirrorRace({
+      officialUrl: OFFICIAL_INDEX_URL,
+      mirrorMode: "official",
+      headers: {
+        Authorization: FAKE_TOKEN_HEADER_VALUE,
+        Token: "synthetic-token",
+        "X-Api-Key": "synthetic-key",
+        "Proxy-Authorization": "Basic abc",
+        "X-Arbitrary-Header": "should-be-dropped",
+        Accept: "application/json",
+      },
+      fetchFn: fetchMock,
+    });
+
+    expect(observedHeaders.get(OFFICIAL_INDEX_URL)).toEqual({
+      Accept: "application/json",
+      "User-Agent": "PromptHub-Market/1.0",
     });
 
     expect(() =>
@@ -131,11 +151,217 @@ describe("zero-backend static market engine and security guard", () => {
     expect(
       stripSensitiveHeaders({
         Authorization: "Bearer x",
+        Token: "secret-token",
+        "X-Api-Key": "secret-key",
+        "Proxy-Authorization": "Basic secret",
         "X-Custom": "safe",
       }),
     ).toEqual({
       "X-Custom": "safe",
     });
+  });
+
+  it("enforces manual redirect validation against private hosts and cancels streaming bodies over maxBytes", async () => {
+    const blockedRedirectTargets = [
+      "http://cdn.jsdelivr.net/downgrade.json",
+      "https://127.0.0.1/secret.json",
+      "https://169.254.169.254/latest/meta-data",
+      "https://[::1]/secret.json",
+      "https://10.0.0.5/internal.json",
+    ];
+
+    for (const target of blockedRedirectTargets) {
+      const fetchMock: MarketFetchFn = vi.fn(async (_url, init) => {
+        expect(init.redirect).toBe("manual");
+        return {
+          ok: false,
+          status: 302,
+          headers: {
+            get: (name: string) => {
+              if (name.toLowerCase() === "location") {
+                return target;
+              }
+              return null;
+            },
+          },
+          arrayBuffer: async () => new ArrayBuffer(0),
+        };
+      });
+
+      await expect(
+        fetchWithMirrorRace({
+          officialUrl: OFFICIAL_INDEX_URL,
+          mirrorMode: "official",
+          fetchFn: fetchMock,
+        }),
+      ).rejects.toThrow(/https protocol|private or loopback/i);
+    }
+
+    let hopCount = 0;
+    const validRedirectFetch: MarketFetchFn = vi.fn(async () => {
+      hopCount += 1;
+      if (hopCount === 1) {
+        return {
+          ok: false,
+          status: 302,
+          headers: {
+            get: (name: string) => {
+              if (name.toLowerCase() === "location") {
+                return "https://cdn.jsdelivr.net/gh/legeling/prompthub-registry@dist/final.json";
+              }
+              return null;
+            },
+          },
+          arrayBuffer: async () => new ArrayBuffer(0),
+        };
+      }
+      return createMockResponse({ redirected: true });
+    });
+
+    const redirected = await fetchWithMirrorRace({
+      officialUrl: OFFICIAL_INDEX_URL,
+      mirrorMode: "official",
+      fetchFn: validRedirectFetch,
+    });
+    expect(redirected.resolvedUrl).toBe(
+      "https://cdn.jsdelivr.net/gh/legeling/prompthub-registry@dist/final.json",
+    );
+
+    let cancelCalled = false;
+    let pulledChunks = 0;
+    const oversizedStream = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          pulledChunks += 1;
+          controller.enqueue(new Uint8Array(64));
+        },
+        cancel() {
+          cancelCalled = true;
+        },
+      },
+      {
+        highWaterMark: 0,
+      },
+    );
+
+    const streamFetch: MarketFetchFn = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      body: oversizedStream,
+      arrayBuffer: async () => {
+        throw new Error(
+          "arrayBuffer should not be called when streaming body is present",
+        );
+      },
+    }));
+
+    await expect(
+      fetchWithMirrorRace({
+        officialUrl: OFFICIAL_INDEX_URL,
+        mirrorMode: "official",
+        maxBytes: 100,
+        fetchFn: streamFetch,
+      }),
+    ).rejects.toThrow(/exceeds max allowed 100 bytes/i);
+    expect(cancelCalled).toBe(true);
+    expect(pulledChunks).toBe(2);
+  });
+
+  it("isolates disk caches across source URLs, mirror modes, limits, and discards corrupt cached payloads", async () => {
+    const cacheDir = createTempCacheDir();
+    const nowMs = Date.parse("2026-12-06T00:00:00.000Z");
+    const fetchMock: MarketFetchFn = vi.fn(async (url) => {
+      if (url.includes("source-b")) {
+        return createMockResponse({ items: ["from-b"] });
+      }
+      return createMockResponse({ items: ["from-a"] });
+    });
+
+    const engine = createStaticMarketEngine<{ items: string[] }>({
+      cacheKey: "catalog:prompts",
+      cacheDir,
+      fetchFn: fetchMock,
+      nowMs: () => nowMs,
+      loadBuiltinSnapshot: () => ({ items: ["l0"] }),
+      parseRemotePayload: (raw) => {
+        if (
+          !raw ||
+          typeof raw !== "object" ||
+          !Array.isArray((raw as { items?: unknown }).items)
+        ) {
+          throw new Error("Invalid catalog payload");
+        }
+        return raw as { items: string[] };
+      },
+    });
+
+    const firstA = await engine.load({
+      officialUrl: "https://source-a.example.com/v1/index/prompts",
+      mirrorMode: "official",
+    });
+    expect(firstA.data.items).toEqual(["from-a"]);
+
+    const firstB = await engine.load({
+      officialUrl: "https://source-b.example.com/v1/index/prompts",
+      mirrorMode: "official",
+    });
+    expect(firstB.data.items).toEqual(["from-b"]);
+    expect(firstB.status.sourceLayer).toBe("official");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    const cacheFiles = fs.readdirSync(cacheDir);
+    for (const fileName of cacheFiles) {
+      const fullPath = path.join(cacheDir, fileName);
+      const parsed = JSON.parse(fs.readFileSync(fullPath, "utf8")) as Record<
+        string,
+        unknown
+      >;
+      parsed.data = { corrupted: true };
+      fs.writeFileSync(fullPath, JSON.stringify(parsed), "utf8");
+    }
+
+    const refreshedAfterCorruption = await engine.load({
+      officialUrl: "https://source-a.example.com/v1/index/prompts",
+      mirrorMode: "official",
+    });
+    expect(refreshedAfterCorruption.data.items).toEqual(["from-a"]);
+    expect(refreshedAfterCorruption.status.sourceLayer).toBe("official");
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+
+    const statsFetch: MarketFetchFn = vi.fn(async (url) => {
+      if (url.includes("limit=5")) {
+        return createMockResponse({
+          domain: "prompt",
+          updatedAt: "2026-12-06T00:00:00.000Z",
+          counts: { "top-5": 5 },
+        });
+      }
+      return createMockResponse({
+        domain: "prompt",
+        updatedAt: "2026-12-06T00:00:00.000Z",
+        counts: { "top-20": 20 },
+      });
+    });
+
+    const limit5 = await fetchMarketPopularityStats({
+      edgeBaseUrl: EDGE_BASE_URL,
+      domain: "prompt",
+      cacheDir,
+      limit: 5,
+      fetchFn: statsFetch,
+      nowMs: () => nowMs,
+    });
+    const limit20 = await fetchMarketPopularityStats({
+      edgeBaseUrl: EDGE_BASE_URL,
+      domain: "prompt",
+      cacheDir,
+      limit: 20,
+      fetchFn: statsFetch,
+      nowMs: () => nowMs,
+    });
+    expect(limit5["top-5"]).toBe(5);
+    expect(limit20["top-20"]).toBe(20);
+    expect(statsFetch).toHaveBeenCalledTimes(2);
   });
 
   it("adopts trusted mirror after 5s official grace timeout in auto race mode", async () => {

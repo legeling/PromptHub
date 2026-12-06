@@ -9,11 +9,19 @@ const SENSITIVE_HEADER_NAMES = new Set([
   "proxy-authorization",
   "cookie",
   "set-cookie",
+  "token",
   "x-api-key",
   "x-auth-token",
   "x-github-token",
   "private-token",
 ]);
+
+const DEFAULT_PUBLIC_ACCEPT_HEADER = "application/json, */*;q=0.8";
+const DEFAULT_PUBLIC_USER_AGENT = "PromptHub-Market/1.0";
+const IPV4_PATTERN = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
+const IPV4_MAPPED_HEX_PATTERN =
+  /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i;
+const IPV4_MAPPED_DOT_PATTERN = /^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/i;
 
 const UNTRUSTED_PROXY_HOST_PATTERNS = [
   /(?:^|\.)ghproxy\./i,
@@ -126,6 +134,194 @@ export function stripSensitiveHeaders(
   }
 
   return cleaned;
+}
+
+/**
+ * 构造公开市场静态请求的最小白名单请求头，仅保留 `Accept` 与 `User-Agent`，
+ * 不复制调用方任意自定义头，并叠加敏感头剥离作为双保险。
+ *
+ * @param {Record<string, string> | undefined} headers 调用方可选传入头
+ * @returns {Record<string, string>} 最小公开请求头映射
+ * @throws {Error} 本函数不主动抛出异常
+ */
+export function buildPublicMarketHeaders(
+  headers?: Record<string, string>,
+): Record<string, string> {
+  const sanitized = stripSensitiveHeaders(headers);
+  let acceptValue = DEFAULT_PUBLIC_ACCEPT_HEADER;
+  let userAgentValue = DEFAULT_PUBLIC_USER_AGENT;
+
+  for (const [key, value] of Object.entries(sanitized)) {
+    const lowerKey = key.toLowerCase();
+    const trimmedValue = value.trim();
+    if (trimmedValue.length === 0) {
+      continue;
+    }
+
+    if (lowerKey === "accept") {
+      acceptValue = trimmedValue;
+    } else if (lowerKey === "user-agent") {
+      userAgentValue = trimmedValue;
+    }
+  }
+
+  return {
+    Accept: acceptValue,
+    "User-Agent": userAgentValue,
+  };
+}
+
+/**
+ * 判断 IPv4 四段地址是否属于回环、内网、链路本地、未指定或 CGNAT 保留段。
+ *
+ * @param {number} a 第一段八位组
+ * @param {number} b 第二段八位组
+ * @param {number} c 第三段八位组
+ * @param {number} d 第四段八位组
+ * @returns {boolean} 若为非公网 IPv4 返回 true
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function isPrivateIpv4Octets(
+  a: number,
+  b: number,
+  c: number,
+  d: number,
+): boolean {
+  if (
+    a < 0 ||
+    a > 255 ||
+    b < 0 ||
+    b > 255 ||
+    c < 0 ||
+    c > 255 ||
+    d < 0 ||
+    d > 255
+  ) {
+    return true;
+  }
+
+  if (a === 0 || a === 10 || a === 127) {
+    return true;
+  }
+  if (a === 169 && b === 254) {
+    return true;
+  }
+  if (a === 172 && b >= 16 && b <= 31) {
+    return true;
+  }
+  if (a === 192 && b === 168) {
+    return true;
+  }
+  if (a === 100 && b >= 64 && b <= 127) {
+    return true;
+  }
+  if (a === 198 && (b === 18 || b === 19)) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * 判断主机名是否指向本机回环或私网地址（防止 SSRF / 内网重定向穿透）。
+ *
+ * @param {string} rawHostname URL 解析出的主机名（允许带 IPv6 方括号）
+ * @returns {boolean} 若属于回环或私网地址返回 true
+ * @throws {Error} 本函数不主动抛出异常
+ */
+export function isPrivateOrLoopbackHost(rawHostname: string): boolean {
+  const normalized = rawHostname
+    .trim()
+    .toLowerCase()
+    .replace(/^\[/, "")
+    .replace(/\]$/, "")
+    .replace(/\.$/, "");
+
+  if (
+    normalized.length === 0 ||
+    normalized === "localhost" ||
+    normalized === "localhost.localdomain" ||
+    normalized.endsWith(".localhost") ||
+    normalized.endsWith(".local") ||
+    normalized.endsWith(".internal")
+  ) {
+    return true;
+  }
+
+  const ipv4Match = IPV4_PATTERN.exec(normalized);
+  if (ipv4Match !== null) {
+    return isPrivateIpv4Octets(
+      Number(ipv4Match[1]),
+      Number(ipv4Match[2]),
+      Number(ipv4Match[3]),
+      Number(ipv4Match[4]),
+    );
+  }
+
+  if (normalized === "::1" || normalized === "::" || normalized === "0:0:0:0:0:0:0:1") {
+    return true;
+  }
+
+  const mappedDotMatch = IPV4_MAPPED_DOT_PATTERN.exec(normalized);
+  if (mappedDotMatch !== null) {
+    return isPrivateOrLoopbackHost(mappedDotMatch[1]);
+  }
+
+  const mappedHexMatch = IPV4_MAPPED_HEX_PATTERN.exec(normalized);
+  if (mappedHexMatch !== null) {
+    const high = Number.parseInt(mappedHexMatch[1], 16);
+    const low = Number.parseInt(mappedHexMatch[2], 16);
+    return isPrivateIpv4Octets(
+      (high >> 8) & 0xff,
+      high & 0xff,
+      (low >> 8) & 0xff,
+      low & 0xff,
+    );
+  }
+
+  if (normalized.includes(":")) {
+    const firstHextet = normalized.split(":")[0] ?? "";
+    if (
+      firstHextet.startsWith("fc") ||
+      firstHextet.startsWith("fd") ||
+      firstHextet.startsWith("fe8") ||
+      firstHextet.startsWith("fe9") ||
+      firstHextet.startsWith("fea") ||
+      firstHextet.startsWith("feb")
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * 校验重定向目标 URL：必须为 `https:` 协议、非不可信代理域名且非回环/私网地址。
+ *
+ * @param {string} rawUrl 重定向解析后的绝对 URL
+ * @returns {string} 校验通过的规范化 HTTPS URL
+ * @throws {Error} 当协议非 HTTPS、命中不可信代理或指向内网/回环地址时抛出异常
+ */
+export function assertSafeRedirectTargetUrl(rawUrl: string): string {
+  const safeUrl = assertSafeMarketUrl(rawUrl, {
+    allowDataImage: false,
+  });
+  const parsed = new URL(safeUrl);
+
+  if (parsed.protocol !== "https:") {
+    throw new Error(
+      `Redirect target must use https protocol: ${parsed.protocol}`,
+    );
+  }
+
+  if (isPrivateOrLoopbackHost(parsed.hostname)) {
+    throw new Error(
+      `Redirect target to private or loopback host is forbidden: ${parsed.hostname}`,
+    );
+  }
+
+  return parsed.toString();
 }
 
 /**

@@ -97,10 +97,25 @@ test("validates prompt packages, computes media sha256, and writes dist/prompts-
     });
 
     assert.equal(built.promptCount, 1);
+    assert.equal(built.copiedMediaCount, 1);
     const indexDoc = JSON.parse(fs.readFileSync(built.promptsIndexPath, "utf8"));
     assert.equal(indexDoc.items.length, 1);
     assert.equal(indexDoc.items[0].coverSha256, coverSha);
+    assert.equal(
+      indexDoc.items[0].media.cover,
+      "prompts/studio-shot/media/cover.png",
+    );
     assert.equal(indexDoc.items[0].media.examples[0].sha256, coverSha);
+
+    const distMediaFile = path.join(
+      built.mediaDir,
+      indexDoc.items[0].media.cover,
+    );
+    assert.equal(fs.existsSync(distMediaFile), true);
+    assert.equal(
+      computeBufferSha256(fs.readFileSync(distMediaFile)),
+      coverSha,
+    );
   } finally {
     fs.rmSync(root, {
       recursive: true,
@@ -183,6 +198,67 @@ test("rejects mismatched sha256, path traversal, and missing video cover", () =>
       () => validatePromptPackageDirectory(traversalDir, "bad-path"),
       /Path traversal/,
     );
+
+    const outsideDir = createTempRegistryRoot();
+    try {
+      const outsidePng = path.join(outsideDir, "cover.png");
+      fs.writeFileSync(
+        outsidePng,
+        Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+      );
+
+      const symlinkMediaPromptDir = path.join(
+        root,
+        "prompts",
+        "symlink-media-parent",
+      );
+      fs.mkdirSync(symlinkMediaPromptDir, {
+        recursive: true,
+      });
+      fs.symlinkSync(outsideDir, path.join(symlinkMediaPromptDir, "media"));
+      fs.writeFileSync(
+        path.join(symlinkMediaPromptDir, "prompt.json"),
+        JSON.stringify({
+          schemaVersion: 1,
+          id: "symlink-media-parent",
+          promptType: "image",
+          title: {
+            zh: "软链父目录测试",
+            en: "Symlink Media Parent",
+          },
+          description: {
+            zh: "测试拒绝软链父目录",
+            en: "Reject symlinked media dir",
+          },
+          userPrompt: {
+            zh: "测试",
+            en: "Test",
+          },
+          media: {
+            cover: "media/cover.png",
+          },
+          author: {
+            name: "tester",
+          },
+        }),
+        "utf8",
+      );
+
+      assert.throws(
+        () =>
+          validatePromptPackageDirectory(
+            symlinkMediaPromptDir,
+            "symlink-media-parent",
+            root,
+          ),
+        /symlink|escapes/i,
+      );
+    } finally {
+      fs.rmSync(outsideDir, {
+        recursive: true,
+        force: true,
+      });
+    }
   } finally {
     fs.rmSync(root, {
       recursive: true,
@@ -202,11 +278,19 @@ test("adapts upstream registries and filters archived/fork repos in GitHub Topic
         },
         tags: ["filesystem"],
       },
+      {
+        name: "io.github.unsafe/js-link",
+        description: "Unsafe homepage",
+        repository: {
+          url: "javascript:alert(1)",
+        },
+      },
     ],
   });
-  assert.equal(mcpItems.length, 1);
+  assert.equal(mcpItems.length, 2);
   assert.equal(mcpItems[0].trust, "upstream");
   assert.equal(mcpItems[0].domain, "mcp");
+  assert.equal(mcpItems[1].homepageUrl, undefined);
 
   const skillItems = adaptSkillsShPayload({
     skills: [
@@ -214,6 +298,7 @@ test("adapts upstream registries and filters archived/fork repos in GitHub Topic
         slug: "frontend-design",
         name: "Frontend Design",
         description: "UI design guidance",
+        url: "file:///etc/passwd",
         installs: 1200,
       },
     ],
@@ -221,6 +306,7 @@ test("adapts upstream registries and filters archived/fork repos in GitHub Topic
   assert.equal(skillItems.length, 1);
   assert.equal(skillItems[0].trust, "upstream");
   assert.equal(skillItems[0].installCount, 1200);
+  assert.equal(skillItems[0].homepageUrl, undefined);
 
   const pluginItems = adaptMarketplaceJsonPayload(
     {
@@ -228,6 +314,7 @@ test("adapts upstream registries and filters archived/fork repos in GitHub Topic
         {
           name: "Codex Starter Pack",
           description: "Official plugin pack",
+          homepage: "data:text/html,<script>alert(1)</script>",
           keywords: ["codex"],
         },
       ],
@@ -236,6 +323,7 @@ test("adapts upstream registries and filters archived/fork repos in GitHub Topic
   );
   assert.equal(pluginItems.length, 1);
   assert.equal(pluginItems[0].trust, "upstream");
+  assert.equal(pluginItems[0].homepageUrl, undefined);
 
   const topicItems = adaptGithubTopicDiscoveryPayload(
     {

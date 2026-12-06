@@ -8,7 +8,7 @@ import {
 import {
   assertSafeMarketUrl,
   assertValidMarketSlug,
-  stripSensitiveHeaders,
+  buildPublicMarketHeaders,
 } from "@prompthub/shared/utils/market-security";
 import {
   createSingleFlightRunner,
@@ -97,6 +97,27 @@ function formatEngineError(error: unknown): string {
 }
 
 /**
+ * 根据逻辑缓存键、镜像模式及远端源地址构造源隔离的磁盘缓存键，避免切源后误读旧源缓存。
+ *
+ * @param {string} baseKey 逻辑缓存键
+ * @param {MarketMirrorMode} mirrorMode 镜像路由模式
+ * @param {string | undefined} officialUrl 官方或边缘索引地址
+ * @param {string[]} mirrorUrls 镜像地址列表
+ * @returns {string} 源隔离后的完整磁盘缓存键
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function buildScopedCacheKey(
+  baseKey: string,
+  mirrorMode: MarketMirrorMode,
+  officialUrl: string | undefined,
+  mirrorUrls: string[],
+): string {
+  const normalizedOfficial = officialUrl ?? "none";
+  const normalizedMirrors = mirrorUrls.join(",");
+  return `${baseKey}|mode=${mirrorMode}|official=${normalizedOfficial}|mirrors=${normalizedMirrors}`;
+}
+
+/**
  * 创建统一零后端静态市场加载引擎（L0 离线快照 + 磁盘 SWR 缓存 + 进程内单飞去重 + 5s 镜像竞速）。
  *
  * 加载优先级与降级契约：
@@ -121,11 +142,22 @@ export function createStaticMarketEngine<TData>(
   ): Promise<StaticMarketLoadResult<TData>> => {
     const nowMs = getNowMs();
     const forceRefresh = loadOptions.forceRefresh === true;
+    const officialUrl = loadOptions.officialUrl ?? options.officialUrl;
+    const mirrorUrls = loadOptions.mirrorUrls ?? options.mirrorUrls ?? [];
+    const mirrorMode = loadOptions.mirrorMode ?? options.mirrorMode ?? "auto";
+    const scopedCacheKey = buildScopedCacheKey(
+      options.cacheKey,
+      mirrorMode,
+      officialUrl,
+      mirrorUrls,
+    );
+
     const cached = readMarketDiskCache<TData>(
       options.cacheDir,
-      options.cacheKey,
+      scopedCacheKey,
       ttlMs,
       nowMs,
+      options.parseRemotePayload,
     );
 
     if (!forceRefresh && cached !== null && cached.isFresh) {
@@ -139,10 +171,6 @@ export function createStaticMarketEngine<TData>(
         },
       };
     }
-
-    const officialUrl = loadOptions.officialUrl ?? options.officialUrl;
-    const mirrorUrls = loadOptions.mirrorUrls ?? options.mirrorUrls ?? [];
-    const mirrorMode = loadOptions.mirrorMode ?? options.mirrorMode ?? "auto";
 
     if (!officialUrl && mirrorUrls.length === 0) {
       if (cached !== null) {
@@ -174,7 +202,7 @@ export function createStaticMarketEngine<TData>(
       effectiveOfficialUrl = officialUrl;
       effectiveMirrorUrls = mirrorUrls;
     }
-    const flightKey = `${options.cacheKey}:${mirrorMode}:${effectiveOfficialUrl}`;
+    const flightKey = scopedCacheKey;
 
     return singleFlight.run(flightKey, async () => {
       try {
@@ -194,7 +222,7 @@ export function createStaticMarketEngine<TData>(
         const completedAtIso = new Date(completedAtMs).toISOString();
 
         try {
-          writeMarketDiskCache(options.cacheDir, options.cacheKey, {
+          writeMarketDiskCache(options.cacheDir, scopedCacheKey, {
             fetchedAtMs: completedAtMs,
             fetchedAt: completedAtIso,
             sourceLayer: fetched.sourceLayer,
@@ -321,7 +349,7 @@ export async function fetchMarketPopularityStats(
   const statsUrl = `${normalizedBase}/v1/stats/popular?domain=${encodeURIComponent(options.domain)}&limit=${limit}`;
 
   const engine = createStaticMarketEngine<MarketPopularityResponse>({
-    cacheKey: `stats:${options.domain}`,
+    cacheKey: `stats:${options.domain}:${normalizedBase}:limit=${limit}`,
     cacheDir: options.cacheDir,
     ttlMs: options.ttlMs ?? MARKET_DEFAULTS.STATS_TTL_MS,
     officialUrl: statsUrl,
@@ -377,9 +405,11 @@ export async function reportMarketInstallEvent(
     }, timeoutMs);
 
     try {
-      const headers = stripSensitiveHeaders({
+      const publicHeaders = buildPublicMarketHeaders();
+      const headers: Record<string, string> = {
+        ...publicHeaders,
         "Content-Type": "application/json",
-      });
+      };
       const body = JSON.stringify({
         domain: options.domain,
         marketId: safeMarketId,
@@ -389,6 +419,7 @@ export async function reportMarketInstallEvent(
         const response = await options.fetchFn(endpoint, {
           method: "POST",
           headers,
+          redirect: "manual",
           signal: controller.signal,
         });
         return response.ok;
@@ -398,6 +429,7 @@ export async function reportMarketInstallEvent(
         method: "POST",
         headers,
         body,
+        redirect: "manual",
         signal: controller.signal,
       });
       return response.ok;

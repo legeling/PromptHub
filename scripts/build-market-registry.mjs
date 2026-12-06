@@ -103,12 +103,56 @@ export function computeBufferSha256(buffer) {
 }
 
 /**
- * 校验相对路径位于指定根目录之内且不含路径穿越、绝对路径或非法字符。
+ * 读取并校验可选的 HTTP/HTTPS URL，拒绝 `javascript:`、`file:`、`data:` 等非白名单协议。
+ *
+ * @param {unknown} value 待校验的原始 URL 值
+ * @returns {string | undefined} 规范化的 `http:` 或 `https:` URL；非法或为空时返回 undefined
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function readSafeHttpUrl(value) {
+  const raw = readOptionalString(value);
+  if (raw === undefined) {
+    return undefined;
+  }
+
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return undefined;
+    }
+
+    return parsed.toString();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * 断言目标路径经 `fs.realpathSync` 解析后的真实物理路径严格位于指定根目录真实路径内。
+ *
+ * @param {string} rootRealPath 已解析的允许根目录真实路径
+ * @param {string} candidatePath 待检查的目标文件或目录路径
+ * @param {string} label 报错上下文标识
+ * @returns {string} 目标路径的真实物理路径
+ * @throws {Error} 当真实路径逃逸出根目录时抛出异常
+ */
+function assertRealpathWithin(rootRealPath, candidatePath, label) {
+  const resolvedReal = fs.realpathSync(candidatePath);
+  const relative = path.relative(rootRealPath, resolvedReal);
+  if (relative.startsWith("..") || path.isAbsolute(relative)) {
+    throw new Error(`Realpath escapes allowed root (${label}): ${candidatePath}`);
+  }
+
+  return resolvedReal;
+}
+
+/**
+ * 校验相对路径位于指定根目录之内且不含路径穿越、绝对路径、符号链接父目录逃逸或非法字符。
  *
  * @param {string} baseDir 允许的根目录绝对路径
  * @param {string} relativePath 媒体相对路径
  * @returns {string} 解析后的安全绝对路径
- * @throws {Error} 当路径越界或包含非法片段时抛出异常
+ * @throws {Error} 当路径越界、父目录为软链逃逸或包含非法片段时抛出异常
  */
 function resolveSafeChildPath(baseDir, relativePath) {
   if (
@@ -122,7 +166,8 @@ function resolveSafeChildPath(baseDir, relativePath) {
     throw new Error(`Unsafe relative media path: ${String(relativePath)}`);
   }
 
-  for (const segment of relativePath.split("/")) {
+  const segments = relativePath.split("/");
+  for (const segment of segments) {
     if (segment === "" || segment === "." || segment === "..") {
       throw new Error(`Path traversal detected: ${relativePath}`);
     }
@@ -134,6 +179,25 @@ function resolveSafeChildPath(baseDir, relativePath) {
   if (relativeBack.startsWith("..") || path.isAbsolute(relativeBack)) {
     throw new Error(`Media path escapes prompt directory: ${relativePath}`);
   }
+
+  const baseRealPath = fs.realpathSync(resolvedBase);
+  let walkPath = resolvedBase;
+  for (let index = 0; index < segments.length - 1; index += 1) {
+    walkPath = path.join(walkPath, segments[index]);
+    if (!fs.existsSync(walkPath)) {
+      throw new Error(`Missing media directory: ${relativePath}`);
+    }
+    const dirStat = fs.lstatSync(walkPath);
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+      throw new Error(
+        `Media parent directory must not be a symlink: ${relativePath}`,
+      );
+    }
+    assertRealpathWithin(baseRealPath, walkPath, relativePath);
+  }
+
+  const parentDir = path.dirname(resolvedTarget);
+  assertRealpathWithin(baseRealPath, parentDir, relativePath);
 
   return resolvedTarget;
 }
@@ -205,6 +269,8 @@ function verifyPromptMediaFile(promptDir, relativePath, role, expectedSha256) {
     sha256: actualSha256,
     bytes: stat.size,
     extension,
+    absolutePath,
+    content,
   };
 }
 
@@ -256,22 +322,46 @@ function validateLocalizedText(value, label, requireNonEmpty) {
 }
 
 /**
- * 校验单个社区 Prompt 目录（`prompts/<slug>/prompt.json` + `media/`）并产出标准化索引条目。
+ * 校验单个社区 Prompt 目录（`prompts/<slug>/prompt.json` + `media/`）并产出标准化索引条目与待发布媒体清单。
  *
  * @param {string} promptDir 单个 Prompt 目录绝对路径
  * @param {string} slug 目录名称（必须与 `prompt.json` 的 `id` 一致）
+ * @param {string | undefined} registryRoot 可选仓库根目录，用于校验父目录 `realpath` 不逃逸
+ * @param {Array<{ distRelativePath: string; sourcePath: string; content: Buffer }> | undefined} collectedMedia 可选收集器，用于将校验通过的媒体复制到 `dist/media/`
  * @returns {Record<string, unknown>} 校验并补齐真实 SHA-256 后的条目对象
- * @throws {Error} 当 Schema、媒体体积、SHA-256 或安全预检不通过时抛出异常
+ * @throws {Error} 当 Schema、媒体体积、SHA-256、软链父目录或安全预检不通过时抛出异常
  */
-export function validatePromptPackageDirectory(promptDir, slug) {
+export function validatePromptPackageDirectory(
+  promptDir,
+  slug,
+  registryRoot = undefined,
+  collectedMedia = undefined,
+) {
   if (!SLUG_PATTERN.test(slug)) {
     throw new Error(`Invalid prompt slug directory: ${slug}`);
+  }
+
+  const promptDirStat = fs.lstatSync(promptDir);
+  if (promptDirStat.isSymbolicLink() || !promptDirStat.isDirectory()) {
+    throw new Error(`Prompt directory must not be a symlink: ${slug}`);
+  }
+
+  const promptRealPath = fs.realpathSync(promptDir);
+  if (registryRoot !== undefined) {
+    const registryRealPath = fs.realpathSync(registryRoot);
+    assertRealpathWithin(registryRealPath, promptDir, `prompt:${slug}`);
   }
 
   const manifestPath = path.join(promptDir, "prompt.json");
   if (!fs.existsSync(manifestPath)) {
     throw new Error(`Missing prompt.json in ${slug}`);
   }
+
+  const manifestStat = fs.lstatSync(manifestPath);
+  if (manifestStat.isSymbolicLink() || !manifestStat.isFile()) {
+    throw new Error(`prompt.json must be a regular file (no symlinks): ${slug}`);
+  }
+  assertRealpathWithin(promptRealPath, manifestPath, `${slug}/prompt.json`);
 
   const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
   if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) {
@@ -336,6 +426,18 @@ export function validatePromptPackageDirectory(promptDir, slug) {
     throw new Error(`Video prompt ${slug} must declare media.cover`);
   }
 
+  const recordDistMedia = (relativePath, checkResult) => {
+    const distRelativePath = `prompts/${slug}/${relativePath}`;
+    if (Array.isArray(collectedMedia)) {
+      collectedMedia.push({
+        distRelativePath,
+        sourcePath: checkResult.absolutePath,
+        content: checkResult.content,
+      });
+    }
+    return distRelativePath;
+  };
+
   if (typeof rawMedia.cover === "string" && rawMedia.cover.trim().length > 0) {
     const coverCheck = verifyPromptMediaFile(
       promptDir,
@@ -343,7 +445,7 @@ export function validatePromptPackageDirectory(promptDir, slug) {
       "cover",
       rawMedia.coverSha256,
     );
-    verifiedMedia.cover = rawMedia.cover;
+    verifiedMedia.cover = recordDistMedia(rawMedia.cover, coverCheck);
     verifiedMedia.coverSha256 = coverCheck.sha256;
   }
 
@@ -366,7 +468,7 @@ export function validatePromptPackageDirectory(promptDir, slug) {
       );
       const normalizedExample = {
         kind: example.kind,
-        path: example.path,
+        path: recordDistMedia(example.path, exampleCheck),
         sha256: exampleCheck.sha256,
       };
 
@@ -380,7 +482,7 @@ export function validatePromptPackageDirectory(promptDir, slug) {
           "cover",
           example.posterSha256,
         );
-        normalizedExample.poster = example.poster;
+        normalizedExample.poster = recordDistMedia(example.poster, posterCheck);
         normalizedExample.posterSha256 = posterCheck.sha256;
       }
 
@@ -483,7 +585,7 @@ export function adaptMcpRegistryPayload(rawPayload) {
       description: readTrimmedString(entry.description),
       trust: "upstream",
       upstreamSource: "registry.modelcontextprotocol.io",
-      homepageUrl: readOptionalString(entry.repository?.url),
+      homepageUrl: readSafeHttpUrl(entry.repository?.url),
       tags: readStringArray(entry.tags),
       updatedAt: readOptionalString(entry.updatedAt),
     });
@@ -536,7 +638,7 @@ export function adaptSkillsShPayload(rawPayload) {
       description: readTrimmedString(entry.description),
       trust: "upstream",
       upstreamSource: "skills.sh",
-      homepageUrl: readOptionalString(entry.url),
+      homepageUrl: readSafeHttpUrl(entry.url),
       tags: readStringArray(entry.tags),
       installCount,
     });
@@ -581,8 +683,8 @@ export function adaptMarketplaceJsonPayload(rawPayload, sourceLabel) {
       description: readTrimmedString(entry.description),
       trust: "upstream",
       upstreamSource: sourceLabel,
-      homepageUrl: readOptionalString(entry.homepage),
-      manifestUrl: readOptionalString(entry.source),
+      homepageUrl: readSafeHttpUrl(entry.homepage),
+      manifestUrl: readSafeHttpUrl(entry.source),
       tags: readStringArray(entry.keywords),
     });
   }
@@ -634,7 +736,7 @@ export function adaptGithubTopicDiscoveryPayload(rawPayload, domain) {
       description: readTrimmedString(repo.description),
       trust: "unreviewed",
       upstreamSource: "github-topic",
-      homepageUrl: readOptionalString(repo.html_url),
+      homepageUrl: readSafeHttpUrl(repo.html_url),
       tags: readStringArray(repo.topics),
       updatedAt: readOptionalString(repo.pushed_at),
     });
@@ -652,29 +754,59 @@ export function adaptGithubTopicDiscoveryPayload(rawPayload, domain) {
  * @throws {Error} 当任意 Prompt 包校验失败或写盘失败时抛出异常
  */
 export function buildMarketRegistryDist(registryRoot, options = {}) {
-  const promptsDir = path.join(registryRoot, "prompts");
-  const outputDir = options.outputDir ?? path.join(registryRoot, "dist");
+  const resolvedRoot = path.resolve(registryRoot);
+  const rootRealPath = fs.realpathSync(resolvedRoot);
+  const promptsDir = path.join(resolvedRoot, "prompts");
+  const outputDir = options.outputDir ?? path.join(resolvedRoot, "dist");
   const version = options.version ?? DEFAULT_INDEX_VERSION;
   const items = [];
+  const collectedMedia = [];
 
   if (fs.existsSync(promptsDir)) {
+    const promptsDirStat = fs.lstatSync(promptsDir);
+    if (promptsDirStat.isSymbolicLink() || !promptsDirStat.isDirectory()) {
+      throw new Error("prompts directory must not be a symlink");
+    }
+    assertRealpathWithin(rootRealPath, promptsDir, "prompts");
+
     const entries = fs.readdirSync(promptsDir, {
       withFileTypes: true,
     });
     const slugs = entries
-      .filter((entry) => entry.isDirectory())
+      .filter((entry) => entry.isDirectory() || entry.isSymbolicLink())
       .map((entry) => entry.name)
       .sort();
 
     for (const slug of slugs) {
       const promptDir = path.join(promptsDir, slug);
-      items.push(validatePromptPackageDirectory(promptDir, slug));
+      items.push(
+        validatePromptPackageDirectory(
+          promptDir,
+          slug,
+          resolvedRoot,
+          collectedMedia,
+        ),
+      );
     }
   }
 
   fs.mkdirSync(outputDir, {
     recursive: true,
   });
+
+  const distMediaRoot = path.join(outputDir, "media");
+  const writtenMediaPaths = new Set();
+  for (const mediaEntry of collectedMedia) {
+    if (writtenMediaPaths.has(mediaEntry.distRelativePath)) {
+      continue;
+    }
+    const targetPath = path.join(distMediaRoot, mediaEntry.distRelativePath);
+    fs.mkdirSync(path.dirname(targetPath), {
+      recursive: true,
+    });
+    fs.writeFileSync(targetPath, mediaEntry.content);
+    writtenMediaPaths.add(mediaEntry.distRelativePath);
+  }
 
   const generatedAt = new Date().toISOString();
   const promptsIndexPath = path.join(outputDir, "prompts-index.json");
@@ -714,6 +846,8 @@ export function buildMarketRegistryDist(registryRoot, options = {}) {
   return {
     promptsIndexPath,
     aggregateIndexPath,
+    mediaDir: distMediaRoot,
+    copiedMediaCount: writtenMediaPaths.size,
     promptCount: items.length,
   };
 }

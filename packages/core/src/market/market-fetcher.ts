@@ -5,16 +5,73 @@ import {
 } from "@prompthub/shared/types";
 import {
   assertSafeMarketUrl,
+  assertSafeRedirectTargetUrl,
   assertValidSha256Hex,
-  stripSensitiveHeaders,
+  buildPublicMarketHeaders,
 } from "@prompthub/shared/utils/market-security";
 
 const HTTP_STATUS_OK_MIN = 200;
 const HTTP_STATUS_OK_MAX = 299;
+const MAX_REDIRECT_HOPS = 3;
+const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
+
+/** SHA-256 完整性校验失败的结构化错误码（供前端展示红条与重试按钮）。 */
+export const MARKET_SHA256_MISMATCH_CODE = "MARKET_SHA256_MISMATCH";
+
+/**
+ * 将资源标签脱敏为安全短名称（去除路径分隔符与潜在目录前缀），避免向前端透出本地路径。
+ *
+ * @param {string} rawLabel 原始资源标签
+ * @returns {string} 脱敏后的安全资源标识
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function sanitizeIntegrityAssetName(rawLabel: string): string {
+  const normalized = rawLabel.replace(/\\/g, "/").trim();
+  const segments = normalized.split("/").filter((part) => part.length > 0);
+  if (segments.length === 0) {
+    return "market-asset";
+  }
+
+  return segments[segments.length - 1];
+}
+
+/**
+ * 市场静态资源 SHA-256 完整性校验失败的结构化错误。
+ */
+export class MarketIntegrityError extends Error {
+  readonly code = MARKET_SHA256_MISMATCH_CODE;
+  readonly assetName: string;
+
+  /**
+   * 构造带结构化错误码与脱敏资源名的校验异常。
+   *
+   * @param {string} assetLabel 原始资源标识
+   * @param {string} expectedSha256 期望摘要
+   * @param {string} actualSha256 实际计算摘要
+   */
+  constructor(
+    assetLabel: string,
+    expectedSha256: string,
+    actualSha256: string,
+  ) {
+    const safeAssetName = sanitizeIntegrityAssetName(assetLabel);
+    super(
+      `SHA-256 mismatch for ${safeAssetName}: expected ${expectedSha256}, got ${actualSha256}`,
+    );
+    this.name = "MarketIntegrityError";
+    this.assetName = safeAssetName;
+  }
+}
+
+export interface MarketHttpHeaders {
+  get: (name: string) => string | null;
+}
 
 export interface MarketHttpResponse {
   ok: boolean;
   status: number;
+  headers?: MarketHttpHeaders;
+  body?: ReadableStream<Uint8Array> | null;
   arrayBuffer: () => Promise<ArrayBuffer>;
 }
 
@@ -23,6 +80,7 @@ export type MarketFetchFn = (
   init: {
     method: string;
     headers: Record<string, string>;
+    redirect?: "manual" | "follow" | "error";
     signal?: AbortSignal;
   },
 ) => Promise<MarketHttpResponse>;
@@ -78,9 +136,7 @@ export function assertSha256Match(
   const normalizedExpected = assertValidSha256Hex(expectedSha256, label);
   const actual = computeSha256Hex(data);
   if (actual !== normalizedExpected) {
-    throw new Error(
-      `SHA-256 mismatch for ${label}: expected ${normalizedExpected}, got ${actual}`,
-    );
+    throw new MarketIntegrityError(label, normalizedExpected, actual);
   }
 
   return actual;
@@ -102,16 +158,101 @@ function normalizeError(error: unknown): Error {
 }
 
 /**
- * 执行带超时、体积上限与敏感头剥离保护的单次 HTTP GET 请求。
+ * 以流式分块方式读取 HTTP 响应体并在超出 `maxBytes` 时立即取消流，避免大文件先全量缓冲进内存。
+ *
+ * @param {MarketHttpResponse} response HTTP 响应对象
+ * @param {number | undefined} maxBytes 允许的最大字节上限
+ * @param {string} resolvedUrl 当前请求 URL（用于报错上下文）
+ * @returns {Promise<Buffer>} 体积合规的完整字节缓冲
+ * @throws {Error} 当 `Content-Length` 或流式累计字节数超过 `maxBytes` 时立即中止并抛出异常
+ */
+async function readResponseBufferWithLimit(
+  response: MarketHttpResponse,
+  maxBytes: number | undefined,
+  resolvedUrl: string,
+): Promise<Buffer> {
+  if (maxBytes !== undefined && response.headers !== undefined) {
+    const rawLength = response.headers.get("content-length");
+    if (rawLength !== null) {
+      const parsedLength = Number.parseInt(rawLength, 10);
+      if (Number.isFinite(parsedLength) && parsedLength > maxBytes) {
+        if (response.body !== undefined && response.body !== null) {
+          try {
+            await response.body.cancel();
+          } catch {
+            // 忽略取消流时的二次异常
+          }
+        }
+        throw new Error(
+          `Response size ${parsedLength} exceeds max allowed ${maxBytes} bytes for ${resolvedUrl}`,
+        );
+      }
+    }
+  }
+
+  const stream = response.body;
+  if (stream !== undefined && stream !== null && typeof stream.getReader === "function") {
+    const reader = stream.getReader();
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+
+    try {
+      while (true) {
+        const step = await reader.read();
+        if (step.done) {
+          break;
+        }
+
+        const chunk = Buffer.from(
+          step.value.buffer,
+          step.value.byteOffset,
+          step.value.byteLength,
+        );
+        totalBytes += chunk.byteLength;
+
+        if (maxBytes !== undefined && totalBytes > maxBytes) {
+          try {
+            await reader.cancel("Response exceeded maxBytes limit");
+          } catch {
+            // 忽略取消流时的二次异常
+          }
+          throw new Error(
+            `Response size ${totalBytes} exceeds max allowed ${maxBytes} bytes for ${resolvedUrl}`,
+          );
+        }
+
+        chunks.push(chunk);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+
+    return Buffer.concat(chunks, totalBytes);
+  }
+
+  const arrayBuffer = await response.arrayBuffer();
+  const buffer = Buffer.from(arrayBuffer);
+
+  if (maxBytes !== undefined && buffer.byteLength > maxBytes) {
+    throw new Error(
+      `Response size ${buffer.byteLength} exceeds max allowed ${maxBytes} bytes for ${resolvedUrl}`,
+    );
+  }
+
+  return buffer;
+}
+
+/**
+ * 执行带超时、最小白名单请求头、手动逐跳安全重定向与流式限体积保护的单次 HTTP GET 请求。
  *
  * @param {string} rawUrl 目标 URL
- * @param {boolean} isMirror 是否为镜像或边缘源（为真时强制剥离全部敏感 Header）
- * @param {Record<string, string> | undefined} headers 原始请求头
+ * @param {boolean} isMirror 是否为镜像或边缘源
+ * @param {Record<string, string> | undefined} headers 调用方可选传入头（仅保留白名单公共头）
  * @param {number} timeoutMs 单次请求超时毫秒数
  * @param {number | undefined} maxBytes 允许的最大响应字节数
  * @param {MarketFetchFn} fetchFn HTTP 请求函数
  * @returns {Promise<MarketRaceFetchResult>} 拉取到的字节流与来源元数据
- * @throws {Error} 当 URL 非法、请求超时、状态码非 2xx 或超过体积上限时抛出异常
+ * @throws {Error} 当 URL 非法、重定向不安全/超限、请求超时、状态码非 2xx 或超过体积上限时抛出异常
  */
 async function fetchSingleSource(
   rawUrl: string,
@@ -121,19 +262,12 @@ async function fetchSingleSource(
   maxBytes: number | undefined,
   fetchFn: MarketFetchFn,
 ): Promise<MarketRaceFetchResult> {
-  const safeUrl = assertSafeMarketUrl(rawUrl, {
+  let currentUrl = assertSafeMarketUrl(rawUrl, {
     allowDataImage: false,
   });
 
-  // 发往任何静态镜像或边缘节点的请求必须强制剥离 Authorization / Token / Cookie 等凭据头。
-  let safeHeaders: Record<string, string> = {};
-  if (isMirror) {
-    safeHeaders = stripSensitiveHeaders(headers);
-  } else if (headers) {
-    safeHeaders = {
-      ...headers,
-    };
-  }
+  // 所有公开市场静态请求（含官方与镜像）统一只发最小白名单头，不透传调用方任意头或凭据。
+  const safeHeaders = buildPublicMarketHeaders(headers);
 
   const controller = new AbortController();
   const timer = setTimeout(() => {
@@ -141,28 +275,63 @@ async function fetchSingleSource(
   }, timeoutMs);
 
   try {
-    const response = await fetchFn(safeUrl, {
-      method: "GET",
-      headers: safeHeaders,
-      signal: controller.signal,
-    });
+    let response: MarketHttpResponse | null = null;
+
+    for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop += 1) {
+      response = await fetchFn(currentUrl, {
+        method: "GET",
+        headers: safeHeaders,
+        redirect: "manual",
+        signal: controller.signal,
+      });
+
+      if (!REDIRECT_STATUS_CODES.has(response.status)) {
+        break;
+      }
+
+      if (response.body !== undefined && response.body !== null) {
+        try {
+          await response.body.cancel();
+        } catch {
+          // 忽略重定向响应体取消异常
+        }
+      }
+
+      if (hop >= MAX_REDIRECT_HOPS) {
+        throw new Error(
+          `Too many redirects (max ${MAX_REDIRECT_HOPS}) for ${currentUrl}`,
+        );
+      }
+
+      const locationHeader = response.headers?.get("location") ?? null;
+      if (locationHeader === null || locationHeader.trim().length === 0) {
+        throw new Error(
+          `Redirect response ${response.status} missing Location header for ${currentUrl}`,
+        );
+      }
+
+      const nextAbsoluteUrl = new URL(locationHeader, currentUrl).toString();
+      currentUrl = assertSafeRedirectTargetUrl(nextAbsoluteUrl);
+    }
 
     if (
+      response === null ||
       !response.ok ||
       response.status < HTTP_STATUS_OK_MIN ||
       response.status > HTTP_STATUS_OK_MAX
     ) {
-      throw new Error(`HTTP ${response.status} from ${safeUrl}`);
+      let statusText = "unknown";
+      if (response !== null) {
+        statusText = String(response.status);
+      }
+      throw new Error(`HTTP ${statusText} from ${currentUrl}`);
     }
 
-    const arrayBuffer = await response.arrayBuffer();
-    const buffer = Buffer.from(arrayBuffer);
-
-    if (maxBytes !== undefined && buffer.byteLength > maxBytes) {
-      throw new Error(
-        `Response size ${buffer.byteLength} exceeds max allowed ${maxBytes} bytes for ${safeUrl}`,
-      );
-    }
+    const buffer = await readResponseBufferWithLimit(
+      response,
+      maxBytes,
+      currentUrl,
+    );
 
     let sourceLayer: "official" | "mirror" = "official";
     if (isMirror) {
@@ -173,7 +342,7 @@ async function fetchSingleSource(
       buffer,
       sourceLayer,
       mirrorUsed: isMirror,
-      resolvedUrl: safeUrl,
+      resolvedUrl: currentUrl,
     };
   } finally {
     clearTimeout(timer);
@@ -229,6 +398,7 @@ function defaultFetchFn(
   init: {
     method: string;
     headers: Record<string, string>;
+    redirect?: "manual" | "follow" | "error";
     signal?: AbortSignal;
   },
 ): Promise<MarketHttpResponse> {
