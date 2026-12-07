@@ -1,5 +1,10 @@
 import type { AgentPlatformDefinition } from "@prompthub/shared/types/agent-platform";
 
+/**
+ * Reasonix 内置平台定义。
+ * 全局指令读取状态目录下的 `REASONIX.md`；MCP 仅通过项目工作区 `.mcp.json` 分发，
+ * 不向全局原生 `config.toml` 写入 MCP。
+ */
 export const reasonixAgentDefinition = {
   platform: {
     id: "reasonix",
@@ -12,6 +17,7 @@ export const reasonixAgentDefinition = {
     },
     skillsRelativePath: "skills",
     commandsRelativePath: "commands",
+    globalRuleFile: "REASONIX.md",
     configFiles: ["config.toml", "settings.json", "trust.json"],
   },
   capabilities: {

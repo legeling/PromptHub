@@ -22,6 +22,8 @@ export type { McpTargetPreset } from "@prompthub/shared/types/mcp";
 const PRIMARY_TARGET_IDS = [
   "claude",
   "codex",
+  "deepseek-harness",
+  "hermes",
   "copilot",
   "grok",
   "openclaw",

@@ -113,17 +113,62 @@ export function getAgentPlatformCapabilityInventory(
     : FALLBACK_DEPTH_CAPABILITIES;
 
   if (platform.assetModel === "plugin-harness") {
+    let skillsCapability = declaration(
+      "unsupported",
+      "harness-plugin-owned-capability",
+    );
+    if (platform.skillsRelativePath.trim().length > 0) {
+      skillsCapability = declaration("partial", "skills-relative-path");
+    }
+
+    let mcpCapability = declaration(
+      "unsupported",
+      "harness-plugin-owned-capability",
+    );
+    if (typeof platform.mcpRelativePath === "string" && platform.mcpRelativePath.trim().length > 0) {
+      mcpCapability = declaration("partial", "mcp-relative-path");
+    }
+
+    let rulesCapability = declaration(
+      "unsupported",
+      "harness-plugin-owned-capability",
+    );
+    if (typeof platform.globalRuleFile === "string" && platform.globalRuleFile.trim().length > 0) {
+      rulesCapability = declaration("partial", "global-rule-path");
+    } else if (
+      typeof platform.projectRuleFile === "string" &&
+      platform.projectRuleFile.trim().length > 0
+    ) {
+      rulesCapability = declaration("partial", "project-rule-path");
+    }
+
+    let launchCapability = declaration(
+      "planned",
+      "harness-launch-adapter-pending",
+    );
+    if (hasLaunchPath(platform)) {
+      launchCapability = declaration("supported", "platform-launch-allowlist");
+    }
+
+    let configFilesCapability = declaration(
+      "planned",
+      "harness-profile-editor-pending",
+    );
+    if (Array.isArray(platform.configFiles) && platform.configFiles.length > 0) {
+      configFilesCapability = declaration("partial", "user-config-root-discovery");
+    }
+
     return {
       installationPath: declaration("partial", "platform-root-declaration"),
       providerModel: depth.providerModel,
-      skills: declaration("unsupported", "harness-plugin-owned-capability"),
-      mcp: declaration("unsupported", "harness-plugin-owned-capability"),
-      rules: declaration("unsupported", "harness-plugin-owned-capability"),
+      skills: skillsCapability,
+      mcp: mcpCapability,
+      rules: rulesCapability,
       plugins: declaration("partial", "dsh-profile-bundle-adapter"),
-      configFiles: declaration("planned", "harness-profile-editor-pending"),
-      sessions: declaration("planned", "harness-session-adapter-pending"),
+      configFiles: configFilesCapability,
+      sessions: depth.sessions,
       usage: depth.usage,
-      launch: declaration("planned", "harness-launch-adapter-pending"),
+      launch: launchCapability,
       maintenanceCli: declaration("partial", platform.cli!.evidence),
       backupExportImport: declaration(
         "partial",
@@ -133,7 +178,7 @@ export function getAgentPlatformCapabilityInventory(
         "partial",
         "runtime-and-secret-exclusion-policy",
       ),
-      appearance: declaration("unsupported", "harness-plugin-owned-capability"),
+      appearance: depth.appearance,
     };
   }
 

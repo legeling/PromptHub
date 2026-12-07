@@ -8,6 +8,7 @@ import type {
   AgentIdentityChoice,
   AgentIdentityPreference,
   AgentIdentityPreferences,
+  AgentPlatformDetectionRecord,
   BuiltinAgentOverrideConfig,
   ManagedAgentCapability,
   ManagedAgentFilter,
@@ -46,11 +47,77 @@ export const DEFAULT_CODEX_IDENTITY: AgentIdentityPreference = Object.freeze({
 export interface BuildManagedAgentsInput {
   platforms: SkillPlatform[];
   detectedPlatformIds: string[];
+  detectionRecords?: Record<string, AgentPlatformDetectionRecord>;
   pinnedPlatformIds: string[];
   disabledPlatformIds?: string[];
   builtinOverrides: Record<string, BuiltinAgentOverrideConfig>;
   agentIdentityPreferences?: AgentIdentityPreferences;
   osKey: SkillPlatformOsKey;
+}
+
+/**
+ * 解析 Agent 的分层探测状态（`installed` / `cli-only` / `not-installed`）与根目录真实存在性。
+ * 优先采用显式 `detectionRecords`，其次采用平台对象上挂载的探测结果，最后回退到布尔 `isDetected`。
+ *
+ * @param platform - 平台定义对象
+ * @param isDetected - 兼容旧协议的布尔探测标记
+ * @param detectionRecords - 可选的主进程分层探测记录映射
+ * @returns 分层安装状态与根目录存在标记
+ * @throws {never} 本函数不主动抛出异常
+ */
+function resolveAgentDetectionRecord(
+  platform: SkillPlatform,
+  isDetected: boolean,
+  detectionRecords?: Record<string, AgentPlatformDetectionRecord>,
+): AgentPlatformDetectionRecord {
+  const explicit = detectionRecords?.[platform.id];
+  if (explicit) {
+    return explicit;
+  }
+  if (platform.detectedInstallState !== undefined) {
+    return {
+      platformId: platform.id,
+      installState: platform.detectedInstallState,
+      rootDirExists: Boolean(platform.rootDirExists),
+    };
+  }
+  if (isDetected) {
+    return {
+      platformId: platform.id,
+      installState: "installed",
+      rootDirExists: true,
+    };
+  }
+  return {
+    platformId: platform.id,
+    installState: "not-installed",
+    rootDirExists: false,
+  };
+}
+
+/**
+ * 解析 Agent 的 Skills 绝对/展示路径；当 `plugin-harness` 已声明真实 `skillsRelativePath`
+ *（如 DeepSeek Harness 的 `$DSH_HOME/skills`）时同样返回完整路径。
+ *
+ * @param platform - 平台定义对象
+ * @param root - 平台根目录
+ * @param skillsRelativePath - 相对 Skills 目录路径
+ * @returns 解析后的 Skills 路径或空字符串
+ * @throws {never} 本函数不主动抛出异常
+ */
+function resolveAgentSkillsPath(
+  platform: SkillPlatform,
+  root: string,
+  skillsRelativePath: string,
+): string {
+  const trimmed = skillsRelativePath.trim();
+  if (trimmed.length > 0) {
+    return joinPath(root, trimmed) || root;
+  }
+  if (platform.assetModel === "plugin-harness") {
+    return "";
+  }
+  return root;
 }
 
 function normalizeChoice(value: unknown): AgentIdentityChoice | undefined {
@@ -204,6 +271,7 @@ export function sortManagedAgents(
 export function buildManagedAgents({
   platforms,
   detectedPlatformIds,
+  detectionRecords,
   pinnedPlatformIds,
   disabledPlatformIds = [],
   builtinOverrides,
@@ -229,6 +297,11 @@ export function buildManagedAgents({
           platform.resolvedRootPath ||
           platform.rootDir[osKey];
         const isDetected = detected.has(platform.id);
+        const detection = resolveAgentDetectionRecord(
+          platform,
+          isDetected,
+          detectionRecords,
+        );
         const isConfigured = Boolean(
           platform.isConfigured || platform.isCustom,
         );
@@ -245,6 +318,8 @@ export function buildManagedAgents({
           isCustom: Boolean(platform.isCustom),
           isConfigured,
           isDetected,
+          installState: detection.installState,
+          rootDirExists: detection.rootDirExists,
           isPinned: pinned.has(platform.id),
           launchable: Boolean(platform.launchPaths?.[osKey]?.length),
           lifecycle: platform.lifecycle,
@@ -260,10 +335,7 @@ export function buildManagedAgents({
               : "not-detected",
           paths: {
             root,
-            skills:
-              platform.assetModel === "plugin-harness"
-                ? ""
-                : joinPath(root, skillsRelativePath) || root,
+            skills: resolveAgentSkillsPath(platform, root, skillsRelativePath),
             profiles: joinPath(root, platform.harnessProfilesRelativePath),
             mcp: joinPath(
               root,

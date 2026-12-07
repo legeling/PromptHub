@@ -347,7 +347,7 @@ describe("agent root paths", () => {
     expect(antigravity?.name).not.toMatch(/\sCLI(?:\s|$)/i);
   });
 
-  it("keeps Reasonix MCP and hook files discovery-only", () => {
+  it("keeps Reasonix global MCP discovery-only while exposing REASONIX.md global rules", () => {
     const platform = getPlatformById("reasonix");
     expect(platform).toBeDefined();
 
@@ -366,7 +366,7 @@ describe("agent root paths", () => {
       "settings.json",
       "trust.json",
     ]);
-    expect(config.rulesRelativePath).toBeUndefined();
+    expect(config.rulesRelativePath).toBe("REASONIX.md");
     expect(
       buildAgentRootAssetPreview({ ...config, rootPath: config.rootPath }),
     ).toMatchObject({

@@ -63,12 +63,17 @@ describe("Agent edit adapter", () => {
     }
   });
 
-  it("does not invent a Skills path for the DeepSeek Harness profile model", () => {
+  it("exposes verified skills, rules, MCP, and config paths for DeepSeek Harness", () => {
     const platform = SKILL_PLATFORMS.find(
       ({ id }) => id === "deepseek-harness",
     )!;
 
-    expect(getAgentEditPathFields({ platform })).toEqual([]);
+    expect(getAgentEditPathFields({ platform })).toEqual([
+      "skillsPath",
+      "rulesPath",
+      "mcpPath",
+      "configPaths",
+    ]);
   });
 
   it("keeps an explicit legacy override visible until the user clears it", () => {

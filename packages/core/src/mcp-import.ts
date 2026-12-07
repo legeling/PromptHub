@@ -17,6 +17,8 @@ import {
   normalizeMcpServerDraft,
   parseMcpJsonConfigContent,
 } from "@prompthub/shared/utils/mcp-config";
+import { isDshMcpTarget, readAllDshMcpEntries } from "./mcp-dsh-yaml";
+import { isHermesMcpTarget, readAllHermesMcpEntries } from "./mcp-hermes-yaml";
 
 function importServerEntry(
   name: string,
@@ -257,6 +259,21 @@ export function readMcpTargetServers(
   const content = fs.readFileSync(filePath, "utf8");
   if (target === "codex" || target === "custom-toml" || target === "grok") {
     return parseCodexTomlServers(content, now);
+  }
+  if (isDshMcpTarget(target) || isHermesMcpTarget(target)) {
+    let entries: Record<string, Record<string, unknown>>;
+    if (isDshMcpTarget(target)) {
+      entries = readAllDshMcpEntries(content);
+    } else {
+      entries = readAllHermesMcpEntries(content);
+    }
+    return Object.entries(entries)
+      .map(([name, entry]) => importServerEntry(name, entry, now, target))
+      .filter((server): server is McpServerConfig => Boolean(server))
+      .map((server) => ({
+        ...server,
+        source: { type: "import", id: target, label: filePath },
+      }));
   }
   const source = getMcpJsonServerEntries(
     parseMcpJsonConfigContent(content),

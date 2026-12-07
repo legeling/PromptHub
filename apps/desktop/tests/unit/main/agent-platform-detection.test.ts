@@ -1,7 +1,16 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { buildManagedAgents } from "@prompthub/core";
+import { SKILL_PLATFORMS } from "@prompthub/shared/constants/platforms";
 import { closeDatabase, initDatabase } from "../../../src/main/database";
 
-import { detectInstalledPlatforms } from "../../../src/main/services/skill-installer-platform";
+import {
+  detectInstalledPlatforms,
+  detectInstalledPlatformStates,
+} from "../../../src/main/services/skill-installer-platform";
+import { hasSubstantiveAgentDirectory } from "../../../src/main/services/agent-platform-detection-helpers";
 
 beforeEach(() => {
   initDatabase();
@@ -48,5 +57,217 @@ describe("Agent platform detection", () => {
     });
 
     expect(detected).toContain("deepseek-harness");
+  });
+
+  it("stratifies cli-only vs installed states and propagates installState and rootDirExists into ManagedAgentSummary", async () => {
+    const states = await detectInstalledPlatformStates({
+      pathExists: vi.fn().mockResolvedValue(false),
+      resolveExecutable: vi.fn(async (candidate: string) => {
+        if (candidate === "dsh") {
+          return "/opt/node_modules/@deepseek-ai/dsh/bin/dsh";
+        }
+        if (candidate === "agy") {
+          return "/opt/bin/agy";
+        }
+        return null;
+      }),
+    });
+
+    expect(states["deepseek-harness"]).toEqual({
+      platformId: "deepseek-harness",
+      installState: "cli-only",
+      rootDirExists: false,
+    });
+    expect(states["antigravity-cli"]).toEqual({
+      platformId: "antigravity-cli",
+      installState: "cli-only",
+      rootDirExists: false,
+    });
+    expect(states.claude).toEqual({
+      platformId: "claude",
+      installState: "not-installed",
+      rootDirExists: false,
+    });
+
+    const agents = buildManagedAgents({
+      platforms: SKILL_PLATFORMS,
+      detectedPlatformIds: ["deepseek-harness", "antigravity-cli"],
+      detectionRecords: states,
+      pinnedPlatformIds: [],
+      builtinOverrides: {},
+      osKey: "darwin",
+    });
+    const dshAgent = agents.find((item) => item.id === "deepseek-harness");
+    expect(dshAgent).toMatchObject({
+      isDetected: true,
+      installState: "cli-only",
+      rootDirExists: false,
+    });
+    expect(dshAgent?.paths.skills).toBe("~/.dsh/skills");
+    expect(dshAgent?.paths.mcp).toBe("~/.dsh/profiles/web/cordis.patch.yml");
+    expect(dshAgent?.paths.rules).toBe("~/.dsh/AGENTS.md");
+  });
+
+  it("rejects Unix Dancer's Shell imposter dsh binaries and accepts genuine DeepSeek Harness CLI", async () => {
+    const imposterByPath = await detectInstalledPlatformStates({
+      pathExists: vi.fn().mockResolvedValue(false),
+      resolveExecutable: vi.fn(async (candidate: string) => {
+        if (candidate === "dsh") {
+          return "/opt/homebrew/Cellar/dsh/0.25.10/bin/dsh";
+        }
+        return null;
+      }),
+    });
+    expect(imposterByPath["deepseek-harness"]).toEqual({
+      platformId: "deepseek-harness",
+      installState: "not-installed",
+      rootDirExists: false,
+    });
+
+    const imposterByOutput = await detectInstalledPlatformStates({
+      pathExists: vi.fn().mockResolvedValue(false),
+      resolveExecutable: vi.fn(async (candidate: string) => {
+        if (candidate === "dsh") {
+          return "/usr/local/bin/dsh";
+        }
+        return null;
+      }),
+      runExecutable: vi.fn(async () => ({
+        stdout: "Distributed Shell / Dancer's shell version 0.25.10",
+        stderr: "",
+      })),
+    });
+    expect(imposterByOutput["deepseek-harness"]).toEqual({
+      platformId: "deepseek-harness",
+      installState: "not-installed",
+      rootDirExists: false,
+    });
+
+    const genuineByOutput = await detectInstalledPlatformStates({
+      pathExists: vi.fn().mockResolvedValue(false),
+      resolveExecutable: vi.fn(async (candidate: string) => {
+        if (candidate === "dsh") {
+          return "/usr/local/bin/dsh";
+        }
+        return null;
+      }),
+      runExecutable: vi.fn(async () => ({
+        stdout: "dsh 0.4.2 (DeepSeek Harness)",
+        stderr: "",
+      })),
+    });
+    expect(genuineByOutput["deepseek-harness"]).toEqual({
+      platformId: "deepseek-harness",
+      installState: "cli-only",
+      rootDirExists: false,
+    });
+  });
+
+  it("filters leftover-only and empty directories and non-directory files from installed detection", async () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "prompthub-detect-"));
+    try {
+      const leftoverClaude = path.join(tempRoot, "leftover-claude");
+      fs.mkdirSync(path.join(leftoverClaude, "skills"), { recursive: true });
+      fs.mkdirSync(path.join(leftoverClaude, "logs"), { recursive: true });
+      fs.writeFileSync(path.join(leftoverClaude, ".DS_Store"), "");
+
+      const emptyCodex = path.join(tempRoot, "empty-codex");
+      fs.mkdirSync(emptyCodex, { recursive: true });
+
+      const plainDshFile = path.join(tempRoot, "plain-dsh-file");
+      fs.writeFileSync(plainDshFile, "not a directory\n");
+
+      const realHermes = path.join(tempRoot, "real-hermes");
+      fs.mkdirSync(realHermes, { recursive: true });
+      fs.writeFileSync(path.join(realHermes, "config.yaml"), "model: claude\n");
+
+      const realPathExists = async (candidate: string): Promise<boolean> =>
+        fs.existsSync(candidate);
+      await expect(
+        hasSubstantiveAgentDirectory(leftoverClaude, {
+          pathExists: realPathExists,
+          customPathExistsInjected: false,
+        }),
+      ).resolves.toBe(false);
+      await expect(
+        hasSubstantiveAgentDirectory(emptyCodex, {
+          pathExists: realPathExists,
+          customPathExistsInjected: false,
+        }),
+      ).resolves.toBe(false);
+      await expect(
+        hasSubstantiveAgentDirectory(plainDshFile, {
+          pathExists: realPathExists,
+          customPathExistsInjected: false,
+        }),
+      ).resolves.toBe(false);
+      await expect(
+        hasSubstantiveAgentDirectory(realHermes, {
+          pathExists: realPathExists,
+          customPathExistsInjected: false,
+        }),
+      ).resolves.toBe(true);
+
+      const states = await detectInstalledPlatformStates({
+        pathExists: async (candidate: string) => {
+          if (candidate.endsWith("/.claude")) {
+            return true;
+          }
+          if (candidate.endsWith("/.codex")) {
+            return true;
+          }
+          if (candidate.endsWith("/.dsh")) {
+            return true;
+          }
+          if (candidate.endsWith("/.hermes")) {
+            return true;
+          }
+          return false;
+        },
+        listDirectoryEntries: async (candidate: string) => {
+          if (candidate.endsWith("/.claude")) {
+            return [
+              { name: "skills", isDirectory: true },
+              { name: "logs", isDirectory: true },
+              { name: ".DS_Store", isDirectory: false },
+            ];
+          }
+          if (candidate.endsWith("/.codex")) {
+            return [];
+          }
+          if (candidate.endsWith("/.dsh")) {
+            return null;
+          }
+          if (candidate.endsWith("/.hermes")) {
+            return [{ name: "config.yaml", isDirectory: false }];
+          }
+          return [];
+        },
+        resolveExecutable: async () => null,
+      });
+
+      expect(states.claude).toEqual({
+        platformId: "claude",
+        installState: "not-installed",
+        rootDirExists: false,
+      });
+      expect(states.codex).toEqual({
+        platformId: "codex",
+        installState: "not-installed",
+        rootDirExists: false,
+      });
+      expect(states["deepseek-harness"]).toEqual({
+        platformId: "deepseek-harness",
+        installState: "not-installed",
+        rootDirExists: false,
+      });
+      expect(states.hermes).toEqual({
+        platformId: "hermes",
+        installState: "installed",
+        rootDirExists: true,
+      });
+    } finally {
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
   });
 });

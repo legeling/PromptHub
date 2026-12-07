@@ -9,8 +9,10 @@ function requirePlatform(platformId: string) {
 }
 
 const claudePlatform = requirePlatform("claude");
+const deepseekHarnessPlatform = requirePlatform("deepseek-harness");
 const copilotPlatform = requirePlatform("copilot");
 const codexPlatform = requirePlatform("codex");
+const reasonixPlatform = requirePlatform("reasonix");
 const zcodePlatform = requirePlatform("zcode");
 const grokPlatform = requirePlatform("grok");
 const qwenPlatform = requirePlatform("qwen");
@@ -56,8 +58,10 @@ export const PROJECT_RULE_FILE_TEMPLATES = {
 
 export const RULE_PLATFORM_ORDER = [
   "claude",
+  "deepseek-harness",
   "copilot",
   "codex",
+  "reasonix",
   "zcode",
   "grok",
   "qwen",
@@ -94,6 +98,18 @@ export const KNOWN_RULE_FILE_TEMPLATES = {
       "Global Claude rules loaded from the local Claude configuration.",
     group: "assistant",
   },
+  "deepseek-harness-global": {
+    id: "deepseek-harness-global",
+    platformId: "deepseek-harness",
+    platformName: deepseekHarnessPlatform.name,
+    platformIcon: deepseekHarnessPlatform.icon,
+    platformDescription:
+      "Global DeepSeek Harness instructions loaded from $DSH_HOME/AGENTS.md.",
+    name: "AGENTS.md",
+    description:
+      "Global DeepSeek Harness instructions loaded for every session.",
+    group: "assistant",
+  },
   "copilot-global": {
     id: "copilot-global",
     platformId: "copilot",
@@ -116,6 +132,18 @@ export const KNOWN_RULE_FILE_TEMPLATES = {
     name: "AGENTS.md",
     description:
       "Global Codex instructions loaded from the local Codex configuration.",
+    group: "assistant",
+  },
+  "reasonix-global": {
+    id: "reasonix-global",
+    platformId: "reasonix",
+    platformName: reasonixPlatform.name,
+    platformIcon: reasonixPlatform.icon,
+    platformDescription:
+      "Global Reasonix instructions loaded from REASONIX.md in the local Reasonix directory.",
+    name: "REASONIX.md",
+    description:
+      "Global Reasonix instructions loaded before project-level files.",
     group: "assistant",
   },
   "zcode-global": {
@@ -300,10 +328,10 @@ export const KNOWN_RULE_FILE_TEMPLATES = {
     platformName: hermesPlatform.name,
     platformIcon: hermesPlatform.icon,
     platformDescription:
-      "Global Hermes Agent instructions stored in the local Hermes configuration directory.",
-    name: "AGENTS.md",
+      "Global Hermes Agent persona and instructions stored in $HERMES_HOME/SOUL.md (any legacy AGENTS.md remains untouched).",
+    name: "SOUL.md",
     description:
-      "Global Hermes Agent rules loaded from the local Hermes configuration.",
+      "Global Hermes Agent persona and instruction rules loaded from SOUL.md.",
     group: "assistant",
   },
   "codebuddy-global": {

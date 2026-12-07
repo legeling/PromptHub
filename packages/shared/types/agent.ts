@@ -64,6 +64,16 @@ export interface ManagedAgentPaths {
   configFileRelativePaths: string[];
 }
 
+/** Agent 宿主机安装态分层：区分完整初始化目录/应用包、仅 CLI 可执行文件未初始化、与未安装。 */
+export type AgentInstallState = "installed" | "cli-only" | "not-installed";
+
+/** 单条 Agent 探测结果明细（供桌面主进程、核心查询与渲染层消费）。 */
+export interface AgentPlatformDetectionRecord {
+  platformId: string;
+  installState: AgentInstallState;
+  rootDirExists: boolean;
+}
+
 export interface ManagedAgentSummary {
   id: string;
   name: string;
@@ -75,6 +85,10 @@ export interface ManagedAgentSummary {
   isPinned: boolean;
   launchable?: boolean;
   status: "installed" | "configured" | "not-detected";
+  /** 宿主机安装态分层（`"installed"` 完整就绪，`"cli-only"` 仅命中 CLI 且根目录尚未初始化，`"not-installed"` 未安装）。 */
+  installState?: AgentInstallState;
+  /** 宿主机本地配置根目录是否真实存在（用于前端决定是否允许打开目录或提示先初始化）。 */
+  rootDirExists?: boolean;
   lifecycle?: AgentProductLifecycle;
   replacementPlatformId?: string;
   workspaceKind?: "standard" | "plugin-harness";

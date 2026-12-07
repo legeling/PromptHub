@@ -205,7 +205,7 @@ describe("Agent platform capability inventory", () => {
     });
   });
 
-  it("models DeepSeek Harness as profile plugins instead of generic asset paths", () => {
+  it("models DeepSeek Harness with profile plugins plus verified skills, MCP, rules, and macOS launch paths", () => {
     const harness = SKILL_PLATFORMS.find(
       (platform) => platform.id === "deepseek-harness",
     );
@@ -216,16 +216,20 @@ describe("Agent platform capability inventory", () => {
       rootEnvironmentVariable: "DSH_HOME",
       assetModel: "plugin-harness",
       harnessProfilesRelativePath: "profiles",
+      skillsRelativePath: "skills",
+      mcpRelativePath: "profiles/web/cordis.patch.yml",
+      globalRuleFile: "AGENTS.md",
       cli: { executableCandidates: ["dsh"] },
     });
     expect(getAgentPlatformCapabilityInventory(harness!)).toMatchObject({
-      skills: { status: "unsupported" },
-      mcp: { status: "unsupported" },
-      rules: { status: "unsupported" },
+      skills: { status: "partial", evidence: "skills-relative-path" },
+      mcp: { status: "partial", evidence: "mcp-relative-path" },
+      rules: { status: "partial", evidence: "global-rule-path" },
       plugins: {
         status: "partial",
         evidence: "dsh-profile-bundle-adapter",
       },
+      launch: { status: "supported" },
     });
   });
 

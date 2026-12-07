@@ -16,9 +16,12 @@ vi.mock("electron", () => ({
   },
 }));
 
+const detectInstalledPlatformStatesMock = vi.fn();
+
 vi.mock("../../../src/main/services/skill-installer", () => ({
   SkillInstaller: {
     detectInstalledPlatforms: vi.fn().mockResolvedValue([]),
+    detectInstalledPlatformStates: detectInstalledPlatformStatesMock,
     getSupportedPlatforms: getSupportedPlatformsMock,
     scanPlatformSkills: scanPlatformSkillsMock,
     uninstallPlatformSkill: uninstallPlatformSkillMock,
@@ -46,6 +49,7 @@ async function setupPlatformIpc() {
   uninstallPlatformSkillMock.mockClear();
   getSupportedPlatformsMock.mockReset().mockReturnValue([]);
   getPlatformRootDirMock.mockReset();
+  detectInstalledPlatformStatesMock.mockReset().mockResolvedValue({});
 
   const [{ registerSkillPlatformHandlers }, { IPC_CHANNELS }] =
     await Promise.all([
@@ -97,6 +101,40 @@ describe("skill platform IPC", () => {
       { ...kimi, resolvedRootPath: "/Users/test/.kimi-code" },
     ]);
     expect(getPlatformRootDirMock).toHaveBeenCalledWith(kimi);
+  });
+
+  it("attaches detectedInstallState and rootDirExists when detection states are available", async () => {
+    const dsh = {
+      id: "deepseek-harness",
+      name: "DeepSeek Harness",
+      rootDir: {
+        darwin: "~/.dsh",
+        win32: "%USERPROFILE%\\.dsh",
+        linux: "~/.dsh",
+      },
+      skillsRelativePath: "skills",
+    };
+    const { handlers, IPC_CHANNELS } = await setupPlatformIpc();
+    getSupportedPlatformsMock.mockReturnValue([dsh]);
+    getPlatformRootDirMock.mockReturnValue("/Users/test/.dsh");
+    detectInstalledPlatformStatesMock.mockResolvedValue({
+      "deepseek-harness": {
+        platformId: "deepseek-harness",
+        installState: "cli-only",
+        rootDirExists: false,
+      },
+    });
+
+    await expect(
+      handlers[IPC_CHANNELS.SKILL_GET_SUPPORTED_PLATFORMS](),
+    ).resolves.toEqual([
+      {
+        ...dsh,
+        resolvedRootPath: "/Users/test/.dsh",
+        detectedInstallState: "cli-only",
+        rootDirExists: false,
+      },
+    ]);
   });
 
   it("scans agent/platform skills through the unified platform scan handler", async () => {

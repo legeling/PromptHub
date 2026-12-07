@@ -9,6 +9,7 @@ import type {
 import { getPlatformMcpRelativePath } from "@prompthub/shared/constants/platforms";
 import { isPlatformRootConfigured } from "../platform-paths";
 import type {
+  AgentPlatformDetectionRecord,
   BuiltinAgentOverrideConfig,
   CustomAgentConfig,
   ManagedAgentFilter,
@@ -190,6 +191,19 @@ export async function buildCliManagedAgentInventory(
   const detectedPlatformIds = resolved
     .filter((entry) => entry.detected)
     .map((entry) => entry.id);
+  const detectionRecords: Record<string, AgentPlatformDetectionRecord> = {};
+  for (const entry of resolved) {
+    let installState: AgentPlatformDetectionRecord["installState"] =
+      "not-installed";
+    if (entry.detected) {
+      installState = "installed";
+    }
+    detectionRecords[entry.id] = {
+      platformId: entry.id,
+      installState,
+      rootDirExists: entry.detected,
+    };
+  }
   const effectiveOverrides = Object.fromEntries(
     resolved
       .filter((entry) => !entry.isCustom)
@@ -211,6 +225,7 @@ export async function buildCliManagedAgentInventory(
   const agents = buildManagedAgents({
     platforms: resolved,
     detectedPlatformIds,
+    detectionRecords,
     pinnedPlatformIds: [],
     builtinOverrides: effectiveOverrides,
     agentIdentityPreferences: settings.agentIdentityPreferences,

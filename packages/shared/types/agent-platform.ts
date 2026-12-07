@@ -1,5 +1,6 @@
 import type {
   AgentCliInstallSource,
+  AgentInstallState,
   AgentPlatformCapabilityDeclaration,
   AgentProductLifecycle,
 } from "@prompthub/shared/types/agent";
@@ -51,6 +52,10 @@ export interface SkillPlatform {
   /** Verified macOS CFBundleIdentifier when macOS installation must be confirmed by its .app bundle. */
   macBundleId?: string;
   resolvedRootPath?: string;
+  /** 主进程最近一次宿主机探测出的分层安装状态。 */
+  detectedInstallState?: AgentInstallState;
+  /** 主进程最近一次宿主机探测时根目录是否真实存在。 */
+  rootDirExists?: boolean;
   skillsRelativePath: string;
   assetModel?: "directory" | "plugin-harness";
   harnessProfilesRelativePath?: string;

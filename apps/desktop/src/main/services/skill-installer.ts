@@ -294,6 +294,7 @@ import {
 } from "./skill-installer-agent-discovery";
 import {
   detectInstalledPlatforms,
+  detectInstalledPlatformStates,
   getSkillMdInstallStatusForSkill,
   getSkillMdInstallStatusDetailsForSkill,
   getPlatformStatus,
@@ -391,6 +392,7 @@ export class SkillInstaller {
   static getPlatformStatus = getPlatformStatus;
   static getSupportedPlatforms = getSupportedPlatforms;
   static detectInstalledPlatforms = detectInstalledPlatforms;
+  static detectInstalledPlatformStates = detectInstalledPlatformStates;
   static installSkillMd = installSkillMd;
   static installSkillMdForSkill = installSkillMdForSkill;
   static uninstallSkillMd = uninstallSkillMd;

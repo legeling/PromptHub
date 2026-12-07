@@ -13,6 +13,7 @@ import type {
   SkillSafetyReport,
 } from "@prompthub/shared/types";
 import { getBackupsDir } from "../../runtime-paths";
+import { attachPlatformDetectionStates } from "../../services/agent-platform-detection-helpers";
 import { SkillInstaller } from "../../services/skill-installer";
 import {
   getPlatformRootDir,
@@ -112,12 +113,17 @@ export function registerSkillPlatformHandlers(context: SkillIPCContext): void {
     },
   );
 
-  ipcMain.handle(IPC_CHANNELS.SKILL_GET_SUPPORTED_PLATFORMS, async () =>
-    SkillInstaller.getSupportedPlatforms().map((platform) => ({
-      ...platform,
-      resolvedRootPath: getPlatformRootDir(platform),
-    })),
-  );
+  ipcMain.handle(IPC_CHANNELS.SKILL_GET_SUPPORTED_PLATFORMS, async () => {
+    let states;
+    if (typeof SkillInstaller.detectInstalledPlatformStates === "function") {
+      states = await SkillInstaller.detectInstalledPlatformStates();
+    }
+    return attachPlatformDetectionStates(
+      SkillInstaller.getSupportedPlatforms(),
+      getPlatformRootDir,
+      states,
+    );
+  });
   ipcMain.handle(IPC_CHANNELS.SKILL_DETECT_PLATFORMS, async () =>
     SkillInstaller.detectInstalledPlatforms(),
   );

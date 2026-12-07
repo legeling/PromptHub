@@ -45,22 +45,23 @@ import {
   type McpTargetStatusEntry,
 } from "@prompthub/shared/types/mcp";
 import {
-  buildMcpConfigPreview,
   computeMcpTargetEntryDigest,
-  getMcpTargetEntryObject,
   getMcpJsonServerEntries,
   installMcpTemplate,
-  listMcpServerNamesInJson,
-  listMcpServerNamesInToml,
-  mergeMcpToml,
-  mergeMcpServersJson,
   normalizeMcpServerDraft,
   parseMcpJsonConfigContent,
-  redactMcpConfigContent,
   redactMcpServerConfig,
-  removeCodexMcpTomlServers,
-  removeMcpServersFromJson,
 } from "@prompthub/shared/utils/mcp-config";
+import {
+  buildTargetMcpPreview,
+  getTargetMcpEntryObject,
+  isTomlMcpTarget,
+  listTargetMcpServerNames,
+  mergeTargetMcpContent,
+  readYamlTargetMcpEntryObject,
+  redactTargetMcpContent,
+  removeTargetMcpServers,
+} from "./mcp-target-format";
 
 import { getConfigDir, getDataDir, getUserDataPath } from "./runtime-paths";
 import {
@@ -186,12 +187,6 @@ function selectServers(
   return servers;
 }
 
-function isTomlTarget(
-  target: McpTargetKind,
-): target is Extract<McpTargetKind, "codex" | "custom-toml" | "grok"> {
-  return target === "codex" || target === "custom-toml" || target === "grok";
-}
-
 function createBindingId(target: McpApplyTarget): string {
   return `${target.target}:${target.scope}:${target.path}`;
 }
@@ -200,15 +195,7 @@ function listExistingTargetServerNames(
   target: McpApplyTarget,
   existingContent: string,
 ): string[] {
-  if (!existingContent.trim()) {
-    return [];
-  }
-  return isTomlTarget(target.target)
-    ? listMcpServerNamesInToml(existingContent)
-    : listMcpServerNamesInJson(
-        parseMcpJsonConfigContent(existingContent),
-        target.target,
-      );
+  return listTargetMcpServerNames(target.target, existingContent);
 }
 
 function findExternalTargetConflicts(
@@ -294,7 +281,7 @@ function buildEntryDigest(
 ): McpTargetEntryDigest {
   return computeMcpTargetEntryDigest(
     target,
-    getMcpTargetEntryObject(target, server),
+    getTargetMcpEntryObject(target, server),
     recordedAt,
     server.name,
   );
@@ -317,7 +304,11 @@ function readTargetEntryObject(
   serverName: string,
 ): Record<string, unknown> | null {
   const content = fs.readFileSync(filePath, "utf8");
-  if (isTomlTarget(target)) {
+  const yamlEntry = readYamlTargetMcpEntryObject(target, content, serverName);
+  if (yamlEntry !== undefined) {
+    return yamlEntry;
+  }
+  if (isTomlMcpTarget(target)) {
     return readCodexTomlEntryObject(content, serverName);
   }
   const raw = parseMcpJsonConfigContent(content);
@@ -755,7 +746,7 @@ export class CoreMcpLibraryService {
 
   preview(target: McpTargetKind, serverIds: string[]): string {
     const library = this.readForTransport();
-    return buildMcpConfigPreview(target, selectServers(library, serverIds));
+    return buildTargetMcpPreview(target, selectServers(library, serverIds));
   }
 
   apply(target: McpApplyTarget): McpApplyResult {
@@ -792,21 +783,16 @@ export class CoreMcpLibraryService {
       servers,
       existingContent,
     );
-    const tomlBaseContent =
-      isTomlTarget(target.target) && target.force
-        ? removeCodexMcpTomlServers(existingContent, externalConflicts)
-        : existingContent;
-    const content = isTomlTarget(target.target)
-      ? mergeMcpToml(tomlBaseContent, target.target, servers)
-      : `${JSON.stringify(
-          mergeMcpServersJson(
-            parseMcpJsonConfigContent(existingContent),
-            target.target,
-            servers,
-          ),
-          null,
-          2,
-        )}\n`;
+    let forceOverwriteNames: string[] = [];
+    if (target.force) {
+      forceOverwriteNames = externalConflicts;
+    }
+    const content = mergeTargetMcpContent(
+      target.target,
+      existingContent,
+      servers,
+      forceOverwriteNames,
+    );
 
     const now = nowMs();
     const bindingId = createBindingId(target);
@@ -870,7 +856,7 @@ export class CoreMcpLibraryService {
       overwrittenServerNames,
       // The file on disk contains the explicitly selected literal values;
       // callers only receive a redacted view.
-      content: redactMcpConfigContent(target.target, content),
+      content: redactTargetMcpContent(target.target, content),
     };
   }
 
@@ -890,17 +876,11 @@ export class CoreMcpLibraryService {
     }
     const existingContent = fs.readFileSync(target.path, "utf8");
     const serverNames = servers.map((server) => server.name);
-    const content = isTomlTarget(target.target)
-      ? removeCodexMcpTomlServers(existingContent, serverNames)
-      : `${JSON.stringify(
-          removeMcpServersFromJson(
-            parseMcpJsonConfigContent(existingContent),
-            target.target,
-            serverNames,
-          ),
-          null,
-          2,
-        )}\n`;
+    const content = removeTargetMcpServers(
+      target.target,
+      existingContent,
+      serverNames,
+    );
 
     const now = nowMs();
     const bindingId = createBindingId(target);
@@ -950,7 +930,7 @@ export class CoreMcpLibraryService {
       backupPath: undefined,
       target: target.target,
       removedServerNames: serverNames,
-      content: redactMcpConfigContent(target.target, content),
+      content: redactTargetMcpContent(target.target, content),
     };
   }
 
@@ -972,17 +952,11 @@ export class CoreMcpLibraryService {
 
     const library = this.readForTransport();
     const existingContent = fs.readFileSync(target.path, "utf8");
-    const content = isTomlTarget(target.target)
-      ? removeCodexMcpTomlServers(existingContent, target.serverNames)
-      : `${JSON.stringify(
-          removeMcpServersFromJson(
-            parseMcpJsonConfigContent(existingContent),
-            target.target,
-            target.serverNames,
-          ),
-          null,
-          2,
-        )}\n`;
+    const content = removeTargetMcpServers(
+      target.target,
+      existingContent,
+      target.serverNames,
+    );
 
     const removedNames = new Set(target.serverNames);
     const removedLibraryIds = new Set(
@@ -1037,7 +1011,7 @@ export class CoreMcpLibraryService {
       backupPath: undefined,
       target: target.target,
       removedServerNames: target.serverNames,
-      content: redactMcpConfigContent(target.target, content),
+      content: redactTargetMcpContent(target.target, content),
     };
   }
 
@@ -1189,27 +1163,27 @@ export class CoreMcpLibraryService {
         continue;
       }
 
-      const applyServerIds = isTomlTarget(binding.target)
-        ? binding.serverIds
-            .map((serverId) =>
-              library.servers.find((item) => item.id === serverId),
-            )
-            .filter(
-              (item): item is McpServerConfig =>
-                Boolean(item?.enabled) && item?.paused !== true,
-            )
-            .map((item) => item.id)
-        : [server.id];
-      const blockingSibling = isTomlTarget(binding.target)
-        ? applyServerIds
-            .filter((serverId) => serverId !== server.id)
-            .flatMap((serverId) =>
-              this.checkServerTargetSync(serverId, options).filter(
-                (item) => item.bindingId === check.bindingId,
-              ),
-            )
-            .find((item) => !canRewriteTomlManagedSibling(item, options))
-        : undefined;
+      let applyServerIds: string[] = [server.id];
+      let blockingSibling: McpTargetSyncCheck | undefined;
+      if (isTomlMcpTarget(binding.target)) {
+        applyServerIds = binding.serverIds
+          .map((serverId) =>
+            library.servers.find((item) => item.id === serverId),
+          )
+          .filter(
+            (item): item is McpServerConfig =>
+              Boolean(item?.enabled) && item?.paused !== true,
+          )
+          .map((item) => item.id);
+        blockingSibling = applyServerIds
+          .filter((serverId) => serverId !== server.id)
+          .flatMap((serverId) =>
+            this.checkServerTargetSync(serverId, options).filter(
+              (item) => item.bindingId === check.bindingId,
+            ),
+          )
+          .find((item) => !canRewriteTomlManagedSibling(item, options));
+      }
 
       if (blockingSibling) {
         result.blocked.push({

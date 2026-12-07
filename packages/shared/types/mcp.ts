@@ -29,6 +29,9 @@ export const MCP_TARGET_KINDS = [
   "qoder",
   "antigravity",
   "antigravity-cli",
+  "deepseek-harness",
+  "hermes",
+  /** Reasonix 使用项目工作区 `.mcp.json`（不写入全局 `config.toml`）。 */
   "reasonix",
   "custom-json",
   "custom-toml",

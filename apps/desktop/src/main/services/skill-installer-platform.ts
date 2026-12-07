@@ -1,5 +1,3 @@
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
@@ -9,6 +7,15 @@ import {
   getPlatformMcpRelativePath,
   type SkillPlatform,
 } from "@prompthub/shared/constants/platforms";
+import type { AgentPlatformDetectionRecord } from "@prompthub/shared/types";
+import {
+  defaultParseBinaryPlistBundleId,
+  hasSubstantiveAgentDirectory,
+  readMacBundleIdentifier,
+  verifyDshExecutableIdentity,
+  type AgentDirectoryEntry,
+  type ExecutableProbeOutput,
+} from "./agent-platform-detection-helpers";
 import {
   fileExists,
   getSkillsDirAccessor,
@@ -248,184 +255,97 @@ export function getSupportedPlatforms(): SkillPlatform[] {
  */
 export interface DetectInstalledPlatformsOptions {
   pathExists?: (candidate: string) => Promise<boolean>;
+  listDirectoryEntries?: (
+    candidate: string,
+  ) => Promise<AgentDirectoryEntry[] | null>;
   resolveExecutable?: (candidate: string) => Promise<string | null>;
+  runExecutable?: (
+    executable: string,
+    args: string[],
+  ) => Promise<ExecutableProbeOutput>;
+  verifyExecutableIdentity?: (
+    platformId: string,
+    executable: string,
+  ) => Promise<boolean>;
   readFile?: (candidate: string) => Promise<string>;
   readFileBuffer?: (candidate: string) => Promise<Buffer>;
   parseBinaryPlist?: (plistPath: string) => Promise<string | null>;
   targetPlatform?: NodeJS.Platform;
 }
 
-const execFileAsync = promisify(execFile);
-const PLIST_COMMAND_TIMEOUT_MS = 2_000;
-const PLIST_COMMAND_MAX_BUFFER_BYTES = 512 * 1024;
-const XML_COMMENT_PATTERN = /<!--[\s\S]*?-->/g;
-const MAC_BUNDLE_ID_PATTERN =
-  /<key>\s*CFBundleIdentifier\s*<\/key>\s*<string>\s*([^<\s]+)\s*<\/string>/i;
-
 /**
- * 从 XML plist 文本中先剔除所有 XML 注释，再精确提取 `CFBundleIdentifier`。
+ * 构造单条平台分层探测结果记录。
  *
- * @param xmlContent XML plist 字符串
- * @returns 提取到的 Bundle ID；未命中时返回 `null`
- * @throws 不抛出异常
+ * @param platformId - 平台 ID
+ * @param installState - 安装态分层
+ * @param rootDirExists - 宿主机配置根目录是否真实存在
+ * @returns 分层探测记录
+ * @throws {never} 本函数不主动抛出异常
  */
-function extractXmlBundleIdentifier(xmlContent: string): string | null {
-  const withoutComments = xmlContent.replace(XML_COMMENT_PATTERN, "");
-  const match = MAC_BUNDLE_ID_PATTERN.exec(withoutComments);
-  if (!match) {
-    return null;
-  }
-  const bundleId = match[1].trim();
-  if (bundleId.length === 0) {
-    return null;
-  }
-  return bundleId;
+function buildDetectionRecord(
+  platformId: string,
+  installState: AgentPlatformDetectionRecord["installState"],
+  rootDirExists: boolean,
+): AgentPlatformDetectionRecord {
+  return { platformId, installState, rootDirExists };
 }
 
 /**
- * 在 macOS 上解析二进制 `Info.plist` 的 `CFBundleIdentifier`：
- * 优先调用 `/usr/bin/plutil -convert json -o -`，失败时回退 `/usr/libexec/PlistBuddy`，
- * 均设置短超时与异常兜底，不阻断整体探测。
+ * 探测全部受支持 AI Agent 平台的分层安装状态（`installed` / `cli-only` / `not-installed`）
+ * 与根目录真实存在性，过滤 `dsh` 同名碰撞与仅含卸载残留子目录的空壳目录。
  *
- * @param plistPath `Info.plist` 绝对路径
- * @returns 提取到的 `CFBundleIdentifier`；解析失败或非字符串时返回 `null`
- * @throws 不抛出异常
+ * @param options - 可选的文件系统、命令解析与平台覆盖注入项
+ * @returns 按平台 ID 索引的分层探测记录映射
+ * @throws {Error} 当调用方注入的异步探测回调抛出未捕获异常时向上传播
  */
-async function defaultParseBinaryPlistBundleId(
-  plistPath: string,
-): Promise<string | null> {
-  try {
-    const { stdout } = await execFileAsync(
-      "/usr/bin/plutil",
-      ["-convert", "json", "-o", "-", plistPath],
-      {
-        timeout: PLIST_COMMAND_TIMEOUT_MS,
-        maxBuffer: PLIST_COMMAND_MAX_BUFFER_BYTES,
-      },
-    );
-    const parsed: unknown = JSON.parse(stdout);
-    if (
-      parsed &&
-      typeof parsed === "object" &&
-      !Array.isArray(parsed) &&
-      "CFBundleIdentifier" in parsed &&
-      typeof parsed.CFBundleIdentifier === "string"
-    ) {
-      const bundleId = parsed.CFBundleIdentifier.trim();
-      if (bundleId.length > 0) {
-        return bundleId;
-      }
-    }
-  } catch {
-    // Fall through to PlistBuddy fallback
-  }
-  try {
-    const { stdout } = await execFileAsync(
-      "/usr/libexec/PlistBuddy",
-      ["-c", "Print :CFBundleIdentifier", plistPath],
-      {
-        timeout: PLIST_COMMAND_TIMEOUT_MS,
-        maxBuffer: PLIST_COMMAND_MAX_BUFFER_BYTES,
-      },
-    );
-    const bundleId = stdout.trim();
-    if (bundleId.length > 0) {
-      return bundleId;
-    }
-  } catch {
-    return null;
-  }
-  return null;
-}
-
-/**
- * 从 macOS `.app` 包的 `Contents/Info.plist` 中提取 `CFBundleIdentifier`：
- * 同时兼容二进制 plist（`bplist` 头）与 XML plist（剔除 XML 注释后精确匹配），
- * 用于严格校验 WorkBuddy / WorkBuddy AI 等桌面应用是否真正安装。
- *
- * @param appBundlePath `.app` 包路径
- * @param pathExists 路径存在性检测函数
- * @param options 可选的文件读取与二进制 plist 解析依赖
- * @returns 提取到的 `CFBundleIdentifier`；缺失或无法解析时返回 `null`
- * @throws 不抛出异常
- */
-async function readMacBundleIdentifier(
-  appBundlePath: string,
-  pathExists: (candidate: string) => Promise<boolean>,
-  options: {
-    readFile?: (candidate: string) => Promise<string>;
-    readFileBuffer?: (candidate: string) => Promise<Buffer>;
-    parseBinaryPlist: (plistPath: string) => Promise<string | null>;
-  },
-): Promise<string | null> {
-  const plistPath = path.join(appBundlePath, "Contents", "Info.plist");
-  if (!(await pathExists(plistPath))) {
-    return null;
-  }
-  try {
-    if (options.readFile && !options.readFileBuffer) {
-      const content = await options.readFile(plistPath);
-      if (content.startsWith("bplist")) {
-        return options.parseBinaryPlist(plistPath);
-      }
-      return extractXmlBundleIdentifier(content);
-    }
-    const readBuffer =
-      options.readFileBuffer ?? ((candidate: string) => fs.readFile(candidate));
-    const raw = await readBuffer(plistPath);
-    if (raw.subarray(0, 6).toString("ascii") === "bplist") {
-      return options.parseBinaryPlist(plistPath);
-    }
-    return extractXmlBundleIdentifier(raw.toString("utf8"));
-  } catch {
-    return null;
-  }
-}
-
-/**
- * 探测当前宿主机已安装的 AI Agent 平台列表。
- * 对于声明了 `macBundleId` 的 macOS 桌面 Agent（如 WorkBuddy / WorkBuddy AI），
- * 在 macOS 上严格按 `.app` 包及其 `CFBundleIdentifier` 判定安装状态，避免卸载残留数据目录导致误报；
- * 在非 macOS 平台上继续按平台根目录探测。
- *
- * @param options 可选的文件系统、命令解析与平台覆盖注入项
- * @returns 已探测到的平台 ID 列表
- * @throws 当调用方注入的异步探测回调抛出未捕获异常时向上传播
- */
-export async function detectInstalledPlatforms(
+export async function detectInstalledPlatformStates(
   options: DetectInstalledPlatformsOptions = {},
-): Promise<string[]> {
-  const installed: string[] = [];
+): Promise<Record<string, AgentPlatformDetectionRecord>> {
+  const states: Record<string, AgentPlatformDetectionRecord> = {};
   const pathExists = options.pathExists ?? fileExists;
+  const customPathExistsInjected = options.pathExists !== undefined;
   const resolveExecutable =
     options.resolveExecutable ?? createNativeCommandRunner().resolve;
+  const customResolverInjected = options.resolveExecutable !== undefined;
   const parseBinaryPlist =
     options.parseBinaryPlist ?? defaultParseBinaryPlistBundleId;
   const activePlatform = options.targetPlatform ?? process.platform;
+  let osKey: "darwin" | "win32" | "linux" = "linux";
+  if (activePlatform === "darwin" || activePlatform === "win32") {
+    osKey = activePlatform;
+  }
 
   for (const platform of getSupportedPlatforms()) {
+    const rootDir = getPlatformRootDir(platform);
+
     if (platform.id === "antigravity") {
       // Shared customizations can be created by the CLI; they are not desktop installation evidence.
-      let osKey: "darwin" | "win32" | "linux" = "linux";
-      if (activePlatform === "darwin" || activePlatform === "win32") {
-        osKey = activePlatform;
-      }
       const appPaths = (platform.launchPaths?.[osKey] ?? []).map((candidate) =>
         candidate.replace(/^~/, os.homedir()),
       );
-      const desktopRuntime = path.resolve(
-        getPlatformRootDir(platform),
-        "../antigravity",
-      );
-      if (
-        (await Promise.all([...appPaths, desktopRuntime].map(pathExists))).some(
-          Boolean,
-        )
-      )
-        installed.push(platform.id);
+      const desktopRuntime = path.resolve(rootDir, "../antigravity");
+      const desktopExists = (
+        await Promise.all([...appPaths, desktopRuntime].map(pathExists))
+      ).some(Boolean);
+      const rootDirExists = await hasSubstantiveAgentDirectory(rootDir, {
+        pathExists,
+        customPathExistsInjected,
+        listDirectoryEntries: options.listDirectoryEntries,
+      });
+      if (desktopExists) {
+        states[platform.id] = buildDetectionRecord(platform.id, "installed", rootDirExists);
+      } else {
+        states[platform.id] = buildDetectionRecord(platform.id, "not-installed", rootDirExists);
+      }
       continue;
     }
+
     if (platform.macBundleId) {
+      const rootDirExists = await hasSubstantiveAgentDirectory(rootDir, {
+        pathExists,
+        customPathExistsInjected,
+        listDirectoryEntries: options.listDirectoryEntries,
+      });
       if (activePlatform === "darwin") {
         const appPaths = (platform.launchPaths?.darwin ?? []).map((candidate) =>
           candidate.replace(/^~/, os.homedir()),
@@ -443,39 +363,102 @@ export async function detectInstalledPlatforms(
           }
         }
         if (matched) {
-          installed.push(platform.id);
+          states[platform.id] = buildDetectionRecord(platform.id, "installed", rootDirExists);
+        } else {
+          states[platform.id] = buildDetectionRecord(platform.id, "not-installed", rootDirExists);
         }
         continue;
       }
-      if (await pathExists(getPlatformRootDir(platform))) {
-        installed.push(platform.id);
+      if (rootDirExists) {
+        states[platform.id] = buildDetectionRecord(platform.id, "installed", true);
+      } else {
+        states[platform.id] = buildDetectionRecord(platform.id, "not-installed", false);
       }
       continue;
     }
+
     if (
       platform.assetModel === "plugin-harness" ||
       platform.id === "antigravity-cli"
     ) {
-      const rootExists = await pathExists(getPlatformRootDir(platform));
-      let cliExists = false;
-      for (const candidate of platform.cli?.executableCandidates || []) {
-        if (await resolveExecutable(candidate)) {
-          cliExists = true;
-          break;
-        }
+      const rootDirExists = await hasSubstantiveAgentDirectory(rootDir, {
+        pathExists,
+        customPathExistsInjected,
+        listDirectoryEntries: options.listDirectoryEntries,
+      });
+      const appPaths = (platform.launchPaths?.[osKey] ?? []).map((candidate) =>
+        candidate.replace(/^~/, os.homedir()),
+      );
+      let appExists = false;
+      if (appPaths.length > 0) {
+        appExists = (await Promise.all(appPaths.map(pathExists))).some(Boolean);
       }
-      if (rootExists || cliExists) installed.push(platform.id);
+      let cliVerified = false;
+      for (const candidate of platform.cli?.executableCandidates || []) {
+        const resolved = await resolveExecutable(candidate);
+        if (!resolved) {
+          continue;
+        }
+        if (platform.id === "deepseek-harness") {
+          const genuine = await verifyDshExecutableIdentity(resolved, {
+            customResolverInjected,
+            runExecutable: options.runExecutable,
+            verifyExecutableIdentity: options.verifyExecutableIdentity,
+          });
+          if (genuine) {
+            cliVerified = true;
+            break;
+          }
+          continue;
+        }
+        cliVerified = true;
+        break;
+      }
+      if (rootDirExists || appExists) {
+        states[platform.id] = buildDetectionRecord(platform.id, "installed", rootDirExists);
+      } else if (cliVerified) {
+        states[platform.id] = buildDetectionRecord(platform.id, "cli-only", false);
+      } else {
+        states[platform.id] = buildDetectionRecord(platform.id, "not-installed", false);
+      }
       continue;
     }
-    const skillsDir = getPlatformSkillsDir(platform);
-    // Check if the parent directory exists (e.g., ~/.claude means Claude Code is installed)
-    const parentDir = path.dirname(skillsDir);
 
-    if (await pathExists(parentDir)) {
-      installed.push(platform.id);
+    const skillsDir = getPlatformSkillsDir(platform);
+    const parentDir = path.dirname(skillsDir);
+    const rootDirExists = await hasSubstantiveAgentDirectory(parentDir, {
+      pathExists,
+      customPathExistsInjected,
+      listDirectoryEntries: options.listDirectoryEntries,
+    });
+    if (rootDirExists) {
+      states[platform.id] = buildDetectionRecord(platform.id, "installed", true);
+    } else {
+      states[platform.id] = buildDetectionRecord(platform.id, "not-installed", false);
     }
   }
 
+  return states;
+}
+
+/**
+ * 探测当前宿主机已安装的 AI Agent 平台列表（兼容布尔平台 ID 数组接口）。
+ * 包含 `installed` 与 `cli-only` 两态，同时过滤掉 `dsh` 同名碰撞与空壳残留目录。
+ *
+ * @param options - 可选的文件系统、命令解析与平台覆盖注入项
+ * @returns 已探测到的平台 ID 列表
+ * @throws {Error} 当调用方注入的异步探测回调抛出未捕获异常时向上传播
+ */
+export async function detectInstalledPlatforms(
+  options: DetectInstalledPlatformsOptions = {},
+): Promise<string[]> {
+  const states = await detectInstalledPlatformStates(options);
+  const installed: string[] = [];
+  for (const [platformId, record] of Object.entries(states)) {
+    if (record.installState !== "not-installed") {
+      installed.push(platformId);
+    }
+  }
   return installed;
 }
 
