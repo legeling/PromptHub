@@ -176,6 +176,10 @@ export interface CommunityShareLocalRecord {
   deepLinkUrl: string;
   serviceOrigin?: string;
   contentDigest: string;
+  /** 最近一次发布/更新时本地原始资产的脱敏摘要基线（用于精准检测本地修改漂移）。 */
+  sourceDigest?: string;
+  /** 本地资产自上次发布/同步后是否存在未同步修改（由主进程动态计算，不落盘）。 */
+  hasPendingChanges?: boolean;
   createdAt: string;
   updatedAt: string;
 }

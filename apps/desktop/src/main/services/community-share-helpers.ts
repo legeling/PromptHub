@@ -9,7 +9,10 @@ import {
   type CommunityShareMediaDraft,
   type CommunityShareRemotePreview,
   type CommunityShareScanIssue,
+  type CreateRuleProjectInput,
   type McpTransport,
+  type RuleFileDescriptor,
+  type RuleFileId,
 } from "@prompthub/shared/types";
 import {
   detectImageMimeFromMagicBytes,
@@ -65,6 +68,109 @@ export function sanitizeArchiveSlug(rawName: string): string {
     return "package";
   }
   return normalized.slice(0, 48);
+}
+
+/** 创建不冲突社区导入规则副本所需依赖。 */
+export interface CreateDistinctCommunityRuleInput {
+  preferredBaseName: string;
+  importsBaseDir: string;
+  listRules: () => Promise<RuleFileDescriptor[]>;
+  createRule: (input: CreateRuleProjectInput) => Promise<RuleFileDescriptor>;
+}
+
+/**
+ * 规范化路径用于跨平台大小写不敏感的冲突判重。
+ *
+ * @param rawPath - 原始文件系统路径
+ * @returns 绝对且小写的规范路径键
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function normalizeRulePathKey(rawPath: string): string {
+  return path.resolve(rawPath).toLowerCase();
+}
+
+/**
+ * 为社区分享 Rules 导入分配绝对不冲突的目录与项目规则名称（`...-copy` -> `...-copy-2` -> `...-copy-3`）。
+ * 同时比对现有规则的 `projectRootPath`、`targetPath`/`path`、`platformName`/`name` 以及磁盘真实目录是否存在，
+ * 避免项目规则展示名恒为 `AGENTS.md` 导致的连续另存为撞目录报错。
+ *
+ * @param input - 基准名称、导入根目录及规则查询/创建回调
+ * @returns 新建项目规则的 `RuleFileId`
+ * @throws {Error} 当目录创建或底层规则库写入失败时抛出异常
+ */
+export async function createDistinctCommunityRule(
+  input: CreateDistinctCommunityRuleInput,
+): Promise<RuleFileId> {
+  const existingDescriptors = await input.listRules();
+  const occupiedNames = new Set<string>();
+  const occupiedDirs = new Set<string>();
+  const occupiedTargets = new Set<string>();
+
+  for (const item of existingDescriptors) {
+    const trimmedName = item.name.trim().toLowerCase();
+    if (trimmedName.length > 0) {
+      occupiedNames.add(trimmedName);
+    }
+    const trimmedPlatformName = item.platformName.trim().toLowerCase();
+    if (trimmedPlatformName.length > 0) {
+      occupiedNames.add(trimmedPlatformName);
+    }
+    if (
+      typeof item.projectRootPath === "string" &&
+      item.projectRootPath.trim().length > 0
+    ) {
+      const rootTrimmed = item.projectRootPath.trim();
+      occupiedDirs.add(normalizeRulePathKey(rootTrimmed));
+      const baseDirName = path.basename(rootTrimmed).trim().toLowerCase();
+      if (baseDirName.length > 0) {
+        occupiedNames.add(baseDirName);
+      }
+    }
+    if (typeof item.targetPath === "string" && item.targetPath.trim().length > 0) {
+      occupiedTargets.add(normalizeRulePathKey(item.targetPath));
+      occupiedDirs.add(normalizeRulePathKey(path.dirname(item.targetPath)));
+    }
+    if (typeof item.path === "string" && item.path.trim().length > 0) {
+      occupiedTargets.add(normalizeRulePathKey(item.path));
+      occupiedDirs.add(normalizeRulePathKey(path.dirname(item.path)));
+    }
+  }
+
+  const baseSlug = sanitizeArchiveSlug(input.preferredBaseName);
+  let candidateName = `${baseSlug}-copy`;
+  let candidateDir = path.resolve(input.importsBaseDir, candidateName);
+  let resolved = false;
+
+  for (let attempt = 1; attempt <= 10_000; attempt += 1) {
+    if (attempt === 1) {
+      candidateName = `${baseSlug}-copy`;
+    } else {
+      candidateName = `${baseSlug}-copy-${attempt}`;
+    }
+    candidateDir = path.resolve(input.importsBaseDir, candidateName);
+    const candidateTarget = path.resolve(candidateDir, "AGENTS.md");
+    const hasConflict =
+      occupiedNames.has(candidateName.toLowerCase()) ||
+      occupiedDirs.has(normalizeRulePathKey(candidateDir)) ||
+      occupiedTargets.has(normalizeRulePathKey(candidateTarget)) ||
+      fs.existsSync(candidateDir);
+    if (!hasConflict) {
+      resolved = true;
+      break;
+    }
+  }
+
+  if (!resolved) {
+    candidateName = `${baseSlug}-copy-${crypto.randomUUID().slice(0, 8)}`;
+    candidateDir = path.resolve(input.importsBaseDir, candidateName);
+  }
+
+  fs.mkdirSync(candidateDir, { recursive: true });
+  const created = await input.createRule({
+    name: candidateName,
+    rootPath: candidateDir,
+  });
+  return created.id;
 }
 
 /**

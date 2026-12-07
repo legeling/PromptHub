@@ -235,8 +235,9 @@ export function createCommunityShareLocalStore(
       }
       const filePath = resolveFilePath();
       const store = readStoreFile(filePath);
+      const { hasPendingChanges: _transientPending, ...persistedRecord } = record;
       const storedEntry: StoredAuthoredShareRecord = {
-        ...record,
+        ...persistedRecord,
         token: token.trim(),
       };
       const existingIndex = store.authored.findIndex(
@@ -264,9 +265,10 @@ export function createCommunityShareLocalStore(
         return null;
       }
       const current = store.authored[existingIndex];
+      const { hasPendingChanges: _transientPending, ...persistedPatch } = patch;
       const next: StoredAuthoredShareRecord = {
         ...current,
-        ...patch,
+        ...persistedPatch,
         shareId: current.shareId,
         token: current.token,
       };

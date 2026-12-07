@@ -48,6 +48,7 @@ export interface PublishPreparedShareInput {
   payload: CommunitySharePayload;
   media: CommunityShareMediaDraft[];
   redactions: CommunityShareMcpRedaction[];
+  sourceDigest?: string;
 }
 
 /** 更新已发布轨道 B 资产参数。 */
@@ -63,6 +64,7 @@ export interface UpdatePreparedShareInput {
   payload: CommunitySharePayload;
   media?: CommunityShareMediaDraft[];
   redactions: CommunityShareMcpRedaction[];
+  sourceDigest?: string;
 }
 
 /** 社区公开目录查询参数。 */
@@ -216,16 +218,14 @@ export function createCommunityShareClient(
         deepLinkUrl: created.deepLinkUrl,
         serviceOrigin: endpoint.serviceOrigin,
         contentDigest,
+        sourceDigest: input.sourceDigest,
         createdAt: created.createdAt,
         updatedAt: created.updatedAt,
       };
-      const saved = options.localStore.upsertAuthoredRecord(
-        publicRecord,
-        created.token,
-      );
+      const saved = options.localStore.upsertAuthoredRecord(publicRecord, created.token);
 
       return {
-        record: saved,
+        record: { ...saved, hasPendingChanges: false },
         shareUrl: saved.shareUrl,
         deepLinkUrl: saved.deepLinkUrl,
         version: saved.version,
@@ -327,6 +327,7 @@ export function createCommunityShareClient(
         shareUrl: updated.shareUrl,
         deepLinkUrl: updated.deepLinkUrl,
         contentDigest,
+        sourceDigest: input.sourceDigest,
         updatedAt: updated.updatedAt,
       });
       if (saved === null) {
@@ -334,7 +335,7 @@ export function createCommunityShareClient(
       }
 
       return {
-        record: saved,
+        record: { ...saved, hasPendingChanges: false },
         shareUrl: saved.shareUrl,
         deepLinkUrl: saved.deepLinkUrl,
         version: saved.version,
@@ -462,14 +463,11 @@ export function createCommunityShareClient(
 
     likeShare: async (kind, shareId, deviceHash, unlike = false) => {
       const endpoint = resolveSecureEdgeEndpoint(options.resolveEdgeBaseUrl());
-      const response = await requestWithTimeout(
-        `${endpoint.baseUrl}/v1/community/shares/like`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ kind, shareId, deviceHash, unlike }),
-        },
-      );
+      const response = await requestWithTimeout(`${endpoint.baseUrl}/v1/community/shares/like`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ kind, shareId, deviceHash, unlike }),
+      });
       if (!response.ok) {
         throw new Error(await readRemoteErrorMessage(response));
       }
@@ -478,14 +476,11 @@ export function createCommunityShareClient(
 
     reportShareUse: async (kind, shareId, deviceHash) => {
       const endpoint = resolveSecureEdgeEndpoint(options.resolveEdgeBaseUrl());
-      const response = await requestWithTimeout(
-        `${endpoint.baseUrl}/v1/community/shares/report`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ kind, shareId, deviceHash }),
-        },
-      );
+      const response = await requestWithTimeout(`${endpoint.baseUrl}/v1/community/shares/report`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ kind, shareId, deviceHash }),
+      });
       if (!response.ok) {
         throw new Error(await readRemoteErrorMessage(response));
       }

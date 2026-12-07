@@ -2,7 +2,6 @@ import fs from "node:fs";
 import path from "node:path";
 
 import {
-  computeShareContentDigest,
   CorePluginLibraryService,
   createCommunityShareClient,
   createCommunityShareLocalStore,
@@ -15,19 +14,13 @@ import {
   type CommunityShareLocalStore,
   type CoreMcpLibraryService,
 } from "@prompthub/core";
-import { isRuleFileId } from "@prompthub/shared";
 import type {
   CommunityPackageShareKind,
   CommunityShareKind,
-  CommunityShareLicense,
   CommunityShareLocalRecord,
-  CommunityShareMcpRedaction,
-  CommunityShareMediaDraft,
-  CommunitySharePayload,
   CommunitySharePublishResult,
   CommunityShareRemotePreview,
-  CommunityShareScanIssue,
-  CommunityShareVisibility,
+  CreateRuleProjectInput,
   ExportSubmissionBundleResult,
   ImportCommunityShareRequest,
   ImportCommunityShareResult,
@@ -35,21 +28,23 @@ import type {
   PrepareCommunityShareRequest,
   PreparedCommunitySharePreview,
   PublishCommunityShareRequest,
+  RuleFileDescriptor,
   RuleFileId,
   UpdateCommunityShareRequest,
 } from "@prompthub/shared/types";
-import {
-  sanitizeMcpServerForShare,
-  validateCommunityShareSubmission,
-} from "@prompthub/shared/utils/community-share-sanitizer";
 import type { PromptDB } from "../database/prompt";
 import type { SkillDB } from "../database/skill";
 import {
-  loadPromptShareMediaDrafts,
+  createDistinctCommunityRule,
   sanitizeArchiveSlug,
-  toShareMcpTransport,
 } from "./community-share-helpers";
 import { executeImportCommunityShare } from "./community-share-import";
+import {
+  buildCommunityShareSnapshot,
+  computeLocalAssetSourceDigest,
+  resolveLocalRecordPendingChanges,
+  type CommunityShareSnapshotDeps,
+} from "./community-share-snapshot";
 import { createDesktopMcpLibraryService } from "./desktop-mcp-library";
 import { fetchWithNetworkProxy } from "./network-proxy";
 import {
@@ -58,9 +53,6 @@ import {
   readRuleContent,
   saveRuleContent,
 } from "./rules-workspace";
-
-const DEFAULT_LICENSE: CommunityShareLicense = "CC-BY-4.0";
-const DEFAULT_VISIBILITY: CommunityShareVisibility = "public";
 
 /** 桌面主进程社区分享服务依赖注入接口（便于单测隔离）。 */
 export interface CommunityShareDesktopServiceDeps {
@@ -75,6 +67,11 @@ export interface CommunityShareDesktopServiceDeps {
     ruleId: RuleFileId,
   ) => Promise<{ name: string; content: string; exists?: boolean }>;
   saveRule?: (ruleId: RuleFileId, content: string) => Promise<unknown>;
+  listRules?: () => Promise<RuleFileDescriptor[]>;
+  createProjectRule?: (
+    input: CreateRuleProjectInput,
+  ) => Promise<RuleFileDescriptor>;
+  resolveRuleImportsDir?: () => string;
   createDistinctRule?: (preferredBaseName: string) => Promise<RuleFileId>;
   resolveImagesDir?: () => string;
   resolveDownloadsDir?: () => string;
@@ -83,7 +80,7 @@ export interface CommunityShareDesktopServiceDeps {
 
 /** 桌面主进程社区分享业务服务（严格对应 9 项 Preload/IPC 方法契约）。 */
 export interface CommunityShareDesktopService {
-  listLocalRecords: () => CommunityShareLocalRecord[];
+  listLocalRecords: () => Promise<CommunityShareLocalRecord[]>;
   prepareShare: (
     request: PrepareCommunityShareRequest,
   ) => Promise<PreparedCommunitySharePreview>;
@@ -132,28 +129,31 @@ export function createCommunityShareDesktopService(
   const fetchFn = deps.fetchFn ?? fetchWithNetworkProxy;
   const readRule = deps.readRule ?? readRuleContent;
   const saveRule = deps.saveRule ?? saveRuleContent;
+  const listRules = deps.listRules ?? listRuleDescriptors;
+  const createRule = deps.createProjectRule ?? createProjectRule;
+  const resolveRuleImportsDir =
+    deps.resolveRuleImportsDir ??
+    (() => path.join(getUserDataPath(), "data", "rule-files", "community-imports"));
   const createDistinctRule =
     deps.createDistinctRule ??
     (async (preferredBaseName: string): Promise<RuleFileId> => {
-      const existingDescriptors = await listRuleDescriptors();
-      const existingNames = new Set(
-        existingDescriptors.map((item) => item.name.trim().toLowerCase()),
-      );
-      const baseSlug = sanitizeArchiveSlug(preferredBaseName);
-      let candidateName = `${baseSlug}-copy`;
-      let suffix = 2;
-      while (existingNames.has(candidateName.toLowerCase())) {
-        candidateName = `${baseSlug}-${suffix}`;
-        suffix += 1;
-      }
-      const importRoot = path.join(getUserDataPath(), "data", "rule-files", "community-imports", candidateName);
-      fs.mkdirSync(importRoot, { recursive: true });
-      const created = await createProjectRule({ name: candidateName, rootPath: importRoot });
-      return created.id;
+      return createDistinctCommunityRule({
+        preferredBaseName,
+        importsBaseDir: resolveRuleImportsDir(),
+        listRules,
+        createRule,
+      });
     });
   const resolveImagesDir = deps.resolveImagesDir ?? getImagesDir;
   const resolveDownloadsDir =
     deps.resolveDownloadsDir ?? (() => path.join(getUserDataPath(), "exports"));
+
+  const snapshotDeps: CommunityShareSnapshotDeps = {
+    promptDB: deps.promptDB,
+    mcpLibrary,
+    readRule,
+    resolveImagesDir,
+  };
 
   const resolveEdgeBaseUrl =
     deps.resolveEdgeBaseUrl ??
@@ -230,145 +230,54 @@ export function createCommunityShareDesktopService(
   const prepareShare = async (
     request: PrepareCommunityShareRequest,
   ): Promise<PreparedCommunitySharePreview> => {
-    const license = request.license ?? DEFAULT_LICENSE;
-    const visibility = request.visibility ?? DEFAULT_VISIBILITY;
-    const author = (request.author ?? "").trim();
-    let title = (request.title ?? "").trim();
-    let description = (request.description ?? "").trim();
-    let payload: CommunitySharePayload;
-    let media: CommunityShareMediaDraft[] = [];
-    let redactions: CommunityShareMcpRedaction[] = [];
-    const extraIssues: CommunityShareScanIssue[] = [];
-
-    if (request.kind === "prompt") {
-      const prompt = deps.promptDB.getById(request.assetId);
-      if (prompt === null) {
-        throw new Error(`Prompt not found: ${request.assetId}`);
-      }
-      if (title.length === 0) {
-        title = prompt.title;
-      }
-      if (description.length === 0 && typeof prompt.description === "string") {
-        description = prompt.description;
-      }
-      const tags = request.tags ?? prompt.tags ?? [];
-      const variables = prompt.variables.map((item) => ({
-        name: item.name,
-        defaultValue: item.defaultValue,
-        description: item.label,
-        type: item.type,
-        options: item.options,
-        required: item.required,
-      }));
-      payload = {
-        kind: "prompt",
-        promptType: prompt.promptType ?? "text",
-        content: prompt.userPrompt,
-        systemPrompt: prompt.systemPrompt ?? undefined,
-        variables,
-        tags,
-      };
-      if (request.includeMedia !== false) {
-        const loaded = loadPromptShareMediaDrafts(
-          prompt.images,
-          resolveImagesDir(),
-        );
-        media = loaded.media;
-        extraIssues.push(...loaded.issues);
-      }
-    } else if (request.kind === "rule") {
-      if (!isRuleFileId(request.assetId)) {
-        throw new Error(`Invalid ruleId: ${request.assetId}`);
-      }
-      const rule = await readRule(request.assetId);
-      if (title.length === 0) {
-        title = rule.name;
-      }
-      payload = {
-        kind: "rule",
-        content: rule.content,
-        fileName: rule.name,
-        tags: request.tags ?? [],
-      };
-    } else {
-      const server = mcpLibrary.getServer(request.assetId);
-      if (server === null) {
-        throw new Error(`MCP server not found: ${request.assetId}`);
-      }
-      if (title.length === 0) {
-        title = server.displayName || server.name;
-      }
-      if (description.length === 0 && typeof server.description === "string") {
-        description = server.description;
-      }
-      const mergedEnv: Record<string, string> = {
-        ...(server.envRefs ?? {}),
-        ...(server.env ?? {}),
-      };
-      const mergedHeaders: Record<string, string> = {
-        ...(server.headerRefs ?? {}),
-        ...(server.headers ?? {}),
-      };
-      const sanitized = sanitizeMcpServerForShare({
-        name: server.name,
-        transport: toShareMcpTransport(server.transport),
-        command: server.command,
-        args: server.args,
-        url: server.url,
-        env: mergedEnv,
-        headers: mergedHeaders,
-        tags: request.tags ?? server.tags ?? [],
-      });
-      payload = sanitized.payload;
-      redactions = sanitized.redactions;
-      extraIssues.push(...sanitized.issues);
-    }
-
-    const validation = validateCommunityShareSubmission({
-      kind: request.kind,
-      title,
-      description,
-      author,
-      license,
-      payload,
-      mediaCount: media.length,
-    });
-
-    const mergedIssues = [...extraIssues, ...validation.issues];
-    const blockingReasons = mergedIssues
-      .filter((item) => item.severity === "error")
-      .map((item) => item.message);
-    const existingShare =
+    const existingShareRecord =
       localStore.getPublicRecordByAsset(request.kind, request.assetId) ??
       undefined;
+    const effectiveRequest: PrepareCommunityShareRequest = {
+      ...request,
+      license: request.license ?? existingShareRecord?.license,
+      visibility: request.visibility ?? existingShareRecord?.visibility,
+      author: request.author ?? existingShareRecord?.author,
+    };
+    const snapshot = await buildCommunityShareSnapshot(
+      snapshotDeps,
+      effectiveRequest,
+    );
+
+    let existingShare: CommunityShareLocalRecord | undefined;
+    if (existingShareRecord !== undefined) {
+      const hasPendingChanges = await resolveLocalRecordPendingChanges(
+        snapshotDeps,
+        existingShareRecord,
+      );
+      existingShare = {
+        ...existingShareRecord,
+        hasPendingChanges,
+      };
+    }
 
     return {
-      kind: request.kind,
-      assetId: request.assetId,
-      title,
-      description,
-      author,
-      license,
-      visibility,
-      payload,
-      media,
-      redactions,
-      issues: mergedIssues,
-      blocked: blockingReasons.length > 0,
-      blockingReasons,
-      textBytes: validation.textBytes,
-      contentDigest: computeShareContentDigest(
-        title,
-        description,
-        license,
-        payload,
-      ),
+      ...snapshot,
       existingShare,
     };
   };
 
   return {
-    listLocalRecords: () => localStore.listPublicRecords(),
+    listLocalRecords: async () => {
+      const records = localStore.listPublicRecords();
+      const enriched: CommunityShareLocalRecord[] = [];
+      for (const record of records) {
+        const hasPendingChanges = await resolveLocalRecordPendingChanges(
+          snapshotDeps,
+          record,
+        );
+        enriched.push({
+          ...record,
+          hasPendingChanges,
+        });
+      }
+      return enriched;
+    },
 
     prepareShare,
 
@@ -379,6 +288,12 @@ export function createCommunityShareDesktopService(
           `Publish blocked: ${prepared.blockingReasons.join("; ")}`,
         );
       }
+      const sourceDigest = await computeLocalAssetSourceDigest(
+        snapshotDeps,
+        prepared.kind,
+        prepared.assetId,
+        prepared.license,
+      );
       return client.publishShare({
         kind: prepared.kind,
         assetId: prepared.assetId,
@@ -390,6 +305,7 @@ export function createCommunityShareDesktopService(
         payload: prepared.payload,
         media: prepared.media,
         redactions: prepared.redactions,
+        sourceDigest,
       });
     },
 
@@ -414,6 +330,12 @@ export function createCommunityShareDesktopService(
           `Update blocked: ${prepared.blockingReasons.join("; ")}`,
         );
       }
+      const sourceDigest = await computeLocalAssetSourceDigest(
+        snapshotDeps,
+        existing.kind,
+        existing.assetId,
+        prepared.license,
+      );
       return client.updateShare({
         shareId: request.shareId,
         kind: existing.kind,
@@ -426,6 +348,7 @@ export function createCommunityShareDesktopService(
         payload: prepared.payload,
         media: prepared.media,
         redactions: prepared.redactions,
+        sourceDigest,
       });
     },
 

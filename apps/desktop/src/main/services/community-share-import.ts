@@ -1,3 +1,5 @@
+import crypto from "node:crypto";
+
 import type {
   CommunityShareClient,
   CommunityShareLocalStore,
@@ -12,6 +14,7 @@ import type {
   RuleFileId,
   Variable,
 } from "@prompthub/shared/types";
+import { sanitizeMcpServerName } from "@prompthub/shared/utils/mcp-config";
 import type { PromptDB } from "../database/prompt";
 import {
   downloadVerifiedRemoteImages,
@@ -120,6 +123,95 @@ async function resolveSafeRuleImportTarget(
     return deps.createDistinctRule(title);
   }
   throw new Error("Valid ruleTargetId is required to import community Rules");
+}
+
+/**
+ * 为社区分享导入的 MCP 服务分配不与现有本地服务冲突的 `name` 与 `displayName`。
+ * 严格遵循 `sanitizeMcpServerName` 规范化规则，冲突时自动顺延 `<name>-copy`、`<name>-copy-2`...
+ *
+ * @param mcpLibrary - 本地 MCP 服务库实例
+ * @param rawName - 远端载荷中的原始 MCP 名称
+ * @param rawDisplayName - 远端分享标题
+ * @param excludeServerId - 更新模式下需要排除的自身服务 ID
+ * @returns 不冲突的 `{ name, displayName }`
+ * @throws {Error} 当读取本地 MCP 列表失败时透传底层异常
+ */
+function resolveDistinctMcpImportIdentity(
+  mcpLibrary: CoreMcpLibraryService,
+  rawName: string,
+  rawDisplayName: string,
+  excludeServerId?: string,
+): { name: string; displayName: string } {
+  const existingServers = mcpLibrary.read().servers;
+  const occupiedNames = new Set<string>();
+  let currentServerName: string | null = null;
+  let currentServerDisplayName: string | null = null;
+
+  for (const server of existingServers) {
+    if (excludeServerId !== undefined && server.id === excludeServerId) {
+      currentServerName = server.name;
+      currentServerDisplayName = server.displayName;
+      continue;
+    }
+    const lowerName = server.name.trim().toLowerCase();
+    if (lowerName.length > 0) {
+      occupiedNames.add(lowerName);
+    }
+    occupiedNames.add(sanitizeMcpServerName(server.name));
+  }
+
+  const baseName = sanitizeMcpServerName(rawName || rawDisplayName || "mcp-server");
+  const trimmedDisplay = rawDisplayName.trim();
+  let baseDisplayName = baseName;
+  if (trimmedDisplay.length > 0) {
+    baseDisplayName = trimmedDisplay;
+  }
+
+  if (!occupiedNames.has(baseName)) {
+    return {
+      name: baseName,
+      displayName: baseDisplayName,
+    };
+  }
+
+  if (
+    excludeServerId !== undefined &&
+    currentServerName !== null &&
+    !occupiedNames.has(sanitizeMcpServerName(currentServerName))
+  ) {
+    let preservedDisplay = baseDisplayName;
+    if (
+      typeof currentServerDisplayName === "string" &&
+      currentServerDisplayName.trim().length > 0
+    ) {
+      preservedDisplay = currentServerDisplayName.trim();
+    }
+    return {
+      name: currentServerName,
+      displayName: preservedDisplay,
+    };
+  }
+
+  for (let attempt = 1; attempt <= 10_000; attempt += 1) {
+    let candidateName = `${baseName}-copy`;
+    let candidateDisplayName = `${baseDisplayName} (副本)`;
+    if (attempt > 1) {
+      candidateName = `${baseName}-copy-${attempt}`;
+      candidateDisplayName = `${baseDisplayName} (副本 ${attempt})`;
+    }
+    if (!occupiedNames.has(candidateName)) {
+      return {
+        name: candidateName,
+        displayName: candidateDisplayName,
+      };
+    }
+  }
+
+  const randomSuffix = crypto.randomUUID().slice(0, 8);
+  return {
+    name: `${baseName}-copy-${randomSuffix}`,
+    displayName: `${baseDisplayName} (副本 ${randomSuffix})`,
+  };
 }
 
 /**
@@ -242,9 +334,22 @@ export async function executeImportCommunityShare(
         }
       }
     }
+    let targetUpdateId: string | undefined;
+    if (mode === "update") {
+      targetUpdateId = request.targetAssetId ?? preview.existingImport?.assetId;
+      if (!targetUpdateId) {
+        throw new Error("targetAssetId is required when updating an MCP server");
+      }
+    }
+    const distinctIdentity = resolveDistinctMcpImportIdentity(
+      deps.mcpLibrary,
+      preview.payload.name,
+      preview.title,
+      targetUpdateId,
+    );
     const draft: McpServerDraft = {
-      name: preview.payload.name,
-      displayName: preview.title,
+      name: distinctIdentity.name,
+      displayName: distinctIdentity.displayName,
       description: preview.description,
       transport: fromShareMcpTransport(preview.payload.transport),
       command: preview.payload.command,
@@ -265,12 +370,8 @@ export async function executeImportCommunityShare(
     if (Object.keys(headerValues).length > 0) {
       draft.headers = headerValues;
     }
-    if (mode === "update") {
-      const targetId = request.targetAssetId ?? preview.existingImport?.assetId;
-      if (!targetId) {
-        throw new Error("targetAssetId is required when updating an MCP server");
-      }
-      const updated = deps.mcpLibrary.updateServer(targetId, draft);
+    if (mode === "update" && targetUpdateId !== undefined) {
+      const updated = deps.mcpLibrary.updateServer(targetUpdateId, draft);
       importedAssetId = updated.id;
     } else {
       const created = deps.mcpLibrary.createServer(draft);
