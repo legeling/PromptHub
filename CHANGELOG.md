@@ -6,7 +6,7 @@
 
 ## [0.6.4] - 2026-12-07
 
-### 新功能与改进 / Features and improvements
+### 新功能 / Features
 
 - **多模态 Prompt 商店**：新增独立 Prompt 商店，支持按文本、生图和视频类型筛选浏览；无需先收藏即可直接填充变量并复制试用，一键收藏时自动校验并保存配套示例图片（SHA-256 校验），官方精选内容由社区静态索引驱动。
   - **Multimodal Prompt Store**: Added a dedicated Prompt Store with filtering by text, image, and video categories. Fill variables and copy prompts to try before saving, or save them to your library in one click with SHA-256 verified reference media; official curated entries are served from the community static index.
@@ -23,7 +23,7 @@
 - **Prompt 详情页变量填充与交互改进**：当 Prompt 包含待填变量时，详情页提供“填充并复制”入口；打开详情弹窗时屏蔽背景误操作，并保持操作反馈提示始终可见。
   - **Prompt detail Fill & Copy and interaction polish**: Added a Fill & Copy action in prompt details when variables need input, prevented accidental background interaction while details are open, and kept feedback toasts above detail actions.
 
-### 性能优化 / Performance
+### 改进 / Improvements
 
 - **全链路读写与列表响应提速**：优化 Plugin 版本写入与历史读取、MCP 库增量查询与局部刷新、Skill 列表首屏按需正文加载及路径探测节流、Rules 工作区扫描与 Prompt 层级移动响应，大幅减少高频操作中的整库重写与卡顿。
   - **Faster storage writes and UI responsiveness**: Reduced redundant full rewrites and N+1 reads across Plugin version writes and history lookups, MCP library refresh, Skill list initial loading and path probes, Rules workspace scans, and Prompt hierarchy moves.

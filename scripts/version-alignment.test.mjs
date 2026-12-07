@@ -11,6 +11,18 @@ import {
 
 const SEMVER_PATTERN = /^\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$/;
 const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+const HAN_CHARACTER_PATTERN = /\p{Script=Han}/u;
+const LATIN_LETTER_PATTERN = /[A-Za-z]/;
+const ALLOWED_RELEASE_CATEGORY_HEADINGS = new Set([
+  "### 新功能 / Features",
+  "### 改进 / Improvements",
+  "### 问题修复 / Fixes",
+  "### 安全 / Security",
+  "### 维护 / Maintenance",
+  "### 升级说明 / Upgrade notes",
+]);
+const CHINESE_BOLD_ENTRY_PATTERN = /^- \*\*([^*]+)\*\*[：:]\s*\S/;
+const ENGLISH_BOLD_SUBENTRY_PATTERN = /^  - \*\*([^*]+)\*\*:\s*\S/;
 const DEVELOPMENT_BADGE = "development-main";
 const RELEASE_CHANNELS_FILE = "release-channels.json";
 const CHANGELOG_FILE = "CHANGELOG.md";
@@ -203,4 +215,194 @@ test("publishes main-only changes as unreleased and synchronizes website history
     ),
     "Website downloads must still use the explicit published stable record",
   );
+});
+
+/**
+ * 判断 SemVer 版本号是否大于等于 `0.6.4`（严格遵循 SemVer 规则，`0.6.4-beta.1 < 0.6.4`）。
+ *
+ * @param {string} version 符合 `SEMVER_PATTERN` 的版本号
+ * @returns {boolean} 是否需要执行新版更新日志格式守卫
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function isVersionAtLeast064(version) {
+  const [corePart] = version.split("-");
+  const [majorStr, minorStr, patchStr] = corePart.split(".");
+  const major = Number(majorStr);
+  const minor = Number(minorStr);
+  const patch = Number(patchStr);
+
+  if (major !== 0) {
+    return major > 0;
+  }
+  if (minor !== 6) {
+    return minor > 6;
+  }
+  if (patch !== 4) {
+    return patch > 4;
+  }
+  return !version.includes("-");
+}
+
+/**
+ * 校验 `CHANGELOG.md` 中 `0.6.4` 及之后版本章节的分类标题白名单与双语加粗条目结构。
+ *
+ * @param {string} changelogContent `CHANGELOG.md` 全文
+ * @returns {{ checkedVersions: string[]; violations: string[] }} 已检版本列表与违规说明列表
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function validateChangelogReleaseFormat(changelogContent) {
+  const headingMatches = [
+    ...changelogContent.matchAll(/^## \[([^\]\r\n]+)\].*$/gm),
+  ];
+  const checkedVersions = [];
+  const violations = [];
+
+  for (let idx = 0; idx < headingMatches.length; idx += 1) {
+    const label = headingMatches[idx][1].trim();
+    if (label === "Unreleased" || !SEMVER_PATTERN.test(label)) {
+      continue;
+    }
+    if (!isVersionAtLeast064(label)) {
+      continue;
+    }
+
+    checkedVersions.push(label);
+    const startOffset =
+      headingMatches[idx].index + headingMatches[idx][0].length;
+    let endOffset = changelogContent.length;
+    if (idx + 1 < headingMatches.length) {
+      endOffset = headingMatches[idx + 1].index;
+    }
+    const sectionBody = changelogContent.slice(startOffset, endOffset);
+    const lines = sectionBody.split(/\r?\n/);
+
+    let inCodeFence = false;
+    let currentCategory = null;
+    let categoryCount = 0;
+    let entriesInCategory = 0;
+
+    for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
+      const rawLine = lines[lineIndex];
+      const trimmed = rawLine.trim();
+
+      if (trimmed.startsWith("```")) {
+        inCodeFence = !inCodeFence;
+        continue;
+      }
+      if (inCodeFence || trimmed.length === 0) {
+        continue;
+      }
+
+      if (rawLine.startsWith("### ")) {
+        if (currentCategory !== null && entriesInCategory === 0) {
+          violations.push(
+            `[${label}] 分类 "${currentCategory}" 缺少更新条目`,
+          );
+        }
+        if (!ALLOWED_RELEASE_CATEGORY_HEADINGS.has(trimmed)) {
+          violations.push(
+            `[${label}] 非白名单分类标题 "${trimmed}"（允许：${[...ALLOWED_RELEASE_CATEGORY_HEADINGS].join(" / ")}）`,
+          );
+        }
+        currentCategory = trimmed;
+        categoryCount += 1;
+        entriesInCategory = 0;
+        continue;
+      }
+
+      if (rawLine.startsWith("- ")) {
+        if (currentCategory === null) {
+          violations.push(`[${label}] 条目未归属任何三级分类标题: ${trimmed}`);
+        }
+        const zhMatch = CHINESE_BOLD_ENTRY_PATTERN.exec(rawLine);
+        if (zhMatch === null || !HAN_CHARACTER_PATTERN.test(zhMatch[1])) {
+          violations.push(
+            `[${label}] 中文主条目必须使用 "- **中文短标题**：中文说明" 格式: ${trimmed}`,
+          );
+        }
+
+        const nextLine = lines[lineIndex + 1] ?? "";
+        const enMatch = ENGLISH_BOLD_SUBENTRY_PATTERN.exec(nextLine);
+        if (
+          enMatch === null ||
+          HAN_CHARACTER_PATTERN.test(enMatch[1]) ||
+          !LATIN_LETTER_PATTERN.test(enMatch[1])
+        ) {
+          violations.push(
+            `[${label}] 中文条目 "${trimmed.slice(0, 48)}" 下方必须紧跟 2 空格缩进英文加粗子条目 "- **English Title**: English description"`,
+          );
+          if (/^\s+- /.test(nextLine)) {
+            lineIndex += 1;
+          }
+        } else {
+          lineIndex += 1;
+        }
+        entriesInCategory += 1;
+        continue;
+      }
+
+      if (/^\s+- /.test(rawLine)) {
+        violations.push(`[${label}] 出现未与中文主条目配对的缩进子条目: ${trimmed}`);
+      }
+    }
+
+    if (categoryCount === 0) {
+      violations.push(`[${label}] 缺少任何白名单三级分类标题`);
+    } else if (currentCategory !== null && entriesInCategory === 0) {
+      violations.push(`[${label}] 分类 "${currentCategory}" 缺少更新条目`);
+    }
+  }
+
+  return { checkedVersions, violations };
+}
+
+test("enforces bilingual category whitelist and bold-entry format for 0.6.4+ changelog sections", () => {
+  const result = validateChangelogReleaseFormat(readText(CHANGELOG_FILE));
+  assert.ok(
+    result.checkedVersions.includes("0.6.4"),
+    "Format guard must inspect 0.6.4 and newer sections",
+  );
+  assert.deepEqual(result.violations, []);
+});
+
+test("rejects non-whitelisted headings and unbolded or unpaired entries on 0.6.4+ while ignoring older archives", () => {
+  const invalidSample = `## [0.6.5] - 2026-12-20
+
+### 新功能与改进 / Features and improvements
+
+- **合法标题**：中文说明。
+  - **Valid title**: English description.
+
+### 性能优化 / Performance
+
+- 无加粗中文说明。
+  - Unbolded English description.
+
+### 问题修复 / Fixes
+
+- **缺失英文配对**：只有中文行。
+
+## [0.6.4-beta.1]
+
+### 问题修复 / Fixes
+
+- 历史预发布无加粗条目应跳过检查。
+  - Historical prerelease entry should be ignored.
+
+## [0.6.3] - 2026-11-21
+
+### 新功能与改进 / Features and improvements
+
+- 历史版本旧标题应跳过检查。
+  - Historical section heading should be ignored.
+`;
+  const result = validateChangelogReleaseFormat(invalidSample);
+  assert.deepEqual(result.checkedVersions, ["0.6.5"]);
+  assert.equal(result.violations.length, 5);
+  assert.ok(
+    result.violations.some((msg) => msg.includes("Features and improvements")),
+  );
+  assert.ok(result.violations.some((msg) => msg.includes("Performance")));
+  assert.ok(result.violations.some((msg) => msg.includes("中文主条目必须使用")));
+  assert.ok(result.violations.some((msg) => msg.includes("紧跟 2 空格缩进英文加粗子条目")));
 });

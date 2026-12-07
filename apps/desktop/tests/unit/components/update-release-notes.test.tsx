@@ -207,4 +207,137 @@ describe("UpdateReleaseNotes language projection", () => {
       expect(screen.getByText("Original release item")).toBeVisible();
     },
   );
+
+  it("localizes v0.6.4 legacy variant headings cleanly in both Chinese and English", async () => {
+    const legacyV064Notes = `### 新功能与改进 / Features and improvements
+
+- **多模态 Prompt 商店**：新增独立 Prompt 商店。
+  - **Multimodal Prompt Store**: Added a dedicated Prompt Store.
+
+### 性能优化 / Performance
+
+- **全链路读写与列表响应提速**：减少整库重写。
+  - **Faster storage writes and UI responsiveness**: Reduced redundant rewrites.
+
+### 问题修复 / Fixes
+
+- **更新器可靠性**：先校验平台更新清单。
+  - **Updater reliability**: Verified platform update manifests first.
+`;
+
+    const zhRender = await renderWithI18n(
+      <UpdateReleaseNotes notes={legacyV064Notes} />,
+      { language: "zh" },
+    );
+    expect(screen.getByRole("heading", { name: "新功能" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "优化" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "问题修复" })).toBeVisible();
+    expect(screen.getByText("多模态 Prompt 商店")).toBeVisible();
+    expect(screen.getByText("全链路读写与列表响应提速")).toBeVisible();
+    expect(screen.queryByText("Multimodal Prompt Store")).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("Faster storage writes and UI responsiveness"),
+    ).not.toBeInTheDocument();
+    expect(zhRender.container.querySelector("li ul")).toBeNull();
+
+    zhRender.unmount();
+
+    const enRender = await renderWithI18n(
+      <UpdateReleaseNotes notes={legacyV064Notes} />,
+      { language: "en" },
+    );
+    expect(screen.getByRole("heading", { name: "New features" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Improvements" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Bug fixes" })).toBeVisible();
+    expect(screen.getByText("Multimodal Prompt Store")).toBeVisible();
+    expect(
+      screen.getByText("Faster storage writes and UI responsiveness"),
+    ).toBeVisible();
+    expect(screen.queryByText("多模态 Prompt 商店")).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("全链路读写与列表响应提速"),
+    ).not.toBeInTheDocument();
+    expect(enRender.container.querySelector("li ul")).toBeNull();
+  });
+
+  it("renders the published 0.6.4 whitelisted CHANGELOG section without mixed-language leaks", async () => {
+    const v064Notes = extractReleaseSection(
+      readFileSync(resolve(__dirname, "../../../../../CHANGELOG.md"), "utf8"),
+      "0.6.4",
+    );
+    expect(v064Notes).toBeTruthy();
+
+    const zhRender = await renderWithI18n(
+      <UpdateReleaseNotes notes={v064Notes} />,
+      { language: "zh" },
+    );
+    expect(screen.getAllByRole("heading", { level: 3 })).toHaveLength(3);
+    expect(screen.getAllByRole("listitem")).toHaveLength(11);
+    expect(zhRender.container.querySelector("li ul")).toBeNull();
+    expect(screen.getByText("多模态 Prompt 商店")).toBeVisible();
+    expect(screen.queryByText("Multimodal Prompt Store")).not.toBeInTheDocument();
+
+    zhRender.unmount();
+
+    const enRender = await renderWithI18n(
+      <UpdateReleaseNotes notes={v064Notes} />,
+      { language: "en" },
+    );
+    expect(screen.getAllByRole("heading", { level: 3 })).toHaveLength(3);
+    expect(screen.getAllByRole("listitem")).toHaveLength(11);
+    expect(enRender.container.querySelector("li ul")).toBeNull();
+    expect(screen.getByText("Multimodal Prompt Store")).toBeVisible();
+    expect(screen.queryByText("多模态 Prompt 商店")).not.toBeInTheDocument();
+    expect(/\p{Script=Han}/u.test(enRender.container.textContent ?? "")).toBe(
+      false,
+    );
+  });
+
+  it("projects unbolded bilingual nested list items cleanly in both Chinese and English", async () => {
+    const unboldedBilingualNotes = `### 新功能 / Features
+
+- 桌面端可选择视频模型，添加参考素材并生成视频提示词。
+  - Select a video model, add reference media and generate video prompts on desktop.
+- 在 WebDAV 设置的“备份版本”中，可按时间和版本标识恢复工作区备份。
+  - In WebDAV settings, open **Backup versions** to restore a workspace backup by timestamp and version ID.
+- 仅中文嵌套说明：
+  - 这是中文子项，不应被误判为英文译文。
+`;
+
+    const zhRender = await renderWithI18n(
+      <UpdateReleaseNotes notes={unboldedBilingualNotes} />,
+      { language: "zh" },
+    );
+    expect(
+      screen.getByText("桌面端可选择视频模型，添加参考素材并生成视频提示词。"),
+    ).toBeVisible();
+    expect(
+      screen.queryByText(/Select a video model/),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/In WebDAV settings/),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByText("这是中文子项，不应被误判为英文译文。"),
+    ).toBeVisible();
+
+    zhRender.unmount();
+
+    await renderWithI18n(
+      <UpdateReleaseNotes notes={unboldedBilingualNotes} />,
+      { language: "en" },
+    );
+    expect(
+      screen.getByText(
+        "Select a video model, add reference media and generate video prompts on desktop.",
+      ),
+    ).toBeVisible();
+    expect(screen.getByText("Backup versions")).toBeVisible();
+    expect(
+      screen.queryByText(/桌面端可选择视频模型/),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/在 WebDAV 设置的/),
+    ).not.toBeInTheDocument();
+  });
 });
