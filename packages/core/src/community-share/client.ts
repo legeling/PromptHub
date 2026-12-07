@@ -1,0 +1,467 @@
+import type {
+  CommunityShareKind,
+  CommunityShareLicense,
+  CommunityShareListResponse,
+  CommunityShareLocalRecord,
+  CommunityShareMcpRedaction,
+  CommunityShareMediaDraft,
+  CommunitySharePayload,
+  CommunitySharePublishResult,
+  CommunityShareRemotePreview,
+  CommunityShareSort,
+  CommunityShareVisibility,
+} from "@prompthub/shared/types";
+import {
+  buildCommunityShareDeepLink,
+  isCommunityShareKind,
+  isValidCommunityShareId,
+} from "@prompthub/shared/utils/community-share-deep-link";
+import { validateCommunityShareSubmission } from "@prompthub/shared/utils/community-share-sanitizer";
+import {
+  assertValidEdgeBaseUrl,
+  computeShareContentDigest,
+  readRemoteErrorMessage,
+} from "./client-helpers";
+import type { CommunityShareLocalStore } from "./local-store";
+
+export { computeShareContentDigest };
+
+const DEFAULT_TIMEOUT_MS = 15_000;
+
+/** 社区分享客户端构造选项。 */
+export interface CommunityShareClientOptions {
+  resolveEdgeBaseUrl: () => string;
+  localStore: CommunityShareLocalStore;
+  fetchFn?: typeof fetch;
+  timeoutMs?: number;
+}
+
+/** 发布轨道 B 资产参数。 */
+export interface PublishPreparedShareInput {
+  kind: CommunityShareKind;
+  assetId: string;
+  title: string;
+  description: string;
+  author: string;
+  license: CommunityShareLicense;
+  visibility: CommunityShareVisibility;
+  payload: CommunitySharePayload;
+  media: CommunityShareMediaDraft[];
+  redactions: CommunityShareMcpRedaction[];
+}
+
+/** 更新已发布轨道 B 资产参数。 */
+export interface UpdatePreparedShareInput {
+  shareId: string;
+  kind: CommunityShareKind;
+  assetId: string;
+  title: string;
+  description: string;
+  author: string;
+  license: CommunityShareLicense;
+  visibility: CommunityShareVisibility;
+  payload: CommunitySharePayload;
+  media?: CommunityShareMediaDraft[];
+  redactions: CommunityShareMcpRedaction[];
+}
+
+/** 社区公开目录查询参数。 */
+export interface ListRemoteSharesInput {
+  kind: CommunityShareKind;
+  sort?: CommunityShareSort;
+  query?: string;
+  page?: number;
+  pageSize?: number;
+}
+
+/** 轨道 B 社区分享核心客户端接口。 */
+export interface CommunityShareClient {
+  computeContentDigest: (
+    title: string,
+    description: string,
+    license: string,
+    payload: CommunitySharePayload,
+  ) => string;
+  publishShare: (
+    input: PublishPreparedShareInput,
+  ) => Promise<CommunitySharePublishResult>;
+  updateShare: (
+    input: UpdatePreparedShareInput,
+  ) => Promise<CommunitySharePublishResult>;
+  unpublishShare: (shareId: string) => Promise<void>;
+  fetchSharePreview: (
+    kind: CommunityShareKind,
+    shareId: string,
+  ) => Promise<CommunityShareRemotePreview>;
+  listCommunityShares: (
+    input: ListRemoteSharesInput,
+  ) => Promise<CommunityShareListResponse>;
+  likeShare: (
+    kind: CommunityShareKind,
+    shareId: string,
+    deviceHash: string,
+    unlike?: boolean,
+  ) => Promise<{ liked: boolean; likes: number }>;
+  reportShareUse: (
+    kind: CommunityShareKind,
+    shareId: string,
+    deviceHash: string,
+  ) => Promise<{ uses: number }>;
+}
+
+/**
+ * 创建轨道 B 社区分享核心 HTTP 客户端（对接 market-edge Worker 与本地 `0600` 存储）。
+ *
+ * @param options - 根地址解析器、本地私有存储与可选自定义 `fetchFn`
+ * @returns `CommunityShareClient` 实例
+ * @throws {Error} 本函数不主动抛出异常
+ */
+export function createCommunityShareClient(
+  options: CommunityShareClientOptions,
+): CommunityShareClient {
+  const fetchFn = options.fetchFn ?? fetch;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+
+  const requestWithTimeout = async (
+    url: string,
+    init: RequestInit,
+  ): Promise<Response> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await fetchFn(url, {
+        ...init,
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  return {
+    computeContentDigest: computeShareContentDigest,
+
+    publishShare: async (input: PublishPreparedShareInput) => {
+      const validation = validateCommunityShareSubmission({
+        kind: input.kind,
+        title: input.title,
+        description: input.description,
+        author: input.author,
+        license: input.license,
+        payload: input.payload,
+        mediaCount: input.media.length,
+      });
+      if (validation.blocked) {
+        throw new Error(
+          `Share blocked by security check: ${validation.blockingReasons.join("; ")}`,
+        );
+      }
+
+      const baseUrl = assertValidEdgeBaseUrl(options.resolveEdgeBaseUrl());
+      const response = await requestWithTimeout(
+        `${baseUrl}/v1/community/shares/${input.kind}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            title: input.title,
+            description: input.description,
+            author: input.author,
+            license: input.license,
+            visibility: input.visibility,
+            tags: input.payload.tags,
+            payload: input.payload,
+            media: input.media.map((item) => ({
+              filename: item.filename,
+              mimeType: item.mimeType,
+              base64Data: item.base64Data,
+              caption: item.caption,
+            })),
+          }),
+        },
+      );
+      if (!response.ok) {
+        throw new Error(await readRemoteErrorMessage(response));
+      }
+
+      const created = (await response.json()) as {
+        shareId: string;
+        token: string;
+        version: number;
+        shareUrl: string;
+        deepLinkUrl: string;
+        createdAt: string;
+        updatedAt: string;
+      };
+      if (!isValidCommunityShareId(created.shareId) || typeof created.token !== "string") {
+        throw new Error("Invalid response returned by community share server");
+      }
+
+      const contentDigest = computeShareContentDigest(
+        input.title,
+        input.description,
+        input.license,
+        input.payload,
+      );
+      const publicRecord: CommunityShareLocalRecord = {
+        shareId: created.shareId,
+        kind: input.kind,
+        assetId: input.assetId,
+        version: created.version,
+        visibility: input.visibility,
+        title: input.title,
+        author: input.author,
+        license: input.license,
+        shareUrl: created.shareUrl,
+        deepLinkUrl: created.deepLinkUrl,
+        contentDigest,
+        createdAt: created.createdAt,
+        updatedAt: created.updatedAt,
+      };
+      const saved = options.localStore.upsertAuthoredRecord(
+        publicRecord,
+        created.token,
+      );
+
+      return {
+        record: saved,
+        shareUrl: saved.shareUrl,
+        deepLinkUrl: saved.deepLinkUrl,
+        version: saved.version,
+        redactions: input.redactions,
+      };
+    },
+
+    updateShare: async (input: UpdatePreparedShareInput) => {
+      if (!isValidCommunityShareId(input.shareId)) {
+        throw new Error(`Invalid shareId: ${input.shareId}`);
+      }
+      const token = options.localStore.getManagementToken(input.shareId);
+      if (token === null) {
+        throw new Error(
+          "Management token not found on this device; cannot update this share",
+        );
+      }
+
+      let mediaCount = 0;
+      if (input.media !== undefined) {
+        mediaCount = input.media.length;
+      }
+      const validation = validateCommunityShareSubmission({
+        kind: input.kind,
+        title: input.title,
+        description: input.description,
+        author: input.author,
+        license: input.license,
+        payload: input.payload,
+        mediaCount,
+      });
+      if (validation.blocked) {
+        throw new Error(
+          `Share update blocked by security check: ${validation.blockingReasons.join("; ")}`,
+        );
+      }
+
+      const baseUrl = assertValidEdgeBaseUrl(options.resolveEdgeBaseUrl());
+      const requestBody: Record<string, unknown> = {
+        title: input.title,
+        description: input.description,
+        author: input.author,
+        license: input.license,
+        visibility: input.visibility,
+        tags: input.payload.tags,
+        payload: input.payload,
+      };
+      if (input.media !== undefined) {
+        requestBody.media = input.media.map((item) => ({
+          filename: item.filename,
+          mimeType: item.mimeType,
+          base64Data: item.base64Data,
+          caption: item.caption,
+        }));
+      }
+
+      const response = await requestWithTimeout(
+        `${baseUrl}/v1/community/shares/${input.kind}/${input.shareId}`,
+        {
+          method: "PUT",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify(requestBody),
+        },
+      );
+      if (!response.ok) {
+        throw new Error(await readRemoteErrorMessage(response));
+      }
+
+      const updated = (await response.json()) as {
+        version: number;
+        shareUrl: string;
+        deepLinkUrl: string;
+        updatedAt: string;
+      };
+      const contentDigest = computeShareContentDigest(
+        input.title,
+        input.description,
+        input.license,
+        input.payload,
+      );
+      const saved = options.localStore.updateAuthoredRecord(input.shareId, {
+        title: input.title,
+        author: input.author,
+        license: input.license,
+        visibility: input.visibility,
+        version: updated.version,
+        shareUrl: updated.shareUrl,
+        deepLinkUrl: updated.deepLinkUrl,
+        contentDigest,
+        updatedAt: updated.updatedAt,
+      });
+      if (saved === null) {
+        throw new Error(`Local share record disappeared for ${input.shareId}`);
+      }
+
+      return {
+        record: saved,
+        shareUrl: saved.shareUrl,
+        deepLinkUrl: saved.deepLinkUrl,
+        version: saved.version,
+        redactions: input.redactions,
+      };
+    },
+
+    unpublishShare: async (shareId: string) => {
+      if (!isValidCommunityShareId(shareId)) {
+        throw new Error(`Invalid shareId: ${shareId}`);
+      }
+      const record = options.localStore.getPublicRecordByShareId(shareId);
+      const token = options.localStore.getManagementToken(shareId);
+      if (record === null || token === null) {
+        throw new Error("Local share record or management token not found");
+      }
+
+      const baseUrl = assertValidEdgeBaseUrl(options.resolveEdgeBaseUrl());
+      const response = await requestWithTimeout(
+        `${baseUrl}/v1/community/shares/${record.kind}/${shareId}`,
+        {
+          method: "DELETE",
+          headers: { Authorization: `Bearer ${token}` },
+        },
+      );
+      if (!response.ok && response.status !== 404) {
+        throw new Error(await readRemoteErrorMessage(response));
+      }
+      options.localStore.removeAuthoredRecord(shareId);
+    },
+
+    fetchSharePreview: async (kind: CommunityShareKind, shareId: string) => {
+      if (!isCommunityShareKind(kind) || !isValidCommunityShareId(shareId)) {
+        throw new Error("Invalid share kind or shareId");
+      }
+      const baseUrl = assertValidEdgeBaseUrl(options.resolveEdgeBaseUrl());
+      const response = await requestWithTimeout(
+        `${baseUrl}/v1/community/shares/${kind}/${shareId}`,
+        { method: "GET" },
+      );
+      if (!response.ok) {
+        throw new Error(await readRemoteErrorMessage(response));
+      }
+      const remote = (await response.json()) as Omit<
+        CommunityShareRemotePreview,
+        "safetyIssues" | "blocked" | "existingImport"
+      >;
+      let remoteMediaCount = 0;
+      if (Array.isArray(remote.media)) {
+        remoteMediaCount = remote.media.length;
+      }
+      const safety = validateCommunityShareSubmission({
+        kind,
+        title: remote.title,
+        description: remote.description,
+        author: remote.author,
+        license: remote.license,
+        payload: remote.payload,
+        mediaCount: remoteMediaCount,
+      });
+
+      const imported = options.localStore.findImportedSource(kind, shareId);
+      let existingImport: CommunityShareRemotePreview["existingImport"];
+      if (imported !== null) {
+        existingImport = {
+          assetId: imported.assetId,
+          importedVersion: imported.importedVersion,
+          hasUpdate: remote.version > imported.importedVersion,
+        };
+      }
+
+      return {
+        ...remote,
+        deepLinkUrl: buildCommunityShareDeepLink(kind, shareId),
+        safetyIssues: safety.issues,
+        blocked: safety.blocked,
+        existingImport,
+      };
+    },
+
+    listCommunityShares: async (input: ListRemoteSharesInput) => {
+      const baseUrl = assertValidEdgeBaseUrl(options.resolveEdgeBaseUrl());
+      const params = new URLSearchParams();
+      if (input.sort !== undefined) {
+        params.set("sort", input.sort);
+      }
+      if (input.query !== undefined && input.query.trim().length > 0) {
+        params.set("q", input.query.trim());
+      }
+      if (input.page !== undefined) {
+        params.set("page", String(input.page));
+      }
+      if (input.pageSize !== undefined) {
+        params.set("pageSize", String(input.pageSize));
+      }
+      const queryString = params.toString();
+      let requestUrl = `${baseUrl}/v1/community/shares/${input.kind}`;
+      if (queryString.length > 0) {
+        requestUrl = `${requestUrl}?${queryString}`;
+      }
+      const response = await requestWithTimeout(requestUrl, { method: "GET" });
+      if (!response.ok) {
+        throw new Error(await readRemoteErrorMessage(response));
+      }
+      return (await response.json()) as CommunityShareListResponse;
+    },
+
+    likeShare: async (kind, shareId, deviceHash, unlike = false) => {
+      const baseUrl = assertValidEdgeBaseUrl(options.resolveEdgeBaseUrl());
+      const response = await requestWithTimeout(
+        `${baseUrl}/v1/community/shares/like`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ kind, shareId, deviceHash, unlike }),
+        },
+      );
+      if (!response.ok) {
+        throw new Error(await readRemoteErrorMessage(response));
+      }
+      return (await response.json()) as { liked: boolean; likes: number };
+    },
+
+    reportShareUse: async (kind, shareId, deviceHash) => {
+      const baseUrl = assertValidEdgeBaseUrl(options.resolveEdgeBaseUrl());
+      const response = await requestWithTimeout(
+        `${baseUrl}/v1/community/shares/report`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ kind, shareId, deviceHash }),
+        },
+      );
+      if (!response.ok) {
+        throw new Error(await readRemoteErrorMessage(response));
+      }
+      return (await response.json()) as { uses: number };
+    },
+  };
+}

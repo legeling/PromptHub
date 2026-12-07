@@ -1414,6 +1414,21 @@ app.whenReady().then(async () => {
       return;
     }
     agentDeepLinkRouter.connect(dispatchFromTray);
+    agentDeepLinkRouter.connectShare((event) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        if (mainWindow.isMinimized()) {
+          mainWindow.restore();
+        }
+        mainWindow.show();
+        mainWindow.focus();
+        emitWindowVisibility(true);
+        sendToMainWindow(IPC_CHANNELS.COMMUNITY_SHARE_DEEP_LINK, event);
+      } else {
+        void createWindow().then(() => {
+          sendToMainWindow(IPC_CHANNELS.COMMUNITY_SHARE_DEEP_LINK, event);
+        });
+      }
+    });
     agentDeepLinkRouter.acceptArgv(process.argv);
     // Init updater (production only)
     // 初始化更新器（仅在生产环境）

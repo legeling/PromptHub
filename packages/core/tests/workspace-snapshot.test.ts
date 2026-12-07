@@ -10,6 +10,7 @@ import {
 } from "@prompthub/db";
 import { writeRuntimeLayoutState } from "../src/runtime-storage-context";
 import { migrateWorkspaceData } from "../src/workspace-data-migrations";
+import { pathsOverlap } from "../src/workspace-snapshot-files";
 import {
   createWorkspaceSnapshot,
   restoreWorkspaceSnapshot,
@@ -696,4 +697,24 @@ it("still rejects cross-Skill package directory conflicts during workspace snaps
       destinationPath: path.join(source, "conflict-snapshot"),
     }),
   ).toThrow("Conflicting Skill package: skill-b");
+});
+
+it("detects case-only path collisions on case-insensitive filesystems", () => {
+  expect(
+    pathsOverlap("data/skills/Skill-B/files", "data/skills/skill-b/files", true),
+  ).toBe(true);
+  expect(
+    pathsOverlap(
+      "data/skills/Skill-B/files/nested",
+      "data/skills/skill-b/files",
+      true,
+    ),
+  ).toBe(true);
+  expect(
+    pathsOverlap(
+      "data/skills/Skill-B/files",
+      "data/skills/skill-b/files",
+      false,
+    ),
+  ).toBe(false);
 });

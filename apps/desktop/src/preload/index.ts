@@ -23,6 +23,7 @@ import { mcpApi } from "./api/mcp";
 import { pluginApi } from "./api/plugin";
 import { promptApi } from "./api/prompt";
 import { marketApi, promptStoreApi } from "./api/prompt-store";
+import { communityShareApi } from "./api/community-share";
 import { promptWorkspaceRecoveryApi } from "./api/prompt-workspace-recovery";
 import { rulesApi } from "./api/rules";
 import { settingsApi } from "./api/settings";
@@ -110,6 +111,7 @@ const api = {
   prompt: promptApi,
   promptStore: promptStoreApi,
   market: marketApi,
+  communityShare: communityShareApi,
   promptWorkspaceRecovery: promptWorkspaceRecoveryApi,
   agent: agentApi,
 

@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { AppCommand } from "@prompthub/shared/types";
+import type {
+  AppCommand,
+  CommunityShareDeepLinkEvent,
+} from "@prompthub/shared/types";
 import {
   createAgentDeepLinkRouter,
   registerAgentDeepLinkClient,
@@ -297,5 +300,34 @@ describe("Agent deep-link protocol registration", () => {
         appEntryPath: "/app/main.js",
       }),
     ).toBe(false);
+  });
+
+  it("buffers and delivers prompthub://share/<kind>/<id> deep links without firing agent:import-error", () => {
+    const router = createAgentDeepLinkRouter({ maxPending: 2 });
+    const appCommands: AppCommand[] = [];
+    const shareEvents: CommunityShareDeepLinkEvent[] = [];
+    router.connect((command) => appCommands.push(command));
+
+    expect(router.acceptUrl("prompthub://share/prompt/ab23cd45ef67")).toBe(true);
+    expect(router.acceptUrl("prompthub://share/mcp/zzzz22223333")).toBe(true);
+    expect(router.acceptUrl("prompthub://share/skill/ab23cd45ef67")).toBe(false);
+    expect(router.pendingShareCount()).toBe(2);
+    expect(appCommands).toHaveLength(0);
+
+    router.connectShare((event) => shareEvents.push(event));
+    expect(router.pendingShareCount()).toBe(0);
+    expect(shareEvents).toEqual([
+      {
+        type: "share:open",
+        kind: "mcp",
+        shareId: "zzzz22223333",
+        rawUrl: "prompthub://share/mcp/zzzz22223333",
+      },
+      {
+        type: "share:error",
+        errorCode: "COMMUNITY_SHARE_LINK_UNSUPPORTED_KIND",
+        rawUrl: "prompthub://share/skill/ab23cd45ef67",
+      },
+    ]);
   });
 });

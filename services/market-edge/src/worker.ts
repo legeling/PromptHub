@@ -1,3 +1,4 @@
+import { handleCommunityShareRequest } from "./community-share-routes";
 import type {
   KVNamespaceLike,
   MarketEdgeCatalogName,
@@ -91,8 +92,8 @@ function jsonResponse(
     headers: {
       "Content-Type": "application/json; charset=utf-8",
       "Access-Control-Allow-Origin": "*",
-      "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-      "Access-Control-Allow-Headers": "Content-Type",
+      "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
+      "Access-Control-Allow-Headers": "Content-Type, Authorization",
       "X-Content-Type-Options": "nosniff",
       ...extraHeaders,
     },
@@ -732,6 +733,16 @@ export function createMarketEdgeWorker(
 
       const url = new URL(request.url);
       const pathname = url.pathname;
+
+      const communityShareResponse = await handleCommunityShareRequest(
+        request,
+        url,
+        env,
+        getNowMs(),
+      );
+      if (communityShareResponse !== null) {
+        return communityShareResponse;
+      }
 
       if (request.method === "GET" && pathname === "/health") {
         return jsonResponse(

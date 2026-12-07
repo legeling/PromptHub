@@ -6,6 +6,11 @@ compatibility_date = "2026-01-01"
 # Public GitHub dist branch raw URL used as automatic fallback when R2 is unavailable.
 GITHUB_DIST_RAW_BASE_URL = "https://raw.githubusercontent.com/<org>/<registry-repo>/dist"
 RATE_LIMIT_MAX_PER_MINUTE = "30"
+SHARE_PUBLIC_BASE_URL = "https://market.example.com"
+SHARE_RATE_LIMIT_PUBLISH_PER_HOUR = "20"
+SHARE_RATE_LIMIT_INTERACTION_PER_HOUR = "60"
+
+# Set moderator delete token via: wrangler secret put SHARE_ADMIN_TOKEN
 
 [[r2_buckets]]
 binding = "MARKET_BUCKET"
@@ -14,3 +19,8 @@ bucket_name = "prompthub-market-public"
 [[kv_namespaces]]
 binding = "MARKET_STATS_KV"
 id = "<replace-with-your-kv-namespace-id>"
+
+[[d1_databases]]
+binding = "SHARES_DB"
+database_name = "prompthub-community-shares"
+database_id = "<replace-with-your-d1-database-id>"

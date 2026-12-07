@@ -66,11 +66,54 @@ interface PackageUpdate {
   entries: CanonicalEntryMutation[];
 }
 
+/**
+ * 判断文件系统是否默认大小写不敏感（macOS / Windows）。
+ *
+ * @returns 是否大小写不敏感
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function isCaseInsensitivePlatform(): boolean {
+  return process.platform === "darwin" || process.platform === "win32";
+}
+
+/**
+ * 将路径标准化为用于跨 Skill 引用比对的 POSIX 规范形式。
+ *
+ * @param targetPath - 待标准化路径
+ * @returns 标准化后的绝对路径字符串
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function normalizeManagedComparisonPath(targetPath: string): string {
+  const resolved = path.resolve(targetPath).split(path.sep).join("/").replace(/\/+$/, "");
+  if (isCaseInsensitivePlatform()) {
+    return resolved.toLowerCase();
+  }
+  return resolved;
+}
+
+/**
+ * 判断候选路径是否指向目标目录本身或其任意子目录。
+ *
+ * @param basePath - 计划删除的旧托管目录绝对路径
+ * @param candidatePath - 其他 Skill 记录的 `local_repo_path`
+ * @returns 是否命中同目录或子目录引用
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function isSameOrSubdirectory(basePath: string, candidatePath: string): boolean {
+  const normalizedBase = normalizeManagedComparisonPath(basePath);
+  const normalizedCandidate = normalizeManagedComparisonPath(candidatePath);
+  return (
+    normalizedCandidate === normalizedBase ||
+    normalizedCandidate.startsWith(`${normalizedBase}/`)
+  );
+}
+
 function preparePackage(
   id: string,
   data: UpdateSkillParams,
   previous: Skill | undefined,
   context: SkillStorageContext,
+  hasOtherSkillReferencingManagedTarget?: (targetPath: string) => boolean,
 ): PackageUpdate {
   const hasContent =
     data.instructions !== undefined || data.content !== undefined;
@@ -105,10 +148,16 @@ function preparePackage(
     const cleanupEntries: CanonicalEntryMutation[] = [];
     if (
       previous?.local_repo_path &&
-      path.resolve(previous.local_repo_path) === path.resolve(managedTarget) &&
+      normalizeManagedComparisonPath(previous.local_repo_path) ===
+        normalizeManagedComparisonPath(managedTarget) &&
       fs.existsSync(managedTarget)
     ) {
-      cleanupEntries.push({ targetPath: managedTarget, delete: true });
+      const referencedByOther =
+        hasOtherSkillReferencingManagedTarget !== undefined &&
+        hasOtherSkillReferencingManagedTarget(managedTarget);
+      if (!referencedByOther) {
+        cleanupEntries.push({ targetPath: managedTarget, delete: true });
+      }
     }
     return {
       data: {
@@ -227,6 +276,30 @@ export class SkillStorageDB extends SqlSkillDB {
     return result as T;
   }
 
+  /**
+   * 校验数据库中是否存在其他 Skill 记录引用目标托管目录或其任意子目录。
+   *
+   * @param excludeId - 当前正在切换为外链模式的 Skill ID
+   * @param managedTarget - 计划清理的旧托管目录绝对路径
+   * @returns 若存在其他 Skill 引用则返回 `true`
+   * @throws {Error} 当数据库查询失败时抛出异常
+   */
+  private hasOtherSkillReferencingPath(
+    excludeId: string,
+    managedTarget: string,
+  ): boolean {
+    const rows = this.db.all(
+      "SELECT local_repo_path FROM skills WHERE id <> ? AND local_repo_path IS NOT NULL",
+      excludeId,
+    ) as Array<{ local_repo_path: string }>;
+    for (const row of rows) {
+      if (isSameOrSubdirectory(managedTarget, row.local_repo_path)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   override create(
     data: CreateSkillParams,
     options?: { skipInitialVersion?: boolean; overwriteExisting?: boolean },
@@ -276,7 +349,9 @@ export class SkillStorageDB extends SqlSkillDB {
   override update(id: string, data: UpdateSkillParams): Skill | null {
     const previous = this.getById(id);
     if (!previous) return null;
-    const prepared = preparePackage(id, data, previous, this.context);
+    const prepared = preparePackage(id, data, previous, this.context, (target) =>
+      this.hasOtherSkillReferencingPath(id, target),
+    );
     return this.publish(prepared.entries, () =>
       super.update(id, prepared.data),
     );
@@ -381,7 +456,9 @@ export class SkillStorageDB extends SqlSkillDB {
   ): FinalizedPackage | null {
     const previous = this.getById(id);
     if (!previous) return null;
-    const prepared = preparePackage(id, data, previous, this.context);
+    const prepared = preparePackage(id, data, previous, this.context, (target) =>
+      this.hasOtherSkillReferencingPath(id, target),
+    );
     const version = this.version(
       { ...previous, ...prepared.data },
       note,
@@ -412,7 +489,9 @@ export class SkillStorageDB extends SqlSkillDB {
         (previous.currentVersion ?? 0) !== (expected.currentVersion ?? 0))
     )
       throw new Error("Skill changed during package update finalization");
-    const prepared = preparePackage(id, data, previous, this.context);
+    const prepared = preparePackage(id, data, previous, this.context, (target) =>
+      this.hasOtherSkillReferencingPath(id, target),
+    );
     const version = this.version(expected ?? previous, note, files);
     return this.publish(
       [...prepared.entries, this.versionEntry(version)],
@@ -477,6 +556,7 @@ export class SkillStorageDB extends SqlSkillDB {
       skill,
       this.getById(skill.id) ?? undefined,
       this.context,
+      (target) => this.hasOtherSkillReferencingPath(skill.id, target),
     );
     this.publish(prepared.entries, () =>
       super.insertSkillDirect({ ...skill, ...prepared.data }),

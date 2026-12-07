@@ -1,9 +1,14 @@
 import path from "node:path";
 
-import type { AppCommand } from "@prompthub/shared/types";
+import type {
+  AppCommand,
+  CommunityShareDeepLinkEvent,
+} from "@prompthub/shared/types";
 import { parseAgentDeepLink } from "@prompthub/shared/utils/agent-deep-link";
+import { parseCommunityShareDeepLink } from "@prompthub/shared/utils/community-share-deep-link";
 
 type CommandSink = (command: AppCommand) => void;
+type ShareEventSink = (event: CommunityShareDeepLinkEvent) => void;
 
 interface AgentDeepLinkRouterOptions {
   maxPending?: number;
@@ -14,7 +19,10 @@ export interface AgentDeepLinkRouter {
   acceptUrl: (rawUrl: string) => boolean;
   connect: (sink: CommandSink) => void;
   disconnect: (sink: CommandSink) => void;
+  connectShare: (sink: ShareEventSink) => void;
+  disconnectShare: (sink: ShareEventSink) => void;
   pendingCount: () => number;
+  pendingShareCount: () => number;
 }
 
 export function createAgentDeepLinkRouter(
@@ -27,6 +35,8 @@ export function createAgentDeepLinkRouter(
 
   const pending: AppCommand[] = [];
   let activeSink: CommandSink | null = null;
+  const pendingShares: CommunityShareDeepLinkEvent[] = [];
+  let activeShareSink: ShareEventSink | null = null;
 
   const publish = (command: AppCommand) => {
     if (activeSink) {
@@ -35,6 +45,15 @@ export function createAgentDeepLinkRouter(
     }
     pending.push(command);
     if (pending.length > maxPending) pending.shift();
+  };
+
+  const publishShare = (event: CommunityShareDeepLinkEvent) => {
+    if (activeShareSink) {
+      activeShareSink(event);
+      return;
+    }
+    pendingShares.push(event);
+    if (pendingShares.length > maxPending) pendingShares.shift();
   };
 
   const publishInvalid = () => {
@@ -59,6 +78,11 @@ export function createAgentDeepLinkRouter(
       return this.acceptUrl(candidates[0]);
     },
     acceptUrl(rawUrl) {
+      const shareEvent = parseCommunityShareDeepLink(rawUrl);
+      if (shareEvent !== null) {
+        publishShare(shareEvent);
+        return shareEvent.type === "share:open";
+      }
       const result = parseAgentDeepLink(rawUrl);
       if ("command" in result) {
         publish(result.command);
@@ -78,8 +102,19 @@ export function createAgentDeepLinkRouter(
     disconnect(sink) {
       if (activeSink === sink) activeSink = null;
     },
+    connectShare(sink) {
+      activeShareSink = sink;
+      const buffered = pendingShares.splice(0, pendingShares.length);
+      for (const event of buffered) sink(event);
+    },
+    disconnectShare(sink) {
+      if (activeShareSink === sink) activeShareSink = null;
+    },
     pendingCount() {
       return pending.length;
+    },
+    pendingShareCount() {
+      return pendingShares.length;
     },
   };
 }

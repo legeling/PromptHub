@@ -218,4 +218,43 @@ describe("Skill package durability", () => {
         .filter((name) => name.startsWith("skill-edit-")),
     ).toEqual([]);
   });
+
+  it("preserves old managed directory when switching to linked mode if another Skill references it or a subdirectory", () => {
+    const externalDir = path.join(root, "external-linked-skill");
+    fs.mkdirSync(externalDir, { recursive: true });
+    fs.writeFileSync(path.join(externalDir, "SKILL.md"), "# Linked External");
+
+    const nestedSubdir = path.join(cache, "nested-ref");
+    fs.mkdirSync(nestedSubdir, { recursive: true });
+    fs.writeFileSync(path.join(nestedSubdir, "SKILL.md"), "# Nested Skill");
+
+    database.run(
+      "INSERT INTO skills (id,name,local_repo_path,canonical_skill_path,created_at,updated_at) VALUES (?,?,?,?,1,1)",
+      "other-referencing-skill",
+      "Other Referencing Skill",
+      nestedSubdir,
+      path.join(nestedSubdir, "SKILL.md"),
+    );
+
+    const updated = db.update(id, {
+      source_url: externalDir,
+      local_repo_path: externalDir,
+    });
+    expect(updated?.local_repo_path).toBe(externalDir);
+    expect(fs.existsSync(cache)).toBe(true);
+    expect(fs.existsSync(path.join(nestedSubdir, "SKILL.md"))).toBe(true);
+  });
+
+  it("removes old managed directory when switching to linked mode and no other Skill references it", () => {
+    const externalDir = path.join(root, "external-clean-skill");
+    fs.mkdirSync(externalDir, { recursive: true });
+    fs.writeFileSync(path.join(externalDir, "SKILL.md"), "# Clean External");
+
+    const updated = db.update(id, {
+      source_url: externalDir,
+      local_repo_path: externalDir,
+    });
+    expect(updated?.local_repo_path).toBe(externalDir);
+    expect(fs.existsSync(cache)).toBe(false);
+  });
 });

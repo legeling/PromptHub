@@ -20,3 +20,4 @@ export * from "./agent-extension";
 export * from "./provider-preset";
 export * from "./image-generation";
 export * from "./market";
+export * from "./community-share";

@@ -61,6 +61,19 @@ export const IPC_CHANNELS = {
   MARKET_PREFERENCES_SET: "market:preferences:set",
   MARKET_UPSTREAM_LIST: "market:upstream:list",
 
+  // Community Share (Dual-Track)
+  COMMUNITY_SHARE_LIST_LOCAL_RECORDS: "communityShare:listLocalRecords",
+  COMMUNITY_SHARE_PREPARE: "communityShare:prepareShare",
+  COMMUNITY_SHARE_PUBLISH: "communityShare:publishShare",
+  COMMUNITY_SHARE_UPDATE: "communityShare:updateShare",
+  COMMUNITY_SHARE_UNPUBLISH: "communityShare:unpublishShare",
+  COMMUNITY_SHARE_INSPECT_PACKAGE: "communityShare:inspectPackageForShare",
+  COMMUNITY_SHARE_EXPORT_SUBMISSION_BUNDLE:
+    "communityShare:exportSubmissionBundle",
+  COMMUNITY_SHARE_FETCH_PREVIEW: "communityShare:fetchSharePreview",
+  COMMUNITY_SHARE_IMPORT: "communityShare:importShare",
+  COMMUNITY_SHARE_DEEP_LINK: "communityShare:deepLink",
+
   // Version
   VERSION_GET_ALL: "version:getAll",
   VERSION_CREATE: "version:create",

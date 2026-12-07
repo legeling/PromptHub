@@ -1,0 +1,335 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { unzipSync } from "fflate";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DatabaseAdapter } from "@prompthub/db";
+import {
+  createCommunityShareClient,
+  createCommunityShareLocalStore,
+  createGitHubTopicDiscoveryService,
+  exportPackageSubmissionBundle,
+  inspectPackageDirectoryForShare,
+  parseGitHubRepoForShare,
+} from "../src/community-share";
+import { createMarketEdgeWorker } from "../../../services/market-edge/src/worker";
+import type {
+  D1DatabaseLike,
+  D1PreparedStatementLike,
+  MarketEdgeEnv,
+  R2BucketLike,
+} from "../../../services/market-edge/src/types";
+
+/**
+ * 内存 SQLite 转 `D1DatabaseLike`，供核心客户端与 Worker 端到端联测。
+ *
+ * @param sqlite - 内存 SQLite 适配器
+ * @returns D1 兼容接口
+ * @throws {Error} 底层 SQL 异常原样抛出
+ */
+function wrapSqliteAsD1(sqlite: DatabaseAdapter.Database): D1DatabaseLike {
+  const build = (query: string, bindings: unknown[]): D1PreparedStatementLike => ({
+    bind: (...values: unknown[]) => build(query, values),
+    first: async <T = Record<string, unknown>>(column?: string) => {
+      const row = sqlite.get(query, ...bindings) as
+        | Record<string, unknown>
+        | undefined;
+      if (row === undefined) {
+        return null;
+      }
+      if (column !== undefined) {
+        return (row[column] ?? null) as T | null;
+      }
+      return row as T;
+    },
+    all: async <T = Record<string, unknown>>() => ({
+      results: sqlite.all(query, ...bindings) as T[],
+      success: true,
+    }),
+    run: async () => {
+      const info = sqlite.run(query, ...bindings);
+      return { success: true, meta: { changes: Number(info.changes ?? 0) } };
+    },
+  });
+  return { prepare: (query: string) => build(query, []) };
+}
+
+describe("community-share core services", () => {
+  let tempRoot: string;
+
+  beforeEach(() => {
+    tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "community-share-core-"));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  });
+
+  it("persists local records with 0600 permissions and never exposes plaintext management token in public views", () => {
+    const secretsDir = path.join(tempRoot, "secrets");
+    const store = createCommunityShareLocalStore({ secretsDir });
+
+    const saved = store.upsertAuthoredRecord(
+      {
+        shareId: "ab23cd45ef67",
+        kind: "prompt",
+        assetId: "prompt-1",
+        version: 1,
+        visibility: "public",
+        title: "Daily Standup",
+        author: "alice",
+        license: "MIT",
+        shareUrl: "https://market.example.com/s/prompt/ab23cd45ef67",
+        deepLinkUrl: "prompthub://share/prompt/ab23cd45ef67",
+        contentDigest: "a".repeat(64),
+        createdAt: "2026-12-07T00:00:00.000Z",
+        updatedAt: "2026-12-07T00:00:00.000Z",
+      },
+      "secret-management-token-value",
+    );
+
+    expect("token" in (saved as unknown as Record<string, unknown>)).toBe(false);
+    const listed = store.listPublicRecords();
+    expect(listed).toHaveLength(1);
+    expect("token" in (listed[0] as unknown as Record<string, unknown>)).toBe(false);
+    expect(store.getManagementToken("ab23cd45ef67")).toBe(
+      "secret-management-token-value",
+    );
+
+    if (process.platform !== "win32") {
+      const mode = fs.statSync(store.getFilePath()).mode & 0o777;
+      expect(mode).toBe(0o600);
+    }
+  });
+
+  it("end-to-end publishes, updates, previews with import state, and unpublishes against market-edge Worker", async () => {
+    const sqlite = new DatabaseAdapter(":memory:");
+    const worker = createMarketEdgeWorker();
+    const r2: R2BucketLike = {
+      get: async () => null,
+      put: async () => undefined,
+      delete: async () => undefined,
+    };
+    const env: MarketEdgeEnv = {
+      SHARES_DB: wrapSqliteAsD1(sqlite),
+      MARKET_BUCKET: r2,
+      SHARE_PUBLIC_BASE_URL: "https://market.example.com",
+    };
+
+    const store = createCommunityShareLocalStore({
+      secretsDir: path.join(tempRoot, "secrets"),
+    });
+    const client = createCommunityShareClient({
+      resolveEdgeBaseUrl: () => "https://market.example.com",
+      localStore: store,
+      fetchFn: async (input, init) => {
+        const req = new Request(String(input), init);
+        return worker.fetch(req, env);
+      },
+    });
+
+    try {
+      const published = await client.publishShare({
+        kind: "rule",
+        assetId: "rule-1",
+        title: "Clean Architecture Rules",
+        description: "Keep modules focused",
+        author: "alice",
+        license: "CC-BY-4.0",
+        visibility: "public",
+        payload: {
+          kind: "rule",
+          content: "# Architecture\nSeparate core domain from transport.",
+          tags: ["architecture"],
+        },
+        media: [],
+        redactions: [],
+      });
+
+      expect(published.version).toBe(1);
+      expect(published.record.shareId).toMatch(/^[a-z2-7]{12}$/);
+      expect("token" in (published.record as unknown as Record<string, unknown>)).toBe(
+        false,
+      );
+
+      // Simulate local import of v1
+      store.upsertImportedSource({
+        shareId: published.record.shareId,
+        kind: "rule",
+        assetId: "imported-rule-1",
+        importedVersion: 1,
+        importedAt: "2026-12-07T00:00:00.000Z",
+      });
+
+      // Author updates to v2
+      const updated = await client.updateShare({
+        shareId: published.record.shareId,
+        kind: "rule",
+        assetId: "rule-1",
+        title: "Clean Architecture Rules v2",
+        description: "Updated guide",
+        author: "alice",
+        license: "CC-BY-4.0",
+        visibility: "public",
+        payload: {
+          kind: "rule",
+          content: "# Architecture v2\nStrict boundaries.",
+          tags: ["architecture"],
+        },
+        redactions: [],
+      });
+      expect(updated.version).toBe(2);
+
+      // Remote preview detects update available (v1 -> v2)
+      const preview = await client.fetchSharePreview(
+        "rule",
+        published.record.shareId,
+      );
+      expect(preview.version).toBe(2);
+      expect(preview.blocked).toBe(false);
+      expect(preview.existingImport).toEqual({
+        assetId: "imported-rule-1",
+        importedVersion: 1,
+        hasUpdate: true,
+      });
+
+      // Unpublish removes remote and local authored record
+      await client.unpublishShare(published.record.shareId);
+      expect(store.listPublicRecords()).toHaveLength(0);
+      await expect(
+        client.fetchSharePreview("rule", published.record.shareId),
+      ).rejects.toThrow(/not found/i);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it("inspects Track A Skill packages, detects GitHub repos, exports clean zip, and blocks secrets or symlinks", () => {
+    const skillDir = path.join(tempRoot, "my-skill");
+    fs.mkdirSync(path.join(skillDir, ".git"), { recursive: true });
+    fs.writeFileSync(
+      path.join(skillDir, "SKILL.md"),
+      "---\nname: my-skill\ndescription: Helpful skill\n---\n# Instructions\nDo great work.\n",
+    );
+    fs.writeFileSync(path.join(skillDir, "helper.ts"), "export const x = 1;\n");
+    fs.writeFileSync(path.join(skillDir, ".git", "config"), "private git");
+
+    const inspection = inspectPackageDirectoryForShare({
+      kind: "skill",
+      assetId: "skill-1",
+      name: "my-skill",
+      description: "Helpful skill",
+      packageDir: skillDir,
+      sourceUrl: "https://github.com/octocat/my-skill/tree/main/skills/my-skill",
+    });
+
+    expect(inspection.blocked).toBe(false);
+    expect(inspection.topicTag).toBe("prompthub-skill");
+    expect(inspection.github?.owner).toBe("octocat");
+    expect(inspection.github?.repo).toBe("my-skill");
+    expect(inspection.github?.branch).toBe("main");
+    expect(inspection.github?.subpath).toBe("skills/my-skill");
+    expect(inspection.fileCount).toBe(2);
+
+    const zipPath = path.join(tempRoot, "out", "my-skill-submission.zip");
+    const exported = exportPackageSubmissionBundle({
+      kind: "skill",
+      assetId: "skill-1",
+      name: "my-skill",
+      description: "Helpful skill",
+      packageDir: skillDir,
+      outputPath: zipPath,
+    });
+    expect(exported.zipPath).toBe(zipPath);
+    const entries = Object.keys(unzipSync(fs.readFileSync(zipPath)));
+    expect(entries).toContain("SKILL.md");
+    expect(entries).toContain("helper.ts");
+    expect(entries).toContain("submission-meta.json");
+    expect(entries).toContain("SUBMISSION-README.md");
+    expect(entries.some((name) => name.includes(".git"))).toBe(false);
+
+    // Adding a secret file blocks inspection and export
+    fs.writeFileSync(path.join(skillDir, ".env"), "SECRET=123\n");
+    const blockedInspection = inspectPackageDirectoryForShare({
+      kind: "skill",
+      assetId: "skill-1",
+      name: "my-skill",
+      packageDir: skillDir,
+    });
+    expect(blockedInspection.blocked).toBe(true);
+    expect(() =>
+      exportPackageSubmissionBundle({
+        kind: "skill",
+        assetId: "skill-1",
+        name: "my-skill",
+        packageDir: skillDir,
+        outputPath: path.join(tempRoot, "blocked.zip"),
+      }),
+    ).toThrow(/blocked/i);
+
+    expect(parseGitHubRepoForShare("git@github.com:foo/bar.git")?.repoUrl).toBe(
+      "https://github.com/foo/bar",
+    );
+  });
+
+  it("discovers GitHub Topic repositories as unreviewed, caches with TTL, and reports rate limits honestly", async () => {
+    let clockMs = Date.parse("2026-12-07T04:00:00.000Z");
+    const fetchSpy = vi.fn(async () => {
+      return new Response(
+        JSON.stringify({
+          items: [
+            {
+              name: "awesome-skill",
+              full_name: "community/awesome-skill",
+              html_url: "https://github.com/community/awesome-skill",
+              description: "Community skill",
+              default_branch: "main",
+              stargazers_count: 42,
+              topics: ["prompthub-skill"],
+              owner: { login: "community" },
+              license: { spdx_id: "MIT" },
+              updated_at: "2026-12-06T00:00:00Z",
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    });
+
+    const service = createGitHubTopicDiscoveryService({
+      cacheDir: path.join(tempRoot, "cache"),
+      ttlMs: 60_000,
+      nowMs: () => clockMs,
+      fetchFn: fetchSpy as unknown as typeof fetch,
+    });
+
+    const first = await service.discover("skill");
+    expect(first.fromCache).toBe(false);
+    expect(first.stale).toBe(false);
+    expect(first.rateLimited).toBe(false);
+    expect(first.items).toHaveLength(1);
+    expect(first.items[0].trust).toBe("unreviewed");
+    expect(first.items[0].sourceTopic).toBe("prompthub-skill");
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    // Within TTL uses cache without calling GitHub
+    const second = await service.discover("skill");
+    expect(second.fromCache).toBe(true);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    // After TTL expires, HTTP 403 rate limit returns honest stale + rateLimited flag
+    clockMs += 120_000;
+    fetchSpy.mockResolvedValueOnce(
+      new Response(JSON.stringify({ message: "API rate limit exceeded" }), {
+        status: 403,
+        headers: { "X-RateLimit-Reset": "1796620000" },
+      }),
+    );
+    const rateLimited = await service.discover("skill");
+    expect(rateLimited.rateLimited).toBe(true);
+    expect(rateLimited.stale).toBe(true);
+    expect(rateLimited.items).toHaveLength(1);
+    expect(rateLimited.rateLimitResetAt).toBeDefined();
+    expect(rateLimited.error).toContain("rate limit");
+  });
+});

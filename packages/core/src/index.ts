@@ -62,3 +62,4 @@ export * from "./portable-snapshot";
 export * from "./portable-logical-snapshot";
 export * from "./portable-canonical-consistency";
 export * from "./market";
+export * from "./community-share";

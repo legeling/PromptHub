@@ -4,6 +4,7 @@ import { app, clipboard, dialog, ipcMain, safeStorage, shell } from "electron";
 import Database from "../database/sqlite";
 import { registerPromptIPC } from "./prompt.ipc";
 import { registerPromptStoreIPC } from "./prompt-store.ipc";
+import { registerCommunityShareIPC } from "./community-share.ipc";
 import { registerFolderIPC } from "./folder.ipc";
 import { registerSettingsIPC } from "./settings.ipc";
 import { registerImageIPC } from "./image.ipc";
@@ -393,6 +394,15 @@ const REBINDABLE_DB_CHANNELS = [
   IPC_CHANNELS.PLUGIN_VERSION_ROLLBACK,
   IPC_CHANNELS.PLUGIN_VERSION_DELETE,
   IPC_CHANNELS.GENERATION_COMMIT_REMOTE_OUTPUT,
+  IPC_CHANNELS.COMMUNITY_SHARE_LIST_LOCAL_RECORDS,
+  IPC_CHANNELS.COMMUNITY_SHARE_PREPARE,
+  IPC_CHANNELS.COMMUNITY_SHARE_PUBLISH,
+  IPC_CHANNELS.COMMUNITY_SHARE_UPDATE,
+  IPC_CHANNELS.COMMUNITY_SHARE_UNPUBLISH,
+  IPC_CHANNELS.COMMUNITY_SHARE_INSPECT_PACKAGE,
+  IPC_CHANNELS.COMMUNITY_SHARE_EXPORT_SUBMISSION_BUNDLE,
+  IPC_CHANNELS.COMMUNITY_SHARE_FETCH_PREVIEW,
+  IPC_CHANNELS.COMMUNITY_SHARE_IMPORT,
 ] as const;
 
 let registeredAllIpcChannels = new Set<string>(REBINDABLE_DB_CHANNELS);
@@ -437,6 +447,9 @@ function registerAllIpcGroups(
 
   registerIpcGroup("prompt", () => registerPromptIPC(promptDB, folderDB, db));
   registerIpcGroup("prompt-store", () => registerPromptStoreIPC(promptDB));
+  registerIpcGroup("community-share", () =>
+    registerCommunityShareIPC(promptDB, skillDB),
+  );
   registerIpcGroup("folder", () => registerFolderIPC(folderDB));
   registerIpcGroup("rules", () => registerRulesIPC());
   registerIpcGroup("settings", () =>

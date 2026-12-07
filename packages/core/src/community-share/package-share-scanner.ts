@@ -1,0 +1,298 @@
+import fs from "node:fs";
+import path from "node:path";
+
+import type {
+  CommunityPackageShareKind,
+  PackageShareCheckItem,
+  PackageShareGitHubInfo,
+} from "@prompthub/shared/types";
+import { createSkillPackageIgnoreMatcher } from "@prompthub/shared/utils/skill-package-policy";
+
+const IGNORED_DIRECTORY_NAMES = new Set([
+  ".git",
+  ".prompthub",
+  "node_modules",
+  ".DS_Store",
+]);
+
+const FORBIDDEN_SECRET_FILENAME_PATTERNS: readonly RegExp[] = [
+  /^\.env(?:\..+)?$/i,
+  /^id_(?:rsa|ed25519|ecdsa)$/i,
+  /\.(?:pem|key|p12|pfx)$/i,
+  /^(?:credentials|secrets)\.json$/i,
+];
+
+/** 轨道 A 包目录扫描收集到的单个常规文件。 */
+export interface CollectedPackageFile {
+  relativePath: string;
+  absolutePath: string;
+  sizeBytes: number;
+}
+
+/** 轨道 A 包目录递归扫描汇总。 */
+export interface PackageDirectoryScanResult {
+  files: CollectedPackageFile[];
+  symlinkPaths: string[];
+  forbiddenSecretFiles: string[];
+  totalBytes: number;
+}
+
+/**
+ * 从 GitHub HTTPS 或 SSH 地址解析仓库所有者、仓库名与可选分支/子路径。
+ *
+ * @param sourceUrl - 资产记录的来源 URL
+ * @param branchOverride - 可选分支名覆盖
+ * @param subpathOverride - 可选子目录覆盖
+ * @returns 解析出的 GitHub 仓库信息；非 GitHub 地址返回 `undefined`
+ * @throws {Error} 本函数不主动抛出异常
+ */
+export function parseGitHubRepoForShare(
+  sourceUrl?: string,
+  branchOverride?: string,
+  subpathOverride?: string,
+): PackageShareGitHubInfo | undefined {
+  if (typeof sourceUrl !== "string" || sourceUrl.trim().length === 0) {
+    return undefined;
+  }
+  const trimmed = sourceUrl.trim();
+
+  const sshMatch = /^git@github\.com:([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?$/i.exec(
+    trimmed,
+  );
+  if (sshMatch !== null) {
+    const owner = sshMatch[1];
+    const repo = sshMatch[2];
+    const repoUrl = `https://github.com/${owner}/${repo}`;
+    return {
+      repoUrl,
+      owner,
+      repo,
+      branch: branchOverride,
+      subpath: subpathOverride,
+      settingsUrl: repoUrl,
+    };
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return undefined;
+  }
+  if (
+    parsed.protocol !== "https:" ||
+    parsed.hostname.toLowerCase() !== "github.com"
+  ) {
+    return undefined;
+  }
+
+  const segments = parsed.pathname
+    .replace(/^\/+/, "")
+    .replace(/\/+$/, "")
+    .split("/");
+  if (segments.length < 2) {
+    return undefined;
+  }
+  const owner = segments[0];
+  const repo = segments[1].replace(/\.git$/i, "");
+  if (owner.length === 0 || repo.length === 0) {
+    return undefined;
+  }
+
+  let branch = branchOverride;
+  let subpath = subpathOverride;
+  if (segments.length >= 4 && (segments[2] === "tree" || segments[2] === "blob")) {
+    if (branch === undefined) {
+      branch = segments[3];
+    }
+    if (subpath === undefined && segments.length > 4) {
+      subpath = segments.slice(4).join("/");
+    }
+  }
+
+  const repoUrl = `https://github.com/${owner}/${repo}`;
+  return {
+    repoUrl,
+    owner,
+    repo,
+    branch,
+    subpath,
+    settingsUrl: repoUrl,
+  };
+}
+
+/**
+ * 递归扫描包目录，拒绝任何符号链接与目录越界，标记禁止包含的密钥文件名，并遵守 `.prompthubignore` 忽略规则。
+ *
+ * @param packageDir - 包根目录绝对路径
+ * @returns 合规文件列表、符号链接错误列表、敏感文件名列表与总字节数
+ * @throws {Error} 当目录不存在或非目录时抛出异常
+ */
+export function scanPackageDirectoryFiles(
+  packageDir: string,
+): PackageDirectoryScanResult {
+  const root = path.resolve(packageDir);
+  const rootStat = fs.lstatSync(root);
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    throw new Error("Package root must be a regular directory, not a symlink");
+  }
+
+  let ignoreContent = "";
+  const ignoreFile = path.join(root, ".prompthubignore");
+  if (fs.existsSync(ignoreFile) && !fs.lstatSync(ignoreFile).isSymbolicLink()) {
+    ignoreContent = fs.readFileSync(ignoreFile, "utf8");
+  }
+  const isIgnored = createSkillPackageIgnoreMatcher(ignoreContent);
+
+  const files: CollectedPackageFile[] = [];
+  const symlinkPaths: string[] = [];
+  const forbiddenSecretFiles: string[] = [];
+  let totalBytes = 0;
+
+  const walk = (currentDir: string): void => {
+    const entries = fs.readdirSync(currentDir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (IGNORED_DIRECTORY_NAMES.has(entry.name)) {
+        continue;
+      }
+      const absolutePath = path.join(currentDir, entry.name);
+      const relativePosix = path
+        .relative(root, absolutePath)
+        .split(path.sep)
+        .join("/");
+      if (relativePosix.startsWith("..") || path.isAbsolute(relativePosix)) {
+        symlinkPaths.push(relativePosix);
+        continue;
+      }
+      const stat = fs.lstatSync(absolutePath);
+      if (stat.isSymbolicLink()) {
+        symlinkPaths.push(relativePosix);
+        continue;
+      }
+      if (stat.isFile()) {
+        for (const forbiddenPattern of FORBIDDEN_SECRET_FILENAME_PATTERNS) {
+          if (forbiddenPattern.test(entry.name)) {
+            forbiddenSecretFiles.push(relativePosix);
+          }
+        }
+      }
+      if (isIgnored(relativePosix)) {
+        continue;
+      }
+      if (stat.isDirectory()) {
+        walk(absolutePath);
+      } else if (stat.isFile()) {
+        files.push({
+          relativePath: relativePosix,
+          absolutePath,
+          sizeBytes: stat.size,
+        });
+        totalBytes += stat.size;
+      }
+    }
+  };
+
+  walk(root);
+  files.sort((left, right) => left.relativePath.localeCompare(right.relativePath));
+  return { files, symlinkPaths, forbiddenSecretFiles, totalBytes };
+}
+
+/**
+ * 校验 Skill 或 Plugin 包清单是否符合社区规范。
+ *
+ * @param kind - `skill` 或 `plugin`
+ * @param root - 包根目录
+ * @param files - 已收集文件列表
+ * @returns 单项预检结果
+ * @throws {Error} 本函数不主动抛出异常
+ */
+export function checkPackageManifest(
+  kind: CommunityPackageShareKind,
+  root: string,
+  files: CollectedPackageFile[],
+): PackageShareCheckItem {
+  if (kind === "skill") {
+    const skillMd = files.find((item) => item.relativePath === "SKILL.md");
+    if (skillMd === undefined) {
+      return {
+        id: "manifest",
+        title: "清单规范校验",
+        status: "error",
+        message: "缺少必需的 SKILL.md 入口文件",
+        suggestion: "请在 Skill 根目录补充包含 YAML frontmatter 的 SKILL.md",
+      };
+    }
+    const content = fs.readFileSync(skillMd.absolutePath, "utf8");
+    const hasFrontmatter =
+      content.startsWith("---\n") || content.startsWith("---\r\n");
+    if (!hasFrontmatter || !/\bname\s*:/i.test(content)) {
+      return {
+        id: "manifest",
+        title: "清单规范校验",
+        status: "warning",
+        message: "SKILL.md 缺少标准 YAML frontmatter（建议补充 name 与 description）",
+        suggestion: "在 SKILL.md 顶部添加 ---\\nname: ...\\ndescription: ...\\n---",
+      };
+    }
+    return {
+      id: "manifest",
+      title: "清单规范校验",
+      status: "pass",
+      message: "已检测到有效的 SKILL.md 与 frontmatter 声明",
+    };
+  }
+
+  const candidatePaths = [
+    ".claude-plugin/plugin.json",
+    "plugin.json",
+    "manifest.json",
+  ];
+  let foundManifest: CollectedPackageFile | undefined;
+  for (const candidate of candidatePaths) {
+    const match = files.find((item) => item.relativePath === candidate);
+    if (match !== undefined) {
+      foundManifest = match;
+      break;
+    }
+  }
+  if (foundManifest === undefined) {
+    return {
+      id: "manifest",
+      title: "清单规范校验",
+      status: "error",
+      message: `缺少合法 Plugin 清单文件（需位于 ${candidatePaths.join(" 或 ")}）`,
+      suggestion: "请补充合法 JSON 格式的 Plugin 清单并包含 name 字段",
+    };
+  }
+  try {
+    const parsed = JSON.parse(
+      fs.readFileSync(foundManifest.absolutePath, "utf8"),
+    ) as Record<string, unknown>;
+    if (
+      typeof parsed !== "object" ||
+      parsed === null ||
+      typeof parsed.name !== "string" ||
+      parsed.name.trim().length === 0
+    ) {
+      return {
+        id: "manifest",
+        title: "清单规范校验",
+        status: "error",
+        message: `Plugin 清单 ${foundManifest.relativePath} 缺少有效的 name 字段`,
+      };
+    }
+  } catch {
+    return {
+      id: "manifest",
+      title: "清单规范校验",
+      status: "error",
+      message: `Plugin 清单 ${foundManifest.relativePath} 不是合法的 JSON 文件`,
+    };
+  }
+  return {
+    id: "manifest",
+    title: "清单规范校验",
+    status: "pass",
+    message: `已通过 ${foundManifest.relativePath} 结构校验（根目录 ${path.basename(root)}）`,
+  };
+}

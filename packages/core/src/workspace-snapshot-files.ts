@@ -23,18 +23,55 @@ function toPosixRelative(relativePath: string): string {
 }
 
 /**
+ * 返回当前平台是否默认使用大小写不敏感文件系统（macOS / Windows）。
+ *
+ * @returns 是否大小写不敏感
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function isCaseInsensitiveFilesystem(): boolean {
+  return process.platform === "darwin" || process.platform === "win32";
+}
+
+/**
+ * 将相对路径按大小写策略归一化，防止大小写不敏感文件系统上的路径碰撞绕过。
+ *
+ * @param relativePosix - POSIX 形式相对路径
+ * @param caseInsensitive - 是否按大小写不敏感语义折叠
+ * @returns 归一化比对键
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function normalizeOverlapKey(
+  relativePosix: string,
+  caseInsensitive: boolean,
+): string {
+  const trimmed = relativePosix.replace(/\/+$/, "");
+  if (caseInsensitive) {
+    return trimmed.toLowerCase();
+  }
+  return trimmed;
+}
+
+/**
  * 判断两条归一化相对路径是否存在相等或父子包含重叠。
+ * 在 macOS / Windows 大小写不敏感文件系统上默认折叠大小写，防止仅大小写差异绕过碰撞校验。
  *
  * @param first - 第一条 POSIX 相对路径
  * @param second - 第二条 POSIX 相对路径
+ * @param caseInsensitive - 可选的大小写不敏感开关，默认随运行平台决定
  * @returns 是否重叠
  * @throws {Error} 本函数不主动抛出异常
  */
-function pathsOverlap(first: string, second: string): boolean {
+export function pathsOverlap(
+  first: string,
+  second: string,
+  caseInsensitive: boolean = isCaseInsensitiveFilesystem(),
+): boolean {
+  const left = normalizeOverlapKey(first, caseInsensitive);
+  const right = normalizeOverlapKey(second, caseInsensitive);
   return (
-    first === second ||
-    first.startsWith(`${second}/`) ||
-    second.startsWith(`${first}/`)
+    left === right ||
+    left.startsWith(`${right}/`) ||
+    right.startsWith(`${left}/`)
   );
 }
 
@@ -155,8 +192,12 @@ export function captureSnapshotSkillPackages(
       "files",
     );
     const destinationPosix = toPosixRelative(destination);
+    const destinationClaimKey = normalizeOverlapKey(
+      destinationPosix,
+      isCaseInsensitiveFilesystem(),
+    );
     const hasCrossSkillConflict =
-      claimedExternalDestinations.has(destinationPosix) ||
+      claimedExternalDestinations.has(destinationClaimKey) ||
       internalPaths.some(
         (entry) =>
           entry.id !== row.id &&
@@ -167,7 +208,7 @@ export function captureSnapshotSkillPackages(
     }
     const destinationPath = path.join(candidateRoot, destination);
     copyExternalSkillIntoCandidate(source, destinationPath, row.id);
-    claimedExternalDestinations.add(destinationPosix);
+    claimedExternalDestinations.add(destinationClaimKey);
     const target = path.join(sourceRoot, destination);
     db.run("UPDATE skills SET local_repo_path=? WHERE id=?", target, row.id);
     if (row.canonical_skill_path && path.isAbsolute(row.canonical_skill_path)) {
