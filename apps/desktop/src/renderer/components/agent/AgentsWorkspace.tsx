@@ -21,6 +21,9 @@ import { ContextMenu } from "../ui/ContextMenu";
 import { PlatformIcon } from "../ui/PlatformIcon";
 import { Spinner } from "../ui/Spinner";
 import {
+  resolveAgentInstallDisplayState,
+} from "./agent-install-display";
+import {
   AGENT_WORKSPACE_TABS,
   getAgentWorkspaceTabs,
   getAgentCapabilityGuidance,
@@ -105,14 +108,35 @@ function isWorkspaceTabEnabled(
 
 function StatusBadge({ agent }: { agent: ManagedAgentSummary }) {
   const { t } = useTranslation();
+  const displayState = resolveAgentInstallDisplayState(agent);
+
+  if (displayState === "cli-only") {
+    return (
+      <span
+        data-testid="agent-status-cli-only"
+        className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/12 px-2 py-0.5 text-xs font-medium text-amber-800 dark:text-amber-300"
+      >
+        <AlertTriangleIcon aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+        <span>
+          {t("agents.cliOnly", "CLI installed · Not initialized")}
+        </span>
+      </span>
+    );
+  }
+
+  if (displayState === "installed") {
+    return (
+      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+        <CheckCircle2Icon aria-hidden="true" className="h-3.5 w-3.5 text-emerald-500" />
+        <span>{t("agents.installed", "Installed")}</span>
+      </span>
+    );
+  }
+
   return (
     <span className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-      {agent.isDetected ? (
-        <CheckCircle2Icon className="h-3.5 w-3.5 text-emerald-500" />
-      ) : (
-        <AlertTriangleIcon className="h-3.5 w-3.5 text-amber-500" />
-      )}
-      {t(`agents.${agent.status}`, agent.status)}
+      <AlertTriangleIcon aria-hidden="true" className="h-3.5 w-3.5 text-amber-500" />
+      <span>{t(`agents.${displayState}`, displayState)}</span>
     </span>
   );
 }

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
   AlertTriangleIcon,
   BookOpenIcon,
@@ -20,7 +20,9 @@ import type {
   AgentCapabilityStatus,
   ManagedAgentSummary,
 } from "@prompthub/shared/types";
+import { CollapsibleSection } from "../ui/CollapsibleSection";
 import { AgentUsageBanner } from "./AgentUsageBanner";
+import { isAgentRootDirMissing } from "./agent-install-display";
 import {
   getAgentCapabilityGuidance,
   type AgentWorkspaceNavigate,
@@ -102,7 +104,14 @@ function NavCellShell({
   );
 }
 
-function DisabledNavCell({
+interface UnavailableCapabilityItem {
+  key: string;
+  icon: LucideIcon;
+  label: string;
+  status: AgentCapabilityStatus;
+}
+
+function UnavailableCapabilityRow({
   icon: Icon,
   label,
   status,
@@ -113,31 +122,23 @@ function DisabledNavCell({
 }) {
   const { t } = useTranslation();
   const guidance = getAgentCapabilityGuidance(status);
-  const reason = guidance
-    ? t(guidance.key, guidance.fallback)
-    : t("agents.adapterPending", "Adapter planned");
+  let reason = t("agents.adapterPending", "Adapter planned");
+  if (guidance) {
+    reason = t(guidance.key, guidance.fallback);
+  }
   return (
-    <div
+    <li
       aria-disabled="true"
       title={reason}
-      className="flex items-start gap-3 rounded-md border border-border/70 bg-muted/15 px-4 py-3.5 opacity-35"
+      className="flex items-center gap-3 px-3 py-2 text-xs text-muted-foreground"
     >
       <Icon
         aria-hidden="true"
-        className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground"
+        className="h-3.5 w-3.5 shrink-0 text-muted-foreground/70"
       />
-      <span className="min-w-0 flex-1">
-        <span className="block text-xs font-semibold text-muted-foreground">
-          {label}
-        </span>
-        <span className="mt-1 block truncate text-sm font-semibold text-foreground">
-          —
-        </span>
-        <span className="mt-0.5 block truncate text-xs text-muted-foreground">
-          {reason}
-        </span>
-      </span>
-    </div>
+      <span className="font-medium text-foreground/75">{label}</span>
+      <span className="ml-auto truncate text-muted-foreground">{reason}</span>
+    </li>
   );
 }
 
@@ -466,87 +467,147 @@ function OverviewNavGrid({
     { domain: "plugins", icon: PlugIcon, label: t("agents.plugins") },
   ];
 
-  const providerStatus = agent.capabilities.provider.status;
-  const appearanceStatus = agent.capabilities.appearance.status;
+  const enabledCells: ReactNode[] = [];
+  const unavailableItems: UnavailableCapabilityItem[] = [];
+
+  for (const { domain, icon, label } of assetMeta) {
+    const status = assetDomainStatus(agent, domain);
+    if (isEnabled(status)) {
+      enabledCells.push(
+        <AssetNavCell
+          key={domain}
+          agent={agent}
+          domain={domain}
+          icon={icon}
+          inventory={inventories[domain]}
+          label={label}
+          onSelect={() => onNavigate(domain)}
+        />,
+      );
+    } else {
+      unavailableItems.push({ key: domain, icon, label, status });
+    }
+  }
+
   const sessionsStatus = agent.capabilities.sessions.status;
+  if (isEnabled(sessionsStatus)) {
+    enabledCells.push(
+      <SessionsNavCell
+        key="sessions"
+        agent={agent}
+        onSelect={() => onNavigate("sessions")}
+      />,
+    );
+  } else {
+    unavailableItems.push({
+      key: "sessions",
+      icon: HistoryIcon,
+      label: t("agents.sessions"),
+      status: sessionsStatus,
+    });
+  }
+
+  const providerStatus = agent.capabilities.provider.status;
+  if (isEnabled(providerStatus)) {
+    enabledCells.push(
+      <ProviderNavCell
+        key="provider"
+        agent={agent}
+        onSelect={() => onNavigate("provider")}
+      />,
+    );
+  } else {
+    unavailableItems.push({
+      key: "provider",
+      icon: CpuIcon,
+      label: t("agents.providerAndModel"),
+      status: providerStatus,
+    });
+  }
+
+  const appearanceStatus = agent.capabilities.appearance.status;
+  if (isEnabled(appearanceStatus)) {
+    enabledCells.push(
+      <AppearanceNavCell
+        key="appearance"
+        agent={agent}
+        onSelect={() => onNavigate("appearance")}
+      />,
+    );
+  } else {
+    unavailableItems.push({
+      key: "appearance",
+      icon: PaletteIcon,
+      label: t("agents.appearanceTab"),
+      status: appearanceStatus,
+    });
+  }
+
   const configFilesStatus = agent.capabilities.configFiles.status;
+  if (isEnabled(configFilesStatus)) {
+    enabledCells.push(
+      <ConfigFilesNavCell
+        key="configFiles"
+        agent={agent}
+        status={configFilesStatus}
+        onSelect={() => onNavigate("configFiles")}
+      />,
+    );
+  } else {
+    unavailableItems.push({
+      key: "configFiles",
+      icon: FileCogIcon,
+      label: t("agents.configFiles"),
+      status: configFilesStatus,
+    });
+  }
+
+  let unavailableSectionClassName = "";
+  if (enabledCells.length > 0) {
+    unavailableSectionClassName = "mt-4 border-t border-border/60 pt-3";
+  }
 
   return (
     <section
       aria-label={t("agents.overview", "Overview")}
       className="rounded-md border border-border/80 bg-card p-4 shadow-sm"
     >
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        {assetMeta.map(({ domain, icon, label }) =>
-          isEnabled(assetDomainStatus(agent, domain)) ? (
-            <AssetNavCell
-              key={domain}
-              agent={agent}
-              domain={domain}
-              icon={icon}
-              inventory={inventories[domain]}
-              label={label}
-              onSelect={() => onNavigate(domain)}
-            />
-          ) : (
-            <DisabledNavCell
-              key={domain}
-              icon={icon}
-              label={label}
-              status={assetDomainStatus(agent, domain)}
-            />
-          ),
-        )}
-        {isEnabled(sessionsStatus) ? (
-          <SessionsNavCell
-            agent={agent}
-            onSelect={() => onNavigate("sessions")}
-          />
-        ) : (
-          <DisabledNavCell
-            icon={HistoryIcon}
-            label={t("agents.sessions")}
-            status={sessionsStatus}
-          />
-        )}
-        {isEnabled(providerStatus) ? (
-          <ProviderNavCell
-            agent={agent}
-            onSelect={() => onNavigate("provider")}
-          />
-        ) : (
-          <DisabledNavCell
-            icon={CpuIcon}
-            label={t("agents.providerAndModel")}
-            status={providerStatus}
-          />
-        )}
-        {isEnabled(appearanceStatus) ? (
-          <AppearanceNavCell
-            agent={agent}
-            onSelect={() => onNavigate("appearance")}
-          />
-        ) : (
-          <DisabledNavCell
-            icon={PaletteIcon}
-            label={t("agents.appearanceTab")}
-            status={appearanceStatus}
-          />
-        )}
-        {isEnabled(configFilesStatus) ? (
-          <ConfigFilesNavCell
-            agent={agent}
-            status={configFilesStatus}
-            onSelect={() => onNavigate("configFiles")}
-          />
-        ) : (
-          <DisabledNavCell
-            icon={FileCogIcon}
-            label={t("agents.configFiles")}
-            status={configFilesStatus}
-          />
-        )}
-      </div>
+      {enabledCells.length > 0 && (
+        <div
+          data-testid="agent-overview-enabled-grid"
+          className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4"
+        >
+          {enabledCells}
+        </div>
+      )}
+      {unavailableItems.length > 0 && (
+        <div
+          data-testid="agent-overview-unavailable-section"
+          className={unavailableSectionClassName}
+        >
+          <CollapsibleSection
+            defaultOpen={false}
+            title={t("agents.unavailableCapabilitiesToggle", {
+              count: unavailableItems.length,
+              defaultValue: "Unsupported capabilities ({{count}})",
+            })}
+          >
+            <ul
+              data-testid="agent-overview-unavailable-list"
+              className="divide-y divide-border/50 rounded-md border border-border/60 bg-muted/20"
+            >
+              {unavailableItems.map((item) => (
+                <UnavailableCapabilityRow
+                  key={item.key}
+                  icon={item.icon}
+                  label={item.label}
+                  status={item.status}
+                />
+              ))}
+            </ul>
+          </CollapsibleSection>
+        </div>
+      )}
     </section>
   );
 }
@@ -574,8 +635,29 @@ function AttentionPanel({ agent }: { agent: ManagedAgentSummary }) {
   );
 }
 
-function PathRow({ label, value }: { label: string; value?: string }) {
+function PathRow({
+  label,
+  value,
+  canOpen = true,
+}: {
+  label: string;
+  value?: string;
+  canOpen?: boolean;
+}) {
   const { t } = useTranslation();
+  let openButtonTitle: string | undefined;
+  if (!canOpen) {
+    openButtonTitle = t(
+      "agents.rootDirMissingActionHint",
+      "Config directory has not been created yet",
+    );
+  }
+  const handleOpenPath = () => {
+    if (!value || !canOpen) {
+      return;
+    }
+    void window.electron?.openPath?.(value);
+  };
   return (
     <div className="grid min-h-12 gap-1 border-b border-border/60 px-5 py-3.5 last:border-0 sm:grid-cols-[10rem_minmax(0,1fr)] sm:items-center sm:gap-4">
       <dt className="text-xs font-semibold text-muted-foreground">{label}</dt>
@@ -583,16 +665,18 @@ function PathRow({ label, value }: { label: string; value?: string }) {
         <span className="min-w-0 flex-1 break-all font-mono text-xs text-foreground/90">
           {value || t("agents.notAvailable", "Not available")}
         </span>
-        {value ? (
+        {Boolean(value) && (
           <button
             type="button"
+            disabled={!canOpen}
+            title={openButtonTitle}
             aria-label={t("agents.openPathFolder", { label })}
-            onClick={() => void window.electron?.openPath?.(value)}
-            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            onClick={handleOpenPath}
+            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-transparent disabled:hover:text-muted-foreground"
           >
             <FolderOpenIcon aria-hidden="true" className="h-3.5 w-3.5" />
           </button>
-        ) : null}
+        )}
       </dd>
     </div>
   );
@@ -600,12 +684,60 @@ function PathRow({ label, value }: { label: string; value?: string }) {
 
 function PathsPanel({ agent }: { agent: ManagedAgentSummary }) {
   const { t } = useTranslation();
+  const rootDirMissing = isAgentRootDirMissing(agent);
+  const canOpenPaths = !rootDirMissing;
+  let detailRows: ReactNode;
+  if (agent.workspaceKind === "plugin-harness") {
+    detailRows = (
+      <PathRow
+        label={t("agents.deepseekHarness.profilesPath", "Profiles")}
+        value={agent.paths.profiles}
+        canOpen={canOpenPaths}
+      />
+    );
+  } else {
+    detailRows = (
+      <>
+        <PathRow
+          label={t("agents.skillsPath", "Skills")}
+          value={agent.paths.skills}
+          canOpen={canOpenPaths}
+        />
+        <PathRow
+          label={t("agents.mcpPath", "MCP")}
+          value={agent.paths.mcp}
+          canOpen={canOpenPaths}
+        />
+        <PathRow
+          label={t("agents.rulesPath", "Rules")}
+          value={agent.paths.rules}
+          canOpen={canOpenPaths}
+        />
+        <PathRow
+          label={t("agents.pluginsPath", "Plugins")}
+          value={agent.paths.plugins}
+          canOpen={canOpenPaths}
+        />
+      </>
+    );
+  }
   return (
     <section>
       <h2 className="text-lg font-semibold text-foreground">
         {t("agents.pathConfiguration", "Paths")}
       </h2>
       <div className="mt-3 overflow-hidden rounded-md border border-border/80 bg-card shadow-sm">
+        {rootDirMissing && (
+          <p
+            data-testid="agent-root-dir-missing-notice"
+            className="border-b border-border/60 bg-muted/40 px-5 py-3 text-xs text-muted-foreground"
+          >
+            {t(
+              "agents.rootDirMissingNotice",
+              "Config directory has not been created yet (created automatically on first run or when you save a config here).",
+            )}
+          </p>
+        )}
         <details open className="group">
           <summary className="flex cursor-pointer list-none items-center gap-2 px-5 py-3.5 text-xs font-semibold text-muted-foreground [&::-webkit-details-marker]:hidden">
             <ChevronDownIcon
@@ -618,32 +750,9 @@ function PathsPanel({ agent }: { agent: ManagedAgentSummary }) {
             <PathRow
               label={t("agents.rootPath", "Root")}
               value={agent.paths.root}
+              canOpen={canOpenPaths}
             />
-            {agent.workspaceKind === "plugin-harness" ? (
-              <PathRow
-                label={t("agents.deepseekHarness.profilesPath", "Profiles")}
-                value={agent.paths.profiles}
-              />
-            ) : (
-              <>
-                <PathRow
-                  label={t("agents.skillsPath", "Skills")}
-                  value={agent.paths.skills}
-                />
-                <PathRow
-                  label={t("agents.mcpPath", "MCP")}
-                  value={agent.paths.mcp}
-                />
-                <PathRow
-                  label={t("agents.rulesPath", "Rules")}
-                  value={agent.paths.rules}
-                />
-                <PathRow
-                  label={t("agents.pluginsPath", "Plugins")}
-                  value={agent.paths.plugins}
-                />
-              </>
-            )}
+            {detailRows}
           </dl>
         </details>
       </div>

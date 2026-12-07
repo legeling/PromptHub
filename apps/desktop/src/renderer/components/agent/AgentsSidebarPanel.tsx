@@ -13,12 +13,16 @@ import { useAgentStore } from "../../stores/agent.store";
 import { isWebRuntime } from "../../runtime";
 import { PlatformIcon } from "../ui/PlatformIcon";
 import { useConfirmLeaveDirtySkillEditor } from "../skill/useConfirmLeaveDirtySkillEditor";
+import {
+  resolveAgentInstallDisplayState,
+  type AgentDisplayInstallState,
+} from "./agent-install-display";
 
 const AGENT_ROW_HEIGHT = 80;
 
-function statusClass(status: "installed" | "configured" | "not-detected") {
-  if (status === "installed") return "bg-emerald-500";
-  if (status === "configured") return "bg-amber-500";
+function statusClass(state: AgentDisplayInstallState) {
+  if (state === "installed") return "bg-emerald-500";
+  if (state === "cli-only" || state === "configured") return "bg-amber-500";
   return "bg-muted-foreground/40";
 }
 
@@ -115,6 +119,14 @@ export function AgentsSidebarPanel() {
             {virtualRows.map((virtualRow) => {
               const agent = visibleAgents[virtualRow.index];
               const selected = selectedAgentId === agent.id;
+              const displayState = resolveAgentInstallDisplayState(agent);
+              let statusLabel = t(`agents.${displayState}`, displayState);
+              if (displayState === "cli-only") {
+                statusLabel = t(
+                  "agents.cliOnly",
+                  "CLI installed · Not initialized",
+                );
+              }
               return (
                 <div
                   key={agent.id}
@@ -158,9 +170,9 @@ export function AgentsSidebarPanel() {
                         <span className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
                           <span
                             aria-hidden="true"
-                            className={`h-1.5 w-1.5 rounded-full ${statusClass(agent.status)}`}
+                            className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusClass(displayState)}`}
                           />
-                          {t(`agents.${agent.status}`, agent.status)}
+                          <span className="truncate">{statusLabel}</span>
                         </span>
                         <span className="mt-1 block truncate font-mono text-[11px] text-muted-foreground/75">
                           {agent.paths.root}
