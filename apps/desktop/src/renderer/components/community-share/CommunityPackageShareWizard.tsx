@@ -61,65 +61,89 @@ function CommunityPackageShareWizardContent({
     useState<ExportSubmissionBundleResult | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
 
+  const sessionRef = useRef(0);
   const inspectSeqRef = useRef(0);
 
-  const runInspection = useCallback(async () => {
-    if (
-      !assetId ||
-      typeof window.api?.communityShare?.inspectPackageForShare !== "function"
-    ) {
-      return;
-    }
+  const runInspection = useCallback(
+    async (explicitSession?: number) => {
+      if (
+        !assetId ||
+        typeof window.api?.communityShare?.inspectPackageForShare !== "function"
+      ) {
+        return;
+      }
 
-    const requestSeq = ++inspectSeqRef.current;
-    setIsInspecting(true);
-    setInspectError(null);
-    setExportError(null);
-    try {
-      const result = await window.api.communityShare.inspectPackageForShare({
-        kind,
-        assetId,
-      });
-      if (inspectSeqRef.current !== requestSeq) {
-        return;
+      const currentSession = explicitSession ?? sessionRef.current;
+      const requestSeq = ++inspectSeqRef.current;
+      setIsInspecting(true);
+      setInspectError(null);
+      setExportError(null);
+      try {
+        const result = await window.api.communityShare.inspectPackageForShare({
+          kind,
+          assetId,
+        });
+        if (
+          sessionRef.current !== currentSession ||
+          inspectSeqRef.current !== requestSeq
+        ) {
+          return;
+        }
+        setInspection(result);
+        if (result.github) {
+          setBranch("github");
+        } else {
+          setBranch("local");
+        }
+      } catch (error) {
+        if (
+          sessionRef.current !== currentSession ||
+          inspectSeqRef.current !== requestSeq
+        ) {
+          return;
+        }
+        setInspectError(
+          getShareErrorMessage(
+            error,
+            t("communityShare.wizard.inspectFailed", {
+              defaultValue: "Could not inspect this package. Please try again.",
+            }),
+          ),
+        );
+      } finally {
+        if (
+          sessionRef.current === currentSession &&
+          inspectSeqRef.current === requestSeq
+        ) {
+          setIsInspecting(false);
+        }
       }
-      setInspection(result);
-      if (result.github) {
-        setBranch("github");
-      } else {
-        setBranch("local");
-      }
-    } catch (error) {
-      if (inspectSeqRef.current !== requestSeq) {
-        return;
-      }
-      setInspectError(
-        getShareErrorMessage(
-          error,
-          t("communityShare.wizard.inspectFailed", {
-            defaultValue: "Could not inspect this package. Please try again.",
-          }),
-        ),
-      );
-    } finally {
-      if (inspectSeqRef.current === requestSeq) {
-        setIsInspecting(false);
-      }
-    }
-  }, [assetId, kind, t]);
+    },
+    [assetId, kind, t],
+  );
 
   useEffect(() => {
-    if (!isOpen || !assetId) {
-      inspectSeqRef.current += 1;
-      setStep(1);
-      setInspection(null);
-      setInspectError(null);
-      setExportResult(null);
-      setExportError(null);
-      return;
+    const nextSession = sessionRef.current + 1;
+    sessionRef.current = nextSession;
+    inspectSeqRef.current += 1;
+    setStep(1);
+    setBranch("github");
+    setInspection(null);
+    setInspectError(null);
+    setExportResult(null);
+    setExportError(null);
+    setIsInspecting(false);
+    setIsExporting(false);
+
+    if (isOpen && assetId) {
+      void runInspection(nextSession);
     }
-    void runInspection();
-  }, [assetId, isOpen, runInspection]);
+
+    return () => {
+      sessionRef.current += 1;
+      inspectSeqRef.current += 1;
+    };
+  }, [assetId, isOpen, kind, runInspection]);
 
   if (!isOpen || !assetId) {
     return null;
@@ -130,6 +154,7 @@ function CommunityPackageShareWizardContent({
       return;
     }
 
+    const currentSession = sessionRef.current;
     setIsExporting(true);
     setExportError(null);
     try {
@@ -137,6 +162,9 @@ function CommunityPackageShareWizardContent({
         kind,
         assetId,
       });
+      if (sessionRef.current !== currentSession) {
+        return;
+      }
       setExportResult(result);
       showToast(
         t("communityShare.wizard.exportSuccess", {
@@ -145,6 +173,9 @@ function CommunityPackageShareWizardContent({
         "success",
       );
     } catch (error) {
+      if (sessionRef.current !== currentSession) {
+        return;
+      }
       setExportError(
         getShareErrorMessage(
           error,
@@ -154,7 +185,9 @@ function CommunityPackageShareWizardContent({
         ),
       );
     } finally {
-      setIsExporting(false);
+      if (sessionRef.current === currentSession) {
+        setIsExporting(false);
+      }
     }
   };
 

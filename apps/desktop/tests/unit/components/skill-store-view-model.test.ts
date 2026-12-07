@@ -63,8 +63,9 @@ describe("skill store view model", () => {
       }),
     ).toMatchObject({
       title: "PromptHub Community Store",
-      count: 0,
-      showCatalog: false,
+      count: 12,
+      showCatalog: true,
+      canRefresh: true,
     });
   });
 });

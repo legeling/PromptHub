@@ -5,6 +5,7 @@ import { Button } from "../ui/Button";
 
 interface SkillStoreSourceOverviewProps {
   selectedStoreSourceId: string;
+  hasCatalogItems?: boolean;
   t: TFunction;
   onShareSkill?: () => void;
 }
@@ -236,10 +237,14 @@ function SourceOverviewPanel({
 
 export function SkillStoreSourceOverview({
   selectedStoreSourceId,
+  hasCatalogItems = false,
   t,
   onShareSkill,
 }: SkillStoreSourceOverviewProps) {
   if (selectedStoreSourceId === "official") {
+    if (hasCatalogItems) {
+      return null;
+    }
     return <CommunityStoreEmptyState t={t} onShareSkill={onShareSkill} />;
   }
   const overview = SOURCE_OVERVIEW_BUILDERS[selectedStoreSourceId]?.(t);

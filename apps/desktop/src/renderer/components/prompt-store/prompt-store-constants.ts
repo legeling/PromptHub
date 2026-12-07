@@ -43,7 +43,7 @@ export const TRUST_FILTER_OPTIONS: readonly PromptStoreFilterOption<PromptStoreT
     {
       value: "curated",
       labelKey: "marketTrust.curated",
-      defaultLabel: "Official Curated",
+      defaultLabel: "Community Curated",
     },
     {
       value: "upstream",

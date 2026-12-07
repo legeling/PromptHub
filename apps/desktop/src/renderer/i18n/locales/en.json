@@ -5386,7 +5386,12 @@
       "updateLocal": "Update local copy",
       "confirmImport": "Import to library",
       "success": "Imported to your library.",
-      "failed": "Could not import this item. Please try again."
+      "failed": "Could not import this item. Please try again.",
+      "ruleTargetLabel": "Target rule file",
+      "ruleTargetAutoNew": "Create new rule file (recommended, no overwrite)",
+      "ruleTargetHint": "Create a standalone rule file by default, or pick a specific rule target to write into.",
+      "ruleTargetSaveNewHint": "Save as new copy defaults to a new rule file and will never overwrite your existing rule.",
+      "ruleTargetExists": "existing"
     }
   }
 }

@@ -2,6 +2,8 @@ import {
   COMMUNITY_SHARE_LIMITS,
   type CommunityShareLicense,
   type CommunityShareMcpInputSpec,
+  type CommunityShareVisibility,
+  type PreparedCommunitySharePreview,
 } from "@prompthub/shared/types";
 import type { McpResolvedEnvVariable } from "@prompthub/shared/types/mcp";
 
@@ -16,6 +18,46 @@ const BYTES_PER_MB = 1024 * 1024;
 
 /** 错误提示文本最大截断长度。 */
 const MAX_ERROR_MESSAGE_LENGTH = 200;
+
+/** 轨道 B 发布表单字段状态。 */
+export interface ShareFormFields {
+  title: string;
+  description: string;
+  tagsText: string;
+  author: string;
+  license: CommunityShareLicense;
+  visibility: CommunityShareVisibility;
+}
+
+/** 轨道 B 表单默认初始值。 */
+export const INITIAL_SHARE_FORM_FIELDS: ShareFormFields = {
+  title: "",
+  description: "",
+  tagsText: "",
+  author: "",
+  license: "MIT",
+  visibility: "public",
+};
+
+/**
+ * 从脱敏预览结果构造初始发布表单字段。
+ *
+ * @param {PreparedCommunitySharePreview} preview 脱敏预览结果
+ * @returns {ShareFormFields} 表单初始字段
+ * @throws {never} 纯函数不抛出异常
+ */
+export function buildShareFormFieldsFromPreview(
+  preview: PreparedCommunitySharePreview,
+): ShareFormFields {
+  return {
+    title: preview.title,
+    description: preview.description,
+    author: preview.author,
+    license: preview.license,
+    visibility: preview.visibility,
+    tagsText: preview.payload.tags.join(", "),
+  };
+}
 
 /**
  * 校验外部链接是否符合受控协议白名单（仅允许 `http:` 与 `https:`）。

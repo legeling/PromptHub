@@ -5346,7 +5346,12 @@
       "updateLocal": "Lokale Kopie aktualisieren",
       "confirmImport": "In Bibliothek importieren",
       "success": "In deine Bibliothek importiert.",
-      "failed": "Import fehlgeschlagen. Bitte erneut versuchen."
+      "failed": "Import fehlgeschlagen. Bitte erneut versuchen.",
+      "ruleTargetLabel": "Ziel-Regeldatei",
+      "ruleTargetAutoNew": "Neue Regeldatei erstellen (empfohlen, kein Überschreiben)",
+      "ruleTargetHint": "Erstellt standardmäßig eine eigenständige Regeldatei oder schreibt in ein ausgewähltes Ziel.",
+      "ruleTargetSaveNewHint": "Als neue Kopie speichern legt eine neue Datei ohne Konflikte an und überschreibt bestehende Regeln nicht.",
+      "ruleTargetExists": "vorhanden"
     }
   }
 }

@@ -4725,7 +4725,7 @@
     "sourcePackagePathLabel": "包路徑",
     "sourceLabelLabel": "來源名稱",
     "sourceLabelPlaceholder": "團隊 Plugins",
-    "openOfficialStore": "打開 Plugins 商店",
+    "openOfficialStore": "開啟外掛商店",
     "inMyPlugins": "已在「我的外掛」中",
     "openPluginFolder": "打開 Plugin 資料夾",
     "nativeMarker": "原生標記",
@@ -5346,7 +5346,12 @@
       "updateLocal": "更新本機副本",
       "confirmImport": "確認匯入到本機庫",
       "success": "已匯入到本機庫",
-      "failed": "匯入失敗，請稍後再試。"
+      "failed": "匯入失敗，請稍後再試。",
+      "ruleTargetLabel": "匯入目標規則",
+      "ruleTargetAutoNew": "自動建立獨立規則檔案（推薦，不覆蓋現有規則）",
+      "ruleTargetHint": "預設建立獨立規則檔案，也可以指定寫入本機某個規則目標。",
+      "ruleTargetSaveNewHint": "另存為新副本會預設建立不衝突的新規則檔案，絕不覆蓋既有規則。",
+      "ruleTargetExists": "已有內容"
     }
   }
 }

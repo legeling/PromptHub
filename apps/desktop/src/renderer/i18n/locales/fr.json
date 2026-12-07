@@ -5347,7 +5347,12 @@
       "updateLocal": "Mettre à jour la copie locale",
       "confirmImport": "Importer dans la bibliothèque",
       "success": "Importé dans votre bibliothèque.",
-      "failed": "Impossible d’importer cet élément."
+      "failed": "Impossible d’importer cet élément.",
+      "ruleTargetLabel": "Fichier de règles cible",
+      "ruleTargetAutoNew": "Créer un nouveau fichier de règles (recommandé, sans écrasement)",
+      "ruleTargetHint": "Crée par défaut un fichier de règles distinct ou écrit dans une cible spécifique.",
+      "ruleTargetSaveNewHint": "Enregistrer comme nouvelle copie crée un fichier sans conflit et n’écrase jamais la règle existante.",
+      "ruleTargetExists": "existant"
     }
   }
 }

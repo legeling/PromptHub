@@ -120,9 +120,9 @@ export function resolveSkillStoreSourceMeta(
       "skill.officialStoreComingSoonHint",
       "Browse curated and GitHub-submitted skills, or share your own with the community.",
     ),
-    count: 0,
-    countLabel: `0 ${options.t("skill.skillsCount", "skills")}`,
-    showCatalog: false,
-    canRefresh: false,
+    count: options.displayedStoreCount,
+    countLabel: options.displayedStoreCountLabel,
+    showCatalog: true,
+    canRefresh: true,
   };
 }

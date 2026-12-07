@@ -304,10 +304,7 @@ export function SkillStore() {
   ]);
 
   const sourceRegistrySkills = useMemo(() => {
-    const baseSkills: RegistrySkill[] =
-      selectedStoreSourceId === "official"
-        ? []
-        : getRemoteStoreSkills(visibleRemoteEntry);
+    const baseSkills: RegistrySkill[] = getRemoteStoreSkills(visibleRemoteEntry);
 
     // Centralized filter — see `skill-store-search.ts`. The previous
     // inline implementation only matched name / description / tags with
@@ -912,6 +909,7 @@ export function SkillStore() {
   if (selectedStoreSourceId === "community") {
     selectedStoreTone = "community";
   } else if (
+    selectedStoreSourceId === "official" ||
     selectedStoreSourceId === "claude-code" ||
     selectedStoreSourceId === "openai-codex" ||
     selectedStoreSourceId === "prompthub-cloud"
@@ -945,6 +943,11 @@ export function SkillStore() {
       (!visibleRemoteEntry || selectedStoreLoadedCount === 0)) ||
       isSelectedSkillsShEntryStale ||
       isSelectedClawHubEntryStale);
+  const shouldShowOfficialStoreEmpty =
+    selectedStoreSourceId === "official" &&
+    !shouldShowInitialLoading &&
+    !currentRemoteError &&
+    selectedStoreLoadedCount === 0;
   const shouldShowCustomStoreEmpty =
     Boolean(selectedCustomSource) &&
     !shouldShowInitialLoading &&
@@ -1241,6 +1244,7 @@ export function SkillStore() {
 
             {installed.length === 0 &&
               recommended.length === 0 &&
+              !shouldShowOfficialStoreEmpty &&
               !shouldShowCustomStoreEmpty &&
               !currentRemoteError &&
               !shouldShowInitialLoading && (
@@ -1279,6 +1283,7 @@ export function SkillStore() {
 
         <SkillStoreSourceOverview
           selectedStoreSourceId={selectedStoreSourceId}
+          hasCatalogItems={selectedStoreLoadedCount > 0}
           t={t}
           onShareSkill={() => {
             setIsSharePickerOpen(true);

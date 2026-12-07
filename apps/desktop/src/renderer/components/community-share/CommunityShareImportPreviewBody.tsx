@@ -1,10 +1,14 @@
 import { ShieldAlertIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import type { CommunityShareRemotePreview } from "@prompthub/shared/types";
+import type {
+  CommunityShareRemotePreview,
+  RuleFileDescriptor,
+} from "@prompthub/shared/types";
 
 import { McpAddressEnvFields } from "../mcp/McpAddressEnvFields";
 import { MarketTrustBadge } from "../ui/MarketTrustBadge";
 import { MarketUnreviewedBanner } from "../ui/MarketUnreviewedBanner";
+import { CommunityShareImportRuleTarget } from "./CommunityShareImportRuleTarget";
 import {
   isSafeHttpUrl,
   mapShareInputSpecsToEnvVariables,
@@ -16,9 +20,12 @@ export interface CommunityShareImportPreviewBodyProps {
   mcpInputValues: Record<string, string>;
   revealedKeys: Record<string, boolean>;
   missingMcpKeys: ReadonlySet<string>;
+  ruleFiles: RuleFileDescriptor[];
+  selectedRuleTargetId: string;
   isImporting: boolean;
   onMcpInputChange: (key: string, value: string) => void;
   onToggleReveal: (key: string) => void;
+  onRuleTargetChange: (targetId: string) => void;
 }
 
 /**
@@ -33,9 +40,12 @@ export function CommunityShareImportPreviewBody({
   mcpInputValues,
   revealedKeys,
   missingMcpKeys,
+  ruleFiles,
+  selectedRuleTargetId,
   isImporting,
   onMcpInputChange,
   onToggleReveal,
+  onRuleTargetChange,
 }: CommunityShareImportPreviewBodyProps): JSX.Element {
   const { t } = useTranslation();
 
@@ -163,6 +173,16 @@ export function CommunityShareImportPreviewBody({
               />
             ))}
         </div>
+      )}
+
+      {preview.payload.kind === "rule" && !preview.blocked && (
+        <CommunityShareImportRuleTarget
+          ruleFiles={ruleFiles}
+          selectedTargetId={selectedRuleTargetId}
+          existingRuleId={preview.existingImport?.assetId}
+          disabled={isImporting}
+          onChange={onRuleTargetChange}
+        />
       )}
 
       {preview.payload.kind === "mcp" && mcpVariables.length > 0 && (

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { openNotificationTarget } from "./application-notification-feedback";
 import type {
   AgentAssetCommand,
@@ -53,8 +53,11 @@ export function DesktopAppCommandBridge({
     AppCommand,
     { type: "agent:import-provider" | "agent:import-error" }
   > | null>(null);
-  const [pendingShareDeepLink, setPendingShareDeepLink] =
-    useState<CommunityShareDeepLinkEvent | null>(null);
+  const [pendingShareDeepLink, setPendingShareDeepLink] = useState<{
+    sessionId: number;
+    event: CommunityShareDeepLinkEvent;
+  } | null>(null);
+  const shareDeepLinkSessionRef = useRef(0);
   const [readyWorkflows, setReadyWorkflows] = useState<Set<"mcp" | "plugin">>(
     () => new Set(),
   );
@@ -114,7 +117,11 @@ export function DesktopAppCommandBridge({
       return;
     }
     const unsubscribe = subscribe((event) => {
-      setPendingShareDeepLink(event);
+      shareDeepLinkSessionRef.current += 1;
+      setPendingShareDeepLink({
+        sessionId: shareDeepLinkSessionRef.current,
+        event,
+      });
     });
     return () => {
       if (typeof unsubscribe === "function") {
@@ -174,9 +181,21 @@ export function DesktopAppCommandBridge({
         onClose={() => setPendingAgentDeepLink(null)}
       />
       <LazyCommunityShareImportDialog
-        event={pendingShareDeepLink}
-        onClose={() => {
-          setPendingShareDeepLink(null);
+        event={pendingShareDeepLink?.event ?? null}
+        sessionId={pendingShareDeepLink?.sessionId}
+        onClose={(closedSessionId) => {
+          setPendingShareDeepLink((current) => {
+            if (!current) {
+              return null;
+            }
+            if (
+              closedSessionId !== undefined &&
+              current.sessionId !== closedSessionId
+            ) {
+              return current;
+            }
+            return null;
+          });
         }}
       />
     </>

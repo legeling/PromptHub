@@ -100,3 +100,35 @@
   gap: 0.5rem;
   flex-wrap: wrap;
 }
+
+.ruleTargetBox {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  padding: 0.75rem 0.875rem;
+  border-radius: 0.75rem;
+  border: 1px solid hsl(var(--border));
+  background: hsl(var(--muted) / 0.4);
+}
+
+.ruleTargetLabel {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: hsl(var(--foreground));
+}
+
+.ruleTargetSelect {
+  height: 2.25rem;
+  width: 100%;
+  border-radius: 0.5rem;
+  border: 1px solid hsl(var(--border));
+  background: hsl(var(--card));
+  color: hsl(var(--foreground));
+  padding: 0 0.625rem;
+  font-size: 0.8125rem;
+}
+
+.ruleTargetSelect:focus {
+  outline: 2px solid hsl(var(--ring) / 0.4);
+  outline-offset: 1px;
+}

@@ -262,7 +262,7 @@ export function McpMarketView({
   const emptyStoreHint = isOfficialSource
     ? t(
         "mcp.emptyOfficialStoreHint",
-        "The official store has no installable MCP servers yet. Use MCP Registry to browse community catalogs.",
+        "No MCP servers in the community store yet. Share your own MCP or browse other registries.",
       )
     : t(
         "mcp.emptyRemoteStoreHint",

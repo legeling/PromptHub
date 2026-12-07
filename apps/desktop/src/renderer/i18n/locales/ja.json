@@ -5346,7 +5346,12 @@
       "updateLocal": "ローカルを更新",
       "confirmImport": "ライブラリにインポート",
       "success": "ライブラリにインポートしました。",
-      "failed": "インポートに失敗しました。"
+      "failed": "インポートに失敗しました。",
+      "ruleTargetLabel": "インポート先のルールファイル",
+      "ruleTargetAutoNew": "新しいルールファイルを自動作成（推奨・上書きなし）",
+      "ruleTargetHint": "既定では独立したルールファイルを作成します。特定のルール先を選んで書き込むこともできます。",
+      "ruleTargetSaveNewHint": "新しいコピーとして保存すると衝突しない新規ファイルを作成し、既存のルールを上書きしません。",
+      "ruleTargetExists": "既存あり"
     }
   }
 }

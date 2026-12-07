@@ -8,9 +8,7 @@ import type {
   ImportCommunityShareResult,
 } from "@prompthub/shared/types";
 
-import { useMcpStore } from "../../stores/mcp.store";
-import { usePromptStore } from "../../stores/prompt.store";
-import { useUIStore } from "../../stores/ui.store";
+import { useRulesStore } from "../../stores/rules.store";
 import { Modal } from "../ui/Modal";
 import { useToast } from "../ui/Toast";
 import {
@@ -18,21 +16,25 @@ import {
   CommunityShareImportFooter,
 } from "./CommunityShareImportFooter";
 import { CommunityShareImportPreviewBody } from "./CommunityShareImportPreviewBody";
+import { AUTO_CREATE_RULE_TARGET } from "./CommunityShareImportRuleTarget";
 import {
-  getShareErrorMessage,
-  splitShareMcpInputValues,
-} from "./community-share-utils";
+  buildShareImportRequest,
+  navigateToImportedAsset,
+  refreshImportedAssetStore,
+} from "./community-share-import-sync";
+import { getShareErrorMessage } from "./community-share-utils";
 import styles from "./CommunityShareImportDialog.module.css";
 
 export interface CommunityShareImportDialogProps {
   event: CommunityShareDeepLinkEvent | null;
-  onClose: () => void;
+  sessionId?: number;
+  onClose: (sessionId?: number) => void;
   onImported?: (result: ImportCommunityShareResult) => void;
 }
 
 /**
  * `prompthub://share/<kind>/<id>` 深链唤起预览与安全确认弹窗。
- * 严格遵循“绝不静默入库”原则，支持 MCP `inputSpecs` 填参与重复导入二选一。
+ * 严格遵循“绝不静默入库”原则，支持 MCP `inputSpecs` 填参、Rules 目标选择、重复导入二选一与会话竞态隔离。
  *
  * @param {CommunityShareImportDialogProps} props 深链弹窗入参
  * @returns {JSX.Element | null} 确认导入弹窗
@@ -49,7 +51,9 @@ export function CommunityShareImportDialog(
     return (
       <CommunityShareImportErrorModal
         errorCode={props.event.errorCode}
-        onClose={props.onClose}
+        onClose={() => {
+          props.onClose(props.sessionId);
+        }}
       />
     );
   }
@@ -57,6 +61,7 @@ export function CommunityShareImportDialog(
   return (
     <CommunityShareImportDialogOpen
       event={props.event}
+      sessionId={props.sessionId}
       onClose={props.onClose}
       onImported={props.onImported}
     />
@@ -65,15 +70,18 @@ export function CommunityShareImportDialog(
 
 function CommunityShareImportDialogOpen({
   event,
+  sessionId,
   onClose,
   onImported,
 }: {
   event: Extract<CommunityShareDeepLinkEvent, { type: "share:open" }>;
-  onClose: () => void;
+  sessionId?: number;
+  onClose: (sessionId?: number) => void;
   onImported?: (result: ImportCommunityShareResult) => void;
 }): JSX.Element {
   const { t } = useTranslation();
   const { showToast } = useToast();
+  const ruleFiles = useRulesStore((state) => state.availableFiles);
 
   const [preview, setPreview] = useState<CommunityShareRemotePreview | null>(null);
   const [isLoading, setIsLoading] = useState(false);
@@ -83,17 +91,25 @@ function CommunityShareImportDialogOpen({
   const [mcpInputValues, setMcpInputValues] = useState<Record<string, string>>({});
   const [revealedKeys, setRevealedKeys] = useState<Record<string, boolean>>({});
   const [missingMcpKeys, setMissingMcpKeys] = useState<Set<string>>(() => new Set());
+  const [selectedRuleTargetId, setSelectedRuleTargetId] = useState(AUTO_CREATE_RULE_TARGET);
 
-  const fetchSeqRef = useRef(0);
+  const activeSessionRef = useRef(0);
 
   useEffect(() => {
-    fetchSeqRef.current += 1;
+    const currentSession = activeSessionRef.current + 1;
+    activeSessionRef.current = currentSession;
     setPreview(null);
     setLoadError(null);
     setImportError(null);
+    setIsImporting(false);
     setMcpInputValues({});
     setRevealedKeys({});
     setMissingMcpKeys(new Set());
+    setSelectedRuleTargetId(AUTO_CREATE_RULE_TARGET);
+
+    if (event.kind === "rule" && !useRulesStore.getState().hasLoadedFiles) {
+      void useRulesStore.getState().loadFiles({ selectInitial: false }).catch(() => undefined);
+    }
 
     if (typeof window.api?.communityShare?.fetchSharePreview !== "function") {
       setLoadError(
@@ -101,21 +117,23 @@ function CommunityShareImportDialogOpen({
           defaultValue: "Community share import is unavailable in this runtime.",
         }),
       );
-      return;
+      setIsLoading(false);
+      return () => {
+        activeSessionRef.current += 1;
+      };
     }
 
-    const requestSeq = fetchSeqRef.current;
     setIsLoading(true);
     void window.api.communityShare
       .fetchSharePreview(event.kind, event.shareId)
       .then((result) => {
-        if (fetchSeqRef.current !== requestSeq) {
+        if (activeSessionRef.current !== currentSession) {
           return;
         }
         setPreview(result);
       })
       .catch((error) => {
-        if (fetchSeqRef.current !== requestSeq) {
+        if (activeSessionRef.current !== currentSession) {
           return;
         }
         setLoadError(
@@ -129,75 +147,59 @@ function CommunityShareImportDialogOpen({
         );
       })
       .finally(() => {
-        if (fetchSeqRef.current === requestSeq) {
+        if (activeSessionRef.current === currentSession) {
           setIsLoading(false);
         }
       });
-  }, [event, t]);
+
+    return () => {
+      activeSessionRef.current += 1;
+    };
+  }, [event, sessionId, t]);
+
+  const handleClose = () => {
+    onClose(sessionId);
+  };
 
   const handleImport = async (mode: ImportCommunityShareMode) => {
     if (!preview || preview.blocked || isImporting) {
       return;
     }
 
-    let mcpEnvValues: Record<string, string> | undefined = undefined;
-    let mcpHeaderValues: Record<string, string> | undefined = undefined;
-    if (preview.payload.kind === "mcp") {
-      const parsed = splitShareMcpInputValues(
-        preview.payload.inputSpecs,
-        mcpInputValues,
+    const built = buildShareImportRequest(preview, mode, mcpInputValues, selectedRuleTargetId);
+    if ("missingMcpKeys" in built) {
+      setMissingMcpKeys(built.missingMcpKeys);
+      setImportError(
+        t("communityShare.import.missingMcpInputs", {
+          defaultValue: "Please fill in all required configuration fields.",
+        }),
       );
-      if (parsed.missingKeys.size > 0) {
-        setMissingMcpKeys(parsed.missingKeys);
-        setImportError(
-          t("communityShare.import.missingMcpInputs", {
-            defaultValue: "Please fill in all required configuration fields.",
-          }),
-        );
-        return;
-      }
-      mcpEnvValues = parsed.envValues;
-      mcpHeaderValues = parsed.headerValues;
+      return;
     }
 
+    const currentSession = activeSessionRef.current;
+    const currentExternalSessionId = sessionId;
     setIsImporting(true);
     setImportError(null);
     try {
-      let targetAssetId: string | undefined = undefined;
-      if (mode === "update") {
-        targetAssetId = preview.existingImport?.assetId;
-      }
-      const result = await window.api.communityShare.importShare({
-        kind: preview.kind,
-        shareId: preview.shareId,
-        mode,
-        targetAssetId,
-        mcpEnvValues,
-        mcpHeaderValues,
-      });
+      const result = await window.api.communityShare.importShare(built.request);
 
-      if (result.kind === "prompt") {
-        await usePromptStore.getState().fetchPrompts().catch(() => undefined);
-        useUIStore.getState().setAppModule("prompt");
-        usePromptStore.getState().selectPrompt(result.assetId);
-      } else if (result.kind === "mcp") {
-        await useMcpStore.getState().refreshLibrary().catch(() => undefined);
-        useUIStore.getState().setAppModule("mcp");
-        useMcpStore.getState().selectServer(result.assetId);
-        useMcpStore.getState().setSelectedTab("library");
-      } else {
-        useUIStore.getState().setAppModule("rules");
+      await refreshImportedAssetStore(result);
+      if (activeSessionRef.current !== currentSession) {
+        return;
       }
 
+      navigateToImportedAsset(result);
       showToast(
-        t("communityShare.import.success", {
-          defaultValue: "Imported to your library.",
-        }),
+        t("communityShare.import.success", { defaultValue: "Imported to your library." }),
         "success",
       );
       onImported?.(result);
-      onClose();
+      onClose(currentExternalSessionId);
     } catch (error) {
+      if (activeSessionRef.current !== currentSession) {
+        return;
+      }
       setImportError(
         getShareErrorMessage(
           error,
@@ -207,14 +209,16 @@ function CommunityShareImportDialogOpen({
         ),
       );
     } finally {
-      setIsImporting(false);
+      if (activeSessionRef.current === currentSession) {
+        setIsImporting(false);
+      }
     }
   };
 
   return (
     <Modal
       isOpen
-      onClose={onClose}
+      onClose={handleClose}
       title={t("communityShare.import.title", {
         defaultValue: "Import from Community Share",
       })}
@@ -228,24 +232,12 @@ function CommunityShareImportDialogOpen({
         {isLoading && (
           <div className={styles.notice} data-testid="community-share-import-loading">
             <Loader2Icon aria-hidden="true" className="h-4 w-4 animate-spin" />
-            <span>
-              {t("communityShare.import.loading", {
-                defaultValue: "Loading shared content and running safety checks...",
-              })}
-            </span>
+            <span>{t("communityShare.import.loading", { defaultValue: "Loading shared content and running safety checks..." })}</span>
           </div>
         )}
-
         {loadError && (
-          <div
-            role="alert"
-            className={`${styles.notice} ${styles.noticeError}`}
-            data-testid="community-share-import-error"
-          >
-            <AlertTriangleIcon
-              aria-hidden="true"
-              className="mt-0.5 h-4 w-4 shrink-0"
-            />
+          <div role="alert" className={`${styles.notice} ${styles.noticeError}`} data-testid="community-share-import-error">
+            <AlertTriangleIcon aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
             <span>{loadError}</span>
           </div>
         )}
@@ -256,6 +248,8 @@ function CommunityShareImportDialogOpen({
             mcpInputValues={mcpInputValues}
             revealedKeys={revealedKeys}
             missingMcpKeys={missingMcpKeys}
+            ruleFiles={ruleFiles}
+            selectedRuleTargetId={selectedRuleTargetId}
             isImporting={isImporting}
             onMcpInputChange={(key, value) => {
               setMcpInputValues((current) => ({ ...current, [key]: value }));
@@ -269,11 +263,9 @@ function CommunityShareImportDialogOpen({
               });
             }}
             onToggleReveal={(key) => {
-              setRevealedKeys((current) => ({
-                ...current,
-                [key]: !current[key],
-              }));
+              setRevealedKeys((current) => ({ ...current, [key]: !current[key] }));
             }}
+            onRuleTargetChange={setSelectedRuleTargetId}
           />
         )}
 
@@ -289,7 +281,7 @@ function CommunityShareImportDialogOpen({
           onImport={(mode) => {
             void handleImport(mode);
           }}
-          onClose={onClose}
+          onClose={handleClose}
         />
       </div>
     </Modal>

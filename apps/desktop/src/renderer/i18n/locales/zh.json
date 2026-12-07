@@ -4763,7 +4763,7 @@
     "sourcePackagePathLabel": "包路径",
     "sourceLabelLabel": "来源名称",
     "sourceLabelPlaceholder": "团队 Plugins",
-    "openOfficialStore": "打开 Plugins 商店",
+    "openOfficialStore": "打开插件商店",
     "inMyPlugins": "已在「我的插件」中",
     "openPluginFolder": "打开 Plugin 文件夹",
     "nativeMarker": "原生标记",
@@ -5384,7 +5384,12 @@
       "updateLocal": "更新本地副本",
       "confirmImport": "确认导入到本地库",
       "success": "已导入到本地库",
-      "failed": "导入失败，请稍后重试。"
+      "failed": "导入失败，请稍后重试。",
+      "ruleTargetLabel": "导入目标规则",
+      "ruleTargetAutoNew": "自动新建独立规则文件（推荐，不覆盖现有规则）",
+      "ruleTargetHint": "默认创建独立规则文件，也可以指定写入本地某条规则目标。",
+      "ruleTargetSaveNewHint": "另存为新副本将默认创建不冲突的新规则文件，绝不覆盖已有规则。",
+      "ruleTargetExists": "已有内容"
     }
   }
 }

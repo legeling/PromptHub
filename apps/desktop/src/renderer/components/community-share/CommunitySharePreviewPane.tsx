@@ -77,15 +77,23 @@ export function CommunitySharePreviewPane({
     );
   }
 
-  if (scanError && !preview) {
+  if (scanError) {
     return (
       <div className={styles.column} data-testid="community-share-scan-error">
-        <div className={`${styles.statusBar} ${styles.statusBarBlocked}`}>
+        <div
+          role="alert"
+          className={`${styles.statusBar} ${styles.statusBarBlocked}`}
+        >
           <span className="flex items-center gap-2">
             <ShieldAlertIcon aria-hidden="true" className="h-4 w-4 shrink-0" />
             <span>{scanError}</span>
           </span>
-          <Button variant="secondary" size="sm" onClick={onRescan}>
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={isScanning}
+            onClick={onRescan}
+          >
             <RefreshCwIcon aria-hidden="true" className="h-3.5 w-3.5" />
             <span>
               {t("communityShare.scan.rescan", { defaultValue: "Scan again" })}

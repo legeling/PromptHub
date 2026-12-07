@@ -5346,7 +5346,12 @@
       "updateLocal": "Actualizar copia local",
       "confirmImport": "Importar a la biblioteca",
       "success": "Importado en tu biblioteca.",
-      "failed": "No se pudo importar este elemento."
+      "failed": "No se pudo importar este elemento.",
+      "ruleTargetLabel": "Archivo de reglas de destino",
+      "ruleTargetAutoNew": "Crear nuevo archivo de reglas (recomendado, sin sobrescribir)",
+      "ruleTargetHint": "Crea un archivo de reglas independiente por defecto o elige un destino específico.",
+      "ruleTargetSaveNewHint": "Guardar como nueva copia crea un archivo nuevo sin conflictos y nunca sobrescribe la regla existente.",
+      "ruleTargetExists": "existente"
     }
   }
 }

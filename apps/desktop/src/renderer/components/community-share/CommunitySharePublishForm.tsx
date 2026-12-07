@@ -76,6 +76,7 @@ export function CommunitySharePublishForm({
   const canPublish =
     Boolean(preview) &&
     !preview?.blocked &&
+    !scanError &&
     !isScanning &&
     !isPublishing &&
     title.trim().length > 0;
@@ -110,9 +111,7 @@ export function CommunitySharePublishForm({
 
           <div className={styles.field}>
             <label htmlFor={descInputId} className={styles.label}>
-              {t("communityShare.form.description", {
-                defaultValue: "Description",
-              })}
+              {t("communityShare.form.description", { defaultValue: "Description" })}
             </label>
             <textarea
               id={descInputId}
