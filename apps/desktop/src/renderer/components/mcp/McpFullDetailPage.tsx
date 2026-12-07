@@ -21,6 +21,7 @@ import {
   PencilIcon,
   RefreshCwIcon,
   ServerIcon,
+  Share2Icon,
   StickyNoteIcon,
   UploadIcon,
   SaveIcon,
@@ -49,6 +50,9 @@ import { McpServerForm } from "./McpServerForm";
 import { McpJsonEditor } from "./McpJsonEditor";
 import { McpHandshakeBadge } from "./McpHandshakeBadge";
 import { McpPauseToggle } from "./McpPauseToggle";
+import { LazyCommunityShareModal } from "../community-share/LazyCommunityShareModals";
+import { CommunityShareStatusBadge } from "../community-share/CommunityShareStatusBadge";
+import { useCommunityShareRecord } from "../community-share/useCommunityShareState";
 import pauseStyles from "./McpPauseToggle.module.css";
 import { resolveHandshakeStatus } from "./mcp-address-utils";
 import { buildMcpEditableJson } from "@prompthub/shared/utils/mcp-json-editor";
@@ -290,6 +294,9 @@ export function McpFullDetailPage({
   const [isSyncingTargets, setIsSyncingTargets] = useState(false);
   const [envDraft, setEnvDraft] = useState<Record<string, string>>({});
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
+  const [isShareModalOpen, setIsShareModalOpen] = useState(false);
+  const { record: mcpShareRecord, status: mcpShareStatus } =
+    useCommunityShareRecord("mcp", server.id);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const [isEditingNotes, setIsEditingNotes] = useState(false);
   const [isSavingNotes, setIsSavingNotes] = useState(false);
@@ -521,6 +528,14 @@ export function McpFullDetailPage({
           </div>
         </div>
         <div className="flex items-center gap-2">
+          <CommunityShareStatusBadge
+            status={mcpShareStatus}
+            version={mcpShareRecord?.version}
+            onClick={() => {
+              setIsShareModalOpen(true);
+            }}
+            testId="mcp-detail-share-badge"
+          />
           {onTogglePaused && (
             <McpPauseToggle
               serverId={server.id}
@@ -530,6 +545,25 @@ export function McpFullDetailPage({
               onToggle={onTogglePaused}
             />
           )}
+          <button
+            type="button"
+            data-testid="mcp-detail-share-button"
+            onClick={() => {
+              setIsShareModalOpen(true);
+            }}
+            aria-label={t("communityShare.entryButton", {
+              defaultValue: "Share to Community Store",
+            })}
+            title={t("communityShare.entryButton", {
+              defaultValue: "Share to Community Store",
+            })}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-2 text-sm hover:bg-accent"
+          >
+            <Share2Icon aria-hidden="true" className="h-4 w-4" />
+            <span>
+              {t("communityShare.entryShort", { defaultValue: "Share" })}
+            </span>
+          </button>
           {onProbeHandshake && (
             <button
               type="button"
@@ -1237,6 +1271,15 @@ export function McpFullDetailPage({
         <McpJsonEditor key={server.id} server={server} />
       </div>
 
+      <LazyCommunityShareModal
+        isOpen={isShareModalOpen}
+        kind="mcp"
+        assetId={server.id}
+        assetTitle={displayName}
+        onClose={() => {
+          setIsShareModalOpen(false);
+        }}
+      />
       {isHistoryOpen && (
         <McpVersionHistoryModal
           serverId={server.id}

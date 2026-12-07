@@ -390,13 +390,13 @@ describe("Sidebar", () => {
     });
 
     const pluginsStoreButton = screen.getByRole("button", {
-      name: /Plugins 商店/i,
+      name: /插件商店/i,
     });
 
     expect(within(pluginsStoreButton).queryByText("173")).toBeNull();
     expect(
       screen
-        .getByRole("button", { name: /^官方商店$/i })
+        .getByRole("button", { name: /^PromptHub 社区商店$/i })
         .compareDocumentPosition(
           screen.getByRole("button", { name: /Codex 官方商店/i }),
         ),
@@ -961,7 +961,7 @@ describe("Sidebar", () => {
     ).not.toBeInTheDocument();
     expect(
       within(sourceScroll).getByRole("button", {
-        name: /Official Store\s*1/,
+        name: /PromptHub Community Store\s*1/,
       }),
     ).toBeInTheDocument();
     const curatedButton = within(sourceScroll).getByRole("button", {

@@ -130,7 +130,7 @@ function getBuiltInSkillSources(
   const sources: SkillStoreSource[] = [
     {
       id: "official",
-      label: controller.t("skill.officialStore", "官方商店"),
+      label: controller.t("skill.officialStore", "PromptHub Community Store"),
       count: 0,
     },
     {
@@ -145,7 +145,7 @@ function getBuiltInSkillSources(
     },
     {
       id: "community",
-      label: controller.t("skill.communityStore", "Community Store"),
+      label: controller.t("skill.communityStore", "skills.sh"),
       count: controller.communityStoreCount,
     },
     {

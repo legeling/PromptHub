@@ -1,3 +1,4 @@
+import { useMemo, useState } from "react";
 import { observedDistributionPresence } from "@prompthub/shared/utils/resource-observation";
 import { ResourceDistributionNotice } from "../resources/ResourceDistributionNotice";
 import { ResourceLibraryControls } from "../resources/ResourceLibraryControls";
@@ -16,12 +17,17 @@ import {
   RefreshCwIcon,
   SendIcon,
   Settings2Icon,
+  Share2Icon,
   StarIcon,
   StoreIcon,
   TagsIcon,
   TrashIcon,
+  UploadCloudIcon,
   XIcon,
 } from "lucide-react";
+import { Button } from "../ui/Button";
+import { LazyCommunityPackageShareWizard } from "../community-share/LazyCommunityShareModals";
+import { StoreShareLauncher } from "../community-share/StoreShareLauncher";
 import { Spinner } from "../ui/Spinner";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { ContextMenu } from "../ui/ContextMenu";
@@ -199,6 +205,43 @@ export function PluginManagerView({ model }: PluginManagerViewProps) {
     childSkillImportModal,
     contextMenuItems,
   } = model;
+  const [isSharePickerOpen, setIsSharePickerOpen] = useState(false);
+  const [shareWizardPlugin, setShareWizardPlugin] = useState<{
+    id: string;
+    title: string;
+  } | null>(null);
+
+  const enrichedContextMenuItems = useMemo(() => {
+    if (!contextMenu) {
+      return contextMenuItems;
+    }
+    const targetPlugin = contextMenu.plugin;
+    return [
+      ...contextMenuItems,
+      {
+        label: t("communityShare.entryButton", {
+          defaultValue: "Share to Community Store",
+        }),
+        icon: <Share2Icon className="h-4 w-4" />,
+        onClick: () => {
+          setShareWizardPlugin({
+            id: targetPlugin.id,
+            title: targetPlugin.displayName || targetPlugin.name,
+          });
+        },
+      },
+    ];
+  }, [contextMenu, contextMenuItems, t]);
+
+  const sharePickerItems = useMemo(
+    () =>
+      installedPlugins.map((plugin) => ({
+        id: plugin.id,
+        title: plugin.displayName || plugin.name,
+        description: plugin.description,
+      })),
+    [installedPlugins],
+  );
 
   if (selectedTab === "library" && selectedLibraryDetailPlugin) {
     return (
@@ -443,6 +486,24 @@ export function PluginManagerView({ model }: PluginManagerViewProps) {
             </div>
 
             <div className="flex shrink-0 items-center gap-2 self-start lg:self-center lg:justify-end">
+              {selectedTab === "market" && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  data-testid="plugin-store-share-trigger"
+                  onClick={() => {
+                    setIsSharePickerOpen(true);
+                  }}
+                  className="rounded-lg font-medium"
+                >
+                  <UploadCloudIcon aria-hidden="true" className="h-3.5 w-3.5" />
+                  <span>
+                    {t("communityShare.storeEntry.sharePlugin", {
+                      defaultValue: "Share my Plugin",
+                    })}
+                  </span>
+                </Button>
+              )}
               {selectedTab === "market" ? (
                 <button
                   type="button"
@@ -686,17 +747,33 @@ export function PluginManagerView({ model }: PluginManagerViewProps) {
                 selectedEntryIds={selectedMarketEntryIds}
               />
             ) : (
-              <div className="flex min-h-[320px] flex-col items-center justify-center rounded-lg border border-dashed border-border bg-muted/20 px-6 text-center">
+              <div className="flex min-h-[320px] flex-col items-center justify-center rounded-lg border border-border bg-card px-6 text-center">
                 <StoreIcon className="h-10 w-10 text-muted-foreground/50" />
                 <h2 className="mt-3 text-base font-semibold text-foreground">
-                  {t("plugin.emptyMarketTitle", "No store entries")}
+                  {t("plugin.emptyMarketTitle", "No plugins in the store yet")}
                 </h2>
                 <p className="mt-1 max-w-md text-sm text-muted-foreground">
                   {t(
                     "plugin.emptyMarketDesc",
-                    "Check the network connection or refresh the plugin store sources.",
+                    "Refresh to try again, or share your plugin to the community store.",
                   )}
                 </p>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  data-testid="plugin-store-empty-share-button"
+                  onClick={() => {
+                    setIsSharePickerOpen(true);
+                  }}
+                  className="mt-4 rounded-lg font-medium"
+                >
+                  <UploadCloudIcon aria-hidden="true" className="h-3.5 w-3.5" />
+                  <span>
+                    {t("communityShare.storeEntry.sharePlugin", {
+                      defaultValue: "Share my Plugin",
+                    })}
+                  </span>
+                </Button>
               </div>
             )}
           </div>
@@ -1059,7 +1136,7 @@ export function PluginManagerView({ model }: PluginManagerViewProps) {
         <ContextMenu
           x={contextMenu.x}
           y={contextMenu.y}
-          items={contextMenuItems}
+          items={enrichedContextMenuItems}
           onClose={() => setContextMenu(null)}
         />
       ) : null}
@@ -1150,6 +1227,29 @@ export function PluginManagerView({ model }: PluginManagerViewProps) {
           </div>
         </div>
       ) : null}
+      <LazyCommunityPackageShareWizard
+        isOpen={shareWizardPlugin !== null}
+        kind="plugin"
+        assetId={shareWizardPlugin?.id ?? null}
+        assetTitle={shareWizardPlugin?.title}
+        onClose={() => {
+          setShareWizardPlugin(null);
+        }}
+      />
+      <StoreShareLauncher
+        kind="plugin"
+        isPickerOpen={isSharePickerOpen}
+        pickerTitle={t("communityShare.picker.pluginTitle", {
+          defaultValue: "Select a Plugin to share",
+        })}
+        pickerEmptyText={t("communityShare.picker.pluginEmpty", {
+          defaultValue: "No local plugins found yet.",
+        })}
+        items={sharePickerItems}
+        onClosePicker={() => {
+          setIsSharePickerOpen(false);
+        }}
+      />
     </div>
   );
 }

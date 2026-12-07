@@ -1022,7 +1022,7 @@ describe("McpManager", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByRole("heading", { name: "Official Store" }),
+        screen.getByRole("heading", { name: "PromptHub Community Store" }),
       ).toBeInTheDocument();
       expect(screen.getByText("GitHub")).toBeInTheDocument();
     });
@@ -1064,9 +1064,9 @@ describe("McpManager", () => {
     });
 
     expect(
-      await screen.findByRole("heading", { name: "官方商店" }),
+      await screen.findByRole("heading", { name: "PromptHub 社区商店" }),
     ).toBeInTheDocument();
-    expect(screen.getByText(/精选 MCP 服务/)).toBeInTheDocument();
+    expect(screen.getByText(/社区共建的 MCP 目录/)).toBeInTheDocument();
   });
 
   it("keeps third-party MCP Store sources isolated from official entries", async () => {
@@ -1099,7 +1099,7 @@ describe("McpManager", () => {
       expect(screen.getByText("GitHub")).toBeInTheDocument();
     });
     expect(
-      screen.getByRole("heading", { name: "Official Store" }),
+      screen.getByRole("heading", { name: "PromptHub Community Store" }),
     ).toBeInTheDocument();
 
     act(() => {

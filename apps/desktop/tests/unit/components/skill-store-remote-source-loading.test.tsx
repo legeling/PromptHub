@@ -431,8 +431,12 @@ describe("SkillStore remote loading", () => {
       await renderWithI18n(<SkillStore />, { language: "zh" });
     });
 
-    expect(screen.getAllByText(/官方商店暂未开放/).length).toBeGreaterThan(0);
-    expect(screen.getAllByText(/Claude Code/).length).toBeGreaterThan(0);
+    expect(
+      screen.getAllByText(/社区商店里还没有 Skill/).length,
+    ).toBeGreaterThan(0);
+    expect(
+      screen.getByTestId("skill-store-empty-share-button"),
+    ).toBeInTheDocument();
     expect(screen.queryByText(/后端|backend/i)).not.toBeInTheDocument();
   });
 
@@ -475,7 +479,7 @@ describe("SkillStore remote loading", () => {
 
     expect(listFeed).not.toHaveBeenCalled();
     expect(
-      screen.getAllByText(/official store is not open yet/i).length,
+      screen.getAllByText(/No skills in the community store yet/i).length,
     ).toBeGreaterThan(0);
     expect(
       screen.queryByText(/Error invoking remote method/i),

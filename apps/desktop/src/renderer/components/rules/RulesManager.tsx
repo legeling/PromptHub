@@ -9,6 +9,7 @@ import {
   MinusIcon,
   PlusIcon,
   SaveIcon,
+  Share2Icon,
   SparklesIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -18,6 +19,9 @@ import { useToast } from "../ui/Toast";
 import { PlatformIcon } from "../ui/PlatformIcon";
 import { generateTextDiff } from "../skill/detail-utils";
 import { Button } from "../ui/Button";
+import { LazyCommunityShareModal } from "../community-share/LazyCommunityShareModals";
+import { CommunityShareStatusBadge } from "../community-share/CommunityShareStatusBadge";
+import { useCommunityShareRecord } from "../community-share/useCommunityShareState";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { Modal } from "../ui/Modal";
 import { RuleAiRewriteDialog } from "./RuleAiRewriteDialog";
@@ -55,6 +59,9 @@ export function RulesManager() {
 
   const [isAiDialogOpen, setIsAiDialogOpen] = useState(false);
   const [isHistoryDialogOpen, setIsHistoryDialogOpen] = useState(false);
+  const [isShareModalOpen, setIsShareModalOpen] = useState(false);
+  const { record: ruleShareRecord, status: ruleShareStatus } =
+    useCommunityShareRecord("rule", currentFile?.id);
   const [deleteConfirm, setDeleteConfirm] = useState<{
     ruleId: string;
     versionId: string;
@@ -77,6 +84,7 @@ export function RulesManager() {
   useEffect(() => {
     setIsAiDialogOpen(false);
     setIsHistoryDialogOpen(false);
+    setIsShareModalOpen(false);
     setConflictViewMode("diff");
   }, [currentFile?.id]);
 
@@ -240,6 +248,29 @@ export function RulesManager() {
                   </h3>
                 </div>
                 <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+                  <CommunityShareStatusBadge
+                    status={ruleShareStatus}
+                    version={ruleShareRecord?.version}
+                    onClick={() => {
+                      setIsShareModalOpen(true);
+                    }}
+                    testId="rules-detail-share-badge"
+                  />
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    data-testid="rules-detail-share-button"
+                    disabled={!currentFile}
+                    onClick={() => {
+                      setIsShareModalOpen(true);
+                    }}
+                    className="h-9 rounded-lg font-medium"
+                  >
+                    <Share2Icon aria-hidden="true" className="h-4 w-4" />
+                    <span>
+                      {t("communityShare.entryShort", { defaultValue: "Share" })}
+                    </span>
+                  </Button>
                   <button
                     type="button"
                     onClick={() => setIsAiDialogOpen(true)}
@@ -409,6 +440,15 @@ export function RulesManager() {
           </div>
         </div>
       </div>
+      <LazyCommunityShareModal
+        isOpen={isShareModalOpen}
+        kind="rule"
+        assetId={currentFile?.id ?? null}
+        assetTitle={currentFile?.name}
+        onClose={() => {
+          setIsShareModalOpen(false);
+        }}
+      />
       <RuleAiRewriteDialog
         isOpen={isAiDialogOpen}
         onClose={() => setIsAiDialogOpen(false)}

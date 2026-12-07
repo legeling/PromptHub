@@ -7,7 +7,10 @@ import {
   SearchIcon,
   Settings2Icon,
   RefreshCwIcon,
+  UploadCloudIcon,
 } from "lucide-react";
+import { Button } from "../ui/Button";
+import { StoreShareLauncher } from "../community-share/StoreShareLauncher";
 import { SkillStoreOverlays } from "./SkillStoreOverlays";
 import { SkillStoreFilterBar } from "./SkillStoreFilterBar";
 import {
@@ -93,6 +96,29 @@ export function SkillStore() {
   );
   const scanLocalPreview = useSkillStore((state) => state.scanLocalPreview);
   const skills = useSkillStore((state) => state.skills);
+  const danglingSkillIds = useSkillStore((state) => state.danglingSkillIds);
+  const [isSharePickerOpen, setIsSharePickerOpen] = useState(false);
+
+  const sharePickerItems = useMemo(
+    () =>
+      skills.map((skill) => {
+        const isDangling = danglingSkillIds.has(skill.id);
+        let disabledReason: string | undefined = undefined;
+        if (isDangling) {
+          disabledReason = t("communityShare.picker.skillDanglingDisabled", {
+            defaultValue: "Source files are missing and cannot be shared.",
+          });
+        }
+        return {
+          id: skill.id,
+          title: skill.name,
+          description: skill.description,
+          disabled: isDangling,
+          disabledReason,
+        };
+      }),
+    [danglingSkillIds, skills, t],
+  );
   const selectRegistrySkill = useSkillStore(
     (state) => state.selectRegistrySkill,
   );
@@ -1026,6 +1052,22 @@ export function SkillStore() {
         </div>
 
         <div className="flex items-center gap-2">
+          <Button
+            variant="secondary"
+            size="sm"
+            data-testid="skill-store-share-trigger"
+            onClick={() => {
+              setIsSharePickerOpen(true);
+            }}
+            className="rounded-lg font-medium"
+          >
+            <UploadCloudIcon aria-hidden="true" className="h-3.5 w-3.5" />
+            <span>
+              {t("communityShare.storeEntry.shareSkill", {
+                defaultValue: "Share my Skill",
+              })}
+            </span>
+          </Button>
           {sourceMeta.showCatalog && (
             <button
               type="button"
@@ -1238,6 +1280,9 @@ export function SkillStore() {
         <SkillStoreSourceOverview
           selectedStoreSourceId={selectedStoreSourceId}
           t={t}
+          onShareSkill={() => {
+            setIsSharePickerOpen(true);
+          }}
         />
 
         {(selectedStoreSourceId === "new-custom" || selectedCustomSource) && (
@@ -1356,6 +1401,20 @@ export function SkillStore() {
         )}
         onDetailInstallPendingChange={setInstallPending}
         onCloseDetail={() => selectRegistrySkill(null)}
+      />
+      <StoreShareLauncher
+        kind="skill"
+        isPickerOpen={isSharePickerOpen}
+        pickerTitle={t("communityShare.picker.skillTitle", {
+          defaultValue: "Select a Skill to share",
+        })}
+        pickerEmptyText={t("communityShare.picker.skillEmpty", {
+          defaultValue: "No local skills found yet.",
+        })}
+        items={sharePickerItems}
+        onClosePicker={() => {
+          setIsSharePickerOpen(false);
+        }}
       />
     </div>
   );

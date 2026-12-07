@@ -15,6 +15,7 @@ import {
   SearchIcon,
   ServerIcon,
   StoreIcon,
+  UploadCloudIcon,
 } from "lucide-react";
 import type { FormEvent, MutableRefObject, UIEvent } from "react";
 import type {
@@ -30,6 +31,8 @@ import {
   type McpAddressInstallCompleteOptions,
 } from "./McpAddressInstallCard";
 import { McpMarketDetailModal } from "./McpMarketDetailModal";
+import { Button } from "../ui/Button";
+import { StoreShareLauncher } from "../community-share/StoreShareLauncher";
 import {
   MarketTrustBadge,
   normalizeMcpTrustLevel,
@@ -145,8 +148,20 @@ export function McpMarketView({
     useState<McpMarketTemplate | null>(null);
   const [searchDraft, setSearchDraft] = useState(searchQuery);
   const [showUnreviewed, setShowUnreviewed] = useState(false);
+  const [isSharePickerOpen, setIsSharePickerOpen] = useState(false);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const shouldContinueLoadingRef = useRef(false);
+
+  const sharePickerItems = useMemo(
+    () =>
+      installedServers.map((server) => ({
+        id: server.id,
+        title: server.displayName || server.name,
+        description: server.description,
+        meta: server.transport,
+      })),
+    [installedServers],
+  );
 
   useEffect(() => {
     setSearchDraft(searchQuery);
@@ -465,6 +480,22 @@ export function McpMarketView({
               </button>
             ) : null}
           </form>
+          <Button
+            variant="secondary"
+            size="sm"
+            data-testid="mcp-store-share-trigger"
+            onClick={() => {
+              setIsSharePickerOpen(true);
+            }}
+            className="h-9 rounded-xl font-medium"
+          >
+            <UploadCloudIcon aria-hidden="true" className="h-4 w-4" />
+            <span>
+              {t("communityShare.storeEntry.shareMcp", {
+                defaultValue: "Share my MCP",
+              })}
+            </span>
+          </Button>
           <button
             type="button"
             onClick={onRefresh}
@@ -501,12 +532,28 @@ export function McpMarketView({
             </h3>
           </div>
         ) : visibleTemplates.length === 0 ? (
-          <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-border bg-muted/20 px-6 py-20 text-center text-muted-foreground">
+          <div className="flex flex-col items-center justify-center rounded-2xl border border-border bg-card px-6 py-20 text-center text-muted-foreground">
             <StoreIcon className="mb-4 h-12 w-12 opacity-25" />
             <h3 className="mb-2 text-lg font-semibold text-foreground">
               {t("mcp.emptyStore", "No MCP servers")}
             </h3>
             <p className="max-w-md text-sm">{emptyStoreHint}</p>
+            <Button
+              variant="primary"
+              size="sm"
+              data-testid="mcp-store-empty-share-button"
+              onClick={() => {
+                setIsSharePickerOpen(true);
+              }}
+              className="mt-4 rounded-lg font-medium"
+            >
+              <UploadCloudIcon aria-hidden="true" className="h-3.5 w-3.5" />
+              <span>
+                {t("communityShare.storeEntry.shareMcp", {
+                  defaultValue: "Share my MCP",
+                })}
+              </span>
+            </Button>
           </div>
         ) : (
           <div className="space-y-8">
@@ -592,6 +639,23 @@ export function McpMarketView({
           onClose={() => setSelectedTemplate(null)}
         />
       ) : null}
+      <StoreShareLauncher
+        kind="mcp"
+        isPickerOpen={isSharePickerOpen}
+        pickerTitle={t("communityShare.picker.mcpTitle", {
+          defaultValue: "Select an MCP server to share",
+        })}
+        pickerSubtitle={t("communityShare.picker.mcpSubtitle", {
+          defaultValue: "Secrets and tokens are automatically stripped before upload.",
+        })}
+        pickerEmptyText={t("communityShare.picker.mcpEmpty", {
+          defaultValue: "No local MCP servers found yet.",
+        })}
+        items={sharePickerItems}
+        onClosePicker={() => {
+          setIsSharePickerOpen(false);
+        }}
+      />
     </div>
   );
 }

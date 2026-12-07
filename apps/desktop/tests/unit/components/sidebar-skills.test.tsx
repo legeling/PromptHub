@@ -346,7 +346,7 @@ describe("Sidebar", () => {
     }
 
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: /My Skills/i })); });
-    fireEvent.click(screen.getByRole("button", { name: /Official Store/i }));
+    fireEvent.click(screen.getByRole("button", { name: /PromptHub Community Store/i }));
     expect(onSubmit).not.toHaveBeenCalled();
   });
 
@@ -795,7 +795,7 @@ describe("Sidebar", () => {
     });
 
     const officialButton = screen.getByRole("button", {
-      name: /Official Store/i,
+      name: /PromptHub Community Store/i,
     });
     expect(within(officialButton).getByText("0")).toBeInTheDocument();
     expect(
@@ -882,7 +882,7 @@ describe("Sidebar", () => {
     });
 
     const officialButton = screen.getByRole("button", {
-      name: /Official Store/i,
+      name: /PromptHub Community Store/i,
     });
     const clawHubButton = screen.getByRole("button", { name: /ClawHub/i });
     const teamStoreButton = screen.getByRole("button", { name: /Team Store/i });

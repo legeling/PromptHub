@@ -1082,6 +1082,7 @@ export function SkillFullDetailPage({
         onEdit={() => setIsEditModalOpen(true)}
         onOpenSnapshot={openSnapshotModal}
         onOpenVersionHistory={() => setIsVersionHistoryOpen(true)}
+        shareDisabled={danglingTargets.length > 0}
         onToggleFavorite={() => toggleFavorite(selectedSkill.id)}
       />
       <SkillDetailTabs

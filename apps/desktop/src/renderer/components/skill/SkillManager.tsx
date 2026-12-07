@@ -18,6 +18,7 @@ import {
   TrashIcon,
   StarIcon,
   SendIcon,
+  Share2Icon,
   Clock3Icon,
   TagsIcon,
   InboxIcon,
@@ -31,6 +32,7 @@ import {
   useSettingsStore,
 } from "../../stores/settings.store";
 import { SkillQuickInstall } from "./SkillQuickInstall";
+import { LazyCommunityPackageShareWizard } from "../community-share/LazyCommunityShareModals";
 import { ContextMenu, type ContextMenuItem } from "../ui/ContextMenu";
 import type { SelectOption } from "../ui/Select";
 import { Spinner } from "../ui/Spinner";
@@ -657,6 +659,7 @@ export function SkillManager() {
   );
   const localPathProbeCacheEpochRef = useRef(0);
   const [localPathProbeEpoch, setLocalPathProbeEpoch] = useState(0);
+  const [shareWizardSkill, setShareWizardSkill] = useState<Skill | null>(null);
   const visibleLocalPathGroups = useMemo(
     () => groupVisibleSkillsByLocalPath(visibleSkills),
     [visibleSkills],
@@ -1184,6 +1187,16 @@ export function SkillManager() {
         icon: <TagsIcon className="w-4 h-4" />,
         onClick: () => openSingleSkillTagDialog(skill),
       },
+      {
+        label: t("communityShare.entryButton", {
+          defaultValue: "Share to Community Store",
+        }),
+        icon: <Share2Icon className="w-4 h-4" />,
+        disabled: danglingSkillIds.has(skill.id),
+        onClick: () => {
+          setShareWizardSkill(skill);
+        },
+      },
       ...(runtimeCapabilities.skillPlatformIntegration
         ? [
             {
@@ -1382,6 +1395,15 @@ export function SkillManager() {
           />
         </Suspense>
       )}
+      <LazyCommunityPackageShareWizard
+        isOpen={shareWizardSkill !== null}
+        kind="skill"
+        assetId={shareWizardSkill?.id ?? null}
+        assetTitle={shareWizardSkill?.name}
+        onClose={() => {
+          setShareWizardSkill(null);
+        }}
+      />
       <SkillDeleteConfirmDialog
         confirmation={deleteConfirm}
         copyHelpId={deleteCopyInstallationsHelpId}

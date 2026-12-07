@@ -1,5 +1,5 @@
+import { useState } from "react";
 import {
-  CheckIcon,
   EditIcon,
   Share2Icon,
   StarIcon,
@@ -9,6 +9,9 @@ import {
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { usePromptStore } from "../../stores/prompt.store";
+import { LazyCommunityShareModal } from "../community-share/LazyCommunityShareModals";
+import { CommunityShareStatusBadge } from "../community-share/CommunityShareStatusBadge";
+import { useCommunityShareRecord } from "../community-share/useCommunityShareState";
 import { PromptDescriptionInput } from "../prompt/PromptDescriptionInput";
 import { PromptQuickRewriteTrigger } from "../prompt/PromptQuickRewriteTrigger";
 import { usePromptWorkspaceDetailContext } from "./PromptWorkspaceDetailContext";
@@ -100,26 +103,42 @@ function PromptDetailUtilityActions() {
   const { t } = useTranslation();
   const detail = usePromptWorkspaceDetailContext();
   const prompt = detail.selectedPrompt!;
+  const [isShareOpen, setIsShareOpen] = useState(false);
+  const { record: shareRecord, status: shareStatus } = useCommunityShareRecord(
+    "prompt",
+    prompt.id,
+  );
+  const shareLabel = t("communityShare.entryButton", {
+    defaultValue: "Share to Community Store",
+  });
+
   return (
     <>
+      <CommunityShareStatusBadge
+        status={shareStatus}
+        version={shareRecord?.version}
+        onClick={() => {
+          setIsShareOpen(true);
+        }}
+        testId="prompt-detail-share-badge"
+      />
       <PromptQuickRewriteTrigger
         onClick={() => detail.setQuickRewritePrompt(prompt)}
         className="inline-flex h-8 w-8 items-center justify-center rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 text-muted-foreground hover:bg-accent hover:text-primary transition-all duration-base active:scale-press-in"
       />
       <button
         type="button"
-        onClick={() => detail.handleSharePrompt(prompt)}
-        className={`inline-flex h-8 w-8 items-center justify-center rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 transition-all duration-base ${detail.shared ? "text-green-500 bg-green-500/10" : "text-muted-foreground hover:bg-accent hover:text-foreground"} active:scale-press-in`}
-        aria-label={t("prompt.shareJSON", "分享为 JSON")}
-        title={t("prompt.shareJSON", "分享为 JSON")}
+        data-testid="prompt-detail-share-button"
+        onClick={() => {
+          setIsShareOpen(true);
+        }}
+        className="inline-flex h-8 w-8 items-center justify-center rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 text-muted-foreground hover:bg-accent hover:text-foreground transition-all duration-base active:scale-press-in"
+        aria-label={shareLabel}
+        title={shareLabel}
       >
-        {detail.shared ? (
-          <CheckIcon aria-hidden="true" className="w-4 h-4" />
-        ) : (
-          <Share2Icon aria-hidden="true" className="w-4 h-4" />
-        )}
+        <Share2Icon aria-hidden="true" className="w-4 h-4" />
       </button>
-      {!detail.isDetailInlineEditing ? (
+      {!detail.isDetailInlineEditing && (
         <button
           type="button"
           onClick={() => detail.setEditingPrompt(prompt)}
@@ -129,7 +148,16 @@ function PromptDetailUtilityActions() {
         >
           <EditIcon aria-hidden="true" className="w-4 h-4" />
         </button>
-      ) : null}
+      )}
+      <LazyCommunityShareModal
+        isOpen={isShareOpen}
+        kind="prompt"
+        assetId={prompt.id}
+        assetTitle={prompt.title}
+        onClose={() => {
+          setIsShareOpen(false);
+        }}
+      />
     </>
   );
 }

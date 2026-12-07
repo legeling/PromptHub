@@ -14,9 +14,9 @@ interface SourceCopy {
 const REMOTE_SOURCE_COPY: Record<string, SourceCopy> = {
   community: {
     titleKey: "skill.communityStore",
-    title: "Community Store",
+    title: "skills.sh",
     hintKey: "skill.communityStoreHint",
-    hint: "This area will aggregate third-party community skill sources. The entry is ready for connecting a community registry next.",
+    hint: "Public community skill directory from skills.sh.",
   },
   "claude-code": {
     titleKey: "skill.claudeCodeStore",
@@ -115,10 +115,10 @@ export function resolveSkillStoreSourceMeta(
     };
   }
   return {
-    title: options.t("skill.officialStore", "Official Store"),
+    title: options.t("skill.officialStore", "PromptHub Community Store"),
     hint: options.t(
       "skill.officialStoreComingSoonHint",
-      "The official store is not open yet. You can import skills from Claude Code, OpenAI Codex, or a custom store for now.",
+      "Browse curated and GitHub-submitted skills, or share your own with the community.",
     ),
     count: 0,
     countLabel: `0 ${options.t("skill.skillsCount", "skills")}`,

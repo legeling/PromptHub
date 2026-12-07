@@ -1,3 +1,4 @@
+import { useState } from "react";
 import {
   AlertTriangleIcon,
   ArrowLeftIcon,
@@ -11,6 +12,7 @@ import {
   Loader2Icon,
   RefreshCwIcon,
   SaveIcon,
+  Share2Icon,
   ShieldAlertIcon,
   ShieldCheckIcon,
   ShieldIcon,
@@ -18,6 +20,7 @@ import {
   TrashIcon,
 } from "lucide-react";
 import { PlatformIcon } from "../ui/PlatformIcon";
+import { LazyCommunityPackageShareWizard } from "../community-share/LazyCommunityShareModals";
 import { UnsavedChangesDialog } from "../ui/UnsavedChangesDialog";
 import { Modal, Textarea } from "../ui";
 import { getSkillSafetyLevelLabel } from "../skill/safety-i18n";
@@ -46,6 +49,7 @@ export function PluginFullDetailView({
 }: {
   model: PluginFullDetailViewModel;
 }) {
+  const [isShareWizardOpen, setIsShareWizardOpen] = useState(false);
   const {
     t,
     agentActions,
@@ -309,6 +313,22 @@ export function PluginFullDetailView({
                     aria-hidden="true"
                     className={`h-4 w-4 ${plugin.isFavorite ? "fill-current" : ""}`}
                   />
+                </button>
+                <button
+                  type="button"
+                  data-testid="plugin-detail-share-button"
+                  onClick={() => {
+                    setIsShareWizardOpen(true);
+                  }}
+                  className="rounded-full p-2.5 text-muted-foreground transition-all hover:bg-primary/10 hover:text-primary active:scale-press-in"
+                  aria-label={t("communityShare.entryButton", {
+                    defaultValue: "Share to Community Store",
+                  })}
+                  title={t("communityShare.entryButton", {
+                    defaultValue: "Share to Community Store",
+                  })}
+                >
+                  <Share2Icon aria-hidden="true" className="h-4 w-4" />
                 </button>
                 <button
                   type="button"
@@ -662,6 +682,15 @@ export function PluginFullDetailView({
           </div>
         </div>
       </Modal>
+      <LazyCommunityPackageShareWizard
+        isOpen={isShareWizardOpen}
+        kind="plugin"
+        assetId={plugin.id}
+        assetTitle={plugin.displayName || plugin.name}
+        onClose={() => {
+          setIsShareWizardOpen(false);
+        }}
+      />
     </div>
   );
 }

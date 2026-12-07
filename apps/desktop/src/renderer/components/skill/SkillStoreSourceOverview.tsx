@@ -1,9 +1,12 @@
 import type { TFunction } from "i18next";
-import { BoxesIcon, GlobeIcon, StoreIcon } from "lucide-react";
+import { BoxesIcon, GlobeIcon, StoreIcon, UploadCloudIcon } from "lucide-react";
+
+import { Button } from "../ui/Button";
 
 interface SkillStoreSourceOverviewProps {
   selectedStoreSourceId: string;
   t: TFunction;
+  onShareSkill?: () => void;
 }
 
 interface SourceOverview {
@@ -74,7 +77,7 @@ function getCommunityOverview(t: TFunction): SourceOverview {
   return {
     description: t(
       "skill.communityStoreHint",
-      "This area will aggregate third-party community skill sources. The entry is ready for connecting a community registry next.",
+      "Public community skill directory from skills.sh.",
     ),
     examples: <>https://skills.sh/</>,
     formats: (
@@ -89,7 +92,7 @@ function getCommunityOverview(t: TFunction): SourceOverview {
     ),
     headerClassName: "mb-3",
     icon: BoxesIcon,
-    title: t("skill.communityStore", "Community Store"),
+    title: t("skill.communityStore", "skills.sh"),
   };
 }
 
@@ -150,19 +153,42 @@ const SOURCE_OVERVIEW_BUILDERS: Record<
   "prompthub-cloud": getPromptHubCloudOverview,
 };
 
-function OfficialStoreEmptyState({ t }: { t: TFunction }) {
+function CommunityStoreEmptyState({
+  t,
+  onShareSkill,
+}: {
+  t: TFunction;
+  onShareSkill?: () => void;
+}) {
   return (
-    <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-border bg-muted/20 px-6 py-20 text-center text-muted-foreground">
-      <StoreIcon className="mb-4 h-12 w-12 opacity-25" />
+    <div
+      data-testid="skill-community-store-empty"
+      className="flex flex-col items-center justify-center rounded-2xl border border-border bg-card px-6 py-20 text-center text-muted-foreground"
+    >
+      <StoreIcon className="mb-4 h-12 w-12 opacity-25" aria-hidden="true" />
       <h3 className="mb-1 text-lg font-semibold text-foreground">
-        {t("skill.officialStoreComingSoon", "Official store coming soon")}
+        {t("skill.officialStoreComingSoon", "No skills in the community store yet")}
       </h3>
       <p className="max-w-md text-sm leading-6 opacity-80">
         {t(
           "skill.officialStoreComingSoonHint",
-          "The official store is not open yet. You can import skills from Claude Code, OpenAI Codex, or a custom store for now.",
+          "Browse curated and GitHub-submitted skills, or share your own with the community.",
         )}
       </p>
+      {onShareSkill && (
+        <Button
+          variant="primary"
+          size="sm"
+          data-testid="skill-store-empty-share-button"
+          onClick={onShareSkill}
+          className="mt-4 rounded-lg font-medium"
+        >
+          <UploadCloudIcon aria-hidden="true" className="h-3.5 w-3.5" />
+          <span>
+            {t("communityShare.storeEntry.shareSkill", "Share my Skill")}
+          </span>
+        </Button>
+      )}
     </div>
   );
 }
@@ -211,9 +237,14 @@ function SourceOverviewPanel({
 export function SkillStoreSourceOverview({
   selectedStoreSourceId,
   t,
+  onShareSkill,
 }: SkillStoreSourceOverviewProps) {
-  if (selectedStoreSourceId === "official")
-    return <OfficialStoreEmptyState t={t} />;
+  if (selectedStoreSourceId === "official") {
+    return <CommunityStoreEmptyState t={t} onShareSkill={onShareSkill} />;
+  }
   const overview = SOURCE_OVERVIEW_BUILDERS[selectedStoreSourceId]?.(t);
-  return overview ? <SourceOverviewPanel overview={overview} t={t} /> : null;
+  if (!overview) {
+    return null;
+  }
+  return <SourceOverviewPanel overview={overview} t={t} />;
 }

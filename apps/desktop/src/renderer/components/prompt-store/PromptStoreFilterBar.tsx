@@ -6,6 +6,7 @@ import {
   MessageSquareTextIcon,
   RefreshCwIcon,
   SearchIcon,
+  UploadCloudIcon,
   VideoIcon,
   WifiOffIcon,
   XIcon,
@@ -45,6 +46,7 @@ export interface PromptStoreFilterBarProps {
   onSearchSubmit: () => void;
   onRefresh: () => void;
   onCycleMirrorMode: () => void;
+  onSharePrompt?: () => void;
 }
 
 /**
@@ -107,6 +109,7 @@ export function PromptStoreFilterBar({
   onSearchSubmit,
   onRefresh,
   onCycleMirrorMode,
+  onSharePrompt,
 }: PromptStoreFilterBarProps): JSX.Element {
   const { t } = useTranslation();
 
@@ -152,7 +155,7 @@ export function PromptStoreFilterBar({
         <div className={styles.titleGroup}>
           <div className={styles.titleRow}>
             <h2 className={styles.title}>
-              {t("promptStore.title", { defaultValue: "Prompt Store" })}
+              {t("promptStore.title", { defaultValue: "PromptHub Community Store" })}
             </h2>
             <span className={styles.countPill}>{totalCount}</span>
           </div>
@@ -165,6 +168,23 @@ export function PromptStoreFilterBar({
         </div>
 
         <div className={styles.headerActions}>
+          {onSharePrompt && (
+            <Button
+              variant="secondary"
+              size="sm"
+              data-testid="prompt-store-share-trigger"
+              onClick={onSharePrompt}
+              className="rounded-lg font-medium"
+            >
+              <UploadCloudIcon aria-hidden="true" className="h-3.5 w-3.5" />
+              <span>
+                {t("communityShare.storeEntry.sharePrompt", {
+                  defaultValue: "Share my Prompt",
+                })}
+              </span>
+            </Button>
+          )}
+
           <Button
             variant="secondary"
             size="sm"

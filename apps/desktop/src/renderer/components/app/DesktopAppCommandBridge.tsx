@@ -1,8 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { openNotificationTarget } from "./application-notification-feedback";
-import type { AgentAssetCommand, AppCommand } from "@prompthub/shared/types";
+import type {
+  AgentAssetCommand,
+  AppCommand,
+  CommunityShareDeepLinkEvent,
+} from "@prompthub/shared/types";
 
 import { AgentDeepLinkImportDialog } from "../agent/AgentDeepLinkImportDialog";
+import { LazyCommunityShareImportDialog } from "../community-share/LazyCommunityShareModals";
 import { useAgentStore } from "../../stores/agent.store";
 import { useUIStore, type AppModule } from "../../stores/ui.store";
 import {
@@ -48,6 +53,8 @@ export function DesktopAppCommandBridge({
     AppCommand,
     { type: "agent:import-provider" | "agent:import-error" }
   > | null>(null);
+  const [pendingShareDeepLink, setPendingShareDeepLink] =
+    useState<CommunityShareDeepLinkEvent | null>(null);
   const [readyWorkflows, setReadyWorkflows] = useState<Set<"mcp" | "plugin">>(
     () => new Set(),
   );
@@ -102,6 +109,21 @@ export function DesktopAppCommandBridge({
   }, [handleCommand]);
 
   useEffect(() => {
+    const subscribe = window.api?.communityShare?.onShareDeepLink;
+    if (typeof subscribe !== "function") {
+      return;
+    }
+    const unsubscribe = subscribe((event) => {
+      setPendingShareDeepLink(event);
+    });
+    return () => {
+      if (typeof unsubscribe === "function") {
+        unsubscribe();
+      }
+    };
+  }, []);
+
+  useEffect(() => {
     const handleReady = (event: Event) => {
       const { asset, ready } = (
         event as CustomEvent<AssetWorkflowReadyEventDetail>
@@ -146,9 +168,17 @@ export function DesktopAppCommandBridge({
   }, [appModule, currentPage, pendingWorkflow, readyWorkflows]);
 
   return (
-    <AgentDeepLinkImportDialog
-      command={pendingAgentDeepLink}
-      onClose={() => setPendingAgentDeepLink(null)}
-    />
+    <>
+      <AgentDeepLinkImportDialog
+        command={pendingAgentDeepLink}
+        onClose={() => setPendingAgentDeepLink(null)}
+      />
+      <LazyCommunityShareImportDialog
+        event={pendingShareDeepLink}
+        onClose={() => {
+          setPendingShareDeepLink(null);
+        }}
+      />
+    </>
   );
 }

@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   ArrowLeftIcon,
@@ -7,6 +8,7 @@ import {
   Loader2Icon,
   PencilIcon,
   SaveIcon,
+  Share2Icon,
   StarIcon,
   TrashIcon,
   GlobeIcon,
@@ -15,6 +17,7 @@ import type { Skill } from "@prompthub/shared/types";
 import { AgentSkillDetailActions } from "./AgentSkillDetailActions";
 import { SkillIcon } from "./SkillIcon";
 import { PlatformIcon } from "../ui/PlatformIcon";
+import { LazyCommunityPackageShareWizard } from "../community-share/LazyCommunityShareModals";
 import type {
   SkillAgentDetailActions,
   SkillAgentDetailContext,
@@ -48,6 +51,7 @@ interface SkillDetailHeaderProps {
   onEdit: () => void;
   onOpenSnapshot: () => void;
   onOpenVersionHistory: () => void;
+  shareDisabled?: boolean;
   onToggleFavorite: () => void;
 }
 
@@ -69,9 +73,18 @@ export function SkillDetailHeader({
   onEdit,
   onOpenSnapshot,
   onOpenVersionHistory,
+  shareDisabled,
   onToggleFavorite,
 }: SkillDetailHeaderProps) {
   const { t } = useTranslation();
+  const [isShareWizardOpen, setIsShareWizardOpen] = useState(false);
+
+  let shareDisabledReason: string | undefined = undefined;
+  if (shareDisabled) {
+    shareDisabledReason = t("communityShare.picker.skillDanglingDisabled", {
+      defaultValue: "Source files are missing and cannot be shared.",
+    });
+  }
   return (
     <div className="flex items-center justify-between px-6 py-4 border-b border-border sticky top-0 app-wallpaper-panel-strong z-10">
       <div className="flex items-center gap-4">
@@ -161,10 +174,24 @@ export function SkillDetailHeader({
             onEdit={onEdit}
             onOpenSnapshot={onOpenSnapshot}
             onOpenVersionHistory={onOpenVersionHistory}
+            onShare={() => {
+              setIsShareWizardOpen(true);
+            }}
+            shareDisabled={shareDisabled}
+            shareDisabledReason={shareDisabledReason}
             onToggleFavorite={onToggleFavorite}
           />
         ) : null}
       </div>
+      <LazyCommunityPackageShareWizard
+        isOpen={isShareWizardOpen}
+        kind="skill"
+        assetId={selectedSkill.id}
+        assetTitle={selectedSkill.name}
+        onClose={() => {
+          setIsShareWizardOpen(false);
+        }}
+      />
     </div>
   );
 }
@@ -253,6 +280,9 @@ function ManagedSkillHeaderActions({
   onEdit,
   onOpenSnapshot,
   onOpenVersionHistory,
+  onShare,
+  shareDisabled,
+  shareDisabledReason,
   onToggleFavorite,
 }: Pick<
   SkillDetailHeaderProps,
@@ -264,8 +294,12 @@ function ManagedSkillHeaderActions({
   | "onEdit"
   | "onOpenSnapshot"
   | "onOpenVersionHistory"
+  | "shareDisabled"
   | "onToggleFavorite"
->) {
+> & {
+  onShare: () => void;
+  shareDisabledReason?: string;
+}) {
   const { t } = useTranslation();
   return (
     <>
@@ -314,6 +348,22 @@ function ManagedSkillHeaderActions({
         onClick={onOpenVersionHistory}
         icon={<HistoryIcon className="w-5 h-5" aria-hidden="true" />}
       />
+      {onShare && (
+        <IconAction
+          label={t("communityShare.entryButton", {
+            defaultValue: "Share to Community Store",
+          })}
+          title={
+            shareDisabledReason ||
+            t("communityShare.entryButton", {
+              defaultValue: "Share to Community Store",
+            })
+          }
+          disabled={shareDisabled}
+          onClick={onShare}
+          icon={<Share2Icon className="w-5 h-5" aria-hidden="true" />}
+        />
+      )}
       <IconAction
         label={t("skill.edit", "Edit Skill")}
         onClick={onEdit}

@@ -35,7 +35,7 @@ describe("skill store view model", () => {
         ...base,
         selectedStoreSourceId: "community",
       }),
-    ).toMatchObject({ title: "Community Store", showCatalog: true });
+    ).toMatchObject({ title: "skills.sh", showCatalog: true });
     expect(
       resolveSkillStoreSourceMeta({
         ...base,
@@ -61,6 +61,10 @@ describe("skill store view model", () => {
         ...base,
         selectedStoreSourceId: "official",
       }),
-    ).toMatchObject({ title: "Official Store", count: 0, showCatalog: false });
+    ).toMatchObject({
+      title: "PromptHub Community Store",
+      count: 0,
+      showCatalog: false,
+    });
   });
 });

@@ -10,8 +10,9 @@ function getPluginSourceLabel(
 ) {
   if (source.id === "openai-curated")
     return t("plugin.sources.codexOfficial", "Codex Plugin Store");
-  if (source.id === "prompthub-official")
-    return t("plugin.sources.promptHubOfficial", "Official Store");
+  if (source.id === "prompthub-official") {
+    return t("plugin.sources.promptHubOfficial", "PromptHub Community Store");
+  }
   return source.displayName;
 }
 
@@ -46,7 +47,7 @@ function SidebarPluginNavigation({
         <div className="h-px app-wallpaper-panel-strong-border/50 my-2" />
         <SidebarNavigationItem
           icon={<StoreIcon className="w-5 h-5" />}
-          label={controller.t("plugin.pluginStore", "Plugins Store")}
+          label={controller.t("plugin.pluginStore", "Plugin Store")}
           active={controller.pluginSelectedTab === "market"}
           collapsed={controller.isCollapsed}
           onClick={controller.handlePluginStoreNavClick}

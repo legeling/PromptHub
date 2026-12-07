@@ -386,7 +386,7 @@ export function getMarketSourceLabel(
     return t("plugin.sources.codexOfficial", "Codex Official Store");
   }
   if (sourceId === "prompthub-official") {
-    return t("plugin.sources.promptHubOfficial", "Official Store");
+    return t("plugin.sources.promptHubOfficial", "PromptHub Community Store");
   }
   return displayName;
 }

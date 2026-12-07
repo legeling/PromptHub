@@ -12,7 +12,7 @@ export function getMcpMarketSourceLabel(
   t: TFunction,
 ): string {
   if (source?.id === OFFICIAL_MCP_SOURCE_ID) {
-    return t("mcp.officialMcpStore", "Official Store");
+    return t("mcp.officialMcpStore", "PromptHub Community Store");
   }
   return source?.label ?? t("mcp.mcpStore", "MCP Store");
 }
@@ -24,7 +24,7 @@ export function getMcpMarketSourceDescription(
   if (source?.id === OFFICIAL_MCP_SOURCE_ID) {
     return t(
       "mcp.officialMcpStoreDesc",
-      "PromptHub-maintained MCP catalog for official, curated server listings.",
+      "Community-maintained MCP catalog with curated servers and shared sanitized configs.",
     );
   }
   if (source?.id === "modelcontextprotocol") {

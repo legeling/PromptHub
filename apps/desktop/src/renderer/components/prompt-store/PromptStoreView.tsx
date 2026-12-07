@@ -1,15 +1,18 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import {
   AlertCircleIcon,
   Loader2Icon,
   RefreshCwIcon,
   StoreIcon,
+  UploadCloudIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import type { PromptStoreEntrySummary } from "@prompthub/shared/types";
 
+import { usePromptStore } from "../../stores/prompt.store";
+import { StoreShareLauncher } from "../community-share/StoreShareLauncher";
 import { Button } from "../ui/Button";
 import {
   MarketUnreviewedBanner,
@@ -62,6 +65,19 @@ function partitionStoreItems(
 export function PromptStoreView(): JSX.Element {
   const { t } = useTranslation();
   const controller = usePromptStoreController();
+  const localPrompts = usePromptStore((state) => state.prompts);
+  const [isSharePickerOpen, setIsSharePickerOpen] = useState(false);
+
+  const sharePickerItems = useMemo(
+    () =>
+      localPrompts.map((prompt) => ({
+        id: prompt.id,
+        title: prompt.title,
+        description: prompt.description ?? undefined,
+        meta: prompt.promptType ?? "text",
+      })),
+    [localPrompts],
+  );
 
   const { trustedItems, unreviewedItems } = useMemo(
     () => partitionStoreItems(controller.items),
@@ -138,21 +154,39 @@ export function PromptStoreView(): JSX.Element {
           </Button>
         )}
         {!controller.hasActiveFilters && (
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => {
-              void controller.refreshCatalog();
-            }}
-            className="mt-2 rounded-lg font-medium"
-          >
-            <RefreshCwIcon aria-hidden="true" className="h-3.5 w-3.5" />
-            <span>
-              {t("promptStore.refresh", {
-                defaultValue: "Refresh",
-              })}
-            </span>
-          </Button>
+          <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                void controller.refreshCatalog();
+              }}
+              className="rounded-lg font-medium"
+            >
+              <RefreshCwIcon aria-hidden="true" className="h-3.5 w-3.5" />
+              <span>
+                {t("promptStore.refresh", {
+                  defaultValue: "Refresh",
+                })}
+              </span>
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              data-testid="prompt-store-empty-share-button"
+              onClick={() => {
+                setIsSharePickerOpen(true);
+              }}
+              className="rounded-lg font-medium"
+            >
+              <UploadCloudIcon aria-hidden="true" className="h-3.5 w-3.5" />
+              <span>
+                {t("communityShare.storeEntry.sharePrompt", {
+                  defaultValue: "Share my Prompt",
+                })}
+              </span>
+            </Button>
+          </div>
         )}
       </div>
     );
@@ -261,6 +295,9 @@ export function PromptStoreView(): JSX.Element {
         onCycleMirrorMode={() => {
           void controller.cycleMirrorMode();
         }}
+        onSharePrompt={() => {
+          setIsSharePickerOpen(true);
+        }}
       />
 
       <div className={styles.scrollArea}>{mainContent}</div>
@@ -279,6 +316,20 @@ export function PromptStoreView(): JSX.Element {
         onClose={controller.closeEntryDetail}
         onCollect={controller.collectSelectedEntry}
         onOpenInLibrary={controller.openCollectedPromptInLibrary}
+      />
+      <StoreShareLauncher
+        kind="prompt"
+        isPickerOpen={isSharePickerOpen}
+        pickerTitle={t("communityShare.picker.promptTitle", {
+          defaultValue: "Select a Prompt to share",
+        })}
+        pickerEmptyText={t("communityShare.picker.promptEmpty", {
+          defaultValue: "No local prompts found yet.",
+        })}
+        items={sharePickerItems}
+        onClosePicker={() => {
+          setIsSharePickerOpen(false);
+        }}
       />
     </div>
   );
