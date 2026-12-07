@@ -12,6 +12,7 @@ import {
   inspectPackageDirectoryForShare,
   parseGitHubRepoForShare,
 } from "../src/community-share";
+import { scanPackageDirectoryFiles } from "../src/community-share/package-share-scanner";
 import { createMarketEdgeWorker } from "../../../services/market-edge/src/worker";
 import type {
   D1DatabaseLike,
@@ -474,5 +475,55 @@ describe("community-share core services", () => {
     });
     expect(hardlinkInspection.blocked).toBe(true);
     expect(hardlinkInspection.blockingReasons.join(" ")).toContain("硬链接");
+
+    // Patch 2: PUT and DELETE management requests explicitly pass redirect: "error"
+    const redirectChecks: Array<{ method?: string; redirect?: RequestRedirect }> = [];
+    const redirectClient = createCommunityShareClient({
+      resolveEdgeBaseUrl: () => "https://origin-a.example.com",
+      localStore: store,
+      fetchFn: async (_input, init) => {
+        redirectChecks.push({ method: init?.method, redirect: init?.redirect });
+        return new Response(
+          JSON.stringify({
+            version: 2,
+            shareUrl: "https://origin-a.example.com/s/rule/ab23cd45ef67",
+            deepLinkUrl: "prompthub://share/rule/ab23cd45ef67",
+            updatedAt: "2026-12-07T00:00:00.000Z",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      },
+    });
+    await redirectClient.updateShare({
+      shareId: "ab23cd45ef67",
+      kind: "rule",
+      assetId: "r1",
+      title: "Updated",
+      description: "",
+      author: "alice",
+      license: "MIT",
+      visibility: "public",
+      payload: { kind: "rule", content: "# Updated", tags: [] },
+      redactions: [],
+    });
+    await redirectClient.unpublishShare("ab23cd45ef67");
+    expect(redirectChecks).toEqual([
+      { method: "PUT", redirect: "error" },
+      { method: "DELETE", redirect: "error" },
+    ]);
+
+    // Patch 3: Oversized file is blocked at lstat time before readFileSync is called
+    const oversizedDir = path.join(tempRoot, "oversized-pkg");
+    fs.mkdirSync(oversizedDir, { recursive: true });
+    const bigFile = path.join(oversizedDir, "big.bin");
+    fs.writeFileSync(bigFile, Buffer.alloc(2048, 0x41));
+    const readSpy = vi.spyOn(fs, "readFileSync");
+    const scanResult = scanPackageDirectoryFiles(oversizedDir, 1024);
+    expect(scanResult.sizeLimitExceeded).toBe(true);
+    expect(scanResult.files).toHaveLength(0);
+    expect(
+      readSpy.mock.calls.some((call) => String(call[0]) === bigFile),
+    ).toBe(false);
+    readSpy.mockRestore();
   });
 });

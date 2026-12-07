@@ -297,10 +297,8 @@ export function createCommunityShareClient(
         `${endpoint.baseUrl}/v1/community/shares/${input.kind}/${input.shareId}`,
         {
           method: "PUT",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${authContext.token}`,
-          },
+          redirect: "error",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${authContext.token}` },
           body: JSON.stringify(requestBody),
         },
       );
@@ -366,10 +364,7 @@ export function createCommunityShareClient(
 
       const response = await requestWithTimeout(
         `${endpoint.baseUrl}/v1/community/shares/${record.kind}/${shareId}`,
-        {
-          method: "DELETE",
-          headers: { Authorization: `Bearer ${authContext.token}` },
-        },
+        { method: "DELETE", redirect: "error", headers: { Authorization: `Bearer ${authContext.token}` } },
       );
       if (!response.ok && response.status !== 404) {
         throw new Error(await readRemoteErrorMessage(response));

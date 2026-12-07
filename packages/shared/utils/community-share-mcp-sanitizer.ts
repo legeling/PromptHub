@@ -54,6 +54,9 @@ function redactInlineHeaderArg(
   inputSpecs: CommunityShareMcpInputSpec[],
   redactions: CommunityShareMcpRedaction[],
 ): string | null {
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(headerExpr.trim())) {
+    return null;
+  }
   const colonIdx = headerExpr.indexOf(":");
   if (colonIdx <= 0) {
     return null;
@@ -177,7 +180,13 @@ function sanitizeMcpArgs(
       continue;
     }
 
-    // 3) 单 token 等号赋值：--api-key=secret / KEY=secret
+    // 3) 单 token URI 参数（http/https/ws/wss）：优先按 URL 规则脱敏，防止含 `:` / `=` 的合法 URL 被误判为请求头或键值标志
+    if (/^(?:https?|wss?):\/\//i.test(arg)) {
+      result.push(sanitizeMcpUrl(arg, inputSpecs, redactions));
+      continue;
+    }
+
+    // 4) 单 token 等号赋值：--api-key=secret / KEY=secret
     const eqIndex = arg.indexOf("=");
     if (eqIndex > 0) {
       const leftPart = arg.slice(0, eqIndex);
@@ -212,16 +221,10 @@ function sanitizeMcpArgs(
       }
     }
 
-    // 4) 单 token 独立请求头："Authorization: Bearer xxx"
+    // 5) 单 token 独立请求头："Authorization: Bearer xxx"
     const inlineHeader = redactInlineHeaderArg(arg, inputSpecs, redactions);
     if (inlineHeader !== null) {
       result.push(inlineHeader);
-      continue;
-    }
-
-    // 5) 单 token URL 参数中的凭据
-    if (/^https?:\/\//i.test(arg)) {
-      result.push(sanitizeMcpUrl(arg, inputSpecs, redactions));
       continue;
     }
 

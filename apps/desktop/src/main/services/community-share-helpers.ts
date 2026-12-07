@@ -294,38 +294,52 @@ export async function downloadVerifiedRemoteImages(
   }
   const targetDir = path.resolve(imagesDir);
   fs.mkdirSync(targetDir, { recursive: true });
-  for (const item of preview.media.slice(0, COMMUNITY_SHARE_LIMITS.MAX_IMAGE_COUNT)) {
-    const safeUrl = resolveSameOriginMediaUrl(item.url, expectedBaseUrl);
-    const response = await fetchFn(safeUrl, {
-      method: "GET",
-      redirect: "error",
-    });
-    if (response.status >= 300 && response.status < 400) {
-      throw new Error(`Refusing redirect while downloading share media ${item.filename}`);
-    }
-    if (!response.ok) {
-      throw new Error(
-        `Failed to download share media ${item.filename}: HTTP ${response.status}`,
+  const writtenPaths: string[] = [];
+  try {
+    for (const item of preview.media.slice(0, COMMUNITY_SHARE_LIMITS.MAX_IMAGE_COUNT)) {
+      const safeUrl = resolveSameOriginMediaUrl(item.url, expectedBaseUrl);
+      const response = await fetchFn(safeUrl, {
+        method: "GET",
+        redirect: "error",
+      });
+      if (response.status >= 300 && response.status < 400) {
+        throw new Error(`Refusing redirect while downloading share media ${item.filename}`);
+      }
+      if (!response.ok) {
+        throw new Error(
+          `Failed to download share media ${item.filename}: HTTP ${response.status}`,
+        );
+      }
+      const bytes = await readResponseBytesWithCap(
+        response,
+        COMMUNITY_SHARE_LIMITS.MAX_IMAGE_BYTES,
+        item.filename,
       );
+      const validationErr = validateCommunityShareImageBytes(bytes, item.mimeType);
+      if (validationErr !== null) {
+        throw new Error(
+          `Downloaded media ${item.filename} failed validation: ${validationErr}`,
+        );
+      }
+      const actualSha = crypto.createHash("sha256").update(bytes).digest("hex");
+      if (actualSha !== item.sha256.toLowerCase()) {
+        throw new Error(`SHA-256 mismatch for share media ${item.filename}`);
+      }
+      const localSafeName = `share-img-${crypto.randomUUID()}${extensionForMime(item.mimeType)}`;
+      const localFullPath = path.join(targetDir, localSafeName);
+      fs.writeFileSync(localFullPath, bytes);
+      writtenPaths.push(localFullPath);
+      savedNames.push(localSafeName);
     }
-    const bytes = await readResponseBytesWithCap(
-      response,
-      COMMUNITY_SHARE_LIMITS.MAX_IMAGE_BYTES,
-      item.filename,
-    );
-    const validationErr = validateCommunityShareImageBytes(bytes, item.mimeType);
-    if (validationErr !== null) {
-      throw new Error(
-        `Downloaded media ${item.filename} failed validation: ${validationErr}`,
-      );
+    return savedNames;
+  } catch (error) {
+    for (const writtenPath of writtenPaths) {
+      try {
+        fs.unlinkSync(writtenPath);
+      } catch {
+        // 清理临时落盘图片失败不覆盖原始错误
+      }
     }
-    const actualSha = crypto.createHash("sha256").update(bytes).digest("hex");
-    if (actualSha !== item.sha256.toLowerCase()) {
-      throw new Error(`SHA-256 mismatch for share media ${item.filename}`);
-    }
-    const localSafeName = `share-img-${crypto.randomUUID()}${extensionForMime(item.mimeType)}`;
-    fs.writeFileSync(path.join(targetDir, localSafeName), bytes);
-    savedNames.push(localSafeName);
+    throw error;
   }
-  return savedNames;
 }

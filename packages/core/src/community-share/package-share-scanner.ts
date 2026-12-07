@@ -29,6 +29,9 @@ export interface CollectedPackageFile {
   bytes: Uint8Array;
 }
 
+/** 轨道 A 包扫描允许的默认体积硬上限（50 MiB），在 `lstat` 阶段即拦防 OOM。 */
+export const MAX_PACKAGE_SCAN_BYTES = 50 * 1024 * 1024;
+
 /** 轨道 A 包目录递归扫描汇总。 */
 export interface PackageDirectoryScanResult {
   files: CollectedPackageFile[];
@@ -36,6 +39,7 @@ export interface PackageDirectoryScanResult {
   hardlinkPaths: string[];
   forbiddenSecretFiles: string[];
   totalBytes: number;
+  sizeLimitExceeded: boolean;
 }
 
 /**
@@ -150,6 +154,7 @@ export function parseGitHubRepoForShare(
  */
 export function scanPackageDirectoryFiles(
   packageDir: string,
+  maxTotalBytes: number = MAX_PACKAGE_SCAN_BYTES,
 ): PackageDirectoryScanResult {
   const root = path.resolve(packageDir);
   const rootStat = fs.lstatSync(root);
@@ -169,10 +174,17 @@ export function scanPackageDirectoryFiles(
   const hardlinkPaths: string[] = [];
   const forbiddenSecretFiles: string[] = [];
   let totalBytes = 0;
+  let sizeLimitExceeded = false;
 
   const walk = (currentDir: string): void => {
+    if (sizeLimitExceeded) {
+      return;
+    }
     const entries = fs.readdirSync(currentDir, { withFileTypes: true });
     for (const entry of entries) {
+      if (sizeLimitExceeded) {
+        return;
+      }
       if (IGNORED_DIRECTORY_NAMES.has(entry.name)) {
         continue;
       }
@@ -207,6 +219,11 @@ export function scanPackageDirectoryFiles(
       if (stat.isDirectory()) {
         walk(absolutePath);
       } else if (stat.isFile()) {
+        if (stat.size > maxTotalBytes || totalBytes + stat.size > maxTotalBytes) {
+          totalBytes += stat.size;
+          sizeLimitExceeded = true;
+          return;
+        }
         const bytes = new Uint8Array(fs.readFileSync(absolutePath));
         files.push({
           relativePath: relativePosix,
@@ -220,7 +237,14 @@ export function scanPackageDirectoryFiles(
 
   walk(root);
   files.sort((left, right) => left.relativePath.localeCompare(right.relativePath));
-  return { files, symlinkPaths, hardlinkPaths, forbiddenSecretFiles, totalBytes };
+  return {
+    files,
+    symlinkPaths,
+    hardlinkPaths,
+    forbiddenSecretFiles,
+    totalBytes,
+    sizeLimitExceeded,
+  };
 }
 
 /**

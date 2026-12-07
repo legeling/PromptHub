@@ -76,8 +76,19 @@ async function resolveSafeRuleImportTarget(
       );
     }
     if (deps.readRule !== undefined) {
+      let existingContent: { name: string; content: string; exists?: boolean } | null = null;
       try {
-        const existingContent = await deps.readRule(explicitTarget);
+        existingContent = await deps.readRule(explicitTarget);
+      } catch (error) {
+        let code = "";
+        if (error instanceof Error && "code" in error) {
+          code = String((error as NodeJS.ErrnoException).code);
+        }
+        if (code !== "ENOENT") {
+          throw error;
+        }
+      }
+      if (existingContent !== null) {
         const alreadyPopulated =
           existingContent.exists === true ||
           existingContent.content.trim().length > 0;
@@ -85,13 +96,6 @@ async function resolveSafeRuleImportTarget(
           throw new Error(
             `Refusing to overwrite existing rule '${explicitTarget}' in save-as-new mode; choose an empty target or omit ruleTargetId to create a new copy`,
           );
-        }
-      } catch (error) {
-        if (
-          error instanceof Error &&
-          error.message.startsWith("Refusing to overwrite existing rule")
-        ) {
-          throw error;
         }
       }
     }

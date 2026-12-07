@@ -126,7 +126,8 @@ function inspectPackageWithVerifiedBytes(
     hardlinkPaths,
     forbiddenSecretFiles,
     totalBytes,
-  } = scanPackageDirectoryFiles(root);
+    sizeLimitExceeded,
+  } = scanPackageDirectoryFiles(root, MAX_PACKAGE_ERROR_BYTES);
   const checks: PackageShareCheckItem[] = [];
 
   checks.push(checkPackageManifest(input.kind, root, files));
@@ -178,20 +179,20 @@ function inspectPackageWithVerifiedBytes(
     });
   }
 
-  if (files.length === 0) {
+  if (sizeLimitExceeded || totalBytes > MAX_PACKAGE_ERROR_BYTES) {
+    checks.push({
+      id: "size",
+      title: "体积与文件清单校验",
+      status: "error",
+      message: `包总大小超过 50MB 上限（已累计 ${totalBytes} 字节，已提前阻断读取）`,
+      suggestion: "请使用 .prompthubignore 排除大体积构建产物或媒体素材",
+    });
+  } else if (files.length === 0) {
     checks.push({
       id: "size",
       title: "体积与文件清单校验",
       status: "error",
       message: "包目录中未发现可打包的有效文件",
-    });
-  } else if (totalBytes > MAX_PACKAGE_ERROR_BYTES) {
-    checks.push({
-      id: "size",
-      title: "体积与文件清单校验",
-      status: "error",
-      message: `包总大小超过 50MB 上限（共 ${files.length} 个文件，${totalBytes} 字节）`,
-      suggestion: "请使用 .prompthubignore 排除大体积构建产物或媒体素材",
     });
   } else if (totalBytes > MAX_PACKAGE_WARN_BYTES) {
     checks.push({

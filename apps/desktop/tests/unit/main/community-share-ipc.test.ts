@@ -520,5 +520,89 @@ describe("communityShare 9-method IPC contract", () => {
     expect(savedRules.get("project:shared-rules-copy")).toBe(
       "# New Version Content",
     );
+
+    // Patch 4: readRule IO error in save-as-new propagates and never overwrites
+    const ioSaveSpy = vi.fn();
+    await expect(
+      executeImportCommunityShare(
+        {
+          client: fakeClient,
+          localStore,
+          promptDB,
+          mcpLibrary,
+          readRule: async () => {
+            const err = new Error("Permission denied") as NodeJS.ErrnoException;
+            err.code = "EACCES";
+            throw err;
+          },
+          saveRule: ioSaveSpy,
+          createDistinctRule: async () => "project:unused",
+          resolveImagesDir: () => path.join(tempRoot, "images"),
+          resolveEdgeBaseUrl: () => "https://market.example.com",
+          fetchFn: fetch,
+        },
+        {
+          kind: "rule",
+          shareId: "ab23cd45ef67",
+          mode: "save-as-new",
+          ruleTargetId: "project:another-rule",
+        },
+      ),
+    ).rejects.toThrow(/Permission denied/i);
+    expect(ioSaveSpy).not.toHaveBeenCalled();
+
+    // Patch 5: Multi-image download failure cleans up already-written temp files
+    const rollbackImagesDir = path.join(tempRoot, "images-rollback");
+    let downloadCall = 0;
+    await expect(
+      downloadVerifiedRemoteImages(
+        {
+          shareId: "ab23cd45ef67",
+          kind: "prompt",
+          version: 1,
+          title: "Multi Img",
+          description: "",
+          author: "alice",
+          license: "MIT",
+          visibility: "public",
+          trust: "unreviewed",
+          shareUrl: "https://market.example.com/s/prompt/ab23cd45ef67",
+          deepLinkUrl: "prompthub://share/prompt/ab23cd45ef67",
+          payload: { kind: "prompt", promptType: "image", content: "hi", tags: [] },
+          media: [
+            {
+              filename: "image-1.png",
+              mimeType: "image/png",
+              sha256: pngSha,
+              sizeBytes: pngBytes.byteLength,
+              url: "https://market.example.com/v1/community/shares/media/ab23cd45ef67/v1/image-1.png",
+            },
+            {
+              filename: "image-2.png",
+              mimeType: "image/png",
+              sha256: pngSha,
+              sizeBytes: pngBytes.byteLength,
+              url: "https://market.example.com/v1/community/shares/media/ab23cd45ef67/v1/image-2.png",
+            },
+          ],
+          uses: 0,
+          likes: 0,
+          createdAt: "2026-12-07T00:00:00.000Z",
+          updatedAt: "2026-12-07T00:00:00.000Z",
+          safetyIssues: [],
+          blocked: false,
+        },
+        rollbackImagesDir,
+        async () => {
+          downloadCall += 1;
+          if (downloadCall === 1) {
+            return new Response(pngBytes, { status: 200 });
+          }
+          return new Response("server error", { status: 500 });
+        },
+        "https://market.example.com",
+      ),
+    ).rejects.toThrow(/HTTP 500/i);
+    expect(fs.readdirSync(rollbackImagesDir)).toEqual([]);
   });
 });

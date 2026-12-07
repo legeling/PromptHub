@@ -239,4 +239,31 @@ describe("community-share-sanitizer", () => {
     assert.equal(codes.has("MCP_UNREDACTED_HEADER_VALUE"), true);
     assert.equal(codes.has("AD_LINK_IN_METADATA"), true);
   });
+
+  it("preserves clean http/https/ws/wss URI args instead of misparsing them as Header: Value", () => {
+    const sanitized = sanitizeMcpServerForShare({
+      name: "uri-args-mcp",
+      transport: "stdio",
+      command: "npx",
+      args: [
+        "-y",
+        "mcp-remote",
+        "https://api.example.com/mcp",
+        "wss://stream.example.com/ws?mode=fast",
+        "https://user:secretpass@api.example.com/sse?token=real_tok_999",
+      ],
+    });
+    assert.equal(sanitized.issues.length, 0);
+    assert.deepEqual(sanitized.payload.args, [
+      "-y",
+      "mcp-remote",
+      "https://api.example.com/mcp",
+      "wss://stream.example.com/ws?mode=fast",
+      "https://api.example.com/sse?token=${TOKEN}",
+    ]);
+    assert.equal(
+      sanitized.redactions.some((item) => item.target === "arg"),
+      false,
+    );
+  });
 });
