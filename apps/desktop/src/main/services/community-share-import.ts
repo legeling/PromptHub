@@ -24,9 +24,98 @@ export interface ImportCommunityShareDeps {
   localStore: CommunityShareLocalStore;
   promptDB: PromptDB;
   mcpLibrary: CoreMcpLibraryService;
+  readRule?: (
+    ruleId: RuleFileId,
+  ) => Promise<{ name: string; content: string; exists?: boolean }>;
   saveRule: (ruleId: RuleFileId, content: string) => Promise<unknown>;
+  createDistinctRule?: (preferredBaseName: string) => Promise<RuleFileId>;
   resolveImagesDir: () => string;
+  resolveEdgeBaseUrl: () => string;
   fetchFn: typeof fetch;
+}
+
+/**
+ * 解析并安全确定 Rules 导入目标 ID：
+ * - `update` 模式允许更新显式指定或上次导入的 `RuleFileId`；
+ * - `save-as-new` 模式**绝不**静默回退覆盖 `existingImport.assetId` 或已有非空规则：
+ *   - 若未提供 `ruleTargetId`，自动创建不冲突的新名称副本规则（`-copy` / `-2`）；
+ *   - 若显式提供的目标与原导入规则相同或已有非空内容，直接报错要求显式区分目标。
+ *
+ * @param deps - 导入依赖
+ * @param request - 原始导入请求
+ * @param mode - 导入模式
+ * @param title - 分享标题（用于自动生成不冲突副本名称）
+ * @param existingAssetId - 本地已记录的原导入规则 ID（如有）
+ * @returns 安全可写入的 `RuleFileId`
+ * @throws {Error} 当目标非法或 `save-as-new` 存在覆盖冲突时抛出异常
+ */
+async function resolveSafeRuleImportTarget(
+  deps: ImportCommunityShareDeps,
+  request: ImportCommunityShareRequest,
+  mode: ImportCommunityShareMode,
+  title: string,
+  existingAssetId: string | undefined,
+): Promise<RuleFileId> {
+  const explicitTarget = request.ruleTargetId ?? request.targetAssetId;
+
+  if (mode === "save-as-new") {
+    if (explicitTarget === undefined) {
+      if (deps.createDistinctRule !== undefined) {
+        return deps.createDistinctRule(title);
+      }
+      throw new Error(
+        "save-as-new requires a distinct ruleTargetId or automatic rule creation support",
+      );
+    }
+    if (!isRuleFileId(explicitTarget)) {
+      throw new Error(`Invalid ruleTargetId: ${explicitTarget}`);
+    }
+    if (existingAssetId !== undefined && explicitTarget === existingAssetId) {
+      throw new Error(
+        "Refusing to overwrite previously imported rule in save-as-new mode; omit ruleTargetId to create a copy or choose a different ruleTargetId",
+      );
+    }
+    if (deps.readRule !== undefined) {
+      try {
+        const existingContent = await deps.readRule(explicitTarget);
+        const alreadyPopulated =
+          existingContent.exists === true ||
+          existingContent.content.trim().length > 0;
+        if (alreadyPopulated) {
+          throw new Error(
+            `Refusing to overwrite existing rule '${explicitTarget}' in save-as-new mode; choose an empty target or omit ruleTargetId to create a new copy`,
+          );
+        }
+      } catch (error) {
+        if (
+          error instanceof Error &&
+          error.message.startsWith("Refusing to overwrite existing rule")
+        ) {
+          throw error;
+        }
+      }
+    }
+    return explicitTarget;
+  }
+
+  if (mode === "update") {
+    const updateTarget = explicitTarget ?? existingAssetId;
+    if (!updateTarget || !isRuleFileId(updateTarget)) {
+      throw new Error("Valid ruleTargetId is required when updating a rule");
+    }
+    return updateTarget;
+  }
+
+  if (explicitTarget !== undefined) {
+    if (!isRuleFileId(explicitTarget)) {
+      throw new Error(`Invalid ruleTargetId: ${explicitTarget}`);
+    }
+    return explicitTarget;
+  }
+  if (deps.createDistinctRule !== undefined) {
+    return deps.createDistinctRule(title);
+  }
+  throw new Error("Valid ruleTargetId is required to import community Rules");
 }
 
 /**
@@ -67,6 +156,7 @@ export async function executeImportCommunityShare(
       preview,
       deps.resolveImagesDir(),
       deps.fetchFn,
+      deps.resolveEdgeBaseUrl(),
     );
     let optionalImages: string[] | undefined;
     if (savedMediaFiles.length > 0) {
@@ -117,13 +207,13 @@ export async function executeImportCommunityShare(
       importedAssetId = created.id;
     }
   } else if (preview.payload.kind === "rule") {
-    const targetRuleId =
-      request.ruleTargetId ??
-      request.targetAssetId ??
-      preview.existingImport?.assetId;
-    if (!targetRuleId || !isRuleFileId(targetRuleId)) {
-      throw new Error("Valid ruleTargetId is required to import community Rules");
-    }
+    const targetRuleId = await resolveSafeRuleImportTarget(
+      deps,
+      request,
+      mode,
+      preview.title,
+      preview.existingImport?.assetId,
+    );
     await deps.saveRule(targetRuleId, preview.payload.content);
     importedAssetId = targetRuleId;
   } else {

@@ -22,19 +22,38 @@ const FORBIDDEN_SECRET_FILENAME_PATTERNS: readonly RegExp[] = [
   /^(?:credentials|secrets)\.json$/i,
 ];
 
-/** 轨道 A 包目录扫描收集到的单个常规文件。 */
+/** 轨道 A 包目录单次读取后的内存文件快照（消除预检与打包间的 TOCTOU）。 */
 export interface CollectedPackageFile {
   relativePath: string;
-  absolutePath: string;
   sizeBytes: number;
+  bytes: Uint8Array;
 }
 
 /** 轨道 A 包目录递归扫描汇总。 */
 export interface PackageDirectoryScanResult {
   files: CollectedPackageFile[];
   symlinkPaths: string[];
+  hardlinkPaths: string[];
   forbiddenSecretFiles: string[];
   totalBytes: number;
+}
+
+/**
+ * 判断内存字节缓冲区是否属于可扫描的纯文本文件（扫描前 8KB 不含 NUL 字节即视为文本，
+ * 覆盖无扩展名脚本与任意体积文本文件，防止大文件或无后缀文件绕过秘密扫描）。
+ *
+ * @param bytes - 文件原始字节
+ * @returns 是否应按 UTF-8 文本执行安全扫描
+ * @throws {Error} 本函数不主动抛出异常
+ */
+export function isTextBufferForSecurityScan(bytes: Uint8Array): boolean {
+  const sampleLimit = Math.min(bytes.byteLength, 8192);
+  for (let index = 0; index < sampleLimit; index += 1) {
+    if (bytes[index] === 0x00) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**
@@ -122,11 +141,12 @@ export function parseGitHubRepoForShare(
 }
 
 /**
- * 递归扫描包目录，拒绝任何符号链接与目录越界，标记禁止包含的密钥文件名，并遵守 `.prompthubignore` 忽略规则。
+ * 递归扫描包目录并一次性读入所有常规文件字节到内存：
+ * 拒绝符号链接、硬链接（`nlink > 1`）与目录越界，标记禁止包含的密钥文件名，并遵守 `.prompthubignore`。
  *
  * @param packageDir - 包根目录绝对路径
- * @returns 合规文件列表、符号链接错误列表、敏感文件名列表与总字节数
- * @throws {Error} 当目录不存在或非目录时抛出异常
+ * @returns 已加载字节集的文件列表、符号链接/硬链接/敏感文件列表与总字节数
+ * @throws {Error} 当目录不存在或非普通目录时抛出异常
  */
 export function scanPackageDirectoryFiles(
   packageDir: string,
@@ -146,6 +166,7 @@ export function scanPackageDirectoryFiles(
 
   const files: CollectedPackageFile[] = [];
   const symlinkPaths: string[] = [];
+  const hardlinkPaths: string[] = [];
   const forbiddenSecretFiles: string[] = [];
   let totalBytes = 0;
 
@@ -170,6 +191,10 @@ export function scanPackageDirectoryFiles(
         continue;
       }
       if (stat.isFile()) {
+        if (stat.nlink > 1) {
+          hardlinkPaths.push(relativePosix);
+          continue;
+        }
         for (const forbiddenPattern of FORBIDDEN_SECRET_FILENAME_PATTERNS) {
           if (forbiddenPattern.test(entry.name)) {
             forbiddenSecretFiles.push(relativePosix);
@@ -182,27 +207,28 @@ export function scanPackageDirectoryFiles(
       if (stat.isDirectory()) {
         walk(absolutePath);
       } else if (stat.isFile()) {
+        const bytes = new Uint8Array(fs.readFileSync(absolutePath));
         files.push({
           relativePath: relativePosix,
-          absolutePath,
-          sizeBytes: stat.size,
+          sizeBytes: bytes.byteLength,
+          bytes,
         });
-        totalBytes += stat.size;
+        totalBytes += bytes.byteLength;
       }
     }
   };
 
   walk(root);
   files.sort((left, right) => left.relativePath.localeCompare(right.relativePath));
-  return { files, symlinkPaths, forbiddenSecretFiles, totalBytes };
+  return { files, symlinkPaths, hardlinkPaths, forbiddenSecretFiles, totalBytes };
 }
 
 /**
- * 校验 Skill 或 Plugin 包清单是否符合社区规范。
+ * 基于已读入内存的文件字节校验 Skill 或 Plugin 包清单是否符合社区规范。
  *
  * @param kind - `skill` 或 `plugin`
  * @param root - 包根目录
- * @param files - 已收集文件列表
+ * @param files - 已加载字节的文件列表
  * @returns 单项预检结果
  * @throws {Error} 本函数不主动抛出异常
  */
@@ -222,7 +248,7 @@ export function checkPackageManifest(
         suggestion: "请在 Skill 根目录补充包含 YAML frontmatter 的 SKILL.md",
       };
     }
-    const content = fs.readFileSync(skillMd.absolutePath, "utf8");
+    const content = Buffer.from(skillMd.bytes).toString("utf8");
     const hasFrontmatter =
       content.startsWith("---\n") || content.startsWith("---\r\n");
     if (!hasFrontmatter || !/\bname\s*:/i.test(content)) {
@@ -266,7 +292,7 @@ export function checkPackageManifest(
   }
   try {
     const parsed = JSON.parse(
-      fs.readFileSync(foundManifest.absolutePath, "utf8"),
+      Buffer.from(foundManifest.bytes).toString("utf8"),
     ) as Record<string, unknown>;
     if (
       typeof parsed !== "object" ||

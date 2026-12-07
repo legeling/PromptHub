@@ -68,7 +68,8 @@ export async function ensureCommunityShareSchema(
 }
 
 /**
- * 按每小时固定窗口检查并递增匿名来源哈希的请求频次。
+ * 使用单条原子 UPSERT (`ON CONFLICT ... DO UPDATE ... RETURNING count`) 按每小时固定窗口递增并校验频控，
+ * 消除并发读-改-写竞争条件。
  *
  * @param db - D1 数据库绑定实例
  * @param scope - 频控作用域（如 `publish` 或 `interact`）
@@ -76,7 +77,7 @@ export async function ensureCommunityShareSchema(
  * @param nowMs - 当前毫秒时间戳
  * @param maxPerHour - 每小时允许的最大请求次数
  * @returns 是否允许放行（超过上限时返回 `false`）
- * @throws {Error} 当 D1 读写失败时抛出异常
+ * @throws {Error} 当 D1 原子写入失败时抛出异常
  */
 export async function checkAndIncrementHourlyRateLimit(
   db: D1DatabaseLike,
@@ -86,37 +87,20 @@ export async function checkAndIncrementHourlyRateLimit(
   maxPerHour: number,
 ): Promise<boolean> {
   const hourBucket = Math.floor(nowMs / 3_600_000);
-  const existing = await db
+  const row = await db
     .prepare(
-      "SELECT count FROM community_rate_limits WHERE scope = ? AND who_hash = ? AND hour_bucket = ?",
+      `INSERT INTO community_rate_limits (scope, who_hash, hour_bucket, count)
+       VALUES (?, ?, ?, 1)
+       ON CONFLICT(scope, who_hash, hour_bucket)
+       DO UPDATE SET count = count + 1
+       RETURNING count`,
     )
     .bind(scope, whoHash, hourBucket)
     .first<{ count: number }>();
 
-  let currentCount = 0;
-  if (existing !== null && typeof existing.count === "number") {
-    currentCount = existing.count;
+  let nextCount = maxPerHour + 1;
+  if (row !== null && typeof row.count === "number") {
+    nextCount = row.count;
   }
-
-  if (currentCount >= maxPerHour) {
-    return false;
-  }
-
-  if (existing === null) {
-    await db
-      .prepare(
-        "INSERT INTO community_rate_limits (scope, who_hash, hour_bucket, count) VALUES (?, ?, ?, 1)",
-      )
-      .bind(scope, whoHash, hourBucket)
-      .run();
-  } else {
-    await db
-      .prepare(
-        "UPDATE community_rate_limits SET count = count + 1 WHERE scope = ? AND who_hash = ? AND hour_bucket = ?",
-      )
-      .bind(scope, whoHash, hourBucket)
-      .run();
-  }
-
-  return true;
+  return nextCount <= maxPerHour;
 }

@@ -41,6 +41,9 @@ export interface CommunityShareLocalStore {
     assetId: string,
   ) => CommunityShareLocalRecord | null;
   getManagementToken: (shareId: string) => string | null;
+  getManagementAuthContext: (
+    shareId: string,
+  ) => { token: string; serviceOrigin?: string } | null;
   upsertAuthoredRecord: (
     record: CommunityShareLocalRecord,
     token: string,
@@ -201,6 +204,26 @@ export function createCommunityShareLocalStore(
         return null;
       }
       return found.token;
+    },
+
+    getManagementAuthContext: (shareId: string) => {
+      const store = readStoreFile(resolveFilePath());
+      const found = store.authored.find((item) => item.shareId === shareId);
+      if (found === undefined || found.token.trim().length === 0) {
+        return null;
+      }
+      let serviceOrigin = found.serviceOrigin;
+      if (serviceOrigin === undefined && typeof found.shareUrl === "string") {
+        try {
+          serviceOrigin = new URL(found.shareUrl).origin;
+        } catch {
+          serviceOrigin = undefined;
+        }
+      }
+      return {
+        token: found.token,
+        serviceOrigin,
+      };
     },
 
     upsertAuthoredRecord: (

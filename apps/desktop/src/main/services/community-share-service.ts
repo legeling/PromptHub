@@ -52,7 +52,12 @@ import {
 import { executeImportCommunityShare } from "./community-share-import";
 import { createDesktopMcpLibraryService } from "./desktop-mcp-library";
 import { fetchWithNetworkProxy } from "./network-proxy";
-import { readRuleContent, saveRuleContent } from "./rules-workspace";
+import {
+  createProjectRule,
+  listRuleDescriptors,
+  readRuleContent,
+  saveRuleContent,
+} from "./rules-workspace";
 
 const DEFAULT_LICENSE: CommunityShareLicense = "CC-BY-4.0";
 const DEFAULT_VISIBILITY: CommunityShareVisibility = "public";
@@ -66,8 +71,11 @@ export interface CommunityShareDesktopServiceDeps {
   localStore?: CommunityShareLocalStore;
   client?: CommunityShareClient;
   resolveEdgeBaseUrl?: () => string;
-  readRule?: (ruleId: RuleFileId) => Promise<{ name: string; content: string }>;
+  readRule?: (
+    ruleId: RuleFileId,
+  ) => Promise<{ name: string; content: string; exists?: boolean }>;
   saveRule?: (ruleId: RuleFileId, content: string) => Promise<unknown>;
+  createDistinctRule?: (preferredBaseName: string) => Promise<RuleFileId>;
   resolveImagesDir?: () => string;
   resolveDownloadsDir?: () => string;
   fetchFn?: typeof fetch;
@@ -124,6 +132,25 @@ export function createCommunityShareDesktopService(
   const fetchFn = deps.fetchFn ?? fetchWithNetworkProxy;
   const readRule = deps.readRule ?? readRuleContent;
   const saveRule = deps.saveRule ?? saveRuleContent;
+  const createDistinctRule =
+    deps.createDistinctRule ??
+    (async (preferredBaseName: string): Promise<RuleFileId> => {
+      const existingDescriptors = await listRuleDescriptors();
+      const existingNames = new Set(
+        existingDescriptors.map((item) => item.name.trim().toLowerCase()),
+      );
+      const baseSlug = sanitizeArchiveSlug(preferredBaseName);
+      let candidateName = `${baseSlug}-copy`;
+      let suffix = 2;
+      while (existingNames.has(candidateName.toLowerCase())) {
+        candidateName = `${baseSlug}-${suffix}`;
+        suffix += 1;
+      }
+      const importRoot = path.join(getUserDataPath(), "data", "rule-files", "community-imports", candidateName);
+      fs.mkdirSync(importRoot, { recursive: true });
+      const created = await createProjectRule({ name: candidateName, rootPath: importRoot });
+      return created.id;
+    });
   const resolveImagesDir = deps.resolveImagesDir ?? getImagesDir;
   const resolveDownloadsDir =
     deps.resolveDownloadsDir ?? (() => path.join(getUserDataPath(), "exports"));
@@ -451,8 +478,11 @@ export function createCommunityShareDesktopService(
           localStore,
           promptDB: deps.promptDB,
           mcpLibrary,
+          readRule,
           saveRule,
+          createDistinctRule,
           resolveImagesDir,
+          resolveEdgeBaseUrl,
           fetchFn,
         },
         request,

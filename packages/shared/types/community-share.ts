@@ -174,6 +174,7 @@ export interface CommunityShareLocalRecord {
   license: CommunityShareLicense;
   shareUrl: string;
   deepLinkUrl: string;
+  serviceOrigin?: string;
   contentDigest: string;
   createdAt: string;
   updatedAt: string;

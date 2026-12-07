@@ -651,6 +651,18 @@ function createWindowApiDefaults() {
         },
       }),
     },
+    communityShare: {
+      listLocalRecords: vi.fn().mockResolvedValue([]),
+      prepareShare: vi.fn(),
+      publishShare: vi.fn(),
+      updateShare: vi.fn(),
+      unpublishShare: vi.fn().mockResolvedValue(undefined),
+      inspectPackageForShare: vi.fn(),
+      exportSubmissionBundle: vi.fn(),
+      fetchSharePreview: vi.fn(),
+      importShare: vi.fn(),
+      onShareDeepLink: vi.fn(() => vi.fn()),
+    },
   } satisfies Window["api"];
 }
 

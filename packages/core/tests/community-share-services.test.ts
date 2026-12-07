@@ -331,5 +331,148 @@ describe("community-share core services", () => {
     expect(rateLimited.items).toHaveLength(1);
     expect(rateLimited.rateLimitResetAt).toBeDefined();
     expect(rateLimited.error).toContain("rate limit");
+
+    // P2 ③: Tampered disk cache trust is forced back to unreviewed
+    const cacheFile = path.join(tempRoot, "cache", "community-github-topic-skill.json");
+    const rawCache = JSON.parse(fs.readFileSync(cacheFile, "utf8")) as {
+      fetchedAtMs: number;
+      items: Array<Record<string, unknown>>;
+    };
+    rawCache.items[0].trust = "curated";
+    fs.writeFileSync(cacheFile, JSON.stringify(rawCache), "utf8");
+
+    const freshService = createGitHubTopicDiscoveryService({
+      cacheDir: path.join(tempRoot, "cache"),
+      ttlMs: 600_000,
+      nowMs: () => rawCache.fetchedAtMs + 1_000,
+      fetchFn: fetchSpy as unknown as typeof fetch,
+    });
+    const fromTamperedDisk = await freshService.discover("skill");
+    expect(fromTamperedDisk.items[0].trust).toBe("unreviewed");
+
+    // P2 ③: HTTP 200 response missing items array is treated as malformed and preserves cache
+    fetchSpy.mockResolvedValueOnce(
+      new Response(JSON.stringify({ total_count: 1 }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    const malformed = await freshService.discover("skill", { forceRefresh: true });
+    expect(malformed.stale).toBe(true);
+    expect(malformed.error).toContain("Malformed");
+    expect(malformed.items).toHaveLength(1);
+  });
+
+  it("enforces HTTPS transport, binds management token to serviceOrigin, verifies remote identity, and blocks hardlinks and extensionless secrets", async () => {
+    const store = createCommunityShareLocalStore({
+      secretsDir: path.join(tempRoot, "secrets"),
+    });
+
+    // P1 ④: Reject non-loopback plain HTTP
+    const insecureClient = createCommunityShareClient({
+      resolveEdgeBaseUrl: () => "http://evil-remote.example.com",
+      localStore: store,
+      fetchFn: async () => new Response("{}", { status: 200 }),
+    });
+    await expect(
+      insecureClient.fetchSharePreview("prompt", "ab23cd45ef67"),
+    ).rejects.toThrow(/HTTPS/i);
+
+    // P1 ④: Reject sending management token when serviceOrigin changes
+    store.upsertAuthoredRecord(
+      {
+        shareId: "ab23cd45ef67",
+        kind: "rule",
+        assetId: "r1",
+        version: 1,
+        visibility: "public",
+        title: "Origin Bound",
+        author: "alice",
+        license: "MIT",
+        shareUrl: "https://origin-a.example.com/s/rule/ab23cd45ef67",
+        deepLinkUrl: "prompthub://share/rule/ab23cd45ef67",
+        serviceOrigin: "https://origin-a.example.com",
+        contentDigest: "a".repeat(64),
+        createdAt: "2026-12-07T00:00:00.000Z",
+        updatedAt: "2026-12-07T00:00:00.000Z",
+      },
+      "origin-bound-token",
+    );
+    const fetchSpy = vi.fn(async () => new Response("{}", { status: 200 }));
+    const switchedOriginClient = createCommunityShareClient({
+      resolveEdgeBaseUrl: () => "https://origin-b.example.com",
+      localStore: store,
+      fetchFn: fetchSpy as unknown as typeof fetch,
+    });
+    await expect(
+      switchedOriginClient.unpublishShare("ab23cd45ef67"),
+    ).rejects.toThrow(/mismatched service origin/i);
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // P1 ⑧: Reject mismatched remote shareId/kind on preview
+    const spoofedClient = createCommunityShareClient({
+      resolveEdgeBaseUrl: () => "https://origin-a.example.com",
+      localStore: store,
+      fetchFn: async () =>
+        new Response(
+          JSON.stringify({
+            shareId: "zzzz22223333",
+            kind: "rule",
+            version: 1,
+            title: "Spoofed",
+            description: "",
+            author: "mallory",
+            license: "MIT",
+            visibility: "public",
+            trust: "unreviewed",
+            shareUrl: "https://origin-a.example.com/s/rule/zzzz22223333",
+            deepLinkUrl: "prompthub://share/rule/zzzz22223333",
+            payload: { kind: "rule", content: "hi", tags: [] },
+            media: [],
+            uses: 0,
+            likes: 0,
+            createdAt: "2026-12-07T00:00:00.000Z",
+            updatedAt: "2026-12-07T00:00:00.000Z",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+    });
+    await expect(
+      spoofedClient.fetchSharePreview("rule", "ab23cd45ef67"),
+    ).rejects.toThrow(/identity mismatch/i);
+
+    // P1 ⑤: Extensionless file secret & hardlink file both blocked
+    const skillDir = path.join(tempRoot, "toctou-skill");
+    fs.mkdirSync(skillDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(skillDir, "SKILL.md"),
+      "---\nname: toctou-skill\ndescription: Test\n---\n# Body\n",
+    );
+    const secretVal = ["sk", "proj", "abcdef1234567890abcdef"].join("-");
+    fs.writeFileSync(
+      path.join(skillDir, "Makefile"),
+      `deploy:\n\techo ${secretVal}\n`,
+    );
+    const extlessInspection = inspectPackageDirectoryForShare({
+      kind: "skill",
+      assetId: "s-extless",
+      name: "toctou-skill",
+      packageDir: skillDir,
+    });
+    expect(extlessInspection.blocked).toBe(true);
+    fs.rmSync(path.join(skillDir, "Makefile"));
+
+    // External hardlink inside package dir is rejected
+    const outsideFile = path.join(tempRoot, "outside-secret.txt");
+    fs.writeFileSync(outsideFile, "external data");
+    fs.linkSync(outsideFile, path.join(skillDir, "hardlinked.txt"));
+    const hardlinkInspection = inspectPackageDirectoryForShare({
+      kind: "skill",
+      assetId: "s-hardlink",
+      name: "toctou-skill",
+      packageDir: skillDir,
+    });
+    expect(hardlinkInspection.blocked).toBe(true);
+    expect(hardlinkInspection.blockingReasons.join(" ")).toContain("硬链接");
   });
 });

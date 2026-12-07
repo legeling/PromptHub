@@ -55,13 +55,92 @@ export interface GitHubTopicDiscoveryService {
 }
 
 /**
- * 读取磁盘 TTL 缓存（不存在或格式损坏时返回 `null`）。
+ * 校验并强制覆写磁盘缓存中每条记录的 `trust: "unreviewed"`，防止缓存篡改提权。
+ *
+ * @param rawItems - 从磁盘 JSON 读取的原始条目数组
+ * @param kind - 目标资产类型
+ * @returns 校验并通过信任强制覆写后的条目列表
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function sanitizeCachedTopicItems(
+  rawItems: unknown[],
+  kind: CommunityPackageShareKind,
+): GitHubTopicMarketItem[] {
+  const output: GitHubTopicMarketItem[] = [];
+  for (const entry of rawItems) {
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+      continue;
+    }
+    const item = entry as Partial<GitHubTopicMarketItem>;
+    if (
+      typeof item.id !== "string" ||
+      typeof item.name !== "string" ||
+      typeof item.fullName !== "string" ||
+      typeof item.repoUrl !== "string" ||
+      !item.repoUrl.startsWith("https://github.com/")
+    ) {
+      continue;
+    }
+    let owner = "";
+    if (typeof item.owner === "string") {
+      owner = item.owner;
+    }
+    let description = "";
+    if (typeof item.description === "string") {
+      description = item.description;
+    }
+    let defaultBranch = "main";
+    if (typeof item.defaultBranch === "string" && item.defaultBranch.length > 0) {
+      defaultBranch = item.defaultBranch;
+    }
+    let stars = 0;
+    if (typeof item.stars === "number") {
+      stars = item.stars;
+    }
+    let topics: string[] = [];
+    if (Array.isArray(item.topics)) {
+      topics = item.topics.filter((t): t is string => typeof t === "string");
+    }
+    let license: string | undefined;
+    if (typeof item.license === "string") {
+      license = item.license;
+    }
+    let updatedAt = new Date(0).toISOString();
+    if (typeof item.updatedAt === "string") {
+      updatedAt = item.updatedAt;
+    }
+    output.push({
+      id: item.id,
+      kind,
+      trust: "unreviewed",
+      name: item.name,
+      fullName: item.fullName,
+      owner,
+      description,
+      repoUrl: item.repoUrl,
+      defaultBranch,
+      stars,
+      topics,
+      license,
+      updatedAt,
+      sourceTopic: COMMUNITY_SHARE_GITHUB_TOPICS[kind],
+    });
+  }
+  return output;
+}
+
+/**
+ * 读取磁盘 TTL 缓存（不存在或格式损坏时返回 `null`，并强制校验覆写 `trust: "unreviewed"`）。
  *
  * @param cachePath - 缓存文件路径
+ * @param kind - 目标资产类型
  * @returns 缓存快照或 `null`
  * @throws {Error} 本函数不主动抛出异常
  */
-function readDiskCache(cachePath: string): CachedTopicSnapshot | null {
+function readDiskCache(
+  cachePath: string,
+  kind: CommunityPackageShareKind,
+): CachedTopicSnapshot | null {
   if (!fs.existsSync(cachePath)) {
     return null;
   }
@@ -75,7 +154,7 @@ function readDiskCache(cachePath: string): CachedTopicSnapshot | null {
     ) {
       return {
         fetchedAtMs: parsed.fetchedAtMs,
-        items: parsed.items as GitHubTopicMarketItem[],
+        items: sanitizeCachedTopicItems(parsed.items, kind),
       };
     }
   } catch {
@@ -247,7 +326,7 @@ export function createGitHubTopicDiscoveryService(
       const nowMs = getNowMs();
       const cachePath = resolveCachePath(kind);
 
-      let cached = memoryCache.get(kind) ?? readDiskCache(cachePath);
+      let cached = memoryCache.get(kind) ?? readDiskCache(cachePath, kind);
       if (cached !== null) {
         memoryCache.set(kind, cached);
       }
@@ -316,12 +395,14 @@ export function createGitHubTopicDiscoveryService(
         }
 
         const body = (await response.json()) as {
-          items?: GitHubRepositoryApiItem[];
+          items?: unknown;
         };
-        let rawItems: GitHubRepositoryApiItem[] = [];
-        if (Array.isArray(body.items)) {
-          rawItems = body.items;
+        if (!Array.isArray(body.items)) {
+          throw new Error(
+            "Malformed GitHub Search API response: missing items array",
+          );
         }
+        const rawItems = body.items as GitHubRepositoryApiItem[];
         const normalized: GitHubTopicMarketItem[] = [];
         for (const item of rawItems) {
           const parsed = normalizeGitHubRepoItem(kind, topic, item);

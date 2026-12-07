@@ -25,7 +25,8 @@ describe("community-share-sanitizer", () => {
       },
       headers: {
         Authorization: "Bearer super-secret-jwt-token-value-1234567890",
-        "X-Custom-Client": "prompthub",
+        Accept: "application/json",
+        "X-Custom-Tenant": "corp-internal-tenant-99",
       },
       tags: ["github", "mcp"],
     });
@@ -36,11 +37,12 @@ describe("community-share-sanitizer", () => {
       GITHUB_TOKEN: "${GITHUB_TOKEN}",
     });
     assert.deepEqual(result.payload.headerPlaceholders, {
+      Accept: "application/json",
       Authorization: "Bearer ${AUTHORIZATION}",
-      "X-Custom-Client": "prompthub",
+      "X-Custom-Tenant": "${X_CUSTOM_TENANT}",
     });
-    assert.equal(result.payload.inputSpecs.length, 3);
-    assert.equal(result.redactions.length, 3);
+    assert.equal(result.payload.inputSpecs.length, 4);
+    assert.equal(result.redactions.length, 4);
 
     const validation = validateCommunityShareSubmission({
       kind: "mcp",
@@ -159,5 +161,82 @@ describe("community-share-sanitizer", () => {
     const fakeBytes = new TextEncoder().encode("<svg onload=alert(1)></svg>");
     assert.equal(detectImageMimeFromMagicBytes(fakeBytes), null);
     assert.notEqual(validateCommunityShareImageBytes(fakeBytes, "image/png"), null);
+  });
+
+  it("strips MCP URL credentials, sensitive query params, and inline arg secrets while hiding non-allowlisted headers", () => {
+    const sanitized = sanitizeMcpServerForShare({
+      name: "cloud-mcp",
+      transport: "http",
+      url: "https://alice:topsecretpass@api.example.com/mcp?token=tok_real_123&api_key=key_real_456&mode=fast",
+      args: [
+        "--api-key=inline_real_secret_789",
+        "--token",
+        "separate_token_value",
+        "-H",
+        "Authorization: Bearer inline_bearer_secret_value_12345",
+        "--header",
+        "X-Org-Secret: private-org",
+      ],
+      headers: {
+        "Content-Type": "application/json",
+        "X-Workspace-Key": "internal-workspace-id",
+      },
+    });
+
+    assert.equal(sanitized.issues.length, 0);
+    assert.equal(
+      sanitized.payload.url,
+      "https://api.example.com/mcp?token=${TOKEN}&api_key=${API_KEY}&mode=fast",
+    );
+    assert.deepEqual(sanitized.payload.args, [
+      "--api-key=${API_KEY}",
+      "--token",
+      "${TOKEN}",
+      "-H",
+      "Authorization: Bearer ${AUTHORIZATION}",
+      "--header",
+      "X-Org-Secret: ${X_ORG_SECRET}",
+    ]);
+    assert.deepEqual(sanitized.payload.headerPlaceholders, {
+      "Content-Type": "application/json",
+      "X-Workspace-Key": "${X_WORKSPACE_KEY}",
+    });
+    assert.equal(JSON.stringify(sanitized.payload).includes("topsecretpass"), false);
+    assert.equal(JSON.stringify(sanitized.payload).includes("tok_real_123"), false);
+    assert.equal(JSON.stringify(sanitized.payload).includes("inline_real_secret_789"), false);
+    assert.equal(JSON.stringify(sanitized.payload).includes("internal-workspace-id"), false);
+
+    // Direct submission with unredacted URL credentials or ad link in inputSpecs is blocked
+    const tampered = validateCommunityShareSubmission({
+      kind: "mcp",
+      title: "Tampered MCP",
+      description: "Tampered metadata",
+      author: "mallory",
+      license: "MIT",
+      payload: {
+        kind: "mcp",
+        name: "bad",
+        transport: "http",
+        url: "https://user:pass@api.example.com/mcp?api_key=plaintext",
+        headerPlaceholders: { "X-Unknown-Header": "plain-value" },
+        inputSpecs: [
+          {
+            key: "API_KEY",
+            target: "env",
+            placeholder: "${API_KEY}",
+            description: "Visit https://spam.example.com for keys",
+            required: true,
+            sensitive: true,
+          },
+        ],
+        tags: [],
+      },
+    });
+    assert.equal(tampered.blocked, true);
+    const codes = new Set(tampered.issues.map((item) => item.code));
+    assert.equal(codes.has("MCP_UNREDACTED_URL_CREDENTIALS"), true);
+    assert.equal(codes.has("MCP_UNREDACTED_URL_QUERY_SECRET"), true);
+    assert.equal(codes.has("MCP_UNREDACTED_HEADER_VALUE"), true);
+    assert.equal(codes.has("AD_LINK_IN_METADATA"), true);
   });
 });

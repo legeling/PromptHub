@@ -1,21 +1,62 @@
 import crypto from "node:crypto";
 import type { CommunitySharePayload } from "@prompthub/shared/types";
 
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
+
 /**
- * 规范化并校验边缘社区分享服务根地址，未配置或协议不合法时直接报错拒绝。
+ * 校验并规范化边缘社区分享服务根地址与 Origin。
+ * 生产环境强制要求 `https://`，仅对本地回环测试地址（`localhost` / `127.0.0.1` / `[::1]`）放行 `http://`，
+ * 并禁止服务根地址携带内嵌 `username:password@`。
  *
  * @param rawBaseUrl - 原始根地址
- * @returns 去除末尾斜杠的规范 URL
- * @throws {Error} 当未配置合法的 `https://` / `http://` 根地址时抛出异常
+ * @returns 规范化的根地址（去尾斜杠）与标准 Origin
+ * @throws {Error} 当未配置、协议不安全、含内嵌凭据或格式非法时抛出异常
  */
-export function assertValidEdgeBaseUrl(rawBaseUrl: string): string {
+export function resolveSecureEdgeEndpoint(rawBaseUrl: string): {
+  baseUrl: string;
+  serviceOrigin: string;
+} {
   const trimmed = rawBaseUrl.trim().replace(/\/+$/, "");
-  if (!trimmed.startsWith("https://") && !trimmed.startsWith("http://")) {
+  if (trimmed.length === 0) {
     throw new Error(
       "Community share Edge API URL is not configured. Configure edgeBaseUrl in Market preferences first.",
     );
   }
-  return trimmed;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error(`Invalid community share Edge API URL: ${rawBaseUrl}`);
+  }
+  if (parsed.username.length > 0 || parsed.password.length > 0) {
+    throw new Error(
+      "Community share Edge API URL must not contain embedded credentials",
+    );
+  }
+  const hostname = parsed.hostname.toLowerCase();
+  const isHttps = parsed.protocol === "https:";
+  const isLocalLoopbackHttp =
+    parsed.protocol === "http:" && LOOPBACK_HOSTS.has(hostname);
+  if (!isHttps && !isLocalLoopbackHttp) {
+    throw new Error(
+      `Community share Edge API requires HTTPS (plain HTTP is only allowed for loopback hosts): ${parsed.origin}`,
+    );
+  }
+  return {
+    baseUrl: trimmed,
+    serviceOrigin: parsed.origin,
+  };
+}
+
+/**
+ * 规范化并校验边缘社区分享服务根地址，返回去尾斜杠的安全 URL。
+ *
+ * @param rawBaseUrl - 原始根地址
+ * @returns 去除末尾斜杠的规范 URL
+ * @throws {Error} 当地址未配置或不符合 HTTPS / 本地回环策略时抛出异常
+ */
+export function assertValidEdgeBaseUrl(rawBaseUrl: string): string {
+  return resolveSecureEdgeEndpoint(rawBaseUrl).baseUrl;
 }
 
 /**

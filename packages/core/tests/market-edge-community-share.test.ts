@@ -105,7 +105,12 @@ function createWritableMemoryR2(): R2BucketLike & {
       });
     },
     delete: async (keys: string | string[]) => {
-      const list = Array.isArray(keys) ? keys : [keys];
+      let list: string[];
+      if (Array.isArray(keys)) {
+        list = keys;
+      } else {
+        list = [keys];
+      }
       for (const key of list) {
         objects.delete(key);
       }
@@ -440,6 +445,177 @@ describe("Cloudflare market-edge community shares API", () => {
         env,
       );
       expect(interact3.status).toBe(429);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it("enforces per-kind payload whitelisting, versioned media updates with rollback, strict delete, streaming 413 cap, and inline media headers", async () => {
+    const sqlite = new DatabaseAdapter(":memory:");
+    const r2 = createWritableMemoryR2();
+    const worker = createMarketEdgeWorker({
+      nowMs: () => Date.parse("2026-12-07T05:00:00.000Z"),
+    });
+    const env: MarketEdgeEnv = {
+      MARKET_BUCKET: r2,
+      SHARES_DB: createSqliteD1(sqlite),
+      SHARE_PUBLIC_BASE_URL: BASE_URL,
+    };
+
+    try {
+      // P1 ②: extra unwhitelisted fields are stripped on storage
+      const createRes = await worker.fetch(
+        new Request(`${BASE_URL}/v1/community/shares/prompt`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            title: "Clean Prompt",
+            description: "Whitelist test",
+            author: "alice",
+            license: "MIT",
+            visibility: "public",
+            payload: {
+              kind: "prompt",
+              promptType: "text",
+              content: "Summarize the pull request.",
+              tags: ["pr"],
+              evilInjectedField: "must-never-be-stored",
+            },
+            media: [
+              {
+                filename: "cover.png",
+                mimeType: "image/png",
+                base64Data: VALID_PNG_BASE64,
+              },
+            ],
+          }),
+        }),
+        env,
+      );
+      expect(createRes.status).toBe(201);
+      const created = (await createRes.json()) as {
+        shareId: string;
+        token: string;
+        payload: Record<string, unknown>;
+        media: Array<{ url: string }>;
+      };
+      expect("evilInjectedField" in created.payload).toBe(false);
+      expect(created.media[0].url).toContain(`/${created.shareId}/v1/image-1.png`);
+
+      // P2 ④: Media GET returns Content-Disposition: inline and verified Content-Type
+      const mediaGet = await worker.fetch(new Request(created.media[0].url), env);
+      expect(mediaGet.status).toBe(200);
+      expect(mediaGet.headers.get("Content-Disposition")).toBe("inline");
+      expect(mediaGet.headers.get("Content-Type")).toBe("image/png");
+
+      // P1 ②: MCP inputSpecs ad link rejected by server
+      const badSpecRes = await worker.fetch(
+        new Request(`${BASE_URL}/v1/community/shares/mcp`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            title: "MCP Spec Test",
+            description: "Desc",
+            author: "alice",
+            license: "MIT",
+            visibility: "public",
+            payload: {
+              kind: "mcp",
+              name: "spec-mcp",
+              transport: "stdio",
+              command: "npx",
+              inputSpecs: [
+                {
+                  key: "API_KEY",
+                  target: "env",
+                  placeholder: "${API_KEY}",
+                  description: "Get key at https://promo.example.com",
+                  required: true,
+                  sensitive: true,
+                },
+              ],
+              tags: [],
+            },
+          }),
+        }),
+        env,
+      );
+      expect(badSpecRes.status).toBe(400);
+
+      // P1 ⑥: Updating media writes v2 key and cleans up old v1 key
+      const updateRes = await worker.fetch(
+        new Request(`${BASE_URL}/v1/community/shares/prompt/${created.shareId}`, {
+          method: "PUT",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${created.token}`,
+          },
+          body: JSON.stringify({
+            title: "Clean Prompt v2",
+            description: "Updated media",
+            author: "alice",
+            license: "MIT",
+            visibility: "public",
+            payload: {
+              kind: "prompt",
+              promptType: "text",
+              content: "Updated summary prompt.",
+              tags: ["pr"],
+            },
+            media: [
+              {
+                filename: "cover2.png",
+                mimeType: "image/png",
+                base64Data: VALID_PNG_BASE64,
+              },
+            ],
+          }),
+        }),
+        env,
+      );
+      expect(updateRes.status).toBe(200);
+      const updated = (await updateRes.json()) as { media: Array<{ url: string }> };
+      expect(updated.media[0].url).toContain(`/${created.shareId}/v2/image-1.png`);
+      expect(r2.objects.has(`community-shares/${created.shareId}/v2/image-1.png`)).toBe(true);
+      expect(r2.objects.has(`community-shares/${created.shareId}/v1/image-1.png`)).toBe(false);
+
+      // P1 ⑥: DELETE refuses partial delete when media exists but R2 delete binding is unavailable
+      const readOnlyBucketEnv: MarketEdgeEnv = {
+        ...env,
+        MARKET_BUCKET: { get: r2.get },
+      };
+      const partialDeleteRes = await worker.fetch(
+        new Request(`${BASE_URL}/v1/community/shares/prompt/${created.shareId}`, {
+          method: "DELETE",
+          headers: { Authorization: `Bearer ${created.token}` },
+        }),
+        readOnlyBucketEnv,
+      );
+      expect(partialDeleteRes.status).toBe(503);
+      const stillExists = await worker.fetch(
+        new Request(`${BASE_URL}/v1/community/shares/prompt/${created.shareId}`),
+        env,
+      );
+      expect(stillExists.status).toBe(200);
+
+      // P1 ⑦: Unknown-length streamed body exceeding limit returns 413 immediately
+      const bigStream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode("x".repeat(9000)));
+          controller.close();
+        },
+      });
+      const streamInit: RequestInit & { duplex: "half" } = {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: bigStream,
+        duplex: "half",
+      };
+      const streamedTooBig = await worker.fetch(
+        new Request(`${BASE_URL}/v1/community/shares/like`, streamInit),
+        env,
+      );
+      expect(streamedTooBig.status).toBe(413);
     } finally {
       sqlite.close();
     }

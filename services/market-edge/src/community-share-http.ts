@@ -119,7 +119,8 @@ export function resolvePublicBaseUrl(url: URL, env: MarketEdgeEnv): string {
 }
 
 /**
- * 以体积上限读取 JSON 请求体，防止超大报文耗尽 Worker 内存。
+ * 以流式字节计数上限读取 JSON 请求体（含未知 `Content-Length` 的 chunked 请求），
+ * 一旦累计字节超过 `maxBytes` 立即取消流并返回 `413`。
  *
  * @param request - HTTP 请求
  * @param maxBytes - 允许的最大字节数
@@ -140,13 +141,53 @@ export async function readBoundedJsonBody(
       };
     }
   }
-  const text = await request.text();
-  if (new TextEncoder().encode(text).byteLength > maxBytes) {
-    return {
-      ok: false,
-      response: shareJsonResponse({ error: "Request payload too large" }, 413),
-    };
+
+  let bodyBytes: Uint8Array;
+  if (request.body !== null) {
+    const reader = request.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    try {
+      while (true) {
+        const step = await reader.read();
+        if (step.done) {
+          break;
+        }
+        const chunk = step.value;
+        totalBytes += chunk.byteLength;
+        if (totalBytes > maxBytes) {
+          await reader.cancel();
+          return {
+            ok: false,
+            response: shareJsonResponse(
+              { error: "Request payload too large" },
+              413,
+            ),
+          };
+        }
+        chunks.push(chunk);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    bodyBytes = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bodyBytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+  } else {
+    const buffer = await request.arrayBuffer();
+    if (buffer.byteLength > maxBytes) {
+      return {
+        ok: false,
+        response: shareJsonResponse({ error: "Request payload too large" }, 413),
+      };
+    }
+    bodyBytes = new Uint8Array(buffer);
   }
+
+  const text = new TextDecoder().decode(bodyBytes);
   try {
     return { ok: true, value: JSON.parse(text) };
   } catch {
@@ -176,6 +217,28 @@ export function parseStoredMedia(
     return [];
   }
   return [];
+}
+
+/**
+ * 根据 R2 存储对象键构建对外公开媒体 URL（支持 `v<version>/` 版本化路径与旧路径兼容）。
+ *
+ * @param baseUrl - 公开根 URL
+ * @param shareId - 12 位短 ID
+ * @param item - R2 存储媒体元数据
+ * @returns 完整媒体访问 URL
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function buildMediaPublicUrl(
+  baseUrl: string,
+  shareId: string,
+  item: CommunityShareStoredMedia,
+): string {
+  const prefix = `community-shares/${shareId}/`;
+  if (item.objectKey.startsWith(prefix)) {
+    const relative = item.objectKey.slice(prefix.length);
+    return `${baseUrl}/v1/community/shares/media/${shareId}/${relative}`;
+  }
+  return `${baseUrl}/v1/community/shares/media/${shareId}/${item.filename}`;
 }
 
 /**
@@ -215,7 +278,7 @@ export function serializeShareDetail(
     mimeType: item.mimeType,
     sha256: item.sha256,
     sizeBytes: item.sizeBytes,
-    url: `${baseUrl}/v1/community/shares/media/${row.id}/${item.filename}`,
+    url: buildMediaPublicUrl(baseUrl, row.id, item),
     caption: item.caption,
   }));
 
@@ -263,7 +326,7 @@ export function serializeShareListItem(
   const storedMedia = parseStoredMedia(row.media_json);
   let coverUrl: string | undefined;
   if (storedMedia.length > 0 && storedMedia[0] !== undefined) {
-    coverUrl = `${baseUrl}/v1/community/shares/media/${row.id}/${storedMedia[0].filename}`;
+    coverUrl = buildMediaPublicUrl(baseUrl, row.id, storedMedia[0]);
   }
 
   return {
@@ -287,10 +350,12 @@ export function serializeShareListItem(
 }
 
 /**
- * 将样例图片批量写入 R2，失败时抛出错误。
+ * 将样例图片按版本号批量写入 R2（`community-shares/<shareId>/v<version>/<file>`）。
+ * 多图写入途中任一失败时立即回滚本次已写入的新版本对象。
  *
  * @param env - Worker 环境变量
  * @param shareId - 12 位分享短 ID
+ * @param version - 目标版本号（从 1 起递增）
  * @param images - 已解码校验的图片列表
  * @returns 写入后的存储元数据列表
  * @throws {Error} 当未绑定可写 R2 或写入失败时抛出异常
@@ -298,6 +363,7 @@ export function serializeShareListItem(
 export async function storeShareImagesToR2(
   env: MarketEdgeEnv,
   shareId: string,
+  version: number,
   images: DecodedShareImage[],
 ): Promise<CommunityShareStoredMedia[]> {
   if (images.length === 0) {
@@ -307,35 +373,64 @@ export async function storeShareImagesToR2(
     throw new Error("R2 bucket write binding is required to store share media");
   }
   const stored: CommunityShareStoredMedia[] = [];
-  for (const image of images) {
-    const objectKey = `community-shares/${shareId}/${image.filename}`;
-    await env.MARKET_BUCKET.put(objectKey, image.bytes, {
-      httpMetadata: {
-        contentType: image.mimeType,
-        cacheControl: "public, max-age=31536000, immutable",
-      },
-    });
-    stored.push({
-      filename: image.filename,
-      objectKey,
-      mimeType: image.mimeType,
-      sha256: image.sha256,
-      sizeBytes: image.bytes.byteLength,
-      caption: image.caption,
-    });
+  try {
+    for (const image of images) {
+      const objectKey = `community-shares/${shareId}/v${version}/${image.filename}`;
+      await env.MARKET_BUCKET.put(objectKey, image.bytes, {
+        httpMetadata: {
+          contentType: image.mimeType,
+          cacheControl: "public, max-age=31536000, immutable",
+        },
+      });
+      stored.push({
+        filename: image.filename,
+        objectKey,
+        mimeType: image.mimeType,
+        sha256: image.sha256,
+        sizeBytes: image.bytes.byteLength,
+        caption: image.caption,
+      });
+    }
+    return stored;
+  } catch (error) {
+    await deleteShareImagesFromR2BestEffort(env, stored);
+    throw error;
   }
-  return stored;
 }
 
 /**
- * 清理一组 R2 样例图片对象。
+ * 强一致清理一组 R2 样例图片对象（供 DELETE 与回滚使用；若存在待删媒体但缺少删除绑定则报错）。
  *
  * @param env - Worker 环境变量
  * @param media - 待删除的图片元数据列表
  * @returns 清理完成 Promise
+ * @throws {Error} 当存在媒体但 R2 删除绑定不可用或删除失败时抛出异常
+ */
+export async function deleteShareImagesFromR2Strict(
+  env: MarketEdgeEnv,
+  media: CommunityShareStoredMedia[],
+): Promise<void> {
+  if (media.length === 0) {
+    return;
+  }
+  if (env.MARKET_BUCKET === undefined || env.MARKET_BUCKET.delete === undefined) {
+    throw new Error(
+      "R2 bucket delete binding is unavailable; refusing partial delete with orphaned media",
+    );
+  }
+  const keys = media.map((item) => item.objectKey);
+  await env.MARKET_BUCKET.delete(keys);
+}
+
+/**
+ * 尽力清理一组 R2 旧版本样例图片对象（吞掉清理异常以免中断已提交的更新或掩盖原始写入错误）。
+ *
+ * @param env - Worker 环境变量
+ * @param media - 待清理的图片元数据列表
+ * @returns 清理完成 Promise
  * @throws {Error} 本函数不主动抛出异常
  */
-export async function deleteShareImagesFromR2(
+export async function deleteShareImagesFromR2BestEffort(
   env: MarketEdgeEnv,
   media: CommunityShareStoredMedia[],
 ): Promise<void> {
@@ -346,8 +441,12 @@ export async function deleteShareImagesFromR2(
   ) {
     return;
   }
-  const keys = media.map((item) => item.objectKey);
-  await env.MARKET_BUCKET.delete(keys);
+  try {
+    const keys = media.map((item) => item.objectKey);
+    await env.MARKET_BUCKET.delete(keys);
+  } catch {
+    // 旧版本媒体清理失败不阻断已成功提交的 D1 版本切换
+  }
 }
 
 /**

@@ -18,37 +18,16 @@ import {
 } from "@prompthub/shared/utils/community-share-sanitizer";
 import {
   checkPackageManifest,
+  isTextBufferForSecurityScan,
   parseGitHubRepoForShare,
   scanPackageDirectoryFiles,
+  type CollectedPackageFile,
 } from "./package-share-scanner";
 
 export { parseGitHubRepoForShare };
 
 const MAX_PACKAGE_WARN_BYTES = 10 * 1024 * 1024;
 const MAX_PACKAGE_ERROR_BYTES = 50 * 1024 * 1024;
-const MAX_SCAN_TEXT_FILE_BYTES = 512 * 1024;
-
-const TEXT_EXTENSIONS = new Set([
-  ".md",
-  ".txt",
-  ".json",
-  ".yaml",
-  ".yml",
-  ".toml",
-  ".ts",
-  ".tsx",
-  ".js",
-  ".mjs",
-  ".cjs",
-  ".py",
-  ".sh",
-  ".zsh",
-  ".bash",
-  ".ps1",
-  ".xml",
-  ".html",
-  ".css",
-]);
 
 /** 轨道 A 包级预检输入参数。 */
 export interface InspectPackageForShareInput {
@@ -128,18 +107,26 @@ function buildSubmissionTemplates(
 }
 
 /**
- * 执行轨道 A（Skill / Plugin）静态规范与安全预检，并生成 GitHub Topic/PR 投稿元数据。
+ * 内部单次读取核验函数：返回预检结果与已核验的内存文件字节集，供导出流程直接打包杜绝 TOCTOU。
  *
  * @param input - 本地 Skill 或 Plugin 目录及来源元信息
- * @returns 完整预检结果（含阻断项、文件统计、GitHub 识别结果与投稿 JSON 预览）
- * @throws {Error} 当目标包目录不存在或为非法符号链接时抛出异常
+ * @returns 预检结果与同批内存文件字节集
+ * @throws {Error} 当包目录不存在或为非法符号链接时抛出异常
  */
-export function inspectPackageDirectoryForShare(
+function inspectPackageWithVerifiedBytes(
   input: InspectPackageForShareInput,
-): PackageShareInspectionResult {
+): {
+  inspection: PackageShareInspectionResult;
+  verifiedFiles: CollectedPackageFile[];
+} {
   const root = path.resolve(input.packageDir);
-  const { files, symlinkPaths, forbiddenSecretFiles, totalBytes } =
-    scanPackageDirectoryFiles(root);
+  const {
+    files,
+    symlinkPaths,
+    hardlinkPaths,
+    forbiddenSecretFiles,
+    totalBytes,
+  } = scanPackageDirectoryFiles(root);
   const checks: PackageShareCheckItem[] = [];
 
   checks.push(checkPackageManifest(input.kind, root, files));
@@ -148,19 +135,22 @@ export function inspectPackageDirectoryForShare(
   if (symlinkPaths.length > 0) {
     securityFindings.push(`检测到非法符号链接或越界路径：${symlinkPaths.join(", ")}`);
   }
+  if (hardlinkPaths.length > 0) {
+    securityFindings.push(
+      `检测到外部硬链接文件（nlink > 1），拒绝打包：${hardlinkPaths.join(", ")}`,
+    );
+  }
   for (const secretFile of forbiddenSecretFiles) {
     securityFindings.push(`禁止包含疑似密钥/凭据文件：${secretFile}`);
   }
 
   const hash = crypto.createHash("sha256");
   for (const file of files) {
-    const bytes = fs.readFileSync(file.absolutePath);
     hash.update(`${file.relativePath}\0`);
-    hash.update(bytes);
+    hash.update(file.bytes);
 
-    const ext = path.extname(file.relativePath).toLowerCase();
-    if (TEXT_EXTENSIONS.has(ext) && bytes.byteLength <= MAX_SCAN_TEXT_FILE_BYTES) {
-      const text = bytes.toString("utf8");
+    if (isTextBufferForSecurityScan(file.bytes)) {
+      const text = Buffer.from(file.bytes).toString("utf8");
       const textIssues = scanTextForShareSecurityIssues(text, file.relativePath);
       for (const issue of textIssues) {
         securityFindings.push(`${file.relativePath}: ${issue.message}`);
@@ -177,14 +167,14 @@ export function inspectPackageDirectoryForShare(
       title: "隐私与安全扫描",
       status: "error",
       message: securityFindings.slice(0, 5).join("；"),
-      suggestion: "请移除密钥文件、硬编码凭据、本机绝对路径与符号链接后重新检查",
+      suggestion: "请移除密钥文件、硬编码凭据、本机绝对路径、硬链接与符号链接后重新检查",
     });
   } else {
     checks.push({
       id: "security",
       title: "隐私与安全扫描",
       status: "pass",
-      message: "未发现明文密钥、本机路径泄露或非法符号链接",
+      message: "未发现明文密钥、本机路径泄露或非法链接",
     });
   }
 
@@ -235,25 +225,41 @@ export function inspectPackageDirectoryForShare(
   );
 
   return {
-    kind: input.kind,
-    assetId: input.assetId,
-    name: input.name,
-    description: input.description ?? "",
-    fileCount: files.length,
-    totalBytes,
-    checks,
-    blocked: blockingReasons.length > 0,
-    blockingReasons,
-    topicTag: COMMUNITY_SHARE_GITHUB_TOPICS[input.kind],
-    github,
-    submissionJsonPreview: templates.submissionJsonPreview,
-    prefilledSubmissionUrl: templates.prefilledSubmissionUrl,
-    submissionGuideUrl: templates.submissionGuideUrl,
+    inspection: {
+      kind: input.kind,
+      assetId: input.assetId,
+      name: input.name,
+      description: input.description ?? "",
+      fileCount: files.length,
+      totalBytes,
+      checks,
+      blocked: blockingReasons.length > 0,
+      blockingReasons,
+      topicTag: COMMUNITY_SHARE_GITHUB_TOPICS[input.kind],
+      github,
+      submissionJsonPreview: templates.submissionJsonPreview,
+      prefilledSubmissionUrl: templates.prefilledSubmissionUrl,
+      submissionGuideUrl: templates.submissionGuideUrl,
+    },
+    verifiedFiles: files,
   };
 }
 
 /**
- * 导出轨道 A 标准化投稿压缩包（`.zip`），预检存在阻断项时严格失败拒绝导出。
+ * 执行轨道 A（Skill / Plugin）静态规范与安全预检，并生成 GitHub Topic/PR 投稿元数据。
+ *
+ * @param input - 本地 Skill 或 Plugin 目录及来源元信息
+ * @returns 完整预检结果（含阻断项、文件统计、GitHub 识别结果与投稿 JSON 预览）
+ * @throws {Error} 当目标包目录不存在或为非法符号链接时抛出异常
+ */
+export function inspectPackageDirectoryForShare(
+  input: InspectPackageForShareInput,
+): PackageShareInspectionResult {
+  return inspectPackageWithVerifiedBytes(input).inspection;
+}
+
+/**
+ * 导出轨道 A 标准化投稿压缩包（`.zip`），预检与打包共享同一次内存读取的已核验字节集，彻底消除 TOCTOU 竞争。
  *
  * @param input - 包信息与输出 `.zip` 目标路径
  * @returns 最终压缩包绝对路径与打包文件数
@@ -262,21 +268,16 @@ export function inspectPackageDirectoryForShare(
 export function exportPackageSubmissionBundle(
   input: ExportSubmissionBundleInput,
 ): ExportSubmissionBundleResult {
-  const inspection = inspectPackageDirectoryForShare(input);
+  const { inspection, verifiedFiles } = inspectPackageWithVerifiedBytes(input);
   if (inspection.blocked) {
     throw new Error(
       `Submission bundle export blocked: ${inspection.blockingReasons.join("; ")}`,
     );
   }
 
-  const root = path.resolve(input.packageDir);
-  const { files } = scanPackageDirectoryFiles(root);
   const archiveEntries: Record<string, Uint8Array> = {};
-
-  for (const file of files) {
-    archiveEntries[file.relativePath] = new Uint8Array(
-      fs.readFileSync(file.absolutePath),
-    );
+  for (const file of verifiedFiles) {
+    archiveEntries[file.relativePath] = file.bytes;
   }
 
   archiveEntries["submission-meta.json"] = new Uint8Array(

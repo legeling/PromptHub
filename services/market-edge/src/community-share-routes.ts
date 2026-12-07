@@ -6,7 +6,7 @@ import {
   sha256Hex,
 } from "./community-share-crypto";
 import {
-  deleteShareImagesFromR2,
+  deleteShareImagesFromR2BestEffort,
   extractBearerToken,
   parsePositiveLimit,
   parseStoredMedia,
@@ -18,6 +18,10 @@ import {
   storeShareImagesToR2,
   verifyShareAuthorization,
 } from "./community-share-http";
+import {
+  handleDeleteShare,
+  handleGetShareMedia,
+} from "./community-share-media";
 import {
   handleListShares,
   handleShareInteraction,
@@ -40,10 +44,9 @@ import type {
 } from "./types";
 
 const DEFAULT_PUBLISH_LIMIT_PER_HOUR = 20;
-const SAFE_MEDIA_FILENAME = /^image-[1-4]\.(?:png|jpg|webp|gif)$/;
 
 /**
- * 处理 `POST /v1/community/shares/:kind`：服务端安全复验、上传媒体并创建新分享。
+ * 处理 `POST /v1/community/shares/:kind`：服务端安全复验、上传 v1 媒体并创建新分享。
  *
  * @param request - HTTP 请求
  * @param url - 已解析 URL
@@ -109,7 +112,12 @@ async function handleCreateShare(
 
   let storedMedia: CommunityShareStoredMedia[];
   try {
-    storedMedia = await storeShareImagesToR2(env, shareId, validated.data.images);
+    storedMedia = await storeShareImagesToR2(
+      env,
+      shareId,
+      1,
+      validated.data.images,
+    );
   } catch (error) {
     let message = "Failed to store share media";
     if (error instanceof Error) {
@@ -147,7 +155,7 @@ async function handleCreateShare(
       )
       .run();
   } catch (error) {
-    await deleteShareImagesFromR2(env, storedMedia);
+    await deleteShareImagesFromR2BestEffort(env, storedMedia);
     throw error;
   }
 
@@ -172,16 +180,13 @@ async function handleCreateShare(
   };
 
   return shareJsonResponse(
-    {
-      ...serializeShareDetail(createdRow, baseUrl),
-      token: managementToken,
-    },
+    { ...serializeShareDetail(createdRow, baseUrl), token: managementToken },
     201,
   );
 }
 
 /**
- * 处理 `PUT /v1/community/shares/:kind/:id`：校验作者 Token 后更新内容并递增版本。
+ * 处理 `PUT /v1/community/shares/:kind/:id`：校验作者 Token 后先写新版本 R2 对象，再原子更新 D1，最后尽力清理旧版本 R2 对象。
  *
  * @param request - HTTP 请求
  * @param url - 已解析 URL
@@ -191,7 +196,7 @@ async function handleCreateShare(
  * @param shareId - 12 位短 ID
  * @param nowMs - 当前毫秒时间戳
  * @returns 更新结果 JSON 响应
- * @throws {Error} 当 R2 或 D1 写入失败时抛出异常
+ * @throws {Error} 当 D1 写入失败时回滚新 R2 对象并抛出异常
  */
 async function handleUpdateShare(
   request: Request,
@@ -249,41 +254,64 @@ async function handleUpdateShare(
     );
   }
 
+  const nextVersion = existing.version + 1;
   const previousMedia = parseStoredMedia(existing.media_json);
   let nextMedia = previousMedia;
+  let newlyWrittenMedia: CommunityShareStoredMedia[] = [];
   if (validated.data.hasMediaUpdate) {
-    nextMedia = await storeShareImagesToR2(env, shareId, validated.data.images);
+    try {
+      newlyWrittenMedia = await storeShareImagesToR2(
+        env,
+        shareId,
+        nextVersion,
+        validated.data.images,
+      );
+      nextMedia = newlyWrittenMedia;
+    } catch (error) {
+      let message = "Failed to store updated share media";
+      if (error instanceof Error) {
+        message = error.message;
+      }
+      return shareJsonResponse({ error: message }, 503);
+    }
+  }
+
+  try {
+    await db
+      .prepare(
+        `UPDATE community_shares
+         SET title = ?, description = ?, author = ?, license = ?,
+             tags_json = ?, payload_json = ?, media_json = ?, visibility = ?,
+             version = ?, updated_at = ?
+         WHERE id = ? AND kind = ?`,
+      )
+      .bind(
+        validated.data.title,
+        validated.data.description,
+        validated.data.author,
+        validated.data.license,
+        JSON.stringify(validated.data.tags),
+        validated.data.payloadJson,
+        JSON.stringify(nextMedia),
+        validated.data.visibility,
+        nextVersion,
+        nowMs,
+        shareId,
+        kind,
+      )
+      .run();
+  } catch (error) {
+    await deleteShareImagesFromR2BestEffort(env, newlyWrittenMedia);
+    throw error;
+  }
+
+  if (validated.data.hasMediaUpdate && previousMedia.length > 0) {
     const nextKeys = new Set(nextMedia.map((item) => item.objectKey));
     const obsoleteMedia = previousMedia.filter(
       (item) => !nextKeys.has(item.objectKey),
     );
-    await deleteShareImagesFromR2(env, obsoleteMedia);
+    await deleteShareImagesFromR2BestEffort(env, obsoleteMedia);
   }
-
-  const nextVersion = existing.version + 1;
-  await db
-    .prepare(
-      `UPDATE community_shares
-       SET title = ?, description = ?, author = ?, license = ?,
-           tags_json = ?, payload_json = ?, media_json = ?, visibility = ?,
-           version = ?, updated_at = ?
-       WHERE id = ? AND kind = ?`,
-    )
-    .bind(
-      validated.data.title,
-      validated.data.description,
-      validated.data.author,
-      validated.data.license,
-      JSON.stringify(validated.data.tags),
-      validated.data.payloadJson,
-      JSON.stringify(nextMedia),
-      validated.data.visibility,
-      nextVersion,
-      nowMs,
-      shareId,
-      kind,
-    )
-    .run();
 
   const updatedRow: CommunityShareDbRow = {
     ...existing,
@@ -302,64 +330,6 @@ async function handleUpdateShare(
     serializeShareDetail(updatedRow, resolvePublicBaseUrl(url, env)),
     200,
   );
-}
-
-/**
- * 处理 `DELETE /v1/community/shares/:kind/:id`：作者 Token 或管理员 Token 鉴权后下架并清理 R2 媒体。
- *
- * @param request - HTTP 请求
- * @param env - Worker 环境变量
- * @param db - D1 数据库绑定
- * @param kind - 分享资产类型
- * @param shareId - 12 位短 ID
- * @returns 删除结果 JSON 响应
- * @throws {Error} 当 D1 或 R2 删除失败时抛出异常
- */
-async function handleDeleteShare(
-  request: Request,
-  env: MarketEdgeEnv,
-  db: D1DatabaseLike,
-  kind: CommunityShareEdgeKind,
-  shareId: string,
-): Promise<Response> {
-  const token = extractBearerToken(request);
-  if (token === null) {
-    return shareJsonResponse({ error: "Missing Bearer management token" }, 401);
-  }
-
-  const existing = await db
-    .prepare("SELECT * FROM community_shares WHERE id = ? AND kind = ?")
-    .bind(shareId, kind)
-    .first<CommunityShareDbRow>();
-  if (existing === null) {
-    return shareJsonResponse({ error: "Share not found" }, 404);
-  }
-
-  const authorized = await verifyShareAuthorization(
-    token,
-    existing.token_hash,
-    env.SHARE_ADMIN_TOKEN,
-  );
-  if (!authorized) {
-    return shareJsonResponse({ error: "Invalid management token" }, 403);
-  }
-
-  const storedMedia = parseStoredMedia(existing.media_json);
-  await deleteShareImagesFromR2(env, storedMedia);
-  await db
-    .prepare("DELETE FROM community_share_likes WHERE kind = ? AND share_id = ?")
-    .bind(kind, shareId)
-    .run();
-  await db
-    .prepare("DELETE FROM community_share_uses WHERE kind = ? AND share_id = ?")
-    .bind(kind, shareId)
-    .run();
-  await db
-    .prepare("DELETE FROM community_shares WHERE id = ? AND kind = ?")
-    .bind(shareId, kind)
-    .run();
-
-  return shareJsonResponse({ deleted: true, shareId, kind }, 200);
 }
 
 /**
@@ -402,26 +372,7 @@ export async function handleCommunityShareRequest(
     return null;
   }
   if (request.method === "GET" && pathname.startsWith("/v1/community/shares/media/")) {
-    const tail = pathname.slice("/v1/community/shares/media/".length).split("/");
-    if (tail.length !== 2 || !isValidShareId(tail[0]) || !SAFE_MEDIA_FILENAME.test(tail[1])) {
-      return shareJsonResponse({ error: "Invalid share media path" }, 400);
-    }
-    if (env.MARKET_BUCKET === undefined) {
-      return shareJsonResponse({ error: "Media bucket not configured" }, 503);
-    }
-    const object = await env.MARKET_BUCKET.get(`community-shares/${tail[0]}/${tail[1]}`);
-    if (object === null) {
-      return shareJsonResponse({ error: "Media not found" }, 404);
-    }
-    return new Response(await object.arrayBuffer(), {
-      status: 200,
-      headers: {
-        "Content-Type": object.httpMetadata?.contentType ?? "application/octet-stream",
-        "Cache-Control": "public, max-age=31536000, immutable",
-        "Access-Control-Allow-Origin": "*",
-        "X-Content-Type-Options": "nosniff",
-      },
-    });
+    return handleGetShareMedia(pathname, env);
   }
 
   if (env.SHARES_DB === undefined) {
@@ -475,15 +426,7 @@ export async function handleCommunityShareRequest(
       );
     }
     if (request.method === "PUT") {
-      return handleUpdateShare(
-        request,
-        url,
-        env,
-        env.SHARES_DB,
-        kind,
-        shareId,
-        nowMs,
-      );
+      return handleUpdateShare(request, url, env, env.SHARES_DB, kind, shareId, nowMs);
     }
     if (request.method === "DELETE") {
       return handleDeleteShare(request, env, env.SHARES_DB, kind, shareId);

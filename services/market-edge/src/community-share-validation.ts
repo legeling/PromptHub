@@ -3,6 +3,7 @@ import {
   detectImageMagic,
   sha256Hex,
 } from "./community-share-crypto";
+import { reconstructWhitelistedPayload } from "./community-share-payload-whitelist";
 import type {
   CommunityShareEdgeKind,
   CommunityShareEdgeVisibility,
@@ -87,9 +88,6 @@ const PRIVATE_INTRANET_HOST_REGEX =
   /\b(?:localhost|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|0\.0\.0\.0|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|169\.254\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3}|[a-z0-9-]+\.(?:local|internal|lan|home\.arpa))\b/i;
 
 const IPV6_LOOPBACK_REGEX = /(?:^|[\s"'/\[])(?:::1|\[::1\])(?:$|[\s"'/:?\]])/;
-const SENSITIVE_HEADER_KEY_REGEX =
-  /(?:authorization|cookie|set-cookie|proxy-authorization|api[-_]?key|token|secret|auth|password|passwd|credential|session)/i;
-const PLACEHOLDER_VALUE_REGEX = /^\s*(?:Bearer\s+)?\$\{[A-Z0-9_]+\}\s*$/i;
 
 /** 服务端解码后的单张样例图片结构。 */
 export interface DecodedShareImage {
@@ -252,83 +250,7 @@ async function validateMediaItems(
 }
 
 /**
- * 复验 MCP 载荷不含真实环境变量、敏感请求头、本机路径或内网地址。
- *
- * @param payload - MCP 载荷对象
- * @param reasons - 阻断原因收集数组
- * @throws {Error} 本函数不主动抛出异常
- */
-function validateMcpServerPayload(
-  payload: Record<string, unknown>,
-  reasons: string[],
-): void {
-  if (typeof payload.command === "string") {
-    scanTextField(payload.command, "payload.command", reasons);
-    if (hasLocalPath(payload.command)) {
-      reasons.push("payload.command must not contain local absolute paths");
-    }
-  }
-  if (typeof payload.url === "string") {
-    scanTextField(payload.url, "payload.url", reasons);
-    if (hasPrivateAddress(payload.url)) {
-      reasons.push("payload.url must not point to localhost or private networks");
-    }
-    if (hasLocalPath(payload.url)) {
-      reasons.push("payload.url must not contain local absolute paths");
-    }
-  }
-  if (Array.isArray(payload.args)) {
-    for (let index = 0; index < payload.args.length; index += 1) {
-      const arg = payload.args[index];
-      if (typeof arg !== "string") {
-        continue;
-      }
-      scanTextField(arg, `payload.args[${index}]`, reasons);
-      if (hasLocalPath(arg)) {
-        reasons.push(`payload.args[${index}] must not contain local absolute paths`);
-      }
-      if (hasPrivateAddress(arg)) {
-        reasons.push(`payload.args[${index}] must not contain private addresses`);
-      }
-    }
-  }
-  if (
-    typeof payload.envPlaceholders === "object" &&
-    payload.envPlaceholders !== null &&
-    !Array.isArray(payload.envPlaceholders)
-  ) {
-    for (const [key, value] of Object.entries(
-      payload.envPlaceholders as Record<string, unknown>,
-    )) {
-      if (typeof value !== "string" || !PLACEHOLDER_VALUE_REGEX.test(value)) {
-        reasons.push(`payload.envPlaceholders.${key} must use placeholder syntax`);
-      }
-    }
-  }
-  if (
-    typeof payload.headerPlaceholders === "object" &&
-    payload.headerPlaceholders !== null &&
-    !Array.isArray(payload.headerPlaceholders)
-  ) {
-    for (const [key, value] of Object.entries(
-      payload.headerPlaceholders as Record<string, unknown>,
-    )) {
-      if (typeof value !== "string") {
-        reasons.push(`payload.headerPlaceholders.${key} must be a string`);
-        continue;
-      }
-      scanTextField(value, `payload.headerPlaceholders.${key}`, reasons);
-      if (SENSITIVE_HEADER_KEY_REGEX.test(key) && !PLACEHOLDER_VALUE_REGEX.test(value)) {
-        reasons.push(
-          `payload.headerPlaceholders.${key} must use placeholder syntax for sensitive header`,
-        );
-      }
-    }
-  }
-}
-
-/**
- * 对社区分享发布或更新请求体执行完整服务端安全复验（fail-closed，零降级）。
+ * 对社区分享发布或更新请求体执行完整服务端安全复验，并按 `kind` 严格白名单重建干净载荷。
  *
  * @param kind - 路径中指定的资产类型
  * @param rawBody - 解析后的 JSON 请求体
@@ -410,16 +332,16 @@ export async function validateShareRequestBody(
     return { ok: false, status: 400, error: "Share validation failed", reasons };
   }
 
-  const payload = body.payload as Record<string, unknown>;
-  if (payload.kind !== kind) {
+  const rawPayload = body.payload as Record<string, unknown>;
+  if (rawPayload.kind !== kind) {
     reasons.push(`payload.kind must match route kind (${kind})`);
   }
 
   let rawTags: unknown[] = [];
   if (Array.isArray(body.tags)) {
     rawTags = body.tags;
-  } else if (Array.isArray(payload.tags)) {
-    rawTags = payload.tags;
+  } else if (Array.isArray(rawPayload.tags)) {
+    rawTags = rawPayload.tags;
   }
   const tags: string[] = [];
   for (const tag of rawTags) {
@@ -435,28 +357,25 @@ export async function validateShareRequestBody(
     }
   }
 
-  const payloadJson = JSON.stringify(payload);
+  const cleanPayload = reconstructWhitelistedPayload(
+    kind,
+    rawPayload,
+    tags,
+    {
+      scanText: scanTextField,
+      hasAdLink: (text) => AD_LINK_REGEX.test(text),
+      hasLocalPath,
+      hasPrivateAddress,
+    },
+    reasons,
+  );
+
+  const payloadJson = JSON.stringify(cleanPayload);
   const textBytes = new TextEncoder().encode(
     `${title}${description}${author}${payloadJson}`,
   ).byteLength;
   if (textBytes > SHARE_MAX_TEXT_BYTES) {
     reasons.push(`plain text size exceeds ${SHARE_MAX_TEXT_BYTES} bytes`);
-  }
-
-  if (kind === "prompt" || kind === "rule") {
-    let content = "";
-    if (typeof payload.content === "string") {
-      content = payload.content;
-    }
-    if (content.trim().length === 0) {
-      reasons.push("payload.content is required");
-    }
-    scanTextField(content, "payload.content", reasons);
-    if (typeof payload.systemPrompt === "string") {
-      scanTextField(payload.systemPrompt, "payload.systemPrompt", reasons);
-    }
-  } else if (kind === "mcp") {
-    validateMcpServerPayload(payload, reasons);
   }
 
   const hasMediaUpdate = body.media !== undefined;
@@ -481,7 +400,7 @@ export async function validateShareRequestBody(
       license,
       visibility: rawVisibility as CommunityShareEdgeVisibility,
       tags,
-      payload,
+      payload: cleanPayload,
       payloadJson,
       images,
       hasMediaUpdate,

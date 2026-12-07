@@ -18,9 +18,9 @@ import {
 } from "@prompthub/shared/utils/community-share-deep-link";
 import { validateCommunityShareSubmission } from "@prompthub/shared/utils/community-share-sanitizer";
 import {
-  assertValidEdgeBaseUrl,
   computeShareContentDigest,
   readRemoteErrorMessage,
+  resolveSecureEdgeEndpoint,
 } from "./client-helpers";
 import type { CommunityShareLocalStore } from "./local-store";
 
@@ -157,9 +157,9 @@ export function createCommunityShareClient(
         );
       }
 
-      const baseUrl = assertValidEdgeBaseUrl(options.resolveEdgeBaseUrl());
+      const endpoint = resolveSecureEdgeEndpoint(options.resolveEdgeBaseUrl());
       const response = await requestWithTimeout(
-        `${baseUrl}/v1/community/shares/${input.kind}`,
+        `${endpoint.baseUrl}/v1/community/shares/${input.kind}`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -214,6 +214,7 @@ export function createCommunityShareClient(
         license: input.license,
         shareUrl: created.shareUrl,
         deepLinkUrl: created.deepLinkUrl,
+        serviceOrigin: endpoint.serviceOrigin,
         contentDigest,
         createdAt: created.createdAt,
         updatedAt: created.updatedAt,
@@ -236,8 +237,10 @@ export function createCommunityShareClient(
       if (!isValidCommunityShareId(input.shareId)) {
         throw new Error(`Invalid shareId: ${input.shareId}`);
       }
-      const token = options.localStore.getManagementToken(input.shareId);
-      if (token === null) {
+      const authContext = options.localStore.getManagementAuthContext(
+        input.shareId,
+      );
+      if (authContext === null) {
         throw new Error(
           "Management token not found on this device; cannot update this share",
         );
@@ -262,7 +265,16 @@ export function createCommunityShareClient(
         );
       }
 
-      const baseUrl = assertValidEdgeBaseUrl(options.resolveEdgeBaseUrl());
+      const endpoint = resolveSecureEdgeEndpoint(options.resolveEdgeBaseUrl());
+      if (
+        !authContext.serviceOrigin ||
+        authContext.serviceOrigin !== endpoint.serviceOrigin
+      ) {
+        throw new Error(
+          `Refusing to send management token to mismatched service origin (expected ${authContext.serviceOrigin ?? "unknown"}, got ${endpoint.serviceOrigin})`,
+        );
+      }
+
       const requestBody: Record<string, unknown> = {
         title: input.title,
         description: input.description,
@@ -282,12 +294,12 @@ export function createCommunityShareClient(
       }
 
       const response = await requestWithTimeout(
-        `${baseUrl}/v1/community/shares/${input.kind}/${input.shareId}`,
+        `${endpoint.baseUrl}/v1/community/shares/${input.kind}/${input.shareId}`,
         {
           method: "PUT",
           headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${token}`,
+            Authorization: `Bearer ${authContext.token}`,
           },
           body: JSON.stringify(requestBody),
         },
@@ -337,17 +349,26 @@ export function createCommunityShareClient(
         throw new Error(`Invalid shareId: ${shareId}`);
       }
       const record = options.localStore.getPublicRecordByShareId(shareId);
-      const token = options.localStore.getManagementToken(shareId);
-      if (record === null || token === null) {
+      const authContext = options.localStore.getManagementAuthContext(shareId);
+      if (record === null || authContext === null) {
         throw new Error("Local share record or management token not found");
       }
 
-      const baseUrl = assertValidEdgeBaseUrl(options.resolveEdgeBaseUrl());
+      const endpoint = resolveSecureEdgeEndpoint(options.resolveEdgeBaseUrl());
+      if (
+        !authContext.serviceOrigin ||
+        authContext.serviceOrigin !== endpoint.serviceOrigin
+      ) {
+        throw new Error(
+          `Refusing to send management token to mismatched service origin (expected ${authContext.serviceOrigin ?? "unknown"}, got ${endpoint.serviceOrigin})`,
+        );
+      }
+
       const response = await requestWithTimeout(
-        `${baseUrl}/v1/community/shares/${record.kind}/${shareId}`,
+        `${endpoint.baseUrl}/v1/community/shares/${record.kind}/${shareId}`,
         {
           method: "DELETE",
-          headers: { Authorization: `Bearer ${token}` },
+          headers: { Authorization: `Bearer ${authContext.token}` },
         },
       );
       if (!response.ok && response.status !== 404) {
@@ -360,9 +381,9 @@ export function createCommunityShareClient(
       if (!isCommunityShareKind(kind) || !isValidCommunityShareId(shareId)) {
         throw new Error("Invalid share kind or shareId");
       }
-      const baseUrl = assertValidEdgeBaseUrl(options.resolveEdgeBaseUrl());
+      const endpoint = resolveSecureEdgeEndpoint(options.resolveEdgeBaseUrl());
       const response = await requestWithTimeout(
-        `${baseUrl}/v1/community/shares/${kind}/${shareId}`,
+        `${endpoint.baseUrl}/v1/community/shares/${kind}/${shareId}`,
         { method: "GET" },
       );
       if (!response.ok) {
@@ -372,6 +393,18 @@ export function createCommunityShareClient(
         CommunityShareRemotePreview,
         "safetyIssues" | "blocked" | "existingImport"
       >;
+      if (
+        !isValidCommunityShareId(remote.shareId) ||
+        remote.shareId !== shareId ||
+        remote.kind !== kind
+      ) {
+        throw new Error(
+          `Remote share identity mismatch (expected ${kind}/${shareId}, got ${String(remote.kind)}/${String(remote.shareId)})`,
+        );
+      }
+      if (typeof remote.version !== "number" || !Number.isInteger(remote.version) || remote.version < 1) {
+        throw new Error("Remote share returned an invalid version number");
+      }
       let remoteMediaCount = 0;
       if (Array.isArray(remote.media)) {
         remoteMediaCount = remote.media.length;
@@ -406,7 +439,7 @@ export function createCommunityShareClient(
     },
 
     listCommunityShares: async (input: ListRemoteSharesInput) => {
-      const baseUrl = assertValidEdgeBaseUrl(options.resolveEdgeBaseUrl());
+      const endpoint = resolveSecureEdgeEndpoint(options.resolveEdgeBaseUrl());
       const params = new URLSearchParams();
       if (input.sort !== undefined) {
         params.set("sort", input.sort);
@@ -421,7 +454,7 @@ export function createCommunityShareClient(
         params.set("pageSize", String(input.pageSize));
       }
       const queryString = params.toString();
-      let requestUrl = `${baseUrl}/v1/community/shares/${input.kind}`;
+      let requestUrl = `${endpoint.baseUrl}/v1/community/shares/${input.kind}`;
       if (queryString.length > 0) {
         requestUrl = `${requestUrl}?${queryString}`;
       }
@@ -433,9 +466,9 @@ export function createCommunityShareClient(
     },
 
     likeShare: async (kind, shareId, deviceHash, unlike = false) => {
-      const baseUrl = assertValidEdgeBaseUrl(options.resolveEdgeBaseUrl());
+      const endpoint = resolveSecureEdgeEndpoint(options.resolveEdgeBaseUrl());
       const response = await requestWithTimeout(
-        `${baseUrl}/v1/community/shares/like`,
+        `${endpoint.baseUrl}/v1/community/shares/like`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -449,9 +482,9 @@ export function createCommunityShareClient(
     },
 
     reportShareUse: async (kind, shareId, deviceHash) => {
-      const baseUrl = assertValidEdgeBaseUrl(options.resolveEdgeBaseUrl());
+      const endpoint = resolveSecureEdgeEndpoint(options.resolveEdgeBaseUrl());
       const response = await requestWithTimeout(
-        `${baseUrl}/v1/community/shares/report`,
+        `${endpoint.baseUrl}/v1/community/shares/report`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },

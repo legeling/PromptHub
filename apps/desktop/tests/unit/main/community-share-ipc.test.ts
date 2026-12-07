@@ -11,7 +11,6 @@ import {
   DatabaseAdapter,
   initDatabase,
   PromptDB,
-  SkillDB,
 } from "@prompthub/db";
 import {
   configureRuntimePaths,
@@ -19,6 +18,7 @@ import {
   createCommunityShareLocalStore,
   initializeMcpStorage,
   resetRuntimePaths,
+  SkillDB,
 } from "@prompthub/core";
 import { IPC_CHANNELS } from "@prompthub/shared/constants/ipc-channels";
 import type {
@@ -318,5 +318,207 @@ describe("communityShare 9-method IPC contract", () => {
     );
     expect(fs.existsSync(bundle.zipPath)).toBe(true);
     expect(bundle.fileCount).toBe(3);
+  });
+
+  it("blocks cross-origin/oversized media downloads, saves images with safe UUID names, and prevents Rule save-as-new overwrite", async () => {
+    const { downloadVerifiedRemoteImages } = await import(
+      "../../../src/main/services/community-share-helpers"
+    );
+    const { executeImportCommunityShare } = await import(
+      "../../../src/main/services/community-share-import"
+    );
+
+    const pngBytes = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+    ]);
+    const cryptoMod = await import("node:crypto");
+    const pngSha = cryptoMod.createHash("sha256").update(pngBytes).digest("hex");
+
+    // P1 ⑦: Cross-origin media URL refused (anti-SSRF)
+    await expect(
+      downloadVerifiedRemoteImages(
+        {
+          shareId: "ab23cd45ef67",
+          kind: "prompt",
+          version: 1,
+          title: "Img Test",
+          description: "",
+          author: "alice",
+          license: "MIT",
+          visibility: "public",
+          trust: "unreviewed",
+          shareUrl: "https://market.example.com/s/prompt/ab23cd45ef67",
+          deepLinkUrl: "prompthub://share/prompt/ab23cd45ef67",
+          payload: { kind: "prompt", promptType: "image", content: "hi", tags: [] },
+          media: [
+            {
+              filename: "../../evil.png",
+              mimeType: "image/png",
+              sha256: pngSha,
+              sizeBytes: pngBytes.byteLength,
+              url: "https://attacker.example.net/steal.png",
+            },
+          ],
+          uses: 0,
+          likes: 0,
+          createdAt: "2026-12-07T00:00:00.000Z",
+          updatedAt: "2026-12-07T00:00:00.000Z",
+          safetyIssues: [],
+          blocked: false,
+        },
+        path.join(tempRoot, "images"),
+        async () => new Response(pngBytes, { status: 200 }),
+        "https://market.example.com",
+      ),
+    ).rejects.toThrow(/cross-origin/i);
+
+    // P1 ⑧: Same-origin valid image saved with locally generated UUID name
+    const saved = await downloadVerifiedRemoteImages(
+      {
+        shareId: "ab23cd45ef67",
+        kind: "prompt",
+        version: 1,
+        title: "Img Test",
+        description: "",
+        author: "alice",
+        license: "MIT",
+        visibility: "public",
+        trust: "unreviewed",
+        shareUrl: "https://market.example.com/s/prompt/ab23cd45ef67",
+        deepLinkUrl: "prompthub://share/prompt/ab23cd45ef67",
+        payload: { kind: "prompt", promptType: "image", content: "hi", tags: [] },
+        media: [
+          {
+            filename: "../../evil.png",
+            mimeType: "image/png",
+            sha256: pngSha,
+            sizeBytes: pngBytes.byteLength,
+            url: "https://market.example.com/v1/community/shares/media/ab23cd45ef67/v1/image-1.png",
+          },
+        ],
+        uses: 0,
+        likes: 0,
+        createdAt: "2026-12-07T00:00:00.000Z",
+        updatedAt: "2026-12-07T00:00:00.000Z",
+        safetyIssues: [],
+        blocked: false,
+      },
+      path.join(tempRoot, "images"),
+      async () => new Response(pngBytes, { status: 200 }),
+      "https://market.example.com",
+    );
+    expect(saved).toHaveLength(1);
+    expect(saved[0]).toMatch(/^share-img-[0-9a-f-]{36}\.png$/);
+
+    // P1 ⑨: Rule save-as-new refuses overwriting existing rule and auto-creates distinct copy when omitted
+    const savedRules = new Map<string, string>();
+    savedRules.set("project:original-rule", "# Original Local Rule");
+    const localStore = createCommunityShareLocalStore({
+      secretsDir: path.join(tempRoot, "secrets-rule"),
+    });
+    const fakeClient = {
+      computeContentDigest: () => "a".repeat(64),
+      publishShare: async () => {
+        throw new Error("unused");
+      },
+      updateShare: async () => {
+        throw new Error("unused");
+      },
+      unpublishShare: async () => undefined,
+      listCommunityShares: async () => {
+        throw new Error("unused");
+      },
+      likeShare: async () => ({ liked: true, likes: 1 }),
+      reportShareUse: async () => ({ uses: 1 }),
+      fetchSharePreview: async () => ({
+        shareId: "ab23cd45ef67",
+        kind: "rule" as const,
+        version: 2,
+        title: "Shared Rules",
+        description: "",
+        author: "alice",
+        license: "MIT" as const,
+        visibility: "public" as const,
+        trust: "unreviewed" as const,
+        shareUrl: "https://market.example.com/s/rule/ab23cd45ef67",
+        deepLinkUrl: "prompthub://share/rule/ab23cd45ef67",
+        payload: { kind: "rule" as const, content: "# New Version Content", tags: [] },
+        media: [],
+        uses: 0,
+        likes: 0,
+        createdAt: "2026-12-07T00:00:00.000Z",
+        updatedAt: "2026-12-07T00:00:00.000Z",
+        safetyIssues: [],
+        blocked: false,
+        existingImport: {
+          assetId: "project:original-rule",
+          importedVersion: 1,
+          hasUpdate: true,
+        },
+      }),
+    };
+
+    // Passing the original ruleTargetId in save-as-new mode must throw and NOT overwrite
+    await expect(
+      executeImportCommunityShare(
+        {
+          client: fakeClient,
+          localStore,
+          promptDB,
+          mcpLibrary,
+          readRule: async (id) => ({
+            name: id,
+            content: savedRules.get(id) ?? "",
+            exists: savedRules.has(id),
+          }),
+          saveRule: async (id, content) => {
+            savedRules.set(id, content);
+          },
+          createDistinctRule: async () => "project:shared-rules-copy",
+          resolveImagesDir: () => path.join(tempRoot, "images"),
+          resolveEdgeBaseUrl: () => "https://market.example.com",
+          fetchFn: fetch,
+        },
+        {
+          kind: "rule",
+          shareId: "ab23cd45ef67",
+          mode: "save-as-new",
+          ruleTargetId: "project:original-rule",
+        },
+      ),
+    ).rejects.toThrow(/Refusing to overwrite/i);
+    expect(savedRules.get("project:original-rule")).toBe("# Original Local Rule");
+
+    // Omitting ruleTargetId in save-as-new mode creates a distinct new rule without touching original
+    const distinctResult = await executeImportCommunityShare(
+      {
+        client: fakeClient,
+        localStore,
+        promptDB,
+        mcpLibrary,
+        readRule: async (id) => ({
+          name: id,
+          content: savedRules.get(id) ?? "",
+          exists: savedRules.has(id),
+        }),
+        saveRule: async (id, content) => {
+          savedRules.set(id, content);
+        },
+        createDistinctRule: async () => "project:shared-rules-copy",
+        resolveImagesDir: () => path.join(tempRoot, "images"),
+        resolveEdgeBaseUrl: () => "https://market.example.com",
+        fetchFn: fetch,
+      },
+      {
+        kind: "rule",
+        shareId: "ab23cd45ef67",
+        mode: "save-as-new",
+      },
+    );
+    expect(distinctResult.assetId).toBe("project:shared-rules-copy");
+    expect(savedRules.get("project:original-rule")).toBe("# Original Local Rule");
+    expect(savedRules.get("project:shared-rules-copy")).toBe(
+      "# New Version Content",
+    );
   });
 });

@@ -108,8 +108,55 @@ const IPV6_LOOPBACK_REGEX = /(?:^|[\s"'/\[])(?:::1|\[::1\])(?:$|[\s"'/:?\]])/;
 export const SENSITIVE_HEADER_KEY_REGEX =
   /(?:authorization|cookie|set-cookie|proxy-authorization|api[-_]?key|token|secret|auth|password|passwd|credential|session)/i;
 
+/** 允许原样公开的极少数明确非敏感 MCP 请求头白名单（其余自定义头默认隐藏）。 */
+export const SAFE_PUBLIC_MCP_HEADERS: ReadonlySet<string> = new Set([
+  "accept",
+  "accept-encoding",
+  "accept-language",
+  "content-type",
+  "user-agent",
+]);
+
+/** MCP URL query 参数中视为凭据/令牌的敏感键名正则。 */
+export const SENSITIVE_QUERY_KEY_REGEX =
+  /^(?:token|key|api[-_]?key|apikey|secret|auth|password|passwd|pwd|sig|signature|access[-_]?token|refresh[-_]?token|id[-_]?token|session|session[-_]?id|credential|jwt|bearer|client[-_]?secret|private[-_]?key)$/i;
+
+/** MCP 启动参数中视为敏感凭据键的正则。 */
+export const SENSITIVE_ARG_KEY_REGEX =
+  /(?:api[-_]?key|apikey|token|secret|auth|password|passwd|pwd|credential|bearer|cookie|session|private[-_]?key|access[-_]?token|client[-_]?secret)/i;
+
 /** 合法占位符值格式匹配正则（如 `${API_KEY}` 或 `Bearer ${TOKEN}`）。 */
 export const PLACEHOLDER_VALUE_REGEX = /^\s*(?:Bearer\s+)?\$\{[A-Z0-9_]+\}\s*$/i;
+
+/**
+ * 判断 MCP 请求头是否属于明确公开白名单（非白名单头默认脱敏隐藏）。
+ *
+ * @param headerKey - 请求头名称
+ * @returns 是否允许公开原始值
+ * @throws {Error} 本函数不主动抛出异常
+ */
+export function isSafePublicMcpHeader(headerKey: string): boolean {
+  return SAFE_PUBLIC_MCP_HEADERS.has(headerKey.trim().toLowerCase());
+}
+
+/**
+ * 将环境变量、请求头、Query 或参数键名标准化为 `${UPPER_SNAKE_KEY}` 占位符。
+ *
+ * @param key - 原始键名
+ * @returns 占位符字符串
+ * @throws {Error} 本函数不主动抛出异常
+ */
+export function buildPlaceholderName(key: string): string {
+  const normalized = key
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+  if (normalized.length === 0) {
+    return "${SECRET_VALUE}";
+  }
+  return `\${${normalized}}`;
+}
 
 /**
  * 计算 UTF-8 字符串的精确字节长度。
