@@ -117,6 +117,13 @@ export const AGENT_WORKSPACE_TABS: AgentWorkspaceTab[] = [
   },
 ];
 
+export function isPluginHarnessAgent(agent: ManagedAgentSummary): boolean {
+  return (
+    agent.workspaceKind === "plugin-harness" ||
+    agent.id === "deepseek-harness"
+  );
+}
+
 export function getAgentTabStatus(
   agent: ManagedAgentSummary,
   tab: AgentWorkspaceTab,
@@ -128,8 +135,7 @@ export function getAgentTabStatus(
     tab.assetDomain &&
     !(
       tab.assetDomain === "plugins" &&
-      (agent.workspaceKind === "plugin-harness" ||
-        agent.id === "deepseek-harness") &&
+      isPluginHarnessAgent(agent) &&
       agent.paths.profiles
     ) &&
     !agent.paths[tab.assetDomain] &&
@@ -143,14 +149,6 @@ export function getAgentTabStatus(
 export function getAgentWorkspaceTabs(
   agent: ManagedAgentSummary,
 ): AgentWorkspaceTab[] {
-  if (
-    agent.workspaceKind === "plugin-harness" ||
-    agent.id === "deepseek-harness"
-  ) {
-    return AGENT_WORKSPACE_TABS.filter(
-      (tab) => tab.key === "overview" || tab.key === "plugins",
-    );
-  }
   return AGENT_WORKSPACE_TABS.filter(
     (tab) => !tab.platformIds || tab.platformIds.includes(agent.id),
   ).map((tab) =>

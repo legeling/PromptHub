@@ -58,7 +58,17 @@ describe("Agent workspace tab availability", () => {
     ]);
     expect(
       getAgentWorkspaceTabs(agent("deepseek-harness")).map((tab) => tab.key),
-    ).toEqual(["overview", "plugins"]);
+    ).toEqual([
+      "overview",
+      "skills",
+      "mcp",
+      "plugins",
+      "rules",
+      "provider",
+      "appearance",
+      "configFiles",
+      "sessions",
+    ]);
   });
 
   it("shows extension settings only for supported adapters and preserves Qwen inventory", () => {
@@ -133,10 +143,25 @@ describe("Agent workspace tab availability", () => {
     expect(isAgentTabEnabled(cursor, rules)).toBe(true);
 
     const harness = agent("deepseek-harness");
+    harness.workspaceKind = "plugin-harness";
     harness.paths.profiles = "/home/test/.dsh/profiles";
+    harness.paths.skills = "/home/test/.dsh/skills";
+    harness.paths.mcp = "/home/test/.dsh/profiles/web/cordis.patch.yml";
+    harness.paths.rules = "/home/test/.dsh/AGENTS.md";
+    harness.capabilities.configFiles = { status: "partial" };
     const plugins = AGENT_WORKSPACE_TABS.find((tab) => tab.key === "plugins")!;
+    const mcp = AGENT_WORKSPACE_TABS.find((tab) => tab.key === "mcp")!;
+    const configFiles = AGENT_WORKSPACE_TABS.find(
+      (tab) => tab.key === "configFiles",
+    )!;
+    const sessions = AGENT_WORKSPACE_TABS.find((tab) => tab.key === "sessions")!;
     expect(getAgentTabStatus(harness, plugins)).toBe("partial");
     expect(isAgentTabEnabled(harness, plugins)).toBe(true);
+    expect(isAgentTabEnabled(harness, skills)).toBe(true);
+    expect(isAgentTabEnabled(harness, mcp)).toBe(true);
+    expect(isAgentTabEnabled(harness, rules)).toBe(true);
+    expect(isAgentTabEnabled(harness, configFiles)).toBe(true);
+    expect(isAgentTabEnabled(harness, sessions)).toBe(false);
   });
 
   it("identifies asset tabs and returns explicit capability guidance", () => {

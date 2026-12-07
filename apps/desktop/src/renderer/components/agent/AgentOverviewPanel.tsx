@@ -25,6 +25,7 @@ import { AgentUsageBanner } from "./AgentUsageBanner";
 import { isAgentRootDirMissing } from "./agent-install-display";
 import {
   getAgentCapabilityGuidance,
+  isPluginHarnessAgent,
   type AgentWorkspaceNavigate,
 } from "./agent-workspace-tabs";
 import {
@@ -45,7 +46,19 @@ function assetDomainStatus(
   agent: ManagedAgentSummary,
   domain: AgentAssetDomain,
 ): AgentCapabilityStatus {
-  if (!agent.paths[domain]) return "unsupported";
+  if (
+    domain === "plugins" &&
+    isPluginHarnessAgent(agent) &&
+    Boolean(agent.paths.profiles)
+  ) {
+    return agent.capabilities.assets.status;
+  }
+  if (domain === "rules" && Boolean(agent.paths.projectRules)) {
+    return agent.capabilities.assets.status;
+  }
+  if (!agent.paths[domain]) {
+    return "unsupported";
+  }
   return agent.capabilities.assets.status;
 }
 
@@ -438,24 +451,6 @@ function OverviewNavGrid({
     agent,
     OVERVIEW_ASSET_INVENTORY_OPTIONS,
   );
-  if (agent.workspaceKind === "plugin-harness") {
-    return (
-      <section
-        aria-label={t("agents.overview", "Overview")}
-        className="rounded-md border border-border/80 bg-card p-4 shadow-sm"
-      >
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          <NavCellShell
-            icon={PlugIcon}
-            label={t("agents.plugins")}
-            primary={t("agents.deepseekHarness.pluginList")}
-            secondary={t("agents.deepseekHarness.selectPlugin")}
-            onSelect={() => onNavigate("plugins")}
-          />
-        </div>
-      </section>
-    );
-  }
   const assetMeta: Array<{
     domain: AgentAssetDomain;
     icon: LucideIcon;
@@ -473,17 +468,30 @@ function OverviewNavGrid({
   for (const { domain, icon, label } of assetMeta) {
     const status = assetDomainStatus(agent, domain);
     if (isEnabled(status)) {
-      enabledCells.push(
-        <AssetNavCell
-          key={domain}
-          agent={agent}
-          domain={domain}
-          icon={icon}
-          inventory={inventories[domain]}
-          label={label}
-          onSelect={() => onNavigate(domain)}
-        />,
-      );
+      if (domain === "plugins" && isPluginHarnessAgent(agent)) {
+        enabledCells.push(
+          <NavCellShell
+            key={domain}
+            icon={icon}
+            label={label}
+            primary={t("agents.deepseekHarness.pluginList")}
+            secondary={t("agents.deepseekHarness.selectPlugin")}
+            onSelect={() => onNavigate("plugins")}
+          />,
+        );
+      } else {
+        enabledCells.push(
+          <AssetNavCell
+            key={domain}
+            agent={agent}
+            domain={domain}
+            icon={icon}
+            inventory={inventories[domain]}
+            label={label}
+            onSelect={() => onNavigate(domain)}
+          />,
+        );
+      }
     } else {
       unavailableItems.push({ key: domain, icon, label, status });
     }
@@ -686,41 +694,42 @@ function PathsPanel({ agent }: { agent: ManagedAgentSummary }) {
   const { t } = useTranslation();
   const rootDirMissing = isAgentRootDirMissing(agent);
   const canOpenPaths = !rootDirMissing;
-  let detailRows: ReactNode;
-  if (agent.workspaceKind === "plugin-harness") {
-    detailRows = (
+  let pluginOrProfilesRow: ReactNode = (
+    <PathRow
+      label={t("agents.pluginsPath", "Plugins")}
+      value={agent.paths.plugins}
+      canOpen={canOpenPaths}
+    />
+  );
+  if (isPluginHarnessAgent(agent)) {
+    pluginOrProfilesRow = (
       <PathRow
         label={t("agents.deepseekHarness.profilesPath", "Profiles")}
         value={agent.paths.profiles}
         canOpen={canOpenPaths}
       />
     );
-  } else {
-    detailRows = (
-      <>
-        <PathRow
-          label={t("agents.skillsPath", "Skills")}
-          value={agent.paths.skills}
-          canOpen={canOpenPaths}
-        />
-        <PathRow
-          label={t("agents.mcpPath", "MCP")}
-          value={agent.paths.mcp}
-          canOpen={canOpenPaths}
-        />
-        <PathRow
-          label={t("agents.rulesPath", "Rules")}
-          value={agent.paths.rules}
-          canOpen={canOpenPaths}
-        />
-        <PathRow
-          label={t("agents.pluginsPath", "Plugins")}
-          value={agent.paths.plugins}
-          canOpen={canOpenPaths}
-        />
-      </>
-    );
   }
+  const detailRows: ReactNode = (
+    <>
+      <PathRow
+        label={t("agents.skillsPath", "Skills")}
+        value={agent.paths.skills}
+        canOpen={canOpenPaths}
+      />
+      <PathRow
+        label={t("agents.mcpPath", "MCP")}
+        value={agent.paths.mcp}
+        canOpen={canOpenPaths}
+      />
+      <PathRow
+        label={t("agents.rulesPath", "Rules")}
+        value={agent.paths.rules}
+        canOpen={canOpenPaths}
+      />
+      {pluginOrProfilesRow}
+    </>
+  );
   return (
     <section>
       <h2 className="text-lg font-semibold text-foreground">

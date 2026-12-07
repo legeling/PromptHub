@@ -30,6 +30,7 @@ import {
   getAgentTabStatus,
   isAgentAssetDomain,
   isAgentTabEnabled,
+  isPluginHarnessAgent,
   type AgentWorkspaceNavigate,
   type AgentWorkspaceTabKey,
 } from "./agent-workspace-tabs";
@@ -385,6 +386,8 @@ function AgentWorkspacePanel({
     AGENT_WORKSPACE_TABS[0];
   const webDomain =
     target.tab === "overview" ? undefined : (target.tab as AgentServiceDomain);
+  const isHarnessPluginsTab =
+    target.tab === "plugins" && isPluginHarnessAgent(agent);
   return (
     <main className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
       <div
@@ -414,18 +417,16 @@ function AgentWorkspacePanel({
               {target.tab === "overview" ? (
                 <AgentOverviewPanel agent={agent} onNavigate={onNavigate} />
               ) : null}
-              {target.tab === "plugins" &&
-              agent.workspaceKind === "plugin-harness" ? (
+              {isHarnessPluginsTab && (
                 <AgentDeepSeekHarnessPanel key={agent.id} />
-              ) : null}
-              {isAgentAssetDomain(target.tab) &&
-              agent.workspaceKind !== "plugin-harness" ? (
+              )}
+              {isAgentAssetDomain(target.tab) && !isHarnessPluginsTab && (
                 <AgentAssetsWorkspace
                   agent={agent}
                   domain={target.tab}
                   onDetailOpenChange={onAssetDetailOpenChange}
                 />
-              ) : null}
+              )}
               {target.tab === "definitions" ? (
                 <AgentDefinitionsPanel key={agent.id} agent={agent} />
               ) : null}
