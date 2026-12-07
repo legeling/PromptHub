@@ -761,7 +761,7 @@ describe("Sidebar", () => {
     );
   });
 
-  it("shows the official store as an unopened zero-count source", async () => {
+  it("hides misleading zero count badges for unloaded or empty skill stores", async () => {
     useSkillStore.setState({
       storeView: "store",
       selectedStoreSourceId: "official",
@@ -797,7 +797,7 @@ describe("Sidebar", () => {
     const officialButton = screen.getByRole("button", {
       name: /PromptHub Community Store/i,
     });
-    expect(within(officialButton).getByText("0")).toBeInTheDocument();
+    expect(within(officialButton).queryByText(/\d/)).not.toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: /PromptHub Cloud/ }),
     ).not.toBeInTheDocument();
@@ -887,8 +887,8 @@ describe("Sidebar", () => {
     const clawHubButton = screen.getByRole("button", { name: /ClawHub/i });
     const teamStoreButton = screen.getByRole("button", { name: /Team Store/i });
 
-    expect(within(officialButton).getByText("0")).toBeInTheDocument();
-    expect(within(clawHubButton).getByText("0+")).toBeInTheDocument();
+    expect(within(officialButton).queryByText(/\d/)).not.toBeInTheDocument();
+    expect(within(clawHubButton).queryByText(/\d/)).not.toBeInTheDocument();
     expect(within(teamStoreButton).queryByText(/\d/)).not.toBeInTheDocument();
   });
 

@@ -179,10 +179,53 @@ export function getNextMirrorMode(
   return MIRROR_MODE_CYCLE[nextIndex];
 }
 
+/** 匹配明确网络/超时故障告警的正则。 */
+const NETWORK_WARNING_PATTERN =
+  /offline|network|timeout|timed out|fetch failed|econn|enotfound|etimedout|socket|unreachable|err_internet|网络|离线|超时|连接失败/i;
+
 /**
- * 解析镜像模式按钮的国际化标签键。
+ * 判断拉取告警是否为明确的网络或超时故障（排除目录暂空或未配置的常规提示）。
  *
- * @param {MarketMirrorMode} mode 当前镜像模式
+ * @param {string | undefined} warning 拉取状态中的告警文本
+ * @returns {boolean} 是否属于网络异常
+ * @throws {never} 纯函数不抛出异常
+ */
+export function isPromptStoreNetworkErrorWarning(
+  warning: string | undefined,
+): boolean {
+  if (!warning || warning.trim().length === 0) {
+    return false;
+  }
+  return NETWORK_WARNING_PATTERN.test(warning);
+}
+
+/**
+ * 判断是否应当在 Prompt 商店顶栏展示离线/网络异常横幅：
+ * 仅当本机真实断网（`isOnline === false`）或拉取告警明确为网络/超时故障时展示，
+ * 绝不对在线用户的 `l0` 空目录兜底谎报离线。
+ *
+ * @param {MarketFetchStatus | null} status 最近一次拉取状态
+ * @param {boolean} isOnline 当前运行环境是否联网（对应 `navigator.onLine !== false`）
+ * @returns {boolean} 是否展示网络异常横幅
+ * @throws {never} 纯函数不抛出异常
+ */
+export function shouldShowPromptStoreOfflineBanner(
+  status: MarketFetchStatus | null,
+  isOnline: boolean,
+): boolean {
+  if (!isOnline) {
+    return status !== null;
+  }
+  if (!status) {
+    return false;
+  }
+  return isPromptStoreNetworkErrorWarning(status.warning);
+}
+
+/**
+ * 解析线路模式按钮的人话标签键。
+ *
+ * @param {MarketMirrorMode} mode 当前线路模式
  * @returns {CopyDescriptor} 翻译键与英文兜底
  * @throws {Error} 本函数不主动抛出异常
  */
@@ -197,13 +240,13 @@ export function getMirrorModeCopy(mode: MarketMirrorMode): CopyDescriptor {
   if (mode === "official") {
     return {
       key: "promptStore.mirrorOfficial",
-      fallback: "Official direct",
+      fallback: "Official route",
     };
   }
 
   return {
     key: "promptStore.mirrorAuto",
-    fallback: "Auto route",
+    fallback: "Default route",
   };
 }
 

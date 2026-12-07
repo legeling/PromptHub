@@ -128,7 +128,7 @@ export function SkillStore() {
   const registrySkills = useSkillStore((state) => state.registrySkills) ?? [];
   const selectedStoreSourceId = useSkillStore((state) =>
     normalizeSkillStoreSourceIdForRuntime(
-      state.selectedStoreSourceId ?? "official",
+      state.selectedStoreSourceId ?? "community",
     ),
   );
   const selectStoreSource = useSkillStore((state) => state.selectStoreSource);

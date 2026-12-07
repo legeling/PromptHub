@@ -179,6 +179,7 @@ export function partializeSkillState(state: SkillState) {
       ? { customStoreSources: state.customStoreSources }
       : {}),
     selectedStoreSourceId: state.selectedStoreSourceId,
+    hasExplicitStoreSourceSelection: state.hasExplicitStoreSourceSelection,
     remoteStoreEntries: filteredEntries,
     translationCache: pruneSkillTranslationCache(state.translationCache),
   };
@@ -214,23 +215,41 @@ export function mergePersistedSkillState(
       >)
     : currentState.translationCache;
 
+  const normalizedRemoteEntries = normalizeRemoteStoreEntries(
+    persistedState.remoteStoreEntries,
+    persistedCustomStoreSources,
+  );
+  const rawPersistedSourceId = persistedState.selectedStoreSourceId;
+  const persistedExplicitSelection =
+    persistedState.hasExplicitStoreSourceSelection === true;
+  let nextSelectedSourceId = currentState.selectedStoreSourceId;
+  if (typeof rawPersistedSourceId === "string") {
+    nextSelectedSourceId = normalizeSkillStoreSourceIdForRuntime(
+      rawPersistedSourceId,
+    );
+  }
+  const officialEntrySkills = normalizedRemoteEntries.official?.skills;
+  const hasOfficialSkills =
+    Array.isArray(officialEntrySkills) && officialEntrySkills.length > 0;
+  if (
+    !persistedExplicitSelection &&
+    rawPersistedSourceId === "official" &&
+    !hasOfficialSkills
+  ) {
+    nextSelectedSourceId = "community";
+  }
+
   return {
     ...currentState,
     ...persistedState,
     customStoreSources: persistedCustomStoreSources,
-    selectedStoreSourceId: normalizeSkillStoreSourceIdForRuntime(
-      typeof persistedState.selectedStoreSourceId === "string"
-        ? persistedState.selectedStoreSourceId
-        : currentState.selectedStoreSourceId,
-    ),
+    selectedStoreSourceId: nextSelectedSourceId,
+    hasExplicitStoreSourceSelection: persistedExplicitSelection,
     projectScanState: sanitizePersistedProjectScanState(
       persistedProjectScanState,
     ),
     agentScanState: sanitizePersistedAgentScanState(persistedAgentScanState),
-    remoteStoreEntries: normalizeRemoteStoreEntries(
-      persistedState.remoteStoreEntries,
-      persistedCustomStoreSources,
-    ),
+    remoteStoreEntries: normalizedRemoteEntries,
     translationCache: pruneSkillTranslationCache(persistedTranslationCache),
   };
 }

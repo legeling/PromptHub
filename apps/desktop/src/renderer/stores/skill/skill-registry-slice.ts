@@ -15,6 +15,7 @@ function createSkillRegistryState(): Pick<
   | "selectedRegistrySlug"
   | "customStoreSources"
   | "selectedStoreSourceId"
+  | "hasExplicitStoreSourceSelection"
   | "remoteStoreEntries"
 > {
   return {
@@ -24,7 +25,8 @@ function createSkillRegistryState(): Pick<
     storeSearchQuery: "",
     selectedRegistrySlug: null,
     customStoreSources: [] as SkillStoreSource[],
-    selectedStoreSourceId: "official",
+    selectedStoreSourceId: "community",
+    hasExplicitStoreSourceSelection: false,
     remoteStoreEntries: {},
   };
 }

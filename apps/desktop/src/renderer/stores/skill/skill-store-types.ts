@@ -132,6 +132,7 @@ export interface SkillState {
   selectedRegistrySlug: string | null;
   customStoreSources: SkillStoreSource[];
   selectedStoreSourceId: string;
+  hasExplicitStoreSourceSelection: boolean;
   remoteStoreEntries: Record<
     string,
     {
@@ -382,6 +383,7 @@ export type SkillRegistrySlice = Pick<
   | "selectedRegistrySlug"
   | "customStoreSources"
   | "selectedStoreSourceId"
+  | "hasExplicitStoreSourceSelection"
   | "remoteStoreEntries"
   | "loadRegistry"
   | "computeRegistrySkillHash"

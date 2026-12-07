@@ -120,10 +120,11 @@ export function PromptStoreView(): JSX.Element {
     );
   } else if (controller.items.length === 0) {
     let emptyTitle = t("promptStore.emptyCatalogTitle", {
-      defaultValue: "No prompts in the store yet",
+      defaultValue: "Community picks are syncing",
     });
     let emptyHint = t("promptStore.emptyCatalogHint", {
-      defaultValue: "Refresh once you are online to load curated prompts.",
+      defaultValue:
+        "Refresh to check for updates, or share your own prompt with the community.",
     });
 
     if (controller.hasActiveFilters) {
@@ -201,7 +202,7 @@ export function PromptStoreView(): JSX.Element {
             <div className={styles.sectionHeader}>
               <h3 className={styles.sectionTitle}>
                 {t("promptStore.curatedSectionTitle", {
-                  defaultValue: "Curated & Upstream Picks",
+                  defaultValue: "Curated & Public Picks",
                 })}
               </h3>
               <span className={styles.sectionCount}>{trustedItems.length}</span>

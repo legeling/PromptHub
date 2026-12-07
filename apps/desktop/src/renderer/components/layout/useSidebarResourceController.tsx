@@ -208,37 +208,71 @@ function useSidebarResourceSettings() {
   };
 }
 
+function formatPositiveStoreCount(count: number): number | undefined {
+  if (count > 0) {
+    return count;
+  }
+  return undefined;
+}
+
 function useSidebarStoreCounts(
   remoteStoreEntries: ReturnType<
     typeof useSidebarSkillBindings
   >["remoteStoreEntries"],
 ) {
+  const officialStoreCount = useMemo(
+    () =>
+      formatPositiveStoreCount(
+        getRemoteStoreSkillCount(remoteStoreEntries.official),
+      ),
+    [remoteStoreEntries],
+  );
   const claudeCodeStoreCount = useMemo(
-    () => getRemoteStoreSkillCount(remoteStoreEntries["claude-code"]),
+    () =>
+      formatPositiveStoreCount(
+        getRemoteStoreSkillCount(remoteStoreEntries["claude-code"]),
+      ),
     [remoteStoreEntries],
   );
   const openAiCodexStoreCount = useMemo(
-    () => getRemoteStoreSkillCount(remoteStoreEntries["openai-codex"]),
-    [remoteStoreEntries],
-  );
-  const communityStoreCount = useMemo(
     () =>
-      remoteStoreEntries.community?.totalCount ??
-      getRemoteStoreSkillCount(remoteStoreEntries.community),
+      formatPositiveStoreCount(
+        getRemoteStoreSkillCount(remoteStoreEntries["openai-codex"]),
+      ),
     [remoteStoreEntries],
   );
+  const communityStoreCount = useMemo(() => {
+    const total =
+      remoteStoreEntries.community?.totalCount ??
+      getRemoteStoreSkillCount(remoteStoreEntries.community);
+    return formatPositiveStoreCount(total);
+  }, [remoteStoreEntries]);
   const clawHubStoreCount = useMemo(() => {
     const entry = remoteStoreEntries.clawhub;
-    if (!entry) return 0;
-    if (typeof entry.totalCount === "number") return entry.totalCount;
+    if (!entry) {
+      return undefined;
+    }
+    if (typeof entry.totalCount === "number") {
+      return formatPositiveStoreCount(entry.totalCount);
+    }
     const count = getRemoteStoreSkillCount(entry);
-    return entry.nextCursor ? `${count}+` : count;
+    if (count <= 0) {
+      return undefined;
+    }
+    if (entry.nextCursor) {
+      return `${count}+`;
+    }
+    return count;
   }, [remoteStoreEntries]);
   const promptHubCloudStoreCount = useMemo(
-    () => getRemoteStoreSkillCount(remoteStoreEntries["prompthub-cloud"]),
+    () =>
+      formatPositiveStoreCount(
+        getRemoteStoreSkillCount(remoteStoreEntries["prompthub-cloud"]),
+      ),
     [remoteStoreEntries],
   );
   return {
+    officialStoreCount,
     claudeCodeStoreCount,
     openAiCodexStoreCount,
     communityStoreCount,
@@ -443,7 +477,7 @@ function useSidebarSkillStoreNavigation(
       skill.setIsSkillStoreGroupExpanded(false);
       return;
     }
-    openSkillStoreSource(skill.selectedStoreSourceId || "official");
+    openSkillStoreSource(skill.selectedStoreSourceId || "community");
   }, [currentPage, openSkillStoreSource, skill]);
   return { openSkillStoreSource, handleSkillStoreNavClick };
 }

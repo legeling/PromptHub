@@ -713,6 +713,7 @@ function createRegistrySelectionActions(set: SkillStoreSet) {
         selectedStoreSourceId: normalizeSkillStoreSourceIdForRuntime(
           requestedStoreSourceId,
         ),
+        hasExplicitStoreSourceSelection: true,
         selectedRegistrySlug: null,
         storeSearchQuery: "",
       }),

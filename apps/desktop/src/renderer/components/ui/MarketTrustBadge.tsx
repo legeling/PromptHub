@@ -20,7 +20,7 @@ const TRUST_I18N_KEYS: Record<MarketTrustLevel, string> = {
 
 const TRUST_FALLBACK_LABELS: Record<MarketTrustLevel, string> = {
   curated: "Community Curated",
-  upstream: "Upstream Registry",
+  upstream: "Public Directory",
   unreviewed: "Community Unreviewed",
 };
 

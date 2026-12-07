@@ -48,7 +48,7 @@ export const TRUST_FILTER_OPTIONS: readonly PromptStoreFilterOption<PromptStoreT
     {
       value: "upstream",
       labelKey: "marketTrust.upstream",
-      defaultLabel: "Upstream Registry",
+      defaultLabel: "Public Directory",
     },
     {
       value: "unreviewed",

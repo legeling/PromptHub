@@ -25,7 +25,7 @@ import {
 } from "./prompt-store-constants";
 import {
   getMirrorModeCopy,
-  getSourceLayerCopy,
+  shouldShowPromptStoreOfflineBanner,
   type PromptStoreTrustFilter,
   type PromptStoreTypeFilter,
 } from "./prompt-store-utils";
@@ -114,34 +114,31 @@ export function PromptStoreFilterBar({
   const { t } = useTranslation();
 
   const mirrorCopy = getMirrorModeCopy(mirrorMode);
-  const sourceLayerCopy = getSourceLayerCopy(fetchStatus);
   const mirrorLabel = t(mirrorCopy.key, { defaultValue: mirrorCopy.fallback });
-
-  let routeStatusText = mirrorLabel;
-  if (sourceLayerCopy) {
-    const layerLabel = t(sourceLayerCopy.key, { defaultValue: sourceLayerCopy.fallback });
-    routeStatusText = `${mirrorLabel} · ${layerLabel}`;
-  }
 
   let refreshIconClass = "h-3.5 w-3.5";
   if (isLoading) {
     refreshIconClass = "h-3.5 w-3.5 animate-spin";
   }
 
-  const showOfflineBanner =
-    fetchStatus !== null && (fetchStatus.sourceLayer === "l0" || fetchStatus.stale);
+  const isBrowserOnline =
+    typeof navigator === "undefined" || navigator.onLine !== false;
+  const showOfflineBanner = shouldShowPromptStoreOfflineBanner(
+    fetchStatus,
+    isBrowserOnline,
+  );
 
   let offlineMessage = t("promptStore.offlineBanner", {
     defaultValue:
-      "Showing offline curated picks. Online examples and community prompts are temporarily unavailable.",
+      "Showing cached picks while offline. Some online examples and community prompts are temporarily unavailable.",
   });
-  if (totalCount === 0) {
+  if (fetchStatus?.warning && fetchStatus.warning.trim().length > 0) {
+    offlineMessage = fetchStatus.warning;
+  } else if (totalCount === 0) {
     offlineMessage = t("promptStore.offlineEmptyBanner", {
       defaultValue:
         "You are offline. Refresh once connected to load curated prompts.",
     });
-  } else if (fetchStatus?.warning && fetchStatus.warning.trim().length > 0) {
-    offlineMessage = fetchStatus.warning;
   }
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>): void => {
@@ -195,7 +192,7 @@ export function PromptStoreFilterBar({
             className="rounded-lg font-medium"
           >
             <GlobeIcon aria-hidden="true" className="h-3.5 w-3.5" />
-            <span>{routeStatusText}</span>
+            <span>{mirrorLabel}</span>
           </Button>
 
           <Button
@@ -315,7 +312,7 @@ export function PromptStoreFilterBar({
             onClick={onRefresh}
             className="rounded-lg font-medium"
           >
-            {t("promptStore.retryOnline", { defaultValue: "Retry online" })}
+            {t("promptStore.refresh", { defaultValue: "Refresh" })}
           </Button>
         </div>
       )}

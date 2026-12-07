@@ -131,7 +131,7 @@ function getBuiltInSkillSources(
     {
       id: "official",
       label: controller.t("skill.officialStore", "PromptHub Community Store"),
-      count: 0,
+      count: controller.officialStoreCount,
     },
     {
       id: "claude-code",
@@ -178,6 +178,17 @@ function getCustomSkillSources(
   }));
 }
 
+function hasVisibleStoreCount(count: number | string | undefined): boolean {
+  if (typeof count === "number") {
+    return count > 0;
+  }
+  if (typeof count === "string") {
+    const parsed = Number.parseInt(count, 10);
+    return Number.isFinite(parsed) && parsed > 0;
+  }
+  return false;
+}
+
 function SidebarSkillStoreSourceButton({
   controller,
   source,
@@ -205,11 +216,11 @@ function SidebarSkillStoreSourceButton({
         <StoreIcon className="w-4 h-4" aria-hidden="true" />
       )}
       <span className="flex-1 text-left truncate">{source.label}</span>
-      {source.count !== undefined ? (
+      {hasVisibleStoreCount(source.count) && (
         <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-sidebar-accent/80 text-sidebar-foreground/50 border border-white/5">
           {source.count}
         </span>
-      ) : null}
+      )}
       {source.enabled === false ? (
         <span className="text-[10px] text-sidebar-foreground/40">
           {controller.t("common.disabled", "停用")}
