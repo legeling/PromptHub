@@ -113,6 +113,7 @@ export function CommunityPackageShareStep1({
               size="sm"
               disabled={isInspecting}
               onClick={onRescan}
+              className="whitespace-nowrap shrink-0"
             >
               <RefreshCwIcon aria-hidden="true" className="h-3.5 w-3.5" />
               <span>

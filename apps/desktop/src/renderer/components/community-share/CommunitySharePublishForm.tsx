@@ -1,5 +1,5 @@
 import { useId } from "react";
-import { GlobeIcon, Link2Icon, Loader2Icon, UploadCloudIcon } from "lucide-react";
+import { GlobeIcon, Link2Icon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
   COMMUNITY_SHARE_LICENSES,
@@ -9,7 +9,6 @@ import {
   type PreparedCommunitySharePreview,
 } from "@prompthub/shared/types";
 
-import { Button } from "../ui/Button";
 import { CommunitySharePreviewPane } from "./CommunitySharePreviewPane";
 import { formatShareLicenseLabel } from "./community-share-utils";
 import styles from "./CommunityShareModal.module.css";
@@ -23,7 +22,6 @@ export interface CommunitySharePublishFormProps {
   visibility: CommunityShareVisibility;
   preview: PreparedCommunitySharePreview | null;
   isScanning: boolean;
-  isPublishing: boolean;
   scanError: string | null;
   actionError: string | null;
   onTitleChange: (value: string) => void;
@@ -33,8 +31,6 @@ export interface CommunitySharePublishFormProps {
   onLicenseChange: (value: CommunityShareLicense) => void;
   onVisibilityChange: (value: CommunityShareVisibility) => void;
   onRescan: () => void;
-  onPublish: () => void;
-  onClose: () => void;
 }
 
 /**
@@ -53,7 +49,6 @@ export function CommunitySharePublishForm({
   visibility,
   preview,
   isScanning,
-  isPublishing,
   scanError,
   actionError,
   onTitleChange,
@@ -63,8 +58,6 @@ export function CommunitySharePublishForm({
   onLicenseChange,
   onVisibilityChange,
   onRescan,
-  onPublish,
-  onClose,
 }: CommunitySharePublishFormProps): JSX.Element {
   const { t } = useTranslation();
   const titleInputId = useId();
@@ -72,14 +65,6 @@ export function CommunitySharePublishForm({
   const tagsInputId = useId();
   const authorInputId = useId();
   const licenseSelectId = useId();
-
-  const canPublish =
-    Boolean(preview) &&
-    !preview?.blocked &&
-    !scanError &&
-    !isScanning &&
-    !isPublishing &&
-    title.trim().length > 0;
 
   let publicCardClass = styles.visibilityCard;
   let unlistedCardClass = styles.visibilityCard;
@@ -257,42 +242,6 @@ export function CommunitySharePublishForm({
           scanError={scanError}
           onRescan={onRescan}
         />
-      </div>
-
-      <div className={styles.footer}>
-        <span className={styles.hint}>
-          {t("communityShare.form.disclaimer", {
-            defaultValue:
-              "You can update or stop sharing at any time from this device.",
-          })}
-        </span>
-        <div className={styles.footerActions}>
-          <Button variant="secondary" size="sm" onClick={onClose}>
-            {t("common.cancel", { defaultValue: "Cancel" })}
-          </Button>
-          <Button
-            variant="primary"
-            size="sm"
-            data-testid="community-share-publish-button"
-            disabled={!canPublish}
-            onClick={onPublish}
-          >
-            {isPublishing && (
-              <Loader2Icon
-                aria-hidden="true"
-                className="h-3.5 w-3.5 animate-spin"
-              />
-            )}
-            {!isPublishing && (
-              <UploadCloudIcon aria-hidden="true" className="h-3.5 w-3.5" />
-            )}
-            <span>
-              {t("communityShare.form.publishAction", {
-                defaultValue: "Publish & get link",
-              })}
-            </span>
-          </Button>
-        </div>
       </div>
     </div>
   );

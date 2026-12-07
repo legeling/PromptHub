@@ -84,7 +84,7 @@ export function CommunitySharePreviewPane({
           role="alert"
           className={`${styles.statusBar} ${styles.statusBarBlocked}`}
         >
-          <span className="flex items-center gap-2">
+          <span className="flex min-w-0 flex-1 items-center gap-2">
             <ShieldAlertIcon aria-hidden="true" className="h-4 w-4 shrink-0" />
             <span>{scanError}</span>
           </span>
@@ -93,6 +93,7 @@ export function CommunitySharePreviewPane({
             size="sm"
             disabled={isScanning}
             onClick={onRescan}
+            className="whitespace-nowrap shrink-0"
           >
             <RefreshCwIcon aria-hidden="true" className="h-3.5 w-3.5" />
             <span>
@@ -124,7 +125,7 @@ export function CommunitySharePreviewPane({
   return (
     <div className={styles.column} data-testid="community-share-preview-pane">
       <div className={statusBarClass} aria-live="polite">
-        <span className="flex items-center gap-2">
+        <span className="flex min-w-0 flex-1 items-center gap-2">
           {isBlocked && (
             <ShieldAlertIcon aria-hidden="true" className="h-4 w-4 shrink-0" />
           )}
@@ -152,6 +153,7 @@ export function CommunitySharePreviewPane({
           size="sm"
           disabled={isScanning}
           onClick={onRescan}
+          className="whitespace-nowrap shrink-0"
         >
           <RefreshCwIcon aria-hidden="true" className="h-3.5 w-3.5" />
           <span>

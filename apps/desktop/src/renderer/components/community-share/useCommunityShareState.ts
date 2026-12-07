@@ -41,6 +41,10 @@ export function resolveCommunityShareBadgeStatus(
     return "unshared";
   }
 
+  if (record.hasPendingChanges === true) {
+    return "outdated";
+  }
+
   if (
     typeof currentContentDigest === "string" &&
     currentContentDigest.length > 0 &&
@@ -173,6 +177,53 @@ export const useCommunityShareStore = create<CommunityShareStoreState>(
     },
   }),
 );
+
+/**
+ * 若指定资产已存在本地社区分享记录，则静默强制刷新分享记录索引，使详情顶栏实时反映 `hasPendingChanges`；
+ * 未分享资产不触发任何多余 IPC。
+ *
+ * @param {CommunityShareKind} kind 资产类型（`prompt` / `rule` / `mcp`）
+ * @param {string | null | undefined} assetId 本地资产 ID
+ * @returns {void}
+ * @throws {never} 静默刷新不抛出异常
+ */
+export function refreshCommunityShareRecordIfShared(
+  kind: CommunityShareKind,
+  assetId: string | null | undefined,
+): void {
+  if (!assetId || !hasCommunityShareApi()) {
+    return;
+  }
+
+  const state = useCommunityShareStore.getState();
+  const isShared = state.records.some(
+    (item) => item.kind === kind && item.assetId === assetId,
+  );
+  if (!isShared) {
+    return;
+  }
+
+  void state.loadRecords(true);
+}
+
+/**
+ * 工作区级刷新时，仅当本机已缓存社区分享记录时才静默同步一次，避免未分享用户产生多余 IPC。
+ *
+ * @returns {void}
+ * @throws {never} 静默刷新不抛出异常
+ */
+export function refreshCommunityShareRecordsIfLoaded(): void {
+  if (!hasCommunityShareApi()) {
+    return;
+  }
+
+  const state = useCommunityShareStore.getState();
+  if (state.records.length === 0) {
+    return;
+  }
+
+  void state.loadRecords(true);
+}
 
 /**
  * 订阅指定资产的社区分享本地记录与状态胶囊枚举，并在首次挂载时自动拉取本地索引。

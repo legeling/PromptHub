@@ -18,6 +18,10 @@ import * as db from "../services/database";
 import { promptToSummary } from "../services/database";
 import { scheduleAllSaveSync } from "../services/webdav-save-sync";
 import {
+  refreshCommunityShareRecordIfShared,
+  refreshCommunityShareRecordsIfLoaded,
+} from "../components/community-share/useCommunityShareState";
+import {
   reconcileDescriptionRelations,
   MENTION_RELATION_NOTE,
 } from "../components/prompt/prompt-description-relation-sync";
@@ -397,6 +401,7 @@ export const usePromptStore = create<PromptState>()(
                   : null,
             };
           });
+          refreshCommunityShareRecordsIfLoaded();
         } catch (error) {
           console.error("Failed to fetch prompts:", error);
           throw error;
@@ -546,6 +551,7 @@ export const usePromptStore = create<PromptState>()(
           data.isPinned === undefined
         ) {
           scheduleAllSaveSync("prompt:update");
+          refreshCommunityShareRecordIfShared("prompt", id);
         }
       },
 

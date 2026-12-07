@@ -2,6 +2,10 @@ import type { PreparedWorkspaceRefresh } from "../services/local-data-refresh";
 import { useSettingsStore } from "./settings.store";
 import { create } from "zustand";
 import { scheduleAllSaveSync } from "../services/webdav-save-sync";
+import {
+  refreshCommunityShareRecordIfShared,
+  refreshCommunityShareRecordsIfLoaded,
+} from "../components/community-share/useCommunityShareState";
 import { getOrderedGlobalRuleFiles } from "../services/rule-platform-order";
 import {
   isCompleteRuleAIModel,
@@ -250,6 +254,9 @@ export const useRulesStore = create<RulesState>((set, get) => ({
           conflictDialogRuleId: null,
         });
       }
+      if (options?.force) {
+        refreshCommunityShareRecordsIfLoaded();
+      }
     } catch (error) {
       if (requestId === latestLoadFilesRequestId) {
         set({ isLoading: false, error: getErrorMessage(error) });
@@ -357,6 +364,7 @@ export const useRulesStore = create<RulesState>((set, get) => ({
         isSaving: false,
       });
       scheduleAllSaveSync("rules:save");
+      refreshCommunityShareRecordIfShared("rule", updated.id);
     } catch (error) {
       set({ isSaving: false, error: getErrorMessage(error) });
       throw error;
@@ -430,6 +438,7 @@ export const useRulesStore = create<RulesState>((set, get) => ({
         ),
       });
       scheduleAllSaveSync("rules:resolve-conflict");
+      refreshCommunityShareRecordIfShared("rule", updated.id);
     } catch (error) {
       set({ isSaving: false, error: getErrorMessage(error) });
       throw error;

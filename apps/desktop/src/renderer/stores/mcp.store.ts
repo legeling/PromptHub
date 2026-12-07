@@ -3,6 +3,10 @@ import { create } from "zustand";
 import { createResourceRequest } from "../services/resource-request";
 import { persist } from "zustand/middleware";
 import { loadDeployableAgentPlatformIds } from "../services/platform-visibility";
+import {
+  refreshCommunityShareRecordIfShared,
+  refreshCommunityShareRecordsIfLoaded,
+} from "../components/community-share/useCommunityShareState";
 import type { McpTargetPreset } from "@prompthub/core";
 import type {
   McpCreateFromSourceRequest,
@@ -584,6 +588,9 @@ export const useMcpStore = create<McpState>()(
           if (inventoryPromise !== null) {
             await inventoryPromise;
           }
+          if (shouldRefreshTargets) {
+            refreshCommunityShareRecordsIfLoaded();
+          }
           return library;
         } catch (error) {
           const message = getErrorMessage(error);
@@ -764,6 +771,7 @@ export const useMcpStore = create<McpState>()(
         const server = await window.api.mcp.updateServer(id, draft);
         await get().refreshLibrary();
         set({ selectedServerId: server.id });
+        refreshCommunityShareRecordIfShared("mcp", server.id);
         return server;
       },
 

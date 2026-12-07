@@ -1,11 +1,9 @@
-import { useState } from "react";
 import {
   ArrowUpCircleIcon,
   CheckIcon,
   CopyIcon,
   ExternalLinkIcon,
   Loader2Icon,
-  Trash2Icon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type {
@@ -15,7 +13,6 @@ import type {
 
 import { Button } from "../ui/Button";
 import { CollapsibleSection } from "../ui/CollapsibleSection";
-import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { CommunitySharePreviewPane } from "./CommunitySharePreviewPane";
 import { CommunityShareStatusBadge } from "./CommunityShareStatusBadge";
 import { isSafeHttpUrl } from "./community-share-utils";
@@ -32,12 +29,10 @@ export interface CommunityShareManagedPaneProps {
   actionError: string | null;
   onRescan: () => void;
   onUpdateShare: () => void;
-  onUnpublishShare: () => Promise<void>;
-  onClose: () => void;
 }
 
 /**
- * 轨道 B 已分享管理面板：提供短链与深链复制、本地变更一键同步更新以及二次确认下架。
+ * 轨道 B 已分享管理面板：提供短链与深链复制、本地变更一键同步更新以及脱敏预览展开。
  *
  * @param {CommunityShareManagedPaneProps} props 管理面板参数
  * @returns {JSX.Element} 已分享管理视图
@@ -53,12 +48,9 @@ export function CommunityShareManagedPane({
   actionError,
   onRescan,
   onUpdateShare,
-  onUnpublishShare,
-  onClose,
 }: CommunityShareManagedPaneProps): JSX.Element {
   const { t } = useTranslation();
   const { copiedKey, copyText } = useShareCopyFeedback();
-  const [isConfirmOpen, setIsConfirmOpen] = useState(false);
 
   let badgeStatus: "public" | "unlisted" | "outdated" = "public";
   if (hasLocalChanges) {
@@ -220,52 +212,6 @@ export function CommunityShareManagedPane({
           onRescan={onRescan}
         />
       </CollapsibleSection>
-
-      <div className={styles.footer}>
-        <Button
-          variant="danger"
-          size="sm"
-          data-testid="community-share-unpublish-button"
-          disabled={isUnpublishing || isUpdating}
-          onClick={() => {
-            setIsConfirmOpen(true);
-          }}
-        >
-          <Trash2Icon aria-hidden="true" className="h-3.5 w-3.5" />
-          <span>
-            {t("communityShare.managed.unpublish", {
-              defaultValue: "Stop sharing & remove",
-            })}
-          </span>
-        </Button>
-
-        <Button variant="primary" size="sm" onClick={onClose}>
-          {t("common.done", { defaultValue: "Done" })}
-        </Button>
-      </div>
-
-      <ConfirmDialog
-        isOpen={isConfirmOpen}
-        onClose={() => {
-          setIsConfirmOpen(false);
-        }}
-        onConfirm={() => {
-          setIsConfirmOpen(false);
-          void onUnpublishShare();
-        }}
-        title={t("communityShare.managed.unpublishConfirmTitle", {
-          defaultValue: "Stop sharing this item?",
-        })}
-        message={t("communityShare.managed.unpublishConfirmMessage", {
-          defaultValue:
-            "The share link and community store listing will stop working immediately. Your local copy stays untouched.",
-        })}
-        confirmText={t("communityShare.managed.unpublishConfirmAction", {
-          defaultValue: "Stop sharing",
-        })}
-        variant="destructive"
-        isLoading={isUnpublishing}
-      />
     </div>
   );
 }

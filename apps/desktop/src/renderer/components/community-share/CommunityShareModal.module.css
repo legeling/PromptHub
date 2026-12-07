@@ -218,12 +218,11 @@
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
-.footer {
+.stickyFooter {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
-  margin-top: 1rem;
   padding-top: 0.875rem;
   border-top: 1px solid hsl(var(--border));
   flex-wrap: wrap;
@@ -233,6 +232,7 @@
   display: flex;
   align-items: center;
   gap: 0.5rem;
+  flex-shrink: 0;
 }
 
 .mediaStrip {
