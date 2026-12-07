@@ -37,15 +37,14 @@ Before editing, identify:
    prepared), update `release-channels.json`. Apply the Public Release Notes
    contract in `docs/subsystems/release-ci.md`; review the exact version section
    against shipped behavior before synchronizing public copies:
-   - Use **only** the legacy-compatible bilingual heading whitelist for `0.6.4`
-     and all subsequent release sections:
-     - `### 新功能 / Features`
-     - `### 改进 / Improvements`
-     - `### 问题修复 / Fixes`
-     - `### 安全 / Security`
-     - `### 维护 / Maintenance`
-     - `### 升级说明 / Upgrade notes`
-   - Format every release entry strictly as a bilingual bold-title pair (`- **中文短标题**：中文说明` followed by a 2-space indented `- **English Title**: English description`) so both legacy (`0.6.2`/`0.6.3`) and current desktop updaters project pure single-language cards cleanly.
+   - For **`0.6.5` and all subsequent releases**, use the **block-split bilingual
+     format** (no interleaved bilingual bullets):
+     - Upper half: pure English headings & entries (no Han characters).
+     - Separator: `---` followed by a standalone `<!-- lang:zh -->` marker line.
+     - Lower half: pure Chinese headings & entries matching the English half.
+   - Keep `0.6.4` (and older archived sections) in their existing legacy format;
+     the desktop updater falls back to legacy bilingual projection whenever
+     `<!-- lang:zh -->` is absent.
 3. Sync repository-facing documentation:
    - `README.md`
    - `docs/README.md`

@@ -340,4 +340,99 @@ describe("UpdateReleaseNotes language projection", () => {
       screen.queryByText(/在 WebDAV 设置的/),
     ).not.toBeInTheDocument();
   });
+
+  it("splits v0.6.5+ block-separated notes by <!-- lang:zh --> without relying on category whitelists", async () => {
+    const blockSplitNotes = `## [0.6.5] - 2026-12-20
+
+### Community Ecosystem
+
+- **Community Store**: Browse and import shared prompts, rules, and MCP configs.
+- Plain English highlight without bold prefix.
+
+### Bug Fixes
+
+- **Updater Dialog**: Fixed mixed-language headings cleanly.
+
+---
+
+<!-- lang:zh -->
+
+### 社区生态
+
+- **社区商店**：浏览并一键导入社区分享的 Prompt、Rules 与脱敏 MCP。
+- 无加粗前缀的中文亮点条目。
+
+### 问题修复
+
+- **更新弹窗**：彻底修复更新日志中英混排问题。
+`;
+
+    const zhRender = await renderWithI18n(
+      <UpdateReleaseNotes notes={blockSplitNotes} />,
+      { language: "zh" },
+    );
+    expect(screen.getByRole("heading", { name: "社区生态" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "问题修复" })).toBeVisible();
+    expect(screen.getByText("社区商店")).toBeVisible();
+    expect(screen.getByText("无加粗前缀的中文亮点条目。")).toBeVisible();
+    expect(screen.getByText("更新弹窗")).toBeVisible();
+    expect(
+      screen.queryByRole("heading", { name: "Community Ecosystem" }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("Community Store")).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("Plain English highlight without bold prefix."),
+    ).not.toBeInTheDocument();
+    expect(zhRender.container.querySelector("hr")).toBeNull();
+    // Custom heading still receives card styling for bold entries
+    expect(
+      screen.getByText("社区商店").closest("p")?.className,
+    ).toContain("font-semibold");
+
+    zhRender.unmount();
+
+    const enRender = await renderWithI18n(
+      <UpdateReleaseNotes notes={blockSplitNotes} />,
+      { language: "en" },
+    );
+    expect(
+      screen.getByRole("heading", { name: "Community Ecosystem" }),
+    ).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Bug Fixes" })).toBeVisible();
+    expect(screen.getByText("Community Store")).toBeVisible();
+    expect(
+      screen.getByText("Plain English highlight without bold prefix."),
+    ).toBeVisible();
+    expect(screen.getByText("Updater Dialog")).toBeVisible();
+    expect(
+      screen.queryByRole("heading", { name: "社区生态" }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("社区商店")).not.toBeInTheDocument();
+    expect(enRender.container.querySelector("hr")).toBeNull();
+    expect(/\p{Script=Han}/u.test(enRender.container.textContent ?? "")).toBe(
+      false,
+    );
+  });
+
+  it("does not mis-split single-language notes or code blocks containing <!-- lang:zh -->", async () => {
+    const singleLanguageNotes = `### 新功能
+
+- **纯中文说明**：这段日志没有切分标记，应完整保留。
+
+\`\`\`md
+<!-- lang:zh -->
+示例注释位于代码块内，不应触发切分。
+\`\`\`
+`;
+
+    const { container } = await renderWithI18n(
+      <UpdateReleaseNotes notes={singleLanguageNotes} />,
+      { language: "en" },
+    );
+    expect(screen.getByRole("heading", { name: "新功能" })).toBeVisible();
+    expect(screen.getByText("纯中文说明")).toBeVisible();
+    expect(container.querySelector("pre code")).toHaveTextContent(
+      "<!-- lang:zh -->",
+    );
+  });
 });
