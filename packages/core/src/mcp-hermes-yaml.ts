@@ -1,10 +1,18 @@
-import { isMap, isPair, isScalar, parseDocument, type Document } from "yaml";
-import type { McpServerConfig, McpTargetKind } from "@prompthub/shared/types/mcp";
 import {
-  getMcpEnvReferences,
-  MCP_REDACTED_VALUE,
-  McpConfigError,
-} from "@prompthub/shared/utils/mcp-config";
+  isMap,
+  isPair,
+  isScalar,
+  parseDocument,
+  type Document,
+  type YAMLMap,
+} from "yaml";
+import type { McpServerConfig, McpTargetKind } from "@prompthub/shared/types/mcp";
+import { McpConfigError } from "@prompthub/shared/utils/mcp-config";
+
+import {
+  redactSecretStringValue,
+  redactYamlSensitiveNodes,
+} from "./mcp-yaml-redact";
 
 const HERMES_MCP_ROOT_KEY = "mcp_servers";
 
@@ -49,11 +57,39 @@ function parseHermesDocument(content: string): Document {
 }
 
 /**
- * 合并字面量与引用键值表，按需脱敏字面量值。
+ * 读取并校验 Hermes `config.yaml` 中的 `mcp_servers` 映射节点；
+ * 若 `mcp_servers` 存在且既非空值也非 YAML 映射（例如数组或标量），统一 fail-closed 报错拒绝。
+ *
+ * @param doc - 已解析的 YAML `Document`
+ * @returns `mcp_servers` 对应的 `YAMLMap`，缺失或为空时返回 `null`
+ * @throws {McpConfigError} 当 `mcp_servers` 非对象映射时抛出 `INVALID_TARGET_CONFIG`
+ */
+function getValidatedHermesServersMap(doc: Document): YAMLMap | null {
+  if (!isMap(doc.contents)) {
+    return null;
+  }
+  const serversNode = doc.get(HERMES_MCP_ROOT_KEY, true);
+  if (serversNode === undefined || serversNode === null) {
+    return null;
+  }
+  if (isScalar(serversNode) && serversNode.value === null) {
+    return null;
+  }
+  if (!isMap(serversNode)) {
+    throw new McpConfigError(
+      "INVALID_TARGET_CONFIG",
+      "Hermes config.yaml 的 mcp_servers 必须为对象映射",
+    );
+  }
+  return serversNode;
+}
+
+/**
+ * 合并字面量与引用键值表，脱敏模式下仅保留纯 `${VAR}` 占位引用。
  *
  * @param literals - 字面量键值表
  * @param refs - 环境变量引用键值表
- * @param redactValues - 是否脱敏明文字面量
+ * @param redactValues - 是否对非纯引用值脱敏
  * @returns 合并后的键值表
  * @throws {never} 本函数不主动抛出异常
  */
@@ -64,14 +100,10 @@ function buildHermesStringMap(
 ): Record<string, string> {
   const result: Record<string, string> = {};
   for (const [key, value] of Object.entries(literals ?? {})) {
-    if (redactValues && getMcpEnvReferences(value).length === 0) {
-      result[key] = MCP_REDACTED_VALUE;
-    } else {
-      result[key] = value;
-    }
+    result[key] = redactSecretStringValue(value, redactValues);
   }
   for (const [key, value] of Object.entries(refs ?? {})) {
-    result[key] = value;
+    result[key] = redactSecretStringValue(value, redactValues);
   }
   return result;
 }
@@ -121,15 +153,12 @@ export function toHermesMcpEntryObject(
  *
  * @param content - `config.yaml` 文本
  * @returns 服务名数组
- * @throws {McpConfigError} 当 YAML 语法损坏或根节点非法时抛出异常
+ * @throws {McpConfigError} 当 YAML 语法损坏、根节点非法或 `mcp_servers` 非映射时抛出异常
  */
 export function listMcpServerNamesInHermesYaml(content: string): string[] {
   const doc = parseHermesDocument(content);
-  if (!isMap(doc.contents)) {
-    return [];
-  }
-  const serversNode = doc.get(HERMES_MCP_ROOT_KEY, true);
-  if (!isMap(serversNode)) {
+  const serversNode = getValidatedHermesServersMap(doc);
+  if (!serversNode) {
     return [];
   }
   const names: string[] = [];
@@ -149,18 +178,15 @@ export function listMcpServerNamesInHermesYaml(content: string): string[] {
  *
  * @param content - `config.yaml` 文本
  * @returns `serverName -> config` 映射对象
- * @throws {McpConfigError} 当 YAML 语法损坏时抛出异常
+ * @throws {McpConfigError} 当 YAML 语法损坏或 `mcp_servers` 非映射时抛出异常
  */
 export function readAllHermesMcpEntries(
   content: string,
 ): Record<string, Record<string, unknown>> {
   const doc = parseHermesDocument(content);
   const result: Record<string, Record<string, unknown>> = {};
-  if (!isMap(doc.contents)) {
-    return result;
-  }
-  const serversNode = doc.get(HERMES_MCP_ROOT_KEY, true);
-  if (!isMap(serversNode)) {
+  const serversNode = getValidatedHermesServersMap(doc);
+  if (!serversNode) {
     return result;
   }
   for (const pair of serversNode.items) {
@@ -185,18 +211,15 @@ export function readAllHermesMcpEntries(
  * @param content - `config.yaml` 文本
  * @param serverName - 服务名
  * @returns 服务配置对象或 `null`
- * @throws {McpConfigError} 当 YAML 语法损坏时抛出异常
+ * @throws {McpConfigError} 当 YAML 语法损坏或 `mcp_servers` 非映射时抛出异常
  */
 export function readHermesMcpEntryObject(
   content: string,
   serverName: string,
 ): Record<string, unknown> | null {
   const doc = parseHermesDocument(content);
-  if (!isMap(doc.contents)) {
-    return null;
-  }
-  const serversNode = doc.get(HERMES_MCP_ROOT_KEY, true);
-  if (!isMap(serversNode)) {
+  const serversNode = getValidatedHermesServersMap(doc);
+  if (!serversNode) {
     return null;
   }
   const entryNode = serversNode.get(serverName, true);
@@ -227,12 +250,9 @@ export function mergeHermesMcpYaml(
   if (doc.contents === null) {
     doc.contents = doc.createNode({});
   }
-  const existingServers = doc.get(HERMES_MCP_ROOT_KEY, true);
-  if (existingServers !== undefined && existingServers !== null && !isMap(existingServers)) {
-    throw new McpConfigError(
-      "INVALID_TARGET_CONFIG",
-      "Hermes config.yaml 的 mcp_servers 必须为对象映射",
-    );
+  const validated = getValidatedHermesServersMap(doc);
+  if (validated === null && isMap(doc.contents)) {
+    doc.set(HERMES_MCP_ROOT_KEY, doc.createNode({}));
   }
   for (const server of servers) {
     doc.setIn(
@@ -249,13 +269,17 @@ export function mergeHermesMcpYaml(
  * @param existingContent - 原 `config.yaml` 内容
  * @param serverNames - 待移除服务名数组
  * @returns 更新后的 YAML 文本
- * @throws {McpConfigError} 当原 YAML 损坏时抛出异常
+ * @throws {McpConfigError} 当原 YAML 损坏或 `mcp_servers` 非对象映射时抛出异常
  */
 export function removeHermesMcpYamlServers(
   existingContent: string,
   serverNames: string[],
 ): string {
   const doc = parseHermesDocument(existingContent);
+  const serversNode = getValidatedHermesServersMap(doc);
+  if (!serversNode) {
+    return doc.toString();
+  }
   for (const serverName of serverNames) {
     doc.deleteIn([HERMES_MCP_ROOT_KEY, serverName]);
   }
@@ -263,7 +287,7 @@ export function removeHermesMcpYamlServers(
 }
 
 /**
- * 生成 Hermes `config.yaml` MCP 预览片段（脱敏明文密钥）。
+ * 生成 Hermes `config.yaml` MCP 预览片段（脱敏明文与混合字面量密钥）。
  *
  * @param servers - 待预览服务列表
  * @returns 脱敏 YAML 文本
@@ -281,7 +305,9 @@ export function buildHermesMcpPreview(servers: McpServerConfig[]): string {
 }
 
 /**
- * 对 Hermes `config.yaml` 中的 `mcp_servers` 环境变量/请求头明文值执行脱敏。
+ * 对整份 Hermes `config.yaml` 执行脱敏：
+ * 同时覆盖 `mcp_servers` 内的 `env`/`headers` 与文档旁项中的常见凭据键（如 `provider.api_key`、`token`、`secret` 等），
+ * 仅保留纯 `${VAR}` 占位引用。
  *
  * @param content - 原始 `config.yaml` 文本
  * @returns 脱敏 YAML 文本
@@ -293,33 +319,7 @@ export function redactHermesMcpYamlContent(content: string): string {
   }
   try {
     const doc = parseHermesDocument(content);
-    const serversNode = doc.get(HERMES_MCP_ROOT_KEY, true);
-    if (isMap(serversNode)) {
-      for (const pair of serversNode.items) {
-        if (!isPair(pair) || !isMap(pair.value)) {
-          continue;
-        }
-        for (const field of pair.value.items) {
-          if (!isPair(field) || !isScalar(field.key) || !isMap(field.value)) {
-            continue;
-          }
-          const fieldName = String(field.key.value);
-          if (fieldName !== "env" && fieldName !== "headers") {
-            continue;
-          }
-          for (const entry of field.value.items) {
-            if (
-              isPair(entry) &&
-              isScalar(entry.value) &&
-              typeof entry.value.value === "string" &&
-              getMcpEnvReferences(entry.value.value).length === 0
-            ) {
-              entry.value.value = MCP_REDACTED_VALUE;
-            }
-          }
-        }
-      }
-    }
+    redactYamlSensitiveNodes(doc.contents);
     return doc.toString();
   } catch {
     return "[MCP content redacted]";

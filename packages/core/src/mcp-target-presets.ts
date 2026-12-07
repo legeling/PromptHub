@@ -13,6 +13,7 @@ import {
   getDefaultPlatformRootDir,
   isPlatformRootConfigured,
 } from "./platform-paths";
+import { discoverDshMcpConfigPath } from "./mcp-dsh-yaml-render";
 import type { McpTargetPreset } from "@prompthub/shared/types/mcp";
 
 export type { McpTargetPreset } from "@prompthub/shared/types/mcp";
@@ -67,9 +68,13 @@ export function getMcpTargetPresets(
       homeDir,
       override?.rootPath,
     );
-    const relativePath =
-      override?.mcpRelativePath ||
-      getPlatformMcpRelativePath(
+    let targetPath: string;
+    if (override?.mcpRelativePath) {
+      targetPath = path.join(root, override.mcpRelativePath);
+    } else if (id === "deepseek-harness") {
+      targetPath = discoverDshMcpConfigPath(root);
+    } else {
+      const relativePath = getPlatformMcpRelativePath(
         platform,
         isPlatformRootConfigured(platform, root, {
           rootOverride: override?.rootPath,
@@ -78,13 +83,17 @@ export function getMcpTargetPresets(
           targetPlatform,
         }),
       );
-    if (!relativePath) throw new Error(`Missing MCP configuration path: ${id}`);
+      if (!relativePath) {
+        throw new Error(`Missing MCP configuration path: ${id}`);
+      }
+      targetPath = path.join(root, relativePath);
+    }
     return {
       id,
       target: id,
       scope: "global",
       label: platform.name,
-      path: path.join(root, relativePath),
+      path: targetPath,
       platformId: id,
     };
   });

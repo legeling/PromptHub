@@ -5,18 +5,17 @@ import { promisify } from "node:util";
 import type { SkillPlatform } from "@prompthub/shared/constants/platforms";
 import type { AgentPlatformDetectionRecord } from "@prompthub/shared/types";
 
+export {
+  defaultParseBinaryPlistBundleId,
+  extractXmlBundleIdentifier,
+  readMacBundleIdentifier,
+} from "./mac-bundle-identifier";
+
 const execFileAsync = promisify(execFile);
-const PLIST_COMMAND_TIMEOUT_MS = 2_000;
-const PLIST_COMMAND_MAX_BUFFER_BYTES = 512 * 1024;
 const CLI_IDENTITY_TIMEOUT_MS = 1_500;
 const CLI_IDENTITY_MAX_BUFFER_BYTES = 256 * 1024;
 
-const XML_COMMENT_PATTERN = /<!--[\s\S]*?-->/g;
-const MAC_BUNDLE_ID_PATTERN =
-  /<key>\s*CFBundleIdentifier\s*<\/key>\s*<string>\s*([^<\s]+)\s*<\/string>/i;
-
 const LEFTOVER_DIR_NAMES = new Set([
-  "skills",
   "logs",
   "log",
   "debug",
@@ -43,30 +42,37 @@ const DSH_GENUINE_PATH_PATTERNS = [
 const DSH_IMPOSTER_OUTPUT_PATTERN =
   /dancer|distributed\s+shell|junichi\s+uekawa/i;
 const DSH_GENUINE_OUTPUT_PATTERN =
-  /deepseek|harness|\bdsh\b|\b\d+\.\d+\.\d+\b/i;
+  /deepseek|@deepseek-ai\/dsh|deepseek-harness|\bdsh\b/i;
 
-/** 目录项摘要，用于过滤仅含卸载残留子目录或系统元数据文件的空壳目录。 */
+/** 目录项摘要，用于区分真实配置/有效 Skill 与空壳卸载残留目录。 */
 export interface AgentDirectoryEntry {
   name: string;
   isDirectory: boolean;
 }
 
-/** 外部可执行程序探针输出。 */
+/** 根目录双维度检查结果：区分“目录确实存在于磁盘”与“包含实质安装证据”。 */
+export interface AgentRootDirectoryInspection {
+  existsAsDirectory: boolean;
+  isSubstantive: boolean;
+}
+
+/** 外部可执行程序探针输出（含退出码以拦截非零退出与超时）。 */
 export interface ExecutableProbeOutput {
   stdout: string;
   stderr: string;
+  exitCode?: number | null;
 }
 
 /**
- * 判断路径在真实文件系统中是否存在。
+ * 判断路径在真实文件系统中是否存在（含断裂软链的符号链接入口检查）。
  *
  * @param candidate - 待检查绝对路径
- * @returns 是否真实存在
+ * @returns 路径项是否存在于文件系统
  * @throws {never} 本函数不主动抛出异常
  */
 async function realPathExists(candidate: string): Promise<boolean> {
   try {
-    await fs.access(candidate);
+    await fs.lstat(candidate);
     return true;
   } catch {
     return false;
@@ -74,140 +80,72 @@ async function realPathExists(candidate: string): Promise<boolean> {
 }
 
 /**
- * 从 XML plist 文本中先剔除所有 XML 注释，再精确提取 `CFBundleIdentifier`。
+ * 过滤系统元数据文件（`.DS_Store`、`Thumbs.db`、`desktop.ini`）。
  *
- * @param xmlContent - XML plist 字符串
- * @returns 提取到的 Bundle ID；未命中时返回 `null`
+ * @param entries - 原始目录条目数组
+ * @returns 剔除系统元数据文件后的条目列表
  * @throws {never} 本函数不主动抛出异常
  */
-export function extractXmlBundleIdentifier(xmlContent: string): string | null {
-  const withoutComments = xmlContent.replace(XML_COMMENT_PATTERN, "");
-  const match = MAC_BUNDLE_ID_PATTERN.exec(withoutComments);
-  if (!match) {
-    return null;
-  }
-  const bundleId = match[1].trim();
-  if (bundleId.length === 0) {
-    return null;
-  }
-  return bundleId;
+function filterMetaEntries(
+  entries: AgentDirectoryEntry[],
+): AgentDirectoryEntry[] {
+  return entries.filter(
+    (entry) => !IGNORED_META_FILES.has(entry.name.toLowerCase()),
+  );
 }
 
 /**
- * 在 macOS 上解析二进制 `Info.plist` 的 `CFBundleIdentifier`：
- * 优先调用 `/usr/bin/plutil -convert json -o -`，失败时回退 `/usr/libexec/PlistBuddy`。
+ * 检查 `skills/` 子目录内是否包含已安装的有效 Skill（任意非系统元数据子项）。
  *
- * @param plistPath - `Info.plist` 绝对路径
- * @returns 提取到的 `CFBundleIdentifier`；解析失败时返回 `null`
+ * @param skillsDirPath - `skills/` 子目录绝对路径
+ * @param listDirectoryEntries - 可选测试注入的目录读取函数
+ * @returns `skills/` 是否非空
  * @throws {never} 本函数不主动抛出异常
  */
-export async function defaultParseBinaryPlistBundleId(
-  plistPath: string,
-): Promise<string | null> {
-  try {
-    const { stdout } = await execFileAsync(
-      "/usr/bin/plutil",
-      ["-convert", "json", "-o", "-", plistPath],
-      {
-        timeout: PLIST_COMMAND_TIMEOUT_MS,
-        maxBuffer: PLIST_COMMAND_MAX_BUFFER_BYTES,
-      },
-    );
-    const parsed: unknown = JSON.parse(stdout);
-    if (
-      parsed &&
-      typeof parsed === "object" &&
-      !Array.isArray(parsed) &&
-      "CFBundleIdentifier" in parsed &&
-      typeof parsed.CFBundleIdentifier === "string"
-    ) {
-      const bundleId = parsed.CFBundleIdentifier.trim();
-      if (bundleId.length > 0) {
-        return bundleId;
-      }
+async function hasNonEmptySkillsSubdir(
+  skillsDirPath: string,
+  listDirectoryEntries?: (
+    candidate: string,
+  ) => Promise<AgentDirectoryEntry[] | null>,
+): Promise<boolean> {
+  if (listDirectoryEntries) {
+    const subEntries = await listDirectoryEntries(skillsDirPath);
+    if (!subEntries) {
+      return false;
     }
-  } catch {
-    // 回退至 PlistBuddy
+    return filterMetaEntries(subEntries).length > 0;
   }
   try {
-    const { stdout } = await execFileAsync(
-      "/usr/libexec/PlistBuddy",
-      ["-c", "Print :CFBundleIdentifier", plistPath],
-      {
-        timeout: PLIST_COMMAND_TIMEOUT_MS,
-        maxBuffer: PLIST_COMMAND_MAX_BUFFER_BYTES,
-      },
-    );
-    const bundleId = stdout.trim();
-    if (bundleId.length > 0) {
-      return bundleId;
-    }
+    const rawEntries = await fs.readdir(skillsDirPath, { withFileTypes: true });
+    const mapped: AgentDirectoryEntry[] = rawEntries.map((item) => ({
+      name: item.name,
+      isDirectory: item.isDirectory(),
+    }));
+    return filterMetaEntries(mapped).length > 0;
   } catch {
-    return null;
-  }
-  return null;
-}
-
-/**
- * 从 macOS `.app` 包的 `Contents/Info.plist` 中提取 `CFBundleIdentifier`，
- * 同时兼容二进制 plist（`bplist` 头）与 XML plist。
- *
- * @param appBundlePath - `.app` 包路径
- * @param pathExists - 路径存在性检测函数
- * @param options - 可选的文件读取与二进制 plist 解析依赖
- * @returns 提取到的 `CFBundleIdentifier`；缺失或无法解析时返回 `null`
- * @throws {never} 本函数不主动抛出异常
- */
-export async function readMacBundleIdentifier(
-  appBundlePath: string,
-  pathExists: (candidate: string) => Promise<boolean>,
-  options: {
-    readFile?: (candidate: string) => Promise<string>;
-    readFileBuffer?: (candidate: string) => Promise<Buffer>;
-    parseBinaryPlist: (plistPath: string) => Promise<string | null>;
-  },
-): Promise<string | null> {
-  const plistPath = path.join(appBundlePath, "Contents", "Info.plist");
-  if (!(await pathExists(plistPath))) {
-    return null;
-  }
-  try {
-    if (options.readFile && !options.readFileBuffer) {
-      const content = await options.readFile(plistPath);
-      if (content.startsWith("bplist")) {
-        return options.parseBinaryPlist(plistPath);
-      }
-      return extractXmlBundleIdentifier(content);
-    }
-    const readBuffer =
-      options.readFileBuffer ?? ((candidate: string) => fs.readFile(candidate));
-    const raw = await readBuffer(plistPath);
-    if (raw.subarray(0, 6).toString("ascii") === "bplist") {
-      return options.parseBinaryPlist(plistPath);
-    }
-    return extractXmlBundleIdentifier(raw.toString("utf8"));
-  } catch {
-    return null;
+    return false;
   }
 }
 
 /**
- * 判断目录条目列表是否包含真实 Agent 运行时或配置文件（过滤空目录、纯系统元数据文件、
- * 以及仅剩 `skills/`、`logs/`、`cache/` 等卸载残留子目录的空壳根目录）。
+ * 评估直接子项列表是否构成实质性 Agent 目录：
+ * 跳过空目录、`logs`/`cache`/`tmp` 等残留目录与**空的** `skills/` 目录；
+ * 若 `skills/` 内已装有真实 Skill，则认可为实质目录。
  *
- * @param entries - 目录直接子项列表
+ * @param dirPath - 根目录绝对路径
+ * @param entries - 根目录直接子项
+ * @param listDirectoryEntries - 可选目录读取注入
  * @returns 是否具备实质性安装证据
  * @throws {never} 本函数不主动抛出异常
  */
-export function hasSubstantiveEntries(entries: AgentDirectoryEntry[]): boolean {
-  const meaningful: AgentDirectoryEntry[] = [];
-  for (const entry of entries) {
-    const lower = entry.name.toLowerCase();
-    if (IGNORED_META_FILES.has(lower)) {
-      continue;
-    }
-    meaningful.push(entry);
-  }
+async function evaluateSubstantiveEntries(
+  dirPath: string,
+  entries: AgentDirectoryEntry[],
+  listDirectoryEntries?: (
+    candidate: string,
+  ) => Promise<AgentDirectoryEntry[] | null>,
+): Promise<boolean> {
+  const meaningful = filterMetaEntries(entries);
   if (meaningful.length === 0) {
     return false;
   }
@@ -215,7 +153,19 @@ export function hasSubstantiveEntries(entries: AgentDirectoryEntry[]): boolean {
     if (!entry.isDirectory) {
       return true;
     }
-    if (!LEFTOVER_DIR_NAMES.has(entry.name.toLowerCase())) {
+    const lower = entry.name.toLowerCase();
+    if (lower === "skills") {
+      if (
+        await hasNonEmptySkillsSubdir(
+          path.join(dirPath, entry.name),
+          listDirectoryEntries,
+        )
+      ) {
+        return true;
+      }
+      continue;
+    }
+    if (!LEFTOVER_DIR_NAMES.has(lower)) {
       return true;
     }
   }
@@ -223,7 +173,67 @@ export function hasSubstantiveEntries(entries: AgentDirectoryEntry[]): boolean {
 }
 
 /**
- * 检查 Agent 根目录是否真实存在且具有实质性内容（拒绝普通文件、空目录与仅含 `skills/`/`logs/`/`cache/` 残留的目录）。
+ * 双维度检查 Agent 配置根目录：
+ * - `existsAsDirectory`：诚实反映目录是否真实存在且为有效目录（经 `lstat`/`stat` 排除普通文件与断裂软链）；
+ * - `isSubstantive`：是否具备实质安装证据（拒绝空目录、纯元数据、仅 `logs`/`cache` 或空 `skills/` 残留）。
+ *
+ * @param dirPath - 平台根目录绝对路径
+ * @param options - 路径存在性与目录读取依赖
+ * @returns 双维度目录检查结果
+ * @throws {never} 本函数不主动抛出异常
+ */
+export async function inspectAgentRootDirectory(
+  dirPath: string,
+  options: {
+    pathExists: (candidate: string) => Promise<boolean>;
+    customPathExistsInjected: boolean;
+    listDirectoryEntries?: (
+      candidate: string,
+    ) => Promise<AgentDirectoryEntry[] | null>;
+  },
+): Promise<AgentRootDirectoryInspection> {
+  if (!(await options.pathExists(dirPath))) {
+    return { existsAsDirectory: false, isSubstantive: false };
+  }
+  if (options.listDirectoryEntries) {
+    const entries = await options.listDirectoryEntries(dirPath);
+    if (entries === null) {
+      return { existsAsDirectory: false, isSubstantive: false };
+    }
+    const isSubstantive = await evaluateSubstantiveEntries(
+      dirPath,
+      entries,
+      options.listDirectoryEntries,
+    );
+    return { existsAsDirectory: true, isSubstantive };
+  }
+  const hasFsNode = await realPathExists(dirPath);
+  if (!hasFsNode) {
+    return {
+      existsAsDirectory: options.customPathExistsInjected,
+      isSubstantive: options.customPathExistsInjected,
+    };
+  }
+  try {
+    // fs.stat 跟随软链，断裂软链会抛 ENOENT，普通文件 isDirectory() 为 false
+    const targetStat = await fs.stat(dirPath);
+    if (!targetStat.isDirectory()) {
+      return { existsAsDirectory: false, isSubstantive: false };
+    }
+    const rawEntries = await fs.readdir(dirPath, { withFileTypes: true });
+    const entries: AgentDirectoryEntry[] = rawEntries.map((item) => ({
+      name: item.name,
+      isDirectory: item.isDirectory(),
+    }));
+    const isSubstantive = await evaluateSubstantiveEntries(dirPath, entries);
+    return { existsAsDirectory: true, isSubstantive };
+  } catch {
+    return { existsAsDirectory: false, isSubstantive: false };
+  }
+}
+
+/**
+ * 检查 Agent 根目录是否构成实质性安装证据。
  *
  * @param dirPath - 平台根目录绝对路径
  * @param options - 路径存在性与目录读取依赖
@@ -240,43 +250,17 @@ export async function hasSubstantiveAgentDirectory(
     ) => Promise<AgentDirectoryEntry[] | null>;
   },
 ): Promise<boolean> {
-  if (!(await options.pathExists(dirPath))) {
-    return false;
-  }
-  if (options.listDirectoryEntries) {
-    const entries = await options.listDirectoryEntries(dirPath);
-    if (entries === null) {
-      return false;
-    }
-    return hasSubstantiveEntries(entries);
-  }
-  const existsOnDisk = await realPathExists(dirPath);
-  if (!existsOnDisk) {
-    return options.customPathExistsInjected;
-  }
-  try {
-    const stat = await fs.stat(dirPath);
-    if (!stat.isDirectory()) {
-      return false;
-    }
-    const rawEntries = await fs.readdir(dirPath, { withFileTypes: true });
-    const entries: AgentDirectoryEntry[] = rawEntries.map((item) => ({
-      name: item.name,
-      isDirectory: item.isDirectory(),
-    }));
-    return hasSubstantiveEntries(entries);
-  } catch {
-    return false;
-  }
+  const inspection = await inspectAgentRootDirectory(dirPath, options);
+  return inspection.isSubstantive;
 }
 
 /**
- * 运行可执行文件 `--version` 探针，带短超时并兼容非零退出码下的 stderr 输出。
+ * 运行可执行文件 `--version` 探针，带短超时并显式返回退出码。
  *
  * @param executablePath - 可执行文件路径
  * @param args - 参数列表
- * @returns 标准输出与标准错误输出
- * @throws {never} 执行失败时返回空字符串
+ * @returns 标准输出、标准错误输出及退出码（超时或信号终止为 `null`）
+ * @throws {never} 执行失败时返回非零或 `null` 退出码
  */
 async function defaultRunExecutableProbe(
   executablePath: string,
@@ -291,22 +275,33 @@ async function defaultRunExecutableProbe(
     return {
       stdout: String(result.stdout ?? ""),
       stderr: String(result.stderr ?? ""),
+      exitCode: 0,
     };
   } catch (error) {
     if (error && typeof error === "object") {
-      const record = error as { stdout?: unknown; stderr?: unknown };
+      const record = error as {
+        stdout?: unknown;
+        stderr?: unknown;
+        code?: unknown;
+      };
+      let exitCode: number | null = null;
+      if (typeof record.code === "number") {
+        exitCode = record.code;
+      }
       return {
         stdout: String(record.stdout ?? ""),
         stderr: String(record.stderr ?? ""),
+        exitCode,
       };
     }
-    return { stdout: "", stderr: "" };
+    return { stdout: "", stderr: "", exitCode: null };
   }
 }
 
 /**
- * 校验 PATH 上解析到的 `dsh` 二进制是否真正属于 DeepSeek Harness，
- * 防止 Unix 同名工具 Dancer's Shell (`dsh`) 造成误报。
+ * 严格校验 PATH 上解析到的 `dsh` 二进制是否真正属于 DeepSeek Harness：
+ * 仅当路径明确命中包特征，或 `--version` 退出码为 `0` 且输出含 DeepSeek Harness 品牌特征
+ * （同时排除 Dancer's Shell）时才认可，拒绝任意无品牌版本号串与非零退出。
  *
  * @param executablePath - `resolveExecutable("dsh")` 返回的路径
  * @param options - 可选身份校验与进程执行注入
@@ -357,6 +352,9 @@ export async function verifyDshExecutableIdentity(
   if (options.runExecutable || binaryExistsOnDisk) {
     const runner = options.runExecutable ?? defaultRunExecutableProbe;
     const output = await runner(executablePath, ["--version"]);
+    if (output.exitCode !== undefined && output.exitCode !== 0) {
+      return false;
+    }
     const combined = `${output.stdout}\n${output.stderr}`.trim();
     if (DSH_IMPOSTER_OUTPUT_PATTERN.test(combined)) {
       return false;
@@ -365,6 +363,25 @@ export async function verifyDshExecutableIdentity(
   }
 
   return options.customResolverInjected;
+}
+
+/**
+ * 从分层探测结果映射派生已探测到的平台 ID 列表（包含 `installed` 与 `cli-only`）。
+ *
+ * @param states - 按平台 ID 索引的分层探测结果映射
+ * @returns 已探测平台 ID 数组
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function extractDetectedPlatformIds(
+  states: Record<string, AgentPlatformDetectionRecord>,
+): string[] {
+  const installed: string[] = [];
+  for (const [platformId, record] of Object.entries(states)) {
+    if (record.installState !== "not-installed") {
+      installed.push(platformId);
+    }
+  }
+  return installed;
 }
 
 /**
@@ -396,4 +413,82 @@ export function attachPlatformDetectionStates(
       rootDirExists: record.rootDirExists,
     };
   });
+}
+
+/**
+ * 创建同轮并发单次探测共享器：当渲染层并发调用 `getSupportedPlatforms` 与 `detectPlatforms` 时，
+ * 复用同一份在途 `detectInstalledPlatformStates()` Promise，避免重复扫描与状态漂移；
+ * 完成后立即清空引用以保证下次刷新实时探测。
+ *
+ * @param loader - 底层分层探测执行器
+ * @returns 单飞共享探测函数
+ * @throws {Error} 底层探测抛出异常时原样传播给当次并发调用方
+ */
+export function createSingleFlightDetectionLoader(
+  loader: () => Promise<Record<string, AgentPlatformDetectionRecord>>,
+): () => Promise<Record<string, AgentPlatformDetectionRecord>> {
+  let inFlight: Promise<Record<string, AgentPlatformDetectionRecord>> | null =
+    null;
+  return async (): Promise<Record<string, AgentPlatformDetectionRecord>> => {
+    if (inFlight) {
+      return inFlight;
+    }
+    const promise = loader().finally(() => {
+      if (inFlight === promise) {
+        inFlight = null;
+      }
+    });
+    inFlight = promise;
+    return promise;
+  };
+}
+
+/**
+ * 组合 IPC 平台读取与安装探测桥接器，确保并发 `getSupportedPlatforms` 与 `detectPlatforms`
+ * 复用同一次 `detectInstalledPlatformStates()` 探测快照并派生一致结果。
+ *
+ * @param installer - 平台安装探测服务接口
+ * @param resolveRootDir - 平台根目录解析函数
+ * @returns 共享单飞快照的平台读取与探测方法
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function createPlatformDetectionBridge(
+  installer: {
+    getSupportedPlatforms: () => SkillPlatform[];
+    detectInstalledPlatforms: () => Promise<string[]>;
+    detectInstalledPlatformStates?: () => Promise<
+      Record<string, AgentPlatformDetectionRecord>
+    >;
+  },
+  resolveRootDir: (platform: SkillPlatform) => string,
+): {
+  getSupportedPlatforms: () => Promise<SkillPlatform[]>;
+  detectInstalledPlatforms: () => Promise<string[]>;
+} {
+  const loadStates = createSingleFlightDetectionLoader(() => {
+    if (typeof installer.detectInstalledPlatformStates !== "function") {
+      return Promise.resolve({});
+    }
+    return installer.detectInstalledPlatformStates();
+  });
+  return {
+    async getSupportedPlatforms(): Promise<SkillPlatform[]> {
+      let states: Record<string, AgentPlatformDetectionRecord> | undefined;
+      if (typeof installer.detectInstalledPlatformStates === "function") {
+        states = await loadStates();
+      }
+      return attachPlatformDetectionStates(
+        installer.getSupportedPlatforms(),
+        resolveRootDir,
+        states,
+      );
+    },
+    async detectInstalledPlatforms(): Promise<string[]> {
+      if (typeof installer.detectInstalledPlatformStates === "function") {
+        const states = await loadStates();
+        return extractDetectedPlatformIds(states);
+      }
+      return installer.detectInstalledPlatforms();
+    },
+  };
 }

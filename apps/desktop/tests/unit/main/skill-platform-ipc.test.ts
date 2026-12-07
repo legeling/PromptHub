@@ -137,6 +137,57 @@ describe("skill platform IPC", () => {
     ]);
   });
 
+  it("shares a single detectInstalledPlatformStates call across concurrent supported-platforms and detect IPC calls", async () => {
+    const dsh = {
+      id: "deepseek-harness",
+      name: "DeepSeek Harness",
+      rootDir: {
+        darwin: "~/.dsh",
+        win32: "%USERPROFILE%\\.dsh",
+        linux: "~/.dsh",
+      },
+      skillsRelativePath: "skills",
+    };
+    const { handlers, IPC_CHANNELS } = await setupPlatformIpc();
+    getSupportedPlatformsMock.mockReturnValue([dsh]);
+    getPlatformRootDirMock.mockReturnValue("/Users/test/.dsh");
+    detectInstalledPlatformStatesMock.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          setTimeout(() => {
+            resolve({
+              "deepseek-harness": {
+                platformId: "deepseek-harness",
+                installState: "cli-only",
+                rootDirExists: false,
+              },
+              claude: {
+                platformId: "claude",
+                installState: "not-installed",
+                rootDirExists: true,
+              },
+            });
+          }, 10);
+        }),
+    );
+
+    const [platforms, detectedIds] = await Promise.all([
+      handlers[IPC_CHANNELS.SKILL_GET_SUPPORTED_PLATFORMS](),
+      handlers[IPC_CHANNELS.SKILL_DETECT_PLATFORMS](),
+    ]);
+
+    expect(detectInstalledPlatformStatesMock).toHaveBeenCalledTimes(1);
+    expect(platforms).toEqual([
+      {
+        ...dsh,
+        resolvedRootPath: "/Users/test/.dsh",
+        detectedInstallState: "cli-only",
+        rootDirExists: false,
+      },
+    ]);
+    expect(detectedIds).toEqual(["deepseek-harness"]);
+  });
+
   it("scans agent/platform skills through the unified platform scan handler", async () => {
     const { handlers, IPC_CHANNELS } = await setupPlatformIpc();
 

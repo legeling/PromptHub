@@ -10,7 +10,8 @@ import {
 import type { AgentPlatformDetectionRecord } from "@prompthub/shared/types";
 import {
   defaultParseBinaryPlistBundleId,
-  hasSubstantiveAgentDirectory,
+  extractDetectedPlatformIds,
+  inspectAgentRootDirectory,
   readMacBundleIdentifier,
   verifyDshExecutableIdentity,
   type AgentDirectoryEntry,
@@ -315,6 +316,12 @@ export async function detectInstalledPlatformStates(
     osKey = activePlatform;
   }
 
+  const inspectOpts = {
+    pathExists,
+    customPathExistsInjected,
+    listDirectoryEntries: options.listDirectoryEntries,
+  };
+
   for (const platform of getSupportedPlatforms()) {
     const rootDir = getPlatformRootDir(platform);
 
@@ -327,25 +334,17 @@ export async function detectInstalledPlatformStates(
       const desktopExists = (
         await Promise.all([...appPaths, desktopRuntime].map(pathExists))
       ).some(Boolean);
-      const rootDirExists = await hasSubstantiveAgentDirectory(rootDir, {
-        pathExists,
-        customPathExistsInjected,
-        listDirectoryEntries: options.listDirectoryEntries,
-      });
+      const inspection = await inspectAgentRootDirectory(rootDir, inspectOpts);
+      let state: AgentPlatformDetectionRecord["installState"] = "not-installed";
       if (desktopExists) {
-        states[platform.id] = buildDetectionRecord(platform.id, "installed", rootDirExists);
-      } else {
-        states[platform.id] = buildDetectionRecord(platform.id, "not-installed", rootDirExists);
+        state = "installed";
       }
+      states[platform.id] = buildDetectionRecord(platform.id, state, inspection.existsAsDirectory);
       continue;
     }
 
     if (platform.macBundleId) {
-      const rootDirExists = await hasSubstantiveAgentDirectory(rootDir, {
-        pathExists,
-        customPathExistsInjected,
-        listDirectoryEntries: options.listDirectoryEntries,
-      });
+      const inspection = await inspectAgentRootDirectory(rootDir, inspectOpts);
       if (activePlatform === "darwin") {
         const appPaths = (platform.launchPaths?.darwin ?? []).map((candidate) =>
           candidate.replace(/^~/, os.homedir()),
@@ -362,18 +361,18 @@ export async function detectInstalledPlatformStates(
             break;
           }
         }
+        let state: AgentPlatformDetectionRecord["installState"] = "not-installed";
         if (matched) {
-          states[platform.id] = buildDetectionRecord(platform.id, "installed", rootDirExists);
-        } else {
-          states[platform.id] = buildDetectionRecord(platform.id, "not-installed", rootDirExists);
+          state = "installed";
         }
+        states[platform.id] = buildDetectionRecord(platform.id, state, inspection.existsAsDirectory);
         continue;
       }
-      if (rootDirExists) {
-        states[platform.id] = buildDetectionRecord(platform.id, "installed", true);
-      } else {
-        states[platform.id] = buildDetectionRecord(platform.id, "not-installed", false);
+      let state: AgentPlatformDetectionRecord["installState"] = "not-installed";
+      if (inspection.isSubstantive) {
+        state = "installed";
       }
+      states[platform.id] = buildDetectionRecord(platform.id, state, inspection.existsAsDirectory);
       continue;
     }
 
@@ -381,11 +380,7 @@ export async function detectInstalledPlatformStates(
       platform.assetModel === "plugin-harness" ||
       platform.id === "antigravity-cli"
     ) {
-      const rootDirExists = await hasSubstantiveAgentDirectory(rootDir, {
-        pathExists,
-        customPathExistsInjected,
-        listDirectoryEntries: options.listDirectoryEntries,
-      });
+      const inspection = await inspectAgentRootDirectory(rootDir, inspectOpts);
       const appPaths = (platform.launchPaths?.[osKey] ?? []).map((candidate) =>
         candidate.replace(/^~/, os.homedir()),
       );
@@ -414,28 +409,24 @@ export async function detectInstalledPlatformStates(
         cliVerified = true;
         break;
       }
-      if (rootDirExists || appExists) {
-        states[platform.id] = buildDetectionRecord(platform.id, "installed", rootDirExists);
+      let state: AgentPlatformDetectionRecord["installState"] = "not-installed";
+      if (inspection.isSubstantive || appExists) {
+        state = "installed";
       } else if (cliVerified) {
-        states[platform.id] = buildDetectionRecord(platform.id, "cli-only", false);
-      } else {
-        states[platform.id] = buildDetectionRecord(platform.id, "not-installed", false);
+        state = "cli-only";
       }
+      states[platform.id] = buildDetectionRecord(platform.id, state, inspection.existsAsDirectory);
       continue;
     }
 
     const skillsDir = getPlatformSkillsDir(platform);
     const parentDir = path.dirname(skillsDir);
-    const rootDirExists = await hasSubstantiveAgentDirectory(parentDir, {
-      pathExists,
-      customPathExistsInjected,
-      listDirectoryEntries: options.listDirectoryEntries,
-    });
-    if (rootDirExists) {
-      states[platform.id] = buildDetectionRecord(platform.id, "installed", true);
-    } else {
-      states[platform.id] = buildDetectionRecord(platform.id, "not-installed", false);
+    const inspection = await inspectAgentRootDirectory(parentDir, inspectOpts);
+    let state: AgentPlatformDetectionRecord["installState"] = "not-installed";
+    if (inspection.isSubstantive) {
+      state = "installed";
     }
+    states[platform.id] = buildDetectionRecord(platform.id, state, inspection.existsAsDirectory);
   }
 
   return states;
@@ -453,13 +444,7 @@ export async function detectInstalledPlatforms(
   options: DetectInstalledPlatformsOptions = {},
 ): Promise<string[]> {
   const states = await detectInstalledPlatformStates(options);
-  const installed: string[] = [];
-  for (const [platformId, record] of Object.entries(states)) {
-    if (record.installState !== "not-installed") {
-      installed.push(platformId);
-    }
-  }
-  return installed;
+  return extractDetectedPlatformIds(states);
 }
 
 const service = createSkillPlatformService({

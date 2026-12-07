@@ -13,7 +13,7 @@ import type {
   SkillSafetyReport,
 } from "@prompthub/shared/types";
 import { getBackupsDir } from "../../runtime-paths";
-import { attachPlatformDetectionStates } from "../../services/agent-platform-detection-helpers";
+import { createPlatformDetectionBridge } from "../../services/agent-platform-detection-helpers";
 import { SkillInstaller } from "../../services/skill-installer";
 import {
   getPlatformRootDir,
@@ -27,6 +27,7 @@ const SUPPORTED_MCP_PLATFORMS = new Set(["claude", "cursor"]);
 
 export function registerSkillPlatformHandlers(context: SkillIPCContext): void {
   const { db } = context;
+  const detection = createPlatformDetectionBridge(SkillInstaller, getPlatformRootDir);
 
   ipcMain.handle(
     IPC_CHANNELS.SKILL_SCAN_SAFETY,
@@ -113,19 +114,11 @@ export function registerSkillPlatformHandlers(context: SkillIPCContext): void {
     },
   );
 
-  ipcMain.handle(IPC_CHANNELS.SKILL_GET_SUPPORTED_PLATFORMS, async () => {
-    let states;
-    if (typeof SkillInstaller.detectInstalledPlatformStates === "function") {
-      states = await SkillInstaller.detectInstalledPlatformStates();
-    }
-    return attachPlatformDetectionStates(
-      SkillInstaller.getSupportedPlatforms(),
-      getPlatformRootDir,
-      states,
-    );
-  });
-  ipcMain.handle(IPC_CHANNELS.SKILL_DETECT_PLATFORMS, async () =>
-    SkillInstaller.detectInstalledPlatforms(),
+  ipcMain.handle(IPC_CHANNELS.SKILL_GET_SUPPORTED_PLATFORMS, () =>
+    detection.getSupportedPlatforms(),
+  );
+  ipcMain.handle(IPC_CHANNELS.SKILL_DETECT_PLATFORMS, () =>
+    detection.detectInstalledPlatforms(),
   );
 
   ipcMain.handle(

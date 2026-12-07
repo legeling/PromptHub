@@ -1,13 +1,20 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { isMap, isPair, isScalar, isSeq, parseDocument } from "yaml";
-import type { McpServerConfig } from "@prompthub/shared/types/mcp";
 import {
-  getMcpEnvReferences,
-  MCP_REDACTED_VALUE,
-  McpConfigError,
-} from "@prompthub/shared/utils/mcp-config";
+  isPair,
+  isScalar,
+  parseDocument,
+  type Pair,
+  type YAMLMap,
+} from "yaml";
+import type { McpServerConfig } from "@prompthub/shared/types/mcp";
+import { McpConfigError } from "@prompthub/shared/utils/mcp-config";
+
+import {
+  redactSecretStringValue,
+  redactYamlSensitiveNodes,
+} from "./mcp-yaml-redact";
 
 /** DeepSeek Harness 官方 MCP 客户端插件名。 */
 export const DSH_MCP_PLUGIN_NAME = "@deepseek-ai/dsh-mcp-client";
@@ -30,6 +37,130 @@ const DSH_YAML_RESERVED_KEYS = new Set([
 ]);
 
 /**
+ * 判断一行是否为 YAML 文档起始标记 `---`（允许末尾带注释）。
+ *
+ * @param line - 单行文本
+ * @returns 是否为有效文档头
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function isYamlDocumentStart(line: string): boolean {
+  if (!line.startsWith("---")) {
+    return false;
+  }
+  const rest = line.slice(3);
+  if (rest.length === 0) {
+    return true;
+  }
+  if (rest[0] !== " " && rest[0] !== "\t") {
+    return false;
+  }
+  const trimmed = rest.trim();
+  return trimmed.length === 0 || trimmed.startsWith("#");
+}
+
+/**
+ * 读取 YAML Map 中指定键对应的键值对节点。
+ *
+ * @param mapNode - YAML Map 节点
+ * @param keyName - 键名
+ * @returns 匹配的 `Pair` 或 `undefined`
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function getYamlMapPair(mapNode: YAMLMap, keyName: string): Pair | undefined {
+  for (const pair of mapNode.items) {
+    if (isPair(pair) && isScalar(pair.key) && String(pair.key.value) === keyName) {
+      return pair;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * 读取 YAML Map 中指定键的值节点。
+ *
+ * @param mapNode - YAML Map 节点
+ * @param keyName - 键名
+ * @returns 对应值节点或 `undefined`
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function getYamlMapEntry(mapNode: YAMLMap, keyName: string): unknown {
+  const pair = getYamlMapPair(mapNode, keyName);
+  if (!pair) {
+    return undefined;
+  }
+  return pair.value;
+}
+
+/**
+ * 计算字符偏移在行块文本中对应的 0 基行号。
+ *
+ * @param text - 块文本
+ * @param offset - 字符偏移
+ * @returns 0 基行号
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function lineNumberAtOffset(text: string, offset: number): number {
+  let line = 0;
+  const limit = Math.min(offset, text.length);
+  for (let i = 0; i < limit; i += 1) {
+    if (text[i] === "\n") {
+      line += 1;
+    }
+  }
+  return line;
+}
+
+/**
+ * 读取未知 YAML 节点的 `range` 数组。
+ *
+ * @param node - AST 节点
+ * @returns 字符范围数组或 `undefined`
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function getNodeRange(node: unknown): readonly number[] | undefined {
+  if (node && typeof node === "object" && "range" in node) {
+    const candidate = (node as { range?: unknown }).range;
+    if (Array.isArray(candidate)) {
+      return candidate as number[];
+    }
+  }
+  return undefined;
+}
+
+/**
+ * 根据 YAML AST 节点 `range` 计算其内容自身的精确结束行（开区间），
+ * 回退所有尾部空白与换行，绝不包含后续注释行或同级兄弟字段。
+ *
+ * @param text - 行块完整文本
+ * @param range - AST 节点字节范围 `[start, valueEnd, nodeEnd]`
+ * @returns 精确结束行号（开区间）；范围无效时返回 `-1`
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function getNodeEndLineExclusive(
+  text: string,
+  range: readonly number[] | null | undefined,
+): number {
+  if (!Array.isArray(range) || range.length < 2) {
+    return -1;
+  }
+  const start = range[0];
+  let end = Math.min(range[1], text.length);
+  while (
+    end > start &&
+    (text[end - 1] === "\n" ||
+      text[end - 1] === "\r" ||
+      text[end - 1] === " " ||
+      text[end - 1] === "\t")
+  ) {
+    end -= 1;
+  }
+  if (end <= start) {
+    return lineNumberAtOffset(text, start) + 1;
+  }
+  return lineNumberAtOffset(text, end - 1) + 1;
+}
+
+/**
  * 格式化 YAML 键名：安全标识符保持裸键，保留字或含特殊字符时加双引号。
  *
  * @param key - 键名
@@ -47,11 +178,11 @@ function formatYamlKey(key: string): string {
 }
 
 /**
- * 合并字面量与引用键值表，按需脱敏字面量值。
+ * 合并字面量与引用键值表，脱敏模式下仅保留纯 `${VAR}` 占位引用。
  *
  * @param literals - 字面量键值表
  * @param refs - 环境变量引用键值表
- * @param redactValues - 是否对字面量脱敏
+ * @param redactValues - 是否对非纯引用值脱敏
  * @returns 合并后的键值表
  * @throws {never} 本函数不主动抛出异常
  */
@@ -62,14 +193,10 @@ function buildResolvedStringMap(
 ): Record<string, string> {
   const result: Record<string, string> = {};
   for (const [key, value] of Object.entries(literals ?? {})) {
-    if (redactValues && getMcpEnvReferences(value).length === 0) {
-      result[key] = MCP_REDACTED_VALUE;
-    } else {
-      result[key] = value;
-    }
+    result[key] = redactSecretStringValue(value, redactValues);
   }
   for (const [key, value] of Object.entries(refs ?? {})) {
-    result[key] = value;
+    result[key] = redactSecretStringValue(value, redactValues);
   }
   return result;
 }
@@ -225,46 +352,7 @@ export function renderDshInsertBlock(
 }
 
 /**
- * 递归脱敏 YAML AST 中 `env` / `headers` 映射的明文字面量。
- *
- * @param node - YAML AST 节点
- * @returns 无返回值
- * @throws {never} 本函数不主动抛出异常
- */
-function redactYamlSecretMaps(node: unknown): void {
-  if (isSeq(node)) {
-    for (const item of node.items) {
-      redactYamlSecretMaps(item);
-    }
-    return;
-  }
-  if (!isMap(node)) {
-    return;
-  }
-  for (const pair of node.items) {
-    if (!isPair(pair) || !isScalar(pair.key)) {
-      continue;
-    }
-    const keyName = String(pair.key.value);
-    if ((keyName === "env" || keyName === "headers") && isMap(pair.value)) {
-      for (const entry of pair.value.items) {
-        if (
-          isPair(entry) &&
-          isScalar(entry.value) &&
-          typeof entry.value.value === "string" &&
-          getMcpEnvReferences(entry.value.value).length === 0
-        ) {
-          entry.value.value = MCP_REDACTED_VALUE;
-        }
-      }
-      continue;
-    }
-    redactYamlSecretMaps(pair.value);
-  }
-}
-
-/**
- * 对 DeepSeek Harness 补丁文本中的 `env` 与 `headers` 明文值执行脱敏。
+ * 对 DeepSeek Harness 补丁文本中的 `env`、`headers` 与旁项常见凭据键明文值执行脱敏。
  *
  * @param content - 原始补丁 YAML 文本
  * @returns 脱敏后的 YAML 文本
@@ -279,7 +367,7 @@ export function redactDshMcpYamlContent(content: string): string {
     if (doc.errors.length > 0) {
       return "[MCP content redacted]";
     }
-    redactYamlSecretMaps(doc.contents);
+    redactYamlSensitiveNodes(doc.contents);
     return doc.toString();
   } catch {
     return "[MCP content redacted]";
@@ -328,4 +416,17 @@ export function discoverDshPatchFiles(dshRootDir: string): string[] {
     return [legacyConfig];
   }
   return [path.join(profilesDir, "web", "cordis.patch.yml")];
+}
+
+/**
+ * 解析 `$DSH_HOME` 下首选的 MCP 补丁文件绝对路径：
+ * 优先命中真实存在的 `profiles/desktop/cordis.patch.yml`、`profiles/web/cordis.patch.yml`、
+ * 其他已初始化 profile 或旧版 `config.yaml`；全部不存在时回退默认 `profiles/web/cordis.patch.yml`。
+ *
+ * @param dshRootDir - `$DSH_HOME` 根目录绝对路径
+ * @returns 首选 MCP 配置文件绝对路径
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function discoverDshMcpConfigPath(dshRootDir: string): string {
+  return discoverDshPatchFiles(dshRootDir)[0];
 }

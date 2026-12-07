@@ -1,18 +1,18 @@
-import {
-  isMap,
-  isPair,
-  isScalar,
-  isSeq,
-  parseDocument,
-  type YAMLMap,
-} from "yaml";
+import { isMap, isScalar, isSeq, parseDocument } from "yaml";
 import type { McpServerConfig, McpTargetKind } from "@prompthub/shared/types/mcp";
 import { McpConfigError } from "@prompthub/shared/utils/mcp-config";
 
 import {
   DSH_MANAGED_INSERT_MARK,
   DSH_MCP_PLUGIN_NAME,
+  discoverDshMcpConfigPath,
   discoverDshPatchFiles,
+  getNodeEndLineExclusive,
+  getNodeRange,
+  getYamlMapEntry,
+  getYamlMapPair,
+  isYamlDocumentStart,
+  lineNumberAtOffset,
   redactDshMcpYamlContent,
   renderDshInsertBlock,
   toDshMcpEntryObject,
@@ -21,6 +21,7 @@ import {
 export {
   DSH_MANAGED_INSERT_MARK,
   DSH_MCP_PLUGIN_NAME,
+  discoverDshMcpConfigPath,
   discoverDshPatchFiles,
   redactDshMcpYamlContent,
   toDshMcpEntryObject,
@@ -35,7 +36,9 @@ interface DshMcpRowLocation {
   itemIndex: number;
   fromLine: number;
   toLine: number;
+  blockEndExclusive: number;
   alone: boolean;
+  removeInsertKeyOnly: boolean;
   managed: boolean;
   config: Record<string, unknown>;
 }
@@ -51,28 +54,6 @@ export function isDshMcpTarget(
   target: McpTargetKind,
 ): target is Extract<McpTargetKind, "deepseek-harness"> {
   return target === "deepseek-harness";
-}
-
-/**
- * 判断一行是否为 YAML 文档起始标记 `---`（允许末尾带注释）。
- *
- * @param line - 单行文本
- * @returns 是否为有效文档头
- * @throws {never} 本函数不主动抛出异常
- */
-function isYamlDocumentStart(line: string): boolean {
-  if (!line.startsWith("---")) {
-    return false;
-  }
-  const rest = line.slice(3);
-  if (rest.length === 0) {
-    return true;
-  }
-  if (rest[0] !== " " && rest[0] !== "\t") {
-    return false;
-  }
-  const trimmed = rest.trim();
-  return trimmed.length === 0 || trimmed.startsWith("#");
 }
 
 /**
@@ -141,43 +122,8 @@ function splitDshPatchBlocks(content: string): DshPatchBlocks {
 }
 
 /**
- * 读取 YAML Map 中指定键的节点值。
- *
- * @param mapNode - YAML Map 节点
- * @param keyName - 键名
- * @returns 对应值节点或 `undefined`
- * @throws {never} 本函数不主动抛出异常
- */
-function getYamlMapEntry(mapNode: YAMLMap, keyName: string): unknown {
-  for (const pair of mapNode.items) {
-    if (isPair(pair) && isScalar(pair.key) && String(pair.key.value) === keyName) {
-      return pair.value;
-    }
-  }
-  return undefined;
-}
-
-/**
- * 计算字节偏移在行块文本中对应的 0 基行号。
- *
- * @param text - 块文本
- * @param offset - 字符偏移
- * @returns 0 基行号
- * @throws {never} 本函数不主动抛出异常
- */
-function lineNumberAtOffset(text: string, offset: number): number {
-  let line = 0;
-  const limit = Math.min(offset, text.length);
-  for (let i = 0; i < limit; i += 1) {
-    if (text[i] === "\n") {
-      line += 1;
-    }
-  }
-  return line;
-}
-
-/**
- * 扫描补丁列表中全部顶层 `- insert:` 下的 `@deepseek-ai/dsh-mcp-client` 服务行。
+ * 扫描补丁列表中全部顶层 `- insert:` 下的 `@deepseek-ai/dsh-mcp-client` 服务行，
+ * 并以 AST 范围精确记录单块/单行的起止边界，保护尾部注释与同级补丁字段（含 `!!js`）。
  *
  * @param blocks - 已拆分的补丁块
  * @returns 按 `serverName` 索引的行定位与配置映射
@@ -196,13 +142,26 @@ function collectDshMcpRows(blocks: DshPatchBlocks): Map<string, DshMcpRowLocatio
     if (!isMap(patchNode) || getYamlMapEntry(patchNode, "id") !== undefined) {
       continue;
     }
-    const insertNode = getYamlMapEntry(patchNode, "insert");
-    if (!isSeq(insertNode)) {
+    const insertPair = getYamlMapPair(patchNode, "insert");
+    if (!insertPair || !isSeq(insertPair.value)) {
       continue;
+    }
+    const insertNode = insertPair.value;
+    const insertKeyRange = getNodeRange(insertPair.key);
+    let insertKeyLine = 0;
+    if (insertKeyRange && insertKeyRange.length > 0) {
+      insertKeyLine = lineNumberAtOffset(itemText, insertKeyRange[0]);
+    }
+    let blockEndExclusive = getNodeEndLineExclusive(itemText, patchNode.range);
+    if (blockEndExclusive <= 0 || blockEndExclusive > itemLines.length) {
+      blockEndExclusive = itemLines.length;
     }
 
     const rowCount = insertNode.items.length;
-    const managed = itemLines[0].trim() === DSH_MANAGED_INSERT_MARK;
+    const hasSiblingPatchKeys = patchNode.items.length > 1;
+    const managed =
+      !hasSiblingPatchKeys && itemLines[0].trim() === DSH_MANAGED_INSERT_MARK;
+
     for (let rowIndex = 0; rowIndex < rowCount; rowIndex += 1) {
       const rowNode = insertNode.items[rowIndex];
       if (!isMap(rowNode)) {
@@ -226,21 +185,47 @@ function collectDshMcpRows(blocks: DshPatchBlocks): Map<string, DshMcpRowLocatio
         continue;
       }
 
+      const alone = rowCount === 1 && !hasSiblingPatchKeys;
+      const removeInsertKeyOnly = rowCount === 1 && hasSiblingPatchKeys;
       let fromLine = -1;
-      let toLine = itemLines.length;
-      if (Array.isArray(rowNode.range)) {
-        fromLine = lineNumberAtOffset(itemText, rowNode.range[0]);
-      }
-      if (rowIndex + 1 < rowCount) {
-        const nextNode = insertNode.items[rowIndex + 1];
-        if (isMap(nextNode) && Array.isArray(nextNode.range)) {
-          toLine = lineNumberAtOffset(itemText, nextNode.range[0]);
+      let toLine = -1;
+
+      if (alone) {
+        fromLine = 0;
+        toLine = blockEndExclusive;
+      } else if (removeInsertKeyOnly) {
+        fromLine = insertKeyLine;
+        toLine = getNodeEndLineExclusive(itemText, insertNode.range);
+        if (fromLine < 0 || toLine <= fromLine) {
+          fromLine = -1;
+          toLine = -1;
         }
-      }
-      const alone = rowCount === 1;
-      if (!alone && (fromLine <= 0 || toLine <= fromLine)) {
-        fromLine = -1;
-        toLine = -1;
+      } else {
+        if (Array.isArray(rowNode.range)) {
+          fromLine = lineNumberAtOffset(itemText, rowNode.range[0]);
+          toLine = getNodeEndLineExclusive(itemText, rowNode.range);
+        }
+        let sharesLineWithNeighbor = fromLine <= insertKeyLine;
+        if (!sharesLineWithNeighbor && rowIndex > 0) {
+          const prevRange = getNodeRange(insertNode.items[rowIndex - 1]);
+          const prevEnd = getNodeEndLineExclusive(itemText, prevRange);
+          if (prevEnd > fromLine) {
+            sharesLineWithNeighbor = true;
+          }
+        }
+        if (!sharesLineWithNeighbor && rowIndex + 1 < rowCount) {
+          const nextRange = getNodeRange(insertNode.items[rowIndex + 1]);
+          if (nextRange && nextRange.length > 0) {
+            const nextStart = lineNumberAtOffset(itemText, nextRange[0]);
+            if (nextStart < toLine) {
+              sharesLineWithNeighbor = true;
+            }
+          }
+        }
+        if (sharesLineWithNeighbor || fromLine <= 0 || toLine <= fromLine) {
+          fromLine = -1;
+          toLine = -1;
+        }
       }
 
       const rawConfig = configNode.toJSON();
@@ -252,7 +237,9 @@ function collectDshMcpRows(blocks: DshPatchBlocks): Map<string, DshMcpRowLocatio
         itemIndex,
         fromLine,
         toLine,
+        blockEndExclusive,
         alone,
+        removeInsertKeyOnly,
         managed,
         config: configObj,
       });
@@ -280,7 +267,32 @@ function serializeDshPatchBlocks(blocks: DshPatchBlocks): string {
 }
 
 /**
- * 从补丁块中精确剔除单条 `@deepseek-ai/dsh-mcp-client` 服务行，保留所有兄弟插件与用户条目。
+ * 保留被移除独占块之后的尾部注释与空行，避免误删紧随其后的用户注释。
+ *
+ * @param blocks - 补丁块对象
+ * @param itemIndex - 被移除块在 `blocks.items` 中的原索引
+ * @param trailing - 尾部注释与空行数组
+ * @returns 无返回值
+ * @throws {never} 本函数不主动抛出异常
+ */
+function preserveTrailingLines(
+  blocks: DshPatchBlocks,
+  itemIndex: number,
+  trailing: string[],
+): void {
+  if (trailing.length === 0) {
+    return;
+  }
+  if (itemIndex > 0 && blocks.items[itemIndex - 1]) {
+    blocks.items[itemIndex - 1].push(...trailing);
+    return;
+  }
+  blocks.head.push(...trailing);
+}
+
+/**
+ * 从补丁块中精确剔除单条 `@deepseek-ai/dsh-mcp-client` 服务行，
+ * 严格保留后续用户注释、兄弟插件及同级补丁字段（含 `!!js` 表达式）。
  *
  * @param blocks - 补丁块对象
  * @param row - 定位信息
@@ -294,7 +306,10 @@ function takeDshRow(
   serverName: string,
 ): void {
   if (row.alone) {
+    const itemLines = blocks.items[row.itemIndex];
+    const trailing = itemLines.slice(row.blockEndExclusive);
     blocks.items.splice(row.itemIndex, 1);
+    preserveTrailingLines(blocks, row.itemIndex, trailing);
     return;
   }
   if (row.fromLine < 0 || row.toLine <= row.fromLine) {
@@ -303,7 +318,22 @@ function takeDshRow(
       `DeepSeek Harness 补丁中的服务 "${serverName}" 采用单行流式写法，请手动移除后再同步`,
     );
   }
-  blocks.items[row.itemIndex].splice(row.fromLine, row.toLine - row.fromLine);
+  const itemLines = blocks.items[row.itemIndex];
+  const removedLeadingDash =
+    row.removeInsertKeyOnly && row.fromLine === 0 && itemLines[0].startsWith("-");
+  itemLines.splice(row.fromLine, row.toLine - row.fromLine);
+  if (removedLeadingDash) {
+    for (let i = 0; i < itemLines.length; i += 1) {
+      const trimmed = itemLines[i].trim();
+      if (trimmed.length === 0 || trimmed.startsWith("#")) {
+        continue;
+      }
+      if (itemLines[i].startsWith("  ")) {
+        itemLines[i] = `- ${itemLines[i].slice(2)}`;
+      }
+      break;
+    }
+  }
 }
 
 /**
@@ -375,7 +405,10 @@ export function mergeDshMcpYaml(
     const existingRow = collectDshMcpRows(blocks).get(server.name);
     if (existingRow !== undefined) {
       if (existingRow.managed && existingRow.alone) {
-        blocks.items[existingRow.itemIndex] = rendered;
+        const trailing = blocks.items[existingRow.itemIndex].slice(
+          existingRow.blockEndExclusive,
+        );
+        blocks.items[existingRow.itemIndex] = [...rendered, ...trailing];
         continue;
       }
       takeDshRow(blocks, existingRow, server.name);
@@ -386,7 +419,7 @@ export function mergeDshMcpYaml(
 }
 
 /**
- * 从 DeepSeek Harness 补丁文件中移除指定名称的 MCP 服务，严格保留其余补丁项。
+ * 从 DeepSeek Harness 补丁文件中移除指定名称的 MCP 服务，严格保留其余补丁项与用户注释。
  *
  * @param existingContent - 目标文件原有内容
  * @param serverNames - 待移除的服务名数组
