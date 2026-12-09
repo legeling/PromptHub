@@ -49,6 +49,13 @@ import {
   restoreStoreSourcesSnapshot,
 } from "./database-backup-assets";
 import { createAtomicLogicalImportEnvelope } from "./database-backup-portable";
+import {
+  BACKUP_ERROR_CANCELED,
+  createBackupExportError,
+} from "./backup-export-errors";
+import { assertRendererBase64MediaWithinLimit } from "./database-backup-media-preflight";
+
+export { RENDERER_BASE64_EXPORT_MAX_MEDIA_BYTES } from "./backup-export-errors";
 
 async function collectRuleData(): Promise<RuleBackupRecord[]> {
   const rulesApi = window.api?.rules;
@@ -581,6 +588,7 @@ export async function exportDatabase(options?: {
   skipPluginAssetFileContent?: boolean;
   skipPluginPackageContent?: boolean;
   limitMedia?: boolean;
+  enforceRendererMediaLimit?: boolean;
   skipAgentManagement?: boolean;
   selection?: Required<ExportScope>;
 }): Promise<DatabaseBackup> {
@@ -606,6 +614,20 @@ export async function exportDatabase(options?: {
         maxSizeBytes: VIDEO_MAX_SIZE_BYTES,
       }
     : undefined;
+
+  const shouldCollectImages = include("images") && !options?.skipImageContent;
+  const shouldCollectVideos = include("videos") && !options?.skipVideoContent;
+  if (
+    options?.enforceRendererMediaLimit &&
+    (shouldCollectImages || shouldCollectVideos)
+  ) {
+    await assertRendererBase64MediaWithinLimit(prompts, {
+      includeImages: shouldCollectImages,
+      includeVideos: shouldCollectVideos,
+      imageLimits,
+      videoLimits,
+    });
+  }
 
   const [
     images,
@@ -957,7 +979,7 @@ export async function importDatabase(backup: DatabaseBackup): Promise<void> {
 export { getDatabaseInfo } from "./database";
 
 export async function downloadBackup(): Promise<void> {
-  const backup = await exportDatabase();
+  const backup = await exportDatabase({ enforceRendererMediaLimit: true });
   const file: PromptHubFile = {
     kind: skillSnapshotEnvelopeKind("prompthub-backup", backup),
     exportedAt: backup.exportedAt,
@@ -973,7 +995,7 @@ export async function downloadBackup(): Promise<void> {
 }
 
 export async function downloadCompressedBackup(): Promise<void> {
-  const backup = await exportDatabase();
+  const backup = await exportDatabase({ enforceRendererMediaLimit: true });
   const file: PromptHubFile = {
     kind: skillSnapshotEnvelopeKind("prompthub-backup", backup),
     exportedAt: backup.exportedAt,
@@ -1006,9 +1028,15 @@ export async function downloadSelectiveExport(
     const result = await window.electron.workspaceSnapshot({
       action: "export",
     });
-    if (!result.success)
-      throw new Error(result.error || "Full snapshot export failed");
-    if (result.canceled) throw new Error("Export canceled");
+    if (!result.success) {
+      throw createBackupExportError(
+        result.error || "Full snapshot export failed",
+        result.errorCode,
+      );
+    }
+    if (result.canceled) {
+      throw createBackupExportError("Export canceled", BACKUP_ERROR_CANCELED);
+    }
     return;
   }
   const normalized: Required<ExportScope> = {
@@ -1036,6 +1064,7 @@ export async function downloadSelectiveExport(
     skipPluginAssetFileContent: usesMainArchive,
     skipPluginPackageContent: usesMainArchive,
     skipAgentManagement: !normalized.agents,
+    enforceRendererMediaLimit: !usesMainArchive,
     selection: normalized,
   });
 

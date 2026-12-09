@@ -3,6 +3,10 @@ import { generationTransferApproved } from "@prompthub/shared/utils/generation-t
 import { useSettingsStore } from "../stores/settings.store";
 import { downloadSelectiveExport } from "./database-backup";
 import {
+  BACKUP_ERROR_CANCELED,
+  createBackupExportError,
+} from "./backup-export-errors";
+import {
   autoSync,
   downloadFromWebDAV,
   testConnection as testWebDAVConnection,
@@ -34,6 +38,7 @@ import {
 export interface FullExportBackupOptions {
   currentVersion?: string;
   recordManualBackup?: boolean;
+  includeMedia?: boolean;
 }
 
 export interface WebDAVSyncConfig {
@@ -101,22 +106,29 @@ function createRestoreSafetyGuard(): {
   };
 }
 
-async function downloadExportFile(): Promise<void> {
+async function downloadExportFile(includeMedia = true): Promise<void> {
   if (window.electron?.workspaceSnapshot) {
     const result = await window.electron.workspaceSnapshot({
       action: "export",
+      includeMedia,
     });
-    if (!result.success)
-      throw new Error(result.error || "Full snapshot export failed");
-    if (result.canceled) throw new Error("Export canceled");
+    if (!result.success) {
+      throw createBackupExportError(
+        result.error || "Full snapshot export failed",
+        result.errorCode,
+      );
+    }
+    if (result.canceled) {
+      throw createBackupExportError("Export canceled", BACKUP_ERROR_CANCELED);
+    }
     return;
   }
   await downloadSelectiveExport({
     prompts: true,
     folders: true,
     versions: true,
-    images: true,
-    videos: true,
+    images: includeMedia,
+    videos: includeMedia,
     aiConfig: true,
     settings: true,
     rules: true,
@@ -130,7 +142,8 @@ async function downloadExportFile(): Promise<void> {
 export async function runFullExportBackup(
   options: FullExportBackupOptions,
 ): Promise<ManualBackupStatus | null> {
-  await downloadExportFile();
+  const includeMedia = options.includeMedia !== false;
+  await downloadExportFile(includeMedia);
 
   if (options.recordManualBackup && options.currentVersion) {
     return recordManualBackup(options.currentVersion);

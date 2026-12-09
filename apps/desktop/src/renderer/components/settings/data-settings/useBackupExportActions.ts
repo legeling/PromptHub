@@ -1,12 +1,28 @@
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+
+import type { WorkspaceSnapshotProgressEvent } from "@prompthub/shared/types/workspace-snapshot";
 import { downloadSelectiveExport } from "../../../services/database-backup";
-import { runFullExportBackup } from "../../../services/backup-orchestrator";
+import {
+  formatBackupExportError,
+  isBackupExportCanceled,
+} from "../../../services/backup-export-errors";
+import {
+  runFullExportBackup,
+  type FullExportBackupOptions,
+} from "../../../services/backup-orchestrator";
 import { useToast } from "../../ui/Toast";
 import type {
   ExportScope,
   ExportScopeKey,
 } from "./data-settings-controller-utils";
+
+/** 面向备份卡片内联展示的导出报错状态。 */
+export interface BackupExportErrorNotice {
+  source: "full" | "selective";
+  title: string;
+  detail: string;
+}
 
 const DEFAULT_EXPORT_SCOPE: ExportScope = {
   prompts: true,
@@ -23,6 +39,13 @@ const DEFAULT_EXPORT_SCOPE: ExportScope = {
   agents: true,
 };
 
+/**
+ * 构建选择性导出勾选列表项。
+ *
+ * @param translate - i18next 翻译函数
+ * @returns 导出项键值与展示标签列表
+ * @throws {never} 本函数不主动抛出异常
+ */
 function createExportScopeItems(
   translate: ReturnType<typeof useTranslation>["t"],
 ): Array<{ key: ExportScopeKey; label: string }> {
@@ -44,6 +67,12 @@ function createExportScopeItems(
   }));
 }
 
+/**
+ * 管理选择性导出的范围勾选状态。
+ *
+ * @returns 导出范围状态、更新函数与渲染标签项
+ * @throws {never} 本函数不主动抛出异常
+ */
 function useExportScope() {
   const { t } = useTranslation();
   const [exportScope, setExportScope] = useState(DEFAULT_EXPORT_SCOPE);
@@ -51,35 +80,155 @@ function useExportScope() {
   return { exportScope, setExportScope, exportScopeItems };
 }
 
-function useExportRequests(currentVersion: string, exportScope: ExportScope) {
-  const { t } = useTranslation();
-  const { showToast } = useToast();
+/**
+ * 订阅主进程工作区快照导出实时进度，并在组件卸载时可靠注销监听。
+ * 兼容 Web 端或未注入 preload 事件监听器的运行环境。
+ *
+ * @returns 当前进度事件与手动重置方法
+ * @throws {never} 本函数不主动抛出异常
+ */
+function useFullBackupProgressSubscription() {
+  const [fullBackupProgress, setFullBackupProgress] =
+    useState<WorkspaceSnapshotProgressEvent | null>(null);
 
-  const handleSelectiveExport = async () => {
-    try {
-      await downloadSelectiveExport(exportScope);
-      showToast(t("toast.exportSuccess"), "success");
-    } catch (error) {
-      console.error("Selective export failed:", error);
-      showToast(t("toast.exportFailed"), "error");
+  useEffect(() => {
+    const subscribe = window.electron?.onWorkspaceSnapshotProgress;
+    if (typeof subscribe !== "function") {
+      return undefined;
     }
-  };
 
-  const handleFullBackup = async () => {
-    try {
-      await runFullExportBackup({ currentVersion, recordManualBackup: true });
-      showToast(t("toast.exportSuccess"), "success");
-    } catch (error) {
-      console.error("Backup failed:", error);
-      showToast(t("toast.exportFailed"), "error");
-    }
-  };
+    const unsubscribe = subscribe((event) => {
+      if (event.action !== "export") {
+        return;
+      }
+      setFullBackupProgress(event);
+    });
 
-  return { handleSelectiveExport, handleFullBackup };
+    return () => {
+      if (typeof unsubscribe === "function") {
+        unsubscribe();
+      }
+    };
+  }, []);
+
+  const resetFullBackupProgress = useCallback(() => {
+    setFullBackupProgress(null);
+  }, []);
+
+  return { fullBackupProgress, resetFullBackupProgress };
 }
 
+/**
+ * 编排选择性导出与全量备份请求，提供并发防重入、实时进度状态、不含媒体保底开关与明确错误透出。
+ *
+ * @param currentVersion - 当前应用版本号
+ * @returns 导出相关状态与事件处理函数
+ * @throws {never} 导出异常均在内部捕获并转化为清晰的用户提示
+ */
 export function useBackupExportActions(currentVersion: string) {
+  const { t } = useTranslation();
+  const { showToast } = useToast();
   const scope = useExportScope();
-  const requests = useExportRequests(currentVersion, scope.exportScope);
-  return { ...scope, ...requests };
+  const { fullBackupProgress, resetFullBackupProgress } =
+    useFullBackupProgressSubscription();
+
+  const [includeFullBackupMedia, setIncludeFullBackupMedia] = useState(true);
+  const [isSelectiveExporting, setIsSelectiveExporting] = useState(false);
+  const [isFullBackingUp, setIsFullBackingUp] = useState(false);
+  const [exportError, setExportError] =
+    useState<BackupExportErrorNotice | null>(null);
+
+  const isSelectiveExportingRef = useRef(false);
+  const isFullBackingUpRef = useRef(false);
+
+  const clearExportError = useCallback(() => {
+    setExportError(null);
+  }, []);
+
+  const handleSelectiveExport = useCallback(async () => {
+    if (isSelectiveExportingRef.current) {
+      return;
+    }
+    isSelectiveExportingRef.current = true;
+    setIsSelectiveExporting(true);
+    setExportError(null);
+
+    try {
+      await downloadSelectiveExport(scope.exportScope);
+      showToast(t("toast.exportSuccess"), "success");
+    } catch (error) {
+      if (isBackupExportCanceled(error)) {
+        return;
+      }
+      console.error("Selective export failed:", error);
+      const formatted = formatBackupExportError(error, t);
+      setExportError({
+        source: "selective",
+        title: formatted.title,
+        detail: formatted.detail,
+      });
+      showToast(formatted.toastMessage, "error");
+    } finally {
+      isSelectiveExportingRef.current = false;
+      setIsSelectiveExporting(false);
+    }
+  }, [scope.exportScope, showToast, t]);
+
+  const handleFullBackup = useCallback(async () => {
+    if (isFullBackingUpRef.current) {
+      return;
+    }
+    isFullBackingUpRef.current = true;
+    setIsFullBackingUp(true);
+    setExportError(null);
+    resetFullBackupProgress();
+
+    const options: FullExportBackupOptions = {
+      currentVersion,
+      recordManualBackup: true,
+    };
+    if (!includeFullBackupMedia) {
+      options.includeMedia = false;
+    }
+
+    try {
+      await runFullExportBackup(options);
+      showToast(t("toast.exportSuccess"), "success");
+    } catch (error) {
+      if (isBackupExportCanceled(error)) {
+        resetFullBackupProgress();
+        return;
+      }
+      console.error("Backup failed:", error);
+      const formatted = formatBackupExportError(error, t);
+      setExportError({
+        source: "full",
+        title: formatted.title,
+        detail: formatted.detail,
+      });
+      showToast(formatted.toastMessage, "error");
+    } finally {
+      isFullBackingUpRef.current = false;
+      setIsFullBackingUp(false);
+    }
+  }, [
+    currentVersion,
+    includeFullBackupMedia,
+    resetFullBackupProgress,
+    showToast,
+    t,
+  ]);
+
+  return {
+    ...scope,
+    includeFullBackupMedia,
+    setIncludeFullBackupMedia,
+    isSelectiveExporting,
+    isFullBackingUp,
+    fullBackupProgress,
+    exportError,
+    clearExportError,
+    handleSelectiveExport,
+    handleFullBackup,
+  };
 }

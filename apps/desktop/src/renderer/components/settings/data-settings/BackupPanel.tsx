@@ -1,3 +1,4 @@
+import { lazy, Suspense } from "react";
 import { useDataSettingsControllerContext } from "./useDataSettingsController";
 import { DataSettingsSection } from "./DataSettingsSection";
 import {
@@ -9,6 +10,18 @@ import {
 } from "lucide-react";
 import { Checkbox } from "../../ui";
 import { BackupGuidanceCard } from "./BackupGuidanceCard";
+
+const BackupExportErrorAlert = lazy(() =>
+  import("./FullBackupStatusPanel").then((module) => ({
+    default: module.BackupExportErrorAlert,
+  })),
+);
+
+const FullBackupProgressFeedback = lazy(() =>
+  import("./FullBackupStatusPanel").then((module) => ({
+    default: module.FullBackupProgressFeedback,
+  })),
+);
 
 export function BackupPanel() {
   const {
@@ -28,6 +41,13 @@ export function BackupPanel() {
     setIsBackupDropTargetActive,
     exportScope,
     setExportScope,
+    includeFullBackupMedia,
+    setIncludeFullBackupMedia,
+    isSelectiveExporting,
+    isFullBackingUp,
+    fullBackupProgress,
+    exportError,
+    clearExportError,
     refreshRecoveryBackups,
     formatBytes,
     visibleUpgradeBackups,
@@ -61,9 +81,16 @@ export function BackupPanel() {
               </div>
               <button
                 type="button"
-                onClick={handleSelectiveExport}
-                className="h-9 px-4 rounded-lg bg-primary text-white text-sm font-medium hover:bg-primary/90 transition-colors"
+                disabled={isSelectiveExporting}
+                onClick={() => void handleSelectiveExport()}
+                className="inline-flex h-9 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-medium text-white transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-60"
               >
+                {isSelectiveExporting && (
+                  <Loader2Icon
+                    className="h-4 w-4 animate-spin"
+                    aria-hidden="true"
+                  />
+                )}
                 {t("settings.export")}
               </button>
             </div>
@@ -112,6 +139,15 @@ export function BackupPanel() {
                 );
               })}
             </div>
+
+            {exportError !== null && exportError.source === "selective" && (
+              <Suspense fallback={null}>
+                <BackupExportErrorAlert
+                  errorNotice={exportError}
+                  onDismiss={clearExportError}
+                />
+              </Suspense>
+            )}
           </div>
 
           {/* 全量备份/恢复 */}
@@ -125,23 +161,58 @@ export function BackupPanel() {
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => handleFullBackup()}
-                  className="h-9 px-4 rounded-lg bg-primary text-white text-sm font-medium hover:bg-primary/90 transition-colors"
+                  disabled={isFullBackingUp}
+                  onClick={() => void handleFullBackup()}
+                  className="inline-flex h-9 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-medium text-white transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-60"
                   title={t("settings.fullBackupExport")}
                 >
-                  {t("settings.fullBackupExport")}
+                  {isFullBackingUp && (
+                    <Loader2Icon
+                      className="h-4 w-4 animate-spin"
+                      aria-hidden="true"
+                    />
+                  )}
+                  {isFullBackingUp && t("settings.fullBackupExporting")}
+                  {!isFullBackingUp && t("settings.fullBackupExport")}
                 </button>
                 <button
                   type="button"
+                  disabled={isFullBackingUp}
                   onClick={handleImportBackup}
                   title={t("settings.import")}
                   aria-label={t("settings.import")}
-                  className="h-9 px-4 rounded-lg bg-muted text-foreground text-sm font-medium hover:bg-muted/80 transition-colors"
+                  className="h-9 px-4 rounded-lg bg-muted text-foreground text-sm font-medium hover:bg-muted/80 transition-colors disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   {t("settings.import")}
                 </button>
               </div>
             </div>
+
+            <div className="space-y-1 rounded-lg border border-border/70 bg-muted/30 px-3 py-2.5">
+              <Checkbox
+                checked={includeFullBackupMedia}
+                onChange={setIncludeFullBackupMedia}
+                disabled={isFullBackingUp}
+                label={t("settings.fullBackupIncludeMedia")}
+              />
+              <p className="pl-6 text-xs leading-5 text-muted-foreground">
+                {t("settings.fullBackupIncludeMediaHint")}
+              </p>
+            </div>
+
+            {(isFullBackingUp ||
+              fullBackupProgress !== null ||
+              (exportError !== null && exportError.source === "full")) && (
+              <Suspense fallback={null}>
+                <FullBackupProgressFeedback
+                  isExporting={isFullBackingUp}
+                  progress={fullBackupProgress}
+                  errorNotice={exportError}
+                  onDismissError={clearExportError}
+                  formatBytes={formatBytes}
+                />
+              </Suspense>
+            )}
 
             <div
               onDragOver={(event) => {
