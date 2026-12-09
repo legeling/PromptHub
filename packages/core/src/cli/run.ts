@@ -1,4 +1,5 @@
 import path from "path";
+import { McpConfigError } from "@prompthub/shared/utils/mcp-config";
 import { PromptContentValidationError } from "@prompthub/shared/utils/prompt-content";
 
 import { closeDatabase, initDatabase } from "../database";
@@ -39,6 +40,7 @@ import {
   cloneArgs,
   emitError,
   mapCoreMcpError,
+  mapMcpConfigError,
   suppressConsoleNoise,
 } from "./io";
 import { requirePositional, takeOption } from "./args";
@@ -108,6 +110,120 @@ function configureCliRuntime(
           : "summary",
     output: outputOption,
   };
+}
+
+const HTTP_STATUS_CONFLICT = 409;
+const CLI_ERROR_CODE_USAGE = "USAGE_ERROR";
+const CLI_ERROR_CODE_CONFLICT = "CONFLICT";
+const CLI_ERROR_CODE_SYNC = "SYNC_ERROR";
+const CLI_ERROR_CODE_SECRETS = "SKILL_PACKAGE_SECRETS_DETECTED";
+const CLI_ERROR_CODE_SCAN_LIMIT = "SKILL_PACKAGE_SCAN_LIMIT_EXCEEDED";
+const CLI_ERROR_CODE_ENTRY_LIMIT = "SKILL_PACKAGE_ENTRY_LIMIT_EXCEEDED";
+const CLI_ERROR_CODE_DATABASE_BUSY = "DATABASE_BUSY";
+const CLI_ERROR_CODE_INTERNAL = "INTERNAL_ERROR";
+
+/**
+ * 将 CLI 命令执行期间抛出的领域异常或系统异常统一转换为带标准退出码的 `CliError`。
+ * 显式识别 `McpConfigError` 与 `CoreMcpError`，避免 `mcp import` 等入口把非法配置/非法 UTF-8 误降级为 `INTERNAL_ERROR`。
+ *
+ * @param error - 命令执行捕获到的原始异常
+ * @returns 标准化 `CliError` 实例
+ * @throws {never} 本函数不主动抛出异常
+ */
+function normalizeCliCommandError(error: unknown): CliError {
+  if (error instanceof PromptContentValidationError) {
+    return new CliError(
+      CLI_ERROR_CODE_USAGE,
+      error.message,
+      EXIT_CODES.USAGE,
+    );
+  }
+
+  if (error instanceof CliError) {
+    return error;
+  }
+
+  if (error instanceof CoreMcpError) {
+    return mapCoreMcpError(error);
+  }
+
+  if (error instanceof McpConfigError) {
+    return mapMcpConfigError(error);
+  }
+
+  if (error instanceof CliRemoteSyncError) {
+    if (error.status === HTTP_STATUS_CONFLICT) {
+      return new CliError(
+        CLI_ERROR_CODE_CONFLICT,
+        error.message,
+        EXIT_CODES.CONFLICT,
+      );
+    }
+
+    return new CliError(
+      CLI_ERROR_CODE_SYNC,
+      error.message,
+      EXIT_CODES.IO,
+    );
+  }
+
+  if (error instanceof SkillPackageSecretsError) {
+    return new CliError(
+      CLI_ERROR_CODE_SECRETS,
+      "Skill package 包含疑似私钥、访问令牌或密码，已阻止写入；请移除敏感信息或使用 .prompthubignore 排除本地凭据文件",
+      EXIT_CODES.CONFLICT,
+      {
+        findings: error.findings,
+        findingsTruncated: error.findingsTruncated,
+      },
+    );
+  }
+
+  if (error instanceof SkillPackageScanLimitError) {
+    return new CliError(
+      CLI_ERROR_CODE_SCAN_LIMIT,
+      "Skill package 文本文件过大，无法在受限内存中完成敏感信息扫描；请拆分文件或使用 .prompthubignore 排除无需打包的内容",
+      EXIT_CODES.CONFLICT,
+      {
+        path: error.path,
+        limitKind: error.limitKind,
+        observedBytes: error.observedBytes,
+        limitBytes: error.limitBytes,
+      },
+    );
+  }
+
+  if (error instanceof SkillPackageEntryLimitError) {
+    return new CliError(
+      CLI_ERROR_CODE_ENTRY_LIMIT,
+      "Skill package 文件数量超过安全扫描上限；请拆分 package 或使用 .prompthubignore 排除依赖、缓存和构建产物",
+      EXIT_CODES.CONFLICT,
+      {
+        path: error.path,
+        observedEntries: error.observedEntries,
+        limitEntries: error.limitEntries,
+      },
+    );
+  }
+
+  if (isDatabaseBusyError(error)) {
+    return new CliError(
+      CLI_ERROR_CODE_DATABASE_BUSY,
+      "数据库正在被另一个 PromptHub 进程写入，请稍后重试；如持续出现，请关闭其他 PromptHub 进程后重试",
+      EXIT_CODES.CONFLICT,
+    );
+  }
+
+  let fallbackMessage = String(error);
+  if (error instanceof Error) {
+    fallbackMessage = error.message;
+  }
+
+  return new CliError(
+    CLI_ERROR_CODE_INTERNAL,
+    fallbackMessage,
+    EXIT_CODES.INTERNAL,
+  );
 }
 
 function isDatabaseBusyError(error: unknown): boolean {
@@ -255,65 +371,7 @@ async function runCliOperation(
       EXIT_CODES.USAGE,
     );
   } catch (error) {
-    const normalizedError =
-      error instanceof PromptContentValidationError
-        ? new CliError("USAGE_ERROR", error.message, EXIT_CODES.USAGE)
-        : error;
-    const cliError =
-      normalizedError instanceof CliError
-        ? normalizedError
-        : error instanceof CoreMcpError
-          ? mapCoreMcpError(error)
-          : error instanceof CliRemoteSyncError
-            ? new CliError(
-                error.status === 409 ? "CONFLICT" : "SYNC_ERROR",
-                error.message,
-                error.status === 409 ? EXIT_CODES.CONFLICT : EXIT_CODES.IO,
-              )
-            : error instanceof SkillPackageSecretsError
-              ? new CliError(
-                  "SKILL_PACKAGE_SECRETS_DETECTED",
-                  "Skill package 包含疑似私钥、访问令牌或密码，已阻止写入；请移除敏感信息或使用 .prompthubignore 排除本地凭据文件",
-                  EXIT_CODES.CONFLICT,
-                  {
-                    findings: error.findings,
-                    findingsTruncated: error.findingsTruncated,
-                  },
-                )
-              : error instanceof SkillPackageScanLimitError
-                ? new CliError(
-                    "SKILL_PACKAGE_SCAN_LIMIT_EXCEEDED",
-                    "Skill package 文本文件过大，无法在受限内存中完成敏感信息扫描；请拆分文件或使用 .prompthubignore 排除无需打包的内容",
-                    EXIT_CODES.CONFLICT,
-                    {
-                      path: error.path,
-                      limitKind: error.limitKind,
-                      observedBytes: error.observedBytes,
-                      limitBytes: error.limitBytes,
-                    },
-                  )
-                : error instanceof SkillPackageEntryLimitError
-                  ? new CliError(
-                      "SKILL_PACKAGE_ENTRY_LIMIT_EXCEEDED",
-                      "Skill package 文件数量超过安全扫描上限；请拆分 package 或使用 .prompthubignore 排除依赖、缓存和构建产物",
-                      EXIT_CODES.CONFLICT,
-                      {
-                        path: error.path,
-                        observedEntries: error.observedEntries,
-                        limitEntries: error.limitEntries,
-                      },
-                    )
-                  : isDatabaseBusyError(error)
-                    ? new CliError(
-                        "DATABASE_BUSY",
-                        "数据库正在被另一个 PromptHub 进程写入，请稍后重试；如持续出现，请关闭其他 PromptHub 进程后重试",
-                        EXIT_CODES.CONFLICT,
-                      )
-                    : new CliError(
-                        "INTERNAL_ERROR",
-                        error instanceof Error ? error.message : String(error),
-                        EXIT_CODES.INTERNAL,
-                      );
+    const cliError = normalizeCliCommandError(error);
     emitError(
       { io, output: "json", detail: "summary", skills: skillService },
       cliError,

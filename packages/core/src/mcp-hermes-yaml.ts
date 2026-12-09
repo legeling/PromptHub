@@ -9,6 +9,7 @@ import {
 import type { McpServerConfig, McpTargetKind } from "@prompthub/shared/types/mcp";
 import { McpConfigError } from "@prompthub/shared/utils/mcp-config";
 
+import { splitLeadingUtf8Bom } from "./mcp-target-projection";
 import {
   redactSecretStringValue,
   redactYamlSensitiveNodes,
@@ -37,10 +38,11 @@ export function isHermesMcpTarget(
  * @throws {McpConfigError} 当 YAML 语法损坏或根节点非映射时抛出 `INVALID_TARGET_CONFIG`
  */
 function parseHermesDocument(content: string): Document {
-  if (content.trim().length === 0) {
+  const { body } = splitLeadingUtf8Bom(content);
+  if (body.trim().length === 0) {
     return parseDocument("{}");
   }
-  const doc = parseDocument(content);
+  const doc = parseDocument(body);
   if (doc.errors.length > 0) {
     throw new McpConfigError(
       "INVALID_TARGET_CONFIG",
@@ -246,7 +248,8 @@ export function mergeHermesMcpYaml(
   existingContent: string,
   servers: McpServerConfig[],
 ): string {
-  const doc = parseHermesDocument(existingContent);
+  const { bom, body } = splitLeadingUtf8Bom(existingContent);
+  const doc = parseHermesDocument(body);
   if (doc.contents === null) {
     doc.contents = doc.createNode({});
   }
@@ -260,7 +263,7 @@ export function mergeHermesMcpYaml(
       doc.createNode(toHermesMcpEntryObject(server, false)),
     );
   }
-  return doc.toString();
+  return `${bom}${doc.toString()}`;
 }
 
 /**
@@ -275,15 +278,16 @@ export function removeHermesMcpYamlServers(
   existingContent: string,
   serverNames: string[],
 ): string {
-  const doc = parseHermesDocument(existingContent);
+  const { bom, body } = splitLeadingUtf8Bom(existingContent);
+  const doc = parseHermesDocument(body);
   const serversNode = getValidatedHermesServersMap(doc);
   if (!serversNode) {
-    return doc.toString();
+    return `${bom}${doc.toString()}`;
   }
   for (const serverName of serverNames) {
     doc.deleteIn([HERMES_MCP_ROOT_KEY, serverName]);
   }
-  return doc.toString();
+  return `${bom}${doc.toString()}`;
 }
 
 /**
@@ -314,13 +318,14 @@ export function buildHermesMcpPreview(servers: McpServerConfig[]): string {
  * @throws {never} 解析失败时返回安全占位字符串
  */
 export function redactHermesMcpYamlContent(content: string): string {
-  if (content.trim().length === 0) {
+  const { bom, body } = splitLeadingUtf8Bom(content);
+  if (body.trim().length === 0) {
     return content;
   }
   try {
-    const doc = parseHermesDocument(content);
+    const doc = parseHermesDocument(body);
     redactYamlSensitiveNodes(doc.contents);
-    return doc.toString();
+    return `${bom}${doc.toString()}`;
   } catch {
     return "[MCP content redacted]";
   }

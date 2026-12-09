@@ -7,10 +7,36 @@ import { McpConfigError } from "@prompthub/shared/utils/mcp-config";
 const INVALID_TARGET_UTF8_ERROR_CODE = "INVALID_TARGET_CONFIG";
 const INVALID_TARGET_UTF8_ERROR_MESSAGE =
   "目标 MCP 配置文件包含无效的 UTF-8 字节序列，已拒绝读写以保护原文件";
+const UTF8_BOM_CHAR = "\uFEFF";
 const STRICT_UTF8_DECODER = new TextDecoder("utf-8", {
   fatal: true,
   ignoreBOM: true,
 });
+
+/**
+ * 分离配置文本开头可选的 UTF-8 BOM（`\uFEFF`）与正文，避免底层 JSONC/YAML/TOML 解析器
+ * 将偏移 0 处的 BOM 误报为语法错误，并确保写回磁盘时原样还原前导 BOM。
+ *
+ * @param content - 原始配置文本
+ * @returns 前导 BOM（`"\uFEFF"` 或 `""`）与去 BOM 后的正文
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function splitLeadingUtf8Bom(content: string): {
+  bom: string;
+  body: string;
+} {
+  if (content.startsWith(UTF8_BOM_CHAR)) {
+    return {
+      bom: UTF8_BOM_CHAR,
+      body: content.slice(UTF8_BOM_CHAR.length),
+    };
+  }
+
+  return {
+    bom: "",
+    body: content,
+  };
+}
 
 /**
  * 以严格 UTF-8 模式读取外部目标 MCP 配置文件。

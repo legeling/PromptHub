@@ -1,12 +1,18 @@
 import type { Readable } from "stream";
 
+import { McpConfigError } from "@prompthub/shared/utils/mcp-config";
+
 import { CoreMcpError } from "../mcp-library";
 import {
   CliError,
   EXIT_CODES,
   type CliContext,
+  type ExitCode,
   type OutputFormat,
 } from "./types";
+
+const MCP_ERROR_CODE_TARGET_CONFLICT = "TARGET_CONFLICT";
+const MCP_ERROR_CODE_NOT_FOUND = "NOT_FOUND";
 
 export function suppressConsoleNoise(): () => void {
   const originalLog = console.log;
@@ -132,12 +138,44 @@ export function emitError(context: CliContext, error: CliError): void {
   );
 }
 
+/**
+ * 将核心 MCP 领域错误码统一映射为 CLI 错误对象与标准退出码。
+ *
+ * @param code - MCP 错误码（如 `INVALID_TARGET_CONFIG`、`TARGET_CONFLICT`、`NOT_FOUND`）
+ * @param message - 错误详情说明
+ * @returns 标准化 CLI 错误对象
+ * @throws {never} 本函数不主动抛出异常
+ */
+function buildMcpCliError(code: string, message: string): CliError {
+  let exitCode: ExitCode = EXIT_CODES.USAGE;
+  if (code === MCP_ERROR_CODE_TARGET_CONFLICT) {
+    exitCode = EXIT_CODES.CONFLICT;
+  } else if (code === MCP_ERROR_CODE_NOT_FOUND) {
+    exitCode = EXIT_CODES.NOT_FOUND;
+  }
+
+  return new CliError(code, message, exitCode);
+}
+
+/**
+ * 将 `CoreMcpError` 映射为统一 CLI 错误码与退出码。
+ *
+ * @param error - `CoreMcpError` 实例
+ * @returns 标准化 CLI 错误对象
+ * @throws {never} 本函数不主动抛出异常
+ */
 export function mapCoreMcpError(error: CoreMcpError): CliError {
-  const exitCode =
-    error.code === "TARGET_CONFLICT"
-      ? EXIT_CODES.CONFLICT
-      : error.code === "NOT_FOUND"
-        ? EXIT_CODES.NOT_FOUND
-        : EXIT_CODES.USAGE;
-  return new CliError(error.code, error.message, exitCode);
+  return buildMcpCliError(error.code, error.message);
+}
+
+/**
+ * 将 `McpConfigError` 映射为与 `CoreMcpError` 一致的 CLI 错误码与退出码，
+ * 确保 `mcp import` / `apply` / `remove` 遇到非法配置或无效 UTF-8 时统一返回 `INVALID_TARGET_CONFIG`（退出码 `2`）。
+ *
+ * @param error - `McpConfigError` 实例
+ * @returns 标准化 CLI 错误对象
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function mapMcpConfigError(error: McpConfigError): CliError {
+  return buildMcpCliError(error.code, error.message);
 }

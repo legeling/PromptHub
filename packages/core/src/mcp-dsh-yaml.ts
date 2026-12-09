@@ -2,6 +2,7 @@ import { isMap, isScalar, isSeq, parseDocument } from "yaml";
 import type { McpServerConfig, McpTargetKind } from "@prompthub/shared/types/mcp";
 import { McpConfigError } from "@prompthub/shared/utils/mcp-config";
 
+import { splitLeadingUtf8Bom } from "./mcp-target-projection";
 import {
   DSH_MANAGED_INSERT_MARK,
   DSH_MCP_PLUGIN_NAME,
@@ -65,7 +66,8 @@ export function isDshMcpTarget(
  * @throws {McpConfigError} 当 YAML 语法损坏或根节点不是补丁列表时抛出 `INVALID_TARGET_CONFIG`
  */
 function splitDshPatchBlocks(content: string): DshPatchBlocks {
-  const normalized = content.replace(/\r\n/g, "\n").replace(/\n+$/, "");
+  const { body } = splitLeadingUtf8Bom(content);
+  const normalized = body.replace(/\r\n/g, "\n").replace(/\n+$/, "");
   const blocks: DshPatchBlocks = { head: [], items: [] };
   if (normalized.trim().length === 0) {
     return blocks;
@@ -399,7 +401,8 @@ export function mergeDshMcpYaml(
   existingContent: string,
   servers: McpServerConfig[],
 ): string {
-  const blocks = splitDshPatchBlocks(existingContent);
+  const { bom, body } = splitLeadingUtf8Bom(existingContent);
+  const blocks = splitDshPatchBlocks(body);
   for (const server of servers) {
     const rendered = renderDshInsertBlock(server, false);
     const existingRow = collectDshMcpRows(blocks).get(server.name);
@@ -415,7 +418,7 @@ export function mergeDshMcpYaml(
     }
     blocks.items.push(rendered);
   }
-  return serializeDshPatchBlocks(blocks);
+  return `${bom}${serializeDshPatchBlocks(blocks)}`;
 }
 
 /**
@@ -430,14 +433,15 @@ export function removeDshMcpYamlServers(
   existingContent: string,
   serverNames: string[],
 ): string {
-  const blocks = splitDshPatchBlocks(existingContent);
+  const { bom, body } = splitLeadingUtf8Bom(existingContent);
+  const blocks = splitDshPatchBlocks(body);
   for (const serverName of serverNames) {
     const existingRow = collectDshMcpRows(blocks).get(serverName);
     if (existingRow !== undefined) {
       takeDshRow(blocks, existingRow, serverName);
     }
   }
-  return serializeDshPatchBlocks(blocks);
+  return `${bom}${serializeDshPatchBlocks(blocks)}`;
 }
 
 /**

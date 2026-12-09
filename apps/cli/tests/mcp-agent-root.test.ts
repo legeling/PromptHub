@@ -83,3 +83,61 @@ it("uses the persisted Agent root for CLI MCP preset apply and removal", async (
     ).toBeUndefined();
   });
 });
+
+it("maps malformed UTF-8 target files consistently to INVALID_TARGET_CONFIG (exit 2) across mcp import, apply, and remove", async () => {
+  const root = makeTempRoot(roots);
+  const prefix = withDataDir(root);
+
+  const createRes = await execCli([
+    ...prefix,
+    "mcp",
+    "create",
+    "--name",
+    "fixture",
+    "--command",
+    "node",
+  ]);
+  expect(createRes.exitCode).toBe(0);
+
+  const badTargetPath = path.join(root, "malformed-trae-mcp.json");
+  const badBytes = Buffer.concat([
+    Buffer.from('{\n  // invalid byte: ', "utf8"),
+    Buffer.from([0xff]),
+    Buffer.from('\n  "mcpServers": {}\n}\n', "utf8"),
+  ]);
+  fs.writeFileSync(badTargetPath, badBytes);
+
+  const importRes = await execCli([...prefix, "mcp", "import", badTargetPath]);
+  expect(importRes.exitCode).toBe(2);
+  expect(importRes.errorJson.error.code).toBe("INVALID_TARGET_CONFIG");
+
+  const applyRes = await execCli([
+    ...prefix,
+    "mcp",
+    "apply",
+    "--target",
+    "trae",
+    "--path",
+    badTargetPath,
+    "--servers",
+    "fixture",
+  ]);
+  expect(applyRes.exitCode).toBe(2);
+  expect(applyRes.errorJson.error.code).toBe("INVALID_TARGET_CONFIG");
+
+  const removeRes = await execCli([
+    ...prefix,
+    "mcp",
+    "remove",
+    "--target",
+    "trae",
+    "--path",
+    badTargetPath,
+    "--servers",
+    "fixture",
+  ]);
+  expect(removeRes.exitCode).toBe(2);
+  expect(removeRes.errorJson.error.code).toBe("INVALID_TARGET_CONFIG");
+
+  expect(fs.readFileSync(badTargetPath)).toEqual(badBytes);
+});

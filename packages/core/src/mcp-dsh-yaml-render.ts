@@ -11,6 +11,7 @@ import {
 import type { McpServerConfig } from "@prompthub/shared/types/mcp";
 import { McpConfigError } from "@prompthub/shared/utils/mcp-config";
 
+import { splitLeadingUtf8Bom } from "./mcp-target-projection";
 import {
   redactSecretStringValue,
   redactYamlSensitiveNodes,
@@ -359,16 +360,17 @@ export function renderDshInsertBlock(
  * @throws {never} 解析失败时返回安全占位字符串
  */
 export function redactDshMcpYamlContent(content: string): string {
-  if (content.trim().length === 0) {
+  const { bom, body } = splitLeadingUtf8Bom(content);
+  if (body.trim().length === 0) {
     return content;
   }
   try {
-    const doc = parseDocument(content);
+    const doc = parseDocument(body);
     if (doc.errors.length > 0) {
       return "[MCP content redacted]";
     }
     redactYamlSensitiveNodes(doc.contents);
-    return doc.toString();
+    return `${bom}${doc.toString()}`;
   } catch {
     return "[MCP content redacted]";
   }

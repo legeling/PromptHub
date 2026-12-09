@@ -42,6 +42,7 @@ import {
   removeTraeMcpJsoncServers,
   toTraeMcpEntryObject,
 } from "./mcp-trae-jsonc";
+import { splitLeadingUtf8Bom } from "./mcp-target-projection";
 
 /**
  * 判断目标是否使用 TOML 格式（`codex` / `custom-toml` / `grok`）。
@@ -81,7 +82,8 @@ export function listTargetMcpServerNames(
     return listMcpServerNamesInTraeJsonc(existingContent);
   }
   if (isTomlMcpTarget(target)) {
-    return listMcpServerNamesInToml(existingContent);
+    const { body } = splitLeadingUtf8Bom(existingContent);
+    return listMcpServerNamesInToml(body);
   }
   const parsed = assertValidMcpJsonTargetConfig(
     parseMcpJsonConfigContent(existingContent),
@@ -190,17 +192,20 @@ export function mergeTargetMcpContent(
     return mergeTraeMcpJsonc(existingContent, servers);
   }
   if (isTomlMcpTarget(target)) {
-    let base = existingContent;
+    const { bom, body } = splitLeadingUtf8Bom(existingContent);
+    let base = body;
     if (forceOverwriteNames.length > 0) {
-      base = removeCodexMcpTomlServers(existingContent, forceOverwriteNames);
+      base = removeCodexMcpTomlServers(body, forceOverwriteNames);
     }
-    return mergeMcpToml(base, target, servers);
+    return `${bom}${mergeMcpToml(base, target, servers)}`;
   }
+
+  const { bom, body } = splitLeadingUtf8Bom(existingContent);
   const parsed = assertValidMcpJsonTargetConfig(
-    parseMcpJsonConfigContent(existingContent),
+    parseMcpJsonConfigContent(body),
     target,
   );
-  return `${JSON.stringify(
+  return `${bom}${JSON.stringify(
     mergeMcpServersJson(parsed, target, servers),
     null,
     2,
@@ -231,13 +236,16 @@ export function removeTargetMcpServers(
     return removeTraeMcpJsoncServers(existingContent, serverNames);
   }
   if (isTomlMcpTarget(target)) {
-    return removeCodexMcpTomlServers(existingContent, serverNames);
+    const { bom, body } = splitLeadingUtf8Bom(existingContent);
+    return `${bom}${removeCodexMcpTomlServers(body, serverNames)}`;
   }
+
+  const { bom, body } = splitLeadingUtf8Bom(existingContent);
   const parsed = assertValidMcpJsonTargetConfig(
-    parseMcpJsonConfigContent(existingContent),
+    parseMcpJsonConfigContent(body),
     target,
   );
-  return `${JSON.stringify(
+  return `${bom}${JSON.stringify(
     removeMcpServersFromJson(parsed, target, serverNames),
     null,
     2,
@@ -265,5 +273,7 @@ export function redactTargetMcpContent(
   if (isTraeMcpTarget(target)) {
     return redactTraeMcpJsoncContent(content);
   }
-  return redactMcpConfigContent(target, content);
+
+  const { bom, body } = splitLeadingUtf8Bom(content);
+  return `${bom}${redactMcpConfigContent(target, body)}`;
 }

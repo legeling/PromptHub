@@ -12,6 +12,7 @@ import {
   isSensitiveYamlCredentialKey,
   redactSecretStringValue,
 } from "./mcp-yaml-redact";
+import { splitLeadingUtf8Bom } from "./mcp-target-projection";
 
 const EXTRA_SENSITIVE_PARAM_KEYS = new Set([
   "key",
@@ -415,24 +416,28 @@ function collectJsoncRedactionEdits(
  * @throws {never} 解析失败时返回安全占位字符串
  */
 export function redactTraeMcpJsoncContent(content: string): string {
-  if (content.trim().length === 0) {
+  const { bom, body } = splitLeadingUtf8Bom(content);
+  if (body.trim().length === 0) {
     return content;
   }
+
   try {
     const errors: ParseError[] = [];
-    const tree = parseTree(content, errors, {
+    const tree = parseTree(body, errors, {
       allowTrailingComma: true,
       disallowComments: false,
     });
     if (errors.length > 0 || !tree) {
       return "[MCP content redacted]";
     }
+
     const edits: Edit[] = [];
     collectJsoncRedactionEdits(tree, false, edits);
     if (edits.length === 0) {
       return content;
     }
-    return applyEdits(content, edits);
+
+    return `${bom}${applyEdits(body, edits)}`;
   } catch {
     return "[MCP content redacted]";
   }

@@ -15,6 +15,11 @@ import { CoreMcpError, CoreMcpLibraryService } from "../src/mcp-library";
 import { readMcpTargetServers } from "../src/mcp-import";
 import { withdrawPausedServerFromTarget } from "../src/mcp-pause";
 import {
+  listTargetMcpServerNames,
+  mergeTargetMcpContent,
+  removeTargetMcpServers,
+} from "../src/mcp-target-format";
+import {
   commitMcpTargetProjection,
   readMcpTargetFileStrictUtf8,
 } from "../src/mcp-target-projection";
@@ -371,5 +376,168 @@ describe("strict UTF-8 target config reads (fail-closed)", () => {
 
     const decoded = readMcpTargetFileStrictUtf8(bomFilePath);
     expect(decoded).toBe(`\uFEFF${body}`);
+  });
+
+  it("supports apply, pause, resume, and remove on UTF-8 BOM TRAE JSONC while preserving BOM, Chinese comments, trailing commas, and sibling settings", () => {
+    const service = new CoreMcpLibraryService();
+    const server = service.createServer({
+      name: "context7",
+      displayName: "Context7",
+      transport: "stdio",
+      command: "npx",
+      args: ["-y", "@upstash/context7-mcp"],
+      env: { API_TOKEN: "secret-bom-value" },
+      enabled: true,
+    });
+
+    const traeConfigPath = path.join(
+      userDataRoot,
+      "trae-bom",
+      "User",
+      "mcp.json",
+    );
+    fs.mkdirSync(path.dirname(traeConfigPath), { recursive: true });
+    const initialBody = [
+      "{",
+      "  // 中文头部注释：保留用户原有设置",
+      '  "userOption": "keep-me",',
+      '  "mcpServers": {',
+      "    // 兄弟服务注释",
+      '    "existing_sibling": {',
+      '      "command": "node",',
+      '      "args": ["sibling.js",],',
+      "    },",
+      "  },",
+      "}",
+      "",
+    ].join("\n");
+    fs.writeFileSync(
+      traeConfigPath,
+      Buffer.concat([UTF8_BOM_PREFIX, Buffer.from(initialBody, "utf8")]),
+    );
+
+    const applyResult = service.apply({
+      target: "trae",
+      scope: "global",
+      path: traeConfigPath,
+      serverIds: [server.id],
+    });
+    expect(applyResult.appliedServerNames).toEqual(["context7"]);
+    expect(applyResult.content).not.toBe("[MCP content redacted]");
+    expect(applyResult.content).toContain("// 中文头部注释：保留用户原有设置");
+    expect(applyResult.content).not.toContain("secret-bom-value");
+
+    const afterApplyBytes = fs.readFileSync(traeConfigPath);
+    expect(afterApplyBytes.subarray(0, UTF8_BOM_PREFIX.length)).toEqual(
+      UTF8_BOM_PREFIX,
+    );
+    const afterApplyText = readMcpTargetFileStrictUtf8(traeConfigPath);
+    expect(afterApplyText).toContain("// 中文头部注释：保留用户原有设置");
+    expect(afterApplyText).toContain('"userOption": "keep-me"');
+    expect(listTargetMcpServerNames("trae", afterApplyText)).toEqual([
+      "existing_sibling",
+      "context7",
+    ]);
+
+    const pauseResult = service.setServerPaused(server.id, true);
+    expect(pauseResult.affectedTargets).toHaveLength(1);
+    expect(pauseResult.affectedTargets[0].action).toBe("withdrawn");
+    const afterPauseBytes = fs.readFileSync(traeConfigPath);
+    expect(afterPauseBytes.subarray(0, UTF8_BOM_PREFIX.length)).toEqual(
+      UTF8_BOM_PREFIX,
+    );
+    const afterPauseText = readMcpTargetFileStrictUtf8(traeConfigPath);
+    expect(afterPauseText).toContain("// 中文头部注释：保留用户原有设置");
+    expect(afterPauseText).toContain('"userOption": "keep-me"');
+    expect(listTargetMcpServerNames("trae", afterPauseText)).toEqual([
+      "existing_sibling",
+    ]);
+
+    const resumeResult = service.setServerPaused(server.id, false);
+    expect(resumeResult.affectedTargets).toHaveLength(1);
+    expect(resumeResult.affectedTargets[0].action).toBe("restored");
+    const afterResumeBytes = fs.readFileSync(traeConfigPath);
+    expect(afterResumeBytes.subarray(0, UTF8_BOM_PREFIX.length)).toEqual(
+      UTF8_BOM_PREFIX,
+    );
+    const afterResumeText = readMcpTargetFileStrictUtf8(traeConfigPath);
+    expect(listTargetMcpServerNames("trae", afterResumeText)).toEqual([
+      "existing_sibling",
+      "context7",
+    ]);
+
+    const removeResult = service.removeFromTarget({
+      target: "trae",
+      scope: "global",
+      path: traeConfigPath,
+      serverIds: [server.id],
+    });
+    expect(removeResult.removedServerNames).toEqual(["context7"]);
+    const afterRemoveBytes = fs.readFileSync(traeConfigPath);
+    expect(afterRemoveBytes.subarray(0, UTF8_BOM_PREFIX.length)).toEqual(
+      UTF8_BOM_PREFIX,
+    );
+    const afterRemoveText = readMcpTargetFileStrictUtf8(traeConfigPath);
+    expect(afterRemoveText).toContain("// 中文头部注释：保留用户原有设置");
+    expect(afterRemoveText).toContain('"userOption": "keep-me"');
+    expect(listTargetMcpServerNames("trae", afterRemoveText)).toEqual([
+      "existing_sibling",
+    ]);
+  });
+
+  it("preserves UTF-8 BOM across Hermes YAML, DSH YAML, and standard JSON target edits", () => {
+    const service = new CoreMcpLibraryService();
+    const server = service.createServer({
+      name: "bom_demo",
+      displayName: "BOM Demo",
+      transport: "stdio",
+      command: "npx",
+      args: ["-y", "demo-mcp"],
+      enabled: true,
+    });
+
+    const hermesBom = "\uFEFFmodel: claude\nmcp_servers:\n  keep:\n    command: node\n";
+    const mergedHermes = mergeTargetMcpContent("hermes", hermesBom, [server], []);
+    expect(mergedHermes.startsWith("\uFEFF")).toBe(true);
+    expect(listTargetMcpServerNames("hermes", mergedHermes)).toEqual([
+      "keep",
+      "bom_demo",
+    ]);
+    const removedHermes = removeTargetMcpServers("hermes", mergedHermes, [
+      "bom_demo",
+    ]);
+    expect(removedHermes.startsWith("\uFEFF")).toBe(true);
+    expect(listTargetMcpServerNames("hermes", removedHermes)).toEqual(["keep"]);
+
+    const dshBom = "\uFEFF# dsh header\n- insert:\n    other: true\n";
+    const mergedDsh = mergeTargetMcpContent(
+      "deepseek-harness",
+      dshBom,
+      [server],
+      [],
+    );
+    expect(mergedDsh.startsWith("\uFEFF")).toBe(true);
+    expect(listTargetMcpServerNames("deepseek-harness", mergedDsh)).toEqual([
+      "bom_demo",
+    ]);
+    const removedDsh = removeTargetMcpServers(
+      "deepseek-harness",
+      mergedDsh,
+      ["bom_demo"],
+    );
+    expect(removedDsh.startsWith("\uFEFF")).toBe(true);
+    expect(listTargetMcpServerNames("deepseek-harness", removedDsh)).toEqual([]);
+
+    const jsonBom = '\uFEFF{\n  "custom": true,\n  "mcpServers": {}\n}\n';
+    const mergedJson = mergeTargetMcpContent("codebuddy", jsonBom, [server], []);
+    expect(mergedJson.startsWith("\uFEFF")).toBe(true);
+    expect(listTargetMcpServerNames("codebuddy", mergedJson)).toEqual([
+      "bom_demo",
+    ]);
+    const removedJson = removeTargetMcpServers("codebuddy", mergedJson, [
+      "bom_demo",
+    ]);
+    expect(removedJson.startsWith("\uFEFF")).toBe(true);
+    expect(listTargetMcpServerNames("codebuddy", removedJson)).toEqual([]);
   });
 });

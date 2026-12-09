@@ -17,6 +17,7 @@ import {
   redactSensitiveTraeUrl,
   redactTraeMcpJsoncContent,
 } from "./mcp-trae-redact";
+import { splitLeadingUtf8Bom } from "./mcp-target-projection";
 import { redactSecretStringValue } from "./mcp-yaml-redact";
 
 export { redactTraeMcpJsoncContent };
@@ -135,11 +136,13 @@ export function discoverCodebuddyMcpConfigPath(
  * @throws {McpConfigError} 当 JSONC 语法损坏、根节点非对象或 `mcpServers` 非对象映射时抛出 `INVALID_TARGET_CONFIG`
  */
 function parseTraeJsoncDocument(content: string): Record<string, unknown> {
-  if (content.trim().length === 0) {
+  const { body } = splitLeadingUtf8Bom(content);
+  if (body.trim().length === 0) {
     return {};
   }
+
   const errors: ParseError[] = [];
-  const parsed: unknown = parseJsonc(content, errors, {
+  const parsed: unknown = parseJsonc(body, errors, {
     allowTrailingComma: true,
     disallowComments: false,
   });
@@ -324,11 +327,14 @@ export function mergeTraeMcpJsonc(
   existingContent: string,
   servers: McpServerConfig[],
 ): string {
-  parseTraeJsoncDocument(existingContent);
+  const { bom, body } = splitLeadingUtf8Bom(existingContent);
+  parseTraeJsoncDocument(body);
+
   let text = "{\n}\n";
-  if (existingContent.trim().length > 0) {
-    text = existingContent;
+  if (body.trim().length > 0) {
+    text = body;
   }
+
   for (const server of servers) {
     const entry = toTraeMcpEntryObject(server, false);
     const edits = modify(text, [TRAE_MCP_ROOT_KEY, server.name], entry, {
@@ -336,10 +342,12 @@ export function mergeTraeMcpJsonc(
     });
     text = applyEdits(text, edits);
   }
+
   if (!text.endsWith("\n")) {
-    return `${text}\n`;
+    return `${bom}${text}\n`;
   }
-  return text;
+
+  return `${bom}${text}`;
 }
 
 /**
@@ -355,19 +363,25 @@ export function removeTraeMcpJsoncServers(
   existingContent: string,
   serverNames: string[],
 ): string {
-  parseTraeJsoncDocument(existingContent);
-  if (existingContent.trim().length === 0) {
-    return "{\n}\n";
+  const { bom, body } = splitLeadingUtf8Bom(existingContent);
+  parseTraeJsoncDocument(body);
+
+  if (body.trim().length === 0) {
+    return `${bom}{\n}\n`;
   }
-  let text = existingContent;
+
+  let text = body;
   for (const serverName of serverNames) {
     text = removeSingleTraeServerFromJsonc(text, serverName);
   }
+
   parseTraeJsoncDocument(text);
+
   if (!text.endsWith("\n")) {
-    return `${text}\n`;
+    return `${bom}${text}\n`;
   }
-  return text;
+
+  return `${bom}${text}`;
 }
 
 /**
