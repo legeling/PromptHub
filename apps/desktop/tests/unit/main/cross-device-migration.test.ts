@@ -14,6 +14,7 @@ import type { DeviceMasterKeyStore } from "@prompthub/core/device-keyring";
 import { CoreSettingsStore } from "@prompthub/core/settings-store";
 import { migrateWorkspaceData } from "@prompthub/core/workspace-data-migrations";
 import { closeDatabase, initDatabase, PromptDB } from "@prompthub/db";
+import { acquireDatabaseClientLease } from "@prompthub/db/database-client-lock";
 import { IPC_CHANNELS } from "@prompthub/shared/constants/ipc-channels";
 import type {
   CrossDeviceMigrationDiagnosticResult,
@@ -243,6 +244,19 @@ describe("desktop cross-device migration service and IPC (BACKLOG-20 Slice 2A)",
     const diagnoseHandler = ipcHandlers.get(
       IPC_CHANNELS.CROSS_DEVICE_MIGRATION_DIAGNOSE,
     );
+    const diagHandler = ipcHandlers.get(
+      IPC_CHANNELS.CROSS_DEVICE_MIGRATION_DIAGNOSE,
+    );
+    const normalDiag = diagHandler?.(
+      createMockIpcEvent(AUTHORIZED_WINDOW_ID, true),
+    ) as CrossDeviceMigrationDiagnosticResult;
+    expect(normalDiag.success).toBe(true);
+    if (!normalDiag.success) {
+      throw new Error("Expected successful normal-mode diagnosis");
+    }
+    expect(normalDiag.diagnostic.canRepair).toBe(true);
+    expect(normalDiag.diagnostic.blockers).toEqual([]);
+
     const repairHandler = ipcHandlers.get(
       IPC_CHANNELS.CROSS_DEVICE_MIGRATION_REPAIR,
     );
@@ -416,6 +430,19 @@ describe("desktop cross-device migration service and IPC (BACKLOG-20 Slice 2A)",
       masterKeyStore: fixture.targetKeyStore,
     });
 
+    const diagHandler = ipcHandlers.get(
+      IPC_CHANNELS.CROSS_DEVICE_MIGRATION_DIAGNOSE,
+    );
+    const normalDiag = diagHandler?.(
+      createMockIpcEvent(AUTHORIZED_WINDOW_ID, true),
+    ) as CrossDeviceMigrationDiagnosticResult;
+    expect(normalDiag.success).toBe(true);
+    if (!normalDiag.success) {
+      throw new Error("Expected successful normal-mode diagnosis");
+    }
+    expect(normalDiag.diagnostic.canRepair).toBe(true);
+    expect(normalDiag.diagnostic.blockers).toEqual([]);
+
     const repairHandler = ipcHandlers.get(
       IPC_CHANNELS.CROSS_DEVICE_MIGRATION_REPAIR,
     );
@@ -510,5 +537,172 @@ describe("desktop cross-device migration service and IPC (BACKLOG-20 Slice 2A)",
     }
     expect(ipcFail.error).toBe("Cross-device migration diagnosis failed");
     expect(ipcFail.error).not.toContain(fixture.targetRoot);
+
+    // 5. restart IPC 异常严格脱敏（固定安全摘要，绝不泄露本机绝对路径），非授权窗口明确拒绝
+    registerCrossDeviceMigrationIPC({
+      getRootPath: () => fixture.targetRoot,
+      windowId: () => AUTHORIZED_WINDOW_ID,
+      isEarlyStartupRecoveryMode: () => false,
+      isDatabaseOpen: () => false,
+      closeDatabase: () => undefined,
+      reopenDatabase: () => initDesktopDatabase(),
+      restart: () => {
+        throw new Error(`Sensitive restart path ${fixture.targetRoot}/internal-secret`);
+      },
+    });
+    const restartHandler = ipcHandlers.get(
+      IPC_CHANNELS.CROSS_DEVICE_MIGRATION_RESTART,
+    );
+    expect(() =>
+      restartHandler?.(createMockIpcEvent(AUTHORIZED_WINDOW_ID, true)),
+    ).toThrow("Cross-device migration restart failed");
+    expect(() =>
+      restartHandler?.(createMockIpcEvent(UNAUTHORIZED_WINDOW_ID, true)),
+    ).toThrow("Cross-device migration action is not available to this window");
+  });
+
+  it("releases current process lease before startup recovery diagnosis while still blocking live external process leases", async () => {
+    const fixture = createMigratedDesktopFixture(roots);
+    // 典型跨机路径：rootIdentity 已匹配，initDatabase() 已成功开库并登记本进程租约，
+    // 紧接着读设置因不可解 vault.enc / 悬空 secretRef 失败触发启动恢复控制器。
+    writeRuntimeLayoutState(fixture.targetRoot);
+    writeCanonicalStorageAuthority(fixture.targetRoot, {
+      consistencyId: SAMPLE_CONSISTENCY_ID,
+      operationId: "op-self-lease-repro",
+    });
+    configureRuntimePaths({ userDataPath: fixture.targetRoot });
+
+    const openedDb = initDesktopDatabase();
+    let databaseOpen = openedDb !== null;
+    const dbPath = path.join(fixture.targetRoot, "data", "prompthub.db");
+    const selfLeaseFile = path.join(`${dbPath}.clients`, `${process.pid}.json`);
+    expect(fs.existsSync(selfLeaseFile)).toBe(true);
+
+    // 模拟主进程在开库后读取设置撞上不可解凭据报错
+    let startupSettingsError: unknown = null;
+    try {
+      new CoreSettingsStore({
+        database: openedDb,
+        rootPath: fixture.targetRoot,
+        masterKeyStore: fixture.targetKeyStore,
+      }).read();
+    } catch (error) {
+      startupSettingsError = error;
+    }
+    expect(startupSettingsError).not.toBeNull();
+
+    const openRecoveryWindowSpy = vi.fn(async () => undefined);
+    const controller = createStartupRecoveryController({
+      getRootPath: () => fixture.targetRoot,
+      getDatabasePathSafe: () => dbPath,
+      windowId: () => AUTHORIZED_WINDOW_ID,
+      isDatabaseOpen: () => databaseOpen,
+      closeAndClearDatabase: () => {
+        closeDatabase();
+        databaseOpen = false;
+      },
+      reopenDatabase: () => {
+        const nextDb = initDesktopDatabase();
+        databaseOpen = true;
+        return nextDb;
+      },
+      onDatabaseReopened: () => undefined,
+      openRecoveryWindow: openRecoveryWindowSpy,
+      restart: () => undefined,
+      quit: () => undefined,
+      logEvent: () => undefined,
+      masterKeyStore: fixture.targetKeyStore,
+    });
+    controller.registerIpc();
+
+    // 1. 仅有本进程自身租约：恢复控制器先释放本进程自身连接/租约 -> 恢复窗口成功打开 1 次且可一键修复
+    const selfOutcome = await controller.handleStartupError(startupSettingsError);
+    expect(selfOutcome).toBe("cross-device-migration-recovery");
+    expect(controller.getActiveMode()).toBe("cross-device-migration");
+    expect(openRecoveryWindowSpy).toHaveBeenCalledTimes(1);
+    expect(databaseOpen).toBe(false);
+    expect(fs.existsSync(selfLeaseFile)).toBe(false);
+
+    const diagHandler = ipcHandlers.get(
+      IPC_CHANNELS.CROSS_DEVICE_MIGRATION_DIAGNOSE,
+    );
+    const repairHandler = ipcHandlers.get(
+      IPC_CHANNELS.CROSS_DEVICE_MIGRATION_REPAIR,
+    );
+    const diagResult = diagHandler?.(
+      createMockIpcEvent(AUTHORIZED_WINDOW_ID, true),
+    ) as CrossDeviceMigrationDiagnosticResult;
+    expect(diagResult.success).toBe(true);
+    if (!diagResult.success) {
+      throw new Error("Expected successful diagnosis after self-lease release");
+    }
+    expect(diagResult.diagnostic.canRepair).toBe(true);
+    expect(diagResult.diagnostic.blockers).toEqual([]);
+
+    const repairResult = repairHandler?.(
+      createMockIpcEvent(AUTHORIZED_WINDOW_ID, true),
+    ) as CrossDeviceMigrationRepairResult;
+    expect(repairResult.success).toBe(true);
+    expect(repairResult.repaired).toBe(true);
+    expect(repairResult.clearedReferenceCount).toBe(2);
+
+    // 2. 存在其他外部活跃进程租约（使用必定存活的父进程 PID != process.pid）：必须严格拦截为 fatal/DATABASE_IN_USE
+    const externalFixture = createMigratedDesktopFixture(roots);
+    writeRuntimeLayoutState(externalFixture.targetRoot);
+    writeCanonicalStorageAuthority(externalFixture.targetRoot, {
+      consistencyId: SAMPLE_CONSISTENCY_ID,
+      operationId: "op-external-lease-repro",
+    });
+    configureRuntimePaths({ userDataPath: externalFixture.targetRoot });
+
+    const externalDbPath = path.join(
+      externalFixture.targetRoot,
+      "data",
+      "prompthub.db",
+    );
+    initDesktopDatabase();
+    let externalDbOpen = true;
+    const externalPid = process.ppid;
+    expect(externalPid).not.toBe(process.pid);
+    const externalLease = acquireDatabaseClientLease(externalDbPath, {
+      pid: externalPid,
+      registerExitHandler: false,
+    });
+    try {
+      const blockedWindowSpy = vi.fn(async () => undefined);
+      const externalController = createStartupRecoveryController({
+        getRootPath: () => externalFixture.targetRoot,
+        getDatabasePathSafe: () => externalDbPath,
+        windowId: () => AUTHORIZED_WINDOW_ID,
+        isDatabaseOpen: () => externalDbOpen,
+        closeAndClearDatabase: () => {
+          closeDatabase();
+          externalDbOpen = false;
+        },
+        reopenDatabase: () => initDesktopDatabase(),
+        onDatabaseReopened: () => undefined,
+        openRecoveryWindow: blockedWindowSpy,
+        restart: () => undefined,
+        quit: () => undefined,
+        logEvent: () => undefined,
+        masterKeyStore: externalFixture.targetKeyStore,
+      });
+
+      const blockedOutcome = await externalController.handleStartupError(
+        new Error("Simulated settings credential read failure"),
+      );
+      expect(blockedOutcome).toBe("fatal");
+      expect(externalController.getActiveMode()).toBeNull();
+      expect(blockedWindowSpy).not.toHaveBeenCalled();
+
+      const blockedDiag = diagnoseDesktopCrossDeviceMigration({
+        activeRoot: externalFixture.targetRoot,
+        masterKeyStore: externalFixture.targetKeyStore,
+      });
+      expect(blockedDiag.canRepair).toBe(false);
+      expect(blockedDiag.blockers).toContain("DATABASE_IN_USE");
+    } finally {
+      externalLease.release();
+    }
   });
 });

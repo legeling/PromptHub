@@ -30,8 +30,12 @@ import { encryptMcpSecret } from "../src/mcp-credentials";
 import {
   computeMcpSemanticDigest,
   extractMcpSecrets,
+  MCP_SERVER_VERSION_RESOURCE_KIND,
 } from "../src/mcp-resource-schema";
-import { readMcpSqliteLibrary } from "../src/mcp-storage";
+import {
+  readMcpHistoricalDocument,
+  readMcpSqliteLibrary,
+} from "../src/mcp-storage";
 import {
   LEGACY_LAYOUT_EPOCH,
   resolveRuntimeStorageContext,
@@ -913,7 +917,7 @@ describe("cross-device directory migration diagnosis and repair (BACKLOG-20 Slic
       },
     };
 
-    // 1. 写入源机 MCP 加密凭据与 Agent Provider 凭据
+    // 1. 写入源机两版 MCP 加密凭据（含真实磁盘历史版本文件 000001.json 与 000002.json）与 Agent Provider 凭据
     const dbSource = new DatabaseAdapter(
       path.join(fixture.sourceRoot, "data", "prompthub.db"),
     );
@@ -926,15 +930,24 @@ describe("cross-device directory migration diagnosis and repair (BACKLOG-20 Slic
         keyId: "mcp:device-source-a",
         adoptedAt: "2026-12-09T00:00:00.000Z",
       });
-      const rawMcpServer = {
+      const mcpVersionsDir = path.join(
+        fixture.sourceRoot,
+        "data",
+        "mcp",
+        "mcp-server-1",
+        "versions",
+      );
+      fs.mkdirSync(mcpVersionsDir, { recursive: true });
+
+      const rawMcpV1 = {
         id: "mcp-server-1",
         name: "github-mcp",
         displayName: "GitHub MCP",
         transport: "stdio" as const,
         command: "npx",
-        args: ["-y", "@modelcontextprotocol/server-github"],
+        args: ["-y", "@modelcontextprotocol/server-github@1.0.0"],
         env: {
-          GITHUB_PERSONAL_ACCESS_TOKEN: "source-mcp-secret-token",
+          GITHUB_PERSONAL_ACCESS_TOKEN: "source-mcp-secret-token-v1",
         },
         enabled: true,
         isFavorite: false,
@@ -942,14 +955,64 @@ describe("cross-device directory migration diagnosis and repair (BACKLOG-20 Slic
         createdAt: 1733700000000,
         updatedAt: 1733700000000,
       };
-      const extractedMcp = extractMcpSecrets(rawMcpServer, 1);
+      const rawMcpV2 = {
+        ...rawMcpV1,
+        args: ["-y", "@modelcontextprotocol/server-github@2.0.0"],
+        env: {
+          GITHUB_PERSONAL_ACCESS_TOKEN: "source-mcp-secret-token-v2",
+        },
+        updatedAt: 1733700060000,
+      };
+      const extractedV1 = extractMcpSecrets(rawMcpV1, 1);
+      const extractedV2 = extractMcpSecrets(rawMcpV2, 2);
+      const digestV1 = computeMcpSemanticDigest(
+        extractedV1.server,
+        extractedV1.references,
+      );
+      const digestV2 = computeMcpSemanticDigest(
+        extractedV2.server,
+        extractedV2.references,
+      );
+      const contentV1 = `${JSON.stringify(
+        {
+          kind: MCP_SERVER_VERSION_RESOURCE_KIND,
+          schemaVersion: 1,
+          version: 1,
+          semanticDigest: digestV1,
+          createdAt: "2026-12-09T00:00:00.000Z",
+          note: "v1 initial",
+          server: extractedV1.server,
+          secretReferences: extractedV1.references,
+        },
+        null,
+        2,
+      )}\n`;
+      const contentV2 = `${JSON.stringify(
+        {
+          kind: MCP_SERVER_VERSION_RESOURCE_KIND,
+          schemaVersion: 1,
+          version: 2,
+          semanticDigest: digestV2,
+          createdAt: "2026-12-09T00:01:00.000Z",
+          note: "v2 upgraded",
+          server: extractedV2.server,
+          secretReferences: extractedV2.references,
+        },
+        null,
+        2,
+      )}\n`;
+      fs.writeFileSync(path.join(mcpVersionsDir, "000001.json"), contentV1, "utf8");
+      fs.writeFileSync(path.join(mcpVersionsDir, "000002.json"), contentV2, "utf8");
+      const shaV1 = crypto.createHash("sha256").update(contentV1).digest("hex");
+      const shaV2 = crypto.createHash("sha256").update(contentV2).digest("hex");
+
       mcpDb.transaction(() => {
         mcpDb.putServer({
-          server: extractedMcp.server,
-          currentVersion: 1,
-          maxVersion: 1,
+          server: extractedV2.server,
+          currentVersion: 2,
+          maxVersion: 2,
         });
-        for (const secret of extractedMcp.secrets) {
+        for (const secret of [...extractedV1.secrets, ...extractedV2.secrets]) {
           mcpDb.putSecret(
             encryptMcpSecret(
               {
@@ -967,13 +1030,21 @@ describe("cross-device directory migration diagnosis and repair (BACKLOG-20 Slic
           serverId: "mcp-server-1",
           version: 1,
           createdAt: "2026-12-09T00:00:00.000Z",
-          semanticDigest: computeMcpSemanticDigest(
-            extractedMcp.server,
-            extractedMcp.references,
-          ),
-          contentSha256: "c".repeat(64),
+          note: "v1 initial",
+          semanticDigest: digestV1,
+          contentSha256: shaV1,
           contentPath: "mcp-server-1/versions/000001.json",
-          secretReferences: extractedMcp.references,
+          secretReferences: extractedV1.references,
+        });
+        mcpDb.putVersion({
+          serverId: "mcp-server-1",
+          version: 2,
+          createdAt: "2026-12-09T00:01:00.000Z",
+          note: "v2 upgraded",
+          semanticDigest: digestV2,
+          contentSha256: shaV2,
+          contentPath: "mcp-server-1/versions/000002.json",
+          secretReferences: extractedV2.references,
         });
       });
 
@@ -1045,6 +1116,30 @@ describe("cross-device directory migration diagnosis and repair (BACKLOG-20 Slic
       "agent_provider_keys",
     );
 
+    // 3.5 注入后续阶段失败，验证 MCP 磁盘历史版本文件与 SQLite 元数据 100% 原子回滚
+    const mcpHistoryRoot = path.join(targetRoot, "data", "mcp");
+    const v1FilePath = path.join(mcpHistoryRoot, "mcp-server-1", "versions", "000001.json");
+    const v2FilePath = path.join(mcpHistoryRoot, "mcp-server-1", "versions", "000002.json");
+    const v1BytesBefore = fs.readFileSync(v1FilePath);
+    const v2BytesBefore = fs.readFileSync(v2FilePath);
+
+    const rolledBack = repairCrossDeviceMigration({
+      activeRoot: targetRoot,
+      masterKeyStore: targetSettingsKeys,
+      mcpMasterKeyStore: targetMcpKeys,
+      legacyEncryption: targetEncryption,
+      now: FIXED_TEST_DATE,
+      injectFailure: (stage) => {
+        if (stage === "layout-rebind") {
+          throw new Error("Simulated layout failure after MCP history sync");
+        }
+      },
+    });
+    expect(rolledBack.success).toBe(false);
+    expect(rolledBack.errorCode).toBe("REPAIR_FAILED");
+    expect(fs.readFileSync(v1FilePath)).toEqual(v1BytesBefore);
+    expect(fs.readFileSync(v2FilePath)).toEqual(v2BytesBefore);
+
     // 4. 一键受控自愈
     const repaired = repairCrossDeviceMigration({
       activeRoot: targetRoot,
@@ -1055,7 +1150,7 @@ describe("cross-device directory migration diagnosis and repair (BACKLOG-20 Slic
     });
     expect(repaired.success).toBe(true);
     expect(repaired.repaired).toBe(true);
-    expect(repaired.clearedMcpSecretCount).toBe(1);
+    expect(repaired.clearedMcpSecretCount).toBe(2);
     expect(repaired.clearedAgentSecretCount).toBe(1);
     expect(repaired.agentSecretsBackedUp).toBe(true);
     expect(repaired.agentSecretsBackupFileName).toBe(
@@ -1088,9 +1183,30 @@ describe("cross-device directory migration diagnosis and repair (BACKLOG-20 Slic
       expect(mcpLibrary.servers[0]?.command).toBe("npx");
       expect(mcpLibrary.servers[0]?.args).toEqual([
         "-y",
-        "@modelcontextprotocol/server-github",
+        "@modelcontextprotocol/server-github@2.0.0",
       ]);
       expect(mcpLibrary.servers[0]?.env).toBeUndefined();
+
+      // 走真实 mcp-history-files.ts 校验链路读取 v1 与 v2 历史版本：SHA-256 与 semanticDigest 100% 一致
+      const mcpDbAfter = new McpDB(dbAfter);
+      const v1MetaAfter = mcpDbAfter.version("mcp-server-1", 1);
+      const v2MetaAfter = mcpDbAfter.version("mcp-server-1", 2);
+      expect(v1MetaAfter).not.toBeNull();
+      expect(v2MetaAfter).not.toBeNull();
+      const v1DocAfter = readMcpHistoricalDocument(v1MetaAfter!, mcpHistoryRoot);
+      const v2DocAfter = readMcpHistoricalDocument(v2MetaAfter!, mcpHistoryRoot);
+      expect(v1DocAfter.server.args).toEqual([
+        "-y",
+        "@modelcontextprotocol/server-github@1.0.0",
+      ]);
+      expect(v1DocAfter.note).toBe("v1 initial");
+      expect(v1DocAfter.secretReferences).toEqual({ env: {}, headers: {} });
+      expect(v2DocAfter.server.args).toEqual([
+        "-y",
+        "@modelcontextprotocol/server-github@2.0.0",
+      ]);
+      expect(v2DocAfter.note).toBe("v2 upgraded");
+      expect(v2DocAfter.secretReferences).toEqual({ env: {}, headers: {} });
 
       const profileDb = new AgentProviderProfileDB(dbAfter);
       const targetAgentSecrets = createAgentSecretStore({
@@ -1194,5 +1310,115 @@ describe("cross-device directory migration diagnosis and repair (BACKLOG-20 Slic
     expect(brokenDiag.databaseHealthy).toBe(false);
     expect(brokenDiag.canRepair).toBe(false);
     expect(brokenDiag.blockers).toContain("DATABASE_CORRUPT");
+  });
+
+  it("blocks repair with SECRET_FILE_UNREADABLE on permission errors (chmod 000) without wiping valid settings or agent references", async () => {
+    const fixture = createSourceMachineFixture(roots, {
+      withAuthority: false,
+      withSecrets: true,
+    });
+    const vaultPath = path.join(fixture.sourceRoot, "secrets", "vault.enc");
+    const agentSecretsPath = path.join(fixture.sourceRoot, "agent-secrets.json");
+    const mockEncryption = {
+      isEncryptionAvailable: () => true,
+      encryptString: (value: string) => Buffer.from(`ok:${value}`, "utf8"),
+      decryptString: (value: Buffer) => value.toString("utf8").slice("ok:".length),
+    };
+    await createAgentSecretStore({
+      userDataPath: fixture.sourceRoot,
+      encryption: mockEncryption,
+    }).write("agent-provider:perm-profile", "agent-perm-secret");
+
+    const dbSetup = new DatabaseAdapter(
+      path.join(fixture.sourceRoot, "data", "prompthub.db"),
+    );
+    try {
+      new AgentProviderProfileDB(dbSetup).createProfileWithMappings(
+        {
+          platformId: "claude",
+          name: "Perm Guard Profile",
+          providerKind: "anthropic-compatible",
+          protocol: "messages",
+          endpoint: "https://api.example.invalid",
+          config: {},
+          secretRef: "agent-provider:perm-profile",
+          source: "manual",
+        },
+        [],
+      );
+    } finally {
+      dbSetup.close();
+    }
+
+    // 1. vault.enc 暂时无读权限 (chmod 000) -> SECRET_FILE_UNREADABLE 阻断，10 条有效设置零变动
+    fs.chmodSync(vaultPath, 0o000);
+    try {
+      const vaultPermDiag = diagnoseCrossDeviceMigration({
+        activeRoot: fixture.sourceRoot,
+        masterKeyStore: fixture.sourceKeyStore,
+        legacyEncryption: mockEncryption,
+      });
+      expect(vaultPermDiag.canRepair).toBe(false);
+      expect(vaultPermDiag.blockers).toContain("SECRET_FILE_UNREADABLE");
+      expect(vaultPermDiag.issues).not.toContain("VAULT_UNREADABLE");
+
+      const vaultPermRepair = repairCrossDeviceMigration({
+        activeRoot: fixture.sourceRoot,
+        masterKeyStore: fixture.sourceKeyStore,
+        legacyEncryption: mockEncryption,
+        now: FIXED_TEST_DATE,
+      });
+      expect(vaultPermRepair.success).toBe(false);
+      expect(vaultPermRepair.repaired).toBe(false);
+      expect(vaultPermRepair.errorCode).toBe("SECRET_FILE_UNREADABLE");
+    } finally {
+      fs.chmodSync(vaultPath, 0o600);
+    }
+
+    // 2. agent-secrets.json 暂时无读权限 (chmod 000) -> SECRET_FILE_UNREADABLE 阻断
+    fs.chmodSync(agentSecretsPath, 0o000);
+    try {
+      const agentPermDiag = diagnoseCrossDeviceMigration({
+        activeRoot: fixture.sourceRoot,
+        masterKeyStore: fixture.sourceKeyStore,
+        legacyEncryption: mockEncryption,
+      });
+      expect(agentPermDiag.canRepair).toBe(false);
+      expect(agentPermDiag.blockers).toContain("SECRET_FILE_UNREADABLE");
+
+      const agentPermRepair = repairCrossDeviceMigration({
+        activeRoot: fixture.sourceRoot,
+        masterKeyStore: fixture.sourceKeyStore,
+        legacyEncryption: mockEncryption,
+        now: FIXED_TEST_DATE,
+      });
+      expect(agentPermRepair.success).toBe(false);
+      expect(agentPermRepair.errorCode).toBe("SECRET_FILE_UNREADABLE");
+    } finally {
+      fs.chmodSync(agentSecretsPath, 0o600);
+    }
+
+    // 恢复权限后全部 10 条设置凭据与 Agent Provider 引用 100% 完好可读
+    const dbVerify = new DatabaseAdapter(
+      path.join(fixture.sourceRoot, "data", "prompthub.db"),
+      { readOnly: true },
+    );
+    try {
+      const restoredSettings = new CoreSettingsStore({
+        database: dbVerify,
+        rootPath: fixture.sourceRoot,
+        masterKeyStore: fixture.sourceKeyStore,
+      }).read();
+      expect(restoredSettings.aiApiKey).toBe(SECRET_AI_KEY);
+      expect(restoredSettings.githubToken).toBe(SECRET_GITHUB_TOKEN);
+      expect(restoredSettings.webdavPassword).toBe(SECRET_WEBDAV_PASS);
+      expect(restoredSettings.s3SecretAccessKey).toBe(SECRET_S3_KEY);
+      const profileRow = dbVerify.get(
+        "SELECT secret_ref FROM agent_provider_profiles WHERE name = 'Perm Guard Profile'",
+      ) as { secret_ref?: string | null } | null;
+      expect(profileRow?.secret_ref).toBe("agent-provider:perm-profile");
+    } finally {
+      dbVerify.close();
+    }
   });
 });

@@ -37,6 +37,8 @@ export interface DesktopCrossDeviceMigrationBaseOptions {
   mcpMasterKeyStore?: McpMasterKeyStore;
   /** 可选旧版 v1 `vault.enc` 与 `agent-secrets.json` 解密器（默认使用 Electron `safeStorage`）。 */
   legacyEncryption?: LegacySettingsEncryption;
+  /** 可选在只读诊断阶段忽略的本进程客户端租约 PID（仅正常模式主进程自持打开库时传入，修复阶段严禁忽略）。 */
+  excludeLeasePids?: readonly number[];
 }
 
 /** 跨机目录直搬受控自愈主进程编排配置。 */
@@ -201,6 +203,7 @@ export function diagnoseDesktopCrossDeviceMigration(
     masterKeyStore: options.masterKeyStore,
     mcpMasterKeyStore: options.mcpMasterKeyStore,
     legacyEncryption: resolveLegacyEncryption(options.legacyEncryption),
+    excludeLeasePids: options.excludeLeasePids,
   });
 }
 
@@ -230,7 +233,7 @@ export function repairDesktopCrossDeviceMigration(
   }
   const shouldManageDatabase = !earlyRecovery && databaseCurrentlyOpen;
 
-  if (shouldManageDatabase) {
+  if (shouldManageDatabase || databaseCurrentlyOpen) {
     closeActive();
   }
 

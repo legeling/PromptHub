@@ -17,9 +17,16 @@ import {
   decryptMcpSecret,
   type McpMasterKeyStore,
 } from "./mcp-credentials";
-import { computeMcpSemanticDigest } from "./mcp-resource-schema";
+import { mcpHistoryPath } from "./mcp-history-files";
+import {
+  computeMcpSemanticDigest,
+  MCP_RESOURCE_MAX_DOCUMENT_BYTES,
+  parseMcpVersionDocument,
+  type McpServerVersionResourceDocument,
+} from "./mcp-resource-schema";
 import type { LegacySettingsEncryption } from "./migrations/settings-sqlite-v1";
 import { FLAT_SECRET_FIELDS } from "./renderer-persistence-policy";
+import { assertStoragePathComponentsSafe } from "./runtime-storage-context";
 import { SETTINGS_PRIVATE_KEYS } from "./settings-storage";
 import {
   decryptSettingsVault,
@@ -40,7 +47,9 @@ const RANDOM_SUFFIX_BYTES = 4;
 const AI_COLLECTION_DOMAINS = ["aiProviders", "aiModels"] as const;
 const CONNECTION_DOMAINS = ["networkProxy", "sync"] as const;
 const CONNECTION_SECRET_REF_FIELDS = ["usernameRef", "passwordRef"] as const;
-const MCP_SECRET_FIELDS = ["env", "headers", "oauth"] as const;
+const MCP_HISTORY_DIR_NAME = "mcp";
+const DATA_DIR_NAME = "data";
+const JSON_INDENT_SPACES = 2;
 
 const FLAT_FIELD_CATEGORY_MAP: Readonly<
   Record<string, CrossDeviceCredentialCategory>
@@ -113,6 +122,17 @@ export interface FileBytesSnapshot {
  */
 export function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/**
+ * 判断捕获的异常是否为文件系统缺失错误（`ENOENT`）。
+ *
+ * @param error - 捕获到的异常对象
+ * @returns 是否为 `ENOENT`
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function isNotFoundErrno(error: unknown): boolean {
+  return isPlainRecord(error) && "code" in error && error.code === "ENOENT";
 }
 
 /**
@@ -271,6 +291,7 @@ export function writeEmptyLocalAgentSecrets(agentSecretsPath: string): void {
 
 /**
  * 只读探测 `secrets/vault.enc`，严格区分：
+ * - 文件系统读权限或 I/O 失败（`EACCES`/`EPERM`/`EBUSY`/`EISDIR` 等，除 `ENOENT` 外）→ 阻断 `SECRET_FILE_UNREADABLE`；
  * - 未知更高版本（`version > 2`）→ 阻断 `UNSUPPORTED_VAULT_VERSION`；
  * - 钥匙串暂时拒绝访问 / `safeStorage` 不可用 → 阻断 `ENCRYPTION_UNAVAILABLE`；
  * - 钥匙串可用但缺源机 `keyId` 或 AES-GCM / DPAPI 解密失败 → 真实跨机不可解（`readable: false, blocker: null`）。
@@ -286,18 +307,29 @@ export function inspectSettingsVaultStrict(
   keyStore: DeviceMasterKeyStore,
   legacyEncryption?: LegacySettingsEncryption,
 ): SecretFileInspection {
-  if (!fs.existsSync(vaultPath)) {
+  let rawText: string;
+  try {
+    rawText = fs.readFileSync(vaultPath, "utf8");
+  } catch (error) {
+    if (isNotFoundErrno(error)) {
+      return {
+        present: false,
+        readable: true,
+        availableSecretRefs: new Set<string>(),
+        blocker: null,
+      };
+    }
     return {
-      present: false,
-      readable: true,
+      present: true,
+      readable: false,
       availableSecretRefs: new Set<string>(),
-      blocker: null,
+      blocker: "SECRET_FILE_UNREADABLE",
     };
   }
 
   let parsed: unknown;
   try {
-    parsed = JSON.parse(fs.readFileSync(vaultPath, "utf8"));
+    parsed = JSON.parse(rawText);
   } catch {
     return {
       present: true,
@@ -457,7 +489,7 @@ export function inspectSettingsVaultStrict(
 }
 
 /**
- * 只读探测 `<activeRoot>/agent-secrets.json`，同样区分未知更高版本、安全存储不可用与真实跨机不可解密。
+ * 只读探测 `<activeRoot>/agent-secrets.json`，严格区分文件读权限/I/O 错误、未知更高版本、安全存储不可用与真实跨机不可解密。
  *
  * @param agentSecretsPath - `agent-secrets.json` 绝对路径
  * @param encryption - 本机 `safeStorage` 解密器
@@ -468,18 +500,29 @@ export function inspectAgentSecretsFileStrict(
   agentSecretsPath: string,
   encryption?: LegacySettingsEncryption,
 ): SecretFileInspection {
-  if (!fs.existsSync(agentSecretsPath)) {
+  let rawText: string;
+  try {
+    rawText = fs.readFileSync(agentSecretsPath, "utf8");
+  } catch (error) {
+    if (isNotFoundErrno(error)) {
+      return {
+        present: false,
+        readable: true,
+        availableSecretRefs: new Set<string>(),
+        blocker: null,
+      };
+    }
     return {
-      present: false,
-      readable: true,
+      present: true,
+      readable: false,
       availableSecretRefs: new Set<string>(),
-      blocker: null,
+      blocker: "SECRET_FILE_UNREADABLE",
     };
   }
 
   let parsed: unknown;
   try {
-    parsed = JSON.parse(fs.readFileSync(agentSecretsPath, "utf8"));
+    parsed = JSON.parse(rawText);
   } catch {
     return {
       present: true,
@@ -909,20 +952,131 @@ export function scanMcpUnreadableSecrets(
 }
 
 /**
+ * 同步重写单个受影响的 MCP 历史版本磁盘文件（先快照原字节纳入回滚），并返回最新 `semanticDigest` 与 `contentSha256`。
+ * 若磁盘历史文件不存在（极少数仅含 SQLite 元数据的合成夹具），返回 `null` 交由调用方仅更新 SQLite 摘要。
+ *
+ * @param activeRoot - 活跃数据根目录
+ * @param mcpHistoryRoot - MCP 历史目录（`<activeRoot>/data/mcp`）
+ * @param serverId - MCP 服务 ID
+ * @param version - MCP 历史版本号
+ * @param contentPath - 历史文件相对路径
+ * @param expectedContentSha256 - SQLite 记录的原历史文件 SHA-256
+ * @param remainingSecretReferences - 清理失效引用后的剩余凭据引用
+ * @param rollbackSnapshots - 回滚快照收集列表（写前推入原字节快照）
+ * @param injectFailure - 可选故障注入回调（供原子回滚测试使用）
+ * @returns 同步后的摘要与文件哈希；文件不存在时返回 `null`
+ * @throws {Error} 路径不安全、历史文件损坏或写入失败时抛出异常触发外层回滚
+ */
+function syncMcpHistoricalFileWithSnapshot(
+  activeRoot: string,
+  mcpHistoryRoot: string,
+  serverId: string,
+  version: number,
+  contentPath: string,
+  expectedContentSha256: string,
+  remainingSecretReferences: McpSecretReferences,
+  rollbackSnapshots: FileBytesSnapshot[],
+  injectFailure?: (stage: "mcp-history-sync") => void,
+): { semanticDigest: string; contentSha256: string } | null {
+  const historyFilePath = mcpHistoryPath(contentPath, mcpHistoryRoot);
+  assertStoragePathComponentsSafe(activeRoot, historyFilePath);
+
+  let fileStat: fs.Stats;
+  try {
+    fileStat = fs.lstatSync(historyFilePath);
+  } catch (error) {
+    if (isNotFoundErrno(error)) {
+      return null;
+    }
+    throw error;
+  }
+
+  if (
+    fileStat.isSymbolicLink() ||
+    !fileStat.isFile() ||
+    fileStat.size > MCP_RESOURCE_MAX_DOCUMENT_BYTES
+  ) {
+    throw new Error("MCP historical content size or file type is invalid");
+  }
+
+  const snapshot = captureFileBytesSnapshot(historyFilePath);
+  if (snapshot.bytes === null) {
+    throw new Error("MCP historical content snapshot is missing");
+  }
+
+  const currentSha256 = crypto
+    .createHash("sha256")
+    .update(snapshot.bytes)
+    .digest("hex");
+  if (currentSha256 !== expectedContentSha256) {
+    throw new Error("MCP historical content integrity check failed");
+  }
+
+  let parsedRaw: unknown;
+  try {
+    parsedRaw = JSON.parse(snapshot.bytes.toString("utf8"));
+  } catch {
+    throw new Error("MCP historical content JSON is invalid");
+  }
+  if (!isPlainRecord(parsedRaw)) {
+    throw new Error("MCP historical content is invalid");
+  }
+
+  const existingDocument = parseMcpVersionDocument(parsedRaw);
+  if (
+    existingDocument.server.id !== serverId ||
+    existingDocument.version !== version
+  ) {
+    throw new Error("MCP historical content does not match SQLite metadata");
+  }
+
+  const nextDigest = computeMcpSemanticDigest(
+    existingDocument.server,
+    remainingSecretReferences,
+  );
+  const nextDocument: McpServerVersionResourceDocument = {
+    ...existingDocument,
+    semanticDigest: nextDigest,
+    secretReferences: remainingSecretReferences,
+  };
+  const nextContent = `${JSON.stringify(nextDocument, null, JSON_INDENT_SPACES)}\n`;
+  const nextBytes = Buffer.from(nextContent, "utf8");
+  if (nextBytes.length > MCP_RESOURCE_MAX_DOCUMENT_BYTES) {
+    throw new Error("MCP historical content exceeds size limit");
+  }
+  const nextSha256 = crypto.createHash("sha256").update(nextBytes).digest("hex");
+
+  rollbackSnapshots.push(snapshot);
+  if (injectFailure) {
+    injectFailure("mcp-history-sync");
+  }
+  writeFileBytesAtomically(historyFilePath, nextBytes);
+
+  return {
+    semanticDigest: nextDigest,
+    contentSha256: nextSha256,
+  };
+}
+
+/**
  * 在 SQLite 事务内清理 MCP 失效凭据与悬空 `mcp_version_secrets` 引用，
- * 同步重算受影响 `mcp_versions.semantic_digest` 并重绑定 `mcp_storage_state` 到当前设备，
- * 严格保留全部 MCP 服务配置结构、非密钥字段与目标绑定。
+ * 同步更新受影响 `mcp_versions` 对应的磁盘历史版本文件、`semantic_digest` 与 `content_sha256`（写前快照纳入全原子回滚），
+ * 并重绑定 `mcp_storage_state` 到当前设备，严格保留全部 MCP 服务配置结构、非密钥字段与目标绑定。
  *
  * @param database - 已开启事务的可写 SQLite 连接
  * @param activeRoot - 活跃数据根目录
  * @param plan - MCP 失效凭据清理计划
+ * @param rollbackSnapshots - 回滚快照收集数组（所有被改写的历史文件原字节均提前登记）
+ * @param injectFailure - 可选故障注入回调
  * @returns 实际清理的失效凭据引用条数
- * @throws {Error} 清理或摘要重算失败时抛出异常以触发外层 SQLite 事务回滚
+ * @throws {Error} 清理、历史文件同步或摘要重算失败时抛出异常以触发外层 SQLite 事务与文件回滚
  */
 export function applyMcpSecretCleanupInTransaction(
   database: DatabaseAdapter.Database,
   activeRoot: string,
   plan: McpSecretsInspectionPlan,
+  rollbackSnapshots: FileBytesSnapshot[],
+  injectFailure?: (stage: "mcp-history-sync") => void,
 ): number {
   if (plan.brokenCount === 0) {
     return 0;
@@ -960,43 +1114,52 @@ export function applyMcpSecretCleanupInTransaction(
   const mcpDb = new McpDB(database);
   mcpDb.pruneSecrets();
 
-  const updateDigestStmt = database.prepare(
-    "UPDATE mcp_versions SET semantic_digest = ? WHERE server_id = ? AND version = ?",
+  const mcpHistoryRoot = path.join(
+    activeRoot,
+    DATA_DIR_NAME,
+    MCP_HISTORY_DIR_NAME,
   );
-  const readRefsStmt = database.prepare(
-    "SELECT field, entry_key, secret_ref FROM mcp_version_secrets WHERE server_id = ? AND version = ?",
+  const updateVersionStmt = database.prepare(
+    "UPDATE mcp_versions SET semantic_digest = ?, content_sha256 = ? WHERE server_id = ? AND version = ?",
+  );
+  const updateDigestOnlyStmt = database.prepare(
+    "UPDATE mcp_versions SET semantic_digest = ? WHERE server_id = ? AND version = ?",
   );
 
   for (const [serverId, versionSet] of affectedVersions) {
     const storedServer = mcpDb.server(serverId);
-    if (!storedServer) {
-      continue;
-    }
     for (const version of versionSet) {
-      const remainingRows = readRefsStmt.all(serverId, version) as Array<{
-        field: (typeof MCP_SECRET_FIELDS)[number];
-        entry_key: string;
-        secret_ref: string;
-      }>;
-      const secretReferences: McpSecretReferences = {
-        env: {},
-        headers: {},
-      };
-      for (const row of remainingRows) {
-        if (row.field === "oauth") {
-          secretReferences.oauth = {
-            ...(secretReferences.oauth ?? {}),
-            [row.entry_key]: row.secret_ref,
-          };
-        } else {
-          secretReferences[row.field][row.entry_key] = row.secret_ref;
-        }
+      const versionMeta = mcpDb.version(serverId, version);
+      if (!versionMeta) {
+        continue;
       }
-      const nextDigest = computeMcpSemanticDigest(
-        storedServer.server,
-        secretReferences,
+
+      const syncedFile = syncMcpHistoricalFileWithSnapshot(
+        activeRoot,
+        mcpHistoryRoot,
+        serverId,
+        version,
+        versionMeta.contentPath,
+        versionMeta.contentSha256,
+        versionMeta.secretReferences,
+        rollbackSnapshots,
+        injectFailure,
       );
-      updateDigestStmt.run(nextDigest, serverId, version);
+
+      if (syncedFile !== null) {
+        updateVersionStmt.run(
+          syncedFile.semanticDigest,
+          syncedFile.contentSha256,
+          serverId,
+          version,
+        );
+      } else if (storedServer) {
+        const nextDigest = computeMcpSemanticDigest(
+          storedServer.server,
+          versionMeta.secretReferences,
+        );
+        updateDigestOnlyStmt.run(nextDigest, serverId, version);
+      }
     }
   }
 

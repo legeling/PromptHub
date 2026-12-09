@@ -21,6 +21,7 @@ const UNAUTHORIZED_WINDOW_ERROR_MESSAGE =
   "Cross-device migration action is not available to this window";
 const SAFE_DIAGNOSE_ERROR_MESSAGE = "Cross-device migration diagnosis failed";
 const SAFE_REPAIR_ERROR_MESSAGE = "Cross-device migration repair failed";
+const SAFE_RESTART_ERROR_MESSAGE = "Cross-device migration restart failed";
 
 class CrossDeviceMigrationAuthorizationError extends Error {
   public constructor() {
@@ -150,11 +151,16 @@ export function registerCrossDeviceMigrationIPC(
     (event): CrossDeviceMigrationDiagnosticResult => {
       try {
         assertAuthorizedMainFrame(event, options.windowId);
+        let excludeLeasePids: readonly number[] | undefined;
+        if (!options.isEarlyStartupRecoveryMode() && options.isDatabaseOpen()) {
+          excludeLeasePids = [process.pid];
+        }
         const diagnostic = diagnoseDesktopCrossDeviceMigration({
           activeRoot: options.getRootPath(),
           masterKeyStore: options.masterKeyStore,
           mcpMasterKeyStore: options.mcpMasterKeyStore,
           legacyEncryption: options.legacyEncryption,
+          excludeLeasePids,
         });
         return { success: true, diagnostic };
       } catch (error) {
@@ -206,11 +212,17 @@ export function registerCrossDeviceMigrationIPC(
   );
 
   ipcMain.handle(IPC_CHANNELS.CROSS_DEVICE_MIGRATION_RESTART, (event) => {
-    assertAuthorizedMainFrame(event, options.windowId);
-    appendCrossDeviceMigrationLog(options.getRootPath(), {
-      event: "startup:cross_device_migration_restart",
-    });
-    options.restart();
+    try {
+      assertAuthorizedMainFrame(event, options.windowId);
+      appendCrossDeviceMigrationLog(options.getRootPath(), {
+        event: "startup:cross_device_migration_restart",
+      });
+      options.restart();
+    } catch (error) {
+      throw new Error(
+        toFixedSafeIpcErrorMessage(error, SAFE_RESTART_ERROR_MESSAGE),
+      );
+    }
   });
 }
 
@@ -228,8 +240,11 @@ export function registerCrossDeviceMigrationIPC(
 export async function handleStartupFailureWithRecoveryFallback(
   options: StartupFailureRecoveryFallbackOptions,
 ): Promise<StartupFailureFallbackOutcome> {
+  // 先安全关闭本进程刚打开的数据库连接并释放本进程客户端租约，
+  // 避免将本进程自身租约误判为 DATABASE_IN_USE，同时严格保留对其他外部进程活跃租约的拦截。
+  options.closeAndClearDatabase();
+
   if (options.error instanceof PromptWorkspaceRecoveryRequired) {
-    options.closeAndClearDatabase();
     options.activatePromptWorkspaceRecovery();
     registerPromptWorkspaceRecoveryIPC({
       rootPath: options.activeRoot,
@@ -255,7 +270,6 @@ export async function handleStartupFailureWithRecoveryFallback(
   });
 
   if (diagnostic.canRepair) {
-    options.closeAndClearDatabase();
     options.activateCrossDeviceMigrationRecovery();
     appendCrossDeviceMigrationLog(options.activeRoot, {
       event: "startup:cross_device_migration_required",

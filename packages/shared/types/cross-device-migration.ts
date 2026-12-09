@@ -10,7 +10,7 @@ export type CrossDeviceMigrationIssueCode =
   | "AGENT_SECRETS_UNREADABLE";
 
 /**
- * 阻止执行跨机自愈的安全护栏码（用于严防误修真坏库、未来版本库、钥匙串暂不可用、符号链接或并发占用）。
+ * 阻止执行跨机自愈的安全护栏码（用于严防误修真坏库、未来版本库、钥匙串暂不可用、文件权限异常、符号链接或并发占用）。
  */
 export type CrossDeviceMigrationBlockerCode =
   | "DATABASE_MISSING"
@@ -19,6 +19,7 @@ export type CrossDeviceMigrationBlockerCode =
   | "UNSAFE_STORAGE_PATH"
   | "UNSUPPORTED_STORAGE_METADATA"
   | "ENCRYPTION_UNAVAILABLE"
+  | "SECRET_FILE_UNREADABLE"
   | "UNSUPPORTED_VAULT_VERSION"
   | "DATABASE_IN_USE";
 

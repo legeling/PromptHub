@@ -88,6 +88,7 @@ const DATABASE_BLOCKER_SET: ReadonlySet<CrossDeviceMigrationBlockerCode> =
 
 /** 修复阶段标识（供单测注入精确故障点验证全原子回滚）。 */
 export type CrossDeviceMigrationRepairStage =
+  | "mcp-history-sync"
   | "vault-backup"
   | "agent-secrets-backup"
   | "layout-rebind"
@@ -103,6 +104,8 @@ export interface DiagnoseCrossDeviceMigrationOptions {
   mcpMasterKeyStore?: McpMasterKeyStore;
   /** 可选旧版 v1 `vault.enc` 与 `agent-secrets.json` 解密器（Desktop 主进程传入 Electron `safeStorage`）。 */
   legacyEncryption?: LegacySettingsEncryption;
+  /** 可选在只读诊断阶段忽略的客户端租约 PID 列表（仅桌面正常模式排查自身已开库时传入本进程 PID，修复阶段严禁忽略）。 */
+  excludeLeasePids?: readonly number[];
 }
 
 /** 跨机目录直搬受控自愈选项。 */
@@ -620,6 +623,9 @@ function describeBlocker(blocker: CrossDeviceMigrationBlockerCode): string {
   if (blocker === "ENCRYPTION_UNAVAILABLE") {
     return "Device keychain or secure storage is currently unavailable; unlock the keychain and try again";
   }
+  if (blocker === "SECRET_FILE_UNREADABLE") {
+    return "Credential file cannot be read due to file system permissions or I/O error; fix permissions and try again";
+  }
   if (blocker === "UNSUPPORTED_VAULT_VERSION") {
     return "Credential vault uses a newer unsupported format version; upgrade PromptHub before retrying";
   }
@@ -657,6 +663,7 @@ function runInternalInspection(
   }> = [
     { targetPath: activeRoot, kind: "directory" },
     { targetPath: path.join(activeRoot, "data"), kind: "directory" },
+    { targetPath: path.join(activeRoot, "data", "mcp"), kind: "directory" },
     { targetPath: layoutStatePath, kind: "file" },
     { targetPath: authorityStatePath, kind: "file" },
     { targetPath: path.join(activeRoot, "secrets"), kind: "directory" },
@@ -746,7 +753,9 @@ function runInternalInspection(
 
       if (dbPathCheck.exists) {
         try {
-          const leases = inspectDatabaseClientLeases(databasePath);
+          const leases = inspectDatabaseClientLeases(databasePath, {
+            excludePids: options.excludeLeasePids,
+          });
           if (leases.livePids.length > 0 || leases.unknownEntries.length > 0) {
             pushUnique(blockers, "DATABASE_IN_USE");
           }
@@ -921,7 +930,15 @@ export function repairCrossDeviceMigration(
   const operationId =
     options.operationId ?? `cross-device-repair-${crypto.randomUUID()}`;
 
-  const preCheck = runInternalInspection(options);
+  // 修复阶段严禁忽略任何客户端租约（调用方必须先释放自身数据库连接再触发修复）。
+  const strictInspectionOptions: DiagnoseCrossDeviceMigrationOptions = {
+    activeRoot: options.activeRoot,
+    masterKeyStore: options.masterKeyStore,
+    mcpMasterKeyStore: options.mcpMasterKeyStore,
+    legacyEncryption: options.legacyEncryption,
+  };
+
+  const preCheck = runInternalInspection(strictInspectionOptions);
   if (preCheck.diagnostic.blockers.length > 0) {
     const primaryBlocker = preCheck.diagnostic.blockers[0];
     return buildBlockedRepairResult(
@@ -984,11 +1001,12 @@ export function repairCrossDeviceMigration(
   let createdFreshAgentSecrets = false;
   let layoutSnapshot: FileBytesSnapshot | null = null;
   let authoritySnapshot: FileBytesSnapshot | null = null;
+  const mcpHistorySnapshots: FileBytesSnapshot[] = [];
   let wroteLayoutState = false;
   let wroteAuthorityState = false;
 
   try {
-    const inspection = runInternalInspection(options);
+    const inspection = runInternalInspection(strictInspectionOptions);
     if (inspection.diagnostic.blockers.length > 0) {
       const primaryBlocker = inspection.diagnostic.blockers[0];
       return buildBlockedRepairResult(
@@ -1055,6 +1073,8 @@ export function repairCrossDeviceMigration(
             database,
             activeRoot,
             inspection.mcpPlan,
+            mcpHistorySnapshots,
+            options.injectFailure,
           );
           pushUnique(resolvedIssues, "MCP_SECRETS_UNREADABLE");
         }
@@ -1156,7 +1176,9 @@ export function repairCrossDeviceMigration(
       database.close();
     }
 
-    const diagnosticAfter = runInternalInspection(options).diagnostic;
+    const diagnosticAfter = runInternalInspection(
+      strictInspectionOptions,
+    ).diagnostic;
     const clearedReferenceCount =
       clearedSettingsCount + clearedMcpSecretCount + clearedAgentSecretCount;
 
@@ -1214,12 +1236,23 @@ export function repairCrossDeviceMigration(
         // 尽力还原其余文件，不中断回滚链。
       }
     }
+    for (let idx = mcpHistorySnapshots.length - 1; idx >= 0; idx -= 1) {
+      const snapshot = mcpHistorySnapshots[idx];
+      if (!snapshot) {
+        continue;
+      }
+      try {
+        restoreFileBytesSnapshot(snapshot);
+      } catch {
+        // 尽力还原其余 MCP 历史文件，不中断回滚链。
+      }
+    }
 
     return buildBlockedRepairResult(
       "REPAIR_FAILED",
       "Cross-device migration repair failed and all changes were rolled back",
       preCheck.diagnostic.credentialCategoriesToReenter,
-      runInternalInspection(options).diagnostic,
+      runInternalInspection(strictInspectionOptions).diagnostic,
     );
   } finally {
     maintenance.release();
