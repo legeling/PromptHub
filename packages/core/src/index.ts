@@ -12,6 +12,7 @@ export * from "./platform-paths";
 export * from "./rules-workspace";
 export * from "./rules-workspace-default";
 export * from "./rules-cursor-mdc";
+export * from "./rules-context-filename";
 export * from "./ai-client";
 export * from "./ai-config";
 export * from "./image-generation-workbench";

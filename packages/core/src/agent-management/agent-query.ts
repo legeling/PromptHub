@@ -131,6 +131,36 @@ function resolveAgentMcpPath(
 }
 
 /**
+ * 解析 Agent 概览展示的全局规则文件路径，优先遵循用户覆盖项，其次采用主进程/CLI
+ * 下发的 `resolvedGlobalRulePath`（如 Qoder/Qoder CN 读取 `settings.json` `context.fileName` 的结果），
+ * 最后回退到基于根目录拼接的默认 `globalRuleFile`。
+ *
+ * @param platform - 平台定义对象
+ * @param root - 平台根目录
+ * @param override - 内置 Agent 覆盖配置
+ * @returns 解析后的全局规则文件路径或 `undefined`
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function resolveAgentGlobalRulePath(
+  platform: SkillPlatform,
+  root: string,
+  override: BuiltinAgentOverrideConfig,
+): string | undefined {
+  if (override.rulesRelativePath?.trim()) {
+    return joinPath(root, override.rulesRelativePath);
+  }
+  const overrideRoot = override.rootPath?.trim();
+  const resolvedRule = platform.resolvedGlobalRulePath?.trim();
+  if (
+    resolvedRule &&
+    (!overrideRoot || overrideRoot === platform.resolvedRootPath?.trim())
+  ) {
+    return resolvedRule;
+  }
+  return joinPath(root, platform.globalRuleFile);
+}
+
+/**
  * 解析 Agent 的 Skills 绝对/展示路径；当 `plugin-harness` 已声明真实 `skillsRelativePath`
  *（如 DeepSeek Harness 的 `$DSH_HOME/skills`）时同样返回完整路径。
  *
@@ -377,10 +407,7 @@ export function buildManagedAgents({
               root,
               override.pluginsRelativePath || platform.pluginsRelativePath,
             ),
-            rules: joinPath(
-              root,
-              override.rulesRelativePath || platform.globalRuleFile,
-            ),
+            rules: resolveAgentGlobalRulePath(platform, root, override),
             projectRules: platform.projectRuleFile,
             projectRuleKind: platform.projectRuleKind,
             configFiles: configRelativePaths

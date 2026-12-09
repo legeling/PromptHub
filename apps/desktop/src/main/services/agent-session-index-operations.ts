@@ -34,6 +34,8 @@ function rootOption(agentId: string, rootPath: string) {
       return { cherryStudioRootDir: rootPath };
     case "qoder":
       return { qoderRootDir: rootPath };
+    case "qoder-cn":
+      return { qoderCnRootDir: rootPath };
     case "codex":
       return { codexRootDir: rootPath };
     case "grok":

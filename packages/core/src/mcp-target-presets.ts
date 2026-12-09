@@ -34,6 +34,7 @@ const PRIMARY_TARGET_IDS = [
   "grok",
   "openclaw",
   "qoder",
+  "qoder-cn",
   "antigravity",
   "antigravity-cli",
   "kimi",

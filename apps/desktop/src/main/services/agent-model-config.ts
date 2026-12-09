@@ -386,6 +386,7 @@ function qoderCustomModels(data: JsonRecord): JsonRecord[] {
 }
 
 function inspectQoder(
+  agentId: "qoder" | "qoder-cn",
   data: JsonRecord,
   relativePath: string,
 ): AgentModelConfiguration {
@@ -400,17 +401,26 @@ function inspectQoder(
     .filter((entry): entry is string => Boolean(entry));
   if (model && !availableModels.includes(model)) availableModels.push(model);
   const apiKey = getString(selected, "apiKey");
-  return emptyResult("qoder", model ? "configured" : "not-configured", {
+  let status: AgentModelConfiguration["status"] = "not-configured";
+  if (model) {
+    status = "configured";
+  }
+  let credentialStatus: AgentModelConfiguration["credentialStatus"] =
+    "platform-managed";
+  if (selected) {
+    if (apiKey) {
+      credentialStatus = "configured";
+    } else {
+      credentialStatus = "missing";
+    }
+  }
+  return emptyResult(agentId, status, {
     adapter: "qoder-settings-v1",
     model,
-    provider: getString(selected, "provider") || "qoder",
+    provider: getString(selected, "provider") || agentId,
     endpoint: sanitizeEndpoint(getString(selected, "baseURL")),
     availableModels,
-    credentialStatus: selected
-      ? apiKey
-        ? "configured"
-        : "missing"
-      : "platform-managed",
+    credentialStatus,
     sourceRelativePath: relativePath,
     canSetModel: true,
   });
@@ -601,7 +611,9 @@ function inspectJsonAdapter(
   if (agentId === "qwen") return inspectQwen(data, relativePath);
   if (agentId === "opencode") return inspectOpenCode(data, relativePath);
   if (agentId === "kiro") return inspectKiro(data, relativePath);
-  if (agentId === "qoder") return inspectQoder(data, relativePath);
+  if (agentId === "qoder" || agentId === "qoder-cn") {
+    return inspectQoder(agentId, data, relativePath);
+  }
   return inspectOpenClaw(agentId as "openclaw" | "qclaw", data, relativePath);
 }
 
@@ -612,7 +624,7 @@ function jsonAdapterId(agentId: string): string {
   if (agentId === "kiro") return "kiro-cli-settings-v1";
   if (agentId === "pi") return "pi-settings-v1";
   if (agentId === "qclaw") return "qclaw-openclaw-config-v1";
-  if (agentId === "qoder") return "qoder-settings-v1";
+  if (agentId === "qoder" || agentId === "qoder-cn") return "qoder-settings-v1";
   return agentId === "qwen" ? "qwen-settings-v1" : `${agentId}-config-v1`;
 }
 
@@ -1042,7 +1054,10 @@ function jsonModelEdits(
     return next.endsWith("\n") ? next : `${next}\n`;
   }
   const modelPath =
-    agentId === "gemini" || agentId === "qwen" || agentId === "qoder"
+    agentId === "gemini" ||
+    agentId === "qwen" ||
+    agentId === "qoder" ||
+    agentId === "qoder-cn"
       ? ["model", "name"]
       : agentId === "kiro"
         ? ["chat", "defaultModel"]

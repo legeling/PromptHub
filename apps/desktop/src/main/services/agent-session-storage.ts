@@ -40,6 +40,7 @@ const NATIVE_DELETE_AGENT_IDS = new Set([
   "opencode",
   "pi",
   "qoder",
+  "qoder-cn",
   "qwen",
   "reasonix",
   "windsurf",

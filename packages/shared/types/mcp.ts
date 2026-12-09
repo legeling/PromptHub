@@ -27,6 +27,7 @@ export const MCP_TARGET_KINDS = [
   "grok",
   "openclaw",
   "qoder",
+  "qoder-cn",
   "antigravity",
   "antigravity-cli",
   "deepseek-harness",

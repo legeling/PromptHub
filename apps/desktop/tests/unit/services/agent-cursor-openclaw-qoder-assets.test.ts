@@ -26,21 +26,37 @@ describe("project Rules and expanded MCP assets", () => {
     expect(agent.paths.projectRules).toBe(".cursor/rules/prompthub.mdc");
   });
 
-  it("models Qoder's AGENTS.md compatibility as a shared project rule", () => {
+  it("models Qoder and Qoder CN with global AGENTS.md, project rules, distinct env vars, and CLIs", () => {
     const qoder = getPlatformById("qoder")!;
+    const qoderCn = getPlatformById("qoder-cn")!;
 
-    expect(qoder.globalRuleFile).toBeUndefined();
+    expect(qoder.globalRuleFile).toBe("AGENTS.md");
+    expect(qoder.globalRuleSettingsContextFile).toBe("settings.json");
+    expect(qoder.rootEnvironmentVariable).toBe("QODER_CONFIG_DIR");
+    expect(qoder.cli?.executableCandidates).toEqual(["qodercli"]);
     expect(qoder.projectRuleFile).toBe("AGENTS.md");
     expect(qoder.projectRuleKind).toBe("workspace");
     expect(getAgentPlatformCapabilityInventory(qoder).rules).toEqual({
       status: "partial",
-      evidence: "project-rule-path",
+      evidence: "global-rule-path",
+    });
+
+    expect(qoderCn.globalRuleFile).toBe("AGENTS.md");
+    expect(qoderCn.globalRuleSettingsContextFile).toBe("settings.json");
+    expect(qoderCn.rootEnvironmentVariable).toBe("QODERCN_CONFIG_DIR");
+    expect(qoderCn.cli?.executableCandidates).toEqual(["qoderclicn"]);
+    expect(qoderCn.projectRuleFile).toBe("AGENTS.md");
+    expect(qoderCn.projectRuleKind).toBe("workspace");
+    expect(getAgentPlatformCapabilityInventory(qoderCn).rules).toEqual({
+      status: "partial",
+      evidence: "global-rule-path",
     });
   });
 
   it.each([
     ["openclaw", "openclaw.json"],
     ["qoder", "settings.json"],
+    ["qoder-cn", "settings.json"],
     ["antigravity", "mcp_config.json"],
   ])(
     "registers the verified %s MCP config path",

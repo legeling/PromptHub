@@ -3,6 +3,7 @@ import * as path from "node:path";
 import {
   discoverCodebuddyMcpConfigPath,
   isPlatformRootConfigured,
+  resolveSettingsContextRuleFileName,
   resolveTraeMcpConfigPath,
 } from "@prompthub/core";
 import {
@@ -65,6 +66,18 @@ export function enrichBuiltinPlatformPaths(
         process.platform,
         process.env,
       ),
+    };
+  }
+  if (platform.globalRuleSettingsContextFile && platform.globalRuleFile) {
+    const ruleFileName = resolveSettingsContextRuleFileName(
+      root,
+      platform.globalRuleSettingsContextFile,
+      platform.globalRuleFile,
+    );
+    return {
+      ...platform,
+      resolvedRootPath: root,
+      resolvedGlobalRulePath: path.join(root, ruleFileName),
     };
   }
   return platform;

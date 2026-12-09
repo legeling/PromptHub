@@ -54,6 +54,8 @@ export interface SkillPlatform {
   resolvedRootPath?: string;
   /** 主进程或 CLI 解析得到的真实 MCP 配置文件绝对路径（与 `getMcpTargetPresets` 口径一致）。 */
   resolvedMcpPath?: string;
+  /** 主进程或 CLI 解析得到的真实全局规则文件绝对路径（如读取 `settings.json` 的 `context.fileName` 后）。 */
+  resolvedGlobalRulePath?: string;
   /** 主进程最近一次宿主机探测出的分层安装状态。 */
   detectedInstallState?: AgentInstallState;
   /** 主进程最近一次宿主机探测时根目录是否真实存在。 */
@@ -74,6 +76,8 @@ export interface SkillPlatform {
   agentsRelativePath?: string;
   commandsRelativePath?: string;
   globalRuleFile?: string;
+  /** 相对于 `rootDir` 的 JSON 设置文件路径，当平台支持通过该文件中的 `context.fileName` 自定义全局规则文件名时声明（如 `settings.json`）。 */
+  globalRuleSettingsContextFile?: string;
   /** Dot-separated JSON field path when global rules are stored inside a JSON settings file (e.g. personalization.customPrompt). */
   globalRuleJsonField?: string;
   projectRuleFile?: string;

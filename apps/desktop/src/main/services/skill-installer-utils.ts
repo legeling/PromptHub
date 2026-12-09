@@ -17,6 +17,7 @@ import {
   resolvePublicAddress,
 } from "./skill-installer-remote";
 import type { MCPServerConfig } from "@prompthub/shared/types/skill";
+import { resolveSettingsContextRuleFileName } from "@prompthub/core";
 import {
   getPlatformById,
   getPlatformMcpRelativePath,
@@ -491,8 +492,20 @@ function normalizeEnvironmentRoot(
 ): string | null {
   if (!value?.trim() || value.includes("\0")) return null;
   const resolved = resolvePlatformPath(value.trim());
-  if (path.isAbsolute(resolved)) return path.normalize(resolved);
-  return allowRelative ? path.resolve(cwd, resolved) : null;
+  let candidate: string | null = null;
+  if (path.isAbsolute(resolved)) {
+    candidate = path.normalize(resolved);
+  } else if (allowRelative) {
+    candidate = path.resolve(cwd, resolved);
+  }
+  if (!candidate) {
+    return null;
+  }
+  const stat = fs.lstatSync(candidate, { throwIfNoEntry: false });
+  if (stat && stat.isSymbolicLink()) {
+    return null;
+  }
+  return candidate;
 }
 
 export function getPlatformSkillsDir(
@@ -511,16 +524,28 @@ export function getPlatformGlobalRulePath(
   platform: SkillPlatform,
   overrides?: Record<string, string>,
 ): string | null {
-  const relativePath =
-    getBuiltinAgentOverride(platform.id)?.rulesRelativePath ||
-    platform.globalRuleFile;
+  const overrideRelativePath = getBuiltinAgentOverride(
+    platform.id,
+  )?.rulesRelativePath;
+  const rootDir = getPlatformRootDir(platform, overrides);
+  if (overrideRelativePath) {
+    return joinRootRelativePath(rootDir, overrideRelativePath);
+  }
 
-  if (!relativePath) {
+  if (!platform.globalRuleFile) {
     return null;
   }
 
-  const rootDir = getPlatformRootDir(platform, overrides);
-  return joinRootRelativePath(rootDir, relativePath);
+  if (platform.globalRuleSettingsContextFile) {
+    const resolvedFileName = resolveSettingsContextRuleFileName(
+      rootDir,
+      platform.globalRuleSettingsContextFile,
+      platform.globalRuleFile,
+    );
+    return joinRootRelativePath(rootDir, resolvedFileName);
+  }
+
+  return joinRootRelativePath(rootDir, platform.globalRuleFile);
 }
 
 export function getPlatformPluginDir(

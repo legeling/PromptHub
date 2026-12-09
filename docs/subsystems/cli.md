@@ -40,6 +40,7 @@
 - 升级或导入旧备份中的 `customSkillScanPaths`、`customPlatformRootPaths`、`customAgentRootPaths` 等历史字段时，统一经 `legacy-custom-agents.ts` 与 `agent-settings-v1.ts` 解析，保留顺序且不丢弃冲突或未识别的旧数据。
 - Antigravity 桌面端与 Antigravity CLI 作为独立平台身份区分（`antigravity` 根目录 `~/.gemini/config` vs `antigravity-cli` 根目录 `~/.gemini/antigravity-cli`），CLI 专属 `settings.json` 与会话 transcripts 保留在 `~/.gemini/antigravity-cli`，两者共享用户级 `~/.gemini/config/{skills,mcp_config.json,plugins,GEMINI.md}`（全局规则由单一 `antigravity-global` 记录管理，与 Gemini CLI 的 `~/.gemini/GEMINI.md` 严格隔离）。
 - WorkBuddy 家族按发行版区分国内版（`workbuddy`，`$WORKBUDDY_CONFIG_DIR` / `~/.workbuddy`，macOS bundle `com.tencent.workbuddy.mac`）与国际版（`workbuddy-ai`，`~/.workbuddy-ai`，macOS bundle `com.workbuddy.workbuddy-ai`）：macOS 安装探测校验 `.app` 的 `Contents/Info.plist` `CFBundleIdentifier` 以避免卸载残留目录误报；全局指令通过 JSON 字段同步（`app/app-config.json` 的 `personalization.customPrompt`）无损保留应用其余键并在损坏 JSON 或非字符串字段时 fail-closed 拒绝覆写。
+- Qoder 按发行版区分国际版（`qoder`，`$QODER_CONFIG_DIR` / `~/.qoder`，CLI `qodercli`）与国内版（`qoder-cn`，`$QODERCN_CONFIG_DIR` / `~/.qoder-cn`，CLI `qoderclicn`）：两者根目录、环境变量、Skills、MCP（`settings.json`）、会话记录与全局规则（默认 `AGENTS.md`，支持安全读取 `settings.json` 的 `context.fileName`）彼此独立，支持 `cli-only` 诚实探测且空目录不误报。
 
 ### 3.3 Prompt 中文标题前缀检索
 

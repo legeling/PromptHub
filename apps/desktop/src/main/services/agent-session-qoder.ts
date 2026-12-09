@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
+import { createReadStream, lstatSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import readline from "node:readline";
@@ -22,6 +22,60 @@ import {
 } from "./agent-session-adapter-utils";
 
 const ADAPTER = "qoder-transcript-jsonl-v1";
+const QODER_CONFIG_DIR_ENV = "QODER_CONFIG_DIR";
+const QODER_CN_CONFIG_DIR_ENV = "QODERCN_CONFIG_DIR";
+const QODER_DEFAULT_DIR_NAME = ".qoder";
+const QODER_CN_DEFAULT_DIR_NAME = ".qoder-cn";
+
+/** Qoder 双版本（国际版 / 国内版）标识类型。 */
+export type QoderSessionAgentId = "qoder" | "qoder-cn";
+
+/**
+ * 安全解析 Qoder / Qoder CN 会话根目录：优先使用显式传入路径，其次读取对应环境变量
+ * （拒空串、拒非绝对路径、拒符号链接），最后回退默认用户主目录子目录。
+ *
+ * @param options - 主目录、可选显式路径与环境变量
+ * @returns 彼此隔离的国际版与国内版会话根目录
+ * @throws {Error} 本函数不主动抛出异常
+ */
+export function resolveQoderSessionRoots(options: {
+  homeDir: string;
+  qoderRootDir?: string;
+  qoderCnRootDir?: string;
+  environment?: NodeJS.ProcessEnv;
+}): { qoder: string; qoderCn: string } {
+  const environment = options.environment ?? process.env;
+  const resolveEnvDir = (envKey: string): string | null => {
+    const raw = environment[envKey]?.trim();
+    if (!raw || raw.includes("\0")) {
+      return null;
+    }
+    const expanded = raw.replace(/^~/, options.homeDir);
+    if (!path.isAbsolute(expanded)) {
+      return null;
+    }
+    const normalized = path.normalize(expanded);
+    const stat = lstatSync(normalized, { throwIfNoEntry: false });
+    if (stat && stat.isSymbolicLink()) {
+      return null;
+    }
+    return normalized;
+  };
+
+  let qoder = options.qoderRootDir;
+  if (!qoder) {
+    qoder =
+      resolveEnvDir(QODER_CONFIG_DIR_ENV) ??
+      path.join(options.homeDir, QODER_DEFAULT_DIR_NAME);
+  }
+  let qoderCn = options.qoderCnRootDir;
+  if (!qoderCn) {
+    qoderCn =
+      resolveEnvDir(QODER_CN_CONFIG_DIR_ENV) ??
+      path.join(options.homeDir, QODER_CN_DEFAULT_DIR_NAME);
+  }
+  return { qoder, qoderCn };
+}
 const DEFAULT_PAGE_SIZE = 80;
 const MAX_PAGE_SIZE = 200;
 const PARSE_CONCURRENCY = 12;
@@ -55,9 +109,13 @@ interface TranscriptState {
   index: number;
 }
 
-function promptHubId(rootPath: string, sourcePath: string): string {
+function promptHubId(
+  rootPath: string,
+  sourcePath: string,
+  agentId: QoderSessionAgentId,
+): string {
   const relative = path.relative(rootPath, sourcePath);
-  return `qoder-${createHash("sha256").update(relative).digest("hex").slice(0, 32)}`;
+  return `${agentId}-${createHash("sha256").update(relative).digest("hex").slice(0, 32)}`;
 }
 
 function validProjectPath(value: unknown): string | null {
@@ -185,11 +243,12 @@ async function readTranscript(
 async function parseTranscript(
   rootPath: string,
   source: TranscriptSource,
+  agentId: QoderSessionAgentId,
 ): Promise<ParsedTranscript | null> {
   const state = await readTranscript(source);
   if (state.invalid || state.entries.length === 0) return null;
   const firstUser = state.entries.find((entry) => entry.role === "user")?.text;
-  const id = promptHubId(rootPath, source.sourcePath);
+  const id = promptHubId(rootPath, source.sourcePath, agentId);
   return {
     metadata: {
       id,
@@ -283,10 +342,13 @@ async function mapConcurrent<T, R>(
   return result;
 }
 
-async function allSessions(rootPath: string): Promise<ParsedTranscript[]> {
+async function allSessions(
+  rootPath: string,
+  agentId: QoderSessionAgentId,
+): Promise<ParsedTranscript[]> {
   const parsed = await mapConcurrent(
     await discoverSources(rootPath),
-    (source) => parseTranscript(rootPath, source),
+    (source) => parseTranscript(rootPath, source, agentId),
   );
   return parsed
     .filter((session): session is ParsedTranscript => Boolean(session))
@@ -337,7 +399,10 @@ function decodeCursor(
   return value.offset as number;
 }
 
-export function createQoderSessionAdapter(rootPath: string) {
+export function createQoderSessionAdapter(
+  rootPath: string,
+  agentId: QoderSessionAgentId = "qoder",
+) {
   return {
     async list(
       limit: number,
@@ -345,7 +410,7 @@ export function createQoderSessionAdapter(rootPath: string) {
       search?: string,
     ): Promise<AgentSessionListResult> {
       const query = search?.trim().toLocaleLowerCase();
-      const sessions = (await allSessions(rootPath)).filter((session) => {
+      const sessions = (await allSessions(rootPath, agentId)).filter((session) => {
         if (!query) return true;
         return (
           [
@@ -357,7 +422,7 @@ export function createQoderSessionAdapter(rootPath: string) {
         );
       });
       return {
-        agentId: "qoder",
+        agentId,
         adapter: ADAPTER,
         sessions: sessions
           .slice(offset, offset + limit)
@@ -373,7 +438,7 @@ export function createQoderSessionAdapter(rootPath: string) {
     ): Promise<AgentSessionDetail> {
       if (!isSafeSessionId(sessionId))
         throw new Error("AGENT_SESSION_ID_INVALID");
-      const session = (await allSessions(rootPath)).find(
+      const session = (await allSessions(rootPath, agentId)).find(
         (candidate) => candidate.metadata.id === sessionId,
       );
       if (!session) throw new Error("AGENT_SESSION_NOT_FOUND");
@@ -381,18 +446,40 @@ export function createQoderSessionAdapter(rootPath: string) {
       if (start > session.entries.length)
         throw new Error("AGENT_SESSION_CURSOR_STALE");
       const end = Math.min(start + pageSize(input), session.entries.length);
+      let nextCursor: string | null = null;
+      if (end < session.entries.length) {
+        nextCursor = encodeCursor(sessionId, end, session.revision);
+      }
       return {
-        agentId: "qoder",
+        agentId,
         adapter: ADAPTER,
         sessionId,
         entries: session.entries.slice(start, end),
         parseErrors: session.parseErrors,
         truncated: session.truncated,
-        nextCursor:
-          end < session.entries.length
-            ? encodeCursor(sessionId, end, session.revision)
-            : null,
+        nextCursor,
       };
     },
   };
+}
+
+/**
+ * 一次性构造彼此隔离的 Qoder（国际版）与 Qoder CN（国内版）会话适配器与原生根目录映射。
+ *
+ * @param options - 会话服务根目录配置
+ * @returns 双版本根目录与适配器集合
+ * @throws {Error} 本函数不主动抛出异常
+ */
+export function createQoderSessionAdapters(options: {
+  homeDir: string;
+  qoderRootDir?: string;
+  qoderCnRootDir?: string;
+  environment?: NodeJS.ProcessEnv;
+}) {
+  const roots = resolveQoderSessionRoots(options);
+  const adapters = new Map<string, ReturnType<typeof createQoderSessionAdapter>>([
+    ["qoder", createQoderSessionAdapter(roots.qoder, "qoder")],
+    ["qoder-cn", createQoderSessionAdapter(roots.qoderCn, "qoder-cn")],
+  ]);
+  return { roots, adapters };
 }

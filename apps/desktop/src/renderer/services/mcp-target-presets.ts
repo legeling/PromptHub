@@ -143,6 +143,22 @@ export function deriveProjectMcpTargetPresets(
         platformId: "qoder",
       },
       {
+        id: `project:${project.id}:qoder-cn-local`,
+        target: "qoder-cn",
+        scope: "workspace",
+        label: `${project.name} / Qoder CN (local)`,
+        path: joinProjectPath(rootPath, ".qoder-cn/settings.local.json"),
+        platformId: "qoder-cn",
+      },
+      {
+        id: `project:${project.id}:qoder-cn`,
+        target: "qoder-cn",
+        scope: "workspace",
+        label: `${project.name} / Qoder CN`,
+        path: joinProjectPath(rootPath, ".mcp.json"),
+        platformId: "qoder-cn",
+      },
+      {
         id: `project:${project.id}:grok`,
         target: "grok",
         scope: "workspace",

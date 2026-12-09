@@ -296,6 +296,12 @@ function buildDetectionRecord(
   return { platformId, installState, rootDirExists };
 }
 
+const CLI_ONLY_PROBABLE_STANDARD_PLATFORM_IDS: ReadonlySet<string> = new Set([
+  "codebuddy",
+  "qoder",
+  "qoder-cn",
+]);
+
 /**
  * 探测全部受支持 AI Agent 平台的分层安装状态（`installed` / `cli-only` / `not-installed`）
  * 与根目录真实存在性，过滤 `dsh` 同名碰撞与仅含卸载残留子目录的空壳目录。
@@ -440,7 +446,7 @@ export async function detectInstalledPlatformStates(
     let state: AgentPlatformDetectionRecord["installState"] = "not-installed";
     if (inspection.isSubstantive) {
       state = "installed";
-    } else if (platform.id === "codebuddy") {
+    } else if (CLI_ONLY_PROBABLE_STANDARD_PLATFORM_IDS.has(platform.id)) {
       for (const candidate of platform.cli?.executableCandidates || []) {
         if (await resolveExecutable(candidate)) {
           state = "cli-only";

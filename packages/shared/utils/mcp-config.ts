@@ -55,6 +55,7 @@ export const MCP_JSON_TARGETS: McpTargetKind[] = [
   "zcode",
   "openclaw",
   "qoder",
+  "qoder-cn",
   "antigravity",
   "antigravity-cli",
   "reasonix",

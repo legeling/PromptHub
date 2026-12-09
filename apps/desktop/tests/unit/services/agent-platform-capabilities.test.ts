@@ -34,6 +34,7 @@ const expectedSessionAdapters = [
   "opencode",
   "pi",
   "qoder",
+  "qoder-cn",
   "qwen",
   "reasonix",
 ];
@@ -363,6 +364,8 @@ describe("Agent platform capability inventory", () => {
       "openclaw",
       "opencode",
       "pi",
+      "qoder",
+      "qoder-cn",
       "qwen",
     ]);
     for (const platform of SKILL_PLATFORMS) {

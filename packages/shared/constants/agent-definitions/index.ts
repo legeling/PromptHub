@@ -34,6 +34,7 @@ import { autoclawAgentDefinition } from "@prompthub/shared/constants/agent-defin
 import { nanoclawAgentDefinition } from "@prompthub/shared/constants/agent-definitions/nanoclaw";
 import { qclawAgentDefinition } from "@prompthub/shared/constants/agent-definitions/qclaw";
 import { qoderAgentDefinition } from "@prompthub/shared/constants/agent-definitions/qoder";
+import { qoderCnAgentDefinition } from "@prompthub/shared/constants/agent-definitions/qoder-cn";
 import { qoderworkAgentDefinition } from "@prompthub/shared/constants/agent-definitions/qoderwork";
 import { hermesAgentDefinition } from "@prompthub/shared/constants/agent-definitions/hermes";
 import { codebuddyAgentDefinition } from "@prompthub/shared/constants/agent-definitions/codebuddy";
@@ -76,6 +77,7 @@ export const AGENT_DEFINITIONS: AgentPlatformDefinition[] = [
   nanoclawAgentDefinition,
   qclawAgentDefinition,
   qoderAgentDefinition,
+  qoderCnAgentDefinition,
   qoderworkAgentDefinition,
   hermesAgentDefinition,
   codebuddyAgentDefinition,

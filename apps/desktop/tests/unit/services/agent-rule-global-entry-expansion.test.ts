@@ -35,6 +35,18 @@ const expectedEntries = [
     resolvedTemplate: "~/.cursor/rules/prompthub.mdc",
     fileName: "prompthub.mdc",
   },
+  {
+    platformId: "qoder",
+    relativePath: "AGENTS.md",
+    resolvedTemplate: "~/.qoder/AGENTS.md",
+    fileName: "AGENTS.md",
+  },
+  {
+    platformId: "qoder-cn",
+    relativePath: "AGENTS.md",
+    resolvedTemplate: "~/.qoder-cn/AGENTS.md",
+    fileName: "AGENTS.md",
+  },
 ] as const;
 
 const templates = KNOWN_RULE_FILE_TEMPLATES as Record<
@@ -70,7 +82,7 @@ describe("verified Agent rule global entries", () => {
     },
   );
 
-  it.each(["qoder", "cherry-studio", "trae"])(
+  it.each(["cherry-studio", "trae"])(
     "does not invent a global rule file for %s",
     (platformId) => {
       const platform = getPlatformById(platformId);

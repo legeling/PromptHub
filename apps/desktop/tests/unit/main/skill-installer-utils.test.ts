@@ -505,7 +505,7 @@ describe("skill-installer-utils", () => {
   });
 
   describe("getPlatformGlobalRulePath", () => {
-    it("resolves Antigravity's shared global rule outside the config asset root", () => {
+    it("resolves Antigravity's shared global rule inside ~/.gemini/config", () => {
       vi.mocked(getDatabase).mockReturnValue({
         prepare: vi
           .fn()
@@ -517,7 +517,7 @@ describe("skill-installer-utils", () => {
       const resolvedPath = getPlatformGlobalRulePath(platform!);
 
       expect(resolvedPath).toContain(".gemini");
-      expect(resolvedPath).toMatch(/\.gemini[\\/]GEMINI\.md$/);
+      expect(resolvedPath).toMatch(/\.gemini[\\/]config[\\/]GEMINI\.md$/);
       expect(resolvedPath).not.toContain("config/../");
       expect(resolvedPath).not.toContain("config\\..\\");
     });

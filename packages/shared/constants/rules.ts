@@ -36,6 +36,8 @@ const workbuddyAiPlatform = requirePlatform("workbuddy-ai");
 const ampPlatform = requirePlatform("amp");
 const kiloPlatform = requirePlatform("kilo");
 const cursorPlatform = requirePlatform("cursor");
+const qoderPlatform = requirePlatform("qoder");
+const qoderCnPlatform = requirePlatform("qoder-cn");
 
 export const RULE_FILE_GROUPS = ["workspace", "assistant", "tooling"] as const;
 
@@ -84,6 +86,8 @@ export const RULE_PLATFORM_ORDER = [
   "codebuddy",
   "workbuddy",
   "workbuddy-ai",
+  "qoder",
+  "qoder-cn",
   "amp",
   "kilo",
 ] as const;
@@ -395,6 +399,30 @@ export const KNOWN_RULE_FILE_TEMPLATES = {
     name: "app-config.json",
     description:
       "Global WorkBuddy AI custom instructions synchronized to personalization.customPrompt in app/app-config.json.",
+    group: "assistant",
+  },
+  "qoder-global": {
+    id: "qoder-global",
+    platformId: "qoder",
+    platformName: qoderPlatform.name,
+    platformIcon: qoderPlatform.icon,
+    platformDescription:
+      "Global Qoder instructions stored in $QODER_CONFIG_DIR (default ~/.qoder), defaulting to AGENTS.md or settings.json context.fileName.",
+    name: "AGENTS.md",
+    description:
+      "Global Qoder instructions loaded before every session from AGENTS.md (or the safe filename configured in settings.json context.fileName).",
+    group: "assistant",
+  },
+  "qoder-cn-global": {
+    id: "qoder-cn-global",
+    platformId: "qoder-cn",
+    platformName: qoderCnPlatform.name,
+    platformIcon: qoderCnPlatform.icon,
+    platformDescription:
+      "Global Qoder CN instructions stored in $QODERCN_CONFIG_DIR (default ~/.qoder-cn), defaulting to AGENTS.md or settings.json context.fileName.",
+    name: "AGENTS.md",
+    description:
+      "Global Qoder CN instructions loaded before every session from AGENTS.md (or the safe filename configured in settings.json context.fileName).",
     group: "assistant",
   },
   "amp-global": {

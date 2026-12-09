@@ -40,7 +40,7 @@ import { createHermesSessionAdapter } from "./agent-session-hermes";
 import { createReasonixSessionAdapter } from "./agent-session-reasonix";
 import { createNanoClawSessionAdapter } from "./agent-session-nanoclaw";
 import { createCoPawSessionAdapter } from "./agent-session-copaw";
-import { createQoderSessionAdapter } from "./agent-session-qoder";
+import { createQoderSessionAdapters } from "./agent-session-qoder";
 import { safeSessionFile } from "./agent-session-adapter-utils";
 import {
   resolveCherryStudioRoot,
@@ -97,6 +97,7 @@ interface AgentSessionServiceOptions {
   nanoclawRootDirs?: string[];
   copawRootDirs?: string[];
   qoderRootDir?: string;
+  qoderCnRootDir?: string;
   codexRootDir?: string;
   grokRootDir?: string;
   kimiRootDir?: string;
@@ -927,8 +928,7 @@ export function createAgentSessionService(options: AgentSessionServiceOptions) {
     options.nanoclawRootDirs || resolveNanoClawRoots(options.homeDir);
   const copawRoots =
     options.copawRootDirs || resolveCoPawRoots(options.homeDir);
-  const qoderRoot =
-    options.qoderRootDir || path.join(options.homeDir, ".qoder");
+  const qoderSession = createQoderSessionAdapters(options);
   const kimiAdapter = createKimiSessionAdapter(kimiRoot);
   const codexAdapter = createCodexSessionAdapter(codexRoot);
   const grokAdapter = createGrokSessionAdapter(grokRoot);
@@ -950,7 +950,6 @@ export function createAgentSessionService(options: AgentSessionServiceOptions) {
   const reasonixAdapter = createReasonixSessionAdapter(reasonixRoot);
   const nanoclawAdapter = createNanoClawSessionAdapter(nanoclawRoots);
   const copawAdapter = createCoPawSessionAdapter(copawRoots);
-  const qoderAdapter = createQoderSessionAdapter(qoderRoot);
   const nativeRoots = new Map<string, string[]>([
     ["antigravity-cli", [antigravityRoot]],
     ["augment", [augmentRoot]],
@@ -965,7 +964,8 @@ export function createAgentSessionService(options: AgentSessionServiceOptions) {
     ["oh-my-pi", [ohMyPiRoot]],
     ["openclaw", [openclawRoot]],
     ["pi", [piRoot]],
-    ["qoder", [qoderRoot]],
+    ["qoder", [qoderSession.roots.qoder]],
+    ["qoder-cn", [qoderSession.roots.qoderCn]],
     ["qwen", [qwenRuntimeRoot]],
     ["reasonix", [reasonixRoot]],
     ["windsurf", [windsurfRoot]],
@@ -1162,7 +1162,8 @@ export function createAgentSessionService(options: AgentSessionServiceOptions) {
         );
       }
 
-      if (agentId === "qoder") {
+      const qoderAdapter = qoderSession.adapters.get(agentId);
+      if (qoderAdapter) {
         return enrichSessionResult(
           agentId,
           await qoderAdapter.list(input.limit, offset, input.search),
@@ -1448,7 +1449,8 @@ export function createAgentSessionService(options: AgentSessionServiceOptions) {
         return copawAdapter.read(sessionId, input);
       }
 
-      if (agentId === "qoder") {
+      const qoderAdapter = qoderSession.adapters.get(agentId);
+      if (qoderAdapter) {
         return qoderAdapter.read(sessionId, input);
       }
 

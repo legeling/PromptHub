@@ -54,6 +54,7 @@ const expectedIds = [
   "nanoclaw",
   "qclaw",
   "qoder",
+  "qoder-cn",
   "qoderwork",
   "hermes",
   "codebuddy",
@@ -313,4 +314,35 @@ test("preserves Windows UNC leading backslashes in joinPlatformPath and normaliz
     ),
     "\\\\server\\share\\.gemini\\antigravity-cli",
   );
+});
+
+test("registers Qoder and Qoder CN as independent builds with distinct env vars, CLIs, and context-driven global rules", () => {
+  const qoder = getPlatformById("qoder");
+  const qoderCn = getPlatformById("qoder-cn");
+  assert.ok(qoder && qoderCn);
+
+  assert.equal(qoder.name, "Qoder");
+  assert.equal(qoder.rootEnvironmentVariable, "QODER_CONFIG_DIR");
+  assert.deepEqual(qoder.rootDir, {
+    darwin: "~/.qoder",
+    win32: "%USERPROFILE%\\.qoder",
+    linux: "~/.qoder",
+  });
+  assert.deepEqual(qoder.cli?.executableCandidates, ["qodercli"]);
+  assert.equal(qoder.globalRuleFile, "AGENTS.md");
+  assert.equal(qoder.globalRuleSettingsContextFile, "settings.json");
+
+  assert.equal(qoderCn.name, "Qoder CN");
+  assert.equal(qoderCn.rootEnvironmentVariable, "QODERCN_CONFIG_DIR");
+  assert.deepEqual(qoderCn.rootDir, {
+    darwin: "~/.qoder-cn",
+    win32: "%USERPROFILE%\\.qoder-cn",
+    linux: "~/.qoder-cn",
+  });
+  assert.deepEqual(qoderCn.cli?.executableCandidates, ["qoderclicn"]);
+  assert.equal(qoderCn.globalRuleFile, "AGENTS.md");
+  assert.equal(qoderCn.globalRuleSettingsContextFile, "settings.json");
+  assert.equal(qoderCn.skillsRelativePath, "skills");
+  assert.equal(qoderCn.mcpRelativePath, "settings.json");
+  assert.equal(qoderCn.projectRuleFile, "AGENTS.md");
 });

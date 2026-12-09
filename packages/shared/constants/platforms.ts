@@ -268,6 +268,7 @@ export const DEFAULT_SKILL_PLATFORM_ORDER = [
   "nanoclaw",
   "qclaw",
   "qoder",
+  "qoder-cn",
   "qoderwork",
   "workbuddy",
   "workbuddy-ai",

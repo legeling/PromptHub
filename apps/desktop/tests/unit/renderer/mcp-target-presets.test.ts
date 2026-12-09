@@ -134,6 +134,22 @@ describe("mcp target presets", () => {
         platformId: "qoder",
       },
       {
+        id: "project:project_docs:qoder-cn-local",
+        target: "qoder-cn",
+        scope: "workspace",
+        label: "Docs / Qoder CN (local)",
+        path: "/workspace/docs/.qoder-cn/settings.local.json",
+        platformId: "qoder-cn",
+      },
+      {
+        id: "project:project_docs:qoder-cn",
+        target: "qoder-cn",
+        scope: "workspace",
+        label: "Docs / Qoder CN",
+        path: "/workspace/docs/.mcp.json",
+        platformId: "qoder-cn",
+      },
+      {
         id: "project:project_docs:grok",
         target: "grok",
         scope: "workspace",
