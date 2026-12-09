@@ -8,6 +8,9 @@ export const IPC_CHANNELS = {
   PROMPT_WORKSPACE_RECOVERY_OPEN_DIRECTORY: "promptWorkspaceRecovery:openDirectory",
   PROMPT_WORKSPACE_RECOVERY_RESTART: "promptWorkspaceRecovery:restart",
   PROMPT_WORKSPACE_RECOVERY_QUIT: "promptWorkspaceRecovery:quit",
+  CROSS_DEVICE_MIGRATION_DIAGNOSE: "crossDeviceMigration:diagnose",
+  CROSS_DEVICE_MIGRATION_REPAIR: "crossDeviceMigration:repair",
+  CROSS_DEVICE_MIGRATION_RESTART: "crossDeviceMigration:restart",
   NOTIFICATION_PUBLISH: "notification:publish",
   NOTIFICATION_FEEDBACK: "notification:feedback",
   // Prompt

@@ -663,6 +663,39 @@ function createWindowApiDefaults() {
       importShare: vi.fn(),
       onShareDeepLink: vi.fn(() => vi.fn()),
     },
+    crossDeviceMigration: {
+      diagnose: vi.fn().mockResolvedValue({
+        success: true,
+        diagnostic: {
+          detected: false,
+          canRepair: false,
+          summaryCode: "HEALTHY",
+          issues: [],
+          blockers: [],
+          affectedRelativePaths: [],
+          danglingReferenceCount: 0,
+          credentialCategoriesToReenter: [],
+          databaseHealthy: true,
+          databaseSchemaVersion: 1,
+          vaultPresent: false,
+          vaultReadable: true,
+        },
+      }),
+      repair: vi.fn().mockResolvedValue({
+        success: true,
+        repaired: false,
+        needsRestart: false,
+        clearedReferenceCount: 0,
+        vaultBackedUp: false,
+        vaultBackupFileName: null,
+        reboundLayoutState: false,
+        reboundAuthorityState: false,
+        resolvedIssues: [],
+        credentialCategoriesToReenter: [],
+        errorCode: "NOTHING_TO_REPAIR",
+      }),
+      restart: vi.fn().mockResolvedValue(undefined),
+    },
   } satisfies Window["api"];
 }
 

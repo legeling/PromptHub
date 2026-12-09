@@ -1,0 +1,348 @@
+import type { DeviceMasterKeyStore } from "@prompthub/core/device-keyring";
+import type { LegacySettingsEncryption } from "@prompthub/core/migrations/settings-sqlite-v1";
+import { PromptWorkspaceRecoveryRequired } from "@prompthub/core/migrations/prompt-workspace-v2";
+import { IPC_CHANNELS } from "@prompthub/shared/constants/ipc-channels";
+import type {
+  CrossDeviceMigrationDiagnosticResult,
+  CrossDeviceMigrationRepairResult,
+} from "@prompthub/shared/types/cross-device-migration";
+import { ipcMain, type IpcMainInvokeEvent } from "electron";
+
+import type { Database } from "../database";
+import {
+  appendCrossDeviceMigrationLog,
+  diagnoseDesktopCrossDeviceMigration,
+  repairDesktopCrossDeviceMigration,
+} from "./cross-device-migration-service";
+import { registerPromptWorkspaceRecoveryIPC } from "./prompt-workspace-recovery";
+
+/** 跨机目录直搬 IPC 处理器注册选项。 */
+export interface RegisterCrossDeviceMigrationIpcOptions {
+  /** 返回当前活跃数据根目录（`<userData>`）。 */
+  getRootPath: () => string;
+  /** 返回当前主窗口的 `webContents.id`（用于严格授权校验）。 */
+  windowId: () => number | undefined;
+  /** 返回当前是否处于主进程早期启动恢复模式。 */
+  isEarlyStartupRecoveryMode: () => boolean;
+  /** 返回当前主进程是否已打开数据库连接。 */
+  isDatabaseOpen: () => boolean;
+  /** 关闭主进程数据库连接。 */
+  closeDatabase: () => void;
+  /** 重新初始化并打开主进程数据库连接。 */
+  reopenDatabase: () => Database;
+  /** 数据库重开后重绑业务 IPC。 */
+  onDatabaseReopened?: (database: Database) => void;
+  /** 触发应用重启。 */
+  restart: () => void;
+  /** 可选主密钥存储覆写（供隔离单测使用）。 */
+  masterKeyStore?: DeviceMasterKeyStore;
+  /** 可选旧版 v1 `vault.enc` 解密器覆写（供隔离单测使用）。 */
+  legacyEncryption?: LegacySettingsEncryption;
+}
+
+/** 主进程启动异常兜底恢复分流配置。 */
+export interface StartupFailureRecoveryFallbackOptions {
+  /** 捕获到的主进程启动异常。 */
+  error: unknown;
+  /** 当前活跃数据根目录（`<userData>`）。 */
+  activeRoot: string;
+  /** 数据库文件路径（仅用于 Prompt 工作区冲突恢复分支）。 */
+  getDatabasePathSafe: () => string;
+  /** 关闭当前数据库连接并置空引用。 */
+  closeAndClearDatabase: () => void;
+  /** 标记激活 Prompt 工作区冲突恢复界面。 */
+  activatePromptWorkspaceRecovery: () => void;
+  /** 标记激活跨机目录直搬恢复界面。 */
+  activateCrossDeviceMigrationRecovery: () => void;
+  /** 返回 Prompt 工作区恢复模式是否激活。 */
+  isPromptWorkspaceRecoveryActive: () => boolean;
+  /** 返回主窗口 `webContents.id`。 */
+  windowId: () => number | undefined;
+  /** 打开恢复窗口。 */
+  openRecoveryWindow: () => Promise<void>;
+  /** 触发应用重启。 */
+  restart: () => void;
+  /** 退出应用。 */
+  quit: () => void;
+  /** 记录启动事件。 */
+  logEvent: (entry: { event: string; [key: string]: unknown }) => void;
+  /** 可选主密钥存储覆写（供单测使用）。 */
+  masterKeyStore?: DeviceMasterKeyStore;
+  /** 可选旧版 v1 解密器覆写（供单测使用）。 */
+  legacyEncryption?: LegacySettingsEncryption;
+}
+
+/** 启动异常兜底处理结果。 */
+export type StartupFailureFallbackOutcome =
+  | "prompt-workspace-recovery"
+  | "cross-device-migration-recovery"
+  | "fatal";
+
+/**
+ * 校验 IPC 调用来源确为主窗口顶层 frame，防止非授权窗口或子 frame 触发敏感目录自愈。
+ *
+ * @param event - Electron IPC 调用事件
+ * @param windowId - 获取主窗口 `webContents.id` 的回调
+ * @throws {Error} 当发送者不匹配主窗口或非主 frame 时抛出拒绝异常
+ */
+function assertAuthorizedMainFrame(
+  event: IpcMainInvokeEvent,
+  windowId: () => number | undefined,
+): void {
+  const expectedWindowId = windowId();
+  if (
+    expectedWindowId === undefined ||
+    event.sender.id !== expectedWindowId ||
+    event.senderFrame !== event.sender.mainFrame
+  ) {
+    throw new Error("Cross-device migration action is not available to this window");
+  }
+}
+
+/**
+ * 提取简短可读错误文本，避免向渲染层透传原始堆栈或敏感数据。
+ *
+ * @param error - 捕获到的异常
+ * @param fallback - 兜底错误消息
+ * @returns 可读错误文本
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function toSafeErrorMessage(error: unknown, fallback: string): string {
+  if (error instanceof Error && error.message.length > 0) {
+    return error.message;
+  }
+  return fallback;
+}
+
+/**
+ * 幂等注册跨机目录直搬只读诊断、受控自愈与重启 IPC 处理器。
+ * 正常启动模式（应对渲染层 `StartupErrorPage` 命中不可解 `vault.enc` 或悬空引用）
+ * 与主进程早期恢复模式（应对 `rootIdentity` 不匹配）共享同一套契约。
+ *
+ * @param options - 路径、窗口授权与数据库生命周期回调
+ * @throws {Error} 本函数不主动抛出异常
+ */
+export function registerCrossDeviceMigrationIPC(
+  options: RegisterCrossDeviceMigrationIpcOptions,
+): void {
+  ipcMain.removeHandler(IPC_CHANNELS.CROSS_DEVICE_MIGRATION_DIAGNOSE);
+  ipcMain.removeHandler(IPC_CHANNELS.CROSS_DEVICE_MIGRATION_REPAIR);
+  ipcMain.removeHandler(IPC_CHANNELS.CROSS_DEVICE_MIGRATION_RESTART);
+
+  ipcMain.handle(
+    IPC_CHANNELS.CROSS_DEVICE_MIGRATION_DIAGNOSE,
+    (event): CrossDeviceMigrationDiagnosticResult => {
+      try {
+        assertAuthorizedMainFrame(event, options.windowId);
+        const diagnostic = diagnoseDesktopCrossDeviceMigration({
+          activeRoot: options.getRootPath(),
+          masterKeyStore: options.masterKeyStore,
+          legacyEncryption: options.legacyEncryption,
+        });
+        return { success: true, diagnostic };
+      } catch (error) {
+        return {
+          success: false,
+          error: toSafeErrorMessage(
+            error,
+            "Cross-device migration diagnosis failed",
+          ),
+        };
+      }
+    },
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.CROSS_DEVICE_MIGRATION_REPAIR,
+    (event): CrossDeviceMigrationRepairResult => {
+      try {
+        assertAuthorizedMainFrame(event, options.windowId);
+        return repairDesktopCrossDeviceMigration({
+          activeRoot: options.getRootPath(),
+          earlyStartupRecoveryMode: options.isEarlyStartupRecoveryMode(),
+          isDatabaseOpen: options.isDatabaseOpen,
+          closeActiveDatabase: options.closeDatabase,
+          reopenActiveDatabase: options.reopenDatabase,
+          onDatabaseReopened: options.onDatabaseReopened,
+          masterKeyStore: options.masterKeyStore,
+          legacyEncryption: options.legacyEncryption,
+        });
+      } catch (error) {
+        return {
+          success: false,
+          repaired: false,
+          needsRestart: false,
+          clearedReferenceCount: 0,
+          vaultBackedUp: false,
+          vaultBackupFileName: null,
+          reboundLayoutState: false,
+          reboundAuthorityState: false,
+          resolvedIssues: [],
+          credentialCategoriesToReenter: [],
+          errorCode: "REPAIR_FAILED",
+          error: toSafeErrorMessage(
+            error,
+            "Cross-device migration repair failed",
+          ),
+        };
+      }
+    },
+  );
+
+  ipcMain.handle(IPC_CHANNELS.CROSS_DEVICE_MIGRATION_RESTART, (event) => {
+    assertAuthorizedMainFrame(event, options.windowId);
+    options.restart();
+  });
+}
+
+/**
+ * 统一处理主进程 `app.whenReady()` 捕获到的启动失败：
+ * 1. 若为 `PromptWorkspaceRecoveryRequired`，切入 Prompt 工作区冲突恢复界面；
+ * 2. 否则执行只读跨机目录直搬诊断，仅当确诊 `canRepair === true`（且无坏库/未来版本阻塞）时，
+ *    保持零文件修改进入受控恢复窗口等待用户显式确认；
+ * 3. 其他真正致命或坏库错误严格返回 `"fatal"`，维持原有 fail-closed 错误弹窗退出行为。
+ *
+ * @param options - 启动兜底分流参数
+ * @returns 实际命中的兜底分流结果
+ * @throws {Error} 仅当打开恢复窗口本身失败时向上抛出
+ */
+export async function handleStartupFailureWithRecoveryFallback(
+  options: StartupFailureRecoveryFallbackOptions,
+): Promise<StartupFailureFallbackOutcome> {
+  if (options.error instanceof PromptWorkspaceRecoveryRequired) {
+    options.closeAndClearDatabase();
+    options.activatePromptWorkspaceRecovery();
+    registerPromptWorkspaceRecoveryIPC({
+      rootPath: options.activeRoot,
+      databasePath: options.getDatabasePathSafe(),
+      isActive: options.isPromptWorkspaceRecoveryActive,
+      windowId: options.windowId,
+      restart: options.restart,
+      quit: options.quit,
+    });
+    options.logEvent({
+      event: "startup:prompt_workspace_recovery_required",
+      conflictCount: options.error.review.conflicts.length,
+    });
+    await options.openRecoveryWindow();
+    return "prompt-workspace-recovery";
+  }
+
+  const diagnostic = diagnoseDesktopCrossDeviceMigration({
+    activeRoot: options.activeRoot,
+    masterKeyStore: options.masterKeyStore,
+    legacyEncryption: options.legacyEncryption,
+  });
+
+  if (diagnostic.canRepair) {
+    options.closeAndClearDatabase();
+    options.activateCrossDeviceMigrationRecovery();
+    appendCrossDeviceMigrationLog(options.activeRoot, {
+      event: "startup:cross_device_migration_required",
+      issues: diagnostic.issues,
+      affectedRelativePaths: diagnostic.affectedRelativePaths,
+      danglingReferenceCount: diagnostic.danglingReferenceCount,
+      credentialCategoriesToReenter: diagnostic.credentialCategoriesToReenter,
+    });
+    await options.openRecoveryWindow();
+    return "cross-device-migration-recovery";
+  }
+
+  return "fatal";
+}
+
+/** 启动恢复模式标识。 */
+export type ActiveStartupRecoveryMode =
+  | "prompt-workspace"
+  | "cross-device-migration";
+
+/** 启动恢复控制器依赖配置。 */
+export interface StartupRecoveryControllerOptions {
+  /** 返回当前活跃数据根目录（`<userData>`）。 */
+  getRootPath: () => string;
+  /** 返回当前数据库文件路径（仅在 Prompt 工作区冲突分支读取）。 */
+  getDatabasePathSafe: () => string;
+  /** 返回当前主窗口 `webContents.id`。 */
+  windowId: () => number | undefined;
+  /** 返回当前是否已持有活跃数据库连接。 */
+  isDatabaseOpen: () => boolean;
+  /** 关闭并清空活跃数据库连接。 */
+  closeAndClearDatabase: () => void;
+  /** 重新初始化并打开数据库连接。 */
+  reopenDatabase: () => Database;
+  /** 数据库重开后重新注册绑定数据库的业务 IPC。 */
+  onDatabaseReopened: (database: Database) => void;
+  /** 打开恢复窗口。 */
+  openRecoveryWindow: () => Promise<void>;
+  /** 触发应用重启。 */
+  restart: () => void;
+  /** 退出应用。 */
+  quit: () => void;
+  /** 记录主进程启动日志事件。 */
+  logEvent: (entry: { event: string; [key: string]: unknown }) => void;
+  /** 可选主密钥存储覆写（供隔离单测使用）。 */
+  masterKeyStore?: DeviceMasterKeyStore;
+  /** 可选旧版 v1 解密器覆写（供隔离单测使用）。 */
+  legacyEncryption?: LegacySettingsEncryption;
+}
+
+/** 统一管理主进程启动期恢复状态与跨机直搬 IPC 的控制器。 */
+export interface StartupRecoveryController {
+  getActiveMode: () => ActiveStartupRecoveryMode | null;
+  registerIpc: () => void;
+  handleStartupError: (error: unknown) => Promise<StartupFailureFallbackOutcome>;
+}
+
+/**
+ * 创建统一管理 Prompt 工作区冲突恢复与跨机目录直搬自愈的启动恢复控制器。
+ *
+ * @param options - 路径、窗口、数据库与日志依赖
+ * @returns 启动恢复控制器实例
+ * @throws {Error} 本函数不主动抛出异常
+ */
+export function createStartupRecoveryController(
+  options: StartupRecoveryControllerOptions,
+): StartupRecoveryController {
+  let activeMode: ActiveStartupRecoveryMode | null = null;
+
+  return {
+    getActiveMode: () => activeMode,
+    registerIpc: () => {
+      registerCrossDeviceMigrationIPC({
+        getRootPath: options.getRootPath,
+        windowId: options.windowId,
+        isEarlyStartupRecoveryMode: () =>
+          activeMode === "cross-device-migration",
+        isDatabaseOpen: options.isDatabaseOpen,
+        closeDatabase: options.closeAndClearDatabase,
+        reopenDatabase: options.reopenDatabase,
+        onDatabaseReopened: options.onDatabaseReopened,
+        restart: options.restart,
+        masterKeyStore: options.masterKeyStore,
+        legacyEncryption: options.legacyEncryption,
+      });
+    },
+    handleStartupError: (error: unknown) =>
+      handleStartupFailureWithRecoveryFallback({
+        error,
+        activeRoot: options.getRootPath(),
+        getDatabasePathSafe: options.getDatabasePathSafe,
+        closeAndClearDatabase: options.closeAndClearDatabase,
+        activatePromptWorkspaceRecovery: () => {
+          activeMode = "prompt-workspace";
+        },
+        activateCrossDeviceMigrationRecovery: () => {
+          activeMode = "cross-device-migration";
+        },
+        isPromptWorkspaceRecoveryActive: () =>
+          activeMode === "prompt-workspace",
+        windowId: options.windowId,
+        openRecoveryWindow: options.openRecoveryWindow,
+        restart: options.restart,
+        quit: options.quit,
+        logEvent: options.logEvent,
+        masterKeyStore: options.masterKeyStore,
+        legacyEncryption: options.legacyEncryption,
+      }),
+  };
+}

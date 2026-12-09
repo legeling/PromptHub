@@ -21,6 +21,7 @@
 | 同步作用域与 URL | `packages/shared/types/causal-sync.ts`、`packages/shared/utils/generation-transfer-scope.ts`、`packages/shared/utils/self-hosted-url.ts`、`packages/core/src/renderer-persistence-policy.ts` | `generationTransferApproved`、`generationTransferTarget`、暂停状态 `paused` 与不导出字段白名单 |
 | 升级备份与恢复 | `apps/desktop/src/main/services/upgrade-backup.ts`、`apps/desktop/src/main/services/upgrade-backup-restore.ts`、`apps/desktop/src/main/services/managed-backup-retention.ts`、`apps/desktop/src/main/services/portable-snapshot-archive.ts`、`apps/desktop/src/main/services/portable-snapshot-import.ts`、`apps/desktop/src/main/services/portable-snapshot-restore.ts` | 换库前完整性与媒体引用校验、保险快照回滚、有界保留策略与 ZIP64 便携快照导入导出 |
 | 大媒体库全量备份 | `packages/core/src/zip64-constants.ts`、`packages/core/src/zip64-writer.ts`、`packages/core/src/zip64-reader.ts`、`packages/core/src/workspace-snapshot.ts`、`packages/core/src/workspace-snapshot-direct.ts`、`apps/desktop/src/main/services/workspace-snapshot-service.ts`、`apps/desktop/src/main/services/workspace-snapshot-preflight.ts`、`apps/desktop/src/main/services/workspace-snapshot-log.ts`、`apps/desktop/src/main/services/workspace-snapshot-ipc.ts` | PKWARE APPNOTE ZIP64 异步流式读写（支持 >4 GiB 归档与旧版经典 ZIP 兼容）、零媒体临时拷贝直写、`statfs` 空间预检、`includeMedia` 轻量模式、进度推送与脱敏审计日志 |
+| 跨机目录直搬自愈 | `packages/shared/types/cross-device-migration.ts`、`packages/core/src/cross-device-migration.ts`、`apps/desktop/src/main/services/cross-device-migration-service.ts`、`apps/desktop/src/main/services/cross-device-migration-ipc.ts`、`apps/desktop/src/preload/api/cross-device-migration.ts` | 只读诊断三道跨机启动卡死门槛（`rootIdentity` 路径漂移、不可解 `vault.enc`、悬空 `secretRef`/`apiKeyRef`/`usernameRef`/`passwordRef`），受控可逆备份旧 `vault.enc`、单事务清理失效引用并重绑定目录标识 |
 | 因果同步主进程 | `apps/desktop/src/main/services/causal-sync-service.ts`、`apps/desktop/src/main/webdav.ts`、`apps/desktop/src/main/s3.ts`、`apps/desktop/src/main/ipc/causal-sync.ipc.ts`、`apps/desktop/src/main/ipc/backup.ipc.ts` | 不可变远端对象与条件清单发布、WebDAV/S3 原生传输与备份 IPC |
 | 渲染层备份与同步 | `apps/desktop/src/renderer/services/backup-orchestrator.ts`、`apps/desktop/src/renderer/services/sync-backup-core.ts`、`apps/desktop/src/renderer/services/causal-sync.ts`、`apps/desktop/src/renderer/services/webdav-save-sync.ts`、`apps/desktop/src/renderer/services/self-hosted-sync.ts`、`apps/desktop/src/renderer/services/settings-snapshot.ts`、`apps/desktop/src/renderer/services/database-backup.ts` | 备份编排、增量上传、内容哈希去重、跳过（`skipped`）态静默处理与设置快照隔离 |
 
@@ -40,6 +41,7 @@
 - 导出完整 ZIP 后重绑数据库连接，防止继续编辑 Prompt 触发 `Database already closed`；若导入失败且自动安全快照也未能恢复，前端提示核对数据并提供数据设置入口。
 - **ZIP64 大媒体库直写与轻量保底契约**：工作区全量备份采用标准 ZIP64 异步流式读写（支持 >4 GiB 归档体积、>4 GiB 单文件偏移与 >65,535 条目，同时 100% 兼容 `v0.6.4` 及更早经典 ZIP 与正好 65,535 项经典归档）；已压缩媒体格式走 Store（0 级）单遍直读源盘写入目标 `.zip.tmp`（临时目录仅暂存净化后的 SQLite、快照头与外链 Skill 副本，零媒体临时拷贝），文本/DB 走 Deflate。规划期在 DB 维护锁内冻结每个直读源文件的 `size`/`mtimeMs`/`ctimeMs`/`ino`，`Zip64FileWriter.addFile` 在打开句柄后与读取结束前双重核对 `fstat`/`lstat`，检测到并发修改/替换/删除立即抛出 `SNAPSHOT_CONCURRENT_MODIFICATION` 并清理 `.zip.tmp`；导出与恢复严格共享 `PORTABLE_SNAPSHOT_MAX_ENTRIES`（含 `portable-manifest.json`）与 `PORTABLE_SNAPSHOT_MAX_MANIFEST_BYTES`（16 MiB）契约上限；Core 解包 API（`extractZip64Sync`/`extractZip64Archive`）对目标目录执行独占创建（已存在即抛 `EEXIST` 且绝不误删既有内容），读端解析中央目录前先按 `maxEntries` 提前止损、校验精确消费 `cdSize`、目录项计入边界护栏并交叉核对 LFH/CD 关键元数据。
 - **空间预检、轻量模式与可观测性**：导出前先统计待导出体量（含外链 Skill 副本估算）并以 `fs.promises.statfs` 预检目标盘与缓存盘可用空间，恢复前同步预检活动工作区盘与缓存解压盘（同盘合并、异盘分算），不足时立即 fail-closed 返回 `INSUFFICIENT_DISK_SPACE` / `Insufficient space` 与差值建议；支持 `includeMedia: false`（跳过 `data/assets/{images,videos,objects}` 与 `data/generations/assets`）导出与恢复且不误报缺图；导出阶段与字节进度通过 `data:workspaceSnapshot:progress` 推送至渲染进程，同时向 `<userData>/logs/workspace-snapshot.jsonl` 写入脱敏日志（`backup.failed` 仅持久化白名单安全字段与脱敏帧，所有结构化对象按敏感键名递归遮盖，严禁原始堆栈或凭据落盘）。
+- **跨机目录直搬诊断与受控自愈契约**：用户手动复制数据目录至新设备/新路径时，默认保持 fail-closed 绝不静默删改文件。`diagnoseCrossDeviceMigration` 以只读方式识别三道启动卡死门槛（`data/.layout-state.json` / `data/.authority-state.json` 的 `rootIdentity` 不匹配、不可被当前设备解密的 v1/v2 `secrets/vault.enc`、以及 SQLite `settings` 表残留悬空 `secretRef`/`apiKeyRef`/`usernameRef`/`passwordRef`），仅输出脱敏故障码、失效引用计数、相对路径摘要与需重填凭据类别。用户显式经 `crossDeviceMigration:repair`（仅授权主窗口 `mainFrame`）触发 `repairCrossDeviceMigration` 后，须先通过客户端锁检查、SQLite `integrity_check` + `foreign_key_check` 与 schema 版本上限护栏（真坏库、未来 schema 版本、符号链接逃逸或并发占用一律拒绝）；通过后将不可解 `vault.enc` 原子改名为同目录 `vault.enc.unreadable-<timestamp>.bak` 保留证据并初始化空白 v2 本机凭据库，在单个 SQLite 事务内精准清除失效凭据引用（严格保留全部 Prompt、版本历史、媒体、Skill、规则、MCP 与非密钥配置；若事务失败自动回滚恢复旧 `vault.enc`），复核完整性后重绑定 `.layout-state.json` 与 `.authority-state.json` 的 `rootIdentity`，并向 `<userData>/logs/startup.log` 写入脱敏诊断与修复摘要。
 
 ### 3.3 增量备份、目的地确认与并发保护
 
@@ -62,16 +64,18 @@
 ```bash
 pnpm typecheck && pnpm typecheck:tests
 
-# Core 文件发布、ZIP64 流式归档与因果同步测试
+# Core 文件发布、ZIP64 流式归档、跨机直搬自愈与因果同步测试
 pnpm --dir packages/core exec vitest run \
   tests/canonical-entry-publication.test.ts \
   tests/causal-sync.test.ts \
+  tests/cross-device-migration.test.ts \
   tests/zip64-streaming.test.ts \
   tests/workspace-snapshot.test.ts
 
-# Desktop 升级恢复、大媒体库 ZIP64 备份、历史夹具与同步/备份测试
+# Desktop 升级恢复、跨机直搬自愈、大媒体库 ZIP64 备份、历史夹具与同步/备份测试
 pnpm --dir apps/desktop exec vitest run \
   tests/unit/main/upgrade-backup-restore.test.ts \
+  tests/unit/main/cross-device-migration.test.ts \
   tests/unit/main/workspace-snapshot-large-backup.test.ts \
   tests/unit/main/workspace-snapshot-ipc.test.ts \
   tests/unit/main/portable-snapshot-archive.test.ts \

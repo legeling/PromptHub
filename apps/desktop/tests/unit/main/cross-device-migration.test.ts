@@ -1,0 +1,432 @@
+/**
+ * @vitest-environment node
+ */
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import {
+  writeCanonicalStorageAuthority,
+  writeRuntimeLayoutState,
+} from "@prompthub/core";
+import type { DeviceMasterKeyStore } from "@prompthub/core/device-keyring";
+import { CoreSettingsStore } from "@prompthub/core/settings-store";
+import { migrateWorkspaceData } from "@prompthub/core/workspace-data-migrations";
+import { closeDatabase, initDatabase, PromptDB } from "@prompthub/db";
+import { IPC_CHANNELS } from "@prompthub/shared/constants/ipc-channels";
+import type {
+  CrossDeviceMigrationDiagnosticResult,
+  CrossDeviceMigrationRepairResult,
+} from "@prompthub/shared/types/cross-device-migration";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+const ipcHandlers = new Map<
+  string,
+  (event: unknown, ...args: unknown[]) => unknown
+>();
+
+vi.mock("electron", () => ({
+  app: {
+    getVersion: () => "0.6.5-beta.1",
+  },
+  ipcMain: {
+    handle: vi.fn(
+      (channel: string, handler: (event: unknown, ...args: unknown[]) => unknown) => {
+        ipcHandlers.set(channel, handler);
+      },
+    ),
+    removeHandler: vi.fn((channel: string) => {
+      ipcHandlers.delete(channel);
+    }),
+  },
+  safeStorage: {
+    isEncryptionAvailable: () => false,
+    encryptString: () => Buffer.alloc(0),
+    decryptString: () => "",
+  },
+}));
+
+import {
+  configureRuntimePaths,
+  getDatabasePath,
+  resetRuntimePaths,
+} from "../../../src/main/runtime-paths";
+import { initDatabase as initDesktopDatabase } from "../../../src/main/database";
+import {
+  createStartupRecoveryController,
+  registerCrossDeviceMigrationIPC,
+} from "../../../src/main/services/cross-device-migration-ipc";
+import {
+  diagnoseDesktopCrossDeviceMigration,
+  repairDesktopCrossDeviceMigration,
+} from "../../../src/main/services/cross-device-migration-service";
+
+const AUTHORIZED_WINDOW_ID = 42;
+const UNAUTHORIZED_WINDOW_ID = 99;
+const SAMPLE_CONSISTENCY_ID = "b".repeat(64);
+const SAMPLE_IMAGE_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 9, 8, 7, 6]);
+const SECRET_API_KEY = "sk-desktop-cross-device-fixture-7788";
+
+/**
+ * 构造隔离内存主密钥存储，模拟跨设备 OS 钥匙串。
+ *
+ * @returns 内存实现的 `DeviceMasterKeyStore`
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function createMemoryKeyStore(): DeviceMasterKeyStore {
+  const keys = new Map<string, Buffer>();
+  return {
+    read(keyId) {
+      const value = keys.get(keyId);
+      if (!value) {
+        return null;
+      }
+      return Buffer.from(value);
+    },
+    write(keyId, key) {
+      keys.set(keyId, Buffer.from(key));
+    },
+  };
+}
+
+/**
+ * 构造已模拟跨机直搬（同时触发 3 道门槛）的桌面端隔离工作区夹具。
+ *
+ * @param roots - 用于 afterEach 统一清理的根目录集合
+ * @returns 新设备路径、新设备空白钥匙串与源机器路径
+ * @throws {Error} 夹具初始化失败时抛出异常
+ */
+function createMigratedDesktopFixture(roots: string[]): {
+  parentDir: string;
+  sourceRoot: string;
+  targetRoot: string;
+  targetKeyStore: DeviceMasterKeyStore;
+} {
+  const parentDir = fs.mkdtempSync(path.join(os.tmpdir(), "ph-desktop-mig-"));
+  roots.push(parentDir);
+
+  const sourceRoot = path.join(parentDir, "old-pc-appdata");
+  const targetRoot = path.join(parentDir, "new-pc-appdata");
+  fs.mkdirSync(path.join(sourceRoot, "data", "assets", "images"), {
+    recursive: true,
+  });
+  writeRuntimeLayoutState(sourceRoot);
+
+  const db = initDatabase(path.join(sourceRoot, "data", "prompthub.db"));
+  // 与真实 v0.6.4 桌面工作区一致，先完成数据库工作区迁移再发布权威标记。
+  migrateWorkspaceData(db, sourceRoot, path.join(sourceRoot, "data", "skills"));
+  const promptDb = new PromptDB(db);
+  promptDb.insertPromptDirect({
+    id: "desktop-prompt-1",
+    title: "桌面端跨机保留提示词",
+    userPrompt: "Survive directory copy across machines",
+    variables: [],
+    tags: ["desktop"],
+    images: ["cover.png"],
+    videos: [],
+    isFavorite: false,
+    isPinned: true,
+    version: 1,
+    currentVersion: 1,
+    usageCount: 2,
+    createdAt: "2026-12-09T00:00:00.000Z",
+    updatedAt: "2026-12-09T00:00:00.000Z",
+  });
+
+  const sourceKeyStore = createMemoryKeyStore();
+  const settingsStore = new CoreSettingsStore({
+    database: db,
+    rootPath: sourceRoot,
+    masterKeyStore: sourceKeyStore,
+  });
+  settingsStore.replaceRendererSettings({
+    themeMode: "dark",
+    aiApiKey: SECRET_API_KEY,
+    aiProviders: [
+      {
+        id: "provider-a",
+        name: "Provider A",
+        baseUrl: "https://example.invalid/v1",
+        apiKey: SECRET_API_KEY,
+      },
+    ],
+  });
+  closeDatabase();
+
+  writeCanonicalStorageAuthority(sourceRoot, {
+    consistencyId: SAMPLE_CONSISTENCY_ID,
+    operationId: "op-old-pc",
+  });
+
+  fs.writeFileSync(
+    path.join(sourceRoot, "data", "assets", "images", "cover.png"),
+    SAMPLE_IMAGE_BYTES,
+  );
+  fs.cpSync(sourceRoot, targetRoot, { recursive: true });
+
+  return {
+    parentDir,
+    sourceRoot,
+    targetRoot,
+    targetKeyStore: createMemoryKeyStore(),
+  };
+}
+
+/**
+ * 构造模拟主窗口 IPC 事件对象。
+ *
+ * @param senderId - 发送方窗口 ID
+ * @param isMainFrame - 是否为主 frame
+ * @returns 供 IPC handler 使用的事件对象
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function createMockIpcEvent(senderId: number, isMainFrame = true): unknown {
+  const mainFrame = { routingId: 1 };
+  let senderFrame = mainFrame;
+  if (!isMainFrame) {
+    senderFrame = { routingId: 2 };
+  }
+  return {
+    sender: {
+      id: senderId,
+      mainFrame,
+    },
+    senderFrame,
+  };
+}
+
+describe("desktop cross-device migration service and IPC (BACKLOG-20 Slice 2A)", () => {
+  const roots: string[] = [];
+
+  afterEach(() => {
+    closeDatabase();
+    resetRuntimePaths();
+    ipcHandlers.clear();
+    for (const root of roots.splice(0)) {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("enforces main-window authorization, repairs all 3 migration gates via IPC, logs scrubbed audit entries, and boots cleanly afterwards", async () => {
+    const fixture = createMigratedDesktopFixture(roots);
+    configureRuntimePaths({ userDataPath: fixture.targetRoot });
+
+    const restartSpy = vi.fn();
+    const openRecoveryWindowSpy = vi.fn(async () => undefined);
+    const controller = createStartupRecoveryController({
+      getRootPath: () => fixture.targetRoot,
+      getDatabasePathSafe: () => path.join(fixture.targetRoot, "data", "prompthub.db"),
+      windowId: () => AUTHORIZED_WINDOW_ID,
+      isDatabaseOpen: () => false,
+      closeAndClearDatabase: () => closeDatabase(),
+      reopenDatabase: () => initDesktopDatabase(),
+      onDatabaseReopened: () => undefined,
+      openRecoveryWindow: openRecoveryWindowSpy,
+      restart: restartSpy,
+      quit: () => undefined,
+      logEvent: () => undefined,
+      masterKeyStore: fixture.targetKeyStore,
+    });
+
+    controller.registerIpc();
+
+    // 1. 主进程早期启动因 rootIdentity 不匹配失败 -> 自动进入跨机恢复模式而非直接退出，且零静默改文件
+    const outcome = await controller.handleStartupError(
+      new Error("PromptHub storage layout root identity mismatch"),
+    );
+    expect(outcome).toBe("cross-device-migration-recovery");
+    expect(controller.getActiveMode()).toBe("cross-device-migration");
+    expect(openRecoveryWindowSpy).toHaveBeenCalledTimes(1);
+
+    const diagnoseHandler = ipcHandlers.get(
+      IPC_CHANNELS.CROSS_DEVICE_MIGRATION_DIAGNOSE,
+    );
+    const repairHandler = ipcHandlers.get(
+      IPC_CHANNELS.CROSS_DEVICE_MIGRATION_REPAIR,
+    );
+    const restartHandler = ipcHandlers.get(
+      IPC_CHANNELS.CROSS_DEVICE_MIGRATION_RESTART,
+    );
+    expect(diagnoseHandler).toBeDefined();
+    expect(repairHandler).toBeDefined();
+    expect(restartHandler).toBeDefined();
+
+    // 2. 非授权窗口或子 frame 调用必须被拒绝
+    const unauthorizedResult = diagnoseHandler?.(
+      createMockIpcEvent(UNAUTHORIZED_WINDOW_ID, true),
+    ) as CrossDeviceMigrationDiagnosticResult;
+    expect(unauthorizedResult.success).toBe(false);
+
+    const subframeResult = repairHandler?.(
+      createMockIpcEvent(AUTHORIZED_WINDOW_ID, false),
+    ) as CrossDeviceMigrationRepairResult;
+    expect(subframeResult.success).toBe(false);
+
+    // 3. 主窗口调用诊断与一键受控自愈
+    const diagResult = diagnoseHandler?.(
+      createMockIpcEvent(AUTHORIZED_WINDOW_ID, true),
+    ) as CrossDeviceMigrationDiagnosticResult;
+    expect(diagResult.success).toBe(true);
+    if (!diagResult.success) {
+      throw new Error("Expected successful diagnosis");
+    }
+    expect(diagResult.diagnostic.canRepair).toBe(true);
+    expect(diagResult.diagnostic.issues).toEqual([
+      "LAYOUT_ROOT_IDENTITY_MISMATCH",
+      "AUTHORITY_ROOT_IDENTITY_MISMATCH",
+      "VAULT_UNREADABLE",
+      "DANGLING_SECRET_REFERENCES",
+    ]);
+
+    const repairResult = repairHandler?.(
+      createMockIpcEvent(AUTHORIZED_WINDOW_ID, true),
+    ) as CrossDeviceMigrationRepairResult;
+    expect(repairResult.success).toBe(true);
+    expect(repairResult.repaired).toBe(true);
+    expect(repairResult.needsRestart).toBe(true);
+    expect(repairResult.vaultBackedUp).toBe(true);
+    expect(repairResult.vaultBackupFileName).toMatch(
+      /^vault\.enc\.unreadable-\d{8}T\d{6}Z(?:-[a-f0-9]{8})?\.bak$/u,
+    );
+    expect(repairResult.clearedReferenceCount).toBe(2);
+    expect(repairResult.reboundLayoutState).toBe(true);
+    expect(repairResult.reboundAuthorityState).toBe(true);
+    expect(repairResult.credentialCategoriesToReenter).toEqual([
+      "ai_provider_keys",
+    ]);
+
+    // 4. 验证脱敏日志写入 <activeRoot>/logs/startup.log 且绝不含本机路径与凭据明文
+    const startupLogPath = path.join(fixture.targetRoot, "logs", "startup.log");
+    const logText = fs.readFileSync(startupLogPath, "utf8");
+    expect(logText).toContain("startup:cross_device_migration_diagnosed");
+    expect(logText).toContain("startup:cross_device_migration_required");
+    expect(logText).toContain("startup:cross_device_migration_repair");
+    expect(logText).not.toContain(fixture.targetRoot);
+    expect(logText).not.toContain(fixture.sourceRoot);
+    expect(logText).not.toContain(SECRET_API_KEY);
+
+    // 5. 触发重启 IPC 后，模拟新一次完整桌面启动：initDesktopDatabase + CoreSettingsStore 全部正常通过
+    restartHandler?.(createMockIpcEvent(AUTHORIZED_WINDOW_ID, true));
+    expect(restartSpy).toHaveBeenCalledTimes(1);
+
+    const bootedDb = initDesktopDatabase();
+    expect(getDatabasePath()).toBe(
+      path.join(fixture.targetRoot, "data", "prompthub.db"),
+    );
+    expect(new PromptDB(bootedDb).getById("desktop-prompt-1")?.title).toBe(
+      "桌面端跨机保留提示词",
+    );
+    const settingsAfterBoot = new CoreSettingsStore({
+      database: bootedDb,
+      rootPath: fixture.targetRoot,
+      masterKeyStore: fixture.targetKeyStore,
+    }).read();
+    expect(settingsAfterBoot.themeMode).toBe("dark");
+    expect(settingsAfterBoot.aiApiKey).toBeUndefined();
+    expect(settingsAfterBoot.aiProviders).toEqual([
+      {
+        id: "provider-a",
+        name: "Provider A",
+        baseUrl: "https://example.invalid/v1",
+      },
+    ]);
+    expect(
+      fs.readFileSync(
+        path.join(fixture.targetRoot, "data", "assets", "images", "cover.png"),
+      ),
+    ).toEqual(SAMPLE_IMAGE_BYTES);
+  });
+
+  it("refuses cross-device fallback and returns fatal when the database itself is genuinely corrupt", async () => {
+    const fixture = createMigratedDesktopFixture(roots);
+    const corruptDbPath = path.join(fixture.targetRoot, "data", "prompthub.db");
+    fs.writeFileSync(corruptDbPath, crypto.randomBytes(4096));
+
+    const openRecoveryWindowSpy = vi.fn(async () => undefined);
+    const controller = createStartupRecoveryController({
+      getRootPath: () => fixture.targetRoot,
+      getDatabasePathSafe: () => corruptDbPath,
+      windowId: () => AUTHORIZED_WINDOW_ID,
+      isDatabaseOpen: () => false,
+      closeAndClearDatabase: () => closeDatabase(),
+      reopenDatabase: () => initDesktopDatabase(),
+      onDatabaseReopened: () => undefined,
+      openRecoveryWindow: openRecoveryWindowSpy,
+      restart: () => undefined,
+      quit: () => undefined,
+      logEvent: () => undefined,
+      masterKeyStore: fixture.targetKeyStore,
+    });
+
+    const outcome = await controller.handleStartupError(
+      new Error("SQLITE_NOTADB: file is not a database"),
+    );
+    expect(outcome).toBe("fatal");
+    expect(controller.getActiveMode()).toBeNull();
+    expect(openRecoveryWindowSpy).not.toHaveBeenCalled();
+
+    const diag = diagnoseDesktopCrossDeviceMigration({
+      activeRoot: fixture.targetRoot,
+      masterKeyStore: fixture.targetKeyStore,
+    });
+    expect(diag.canRepair).toBe(false);
+    expect(diag.blockers).toContain("DATABASE_CORRUPT");
+
+    const repair = repairDesktopCrossDeviceMigration({
+      activeRoot: fixture.targetRoot,
+      earlyStartupRecoveryMode: true,
+      masterKeyStore: fixture.targetKeyStore,
+    });
+    expect(repair.success).toBe(false);
+    expect(repair.errorCode).toBe("DATABASE_CORRUPT");
+  });
+
+  it("safely closes and reopens active database when repairing during normal-mode StartupErrorPage flow", () => {
+    const fixture = createMigratedDesktopFixture(roots);
+    // 先把 rootIdentity 设为匹配，仅保留不可解 vault.enc + 悬空引用（模拟门槛 2/3 在渲染页触发）
+    writeRuntimeLayoutState(fixture.targetRoot);
+    writeCanonicalStorageAuthority(fixture.targetRoot, {
+      consistencyId: SAMPLE_CONSISTENCY_ID,
+      operationId: "op-already-rebound",
+    });
+    configureRuntimePaths({ userDataPath: fixture.targetRoot });
+
+    const openedDb = initDesktopDatabase();
+    let databaseOpen = openedDb !== null;
+    const reopenedSpy = vi.fn();
+
+    registerCrossDeviceMigrationIPC({
+      getRootPath: () => fixture.targetRoot,
+      windowId: () => AUTHORIZED_WINDOW_ID,
+      isEarlyStartupRecoveryMode: () => false,
+      isDatabaseOpen: () => databaseOpen,
+      closeDatabase: () => {
+        closeDatabase();
+        databaseOpen = false;
+      },
+      reopenDatabase: () => {
+        const nextDb = initDesktopDatabase();
+        databaseOpen = true;
+        return nextDb;
+      },
+      onDatabaseReopened: reopenedSpy,
+      restart: () => undefined,
+      masterKeyStore: fixture.targetKeyStore,
+    });
+
+    const repairHandler = ipcHandlers.get(
+      IPC_CHANNELS.CROSS_DEVICE_MIGRATION_REPAIR,
+    );
+    const result = repairHandler?.(
+      createMockIpcEvent(AUTHORIZED_WINDOW_ID, true),
+    ) as CrossDeviceMigrationRepairResult;
+
+    expect(result.success).toBe(true);
+    expect(result.repaired).toBe(true);
+    expect(result.vaultBackedUp).toBe(true);
+    expect(result.clearedReferenceCount).toBe(2);
+    expect(reopenedSpy).toHaveBeenCalledTimes(1);
+    expect(databaseOpen).toBe(true);
+  });
+});

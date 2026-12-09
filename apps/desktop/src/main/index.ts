@@ -91,8 +91,7 @@ import { runManagedBackupRetentionAtStartup } from "./services/managed-backup-re
 import * as packagedStartupSmokeProfile from "./testing/release-smoke-profile";
 import { performJournaledDatabaseRecovery } from "./services/journaled-database-recovery";
 import { registerPortableSnapshotIPC } from "./services/portable-snapshot-ipc";
-import { registerPromptWorkspaceRecoveryIPC } from "./services/prompt-workspace-recovery";
-import { PromptWorkspaceRecoveryRequired } from "@prompthub/core/migrations/prompt-workspace-v2";
+import { createStartupRecoveryController } from "./services/cross-device-migration-ipc";
 import {
   inspectStorageDatabase,
   verifyDataRootDatabase,
@@ -385,7 +384,25 @@ if (!gotTheLock) {
 }
 
 let disposeWindowState: (() => void) | undefined;
-let promptWorkspaceRecoveryActive = false;
+const startupRecovery = createStartupRecoveryController({
+  getRootPath: () => app.getPath("userData"),
+  getDatabasePathSafe: () => getDatabasePath(),
+  windowId: () => mainWindow?.webContents.id,
+  isDatabaseOpen: () => appDb !== null,
+  closeAndClearDatabase: () => {
+    closeDatabase();
+    appDb = null;
+  },
+  reopenDatabase: () => initDatabase(),
+  onDatabaseReopened: (nextDb) => registerDatabaseBoundIpc(nextDb),
+  openRecoveryWindow: createWindow,
+  restart: scheduleAppRelaunch,
+  quit: () => {
+    isQuitting = true;
+    app.quit();
+  },
+  logEvent: logStartupEvent,
+});
 
 async function createWindow() {
   // Ensure single window
@@ -414,38 +431,41 @@ async function createWindow() {
       .filter((display) => display.id !== primaryDisplay.id)
       .map((display) => display.workArea),
   ]);
-  mainWindow = new BrowserWindow({
-    ...windowState.bounds,
-    minWidth: Math.min(800, windowState.bounds.width),
-    minHeight: Math.min(600, windowState.bounds.height),
-    webPreferences: {
-      preload: path.join(__dirname, "../preload/index.js"),
-      nodeIntegration: false,
-      contextIsolation: true,
-      sandbox: true,
-    },
-    // Use frameless window on Windows, native title bar on macOS
-    // Windows 使用无边框窗口，macOS 使用原生标题栏
-    frame: promptWorkspaceRecoveryActive || !isWin,
-    titleBarStyle: isMac && !promptWorkspaceRecoveryActive ? "hiddenInset" : "default",
-    trafficLightPosition: isMac ? { x: 14, y: 22 } : undefined,
-    // Dark background for Windows title bar
-    // Windows 深色标题栏
-    backgroundColor: "#1a1d23",
-    icon: windowIconPath,
-    // Don't show immediately - wait for ready-to-show to check minimizeOnLaunch setting
-    // 不立即显示 - 等待 ready-to-show 事件检查 minimizeOnLaunch 设置
-    show: false,
-  });
-
-  disposeWindowState = bindWindowState(mainWindow, () => appDb, windowState);
-
-  // Handle window ready-to-show: check if we should minimize on launch
-  mainWindow.once("ready-to-show", () => {
-    if (promptWorkspaceRecoveryActive) {
-      mainWindow?.show();
-      return;
+    const startupRecoveryMode = startupRecovery.getActiveMode();
+    const isStartupRecovery = startupRecoveryMode !== null;
+    let titleBarStyle: "hiddenInset" | "default" = "default";
+    if (isMac && !isStartupRecovery) {
+      titleBarStyle = "hiddenInset";
     }
+    let trafficLightPosition: { x: number; y: number } | undefined;
+    if (isMac) {
+      trafficLightPosition = { x: 14, y: 22 };
+    }
+    mainWindow = new BrowserWindow({
+      ...windowState.bounds,
+      minWidth: Math.min(800, windowState.bounds.width),
+      minHeight: Math.min(600, windowState.bounds.height),
+      webPreferences: {
+        preload: path.join(__dirname, "../preload/index.js"),
+        nodeIntegration: false,
+        contextIsolation: true,
+        sandbox: true,
+      },
+      frame: isStartupRecovery || !isWin,
+      titleBarStyle,
+      trafficLightPosition,
+      backgroundColor: "#1a1d23",
+      icon: windowIconPath,
+      show: false,
+    });
+
+    disposeWindowState = bindWindowState(mainWindow, () => appDb, windowState);
+
+    mainWindow.once("ready-to-show", () => {
+      if (startupRecovery.getActiveMode() !== null) {
+        mainWindow?.show();
+        return;
+      }
     // OS-level signals that the app was auto-launched hidden:
     //   - Windows: the registered Run entry passes `--hidden`
     //   - macOS:   `wasOpenedAsHidden` reflects the `openAsHidden` flag
@@ -518,7 +538,9 @@ async function createWindow() {
     console.log("Loading dev server:", devServerUrl);
     try {
       const rendererUrl = new URL(devServerUrl);
-      if (promptWorkspaceRecoveryActive) rendererUrl.searchParams.set("startupRecovery", "prompt-workspace");
+      if (startupRecoveryMode !== null) {
+        rendererUrl.searchParams.set("startupRecovery", startupRecoveryMode);
+      }
       await mainWindow.loadURL(rendererUrl.toString());
       if (shouldOpenStartupDevTools({ isDev, isE2E })) {
         mainWindow.webContents.openDevTools();
@@ -527,9 +549,14 @@ async function createWindow() {
       console.error("Failed to load dev server:", error);
     }
   } else {
-    await mainWindow.loadFile(path.join(__dirname, "../renderer/index.html"), {
-      ...(promptWorkspaceRecoveryActive ? { query: { startupRecovery: "prompt-workspace" } } : {}),
-    });
+    const loadFileOptions: Electron.LoadFileOptions = {};
+    if (startupRecoveryMode !== null) {
+      loadFileOptions.query = { startupRecovery: startupRecoveryMode };
+    }
+    await mainWindow.loadFile(
+      path.join(__dirname, "../renderer/index.html"),
+      loadFileOptions,
+    );
     // Handle DevTools shortcuts in production
     // 生产环境处理开发者工具快捷键
     mainWindow.webContents.on("before-input-event", (event, input) => {
@@ -561,7 +588,7 @@ async function createWindow() {
   // 关闭行为：根据设置决定是最小化到托盘还是关闭
   mainWindow.on("close", (event) => {
     if (isQuitting) return;
-    if (promptWorkspaceRecoveryActive) {
+    if (startupRecovery.getActiveMode() !== null) {
       isQuitting = true;
       app.quit();
       return;
@@ -1165,61 +1192,47 @@ app.whenReady().then(async () => {
     // Register updater IPC as early as possible so renderer calls do not depend on
     // later startup work (DB bootstrap, workspace sync, window creation) completing.
     registerUpdaterIPC();
+    startupRecovery.registerIpc();
 
-    // Register local-image protocol
-    // 注册 local-image 协议
-    session.defaultSession.protocol.registerFileProtocol(
-      "local-image",
-      (request, callback) => {
-        const imagePath = resolveLocalMediaProtocolPath(
-          request.url,
-          "local-image",
-          getImagesDir(),
-        );
-        if (imagePath) {
-          callback({ path: imagePath });
-          return;
-        }
-        console.warn("Blocked local-image protocol path:", request.url);
-        callback({ path: "" });
+    const localMediaProtocols: Array<{
+      scheme: "local-image" | "local-generation-image" | "local-video";
+      getRootDir: () => string;
+      blockedLog: string;
+    }> = [
+      {
+        scheme: "local-image",
+        getRootDir: getImagesDir,
+        blockedLog: "Blocked local-image protocol path:",
       },
-    );
-
-    session.defaultSession.protocol.registerFileProtocol(
-      "local-generation-image",
-      (request, callback) => {
-        const imagePath = resolveLocalMediaProtocolPath(
-          request.url,
-          "local-generation-image",
-          getGeneratedImagesDir(),
-        );
-        if (imagePath) {
-          callback({ path: imagePath });
-          return;
-        }
-        console.warn("Blocked local generation image path:", request.url);
-        callback({ path: "" });
+      {
+        scheme: "local-generation-image",
+        getRootDir: getGeneratedImagesDir,
+        blockedLog: "Blocked local generation image path:",
       },
-    );
-
-    // Register local-video protocol
-    // 注册 local-video 协议
-    session.defaultSession.protocol.registerFileProtocol(
-      "local-video",
-      (request, callback) => {
-        const videoPath = resolveLocalMediaProtocolPath(
-          request.url,
-          "local-video",
-          getVideosDir(),
-        );
-        if (videoPath) {
-          callback({ path: videoPath });
-          return;
-        }
-        console.warn("Blocked local-video protocol path:", request.url);
-        callback({ path: "" });
+      {
+        scheme: "local-video",
+        getRootDir: getVideosDir,
+        blockedLog: "Blocked local-video protocol path:",
       },
-    );
+    ];
+    for (const entry of localMediaProtocols) {
+      session.defaultSession.protocol.registerFileProtocol(
+        entry.scheme,
+        (request, callback) => {
+          const mediaPath = resolveLocalMediaProtocolPath(
+            request.url,
+            entry.scheme,
+            entry.getRootDir(),
+          );
+          if (mediaPath) {
+            callback({ path: mediaPath });
+            return;
+          }
+          console.warn(entry.blockedLog, request.url);
+          callback({ path: "" });
+        },
+      );
+    }
 
     try {
       const restoreRecovery = await recoverJournaledStorageRestore({
@@ -1447,19 +1460,8 @@ app.whenReady().then(async () => {
       await createWindow();
     });
   } catch (error) {
-    if (error instanceof PromptWorkspaceRecoveryRequired) {
-      closeDatabase();
-      appDb = null;
-      promptWorkspaceRecoveryActive = true;
-      registerPromptWorkspaceRecoveryIPC({
-        rootPath: getUserDataPath(), databasePath: getDatabasePath(),
-        isActive: () => promptWorkspaceRecoveryActive,
-        windowId: () => mainWindow?.webContents.id,
-        restart: scheduleAppRelaunch,
-        quit: () => { isQuitting = true; app.quit(); },
-      });
-      logStartupEvent({ event: "startup:prompt_workspace_recovery_required", conflictCount: error.review.conflicts.length });
-      await createWindow();
+    const recoveryOutcome = await startupRecovery.handleStartupError(error);
+    if (recoveryOutcome !== "fatal") {
       return;
     }
     console.error("Failed to initialize app:", error);

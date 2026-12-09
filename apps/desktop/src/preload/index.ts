@@ -28,6 +28,7 @@ import { pluginApi } from "./api/plugin";
 import { promptApi } from "./api/prompt";
 import { marketApi, promptStoreApi } from "./api/prompt-store";
 import { communityShareApi } from "./api/community-share";
+import { crossDeviceMigrationApi } from "./api/cross-device-migration";
 import { promptWorkspaceRecoveryApi } from "./api/prompt-workspace-recovery";
 import { rulesApi } from "./api/rules";
 import { settingsApi } from "./api/settings";
@@ -116,6 +117,7 @@ const api = {
   promptStore: promptStoreApi,
   market: marketApi,
   communityShare: communityShareApi,
+  crossDeviceMigration: crossDeviceMigrationApi,
   promptWorkspaceRecovery: promptWorkspaceRecoveryApi,
   agent: agentApi,
 
