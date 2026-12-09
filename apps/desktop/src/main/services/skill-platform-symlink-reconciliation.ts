@@ -201,13 +201,45 @@ async function materializeManagedSymlinkToCopy(input: {
   }
 }
 
+/**
+ * 对共享同一 `skillsDir` 的多个平台（例如 Antigravity 与 Antigravity CLI 共享 `~/.gemini/config/skills`）
+ * 执行去重，避免重复巡检双计；若共享方中任一平台声明为 `copy-only`，则保留更严格的 `copy-only` 策略。
+ *
+ * @param platforms - 原始平台列表
+ * @returns 按规范化 `skillsDir` 去重后的平台巡检条目
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function deduplicatePlatformsBySkillsDir(
+  platforms: readonly ManagedSkillSymlinkPlatform[],
+): Array<{ platform: ManagedSkillSymlinkPlatform; copyOnly: boolean }> {
+  const byDir = new Map<
+    string,
+    { platform: ManagedSkillSymlinkPlatform; copyOnly: boolean }
+  >();
+  for (const platform of platforms) {
+    let dirKey = path.resolve(platform.skillsDir);
+    if (process.platform === "win32" || process.platform === "darwin") {
+      dirKey = dirKey.toLowerCase();
+    }
+    const copyOnly = isCopyOnlyPlatform(platform);
+    const existing = byDir.get(dirKey);
+    if (!existing) {
+      byDir.set(dirKey, { platform, copyOnly });
+    } else if (copyOnly && !existing.copyOnly) {
+      existing.copyOnly = true;
+    }
+  }
+  return Array.from(byDir.values());
+}
+
 export async function reconcileManagedSkillSymlinks(
   options: ReconcileManagedSkillSymlinksOptions,
 ): Promise<ManagedSkillSymlinkReconciliationResult> {
   const result = emptyResult();
   const skillsById = new Map(options.skills.map((skill) => [skill.id, skill]));
-  for (const platform of options.platforms) {
-    const copyOnly = isCopyOnlyPlatform(platform);
+  for (const { platform, copyOnly } of deduplicatePlatformsBySkillsDir(
+    options.platforms,
+  )) {
     const activations = await readBoundedActivationState(
       platform.skillsDir,
       options.openActivationFile ?? fs.open,

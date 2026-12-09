@@ -75,6 +75,102 @@ export {
 } from "./rules-workspace-support";
 
 const MAX_ROOT_ACTIVITY_SCAN_DEPTH = 3;
+const ANTIGRAVITY_GLOBAL_RULE_ID: KnownRuleFileId = "antigravity-global";
+
+/**
+ * 判断错误对象是否为文件不存在（`ENOENT`）。
+ *
+ * @param error - 捕获到的异常对象
+ * @returns 是否为 `ENOENT`
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function isNotFoundFsError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    (error as { code?: unknown }).code === "ENOENT"
+  );
+}
+
+/**
+ * 校验单个路径节点不存在或不是符号链接且节点类型符合预期（fail-closed）。
+ *
+ * @param candidatePath - 待校验绝对路径
+ * @param expectedKind - 期望节点类型（`"file"` 或 `"directory"`）
+ * @throws {Error} 节点为符号链接或类型不符时抛出异常
+ */
+function assertRuleNodeNotSymlink(
+  candidatePath: string,
+  expectedKind: "file" | "directory",
+): void {
+  let stat: fs.Stats;
+  try {
+    stat = fs.lstatSync(candidatePath);
+  } catch (error) {
+    if (isNotFoundFsError(error)) {
+      return;
+    }
+    throw error;
+  }
+
+  if (stat.isSymbolicLink()) {
+    throw new Error(
+      `Refusing to access rule path through a symbolic link: ${candidatePath}`,
+    );
+  }
+  if (expectedKind === "file" && !stat.isFile()) {
+    throw new Error(`Rule target path must be a regular file: ${candidatePath}`);
+  }
+  if (expectedKind === "directory" && !stat.isDirectory()) {
+    throw new Error(
+      `Rule parent path must be a regular directory: ${candidatePath}`,
+    );
+  }
+}
+
+/**
+ * 校验非 Cursor 规则目标文件及其归属目录均无符号链接，防止通过软链越界读取或在软链远端建目录写文件。
+ *
+ * @param meta - 规则元数据
+ * @throws {Error} 当目标文件或其归属配置目录为符号链接或非常规类型时抛出异常
+ */
+function assertPlainRuleTargetNotSymlink(meta: StoredRuleMeta): void {
+  const resolved = path.resolve(meta.targetPath);
+  const parentDir = path.dirname(resolved);
+  if (meta.id === ANTIGRAVITY_GLOBAL_RULE_ID) {
+    assertRuleNodeNotSymlink(path.dirname(parentDir), "directory");
+  }
+  assertRuleNodeNotSymlink(parentDir, "directory");
+  assertRuleNodeNotSymlink(resolved, "file");
+}
+
+/**
+ * 检查普通规则目标文件是否存在（使用 `lstatSync` 以识别悬空软链），并判断是否可安全读写。
+ *
+ * @param meta - 规则元数据
+ * @returns 包含是否存在与路径安全校验结果的状态
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function inspectPlainRulePathSafety(meta: StoredRuleMeta): {
+  exists: boolean;
+  unsafe: boolean;
+} {
+  try {
+    assertPlainRuleTargetNotSymlink(meta);
+  } catch {
+    return { exists: true, unsafe: true };
+  }
+  try {
+    fs.lstatSync(meta.targetPath);
+    return { exists: true, unsafe: false };
+  } catch (error) {
+    if (isNotFoundFsError(error)) {
+      return { exists: false, unsafe: false };
+    }
+    return { exists: true, unsafe: true };
+  }
+}
 
 /**
  * 判断目录或其浅层子目录内是否存在至少一个常规文件，用于区分“空占位平台根目录”与“用户已实际初始化的平台目录”。
@@ -277,11 +373,11 @@ export function createRulesWorkspaceService(
         targetContent: readResult.content,
       };
     }
-    if (!fs.existsSync(meta.targetPath)) {
-      return { exists: false, syncStatus: "target-missing" };
-    }
     const jsonField = getGlobalRuleJsonField(meta.platformId);
     if (jsonField && meta.scope === "global") {
+      if (!fs.existsSync(meta.targetPath)) {
+        return { exists: false, syncStatus: "target-missing" };
+      }
       const readResult = readJsonFieldRuleTarget(meta.targetPath, jsonField);
       if (!readResult.exists) {
         return { exists: false, syncStatus: "target-missing" };
@@ -298,6 +394,13 @@ export function createRulesWorkspaceService(
         syncStatus,
         targetContent: readResult.content,
       };
+    }
+    const pathSafety = inspectPlainRulePathSafety(meta);
+    if (pathSafety.unsafe) {
+      return { exists: true, syncStatus: "sync-error" };
+    }
+    if (!pathSafety.exists) {
+      return { exists: false, syncStatus: "target-missing" };
     }
     try {
       const target = fs.readFileSync(meta.targetPath, "utf8");
@@ -412,7 +515,10 @@ export function createRulesWorkspaceService(
           content = readResult.content;
         }
       } else {
-        content = fs.readFileSync(base.targetPath, "utf8");
+        const pathSafety = inspectPlainRulePathSafety(base);
+        if (!pathSafety.unsafe && pathSafety.exists) {
+          content = fs.readFileSync(base.targetPath, "utf8");
+        }
       }
     }
     let versions: RuleVersionSnapshot[] = [];
@@ -614,7 +720,9 @@ export function createRulesWorkspaceService(
       }
     }
     try {
+      assertPlainRuleTargetNotSymlink(meta);
       await fsp.mkdir(path.dirname(meta.targetPath), { recursive: true });
+      assertPlainRuleTargetNotSymlink(meta);
       await fsp.writeFile(meta.targetPath, content, "utf8");
       return "synced";
     } catch {
@@ -668,9 +776,9 @@ export function createRulesWorkspaceService(
       await deployCursorMdcRuleTarget(meta.targetPath, readManaged(meta));
       return readRuleContent(ruleId);
     }
-    await fsp.mkdir(path.dirname(meta.targetPath), { recursive: true });
     const jsonField = getGlobalRuleJsonField(meta.platformId);
     if (jsonField && meta.scope === "global") {
+      await fsp.mkdir(path.dirname(meta.targetPath), { recursive: true });
       const existingField = readJsonFieldRuleTarget(meta.targetPath, jsonField);
       if (existingField.invalid) {
         throw new Error(
@@ -683,6 +791,9 @@ export function createRulesWorkspaceService(
       }
       return readRuleContent(ruleId);
     }
+    assertPlainRuleTargetNotSymlink(meta);
+    await fsp.mkdir(path.dirname(meta.targetPath), { recursive: true });
+    assertPlainRuleTargetNotSymlink(meta);
     try {
       await fsp.copyFile(
         meta.managedPath,

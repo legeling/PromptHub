@@ -11,11 +11,13 @@ export const antigravityCliAgentDefinition = {
       win32: "%USERPROFILE%\\.gemini\\antigravity-cli",
       linux: "~/.gemini/antigravity-cli",
     },
-    skillsRelativePath: "skills",
+    // Antigravity 桌面端与 agy CLI 共享 ~/.gemini/config 下的用户级 skills/plugins/mcp/GEMINI.md，
+    // 而 CLI 专属 settings.json 与会话 transcripts 继续留在 ~/.gemini/antigravity-cli。
+    skillsRelativePath: "../config/skills",
     // agy 1.4.6 plugin list consumes this shared directory, not CLI staging.
     pluginsRelativePath: "../config/plugins",
     mcpRelativePath: "../config/mcp_config.json",
-    globalRuleFile: "../GEMINI.md",
+    globalRuleFile: "../config/GEMINI.md",
     configFiles: ["settings.json"],
     cli: {
       executableCandidates: ["agy"],

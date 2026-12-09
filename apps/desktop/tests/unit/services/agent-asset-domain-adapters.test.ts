@@ -134,11 +134,11 @@ describe("renderer Agent asset domain adapters", () => {
     seedCanonicalDomains();
   });
 
-  it("counts the shared native Rules file for both Antigravity identities", () => {
+  it("counts the shared ~/.gemini/config/GEMINI.md Rules file for both Antigravity identities without conflating Gemini CLI", () => {
     useAgentStore.setState({
       agents: buildManagedAgents({
         platforms: SKILL_PLATFORMS,
-        detectedPlatformIds: ["antigravity", "antigravity-cli"],
+        detectedPlatformIds: ["antigravity", "antigravity-cli", "gemini"],
         pinnedPlatformIds: [],
         builtinOverrides: {},
         osKey: "darwin",
@@ -150,8 +150,16 @@ describe("renderer Agent asset domain adapters", () => {
       availableFiles: [
         {
           ...source,
+          id: "antigravity-global",
+          platformId: "antigravity",
+          name: "GEMINI.md",
+          path: "~/.gemini/config/GEMINI.md",
+        },
+        {
+          ...source,
           id: "gemini-global",
           platformId: "gemini",
+          name: "GEMINI.md",
           path: "~/.gemini/GEMINI.md",
         },
       ],
@@ -161,8 +169,13 @@ describe("renderer Agent asset domain adapters", () => {
         (domain) => domain.kind === "rule",
       );
       expect(rules?.items).toHaveLength(1);
-      expect(rules?.items[0].id).toBe("gemini-global");
+      expect(rules?.items[0].id).toBe("antigravity-global");
     }
+    const geminiRules = readAgentAssetAggregate("gemini").domains.find(
+      (domain) => domain.kind === "rule",
+    );
+    expect(geminiRules?.items).toHaveLength(1);
+    expect(geminiRules?.items[0].id).toBe("gemini-global");
   });
 
   it("aggregates all four domains from their owning stores", async () => {

@@ -318,7 +318,7 @@ describe("agent root paths", () => {
       skillsRelativePath: "skills",
       mcpRelativePath: "mcp_config.json",
       pluginsRelativePath: "plugins",
-      globalRuleFile: "../GEMINI.md",
+      globalRuleFile: "GEMINI.md",
     });
 
     const config = getEffectiveBuiltinAgentConfig(
@@ -334,7 +334,42 @@ describe("agent root paths", () => {
       skillScanPaths: ["~/.gemini/config/skills"],
       mcpConfigPaths: ["~/.gemini/config/mcp_config.json"],
       pluginDirectories: ["~/.gemini/config/plugins"],
-      ruleCandidates: ["~/.gemini/GEMINI.md"],
+      ruleCandidates: ["~/.gemini/config/GEMINI.md"],
+    });
+
+    const antigravityCli = getPlatformById("antigravity-cli");
+    expect(antigravityCli).toMatchObject({
+      id: "antigravity-cli",
+      rootDir: {
+        darwin: "~/.gemini/antigravity-cli",
+        win32: "%USERPROFILE%\\.gemini\\antigravity-cli",
+        linux: "~/.gemini/antigravity-cli",
+      },
+      skillsRelativePath: "../config/skills",
+      mcpRelativePath: "../config/mcp_config.json",
+      pluginsRelativePath: "../config/plugins",
+      globalRuleFile: "../config/GEMINI.md",
+    });
+    const cliConfig = getEffectiveBuiltinAgentConfig(
+      antigravityCli!,
+      "~/.gemini/antigravity-cli",
+      undefined,
+    );
+    if (typeof cliConfig.rootPath !== "string") {
+      throw new Error("Missing built-in Antigravity CLI root path");
+    }
+    expect(
+      buildAgentRootAssetPreview({
+        ...cliConfig,
+        rootPath: cliConfig.rootPath,
+      }),
+    ).toMatchObject({
+      rootPath: "~/.gemini/antigravity-cli",
+      skillScanPaths: ["~/.gemini/config/skills"],
+      mcpConfigPaths: ["~/.gemini/config/mcp_config.json"],
+      pluginDirectories: ["~/.gemini/config/plugins"],
+      ruleCandidates: ["~/.gemini/config/GEMINI.md"],
+      configCandidates: ["~/.gemini/antigravity-cli/settings.json"],
     });
     expect(SKILL_PLATFORMS.filter(({ id }) => id === "gemini")).toHaveLength(1);
     expect(

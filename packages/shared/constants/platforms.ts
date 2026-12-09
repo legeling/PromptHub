@@ -19,22 +19,63 @@ export type {
   SkillPlatformOsKey,
 } from "@prompthub/shared/types/agent-platform";
 
+const CURRENT_DIR_SEGMENT = ".";
+const PARENT_DIR_SEGMENT = "..";
+const WINDOWS_DRIVE_PREFIX_PATTERN = /^[A-Za-z]:[\\/]/;
+const PROTECTED_TEMPLATE_ROOT_DEPTH = 1;
+
+/**
+ * 将平台根目录模板与相对路径拼接并规范化折叠 `.` 与 `..` 路径段，
+ * 保护 `~`、`%VAR%` 与 Windows 盘符根节点不被回退越界，确保跨平台模板展示与解析一致。
+ *
+ * @param basePath - 平台根目录模板（如 `~/.gemini/antigravity-cli`）
+ * @param relativePath - 相对路径（可含 `../config/...` 等上级相对段）
+ * @returns 规范化拼接后的路径模板
+ * @throws {Error} 本函数不主动抛出异常
+ */
 function joinPlatformPath(basePath: string, relativePath: string): string {
-  if (!relativePath.trim()) {
+  const trimmedRelative = relativePath.trim();
+  if (!trimmedRelative) {
     return basePath;
   }
 
-  const separator = basePath.includes("\\") ? "\\" : "/";
-  const normalizedBase = basePath.replace(/[\\/]+$/, "");
-  const normalizedRelative = relativePath
-    .trim()
-    .split(/[\\/]+/)
-    .filter(Boolean)
-    .join(separator);
+  let separator = "/";
+  if (basePath.includes("\\")) {
+    separator = "\\";
+  }
 
-  return normalizedRelative
-    ? `${normalizedBase}${separator}${normalizedRelative}`
-    : normalizedBase;
+  const normalizedBase = basePath.replace(/[\\/]+$/, "");
+  const combined = `${normalizedBase}${separator}${trimmedRelative}`;
+  const rawSegments = combined.split(/[\\/]+/).filter(Boolean);
+  const normalizedSegments: string[] = [];
+
+  let protectedDepth = 0;
+  if (
+    normalizedBase.startsWith("~") ||
+    normalizedBase.startsWith("%") ||
+    WINDOWS_DRIVE_PREFIX_PATTERN.test(normalizedBase)
+  ) {
+    protectedDepth = PROTECTED_TEMPLATE_ROOT_DEPTH;
+  }
+
+  for (const segment of rawSegments) {
+    if (segment === CURRENT_DIR_SEGMENT) {
+      continue;
+    }
+    if (segment === PARENT_DIR_SEGMENT) {
+      if (normalizedSegments.length > protectedDepth) {
+        normalizedSegments.pop();
+      }
+      continue;
+    }
+    normalizedSegments.push(segment);
+  }
+
+  let leadingSeparator = "";
+  if (normalizedBase.startsWith(separator)) {
+    leadingSeparator = separator;
+  }
+  return `${leadingSeparator}${normalizedSegments.join(separator)}`;
 }
 
 function stripTrailingRelativePath(

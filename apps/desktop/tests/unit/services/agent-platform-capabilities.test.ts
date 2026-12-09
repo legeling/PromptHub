@@ -302,7 +302,7 @@ describe("Agent platform capability inventory", () => {
       },
       rules: {
         status: "partial",
-        evidence: "project-rule-path",
+        evidence: "global-rule-path",
       },
       plugins: {
         status: "partial",

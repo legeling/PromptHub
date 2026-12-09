@@ -14,7 +14,8 @@ export const antigravityAgentDefinition = {
     skillsRelativePath: "skills",
     mcpRelativePath: "mcp_config.json",
     pluginsRelativePath: "plugins",
-    globalRuleFile: "../GEMINI.md",
+    // 与 Antigravity CLI 共享 ~/.gemini/config/GEMINI.md，与 Gemini CLI 的 ~/.gemini/GEMINI.md 隔离。
+    globalRuleFile: "GEMINI.md",
     launchPaths: {
       darwin: [
         "/Applications/Antigravity.app",

@@ -18,6 +18,7 @@ const grokPlatform = requirePlatform("grok");
 const qwenPlatform = requirePlatform("qwen");
 const qwenWorkPlatform = requirePlatform("qwen-work");
 const kimiPlatform = requirePlatform("kimi");
+const antigravityPlatform = requirePlatform("antigravity");
 const geminiPlatform = requirePlatform("gemini");
 const opencodePlatform = requirePlatform("opencode");
 const piPlatform = requirePlatform("pi");
@@ -68,6 +69,7 @@ export const RULE_PLATFORM_ORDER = [
   "qwen",
   "qwen-work",
   "kimi",
+  "antigravity",
   "gemini",
   "opencode",
   "pi",
@@ -215,6 +217,18 @@ export const KNOWN_RULE_FILE_TEMPLATES = {
     name: "AGENTS.md",
     description:
       "Global Kimi Code instructions loaded from the local Kimi Code configuration.",
+    group: "assistant",
+  },
+  "antigravity-global": {
+    id: "antigravity-global",
+    platformId: "antigravity",
+    platformName: antigravityPlatform.name,
+    platformIcon: antigravityPlatform.icon,
+    platformDescription:
+      "Shared Antigravity and Antigravity CLI global instructions stored in ~/.gemini/config/GEMINI.md (separate from Gemini CLI's ~/.gemini/GEMINI.md).",
+    name: "GEMINI.md",
+    description:
+      "Global Antigravity and Antigravity CLI instructions loaded from ~/.gemini/config/GEMINI.md.",
     group: "assistant",
   },
   "gemini-global": {

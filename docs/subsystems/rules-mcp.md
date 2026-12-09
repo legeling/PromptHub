@@ -37,6 +37,7 @@
 - **冲突保护与重开比较**：外部目标偏离托管副本时，用户关闭比较弹窗后仍可通过「查看冲突」（`reviewCurrentConflict`）重新打开对比；两个覆盖方向（保留外部内容 / 用托管副本覆盖外部文件）均须显式二次确认。
 - **备份导入不静默覆写**：`rules-workspace-import.ts` 恢复或导入规则数据时，只更新托管副本并合并保留可恢复版本历史，不静默改写磁盘上的外部规则文件。
 - **Cursor `.mdc` 全局与项目规则契约**：`cursor` 同时声明用户级全局规则 `rules/prompthub.mdc`（落地于 `~/.cursor/rules/prompthub.mdc` / `%USERPROFILE%\.cursor\rules\prompthub.mdc`，注册为 `cursor-global`，通过 Cursor 向上查找机制对用户主目录下的项目自动生效；主目录之外的项目需使用项目级规则）与既有项目级 `.cursor/rules/prompthub.mdc`。向 Cursor `.mdc` 目标写入或部署时，仅识别含合法 YAML `key: value` 键值对的 frontmatter（不将普通 Markdown 水平线 `---` 或空块误判为 frontmatter）：正文自带有效 frontmatter 则原样落盘绝不重复嵌套，纯正文则自动补齐标准 `alwaysApply: true` frontmatter 并完整保留绝对偏移 0 的 UTF-8 BOM 与原始 CRLF/LF 行尾。同步检测核对规范化后的完整落盘内容，外部改写为 `alwaysApply: false` 或自定义 `globs` 等非默认 frontmatter 时必判为 `out-of-sync`，支持拉取完整自定义头入库并随备份与跨目录恢复保留。添加项目规则时拒绝与 `cursor-global` 等已注册全局规则同路径冲突；平台目录已初始化（含仅有用户自建 `custom.mdc` 尚无 `prompthub.mdc`）时返回缺失描述符以便首次一键创建；所有读写与部署均严格忽略同目录其他 `.mdc` 文件，并在创建父目录前对 `.cursor/`、`rules/` 与目标 `.mdc` 执行符号链接 fail-closed 拦截。
+- **Antigravity 共享全局规则与软链防护**：`antigravity` 与 `antigravity-cli` 共同指向 `~/.gemini/config/GEMINI.md`（Windows 为 `%USERPROFILE%\.gemini\config\GEMINI.md`），由单一全局规则记录 `antigravity-global` 管理，与 Gemini CLI 的 `gemini-global`（`~/.gemini/GEMINI.md`）严格隔离，避免重复 ID 与双写踩踏；所有普通规则文件读写与部署均对符号链接目标及归属配置目录执行 fail-closed 拦截。
 
 ### 3.2 MCP 贴址即装、真实协议握手、全局暂停与版本历史
 

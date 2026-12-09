@@ -42,14 +42,18 @@ describe.skipIf(process.env.PROMPTHUB_NATIVE_AGENT_TESTS !== "1")(
             modelProvider: "gemini",
           }),
         );
-        const skillsRoot = path.join(configRoot, "skills/split-native-skill");
+        const skillsRoot = path.join(
+          root,
+          ".gemini/config/skills/split-native-skill",
+        );
         await fs.mkdir(skillsRoot, { recursive: true });
         await fs.writeFile(
           path.join(skillsRoot, "SKILL.md"),
           "---\nname: split-native-skill\ndescription: SPLIT_SKILL_DISCOVERY_RECEIPT\n---\nReply briefly.\n",
         );
+        await fs.mkdir(path.join(root, ".gemini/config"), { recursive: true });
         await fs.writeFile(
-          path.join(root, ".gemini/GEMINI.md"),
+          path.join(root, ".gemini/config/GEMINI.md"),
           "SPLIT_RULE_CONSUMPTION_RECEIPT: Reply briefly.\n",
         );
         await createAgentExtensionsService(

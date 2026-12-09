@@ -993,7 +993,15 @@ export function createSkillPlatformService(
     const platform = getSupportedPlatforms().find(
       (entry) => entry.id === platformId,
     );
-    const key = platform ? getPlatformSkillsDir(platform) : platformId;
+    let key = platformId;
+    if (platform) {
+      const resolvedDir = path.resolve(getPlatformSkillsDir(platform));
+      if (process.platform === "win32" || process.platform === "darwin") {
+        key = resolvedDir.toLowerCase();
+      } else {
+        key = resolvedDir;
+      }
+    }
     return withPlatformOperationLock(key, operation);
   }
   return {
