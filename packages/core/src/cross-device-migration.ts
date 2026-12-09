@@ -626,6 +626,9 @@ function describeBlocker(blocker: CrossDeviceMigrationBlockerCode): string {
   if (blocker === "SECRET_FILE_UNREADABLE") {
     return "Credential file cannot be read due to file system permissions or I/O error; fix permissions and try again";
   }
+  if (blocker === "MCP_HISTORY_INCOMPLETE") {
+    return "Required MCP historical version file is missing or corrupted; restore the missing data/mcp history files and try again";
+  }
   if (blocker === "UNSUPPORTED_VAULT_VERSION") {
     return "Credential vault uses a newer unsupported format version; upgrade PromptHub before retrying";
   }
@@ -816,7 +819,7 @@ function runInternalInspection(
           }
         }
 
-        mcpPlan = scanMcpUnreadableSecrets(readOnlyDb, mcpKeyStore);
+        mcpPlan = scanMcpUnreadableSecrets(readOnlyDb, activeRoot, mcpKeyStore);
         if (mcpPlan.schemaCorrupt) {
           database = { ...database, healthy: false, blocker: "DATABASE_CORRUPT" };
           pushUnique(blockers, "DATABASE_CORRUPT");

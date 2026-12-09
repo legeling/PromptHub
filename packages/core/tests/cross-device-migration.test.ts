@@ -1140,6 +1140,80 @@ describe("cross-device directory migration diagnosis and repair (BACKLOG-20 Slic
     expect(fs.readFileSync(v1FilePath)).toEqual(v1BytesBefore);
     expect(fs.readFileSync(v2FilePath)).toEqual(v2BytesBefore);
 
+    // 3.6 漏拷 v1 历史文件：只读诊断直接阻断 MCP_HISTORY_INCOMPLETE，修复拒绝提交且 v1/v2 摘要与磁盘零改动
+    const dbDigestBefore = new DatabaseAdapter(
+      path.join(targetRoot, "data", "prompthub.db"),
+      { readOnly: true },
+    );
+    const originalV1Digest = (
+      dbDigestBefore.get(
+        "SELECT semantic_digest FROM mcp_versions WHERE server_id = ? AND version = 1",
+        "mcp-server-1",
+      ) as { semantic_digest: string }
+    ).semantic_digest;
+    dbDigestBefore.close();
+
+    fs.rmSync(v1FilePath);
+    const missingV1Diag = diagnoseCrossDeviceMigration({
+      activeRoot: targetRoot,
+      masterKeyStore: targetSettingsKeys,
+      mcpMasterKeyStore: targetMcpKeys,
+      legacyEncryption: targetEncryption,
+    });
+    expect(missingV1Diag.canRepair).toBe(false);
+    expect(missingV1Diag.blockers).toContain("MCP_HISTORY_INCOMPLETE");
+    expect(missingV1Diag.summaryCode).toBe("BLOCKED_STORAGE_ERROR");
+
+    const missingV1Repair = repairCrossDeviceMigration({
+      activeRoot: targetRoot,
+      masterKeyStore: targetSettingsKeys,
+      mcpMasterKeyStore: targetMcpKeys,
+      legacyEncryption: targetEncryption,
+      now: FIXED_TEST_DATE,
+    });
+    expect(missingV1Repair.success).toBe(false);
+    expect(missingV1Repair.repaired).toBe(false);
+    expect(missingV1Repair.errorCode).toBe("MCP_HISTORY_INCOMPLETE");
+    expect(fs.readFileSync(v2FilePath)).toEqual(v2BytesBefore);
+
+    // 补回原 v1 历史文件后恢复可修，同时验证若修复中途第 2 个历史文件消失（TOCTOU）亦严格 fail-closed 并完整回滚
+    fs.writeFileSync(v1FilePath, v1BytesBefore);
+    let syncStepCount = 0;
+    const midFlightMissingRepair = repairCrossDeviceMigration({
+      activeRoot: targetRoot,
+      masterKeyStore: targetSettingsKeys,
+      mcpMasterKeyStore: targetMcpKeys,
+      legacyEncryption: targetEncryption,
+      now: FIXED_TEST_DATE,
+      injectFailure: (stage) => {
+        if (stage === "mcp-history-sync") {
+          syncStepCount += 1;
+          if (syncStepCount === 2) {
+            fs.rmSync(v2FilePath);
+          }
+        }
+      },
+    });
+    expect(midFlightMissingRepair.success).toBe(false);
+    expect(midFlightMissingRepair.repaired).toBe(false);
+    expect(midFlightMissingRepair.errorCode).toBe("REPAIR_FAILED");
+    expect(fs.readFileSync(v1FilePath)).toEqual(v1BytesBefore);
+
+    const dbAfterRollback = new DatabaseAdapter(
+      path.join(targetRoot, "data", "prompthub.db"),
+      { readOnly: true },
+    );
+    try {
+      const rolledBackV1 = dbAfterRollback.get(
+        "SELECT semantic_digest FROM mcp_versions WHERE server_id = ? AND version = 1",
+        "mcp-server-1",
+      ) as { semantic_digest: string };
+      expect(rolledBackV1.semantic_digest).toBe(originalV1Digest);
+    } finally {
+      dbAfterRollback.close();
+    }
+    fs.writeFileSync(v2FilePath, v2BytesBefore);
+
     // 4. 一键受控自愈
     const repaired = repairCrossDeviceMigration({
       activeRoot: targetRoot,

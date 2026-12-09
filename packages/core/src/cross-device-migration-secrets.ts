@@ -802,16 +802,90 @@ function hasTables(
 }
 
 /**
+ * 只读读取并严格校验单个 SQLite 已登记的 MCP 历史版本磁盘文件（路径安全、常规文件、体积上限、SHA-256 与版本文档元数据）。
+ *
+ * @param activeRoot - 活跃数据根目录
+ * @param mcpHistoryRoot - MCP 历史目录（`<activeRoot>/data/mcp`）
+ * @param serverId - MCP 服务 ID
+ * @param version - MCP 历史版本号
+ * @param contentPath - 历史文件相对路径
+ * @param expectedContentSha256 - SQLite 记录的原历史文件 SHA-256
+ * @returns 原字节快照与解析校验后的版本文档
+ * @throws {Error} 当文件缺失、路径含软链、校验和不匹配或文档损坏时抛出异常
+ */
+function readAndValidateMcpHistoricalFile(
+  activeRoot: string,
+  mcpHistoryRoot: string,
+  serverId: string,
+  version: number,
+  contentPath: string,
+  expectedContentSha256: string,
+): {
+  historyFilePath: string;
+  snapshot: FileBytesSnapshot;
+  document: McpServerVersionResourceDocument;
+} {
+  const historyFilePath = mcpHistoryPath(contentPath, mcpHistoryRoot);
+  assertStoragePathComponentsSafe(activeRoot, historyFilePath);
+
+  const fileStat = fs.lstatSync(historyFilePath);
+  if (
+    fileStat.isSymbolicLink() ||
+    !fileStat.isFile() ||
+    fileStat.size > MCP_RESOURCE_MAX_DOCUMENT_BYTES
+  ) {
+    throw new Error("MCP historical content size or file type is invalid");
+  }
+
+  const snapshot = captureFileBytesSnapshot(historyFilePath);
+  if (snapshot.bytes === null) {
+    throw new Error("MCP historical content snapshot is missing");
+  }
+
+  const currentSha256 = crypto
+    .createHash("sha256")
+    .update(snapshot.bytes)
+    .digest("hex");
+  if (currentSha256 !== expectedContentSha256) {
+    throw new Error("MCP historical content integrity check failed");
+  }
+
+  let parsedRaw: unknown;
+  try {
+    parsedRaw = JSON.parse(snapshot.bytes.toString("utf8"));
+  } catch {
+    throw new Error("MCP historical content JSON is invalid");
+  }
+  if (!isPlainRecord(parsedRaw)) {
+    throw new Error("MCP historical content is invalid");
+  }
+
+  const document = parseMcpVersionDocument(parsedRaw);
+  if (document.server.id !== serverId || document.version !== version) {
+    throw new Error("MCP historical content does not match SQLite metadata");
+  }
+
+  return {
+    historyFilePath,
+    snapshot,
+    document,
+  };
+}
+
+/**
  * 只读扫描 SQLite MCP 加密凭据表（`mcp_secrets` / `mcp_version_secrets`），
- * 区分钥匙串暂时不可用（`ENCRYPTION_UNAVAILABLE`）与真实跨机不可解密/缺失凭据引用。
+ * 区分钥匙串暂时不可用（`ENCRYPTION_UNAVAILABLE`）、受影响历史文件缺失或损坏（`MCP_HISTORY_INCOMPLETE`）
+ * 与真实跨机不可解密/缺失凭据引用。
  *
  * @param database - 只读 SQLite 连接
+ * @param activeRoot - 活跃数据根目录
  * @param mcpKeyStore - MCP 主密钥存储
  * @returns MCP 失效凭据清单与可选阻断码
  * @throws {Error} 本函数不主动抛出异常
  */
 export function scanMcpUnreadableSecrets(
   database: DatabaseAdapter.Database,
+  activeRoot: string,
   mcpKeyStore: McpMasterKeyStore,
 ): McpSecretsInspectionPlan {
   const brokenRefs = new Set<string>();
@@ -933,6 +1007,55 @@ export function scanMcpUnreadableSecrets(
       }
     }
 
+    if (brokenRefs.size > 0) {
+      const mcpHistoryRoot = path.join(
+        activeRoot,
+        DATA_DIR_NAME,
+        MCP_HISTORY_DIR_NAME,
+      );
+      const lookupAffectedStmt = database.prepare(
+        `SELECT DISTINCT v.server_id, v.version, v.content_path, v.content_sha256
+         FROM mcp_version_secrets s
+         INNER JOIN mcp_versions v
+           ON v.server_id = s.server_id AND v.version = s.version
+         WHERE s.secret_ref = ?`,
+      );
+      const checkedVersions = new Set<string>();
+      for (const ref of brokenRefs) {
+        const versionRows = lookupAffectedStmt.all(ref) as Array<{
+          server_id: string;
+          version: number;
+          content_path: string;
+          content_sha256: string;
+        }>;
+        for (const row of versionRows) {
+          const key = `${row.server_id}#${row.version}`;
+          if (checkedVersions.has(key)) {
+            continue;
+          }
+          checkedVersions.add(key);
+          try {
+            readAndValidateMcpHistoricalFile(
+              activeRoot,
+              mcpHistoryRoot,
+              row.server_id,
+              row.version,
+              row.content_path,
+              row.content_sha256,
+            );
+          } catch {
+            return {
+              brokenRefs: new Set<string>(),
+              brokenCount: 0,
+              shouldRebindDeviceState: false,
+              blocker: "MCP_HISTORY_INCOMPLETE",
+              schemaCorrupt: false,
+            };
+          }
+        }
+      }
+    }
+
     return {
       brokenRefs,
       brokenCount: brokenRefs.size,
@@ -952,8 +1075,8 @@ export function scanMcpUnreadableSecrets(
 }
 
 /**
- * 同步重写单个受影响的 MCP 历史版本磁盘文件（先快照原字节纳入回滚），并返回最新 `semanticDigest` 与 `contentSha256`。
- * 若磁盘历史文件不存在（极少数仅含 SQLite 元数据的合成夹具），返回 `null` 交由调用方仅更新 SQLite 摘要。
+ * 严格同步重写单个受影响的 MCP 历史版本磁盘文件（先快照原字节纳入回滚），并返回最新 `semanticDigest` 与 `contentSha256`。
+ * 若已登记的磁盘历史文件缺失、不可读或校验失败，严格 fail-closed 抛出异常触发完整回滚，绝不用当前版本覆盖旧版本摘要。
  *
  * @param activeRoot - 活跃数据根目录
  * @param mcpHistoryRoot - MCP 历史目录（`<activeRoot>/data/mcp`）
@@ -964,8 +1087,8 @@ export function scanMcpUnreadableSecrets(
  * @param remainingSecretReferences - 清理失效引用后的剩余凭据引用
  * @param rollbackSnapshots - 回滚快照收集列表（写前推入原字节快照）
  * @param injectFailure - 可选故障注入回调（供原子回滚测试使用）
- * @returns 同步后的摘要与文件哈希；文件不存在时返回 `null`
- * @throws {Error} 路径不安全、历史文件损坏或写入失败时抛出异常触发外层回滚
+ * @returns 同步后的摘要与文件哈希
+ * @throws {Error} 文件缺失、路径不安全、历史文件损坏或写入失败时抛出异常触发外层回滚
  */
 function syncMcpHistoricalFileWithSnapshot(
   activeRoot: string,
@@ -977,58 +1100,20 @@ function syncMcpHistoricalFileWithSnapshot(
   remainingSecretReferences: McpSecretReferences,
   rollbackSnapshots: FileBytesSnapshot[],
   injectFailure?: (stage: "mcp-history-sync") => void,
-): { semanticDigest: string; contentSha256: string } | null {
-  const historyFilePath = mcpHistoryPath(contentPath, mcpHistoryRoot);
-  assertStoragePathComponentsSafe(activeRoot, historyFilePath);
-
-  let fileStat: fs.Stats;
-  try {
-    fileStat = fs.lstatSync(historyFilePath);
-  } catch (error) {
-    if (isNotFoundErrno(error)) {
-      return null;
-    }
-    throw error;
+): { semanticDigest: string; contentSha256: string } {
+  if (injectFailure) {
+    injectFailure("mcp-history-sync");
   }
 
-  if (
-    fileStat.isSymbolicLink() ||
-    !fileStat.isFile() ||
-    fileStat.size > MCP_RESOURCE_MAX_DOCUMENT_BYTES
-  ) {
-    throw new Error("MCP historical content size or file type is invalid");
-  }
-
-  const snapshot = captureFileBytesSnapshot(historyFilePath);
-  if (snapshot.bytes === null) {
-    throw new Error("MCP historical content snapshot is missing");
-  }
-
-  const currentSha256 = crypto
-    .createHash("sha256")
-    .update(snapshot.bytes)
-    .digest("hex");
-  if (currentSha256 !== expectedContentSha256) {
-    throw new Error("MCP historical content integrity check failed");
-  }
-
-  let parsedRaw: unknown;
-  try {
-    parsedRaw = JSON.parse(snapshot.bytes.toString("utf8"));
-  } catch {
-    throw new Error("MCP historical content JSON is invalid");
-  }
-  if (!isPlainRecord(parsedRaw)) {
-    throw new Error("MCP historical content is invalid");
-  }
-
-  const existingDocument = parseMcpVersionDocument(parsedRaw);
-  if (
-    existingDocument.server.id !== serverId ||
-    existingDocument.version !== version
-  ) {
-    throw new Error("MCP historical content does not match SQLite metadata");
-  }
+  const { historyFilePath, snapshot, document: existingDocument } =
+    readAndValidateMcpHistoricalFile(
+      activeRoot,
+      mcpHistoryRoot,
+      serverId,
+      version,
+      contentPath,
+      expectedContentSha256,
+    );
 
   const nextDigest = computeMcpSemanticDigest(
     existingDocument.server,
@@ -1047,9 +1132,6 @@ function syncMcpHistoricalFileWithSnapshot(
   const nextSha256 = crypto.createHash("sha256").update(nextBytes).digest("hex");
 
   rollbackSnapshots.push(snapshot);
-  if (injectFailure) {
-    injectFailure("mcp-history-sync");
-  }
   writeFileBytesAtomically(historyFilePath, nextBytes);
 
   return {
@@ -1122,16 +1204,12 @@ export function applyMcpSecretCleanupInTransaction(
   const updateVersionStmt = database.prepare(
     "UPDATE mcp_versions SET semantic_digest = ?, content_sha256 = ? WHERE server_id = ? AND version = ?",
   );
-  const updateDigestOnlyStmt = database.prepare(
-    "UPDATE mcp_versions SET semantic_digest = ? WHERE server_id = ? AND version = ?",
-  );
 
   for (const [serverId, versionSet] of affectedVersions) {
-    const storedServer = mcpDb.server(serverId);
     for (const version of versionSet) {
       const versionMeta = mcpDb.version(serverId, version);
       if (!versionMeta) {
-        continue;
+        throw new Error("MCP version metadata row is missing during repair");
       }
 
       const syncedFile = syncMcpHistoricalFileWithSnapshot(
@@ -1146,20 +1224,12 @@ export function applyMcpSecretCleanupInTransaction(
         injectFailure,
       );
 
-      if (syncedFile !== null) {
-        updateVersionStmt.run(
-          syncedFile.semanticDigest,
-          syncedFile.contentSha256,
-          serverId,
-          version,
-        );
-      } else if (storedServer) {
-        const nextDigest = computeMcpSemanticDigest(
-          storedServer.server,
-          versionMeta.secretReferences,
-        );
-        updateDigestOnlyStmt.run(nextDigest, serverId, version);
-      }
+      updateVersionStmt.run(
+        syncedFile.semanticDigest,
+        syncedFile.contentSha256,
+        serverId,
+        version,
+      );
     }
   }
 
