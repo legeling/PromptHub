@@ -8,6 +8,7 @@ import {
   computeSkillPackageFingerprintV1Sync,
   type SkillPackageFingerprintEntry,
 } from "@prompthub/shared/utils/skill-source-update";
+import { shouldIgnoreSkillDirectoryEntry } from "@prompthub/shared/utils/skill-identity";
 
 import {
   PLATFORM_ACTIVATION_STATE_FILE,
@@ -48,6 +49,7 @@ export interface AntigravityCliSkillsMigrationOptions {
 interface SkillDirectorySnapshot {
   fingerprint: string;
   strictHash: string;
+  rawFileHashes: ReadonlyMap<string, string>;
 }
 
 interface AntigravityCliRecoveryRecord {
@@ -134,6 +136,7 @@ function inspectSkillDirectorySnapshot(
 
   const fingerprintEntries: SkillPackageFingerprintEntry[] = [];
   const strictManifestLines: string[] = [];
+  const rawFileHashes = new Map<string, string>();
   let visitedEntries = 0;
 
   const walk = (currentDir: string, depth: number): boolean => {
@@ -175,16 +178,18 @@ function inspectSkillDirectorySnapshot(
       } catch {
         return false;
       }
+      const fileHash = sha256Hex(data);
       fingerprintEntries.push({
         path: relativePath,
         data,
       });
-      strictManifestLines.push(`file:${relativePath}:${sha256Hex(data)}`);
+      rawFileHashes.set(relativePath, fileHash);
+      strictManifestLines.push(`file:${relativePath}:${fileHash}`);
     }
     return true;
   };
 
-  if (!walk(directory, 0) || fingerprintEntries.length === 0) {
+  if (!walk(directory, 0) || rawFileHashes.size === 0) {
     return null;
   }
 
@@ -192,6 +197,7 @@ function inspectSkillDirectorySnapshot(
   return {
     fingerprint: computeSkillPackageFingerprintV1Sync(fingerprintEntries).fingerprint,
     strictHash: sha256Hex(strictManifestLines.join("\n")),
+    rawFileHashes,
   };
 }
 
@@ -464,8 +470,57 @@ function inspectTargetDirectorySnapshot(
 }
 
 /**
+ * 逐真实文件条目（不做任何 ignore 过滤）校验源目录中的每一个文件在目标目录中均存在同路径且逐字节一致的副本；
+ * 只要源目录存在任何多出文件（如 `~` 编辑器备份文件、隐藏文件等）或字节不同，立刻返回 `false`（fail-closed）。
+ *
+ * @param sourceSnapshot - 旧副本目录完整快照
+ * @param targetPath - 共享目标目录或指向受管包的软链路径
+ * @returns 源目录全部真实文件是否均在目标目录逐字节存在
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function everySourceFileMatchesTargetByteForByte(
+  sourceSnapshot: SkillDirectorySnapshot,
+  targetPath: string,
+): boolean {
+  const targetSnapshot = inspectTargetDirectorySnapshot(targetPath);
+  if (!targetSnapshot) {
+    return false;
+  }
+  for (const [relativePath, sourceHash] of sourceSnapshot.rawFileHashes) {
+    if (targetSnapshot.rawFileHashes.get(relativePath) !== sourceHash) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * 判断源目录中是否包含被包指纹过滤规则忽略、且受管本地仓库中并不存在的额外真实文件（如 `personal-notes.md~`）。
+ *
+ * @param sourceSnapshot - 旧副本目录快照
+ * @param repoSnapshot - 受管本地仓库快照（可为 `null`）
+ * @returns 是否存在仓库外的被忽略额外文件
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function hasUnmanagedIgnoredSourceFiles(
+  sourceSnapshot: SkillDirectorySnapshot,
+  repoSnapshot: SkillDirectorySnapshot | null,
+): boolean {
+  for (const [relativePath, sourceHash] of sourceSnapshot.rawFileHashes) {
+    if (!shouldIgnoreSkillDirectoryEntry(relativePath)) {
+      continue;
+    }
+    if (repoSnapshot && repoSnapshot.rawFileHashes.get(relativePath) === sourceHash) {
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+
+/**
  * 校验旧副本目录是否与受管安装指纹、受管本地仓库或同 `skillId` 目标副本一致；
- * 若目录中含用户手加文件、或已被手工 Skill 替换，严格返回 `false`（fail-closed 跳过保留原目录）。
+ * 若目录中含用户手加文件（含 `~` 备份文件等全部真实条目）、或已被手工 Skill 替换，严格返回 `false`（fail-closed 跳过保留原目录）。
  *
  * @param sourceSnapshot - 旧副本目录快照
  * @param activation - 旧目录激活记录
@@ -482,9 +537,19 @@ function isVerifiedManagedCopySource(
   targetPath: string,
   targetOwnedBySameSkill: boolean,
 ): boolean {
+  if (
+    targetOwnedBySameSkill &&
+    !everySourceFileMatchesTargetByteForByte(sourceSnapshot, targetPath)
+  ) {
+    return false;
+  }
+
   let repoSnapshot: SkillDirectorySnapshot | null = null;
   if (skill.local_repo_path) {
     repoSnapshot = inspectSkillDirectorySnapshot(skill.local_repo_path);
+  }
+  if (hasUnmanagedIgnoredSourceFiles(sourceSnapshot, repoSnapshot)) {
+    return false;
   }
   if (activation.installedFingerprint) {
     if (sourceSnapshot.fingerprint !== activation.installedFingerprint) {
@@ -517,6 +582,68 @@ function isVerifiedManagedCopySource(
     }
   }
   return false;
+}
+
+/**
+ * 校验磁盘上的迁移恢复记录是否精确匹配当前待迁 Skill、规范化目标路径与内容清单哈希，
+ * 确保仅对真实发生过中断的同源迁移执行续跑，绝不吞并用户首次启动前手工放入的同名同内容目录。
+ *
+ * @param priorRecovery - 读取到的迁移恢复记录
+ * @param skill - 当前 Skill 元数据
+ * @param kind - 迁移类型（`"symlink"` 或 `"copy"`）
+ * @param targetPath - 共享目标路径
+ * @param workspace - 受管本地仓库路径
+ * @param sourceSnapshot - 源副本目录快照（`copy` 且源仍存在时提供）
+ * @returns 是否构成合法的中断恢复记录匹配
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function matchesPriorRecoveryRecord(
+  priorRecovery: AntigravityCliRecoveryRecord | null,
+  skill: SkillIdentity,
+  kind: "symlink" | "copy",
+  targetPath: string,
+  workspace: string | null,
+  sourceSnapshot: SkillDirectorySnapshot | null,
+): boolean {
+  if (!priorRecovery) {
+    return false;
+  }
+  if (
+    priorRecovery.skillId !== skill.id ||
+    priorRecovery.skillName !== skill.name ||
+    priorRecovery.kind !== kind
+  ) {
+    return false;
+  }
+  if (
+    resolveDirectoryPath(priorRecovery.target) !==
+    resolveDirectoryPath(targetPath)
+  ) {
+    return false;
+  }
+  if (kind === "symlink") {
+    if (!priorRecovery.workspace || !workspace) {
+      return false;
+    }
+    return (
+      normalizeComparablePath(priorRecovery.workspace) ===
+      normalizeComparablePath(workspace)
+    );
+  }
+  if (!priorRecovery.sourceStrictHash) {
+    return false;
+  }
+  if (
+    sourceSnapshot &&
+    priorRecovery.sourceStrictHash !== sourceSnapshot.strictHash
+  ) {
+    return false;
+  }
+  const targetSnapshot = inspectSkillDirectorySnapshot(targetPath);
+  if (!targetSnapshot) {
+    return false;
+  }
+  return targetSnapshot.strictHash === priorRecovery.sourceStrictHash;
 }
 
 /**
@@ -573,7 +700,8 @@ function isTargetAlreadyPublishedIdempotently(
 }
 
 /**
- * 校验目标激活映射冲突，并返回目标是否已存在激活记录及是否已落盘。
+ * 校验目标激活映射冲突，并返回目标是否已存在激活记录及是否已落盘；
+ * 若共享目标已存在且无激活记录，仅当存在匹配的迁移恢复记录时才允许同内容幂等续跑，否则按用户手工目录 fail-closed 拒接管。
  *
  * @param targetPath - 共享目标路径
  * @param targetState - 共享目录激活映射
@@ -582,8 +710,9 @@ function isTargetAlreadyPublishedIdempotently(
  * @param workspace - Skill 本地仓库路径
  * @param sourceSnapshot - 源副本目录快照（`copy` 时提供）
  * @param expectedFingerprint - 期望的受管指纹
+ * @param priorRecovery - 上次中断留下的恢复记录（如有）
  * @returns 目标落盘与激活记录状态
- * @throws {Error} 目标被不同 Skill 或外部非同源目录占用时抛出冲突异常
+ * @throws {Error} 目标被不同 Skill 或用户手工目录占用时抛出冲突异常
  */
 function inspectTargetState(
   targetPath: string,
@@ -593,6 +722,7 @@ function inspectTargetState(
   workspace: string | null,
   sourceSnapshot: SkillDirectorySnapshot | null,
   expectedFingerprint: string | null,
+  priorRecovery: AntigravityCliRecoveryRecord | null,
 ): { targetAlreadyPublished: boolean; targetActivationPresent: boolean } {
   let existingActivation: PlatformActivationRecord | undefined;
   if (Object.hasOwn(targetState, skill.name)) {
@@ -617,7 +747,16 @@ function inspectTargetState(
       targetActivationPresent: true,
     };
   }
+  const hasMatchingRecovery = matchesPriorRecoveryRecord(
+    priorRecovery,
+    skill,
+    kind,
+    targetPath,
+    workspace,
+    sourceSnapshot,
+  );
   if (
+    hasMatchingRecovery &&
     isTargetAlreadyPublishedIdempotently(
       targetPath,
       kind,
@@ -711,13 +850,21 @@ function planManagedSkillMigration(
     const effectiveWorkspace = skill.local_repo_path ?? recoveryWorkspace;
     const targetReady =
       targetActivationPresent ||
-      isTargetAlreadyPublishedIdempotently(
-        target,
+      (matchesPriorRecoveryRecord(
+        priorRecovery,
+        skill,
         recoveryKind,
+        target,
         effectiveWorkspace,
         null,
-        expectedFingerprint,
-      );
+      ) &&
+        isTargetAlreadyPublishedIdempotently(
+          target,
+          recoveryKind,
+          effectiveWorkspace,
+          null,
+          expectedFingerprint,
+        ));
     if (!targetReady || !pathNodeExists(target)) {
       return null;
     }
@@ -777,6 +924,7 @@ function planManagedSkillMigration(
       workspace,
       null,
       activation.installedFingerprint ?? null,
+      priorRecovery,
     );
     return {
       skillId: skill.id,
@@ -838,6 +986,7 @@ function planManagedSkillMigration(
     skill.local_repo_path ?? null,
     sourceSnapshot,
     activation.installedFingerprint ?? sourceSnapshot.fingerprint,
+    priorRecovery,
   );
   const verifiedActivation: PlatformActivationRecord = {
     ...activation,
@@ -880,7 +1029,7 @@ function publishMigratedSkillItem(
       skillName: item.skillName,
       kind: item.kind,
       source: item.source,
-      target: item.target,
+      target: resolveDirectoryPath(item.target),
       sourceFingerprint: item.sourceFingerprint,
       sourceStrictHash: item.sourceStrictHash,
       workspace: item.workspace,
@@ -946,7 +1095,8 @@ function retireMigratedSourceItem(item: PlannedMigrationItem): void {
   if (
     !currentSnapshot ||
     currentSnapshot.fingerprint !== item.sourceFingerprint ||
-    currentSnapshot.strictHash !== item.sourceStrictHash
+    currentSnapshot.strictHash !== item.sourceStrictHash ||
+    !everySourceFileMatchesTargetByteForByte(currentSnapshot, item.target)
   ) {
     throw new Error("Antigravity CLI migration source changed during run");
   }
@@ -1055,6 +1205,14 @@ export function migrateAntigravityCliSkillsV1(
     path.join(oldRoot, PLATFORM_ACTIVATION_STATE_FILE),
     sourceState,
   );
+
+  for (const item of planned) {
+    const recoveryPath = getRecoveryRecordPath(
+      resolvedOptions.profile,
+      item.skillId,
+    );
+    fs.rmSync(recoveryPath, { force: true });
+  }
 
   return planned.length;
 }

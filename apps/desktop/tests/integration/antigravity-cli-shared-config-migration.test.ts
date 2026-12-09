@@ -470,5 +470,102 @@ describe("Antigravity CLI shared ~/.gemini/config/skills migration & compatibili
     expect(finalTargetState["resilient-link-skill"]?.skillId).toBe(
       linkSkill.skill.id,
     );
+
+    // 迁移成功后恢复记录已自动清理，不残留陈旧凭证
+    const copyRecoveryPath = path.join(
+      runtime.profile,
+      "recovery",
+      ANTIGRAVITY_CLI_SKILLS_MIGRATION,
+      `${copySkill.skill.id}.json`,
+    );
+    const linkRecoveryPath = path.join(
+      runtime.profile,
+      "recovery",
+      ANTIGRAVITY_CLI_SKILLS_MIGRATION,
+      `${linkSkill.skill.id}.json`,
+    );
+    expect(fs.existsSync(copyRecoveryPath)).toBe(false);
+    expect(fs.existsSync(linkRecoveryPath)).toBe(false);
+  });
+
+  it("preserves legacy copy containing ignored editor backup files like personal-notes.md~ even when newer managed package exists in shared dir", async () => {
+    const legacyCopy = await seedLegacyCliSkill(
+      "updated-with-tilde-backup",
+      "copy",
+    );
+    const v1Fingerprint = computeSkillDirectoryFingerprint(
+      legacyCopy.skill.local_repo_path!,
+    );
+    expect(v1Fingerprint).toBeTruthy();
+
+    // 在旧激活映射登记 v1 受管指纹
+    const oldStatePath = path.join(
+      oldCliSkillsRoot,
+      PLATFORM_ACTIVATION_STATE_FILE,
+    );
+    const oldState = JSON.parse(
+      fs.readFileSync(oldStatePath, "utf8"),
+    ) as Record<string, Record<string, unknown>>;
+    oldState["updated-with-tilde-backup"] = {
+      skillId: legacyCopy.skill.id,
+      skillName: "updated-with-tilde-backup",
+      installedFingerprint: v1Fingerprint,
+    };
+    fs.writeFileSync(oldStatePath, JSON.stringify(oldState, null, 2));
+
+    // 用户在旧副本目录中手加了编辑器备份文件 personal-notes.md~（会被包指纹 ignore 规则排除）
+    const backupNotePath = path.join(legacyCopy.source, "personal-notes.md~");
+    fs.writeFileSync(backupNotePath, "Do not lose my editor backup!\n", "utf8");
+
+    // 托管包升级到 v2 并安装到共享目录 ~/.gemini/config/skills
+    await skillApi.writeLocalFile(
+      legacyCopy.skill.id,
+      "docs/note.txt",
+      "Updated v2 content\n",
+    );
+    await skillApi.installMd(
+      legacyCopy.skill.id,
+      "# updated-with-tilde-backup v2\n",
+      "antigravity",
+    );
+
+    const migratedCount = upgradeSkillPlatformDataOnStartup(getDatabase());
+    expect(migratedCount).toBe(0);
+
+    // 旧目录与 personal-notes.md~ 必须完整保留，零丢失
+    expect(fs.existsSync(legacyCopy.source)).toBe(true);
+    expect(fs.existsSync(backupNotePath)).toBe(true);
+    expect(fs.readFileSync(backupNotePath, "utf8")).toBe(
+      "Do not lose my editor backup!\n",
+    );
+  });
+
+  it("refuses to adopt a pre-existing manual same-name same-content directory in shared target when no recovery record exists", async () => {
+    const legacyCopy = await seedLegacyCliSkill(
+      "manual-same-content-target",
+      "copy",
+    );
+
+    // 首次启动前用户手工在共享目录放置了同名且逐字节同内容的目录（无激活记录、无迁移恢复记录）
+    fs.mkdirSync(sharedSkillsRoot, { recursive: true });
+    fs.cpSync(legacyCopy.source, legacyCopy.target, { recursive: true });
+
+    expect(() => upgradeSkillPlatformDataOnStartup(getDatabase())).toThrow(
+      /conflict/i,
+    );
+
+    // 用户手工目录未被接管登记为受管项，旧目录保留，且不写迁移完成标记
+    const sharedStatePath = path.join(
+      sharedSkillsRoot,
+      PLATFORM_ACTIVATION_STATE_FILE,
+    );
+    expect(fs.existsSync(sharedStatePath)).toBe(false);
+    expect(fs.existsSync(legacyCopy.target)).toBe(true);
+    expect(fs.existsSync(legacyCopy.source)).toBe(true);
+    expect(
+      getDatabase()
+        .prepare("SELECT 1 FROM schema_migrations WHERE name = ?")
+        .get(ANTIGRAVITY_CLI_SKILLS_MIGRATION),
+    ).toBeNull();
   });
 });
