@@ -15,8 +15,12 @@ const CRLF_LINE_ENDING = "\r\n";
 const UTF8_BOM = "\uFEFF";
 const YAML_COMMENT_PREFIX = "#";
 const PRIVATE_FILE_MODE = 0o600;
-const YAML_MAPPING_KEY_PATTERN =
+const YAML_UNQUOTED_MAPPING_KEY_PATTERN =
   /^[ \t]*[A-Za-z_][A-Za-z0-9_.-]*[ \t]*:(?:[ \t].*|[ \t]*)$/u;
+const YAML_DOUBLE_QUOTED_MAPPING_KEY_PATTERN =
+  /^[ \t]*"(?:[^"\\]|\\.)+"[ \t]*:(?:[ \t].*|[ \t]*)$/u;
+const YAML_SINGLE_QUOTED_MAPPING_KEY_PATTERN =
+  /^[ \t]*'(?:[^']|'')+'[ \t]*:(?:[ \t].*|[ \t]*)$/u;
 const YAML_SEQUENCE_ITEM_PATTERN = /^[ \t]*-[ \t]+.+$/u;
 const YAML_INDENTED_CONTINUATION_PATTERN = /^(?:  +|\t).+$/u;
 const STRICT_UTF8_DECODER = new TextDecoder("utf-8", {
@@ -143,8 +147,25 @@ function applyBomAndLineEnding(
 }
 
 /**
+ * 判断单行文本是否为合法的 YAML 映射键值对（支持无引号键、双引号键及单引号键）。
+ *
+ * @param line - 待校验的单行文本
+ * @returns 是否匹配合法 YAML 键值对语法
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function isYamlMappingKeyLine(line: string): boolean {
+  if (YAML_UNQUOTED_MAPPING_KEY_PATTERN.test(line)) {
+    return true;
+  }
+  if (YAML_DOUBLE_QUOTED_MAPPING_KEY_PATTERN.test(line)) {
+    return true;
+  }
+  return YAML_SINGLE_QUOTED_MAPPING_KEY_PATTERN.test(line);
+}
+
+/**
  * 严格校验 `---` 首尾包裹的内部块是否为合法 YAML frontmatter：
- * - 块内必须包含至少一条 `key: value` 或 `key:` 键值对（拒绝空块或纯注释块）；
+ * - 块内必须包含至少一条合法键值对（支持无引号、`"` 双引号与 `'` 单引号 YAML 键，拒绝空块或纯注释块）；
  * - 每条非空非注释行必须是合法 YAML 键值对，或在已有键值对后的序列项/缩进续行；
  * - 防止以普通 Markdown 水平线 `---` 开头的规则文档被误判为已含 frontmatter。
  *
@@ -164,7 +185,7 @@ function isValidYamlFrontmatterBlock(rawBlock: string): boolean {
     if (trimmed.startsWith(YAML_COMMENT_PREFIX)) {
       continue;
     }
-    if (YAML_MAPPING_KEY_PATTERN.test(line)) {
+    if (isYamlMappingKeyLine(line)) {
       hasMappingKey = true;
       continue;
     }

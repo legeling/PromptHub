@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import fs from "fs";
 import fsp from "fs/promises";
 import path from "path";
 
@@ -136,10 +137,65 @@ export function assertSafeProjectId(projectId: string): void {
   }
 }
 
-export function pathsEqual(left: string, right: string): boolean {
-  const normalize = (value: string) => {
-    const resolved = path.normalize(path.resolve(value));
-    return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+const CASE_INSENSITIVE_PLATFORMS = new Set<NodeJS.Platform>([
+  "darwin",
+  "win32",
+]);
+
+/**
+ * 沿最长存在祖先目录解析真实物理路径（还原符号链接与大小写不敏感卷的真实磁盘大小写），
+ * 再拼接尚未创建的尾部路径段；若祖先目录不可读则平滑回退到词法规范路径。
+ *
+ * @param inputPath - 待规范化的文件路径
+ * @returns 物理祖先规范化后的绝对路径
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function resolveCanonicalExistingPath(inputPath: string): string {
+  const resolved = path.normalize(path.resolve(inputPath));
+  let current = resolved;
+  const missingSegments: string[] = [];
+
+  while (true) {
+    try {
+      const canonicalAncestor = fs.realpathSync.native(current);
+      if (missingSegments.length === 0) {
+        return path.normalize(canonicalAncestor);
+      }
+      return path.normalize(
+        path.join(canonicalAncestor, ...missingSegments.reverse()),
+      );
+    } catch {
+      const parent = path.dirname(current);
+      if (parent === current) {
+        return resolved;
+      }
+      missingSegments.push(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
+/**
+ * 判断两个路径是否指向同一目标：先沿存在祖先做真实路径规范化，
+ * 并在大小写不敏感平台（`darwin` / `win32`）上叠加小写归一化，防止改大小写或别名绕过冲突检测。
+ *
+ * @param left - 左侧路径
+ * @param right - 右侧路径
+ * @param platform - 用于大小写判定的目标平台（默认当前运行平台）
+ * @returns 两个路径是否等价
+ * @throws {Error} 本函数不主动抛出异常
+ */
+export function pathsEqual(
+  left: string,
+  right: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  const normalize = (value: string): string => {
+    const canonical = resolveCanonicalExistingPath(value);
+    if (CASE_INSENSITIVE_PLATFORMS.has(platform)) {
+      return canonical.toLowerCase();
+    }
+    return canonical;
   };
   return normalize(left) === normalize(right);
 }

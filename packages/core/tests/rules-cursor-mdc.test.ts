@@ -29,6 +29,7 @@ import {
   readCursorMdcRuleTarget,
 } from "../src/rules-cursor-mdc";
 import { createRulesWorkspaceService } from "../src/rules-workspace";
+import { pathsEqual } from "../src/rules-workspace-support";
 
 describe("Cursor global .mdc rule & frontmatter contract (BACKLOG-14 Wave 3A-1)", () => {
   const tempRoots: string[] = [];
@@ -448,5 +449,195 @@ describe("Cursor global .mdc rule & frontmatter contract (BACKLOG-14 Wave 3A-1)"
       /symbolic link/i,
     );
     expect(fs.existsSync(path.join(outsideCursorDir, "rules"))).toBe(false);
+  });
+
+  it("recognizes quoted YAML frontmatter keys and preserves them verbatim across import and cross-directory redeploy", async () => {
+    const quotedFrontDoc =
+      '---\n"alwaysApply": false\n\'globs\': "*.ts"\n\'description\': "Quoted key rule"\n---\n# Quoted body\n';
+
+    const parsed = cutYamlFrontmatter(quotedFrontDoc);
+    expect(parsed.frontmatter).toBe(
+      '---\n"alwaysApply": false\n\'globs\': "*.ts"\n\'description\': "Quoted key rule"\n---\n',
+    );
+    expect(parsed.body).toBe("# Quoted body\n");
+    expect(formatCursorMdcRuleContent(quotedFrontDoc)).toBe(quotedFrontDoc);
+    expect(quotedFrontDoc.match(/^---$/gmu)?.length).toBe(2);
+
+    // 非法空引号或无冒号引号句子仍不被误判为 YAML frontmatter
+    expect(cutYamlFrontmatter('---\n"": false\n---\nbody\n').frontmatter).toBe(
+      "",
+    );
+    expect(
+      cutYamlFrontmatter('---\n"Just a quoted line"\n---\nbody\n').frontmatter,
+    ).toBe("");
+
+    const sourceDir = fs.mkdtempSync(path.join(os.tmpdir(), "ph-cursor-qsrc-"));
+    const restoreDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), "ph-cursor-qdst-"),
+    );
+    tempRoots.push(sourceDir, restoreDir);
+
+    const sourceHome = path.join(sourceDir, "home");
+    const sourceTarget = path.join(
+      sourceHome,
+      ".cursor",
+      "rules",
+      "prompthub.mdc",
+    );
+    const sourceDbPath = path.join(sourceDir, "data", "prompthub.db");
+    fs.mkdirSync(path.dirname(sourceDbPath), { recursive: true });
+    configureRuntimePaths({ userDataPath: sourceDir });
+    const sourceDb = initDatabase(sourceDbPath);
+
+    const sourceService = createRulesWorkspaceService({
+      getRulesDir,
+      createRuleDb: () => new RuleDB(sourceDb),
+      getPlatformRootDir: (platform) =>
+        path.join(sourceHome, `.${platform.id}`),
+      getPlatformGlobalRulePath: (platform) => {
+        if (!platform.globalRuleFile) {
+          return null;
+        }
+        return path.join(
+          sourceHome,
+          `.${platform.id}`,
+          platform.globalRuleFile,
+        );
+      },
+    });
+
+    await sourceService.saveRuleContent("cursor-global", "# Quoted body\n");
+    fs.writeFileSync(sourceTarget, quotedFrontDoc, "utf8");
+    expect(
+      (await sourceService.readRuleContent("cursor-global")).syncStatus,
+    ).toBe("out-of-sync");
+
+    const adopted = await sourceService.resolveRuleConflict(
+      "cursor-global",
+      "use-target",
+    );
+    expect(adopted.syncStatus).toBe("synced");
+    expect(adopted.content).toBe(quotedFrontDoc);
+
+    const exported = await sourceService.exportRuleBackupRecords();
+
+    const restoredHome = path.join(restoreDir, "home");
+    const restoredTarget = path.join(
+      restoredHome,
+      ".cursor",
+      "rules",
+      "prompthub.mdc",
+    );
+    const restoreDbPath = path.join(restoreDir, "data", "prompthub.db");
+    fs.mkdirSync(path.dirname(restoreDbPath), { recursive: true });
+    closeDatabase();
+    configureRuntimePaths({ userDataPath: restoreDir });
+    const restoredDb = initDatabase(restoreDbPath);
+
+    const restoredService = createRulesWorkspaceService({
+      getRulesDir,
+      createRuleDb: () => new RuleDB(restoredDb),
+      getPlatformRootDir: (platform) =>
+        path.join(restoredHome, `.${platform.id}`),
+      getPlatformGlobalRulePath: (platform) => {
+        if (!platform.globalRuleFile) {
+          return null;
+        }
+        return path.join(
+          restoredHome,
+          `.${platform.id}`,
+          platform.globalRuleFile,
+        );
+      },
+    });
+
+    await restoredService.importRuleBackupRecords(exported);
+    const redeployed = await restoredService.deployRuleContent("cursor-global");
+    expect(redeployed.syncStatus).toBe("synced");
+    const deployedContent = fs.readFileSync(restoredTarget, "utf8");
+    expect(deployedContent).toBe(quotedFrontDoc);
+    expect(deployedContent.match(/^---$/gmu)?.length).toBe(2);
+  });
+
+  it("normalizes case-insensitive and canonical ancestor paths to reject case-variant HOME collisions", async () => {
+    // 跨平台大小写归一化行为验证
+    expect(
+      pathsEqual(
+        "/workspace/SampleHome/.cursor/rules/prompthub.mdc",
+        "/workspace/samplehome/.CURSOR/rules/prompthub.mdc",
+        "darwin",
+      ),
+    ).toBe(true);
+    expect(
+      pathsEqual(
+        "/workspace/SampleHome/.cursor/rules/prompthub.mdc",
+        "/workspace/samplehome/.CURSOR/rules/prompthub.mdc",
+        "win32",
+      ),
+    ).toBe(true);
+    expect(
+      pathsEqual(
+        "/workspace/SampleHome/.cursor/rules/prompthub.mdc",
+        "/workspace/samplehome/.CURSOR/rules/prompthub.mdc",
+        "linux",
+      ),
+    ).toBe(false);
+
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "ph-cursor-case-"));
+    tempRoots.push(tempDir);
+
+    const fakeHome = path.join(tempDir, "HomeDir");
+    fs.mkdirSync(fakeHome, { recursive: true });
+    const caseVariantHome = path.join(tempDir, "homedir");
+    const symlinkHomeAlias = path.join(tempDir, "home-alias");
+    fs.symlinkSync(fakeHome, symlinkHomeAlias);
+
+    // 符号链接别名通过存在祖先 realpathSync.native 在所有平台均判为同路径
+    expect(
+      pathsEqual(
+        path.join(fakeHome, ".cursor", "rules", "prompthub.mdc"),
+        path.join(symlinkHomeAlias, ".cursor", "rules", "prompthub.mdc"),
+        "linux",
+      ),
+    ).toBe(true);
+
+    const dbPath = path.join(tempDir, "data", "prompthub.db");
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    configureRuntimePaths({ userDataPath: tempDir });
+    const db = initDatabase(dbPath);
+
+    const service = createRulesWorkspaceService({
+      getRulesDir,
+      createRuleDb: () => new RuleDB(db),
+      getPlatformRootDir: (platform) => path.join(fakeHome, `.${platform.id}`),
+      getPlatformGlobalRulePath: (platform) => {
+        if (!platform.globalRuleFile) {
+          return null;
+        }
+        return path.join(fakeHome, `.${platform.id}`, platform.globalRuleFile);
+      },
+    });
+
+    // 通过符号链接指向 HOME 添加 Cursor 项目规则必被拒绝
+    await expect(
+      service.createProjectRule({
+        id: "symlink-home-cursor",
+        kind: "cursor",
+        name: "Alias Home",
+        rootPath: symlinkHomeAlias,
+      }),
+    ).rejects.toThrow(/conflicts with global rule "cursor-global"/i);
+
+    // 在大小写不敏感平台（darwin / win32）上仅改大小写的 HOME 同样被拒绝
+    if (process.platform === "darwin" || process.platform === "win32") {
+      await expect(
+        service.createProjectRule({
+          id: "case-home-cursor",
+          kind: "cursor",
+          name: "Case Home",
+          rootPath: caseVariantHome,
+        }),
+      ).rejects.toThrow(/conflicts with global rule "cursor-global"/i);
+    }
   });
 });
