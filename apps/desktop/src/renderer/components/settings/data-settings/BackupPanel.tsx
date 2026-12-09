@@ -81,7 +81,7 @@ export function BackupPanel() {
               </div>
               <button
                 type="button"
-                disabled={isSelectiveExporting}
+                disabled={isSelectiveExporting || isFullBackingUp}
                 onClick={() => void handleSelectiveExport()}
                 className="inline-flex h-9 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-medium text-white transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-60"
               >
@@ -161,7 +161,7 @@ export function BackupPanel() {
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  disabled={isFullBackingUp}
+                  disabled={isFullBackingUp || isSelectiveExporting}
                   onClick={() => void handleFullBackup()}
                   className="inline-flex h-9 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-medium text-white transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-60"
                   title={t("settings.fullBackupExport")}
@@ -177,7 +177,7 @@ export function BackupPanel() {
                 </button>
                 <button
                   type="button"
-                  disabled={isFullBackingUp}
+                  disabled={isFullBackingUp || isSelectiveExporting}
                   onClick={handleImportBackup}
                   title={t("settings.import")}
                   aria-label={t("settings.import")}
@@ -192,7 +192,7 @@ export function BackupPanel() {
               <Checkbox
                 checked={includeFullBackupMedia}
                 onChange={setIncludeFullBackupMedia}
-                disabled={isFullBackingUp}
+                disabled={isFullBackingUp || isSelectiveExporting}
                 label={t("settings.fullBackupIncludeMedia")}
               />
               <p className="pl-6 text-xs leading-5 text-muted-foreground">

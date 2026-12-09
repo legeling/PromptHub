@@ -179,6 +179,11 @@ export function FullBackupProgressFeedback({
     });
   }
 
+  let ariaValueNow: number | undefined = metrics.percent;
+  if (metrics.indeterminate) {
+    ariaValueNow = undefined;
+  }
+
   return (
     <div className="space-y-3">
       {shouldShowProgress && !hasFullError && (
@@ -201,7 +206,7 @@ export function FullBackupProgressFeedback({
             aria-label={phaseLabel}
             aria-valuemin={MIN_PROGRESS_PERCENT}
             aria-valuemax={MAX_PROGRESS_PERCENT}
-            aria-valuenow={metrics.percent}
+            aria-valuenow={ariaValueNow}
             className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
           >
             <div

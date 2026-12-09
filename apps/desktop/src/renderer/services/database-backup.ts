@@ -51,9 +51,16 @@ import {
 import { createAtomicLogicalImportEnvelope } from "./database-backup-portable";
 import {
   BACKUP_ERROR_CANCELED,
+  BackupExportError,
   createBackupExportError,
 } from "./backup-export-errors";
-import { assertRendererBase64MediaWithinLimit } from "./database-backup-media-preflight";
+import {
+  assertRendererBase64MediaWithinLimit,
+  assertRendererMediaBudgetNotExceeded,
+  createRendererMediaBudget,
+  reserveRendererMediaBudget,
+  type RendererMediaBudgetTracker,
+} from "./database-backup-media-preflight";
 
 export { RENDERER_BASE64_EXPORT_MAX_MEDIA_BYTES } from "./backup-export-errors";
 
@@ -150,6 +157,7 @@ async function processBatched<T, R>(
 async function collectImages(
   prompts: Awaited<ReturnType<typeof getAllPrompts>>,
   limits?: MediaCollectionLimits,
+  mediaBudget?: RendererMediaBudgetTracker,
 ): Promise<{ [fileName: string]: string }> {
   const images: { [fileName: string]: string } = {};
   const imageFileNames = new Set<string>();
@@ -178,24 +186,57 @@ async function collectImages(
       : allNames;
 
   await processBatched(namesToProcess, IMAGE_BATCH_SIZE, async (fileName) => {
-    try {
-      const size = await window.electron?.getImageSize?.(fileName);
-      if (
-        typeof limits?.maxSizeBytes === "number" &&
-        size != null &&
-        size > limits.maxSizeBytes
-      ) {
-        console.warn(
-          `Skipping image ${fileName}: size ${(size / 1024 / 1024).toFixed(1)}MB exceeds ${limits.maxSizeBytes / 1024 / 1024}MB limit`,
-        );
-        return;
-      }
+    if (mediaBudget) {
+      assertRendererMediaBudgetNotExceeded(mediaBudget);
+    }
+    const readImageBase64 = window.electron?.readImageBase64;
+    const getImageSize = window.electron?.getImageSize;
+    if (
+      mediaBudget &&
+      typeof readImageBase64 === "function" &&
+      typeof getImageSize !== "function"
+    ) {
+      throw new Error(
+        `Media size probe API is unavailable for image ${fileName}`,
+      );
+    }
 
-      const base64 = await window.electron?.readImageBase64?.(fileName);
+    let size: number | null | undefined;
+    try {
+      size = await getImageSize?.(fileName);
+    } catch (error) {
+      if (mediaBudget) {
+        throw error;
+      }
+      readFailures.push(fileName);
+      console.warn(`Failed to read image ${fileName}:`, error);
+      return;
+    }
+
+    if (
+      typeof limits?.maxSizeBytes === "number" &&
+      size != null &&
+      size > limits.maxSizeBytes
+    ) {
+      console.warn(
+        `Skipping image ${fileName}: size ${(size / 1024 / 1024).toFixed(1)}MB exceeds ${limits.maxSizeBytes / 1024 / 1024}MB limit`,
+      );
+      return;
+    }
+
+    if (mediaBudget && typeof readImageBase64 === "function") {
+      reserveRendererMediaBudget(mediaBudget, fileName, "image", size);
+    }
+
+    try {
+      const base64 = await readImageBase64?.(fileName);
       if (base64) {
         images[fileName] = base64;
       }
     } catch (error) {
+      if (error instanceof BackupExportError) {
+        throw error;
+      }
       readFailures.push(fileName);
       console.warn(`Failed to read image ${fileName}:`, error);
     }
@@ -214,6 +255,7 @@ async function collectImages(
 async function collectVideos(
   prompts: Awaited<ReturnType<typeof getAllPrompts>>,
   limits?: MediaCollectionLimits,
+  mediaBudget?: RendererMediaBudgetTracker,
 ): Promise<{ [fileName: string]: string }> {
   const videos: { [fileName: string]: string } = {};
   const videoFileNames = new Set<string>();
@@ -242,24 +284,57 @@ async function collectVideos(
       : allNames;
 
   await processBatched(namesToProcess, VIDEO_BATCH_SIZE, async (fileName) => {
-    try {
-      const size = await window.electron?.getVideoSize?.(fileName);
-      if (
-        typeof limits?.maxSizeBytes === "number" &&
-        size != null &&
-        size > limits.maxSizeBytes
-      ) {
-        console.warn(
-          `Skipping video ${fileName}: size ${(size / 1024 / 1024).toFixed(1)}MB exceeds ${limits.maxSizeBytes / 1024 / 1024}MB limit`,
-        );
-        return;
-      }
+    if (mediaBudget) {
+      assertRendererMediaBudgetNotExceeded(mediaBudget);
+    }
+    const readVideoBase64 = window.electron?.readVideoBase64;
+    const getVideoSize = window.electron?.getVideoSize;
+    if (
+      mediaBudget &&
+      typeof readVideoBase64 === "function" &&
+      typeof getVideoSize !== "function"
+    ) {
+      throw new Error(
+        `Media size probe API is unavailable for video ${fileName}`,
+      );
+    }
 
-      const base64 = await window.electron?.readVideoBase64?.(fileName);
+    let size: number | null | undefined;
+    try {
+      size = await getVideoSize?.(fileName);
+    } catch (error) {
+      if (mediaBudget) {
+        throw error;
+      }
+      readFailures.push(fileName);
+      console.warn(`Failed to read video ${fileName}:`, error);
+      return;
+    }
+
+    if (
+      typeof limits?.maxSizeBytes === "number" &&
+      size != null &&
+      size > limits.maxSizeBytes
+    ) {
+      console.warn(
+        `Skipping video ${fileName}: size ${(size / 1024 / 1024).toFixed(1)}MB exceeds ${limits.maxSizeBytes / 1024 / 1024}MB limit`,
+      );
+      return;
+    }
+
+    if (mediaBudget && typeof readVideoBase64 === "function") {
+      reserveRendererMediaBudget(mediaBudget, fileName, "video", size);
+    }
+
+    try {
+      const base64 = await readVideoBase64?.(fileName);
       if (base64) {
         videos[fileName] = base64;
       }
     } catch (error) {
+      if (error instanceof BackupExportError) {
+        throw error;
+      }
       readFailures.push(fileName);
       console.warn(`Failed to read video ${fileName}:`, error);
     }
@@ -615,6 +690,7 @@ export async function exportDatabase(options?: {
       }
     : undefined;
 
+  let mediaBudget: RendererMediaBudgetTracker | undefined;
   const shouldCollectImages = include("images") && !options?.skipImageContent;
   const shouldCollectVideos = include("videos") && !options?.skipVideoContent;
   if (
@@ -627,6 +703,18 @@ export async function exportDatabase(options?: {
       imageLimits,
       videoLimits,
     });
+    mediaBudget = createRendererMediaBudget();
+  }
+
+  let imagesPromise: Promise<{ [fileName: string]: string } | undefined> =
+    Promise.resolve(undefined);
+  if (shouldCollectImages) {
+    imagesPromise = collectImages(prompts, imageLimits, mediaBudget);
+  }
+  let videosPromise: Promise<{ [fileName: string]: string } | undefined> =
+    Promise.resolve(undefined);
+  if (shouldCollectVideos) {
+    videosPromise = collectVideos(prompts, videoLimits, mediaBudget);
   }
 
   const [
@@ -641,12 +729,8 @@ export async function exportDatabase(options?: {
     promptRelations,
     outputFormatItems,
   ] = await Promise.all([
-    include("images") && !options?.skipImageContent
-      ? collectImages(prompts, imageLimits)
-      : Promise.resolve(undefined),
-    options?.skipVideoContent || !include("videos")
-      ? Promise.resolve(undefined)
-      : collectVideos(prompts, videoLimits),
+    imagesPromise,
+    videosPromise,
     include("skills")
       ? collectSkillData(!options?.skipSkillFileContent)
       : Promise.resolve({ skills: [], skillVersions: [], skillFiles: {} }),
@@ -1162,7 +1246,12 @@ export async function downloadSelectiveExport(
       },
     });
 
-    if (result?.error) throw new Error(result.error);
+    if (result?.error) {
+      throw new Error(result.error);
+    }
+    if (result?.canceled) {
+      throw createBackupExportError("Export canceled", BACKUP_ERROR_CANCELED);
+    }
     return;
   }
 

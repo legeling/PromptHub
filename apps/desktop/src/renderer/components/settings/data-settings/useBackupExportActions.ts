@@ -133,31 +133,45 @@ export function useBackupExportActions(currentVersion: string) {
     useFullBackupProgressSubscription();
 
   const [includeFullBackupMedia, setIncludeFullBackupMedia] = useState(true);
-  const [isSelectiveExporting, setIsSelectiveExporting] = useState(false);
-  const [isFullBackingUp, setIsFullBackingUp] = useState(false);
+  const [activeExportKind, setActiveExportKind] = useState<
+    "full" | "selective" | null
+  >(null);
   const [exportError, setExportError] =
     useState<BackupExportErrorNotice | null>(null);
 
-  const isSelectiveExportingRef = useRef(false);
-  const isFullBackingUpRef = useRef(false);
+  const activeExportRef = useRef<"full" | "selective" | null>(null);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  const isSelectiveExporting = activeExportKind === "selective";
+  const isFullBackingUp = activeExportKind === "full";
 
   const clearExportError = useCallback(() => {
     setExportError(null);
   }, []);
 
   const handleSelectiveExport = useCallback(async () => {
-    if (isSelectiveExportingRef.current) {
+    if (activeExportRef.current !== null) {
       return;
     }
-    isSelectiveExportingRef.current = true;
-    setIsSelectiveExporting(true);
+    activeExportRef.current = "selective";
+    setActiveExportKind("selective");
     setExportError(null);
 
     try {
       await downloadSelectiveExport(scope.exportScope);
+      if (!isMountedRef.current) {
+        return;
+      }
       showToast(t("toast.exportSuccess"), "success");
     } catch (error) {
-      if (isBackupExportCanceled(error)) {
+      if (!isMountedRef.current || isBackupExportCanceled(error)) {
         return;
       }
       console.error("Selective export failed:", error);
@@ -169,17 +183,19 @@ export function useBackupExportActions(currentVersion: string) {
       });
       showToast(formatted.toastMessage, "error");
     } finally {
-      isSelectiveExportingRef.current = false;
-      setIsSelectiveExporting(false);
+      activeExportRef.current = null;
+      if (isMountedRef.current) {
+        setActiveExportKind(null);
+      }
     }
   }, [scope.exportScope, showToast, t]);
 
   const handleFullBackup = useCallback(async () => {
-    if (isFullBackingUpRef.current) {
+    if (activeExportRef.current !== null) {
       return;
     }
-    isFullBackingUpRef.current = true;
-    setIsFullBackingUp(true);
+    activeExportRef.current = "full";
+    setActiveExportKind("full");
     setExportError(null);
     resetFullBackupProgress();
 
@@ -193,8 +209,14 @@ export function useBackupExportActions(currentVersion: string) {
 
     try {
       await runFullExportBackup(options);
+      if (!isMountedRef.current) {
+        return;
+      }
       showToast(t("toast.exportSuccess"), "success");
     } catch (error) {
+      if (!isMountedRef.current) {
+        return;
+      }
       if (isBackupExportCanceled(error)) {
         resetFullBackupProgress();
         return;
@@ -208,8 +230,10 @@ export function useBackupExportActions(currentVersion: string) {
       });
       showToast(formatted.toastMessage, "error");
     } finally {
-      isFullBackingUpRef.current = false;
-      setIsFullBackingUp(false);
+      activeExportRef.current = null;
+      if (isMountedRef.current) {
+        setActiveExportKind(null);
+      }
     }
   }, [
     currentVersion,

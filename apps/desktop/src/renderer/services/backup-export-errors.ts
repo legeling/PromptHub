@@ -249,7 +249,14 @@ export function formatBackupExportError(
         maxSize = formatReadableBackupBytes(error.maxBytes);
       }
     }
-    const detail = t("settings.backupErrorMediaTooLargeDesc", {
+    const hasDesktopFullBackup =
+      typeof window !== "undefined" &&
+      typeof window.electron?.workspaceSnapshot === "function";
+    let descKey = "settings.backupErrorMediaTooLargeWebDesc";
+    if (hasDesktopFullBackup) {
+      descKey = "settings.backupErrorMediaTooLargeDesc";
+    }
+    const detail = t(descKey, {
       currentSize,
       maxSize,
     });
