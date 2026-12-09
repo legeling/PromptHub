@@ -3,6 +3,8 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 
+import { isMap, parseDocument } from "yaml";
+
 const CURSOR_PLATFORM_ID = "cursor";
 const CURSOR_MDC_EXTENSION = ".mdc";
 const CURSOR_RULES_DIR_NAME = "rules";
@@ -13,16 +15,8 @@ const FRONTMATTER_TRAILING_CLOSING = "\n---";
 const LF_LINE_ENDING = "\n";
 const CRLF_LINE_ENDING = "\r\n";
 const UTF8_BOM = "\uFEFF";
-const YAML_COMMENT_PREFIX = "#";
 const PRIVATE_FILE_MODE = 0o600;
-const YAML_UNQUOTED_MAPPING_KEY_PATTERN =
-  /^[ \t]*[A-Za-z_][A-Za-z0-9_.-]*[ \t]*:(?:[ \t].*|[ \t]*)$/u;
-const YAML_DOUBLE_QUOTED_MAPPING_KEY_PATTERN =
-  /^[ \t]*"(?:[^"\\]|\\.)+"[ \t]*:(?:[ \t].*|[ \t]*)$/u;
-const YAML_SINGLE_QUOTED_MAPPING_KEY_PATTERN =
-  /^[ \t]*'(?:[^']|'')+'[ \t]*:(?:[ \t].*|[ \t]*)$/u;
-const YAML_SEQUENCE_ITEM_PATTERN = /^[ \t]*-[ \t]+.+$/u;
-const YAML_INDENTED_CONTINUATION_PATTERN = /^(?:  +|\t).+$/u;
+const YAML_MAX_ALIAS_COUNT = 25;
 const STRICT_UTF8_DECODER = new TextDecoder("utf-8", {
   fatal: true,
   ignoreBOM: true,
@@ -147,59 +141,42 @@ function applyBomAndLineEnding(
 }
 
 /**
- * 判断单行文本是否为合法的 YAML 映射键值对（支持无引号键、双引号键及单引号键）。
- *
- * @param line - 待校验的单行文本
- * @returns 是否匹配合法 YAML 键值对语法
- * @throws {Error} 本函数不主动抛出异常
- */
-function isYamlMappingKeyLine(line: string): boolean {
-  if (YAML_UNQUOTED_MAPPING_KEY_PATTERN.test(line)) {
-    return true;
-  }
-  if (YAML_DOUBLE_QUOTED_MAPPING_KEY_PATTERN.test(line)) {
-    return true;
-  }
-  return YAML_SINGLE_QUOTED_MAPPING_KEY_PATTERN.test(line);
-}
-
-/**
- * 严格校验 `---` 首尾包裹的内部块是否为合法 YAML frontmatter：
- * - 块内必须包含至少一条合法键值对（支持无引号、`"` 双引号与 `'` 单引号 YAML 键，拒绝空块或纯注释块）；
- * - 每条非空非注释行必须是合法 YAML 键值对，或在已有键值对后的序列项/缩进续行；
- * - 防止以普通 Markdown 水平线 `---` 开头的规则文档被误判为已含 frontmatter。
+ * 复用 `yaml` 正式解析器严格校验 `---` 首尾包裹的内部块是否为合法 YAML frontmatter：
+ * - 必须无 YAML 解析错误；
+ * - 顶层 AST 节点必须是映射（`isMap`），且序列化结果为包含至少一个非空键的普通对象；
+ * - 自然支持 1 空格缩进多行块（`|` / `>`）、单/双引号键、多行列表与注释，
+ *   同时天然拒绝普通 Markdown 水平线段落、空块、顶层数组与非法 YAML 文本。
  *
  * @param rawBlock - 首尾 `---` 之间的内部文本（LF 规范化）
  * @returns 是否为合法 YAML frontmatter 块
  * @throws {Error} 本函数不主动抛出异常
  */
 function isValidYamlFrontmatterBlock(rawBlock: string): boolean {
-  const lines = rawBlock.split(LF_LINE_ENDING);
-  let hasMappingKey = false;
+  try {
+    const document = parseDocument(rawBlock);
+    if (document.errors.length > 0 || !isMap(document.contents)) {
+      return false;
+    }
 
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (trimmed.length === 0) {
-      continue;
-    }
-    if (trimmed.startsWith(YAML_COMMENT_PREFIX)) {
-      continue;
-    }
-    if (isYamlMappingKeyLine(line)) {
-      hasMappingKey = true;
-      continue;
-    }
+    const parsed: unknown = document.toJS({
+      maxAliasCount: YAML_MAX_ALIAS_COUNT,
+    });
     if (
-      hasMappingKey &&
-      (YAML_SEQUENCE_ITEM_PATTERN.test(line) ||
-        YAML_INDENTED_CONTINUATION_PATTERN.test(line))
+      typeof parsed !== "object" ||
+      parsed === null ||
+      Array.isArray(parsed)
     ) {
-      continue;
+      return false;
     }
+
+    const keys = Object.keys(parsed as Record<string, unknown>);
+    if (keys.length === 0) {
+      return false;
+    }
+    return keys.every((key) => key.trim().length > 0);
+  } catch {
     return false;
   }
-
-  return hasMappingKey;
 }
 
 /**

@@ -640,4 +640,56 @@ describe("Cursor global .mdc rule & frontmatter contract (BACKLOG-14 Wave 3A-1)"
       ).rejects.toThrow(/conflicts with global rule "cursor-global"/i);
     }
   });
+
+  it("recognizes 1-space indented YAML block scalars alongside globs and alwaysApply: false without double-wrapping", async () => {
+    const singleSpaceBlockDoc =
+      "---\ndescription: |\n Shared team rule\n Applies to core packages\nglobs:\n - packages/**/*.ts\nalwaysApply: false\n---\n# Block scalar body\n";
+
+    const parsed = cutYamlFrontmatter(singleSpaceBlockDoc);
+    expect(parsed.frontmatter).toBe(
+      "---\ndescription: |\n Shared team rule\n Applies to core packages\nglobs:\n - packages/**/*.ts\nalwaysApply: false\n---\n",
+    );
+    expect(parsed.body).toBe("# Block scalar body\n");
+    expect(formatCursorMdcRuleContent(singleSpaceBlockDoc)).toBe(
+      singleSpaceBlockDoc,
+    );
+    expect(
+      areCursorMdcContentsSynced(singleSpaceBlockDoc, singleSpaceBlockDoc),
+    ).toBe(true);
+
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "ph-cursor-yaml-"));
+    tempRoots.push(tempDir);
+    const fakeHome = path.join(tempDir, "home");
+    const targetPath = path.join(fakeHome, ".cursor", "rules", "prompthub.mdc");
+    const dbPath = path.join(tempDir, "data", "prompthub.db");
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    configureRuntimePaths({ userDataPath: tempDir });
+    const db = initDatabase(dbPath);
+
+    const service = createRulesWorkspaceService({
+      getRulesDir,
+      createRuleDb: () => new RuleDB(db),
+      getPlatformRootDir: (platform) => path.join(fakeHome, `.${platform.id}`),
+      getPlatformGlobalRulePath: (platform) => {
+        if (!platform.globalRuleFile) {
+          return null;
+        }
+        return path.join(fakeHome, `.${platform.id}`, platform.globalRuleFile);
+      },
+    });
+
+    const saved = await service.saveRuleContent(
+      "cursor-global",
+      singleSpaceBlockDoc,
+    );
+    expect(saved.syncStatus).toBe("synced");
+    const written = fs.readFileSync(targetPath, "utf8");
+    expect(written).toBe(singleSpaceBlockDoc);
+    expect(written.match(/^---$/gmu)?.length).toBe(2);
+
+    fs.rmSync(targetPath);
+    const redeployed = await service.deployRuleContent("cursor-global");
+    expect(redeployed.syncStatus).toBe("synced");
+    expect(fs.readFileSync(targetPath, "utf8")).toBe(singleSpaceBlockDoc);
+  });
 });
