@@ -790,4 +790,69 @@ describe("AgentRulesWorkspace", () => {
     );
     expect(screen.getByText("Not available")).toBeVisible();
   });
+
+  it("shows Global Rules by default and switches to Project Rules for dual-scope Cursor agents", async () => {
+    const dualScopeCursor: ManagedAgentSummary = {
+      ...cursorAgent,
+      paths: {
+        ...cursorAgent.paths,
+        rules: "/Users/test/.cursor/rules/prompthub.mdc",
+        projectRules: ".cursor/rules/prompthub.mdc",
+        projectRuleKind: "cursor",
+      },
+    };
+    const globalCursorDescriptor = descriptor({
+      id: "cursor-global",
+      platformId: "cursor",
+      platformName: "Cursor",
+      name: "prompthub.mdc",
+      path: "/Users/test/.cursor/rules/prompthub.mdc",
+      targetPath: "/Users/test/.cursor/rules/prompthub.mdc",
+      exists: true,
+      group: "assistant",
+    });
+    const globalCursorContent = content({
+      ...globalCursorDescriptor,
+      content: "# Cursor global rule",
+    });
+    useSettingsStore.setState({
+      skillProjects: [
+        {
+          id: "docs",
+          name: "Docs",
+          rootPath: "/workspace/docs",
+          scanPaths: [],
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ],
+    });
+    installWindowMocks({
+      api: {
+        rules: {
+          list: vi.fn().mockResolvedValue([globalCursorDescriptor]),
+          read: vi.fn().mockResolvedValue(globalCursorContent),
+        },
+      },
+    });
+
+    await act(async () => {
+      await renderWithI18n(<AgentRulesWorkspace agent={dualScopeCursor} />, {
+        language: "en",
+      });
+    });
+
+    expect(
+      screen.getByRole("tab", { name: "Global Rules" }),
+    ).toHaveAttribute("aria-selected", "true");
+    expect(
+      await screen.findByRole("textbox", { name: "Rule Content" }),
+    ).toHaveValue("# Cursor global rule");
+
+    fireEvent.click(screen.getByRole("tab", { name: "Project Rules" }));
+    expect(
+      screen.getByRole("tab", { name: "Project Rules" }),
+    ).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByLabelText("Select project")).toHaveValue("docs");
+  });
 });

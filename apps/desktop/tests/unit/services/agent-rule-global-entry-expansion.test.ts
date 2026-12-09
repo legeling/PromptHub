@@ -29,6 +29,12 @@ const expectedEntries = [
     resolvedTemplate: "~/.cline/data/settings/rules/AGENTS.md",
     fileName: "AGENTS.md",
   },
+  {
+    platformId: "cursor",
+    relativePath: "rules/prompthub.mdc",
+    resolvedTemplate: "~/.cursor/rules/prompthub.mdc",
+    fileName: "prompthub.mdc",
+  },
 ] as const;
 
 const templates = KNOWN_RULE_FILE_TEMPLATES as Record<
@@ -64,7 +70,7 @@ describe("verified Agent rule global entries", () => {
     },
   );
 
-  it.each(["cursor", "qoder", "cherry-studio", "trae"])(
+  it.each(["qoder", "cherry-studio", "trae"])(
     "does not invent a global rule file for %s",
     (platformId) => {
       const platform = getPlatformById(platformId);

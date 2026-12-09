@@ -428,11 +428,12 @@ describe("managed Agent projection", () => {
         win32: "%USERPROFILE%\\.cursor",
       },
       skillsRelativePath: "skills",
+      globalRuleFile: "rules/prompthub.mdc",
+      projectRuleFile: ".cursor/rules/prompthub.mdc",
       agentsRelativePath: "agents",
       mcpRelativePath: "mcp.json",
       pluginsRelativePath: "plugins",
     });
-    expect(cursor).not.toHaveProperty("globalRuleFile");
     expect(cursor).not.toHaveProperty("configFiles");
 
     const [agent] = buildManagedAgents({
@@ -446,12 +447,13 @@ describe("managed Agent projection", () => {
     expect(agent.paths).toMatchObject({
       root: "~/.cursor",
       skills: "~/.cursor/skills",
+      rules: "~/.cursor/rules/prompthub.mdc",
+      projectRules: ".cursor/rules/prompthub.mdc",
       mcp: "~/.cursor/mcp.json",
       plugins: "~/.cursor/plugins",
       configFiles: [],
       configFileRelativePaths: [],
     });
-    expect(agent.paths.rules).toBeUndefined();
     expect(agent.capabilities).toMatchObject({
       provider: { status: "unsupported", reason: "adapter-pending" },
       sessions: {

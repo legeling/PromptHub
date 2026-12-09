@@ -135,9 +135,9 @@ it("uses the same ID-derived managed path across create, reopen and Cursor remov
   expect(
     (await rulesApi.list()).some((rule) => rule.id === descriptor.id),
   ).toBe(false);
-  expect(fs.readFileSync(descriptor.path, "utf8")).toBe(
-    "# Keep external content\n",
-  );
+  const retainedCursorMdc = fs.readFileSync(descriptor.path, "utf8");
+  expect(retainedCursorMdc).toContain("alwaysApply: true");
+  expect(retainedCursorMdc.endsWith("# Keep external content\n")).toBe(true);
 });
 
 it("rejects unsafe legacy bindings during startup without changing managed or external content", async () => {

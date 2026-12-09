@@ -5,14 +5,14 @@ import { getPlatformById } from "@prompthub/shared/constants/platforms";
 import { buildManagedAgents } from "@prompthub/core/agent-management";
 
 describe("project Rules and expanded MCP assets", () => {
-  it("models Cursor's verified project rule without inventing a user-global file", () => {
+  it("models Cursor's verified global and project .mdc rules together", () => {
     const cursor = getPlatformById("cursor")!;
 
-    expect(cursor.globalRuleFile).toBeUndefined();
+    expect(cursor.globalRuleFile).toBe("rules/prompthub.mdc");
     expect(cursor.projectRuleFile).toBe(".cursor/rules/prompthub.mdc");
     expect(getAgentPlatformCapabilityInventory(cursor).rules).toEqual({
       status: "partial",
-      evidence: "project-rule-path",
+      evidence: "global-rule-path",
     });
 
     const [agent] = buildManagedAgents({
@@ -22,7 +22,7 @@ describe("project Rules and expanded MCP assets", () => {
       builtinOverrides: {},
       osKey: "darwin",
     });
-    expect(agent.paths.rules).toBeUndefined();
+    expect(agent.paths.rules).toBe("~/.cursor/rules/prompthub.mdc");
     expect(agent.paths.projectRules).toBe(".cursor/rules/prompthub.mdc");
   });
 

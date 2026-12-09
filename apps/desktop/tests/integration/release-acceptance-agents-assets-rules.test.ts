@@ -71,6 +71,13 @@ describe("Rules every registered global entry", () => {
           fs.readFileSync(descriptor.targetPath, "utf8"),
         ) as { personalization?: { customPrompt?: string } };
         expect(parsed.personalization?.customPrompt).toBe(text.trim());
+      } else if (
+        platform.id === "cursor" &&
+        descriptor.targetPath.toLowerCase().endsWith(".mdc")
+      ) {
+        const written = fs.readFileSync(descriptor.targetPath, "utf8");
+        expect(written).toContain("alwaysApply: true");
+        expect(written.endsWith(text)).toBe(true);
       } else {
         expect(fs.readFileSync(descriptor.targetPath, "utf8")).toBe(text);
       }

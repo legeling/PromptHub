@@ -440,10 +440,92 @@ function GlobalAgentRulesWorkspace({ agent }: { agent: ManagedAgentSummary }) {
   return <AgentRuleStatus error={state.error} onRetry={state.retry} />;
 }
 
-export function AgentRulesWorkspace({ agent }: { agent: ManagedAgentSummary }) {
-  return agent.paths.projectRules ? (
-    <ProjectRulesWorkspace agent={agent} />
-  ) : (
-    <GlobalAgentRulesWorkspace agent={agent} />
+type AgentRuleScopeTab = "global" | "project";
+
+/**
+ * 渲染同时声明用户级全局规则与项目级规则的 Agent（如 Cursor）双作用域工作区，允许用户在全局与项目规则之间自由切换。
+ *
+ * @param props - 包含当前 Agent 摘要的属性对象
+ * @returns 双作用域切换栏与对应 Rules 工作区视图
+ * @throws {Error} 本组件不主动抛出异常
+ */
+function DualScopeAgentRulesWorkspace({
+  agent,
+}: {
+  agent: ManagedAgentSummary;
+}) {
+  const { t } = useTranslation();
+  const [activeScope, setActiveScope] = useState<AgentRuleScopeTab>("global");
+
+  useEffect(() => {
+    setActiveScope("global");
+  }, [agent.id]);
+
+  let globalButtonClass =
+    "rounded-md px-3 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground";
+  let projectButtonClass =
+    "rounded-md px-3 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground";
+  if (activeScope === "global") {
+    globalButtonClass =
+      "rounded-md bg-background px-3 py-1.5 text-xs font-medium text-foreground shadow-sm";
+  } else {
+    projectButtonClass =
+      "rounded-md bg-background px-3 py-1.5 text-xs font-medium text-foreground shadow-sm";
+  }
+
+  let activeContent = <GlobalAgentRulesWorkspace agent={agent} />;
+  if (activeScope === "project") {
+    activeContent = <ProjectRulesWorkspace agent={agent} />;
+  }
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="border-b border-border px-5 py-2.5">
+        <div
+          role="tablist"
+          aria-label={t("rules.title", "Rules")}
+          className="inline-flex rounded-lg border border-border bg-muted/60 p-0.5"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeScope === "global"}
+            className={globalButtonClass}
+            onClick={() => setActiveScope("global")}
+          >
+            {t("rules.globalSection", "Global Rules")}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeScope === "project"}
+            className={projectButtonClass}
+            onClick={() => setActiveScope("project")}
+          >
+            {t("rules.projectSection", "Project Rules")}
+          </button>
+        </div>
+      </div>
+      {activeContent}
+    </div>
   );
+}
+
+/**
+ * 根据 Agent 声明的全局与项目级规则路径选择渲染对应的规则工作区。
+ *
+ * @param props - 包含当前 Agent 摘要的属性对象
+ * @returns 全局规则、项目规则或双作用域规则工作区
+ * @throws {Error} 本组件不主动抛出异常
+ */
+export function AgentRulesWorkspace({ agent }: { agent: ManagedAgentSummary }) {
+  const hasGlobalRules = Boolean(agent.paths.rules?.trim());
+  const hasProjectRules = Boolean(agent.paths.projectRules?.trim());
+  if (hasGlobalRules && hasProjectRules) {
+    return <DualScopeAgentRulesWorkspace agent={agent} />;
+  }
+  if (hasProjectRules) {
+    return <ProjectRulesWorkspace agent={agent} />;
+  }
+  return <GlobalAgentRulesWorkspace agent={agent} />;
 }

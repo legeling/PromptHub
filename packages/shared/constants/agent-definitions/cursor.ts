@@ -11,6 +11,7 @@ export const cursorAgentDefinition = {
       linux: "~/.cursor",
     },
     skillsRelativePath: "skills",
+    globalRuleFile: "rules/prompthub.mdc",
     projectRuleFile: ".cursor/rules/prompthub.mdc",
     projectRuleKind: "cursor",
     agentsRelativePath: "agents",

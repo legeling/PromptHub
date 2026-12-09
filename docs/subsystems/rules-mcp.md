@@ -17,7 +17,7 @@
 | 层级 | 源码路径 | 关键职责与符号 |
 | --- | --- | --- |
 | Rules 共享契约 | `packages/shared/types/rules.ts`、`packages/shared/constants/rules.ts`、`packages/shared/constants/ipc-channels.ts` | `RuleFileId`、`RuleFileContent`、`managedExists` 与 `IPC_CHANNELS.RULES_DEPLOY`（`rules:deploy`） |
-| Rules 核心逻辑 | `packages/core/src/rules-workspace.ts`、`packages/core/src/rules-workspace-support.ts`、`packages/core/src/rules-workspace-import.ts`、`packages/core/src/claude-scoped-rules.ts` | 规则工作区扫描、`deployRuleContent` 显式部署、导入合并与保留历史、Claude 作用域规则 |
+| Rules 核心逻辑 | `packages/core/src/rules-workspace.ts`、`packages/core/src/rules-workspace-support.ts`、`packages/core/src/rules-cursor-mdc.ts`、`packages/core/src/rules-json-field.ts`、`packages/core/src/rules-workspace-import.ts`、`packages/core/src/claude-scoped-rules.ts` | 规则工作区扫描、`deployRuleContent` 显式部署、Cursor `.mdc` frontmatter 与软链防护、JSON 字段规则、导入合并与保留历史、Claude 作用域规则 |
 | Rules 数据层 | `packages/db/src/rule-schema.ts`、`packages/db/src/rule.ts` | 规则元数据与版本快照表 |
 | Rules Desktop 链路 | `apps/desktop/src/main/services/rules-workspace.ts`、`apps/desktop/src/main/ipc/rules.ipc.ts`、`apps/desktop/src/preload/api/rules.ts`、`apps/desktop/src/renderer/stores/rules.store.ts`、`apps/desktop/src/renderer/components/rules/RulesManager.tsx` | 主进程 `rules:deploy` IPC、preload `deploy` API、`deployCurrentRule` / `reviewCurrentConflict` 与双状态 UI |
 | MCP 核心逻辑 | `packages/core/src/canonical-mcp-library.ts`、`packages/core/src/mcp-library.ts`、`packages/core/src/mcp-address-resolver.ts`、`packages/core/src/mcp-handshake.ts`、`packages/core/src/mcp-pause.ts`、`packages/core/src/mcp-version-history.ts`、`packages/core/src/mcp-target-projection.ts`、`packages/core/src/mcp-target-sync-policy.ts`、`packages/core/src/mcp-credentials.ts` | MCP 托管库 CRUD、GitHub/npm/PyPI 贴址解析安装、真实 JSON-RPC 协议握手、全局暂停/恢复、版本快照、目标 Agent 配置投影、健康检查与密钥脱敏 |
@@ -36,6 +36,7 @@
 - **显式部署缺失目标**：在无未保存草稿时，用户可点击「部署已保存规则到目标」触发 `rules:deploy`：按规则 ID 读取当前托管内容，以排他方式写入外部路径并读回状态，不新增冗余历史版本；若部署瞬间外部文件已重新出现，则转为对比/冲突状态而非覆盖。
 - **冲突保护与重开比较**：外部目标偏离托管副本时，用户关闭比较弹窗后仍可通过「查看冲突」（`reviewCurrentConflict`）重新打开对比；两个覆盖方向（保留外部内容 / 用托管副本覆盖外部文件）均须显式二次确认。
 - **备份导入不静默覆写**：`rules-workspace-import.ts` 恢复或导入规则数据时，只更新托管副本并合并保留可恢复版本历史，不静默改写磁盘上的外部规则文件。
+- **Cursor `.mdc` 全局与项目规则契约**：`cursor` 同时声明用户级全局规则 `rules/prompthub.mdc`（落地于 `~/.cursor/rules/prompthub.mdc` / `%USERPROFILE%\.cursor\rules\prompthub.mdc`，注册为 `cursor-global`）与既有项目级 `.cursor/rules/prompthub.mdc`。向 Cursor `.mdc` 目标写入或部署时，若正文不含 YAML frontmatter，自动补齐标准 `alwaysApply: true` frontmatter（若目标文件已含用户自定义的 `globs`/`description`/`alwaysApply` frontmatter 则优先保留）；若正文已自带有效 frontmatter 则原样写入绝不重复嵌套；所有读写/部署均严格忽略同目录其他用户自建 `.mdc` 文件，并对 `.cursor/`、`rules/` 与目标 `.mdc` 的符号链接路径执行 fail-closed 拦截。
 
 ### 3.2 MCP 贴址即装、真实协议握手、全局暂停与版本历史
 

@@ -61,6 +61,7 @@ export const RULE_PLATFORM_ORDER = [
   "deepseek-harness",
   "copilot",
   "codex",
+  "cursor",
   "reasonix",
   "zcode",
   "grok",
@@ -132,6 +133,18 @@ export const KNOWN_RULE_FILE_TEMPLATES = {
     name: "AGENTS.md",
     description:
       "Global Codex instructions loaded from the local Codex configuration.",
+    group: "assistant",
+  },
+  "cursor-global": {
+    id: "cursor-global",
+    platformId: "cursor",
+    platformName: cursorPlatform.name,
+    platformIcon: cursorPlatform.icon,
+    platformDescription:
+      "Global Cursor always-apply rule stored in ~/.cursor/rules/prompthub.mdc; other user .mdc rules remain unmanaged.",
+    name: "prompthub.mdc",
+    description:
+      "Global Cursor rule loaded from ~/.cursor/rules/prompthub.mdc with alwaysApply YAML frontmatter.",
     group: "assistant",
   },
   "reasonix-global": {

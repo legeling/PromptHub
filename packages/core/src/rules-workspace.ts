@@ -41,6 +41,13 @@ import {
   writeJsonFieldRuleTarget,
 } from "./rules-json-field";
 import {
+  areCursorMdcContentsSynced,
+  deployCursorMdcRuleTarget,
+  isCursorMdcRuleTarget,
+  readCursorMdcRuleTarget,
+  writeCursorMdcRuleTarget,
+} from "./rules-cursor-mdc";
+import {
   RULE_VERSION_LIMIT,
   SAFE_PROJECT_ID_PATTERN,
   assertSafeProjectId,
@@ -201,7 +208,28 @@ export function createRulesWorkspaceService(
     meta: StoredRuleMeta,
     managedContent: string,
   ): RuleSyncInspection {
-    if (!meta.targetPath || !fs.existsSync(meta.targetPath)) {
+    if (!meta.targetPath) {
+      return { exists: false, syncStatus: "target-missing" };
+    }
+    if (isCursorMdcRuleTarget(meta)) {
+      const readResult = readCursorMdcRuleTarget(meta.targetPath);
+      if (!readResult.exists) {
+        return { exists: false, syncStatus: "target-missing" };
+      }
+      if (readResult.invalid || readResult.content === null) {
+        return { exists: true, syncStatus: "sync-error" };
+      }
+      let syncStatus: RuleSyncStatus = "out-of-sync";
+      if (areCursorMdcContentsSynced(managedContent, readResult.content)) {
+        syncStatus = "synced";
+      }
+      return {
+        exists: true,
+        syncStatus,
+        targetContent: readResult.content,
+      };
+    }
+    if (!fs.existsSync(meta.targetPath)) {
       return { exists: false, syncStatus: "target-missing" };
     }
     const jsonField = getGlobalRuleJsonField(meta.platformId);
@@ -327,6 +355,11 @@ export function createRulesWorkspaceService(
       const jsonField = getGlobalRuleJsonField(base.platformId);
       if (jsonField) {
         const readResult = readJsonFieldRuleTarget(base.targetPath, jsonField);
+        if (!readResult.invalid && readResult.content !== null) {
+          content = readResult.content;
+        }
+      } else if (isCursorMdcRuleTarget(base)) {
+        const readResult = readCursorMdcRuleTarget(base.targetPath);
         if (!readResult.invalid && readResult.content !== null) {
           content = readResult.content;
         }
@@ -476,6 +509,11 @@ export function createRulesWorkspaceService(
           if (!readResult.invalid && readResult.content !== null) {
             targetContent = readResult.content;
           }
+        } else if (isCursorMdcRuleTarget(meta)) {
+          const readResult = readCursorMdcRuleTarget(meta.targetPath);
+          if (!readResult.invalid && readResult.content !== null) {
+            targetContent = readResult.content;
+          }
         } else {
           targetContent = fs.readFileSync(meta.targetPath, "utf8");
         }
@@ -500,6 +538,14 @@ export function createRulesWorkspaceService(
     if (jsonField && meta.scope === "global") {
       try {
         await writeJsonFieldRuleTarget(meta.targetPath, jsonField, content);
+        return "synced";
+      } catch {
+        return "sync-error";
+      }
+    }
+    if (isCursorMdcRuleTarget(meta)) {
+      try {
+        await writeCursorMdcRuleTarget(meta.targetPath, content);
         return "synced";
       } catch {
         return "sync-error";
@@ -570,6 +616,10 @@ export function createRulesWorkspaceService(
       }
       return readRuleContent(ruleId);
     }
+    if (isCursorMdcRuleTarget(meta)) {
+      await deployCursorMdcRuleTarget(meta.targetPath, readManaged(meta));
+      return readRuleContent(ruleId);
+    }
     try {
       await fsp.copyFile(
         meta.managedPath,
@@ -616,6 +666,14 @@ export function createRulesWorkspaceService(
       if (readResult.invalid || readResult.content === null) {
         throw new Error(
           `Cannot read JSON rule field "${jsonField}" from ${meta.targetPath}`,
+        );
+      }
+      content = readResult.content;
+    } else if (isCursorMdcRuleTarget(meta)) {
+      const readResult = readCursorMdcRuleTarget(meta.targetPath);
+      if (readResult.invalid || readResult.content === null) {
+        throw new Error(
+          `Cannot read unsafe or invalid Cursor rule file: ${meta.targetPath}`,
         );
       }
       content = readResult.content;
@@ -687,9 +745,20 @@ export function createRulesWorkspaceService(
       createdAt: now,
       updatedAt: now,
     };
-    const content = fs.existsSync(targetPath)
-      ? fs.readFileSync(targetPath, "utf8")
-      : "";
+    let content = "";
+    if (isCursorMdcRuleTarget(meta)) {
+      const readResult = readCursorMdcRuleTarget(targetPath);
+      if (readResult.invalid) {
+        throw new Error(
+          `Refusing to load unsafe or invalid Cursor rule file: ${targetPath}`,
+        );
+      }
+      if (readResult.exists && readResult.content !== null) {
+        content = readResult.content;
+      }
+    } else if (fs.existsSync(targetPath)) {
+      content = fs.readFileSync(targetPath, "utf8");
+    }
     const state = inspectRuleSyncState(meta, content);
     meta.syncStatus = state.syncStatus;
     publish([
