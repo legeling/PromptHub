@@ -3,6 +3,7 @@ import path from "node:path";
 import {
   AgentAdapterRegistry,
   AgentProviderActivationService,
+  type AgentProviderAdapter,
 } from "@prompthub/core";
 import {
   AgentConversationDB,
@@ -22,11 +23,16 @@ import {
   type AgentCodexAccountService,
 } from "./agent-codex-account-service";
 import { createAgentCodexProviderService } from "./agent-codex-provider-service";
+import { createAgentGeminiProviderAdapter } from "./agent-gemini-provider-adapter";
+import { createAgentGrokProviderAdapter } from "./agent-grok-provider-adapter";
+import { validateKimiConfigFile } from "./agent-kimi-config-validator";
+import { createAgentKimiProviderAdapter } from "./agent-kimi-provider-adapter";
 import {
   AGENT_MODEL_PROVIDER_PLATFORM_IDS,
   createAgentModelProviderAdapter,
 } from "./agent-model-provider-adapter";
 import { createAgentOpenCodeProviderAdapter } from "./agent-opencode-provider-adapter";
+import { createAgentQwenProviderAdapter } from "./agent-qwen-provider-adapter";
 import {
   getAgentConfigContext,
   resolveAgentProviderContext,
@@ -61,6 +67,76 @@ export interface AgentProviderRuntime {
   profileService: AgentProviderProfileService;
   secretStore: AgentSecretStore;
   trayService: AgentProviderTrayService;
+}
+
+/**
+ * 按平台标识构造对应的 Provider 适配器：完整 Provider 平台挂载专属读写与探活适配器，
+ * 仅支持模型配置的平台（如 Antigravity CLI、GitHub Copilot）复用通用模型配置适配器。
+ *
+ * @param platformId - 已启用的平台标识
+ * @param dependencies - 备份目录、加密能力与密钥存储依赖
+ * @returns 对应平台的 `AgentProviderAdapter` 实例
+ * @throws {Error} 当平台未启用 `providerModel` 能力时抛出异常
+ */
+function createPlatformProviderAdapter(
+  platformId: string,
+  dependencies: {
+    backupRoot: string;
+    encryption: AgentSecretStoreEncryption;
+    secretStore: AgentSecretStore;
+  },
+): AgentProviderAdapter {
+  const { backupRoot, encryption, secretStore } = dependencies;
+  if (platformId === "codex") {
+    return createAgentCodexProviderAdapter({
+      backupRoot,
+      backupEncryption: encryption,
+      secretStore,
+    });
+  }
+  if (platformId === "claude") {
+    return createAgentClaudeProviderAdapter({
+      backupRoot,
+      backupEncryption: encryption,
+      secretStore,
+    });
+  }
+  if (platformId === "opencode") {
+    return createAgentOpenCodeProviderAdapter({
+      backupRoot,
+      backupEncryption: encryption,
+      secretStore,
+    });
+  }
+  if (platformId === "gemini") {
+    return createAgentGeminiProviderAdapter({
+      backupRoot,
+      backupEncryption: encryption,
+      secretStore,
+    });
+  }
+  if (platformId === "qwen") {
+    return createAgentQwenProviderAdapter({
+      backupRoot,
+      backupEncryption: encryption,
+      secretStore,
+    });
+  }
+  if (platformId === "kimi") {
+    return createAgentKimiProviderAdapter({
+      backupRoot,
+      backupEncryption: encryption,
+      secretStore,
+      validateNativeConfig: validateKimiConfigFile,
+    });
+  }
+  if (platformId === "grok") {
+    return createAgentGrokProviderAdapter({
+      backupRoot,
+      backupEncryption: encryption,
+    });
+  }
+  return createAgentModelProviderAdapter(platformId, { backupRoot });
 }
 
 export function createAgentProviderRuntime({
@@ -101,26 +177,11 @@ export function createAgentProviderRuntime({
 
   for (const platformId of AGENT_MODEL_PROVIDER_PLATFORM_IDS) {
     registry.register(platformId, {
-      provider:
-        platformId === "codex"
-          ? createAgentCodexProviderAdapter({
-              backupRoot,
-              backupEncryption: encryption,
-              secretStore,
-            })
-          : platformId === "claude"
-            ? createAgentClaudeProviderAdapter({
-                backupRoot,
-                backupEncryption: encryption,
-                secretStore,
-              })
-            : platformId === "opencode"
-              ? createAgentOpenCodeProviderAdapter({
-                  backupRoot,
-                  backupEncryption: encryption,
-                  secretStore,
-                })
-              : createAgentModelProviderAdapter(platformId, { backupRoot }),
+      provider: createPlatformProviderAdapter(platformId, {
+        backupRoot,
+        encryption,
+        secretStore,
+      }),
     });
   }
 

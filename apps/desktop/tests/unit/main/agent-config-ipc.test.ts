@@ -607,7 +607,7 @@ describe("Agent config file IPC", () => {
     expect(updatePiCustomModelMock).not.toHaveBeenCalled();
   });
 
-  it("rejects Kimi model configuration before writes or native validation", async () => {
+  it("validates unlocked Kimi model configuration and rejects disabled Cursor model writes", async () => {
     resolveNativeCommandMock.mockResolvedValue("/usr/local/bin/kimi");
     runNativeCommandMock.mockResolvedValue({ stdout: "", stderr: "" });
     updateAgentModelConfigMock.mockImplementation(async (_context, options) => {
@@ -624,9 +624,17 @@ describe("Agent config file IPC", () => {
         agentId: "kimi",
         model: "kimi-code/kimi-for-coding",
       }),
+    ).resolves.toEqual({ agentId: "kimi", model: "kimi-code/kimi-for-coding" });
+    expect(updateAgentModelConfigMock).toHaveBeenCalledTimes(1);
+    expect(runNativeCommandMock).toHaveBeenCalledTimes(1);
+
+    await expect(
+      handlers[IPC_CHANNELS.AGENT_MODEL_CONFIG_SET](null, {
+        agentId: "cursor",
+        model: "claude-4",
+      }),
     ).rejects.toThrow("AGENT_PROVIDER_ADAPTER_UNSUPPORTED");
-    expect(updateAgentModelConfigMock).not.toHaveBeenCalled();
+    expect(updateAgentModelConfigMock).toHaveBeenCalledTimes(1);
     expect(writeConfigFileMock).not.toHaveBeenCalled();
-    expect(runNativeCommandMock).not.toHaveBeenCalled();
   });
 });

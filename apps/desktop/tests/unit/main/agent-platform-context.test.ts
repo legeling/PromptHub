@@ -44,7 +44,23 @@ describe("Agent platform context", () => {
     });
   });
 
-  it.each(["kimi", "gemini", "grok", "qwen", "cursor"])(
+  it.each(["kimi", "gemini", "grok", "qwen", "copilot"])(
+    "resolves provider context for unlocked platform %s",
+    async (id) => {
+      getSupportedPlatformsMock.mockReturnValue([
+        { id, configFiles: ["settings.json"] },
+      ]);
+      getPlatformRootDirMock.mockReturnValue(`/Users/test/.${id}`);
+      const { resolveAgentProviderContext } = await loadModule();
+      expect(resolveAgentProviderContext(id)).toEqual({
+        agentId: id,
+        platformId: id,
+        rootPath: `/Users/test/.${id}`,
+      });
+    },
+  );
+
+  it.each(["cursor", "kiro"])(
     "rejects provider access for %s without changing asset access",
     async (id) => {
       getSupportedPlatformsMock.mockReturnValue([

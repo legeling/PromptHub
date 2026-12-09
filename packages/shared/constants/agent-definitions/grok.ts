@@ -28,7 +28,7 @@ export const grokAgentDefinition = {
   modelConfig: { format: "toml", relativePaths: ["config.toml"] },
   capabilities: {
     providerModel: {
-      enabled: false,
+      enabled: true,
       status: "supported",
       evidence: "verified-provider-adapter",
     },
@@ -38,7 +38,7 @@ export const grokAgentDefinition = {
       evidence: "verified-session-adapter",
     },
     usage: {
-      enabled: false,
+      enabled: true,
       status: "supported",
       evidence: "verified-usage-adapter",
     },

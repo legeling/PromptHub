@@ -45,6 +45,9 @@ describe("Agent usage tray projection", () => {
       "codex",
       "kimi",
       "antigravity",
+      "gemini",
+      "copilot",
+      "grok",
     ]);
   });
 

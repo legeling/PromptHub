@@ -87,8 +87,8 @@ describe("agent provider runtime", () => {
       },
     });
     const input: Omit<CreateAgentProviderProfileInput, "secretRef"> = {
-      platformId: "qwen",
-      name: "Existing Qwen",
+      platformId: "cursor",
+      name: "Existing Cursor",
       providerKind: "openai-compatible",
       protocol: "openai-chat",
       endpoint: "https://example.com",
@@ -112,20 +112,148 @@ describe("agent provider runtime", () => {
     ).rejects.toThrow("AGENT_PROVIDER_ADAPTER_UNSUPPORTED");
     await expect(
       runtime.activationService.importCurrent({
-        context: { agentId: "qwen", platformId: "qwen", rootPath: tempDir },
+        context: { agentId: "cursor", platformId: "cursor", rootPath: tempDir },
       }),
     ).rejects.toThrow("AGENT_PROVIDER_ADAPTER_UNSUPPORTED");
     expect(runtime.profileDb.getProfileById(existing.id)).toEqual(existing);
     await expect(runtime.trayService.listGroups()).resolves.toEqual([]);
     expect(
-      (await runtime.profileService.list({ platformId: "qwen" })).map(
+      (await runtime.profileService.list({ platformId: "cursor" })).map(
         ({ name }) => name,
       ),
-    ).toEqual(["Existing Qwen"]);
+    ).toEqual(["Existing Cursor"]);
     expect(runtime.profileService.export(existing.id).profile).toMatchObject({
-      platformId: "qwen",
-      name: "Existing Qwen",
+      platformId: "cursor",
+      name: "Existing Cursor",
     });
+  });
+
+  it("wires dedicated full provider adapters for gemini, qwen, kimi, grok and model adapter for copilot", async () => {
+    const runtime = createAgentProviderRuntime({
+      database,
+      userDataPath: tempDir,
+      encryption: {
+        isEncryptionAvailable: () => true,
+        encryptString: (value) => Buffer.from(value, "utf8"),
+        decryptString: (value) => value.toString("utf8"),
+      },
+    });
+    const cases: Array<{
+      platformId: string;
+      expectedAdapterVersion: string;
+      setup: (root: string) => void;
+    }> = [
+      {
+        platformId: "gemini",
+        expectedAdapterVersion: "gemini-provider-profile-v1",
+        setup: (root) => {
+          fs.writeFileSync(
+            path.join(root, "settings.json"),
+            JSON.stringify({
+              model: { name: "gemini-2.5-pro" },
+              security: { auth: { selectedType: "oauth-personal" } },
+            }),
+            "utf8",
+          );
+        },
+      },
+      {
+        platformId: "qwen",
+        expectedAdapterVersion: "qwen-provider-profile-v1",
+        setup: (root) => {
+          fs.writeFileSync(
+            path.join(root, "settings.json"),
+            JSON.stringify({
+              $version: 4,
+              modelProviders: {
+                openai: [
+                  {
+                    id: "qwen3.6-plus",
+                    name: "Qwen 3.6 Plus",
+                    envKey: "DASHSCOPE_API_KEY",
+                    baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                  },
+                ],
+              },
+              security: { auth: { selectedType: "openai" } },
+              model: { name: "qwen3.6-plus" },
+            }),
+            "utf8",
+          );
+        },
+      },
+      {
+        platformId: "kimi",
+        expectedAdapterVersion: "kimi-provider-profile-v1",
+        setup: (root) => {
+          fs.writeFileSync(
+            path.join(root, "config.toml"),
+            [
+              'default_model = "work/kimi-k2"',
+              "",
+              "[providers.work]",
+              'type = "kimi"',
+              'base_url = "https://api.moonshot.ai/v1"',
+              "",
+              '[models."work/kimi-k2"]',
+              'provider = "work"',
+              'model = "kimi-k2"',
+              "max_context_size = 131072",
+            ].join("\n"),
+            "utf8",
+          );
+        },
+      },
+      {
+        platformId: "grok",
+        expectedAdapterVersion: "grok-provider-profile-v1",
+        setup: (root) => {
+          fs.writeFileSync(
+            path.join(root, "config.toml"),
+            [
+              "[models]",
+              'default = "team-grok"',
+              "",
+              "[model.team-grok]",
+              'model = "grok-4"',
+              'base_url = "https://provider.example/v1"',
+              'name = "Team Grok"',
+              'env_key = "TEAM_GROK_KEY"',
+              'api_backend = "chat_completions"',
+              "context_window = 131072",
+            ].join("\n"),
+            "utf8",
+          );
+        },
+      },
+      {
+        platformId: "copilot",
+        expectedAdapterVersion: "model-profile-v1",
+        setup: (root) => {
+          fs.writeFileSync(
+            path.join(root, "settings.json"),
+            JSON.stringify({ model: "claude-sonnet-4.6" }),
+            "utf8",
+          );
+        },
+      },
+    ];
+
+    for (const entry of cases) {
+      const platformRoot = path.join(tempDir, `root-${entry.platformId}`);
+      fs.mkdirSync(platformRoot, { recursive: true });
+      entry.setup(platformRoot);
+      const imported = await runtime.activationService.importCurrent({
+        context: {
+          agentId: entry.platformId,
+          platformId: entry.platformId,
+          rootPath: platformRoot,
+        },
+      });
+      expect(imported.state.adapterVersion, entry.platformId).toBe(
+        entry.expectedAdapterVersion,
+      );
+    }
   });
 
   it("shares one profile and activation runtime with the tray projection", async () => {

@@ -25,7 +25,7 @@ export const kimiAgentDefinition = {
   modelConfig: { format: "toml", relativePaths: ["config.toml"] },
   capabilities: {
     providerModel: {
-      enabled: false,
+      enabled: true,
       status: "supported",
       evidence: "verified-provider-adapter",
     },

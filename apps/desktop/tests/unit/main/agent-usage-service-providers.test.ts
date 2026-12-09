@@ -693,33 +693,256 @@ function geminiCredentialsPayload(
   });
 }
 
-describe("temporarily unsupported quota providers", () => {
-  it.each(["gemini", "copilot"])(
-    "does not query %s even when native credentials exist",
-    async (agentId) => {
-      const h = createHarness();
-      h.setFile(
-        GEMINI_CREDENTIALS_PATH,
-        JSON.stringify({ access_token: GEMINI_TOKEN }),
-      );
-      h.setFile(
-        GH_HOSTS_PATH,
-        `github.com:\n  oauth_token: ${COPILOT_TOKEN}\n`,
-      );
-      h.setFile(
-        COPILOT_HOSTS_PATH,
-        JSON.stringify({ "github.com": { oauth_token: COPILOT_TOKEN } }),
-      );
-      const quota = await h.service.getUsage(agentId, { forceRefresh: true });
-      expect(quota).toMatchObject({
-        agentId,
-        adapter: "unsupported",
-        status: "unavailable",
-        errorCode: "unsupported-agent",
-        metrics: [],
-      });
-      expect(h.fetchImpl).not.toHaveBeenCalled();
-      expect(h.commandRunner.run).not.toHaveBeenCalled();
+function geminiQuotaPayload() {
+  return {
+    buckets: [
+      {
+        modelId: "gemini-2.5-pro",
+        remainingFraction: 0.5,
+        resetTime: "2027-01-02T00:00:00.000Z",
+      },
+      { modelId: "gemini-2.5-flash", remainingFraction: 0.75 },
+    ],
+  };
+}
+
+function copilotUserPayload(overrides: Record<string, unknown> = {}) {
+  return {
+    copilot_plan: "pro",
+    quota_reset_date: "2027-02-01T00:00:00.000Z",
+    quota_snapshots: {
+      premium_interactions: {
+        entitlement: 300,
+        remaining: 150,
+        percent_used: 50,
+      },
+      chat: {
+        entitlement: 1000,
+        remaining: 250,
+        percent_used: 75,
+      },
     },
-  );
+    ...overrides,
+  };
+}
+
+const GEMINI_CLOUDCODE_BASE = "https://cloudcode-pa.googleapis.com/v1internal";
+const COPILOT_ENDPOINT = "https://api.github.com/copilot_internal/user";
+
+describe("Agent usage service (Gemini CLI adapter)", () => {
+  it("returns no-credentials on missing or malformed oauth_creds.json without network calls", async () => {
+    const h = createHarness();
+    const missing = await h.service.getUsage("gemini");
+    expect(missing).toMatchObject({
+      agentId: "gemini",
+      adapter: "gemini-oauth-v1",
+      status: "no-credentials",
+      metrics: [],
+    });
+
+    h.setFile(GEMINI_CREDENTIALS_PATH, "{ not-json");
+    const malformed = await h.service.getUsage("gemini", {
+      forceRefresh: true,
+    });
+    expect(malformed.status).toBe("no-credentials");
+    expect(h.fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("short-circuits expired oauth_creds.json without calling Cloud Code Assist", async () => {
+    const h = createHarness();
+    h.setFile(
+      GEMINI_CREDENTIALS_PATH,
+      geminiCredentialsPayload({ expiry_date: INITIAL_CLOCK - 1 }),
+    );
+    const quota = await h.service.getUsage("gemini");
+    expect(quota).toMatchObject({ status: "expired", metrics: [] });
+    expect(h.fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("queries Cloud Code Assist, maps per-model quota buckets, and redacts credentials", async () => {
+    const h = createHarness();
+    h.setFile(GEMINI_CREDENTIALS_PATH, geminiCredentialsPayload());
+    h.fetchImpl
+      .mockResolvedValueOnce(
+        fakeResponse(200, {
+          cloudaicompanionProject: "projects/proj-123",
+          currentTier: { id: "pro", name: "Pro" },
+        }),
+      )
+      .mockResolvedValueOnce(fakeResponse(200, geminiQuotaPayload()));
+
+    const quota = await h.service.getUsage("gemini");
+
+    expect(quota).toMatchObject({
+      agentId: "gemini",
+      adapter: "gemini-oauth-v1",
+      status: "ok",
+      plan: "Pro",
+    });
+    expect(quota.metrics.find((item) => item.id === "model:gemini-2.5-pro")).toEqual({
+      id: "model:gemini-2.5-pro",
+      label: "Model quota",
+      scope: { kind: "model", id: "gemini-2.5-pro", label: "gemini-2.5-pro" },
+      period: { kind: "provider-defined", label: "Provider quota" },
+      value: { kind: "percentage", remainingPercent: 50 },
+      resetsAt: Date.parse("2027-01-02T00:00:00.000Z"),
+    });
+    expect(h.fetchImpl).toHaveBeenNthCalledWith(
+      1,
+      `${GEMINI_CLOUDCODE_BASE}:loadCodeAssist`,
+      expect.objectContaining({
+        method: "POST",
+        headers: expect.objectContaining({
+          Authorization: `Bearer ${GEMINI_TOKEN}`,
+        }),
+      }),
+    );
+    expect(h.fetchImpl).toHaveBeenNthCalledWith(
+      2,
+      `${GEMINI_CLOUDCODE_BASE}:retrieveUserQuota`,
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ project: "projects/proj-123" }),
+      }),
+    );
+    expect(JSON.stringify(quota)).not.toContain(GEMINI_TOKEN);
+  });
+
+  it("maps HTTP 403/500 responses and honors custom Gemini config root", async () => {
+    const customRoot = "/custom/gemini-profile";
+    const fetchImpl = vi.fn();
+    const readFile = vi.fn(async (filePath: string) => {
+      if (filePath === path.join(customRoot, "oauth_creds.json")) {
+        return geminiCredentialsPayload();
+      }
+      throw new Error("ENOENT");
+    });
+    const service = createAgentUsageService({
+      resolveConfigRoot: () => customRoot,
+      pathExists: vi.fn(async () => true),
+      readFile,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      now: () => INITIAL_CLOCK,
+    });
+
+    fetchImpl.mockResolvedValueOnce(fakeResponse(403, {}));
+    const expired = await service.getUsage("gemini", { forceRefresh: true });
+    expect(expired.status).toBe("expired");
+    expect(JSON.stringify(expired)).not.toContain(GEMINI_TOKEN);
+
+    fetchImpl
+      .mockResolvedValueOnce(
+        fakeResponse(200, {
+          cloudaicompanionProject: "projects/proj-123",
+          currentTier: { name: "Pro" },
+        }),
+      )
+      .mockResolvedValueOnce(fakeResponse(500, {}));
+    const failed = await service.getUsage("gemini", { forceRefresh: true });
+    expect(failed).toMatchObject({
+      status: "unavailable",
+      errorCode: "http-error",
+    });
+  });
+});
+
+describe("Agent usage service (GitHub Copilot adapter)", () => {
+  it("returns no-credentials when neither gh hosts.yml nor copilot hosts.json has a token", async () => {
+    const h = createHarness();
+    const quota = await h.service.getUsage("copilot");
+    expect(quota).toMatchObject({
+      agentId: "copilot",
+      adapter: "copilot-oauth-v1",
+      status: "no-credentials",
+      metrics: [],
+    });
+    expect(h.fetchImpl).not.toHaveBeenCalled();
+
+    h.setFile(COPILOT_HOSTS_PATH, "{ malformed");
+    const malformed = await h.service.getUsage("copilot", {
+      forceRefresh: true,
+    });
+    expect(malformed.status).toBe("no-credentials");
+    expect(h.fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("reads gh hosts.yml or falls back to copilot hosts.json, maps snapshots, and redacts tokens", async () => {
+    const h = createHarness();
+    h.setFile(GH_HOSTS_PATH, `github.com:\n  oauth_token: ${COPILOT_TOKEN}\n`);
+    h.fetchImpl.mockResolvedValueOnce(fakeResponse(200, copilotUserPayload()));
+
+    const quota = await h.service.getUsage("copilot");
+    expect(quota).toMatchObject({
+      agentId: "copilot",
+      adapter: "copilot-oauth-v1",
+      status: "ok",
+      plan: "pro",
+    });
+    expect(quota.metrics.find((item) => item.id === "premium")).toEqual({
+      id: "premium",
+      label: "Premium requests",
+      scope: { kind: "feature", id: "premium", label: "Premium requests" },
+      period: { kind: "calendar", unit: "billing-cycle" },
+      value: {
+        kind: "amount",
+        remainingPercent: 50,
+        remainingAmount: 150,
+        limitAmount: 300,
+        unit: "requests",
+      },
+      resetsAt: Date.parse("2027-02-01T00:00:00.000Z"),
+    });
+    expect(h.fetchImpl).toHaveBeenCalledWith(
+      COPILOT_ENDPOINT,
+      expect.objectContaining({
+        method: "GET",
+        headers: expect.objectContaining({
+          Authorization: `token ${COPILOT_TOKEN}`,
+        }),
+      }),
+    );
+    expect(JSON.stringify(quota)).not.toContain(COPILOT_TOKEN);
+
+    h.setFile(GH_HOSTS_PATH, null);
+    h.setFile(
+      COPILOT_HOSTS_PATH,
+      JSON.stringify({ "github.com": { oauth_token: COPILOT_TOKEN } }),
+    );
+    h.fetchImpl.mockResolvedValueOnce(
+      fakeResponse(
+        200,
+        copilotUserPayload({
+          quota_snapshots: {
+            premium_interactions: { unlimited: true },
+          },
+        }),
+      ),
+    );
+    const fallbackQuota = await h.service.getUsage("copilot", {
+      forceRefresh: true,
+    });
+    expect(
+      fallbackQuota.metrics.find((item) => item.id === "premium"),
+    ).toMatchObject({ value: { kind: "unlimited" } });
+    expect(JSON.stringify(fallbackQuota)).not.toContain(COPILOT_TOKEN);
+  });
+
+  it("maps HTTP 401/403 to expired and HTTP 500 to unavailable", async () => {
+    const h = createHarness();
+    h.setFile(GH_HOSTS_PATH, `github.com:\n  oauth_token: ${COPILOT_TOKEN}\n`);
+
+    h.fetchImpl.mockResolvedValueOnce(fakeResponse(401, {}));
+    const expired = await h.service.getUsage("copilot", { forceRefresh: true });
+    expect(expired).toMatchObject({ status: "expired" });
+    expect(JSON.stringify(expired)).not.toContain(COPILOT_TOKEN);
+
+    h.fetchImpl.mockResolvedValueOnce(fakeResponse(500, {}));
+    const unavailable = await h.service.getUsage("copilot", {
+      forceRefresh: true,
+    });
+    expect(unavailable).toMatchObject({
+      status: "unavailable",
+      errorCode: "http-error",
+    });
+  });
 });

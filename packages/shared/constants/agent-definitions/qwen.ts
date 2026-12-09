@@ -37,7 +37,7 @@ export const qwenAgentDefinition = {
   modelConfig: { format: "json", relativePaths: ["settings.json"] },
   capabilities: {
     providerModel: {
-      enabled: false,
+      enabled: true,
       status: "supported",
       evidence: "verified-provider-adapter",
     },

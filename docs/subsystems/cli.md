@@ -41,6 +41,7 @@
 - Antigravity 桌面端与 Antigravity CLI 作为独立平台身份区分（`antigravity` 根目录 `~/.gemini/config` vs `antigravity-cli` 根目录 `~/.gemini/antigravity-cli`），CLI 专属 `settings.json` 与会话 transcripts 保留在 `~/.gemini/antigravity-cli`，两者共享用户级 `~/.gemini/config/{skills,mcp_config.json,plugins,GEMINI.md}`（全局规则由单一 `antigravity-global` 记录管理，与 Gemini CLI 的 `~/.gemini/GEMINI.md` 严格隔离）。
 - WorkBuddy 家族按发行版区分国内版（`workbuddy`，`$WORKBUDDY_CONFIG_DIR` / `~/.workbuddy`，macOS bundle `com.tencent.workbuddy.mac`）与国际版（`workbuddy-ai`，`~/.workbuddy-ai`，macOS bundle `com.workbuddy.workbuddy-ai`）：macOS 安装探测校验 `.app` 的 `Contents/Info.plist` `CFBundleIdentifier` 以避免卸载残留目录误报；全局指令通过 JSON 字段同步（`app/app-config.json` 的 `personalization.customPrompt`）无损保留应用其余键并在损坏 JSON 或非字符串字段时 fail-closed 拒绝覆写。
 - Qoder 按发行版区分国际版（`qoder`，`$QODER_CONFIG_DIR` / `~/.qoder`，CLI `qodercli`）与国内版（`qoder-cn`，`$QODERCN_CONFIG_DIR` / `~/.qoder-cn`，CLI `qoderclicn`）：两者根目录、环境变量、Skills、MCP（`settings.json`）、会话记录与全局规则（默认 `AGENTS.md`，支持安全读取 `settings.json` 的 `context.fileName`）彼此独立；`cli-only` 诚实探测与空目录防误报由桌面端探测链路提供，CLI 轻量盘点沿用目录存在性扫描基线。
+- 深度 Provider / 模型配置与配额（Usage）能力按单平台定义文件的 `capabilities.{providerModel,usage}.enabled` 统一门控：当前已启用并经适配验证的 `providerModel` 平台包括 `claude`、`codex`、`opencode`、`pi`、`antigravity-cli`（`model-config-only`）、`gemini`、`qwen`、`kimi`、`grok` 与 `copilot`（`model-config-only`）；已启用的 `usage` 平台包括 `claude`、`codex`、`kimi`、`antigravity`、`gemini`、`grok` 与 `copilot`（其中桌面端 `agent-provider-runtime.ts` 为完整 Provider 平台挂载专属读写与探活适配器，为 `antigravity-cli` 与 `copilot` 挂载通用模型配置适配器并在表单中收起不适用的 Endpoint 与密钥输入）。
 
 ### 3.3 Prompt 中文标题前缀检索
 

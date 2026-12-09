@@ -221,7 +221,7 @@ test("keeps path declarations and existing template consumers unchanged", () => 
   );
 });
 
-test("preserves the initial product scope independently of adapter maturity", () => {
+test("preserves the enabled product scope independently of adapter maturity", () => {
   const enabledIds = (capability: "providerModel" | "usage"): string[] =>
     AGENT_DEFINITIONS.filter(({ platform }) =>
       isAgentDepthCapabilityAvailable(platform.id, capability),
@@ -232,33 +232,50 @@ test("preserves the initial product scope independently of adapter maturity", ()
     "antigravity-cli",
     "claude",
     "codex",
+    "copilot",
+    "gemini",
+    "grok",
+    "kimi",
     "opencode",
     "pi",
+    "qwen",
   ]);
   assert.deepEqual(enabledIds("usage"), [
     "antigravity",
     "claude",
     "codex",
+    "copilot",
+    "gemini",
+    "grok",
     "kimi",
   ]);
 
   const gemini = getAgentDefinitionById("gemini");
   assert.ok(gemini);
   assert.deepEqual(gemini.capabilities.providerModel, {
-    enabled: false,
+    enabled: true,
     status: "supported",
     evidence: "verified-provider-adapter",
   });
-  assert.equal(gemini.capabilities.usage.enabled, false);
+  assert.equal(gemini.capabilities.usage.enabled, true);
   assert.equal(gemini.capabilities.usage.status, "supported");
-  const inventory = getAgentPlatformCapabilityInventory(gemini.platform);
-  assert.deepEqual(inventory.providerModel, {
+  const geminiInventory = getAgentPlatformCapabilityInventory(gemini.platform);
+  assert.deepEqual(geminiInventory.providerModel, {
+    status: "supported",
+    evidence: "verified-provider-adapter",
+  });
+  assert.equal(geminiInventory.usage.status, "supported");
+  assert.equal(geminiInventory.sessions.status, "supported");
+  assert.equal(geminiInventory.skills.status, "partial");
+
+  const kiro = getAgentDefinitionById("kiro");
+  assert.ok(kiro);
+  assert.equal(kiro.capabilities.providerModel.enabled, false);
+  const kiroInventory = getAgentPlatformCapabilityInventory(kiro.platform);
+  assert.deepEqual(kiroInventory.providerModel, {
     status: "unsupported",
     evidence: "outside-initial-support-scope",
   });
-  assert.equal(inventory.usage.status, "unsupported");
-  assert.equal(inventory.sessions.status, "supported");
-  assert.equal(inventory.skills.status, "partial");
 });
 
 test("does not claim implementation from a switch or an unknown identity", () => {

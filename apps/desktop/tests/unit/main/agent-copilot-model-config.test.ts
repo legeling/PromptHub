@@ -64,16 +64,19 @@ describe("GitHub Copilot CLI native model boundary", () => {
       getAgentPlatformCapabilityInventory(getPlatformById("copilot")!),
     ).toMatchObject({
       providerModel: {
-        status: "unsupported",
-        evidence: "outside-initial-support-scope",
+        status: "partial",
+        evidence: "model-config-adapter",
       },
       sessions: {
         status: "partial",
         evidence: "verified-readonly-session-store",
       },
-      usage: { status: "unsupported" },
+      usage: {
+        status: "supported",
+        evidence: "verified-usage-adapter",
+      },
     });
-    expect(AGENT_MODEL_PROVIDER_PLATFORM_IDS).not.toContain("copilot");
+    expect(AGENT_MODEL_PROVIDER_PLATFORM_IDS).toContain("copilot");
     expect(RULE_PLATFORM_ORDER).toContain("copilot");
     expect(KNOWN_RULE_FILE_TEMPLATES["copilot-global"]).toMatchObject({
       platformId: "copilot",
@@ -223,17 +226,111 @@ describe("GitHub Copilot CLI native model boundary", () => {
     }
   });
 
-  it("rejects temporarily unsupported provider activation without modifying native files", async () => {
+  it("supports end-to-end native model activation, verification, and rollback while blocking endpoint/secret profiles", async () => {
     const rootPath = await temporaryRoot();
     const targetPath = path.join(rootPath, "settings.json");
-    await fs.mkdir(path.dirname(targetPath), { recursive: true });
-    const original = '{"model":"preserve-user-model"}';
-    await fs.writeFile(targetPath, original);
-    expect(() =>
-      createAgentModelProviderAdapter("copilot", {
-        backupRoot: path.join(rootPath, "backups"),
-      }),
-    ).toThrow("AGENT_PROVIDER_ADAPTER_UNSUPPORTED");
-    await expect(fs.readFile(targetPath, "utf8")).resolves.toBe(original);
+    const original = '{\n  "model": "claude-sonnet-4.6",\n  "theme": "dark"\n}\n';
+    await fs.writeFile(targetPath, original, "utf8");
+
+    const adapter = createAgentModelProviderAdapter("copilot", {
+      backupRoot: path.join(rootPath, "backups"),
+    });
+    const context = {
+      agentId: "copilot",
+      platformId: "copilot",
+      rootPath,
+    };
+
+    const imported = await adapter.importCurrent(context);
+    expect(imported.profile).toMatchObject({
+      platformId: "copilot",
+      providerKind: "github-copilot",
+      protocol: "platform-native",
+      endpoint: null,
+      secretRef: null,
+    });
+    expect(imported.modelMappings).toEqual([
+      { routeKey: "primary", modelId: "claude-sonnet-4.6", parameters: {} },
+    ]);
+
+    const blockedPlan = await adapter.planActivation({
+      context,
+      baseline: imported.state,
+      profile: {
+        id: "copilot-invalid",
+        platformId: "copilot",
+        name: "Invalid BYOK",
+        providerKind: "github-copilot",
+        protocol: "openai-chat",
+        endpoint: "https://example.com/v1",
+        config: {},
+        secretRef: "agent-provider:secret",
+        source: "manual",
+        archived: false,
+        createdAt: 1,
+        updatedAt: 1,
+      },
+      modelMappings: [
+        {
+          id: "m1",
+          providerProfileId: "copilot-invalid",
+          routeKey: "primary",
+          modelId: "gpt-5.4",
+          parameters: {},
+        },
+      ],
+    });
+    expect(blockedPlan.canApply).toBe(false);
+    expect(blockedPlan.blockedReasons).toEqual(
+      expect.arrayContaining([
+        "provider-endpoint-unsupported",
+        "provider-secret-unsupported",
+        "provider-protocol-unsupported",
+      ]),
+    );
+
+    const copilotProfile = {
+      id: "copilot-native",
+      platformId: "copilot",
+      name: "Copilot GPT-5.4",
+      providerKind: "github-copilot",
+      protocol: "platform-native",
+      endpoint: null,
+      config: {},
+      secretRef: null,
+      source: "manual" as const,
+      archived: false,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    const copilotMappings = [
+      {
+        id: "m2",
+        providerProfileId: "copilot-native",
+        routeKey: "primary",
+        modelId: "gpt-5.4",
+        parameters: {},
+      },
+    ];
+    const plan = await adapter.planActivation({
+      context,
+      baseline: imported.state,
+      profile: copilotProfile,
+      modelMappings: copilotMappings,
+    });
+    expect(plan.canApply).toBe(true);
+
+    const receipt = await adapter.apply(context, plan, {
+      profile: copilotProfile,
+      modelMappings: copilotMappings,
+    });
+    const verification = await adapter.verify(context, plan, receipt);
+    expect(verification.verified).toBe(true);
+    expect(await fs.readFile(targetPath, "utf8")).toContain('"model": "gpt-5.4"');
+    expect(await fs.readFile(targetPath, "utf8")).toContain('"theme": "dark"');
+
+    const rollback = await adapter.rollback(context, receipt);
+    expect(rollback.restored).toBe(true);
+    expect(await fs.readFile(targetPath, "utf8")).toBe(original);
   });
 });

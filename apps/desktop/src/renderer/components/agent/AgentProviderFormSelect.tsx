@@ -76,6 +76,23 @@ export function providerKindOptions(
   return values.map((value) => ({ value, label: labels[value] }));
 }
 
+const MODEL_CONFIG_ONLY_PLATFORM_IDS = new Set([
+  "antigravity-cli",
+  "copilot",
+]);
+
+/**
+ * 判断平台是否仅支持原生模型配置（无独立自定义 Endpoint 或托管密钥通道），
+ * 用于在表单与工作台中收起不适用的协议、端点与凭据输入项。
+ *
+ * @param platformId - 平台标识
+ * @returns 仅支持模型配置时返回 `true`
+ * @throws {Error} 本函数不主动抛出异常
+ */
+export function isModelConfigOnlyProviderPlatform(platformId: string): boolean {
+  return MODEL_CONFIG_ONLY_PLATFORM_IDS.has(platformId);
+}
+
 interface ProtocolLabels {
   platformNative: string;
   anthropicMessages: string;
@@ -89,7 +106,7 @@ export function protocolOptions(
   const options: SelectOption[] = [
     { value: "platform-native", label: labels.platformNative },
   ];
-  if (platformId === "antigravity-cli") return options;
+  if (isModelConfigOnlyProviderPlatform(platformId)) return options;
 
   if (platformId === "claude") {
     return [
@@ -132,6 +149,7 @@ export function primaryModelExample(platformId: string): string {
     kimi: "kimi-k2.5",
     grok: "grok-4.5",
     qwen: "qwen3.5-plus",
+    copilot: "claude-sonnet-4.6",
     opencode: "openai/gpt-5.6",
   };
   return examples[platformId] ?? "model-id";

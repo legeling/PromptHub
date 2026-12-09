@@ -21,7 +21,7 @@ export const copilotAgentDefinition = {
   modelConfig: { format: "json", relativePaths: ["settings.json"] },
   capabilities: {
     providerModel: {
-      enabled: false,
+      enabled: true,
       status: "partial",
       evidence: "model-config-adapter",
     },
@@ -31,7 +31,7 @@ export const copilotAgentDefinition = {
       evidence: "verified-readonly-session-store",
     },
     usage: {
-      enabled: false,
+      enabled: true,
       status: "supported",
       evidence: "verified-usage-adapter",
     },

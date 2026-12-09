@@ -39,3 +39,40 @@ it("offers only the implemented native model configuration for Antigravity CLI",
     ),
   );
 });
+
+it("offers only the implemented native model configuration for GitHub Copilot", async () => {
+  const onCreate = vi.fn().mockResolvedValue({ id: "created-copilot" });
+  await renderWithI18n(
+    <AgentProviderProfileFormDialog
+      isOpen
+      platformId="copilot"
+      profile={null}
+      busy={false}
+      onClose={vi.fn()}
+      onCreate={onCreate}
+      onUpdate={vi.fn()}
+    />,
+  );
+  expect(screen.queryByLabelText("Credential (write-only)")).toBeNull();
+  expect(screen.queryByLabelText("Endpoint (optional)")).toBeNull();
+  fireEvent.click(screen.getByLabelText("Protocol"));
+  expect(screen.queryByRole("option", { name: "OpenAI Chat" })).toBeNull();
+  fireEvent.change(screen.getByLabelText("Name"), {
+    target: { value: "Copilot GPT" },
+  });
+  fireEvent.change(screen.getByLabelText("Primary model"), {
+    target: { value: "gpt-5.4" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Save provider" }));
+  await waitFor(() =>
+    expect(onCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        profile: expect.objectContaining({
+          platformId: "copilot",
+          protocol: "platform-native",
+          endpoint: null,
+        }),
+      }),
+    ),
+  );
+});

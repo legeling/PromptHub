@@ -30,6 +30,7 @@ import {
   AgentProviderNativeDetail,
   AgentProviderNativeListItem,
 } from "./AgentProviderNativeConfig";
+import { isModelConfigOnlyProviderPlatform } from "./AgentProviderFormSelect";
 import { AgentProviderProfileFormDialog } from "./AgentProviderProfileFormDialog";
 import { AgentProviderSourceDialog } from "./AgentProviderSourceDialog";
 import {
@@ -246,19 +247,21 @@ function ProfileDetail({
             <AgentProviderDetailRow
               label={t("agents.providerProfiles.credential")}
             >
-              {profile.platformId === "antigravity-cli" ? (
+              {isModelConfigOnlyProviderPlatform(profile.platformId) && (
                 <span className="text-muted-foreground">
                   {t(
                     "agents.providerProfiles.currentNative.credentialStatus.platform-managed",
                   )}
                 </span>
-              ) : (
+              )}
+              {!isModelConfigOnlyProviderPlatform(profile.platformId) && (
                 <span
                   className={`inline-flex items-center gap-1.5 ${secretStateClass(profile.secretState)}`}
                 >
-                  {profile.secretState === "missing" ? (
+                  {profile.secretState === "missing" && (
                     <ShieldAlertIcon className="h-4 w-4" />
-                  ) : (
+                  )}
+                  {profile.secretState !== "missing" && (
                     <KeyRoundIcon className="h-4 w-4" />
                   )}
                   {t(
@@ -465,6 +468,11 @@ export function AgentProviderProfileWorkbench({
     setActivationTargetId(null);
   }
 
+  let onOpenSourceImport: (() => void) | undefined;
+  if (!webRuntime && !isModelConfigOnlyProviderPlatform(agent.id)) {
+    onOpenSourceImport = () => setSourceDialogOpen(true);
+  }
+
   return (
     <div className="flex h-full min-h-0 flex-col">
       {!webRuntime && agent.id === "codex" ? (
@@ -475,11 +483,7 @@ export function AgentProviderProfileWorkbench({
           <AgentProviderToolbarActions
             busy={busy}
             onAdd={() => setEditing(null)}
-            onImport={
-              webRuntime || agent.id === "antigravity-cli"
-                ? undefined
-                : () => setSourceDialogOpen(true)
-            }
+            onImport={onOpenSourceImport}
           />
         }
         sidebar={
@@ -695,11 +699,7 @@ export function AgentProviderProfileWorkbench({
         busy={busy}
         position={contextMenuPosition}
         onAdd={() => setEditing(null)}
-        onImport={
-          webRuntime || agent.id === "antigravity-cli"
-            ? undefined
-            : () => setSourceDialogOpen(true)
-        }
+        onImport={onOpenSourceImport}
         onClose={() => setContextMenuPosition(null)}
       />
 

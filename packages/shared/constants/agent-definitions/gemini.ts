@@ -22,7 +22,7 @@ export const geminiAgentDefinition = {
   modelConfig: { format: "json", relativePaths: ["settings.json"] },
   capabilities: {
     providerModel: {
-      enabled: false,
+      enabled: true,
       status: "supported",
       evidence: "verified-provider-adapter",
     },
@@ -32,7 +32,7 @@ export const geminiAgentDefinition = {
       evidence: "verified-session-adapter",
     },
     usage: {
-      enabled: false,
+      enabled: true,
       status: "supported",
       evidence: "verified-usage-adapter",
     },

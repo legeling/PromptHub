@@ -114,10 +114,7 @@ const GEMINI_USAGE_ADAPTER = "gemini-oauth-v1";
 const COPILOT_USAGE_ENDPOINT = "https://api.github.com/copilot_internal/user";
 const COPILOT_USAGE_ADAPTER = "copilot-oauth-v1";
 const CLOUDCODE_BASE_URL = "https://cloudcode-pa.googleapis.com/v1internal";
-const GEMINI_CREDENTIALS_RELATIVE_PATH = path.join(
-  ".gemini",
-  "oauth_creds.json",
-);
+const GEMINI_CREDENTIALS_FILE_NAME = "oauth_creds.json";
 const GH_HOSTS_RELATIVE_PATH = path.join(".config", "gh", "hosts.yml");
 const COPILOT_HOSTS_RELATIVE_PATH = path.join(
   ".config",
@@ -947,18 +944,6 @@ export function createAgentUsageService(
     });
   }
 
-  async function readHomeCredentials(
-    relativePath: string,
-    parse: (raw: string) => TokenCredentials | null,
-  ): Promise<TokenCredentials | null> {
-    try {
-      const raw = await readFile(path.join(homeDir, relativePath));
-      return parse(raw);
-    } catch {
-      return null;
-    }
-  }
-
   // Shared Cloud Code Assist preamble for the Google-backed adapters:
   // resolves the managed project id and the subscription tier label.
   async function loadCodeAssist(
@@ -1014,7 +999,10 @@ export function createAgentUsageService(
     });
   }
 
-  async function queryGeminiUsage(agentId: string): Promise<AgentUsageQuota> {
+  async function queryGeminiUsage(
+    agentId: string,
+    configRoot: string,
+  ): Promise<AgentUsageQuota> {
     const buildGeminiQuota = (
       status: AgentUsageQuota["status"],
       overrides: Partial<AgentUsageQuota> = {},
@@ -1024,10 +1012,14 @@ export function createAgentUsageService(
         ...overrides,
       });
 
-    const credentials = await readHomeCredentials(
-      GEMINI_CREDENTIALS_RELATIVE_PATH,
-      parseGeminiCredentials,
-    );
+    let credentials: TokenCredentials | null = null;
+    try {
+      credentials = parseGeminiCredentials(
+        await readFile(path.join(configRoot, GEMINI_CREDENTIALS_FILE_NAME)),
+      );
+    } catch {
+      credentials = null;
+    }
     if (!credentials) {
       return buildGeminiQuota("no-credentials");
     }
@@ -1165,7 +1157,7 @@ export function createAgentUsageService(
       return queryAntigravityUsage(agentId);
     }
     if (agentId === "gemini") {
-      return queryGeminiUsage(agentId);
+      return queryGeminiUsage(agentId, configRoot);
     }
     if (agentId === "copilot") {
       return queryCopilotUsage(agentId);

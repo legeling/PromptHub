@@ -135,15 +135,14 @@ describe("Agent Provider Profile deep links", () => {
     }
   });
 
-  it("rejects temporarily unsupported provider targets", () => {
-    for (const platformId of [
-      "gemini",
-      "qwen",
-      "kimi",
-      "grok",
-      "copilot",
-      "kiro",
-    ]) {
+  it("accepts verified unlocked provider targets and rejects model-only or disabled targets", () => {
+    for (const platformId of ["gemini", "qwen", "kimi", "grok"]) {
+      const envelope = validEnvelope();
+      envelope.value.profile.platformId = platformId;
+      const parsed = parseAgentDeepLink(linkFor(envelope));
+      assert.equal(parsed.ok, true, platformId);
+    }
+    for (const platformId of ["copilot", "kiro"]) {
       const envelope = validEnvelope();
       envelope.value.profile.platformId = platformId;
       expectError(linkFor(envelope), "AGENT_DEEP_LINK_UNSUPPORTED");

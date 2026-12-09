@@ -109,12 +109,12 @@ describe("AgentProviderProfileService", () => {
   it("rejects unsupported profile writes before persistence or secret access", async () => {
     await expect(
       harness.service.create({
-        profile: { ...PROFILE_INPUT, platformId: "kimi" },
+        profile: { ...PROFILE_INPUT, platformId: "cursor" },
         modelMappings: MAPPINGS,
       }),
     ).rejects.toThrow("AGENT_PROVIDER_ADAPTER_UNSUPPORTED");
     vi.mocked(harness.storage.getProfileById).mockReturnValue(
-      profile({ platformId: "kimi" }),
+      profile({ platformId: "cursor" }),
     );
     await expect(
       harness.service.update({

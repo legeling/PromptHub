@@ -14,8 +14,13 @@ const expectedProviderAdapters = [
   "antigravity-cli",
   "claude",
   "codex",
+  "copilot",
+  "gemini",
+  "grok",
+  "kimi",
   "opencode",
   "pi",
+  "qwen",
 ];
 
 const expectedSessionAdapters = [
@@ -68,7 +73,15 @@ const expectedPlannedSessionAdapters = [
   "zcode",
 ];
 
-const expectedUsageAdapters = ["antigravity", "claude", "codex", "kimi"];
+const expectedUsageAdapters = [
+  "antigravity",
+  "claude",
+  "codex",
+  "copilot",
+  "gemini",
+  "grok",
+  "kimi",
+];
 
 function supportedPlatformIds(
   capability: "providerModel" | "sessions" | "usage",
@@ -155,7 +168,11 @@ describe("Agent platform capability inventory", () => {
     expect(supportedPlatformIds("providerModel")).toEqual([
       "claude",
       "codex",
+      "gemini",
+      "grok",
+      "kimi",
       "opencode",
+      "qwen",
     ]);
     expect(
       SKILL_PLATFORMS.filter((platform) => {

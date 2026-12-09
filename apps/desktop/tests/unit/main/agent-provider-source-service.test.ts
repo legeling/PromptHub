@@ -426,14 +426,12 @@ describe("Agent Provider source service", () => {
       modelId: "model-anthropic",
       protocol: "anthropic-messages",
     });
-    await expect(
-      service.importSource({
-        platformId: "gemini",
-        sourceId: "provider-gemini",
-        modelId: "model-gemini",
-        protocol: "google-generative-ai",
-      }),
-    ).rejects.toThrow("AGENT_PROVIDER_SOURCE_INCOMPATIBLE");
+    await service.importSource({
+      platformId: "gemini",
+      sourceId: "provider-gemini",
+      modelId: "model-gemini",
+      protocol: "google-generative-ai",
+    });
     await service.importSource({
       platformId: "opencode",
       sourceId: "provider-work",
@@ -446,12 +444,18 @@ describe("Agent Provider source service", () => {
       modelId: "model-chat",
       protocol: "openai-responses",
     });
+    await service.importSource({
+      platformId: "qwen",
+      sourceId: "provider-anthropic",
+      modelId: "model-anthropic",
+      protocol: "anthropic-messages",
+    });
     await expect(
       service.importSource({
-        platformId: "qwen",
-        sourceId: "provider-anthropic",
-        modelId: "model-anthropic",
-        protocol: "anthropic-messages",
+        platformId: "cursor",
+        sourceId: "provider-work",
+        modelId: "model-chat",
+        protocol: "openai-chat",
       }),
     ).rejects.toThrow("AGENT_PROVIDER_SOURCE_INCOMPATIBLE");
 
@@ -459,6 +463,12 @@ describe("Agent Provider source service", () => {
       expect.objectContaining({
         protocol: "anthropic-messages",
         config: { credentialEnvKey: "ANTHROPIC_API_KEY" },
+      }),
+      expect.objectContaining({
+        platformId: "gemini",
+        providerKind: "google-gemini",
+        protocol: "google-generative-ai",
+        config: { credentialEnvKey: "GEMINI_API_KEY" },
       }),
       expect.objectContaining({
         protocol: "openai-chat",
@@ -473,6 +483,15 @@ describe("Agent Provider source service", () => {
         config: {
           providerId: "provider-work",
           package: "@ai-sdk/openai",
+        },
+      }),
+      expect.objectContaining({
+        platformId: "qwen",
+        providerKind: "anthropic",
+        protocol: "anthropic-messages",
+        config: {
+          providerId: "provider-anthropic",
+          envKey: "ANTHROPIC_API_KEY",
         },
       }),
     ]);

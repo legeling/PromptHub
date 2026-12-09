@@ -21,6 +21,7 @@ import {
 } from "./AgentProviderCredentialField";
 import {
   AgentProviderFormSelect,
+  isModelConfigOnlyProviderPlatform,
   primaryModelExample,
   protocolOptions,
   providerKindOptions,
@@ -260,6 +261,44 @@ function modelMappings(form: FormState, platformId: string) {
   ];
 }
 
+/**
+ * 判断指定平台与协议组合是否允许用户录入并保存 PromptHub 托管密钥。
+ *
+ * @param platformId - 平台标识
+ * @param protocol - 当前选择的协议标识
+ * @param codexManaged - Codex 是否处于非官方直连模式
+ * @param codexEnvironment - Codex 是否使用环境变量凭据
+ * @returns 允许托管密钥时返回 `true`
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function doesPlatformAcceptManagedCredential(
+  platformId: string,
+  protocol: string,
+  codexManaged: boolean,
+  codexEnvironment: boolean,
+): boolean {
+  if (platformId === "codex") {
+    return codexManaged && !codexEnvironment;
+  }
+  if (platformId === "claude") {
+    return protocol === "anthropic-messages";
+  }
+  if (platformId === "gemini") {
+    return protocol === "google-generative-ai";
+  }
+  if (
+    platformId === "kimi" ||
+    platformId === "qwen" ||
+    platformId === "opencode"
+  ) {
+    return protocol !== "platform-native";
+  }
+  if (platformId === "grok") {
+    return false;
+  }
+  return !isModelConfigOnlyProviderPlatform(platformId);
+}
+
 export function AgentProviderProfileFormDialog({
   isOpen,
   platformId,
@@ -348,22 +387,12 @@ export function AgentProviderProfileFormDialog({
           Number(form.maxContextSize) < 1 ||
           Number(form.maxContextSize) > 10_000_000)));
   const maxContextSizeInvalid = submitted && maxContextSizeValueInvalid;
-  const acceptsManagedCredential =
-    platformId === "codex"
-      ? codexManaged && !codexEnvironment
-      : platformId === "claude"
-        ? form.protocol === "anthropic-messages"
-        : platformId === "gemini"
-          ? form.protocol === "google-generative-ai"
-          : platformId === "kimi"
-            ? form.protocol !== "platform-native"
-            : platformId === "grok"
-              ? false
-              : platformId === "qwen"
-                ? form.protocol !== "platform-native"
-                : platformId === "opencode"
-                  ? form.protocol !== "platform-native"
-                  : platformId !== "antigravity-cli";
+  const acceptsManagedCredential = doesPlatformAcceptManagedCredential(
+    platformId,
+    form.protocol,
+    codexManaged,
+    codexEnvironment,
+  );
   const credentialReplacementValueMissing =
     Boolean(profile) &&
     acceptsManagedCredential &&
@@ -371,6 +400,38 @@ export function AgentProviderProfileFormDialog({
     !form.secret;
   const credentialReplacementMissing =
     submitted && credentialReplacementValueMissing;
+
+  const showEndpointInput =
+    (platformId !== "qwen" || qwenManaged) &&
+    !isModelConfigOnlyProviderPlatform(platformId);
+  let endpointLabelKey = "agents.providerProfiles.form.endpoint";
+  if (
+    platformId === "qwen" ||
+    platformId === "grok" ||
+    openCodeDirect ||
+    codexCustom
+  ) {
+    endpointLabelKey = "agents.providerProfiles.form.endpointRequired";
+  }
+  let endpointPlaceholderKey =
+    "agents.providerProfiles.form.endpointPlaceholder";
+  if (
+    platformId === "codex" ||
+    platformId === "kimi" ||
+    platformId === "grok" ||
+    platformId === "opencode" ||
+    form.protocol === "openai-chat" ||
+    form.protocol === "openai-responses"
+  ) {
+    endpointPlaceholderKey =
+      "agents.providerProfiles.form.endpointV1Placeholder";
+  }
+  let endpointErrorText: string | undefined;
+  if (endpointMissing) {
+    endpointErrorText = t("agents.providerProfiles.form.required");
+  } else if (endpointInvalid) {
+    endpointErrorText = t("agents.providerProfiles.form.endpointInvalid");
+  }
 
   function update<K extends keyof FormState>(key: K, value: FormState[K]) {
     setForm((current) => ({ ...current, [key]: value }));
@@ -679,41 +740,19 @@ export function AgentProviderProfileFormDialog({
                     platformId === "opencode"
                   }
                 />
-                {(platformId !== "qwen" || qwenManaged) &&
-                platformId !== "antigravity-cli" ? (
+                {showEndpointInput && (
                   <Input
                     variant="outlined"
-                    label={t(
-                      platformId === "qwen" || openCodeDirect || codexCustom
-                        ? "agents.providerProfiles.form.endpointRequired"
-                        : platformId === "grok"
-                          ? "agents.providerProfiles.form.endpointRequired"
-                          : "agents.providerProfiles.form.endpoint",
-                    )}
+                    label={t(endpointLabelKey)}
                     value={form.endpoint}
                     onChange={(event) => update("endpoint", event.target.value)}
                     disabled={
                       busy || openCodeNativeReadOnly || grokNativeReadOnly
                     }
-                    placeholder={t(
-                      platformId === "codex" ||
-                        platformId === "kimi" ||
-                        platformId === "grok" ||
-                        platformId === "opencode" ||
-                        form.protocol === "openai-chat" ||
-                        form.protocol === "openai-responses"
-                        ? "agents.providerProfiles.form.endpointV1Placeholder"
-                        : "agents.providerProfiles.form.endpointPlaceholder",
-                    )}
-                    error={
-                      endpointMissing
-                        ? t("agents.providerProfiles.form.required")
-                        : endpointInvalid
-                          ? t("agents.providerProfiles.form.endpointInvalid")
-                          : undefined
-                    }
+                    placeholder={t(endpointPlaceholderKey)}
+                    error={endpointErrorText}
                   />
-                ) : null}
+                )}
               </div>
             </section>
 
