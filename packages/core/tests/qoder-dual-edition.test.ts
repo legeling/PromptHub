@@ -170,6 +170,54 @@ describe("Qoder global AGENTS.md & Qoder CN split (BACKLOG-14 Wave 3A-3)", () =>
         targetPlatform: "darwin",
       }),
     ).toBe(false);
+
+    // POSIX 下含反斜杠的合法目录名不被误拆，后挂末级或祖先软链均被完整拦截
+    if (process.platform !== "win32") {
+      const backslashParent = path.join(tempDir, "dir\\with\\backslash");
+      const realUnderBackslash = path.join(backslashParent, "real-qoder");
+      const leafSymlinkUnderBackslash = path.join(
+        backslashParent,
+        "symlink-qoder",
+      );
+      const ancestorSymlinkUnderBackslash = path.join(
+        backslashParent,
+        "symlink-parent",
+      );
+      fs.mkdirSync(realUnderBackslash, { recursive: true });
+      fs.symlinkSync(outsideTarget, leafSymlinkUnderBackslash, "dir");
+      fs.symlinkSync(outsideTarget, ancestorSymlinkUnderBackslash, "dir");
+
+      expect(hasUnsafeEnvironmentRootSymlink(realUnderBackslash)).toBe(false);
+      expect(hasUnsafeEnvironmentRootSymlink(leafSymlinkUnderBackslash)).toBe(
+        true,
+      );
+      expect(
+        hasUnsafeEnvironmentRootSymlink(
+          path.join(ancestorSymlinkUnderBackslash, "nested-qoder"),
+        ),
+      ).toBe(true);
+      expect(
+        getDefaultPlatformRootDir(
+          qoder,
+          "darwin",
+          { QODER_CONFIG_DIR: leafSymlinkUnderBackslash },
+          fakeHome,
+        ),
+      ).toBe(path.join(fakeHome, ".qoder"));
+      expect(
+        getDefaultPlatformRootDir(
+          qoderCn,
+          "darwin",
+          {
+            QODERCN_CONFIG_DIR: path.join(
+              ancestorSymlinkUnderBackslash,
+              "nested-qoder",
+            ),
+          },
+          fakeHome,
+        ),
+      ).toBe(path.join(fakeHome, ".qoder-cn"));
+    }
   });
 
   it("rejects leaf and ancestor symlinked env roots consistently in agent-inventory and exposes resolved context.fileName in agent get", async () => {

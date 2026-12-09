@@ -18,6 +18,8 @@ const MACOS_SYSTEM_SYMLINK_TARGETS: Readonly<Record<string, string>> = {
   "/tmp": "/private/tmp",
   "/etc": "/private/etc",
 };
+const WINDOWS_PATH_SEPARATOR_PATTERN = /[\\/]+/;
+const POSIX_PATH_SEPARATOR_PATTERN = /\/+/;
 
 /**
  * 判断指定路径节点是否为 macOS 合法的系统根符号链接（如 `/var -> /private/var`、
@@ -58,7 +60,11 @@ export function hasUnsafeEnvironmentRootSymlink(candidatePath: string): boolean 
     return true;
   }
   const remainder = normalized.slice(parsed.root.length);
-  const segments = remainder.split(/[\\/]+/).filter(Boolean);
+  let separatorPattern = POSIX_PATH_SEPARATOR_PATTERN;
+  if (process.platform === "win32") {
+    separatorPattern = WINDOWS_PATH_SEPARATOR_PATTERN;
+  }
+  const segments = remainder.split(separatorPattern).filter(Boolean);
   let cursor = parsed.root;
   for (const segment of segments) {
     cursor = path.join(cursor, segment);
