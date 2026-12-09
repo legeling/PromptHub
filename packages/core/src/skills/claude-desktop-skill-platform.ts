@@ -1,5 +1,5 @@
+import { randomUUID } from "node:crypto";
 import * as fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import type { SkillPlatform } from "@prompthub/shared/constants/platforms";
 import {
@@ -15,7 +15,6 @@ import {
   CLAUDE_DESKTOP_SKILLS_SUBDIR,
   discoverClaudeDesktopAccountRoots,
   discoverClaudeDesktopSkillScanRoots,
-  findManifestSkillEntry,
   isEnoentError,
   isPromptHubManagedSkillCopy,
   isRealPathWithinRoot,
@@ -24,14 +23,15 @@ import {
   isSafeRegularFileWithin,
   isStrictChildRealPath,
   manifestHasManagedSkillEntry,
+  manifestHasUnmanagedSkillEntry,
   readAccountManifestObject,
   readAccountManifestRaw,
   restoreAccountManifestRaw,
   updateAccountManifest,
   verifyAccountSkillsDirForMutation,
   type ManagedMarkerPayload,
+  type ManifestSnapshot,
 } from "./claude-desktop-skill-manifest";
-import { replaceSkillDestination } from "./destination";
 import { SkillPlatformError } from "./platform-error";
 import { isInternalSkillRepoEntry, validateSkillName } from "./platform-files";
 import { parseSkillMd } from "./skill-frontmatter";
@@ -54,9 +54,10 @@ interface AccountInstallRollbackRecord {
   skillsDir: string;
   skillsDirExisted: boolean;
   targetSkillDir: string;
-  previousSkillBackupDir: string | null;
-  previousManifestRaw: Buffer | null;
-  targetWritten: boolean;
+  stageDir: string | null;
+  backupDir: string | null;
+  targetPublished: boolean;
+  previousManifest: ManifestSnapshot | null;
   manifestWritten: boolean;
 }
 
@@ -69,9 +70,8 @@ interface AccountUninstallPlanItem {
 interface AccountUninstallRollbackRecord {
   accountRoot: string;
   targetSkillDir: string;
-  removedSkillBackupDir: string | null;
-  previousManifestRaw: Buffer | null;
-  directoryRemoved: boolean;
+  backupDir: string | null;
+  previousManifest: ManifestSnapshot | null;
   manifestUpdated: boolean;
 }
 
@@ -158,46 +158,36 @@ async function pathExistsLstat(targetPath: string): Promise<boolean> {
 }
 
 /**
- * 递归复制目录内常规文件与子目录（严格跳过符号链接，用于原子回滚备份与还原）。
+ * 彻底清理同目录暂存或备份目录（不跟随符号链接；遇内部只读子目录时逐层放宽非软链目录权限后再删除）。
  *
- * @param sourceDir - 源目录
- * @param destinationDir - 目标目录
- * @returns 复制完成时返回 resolved Promise
- * @throws {Error} 读写文件系统失败时抛出异常
+ * @param targetDir - 待清理的暂存或备份目录路径
+ * @returns 清理完成时返回 resolved Promise
+ * @throws {Error} 最终删除仍失败时抛出异常
  */
-async function copyDirectoryPlain(
-  sourceDir: string,
-  destinationDir: string,
-): Promise<void> {
-  const realSource = await fs.realpath(sourceDir);
-  await fs.mkdir(destinationDir, { recursive: true });
-  async function walk(currentSrc: string, currentDest: string): Promise<void> {
-    const entries = await fs.readdir(currentSrc, { withFileTypes: true });
-    for (const entry of entries) {
-      if (entry.isSymbolicLink()) {
-        continue;
-      }
-      const srcPath = path.join(currentSrc, entry.name);
-      const destPath = path.join(currentDest, entry.name);
-      if (entry.isDirectory()) {
-        const realChild = await fs.realpath(srcPath);
-        if (!isRealPathWithinRoot(realSource, realChild)) {
-          continue;
-        }
-        await fs.mkdir(destPath, { recursive: true });
-        await walk(srcPath, destPath);
-        continue;
-      }
-      if (entry.isFile()) {
-        const realFile = await fs.realpath(srcPath);
-        if (!isRealPathWithinRoot(realSource, realFile)) {
-          continue;
-        }
-        await fs.copyFile(srcPath, destPath);
-      }
-    }
+async function removeTempDirectoryCleanly(targetDir: string): Promise<void> {
+  try {
+    await fs.rm(targetDir, { recursive: true, force: true });
+    return;
+  } catch {
+    // 目录内部可能含只读子目录，放宽非软链权限后重试删除
   }
-  await walk(sourceDir, destinationDir);
+  async function relaxPermissions(currentPath: string): Promise<void> {
+    const stat = await fs.lstat(currentPath).catch(() => null);
+    if (!stat || stat.isSymbolicLink()) {
+      return;
+    }
+    if (stat.isDirectory()) {
+      await fs.chmod(currentPath, 0o700).catch(() => undefined);
+      const entries = await fs.readdir(currentPath).catch(() => []);
+      for (const entryName of entries) {
+        await relaxPermissions(path.join(currentPath, entryName));
+      }
+      return;
+    }
+    await fs.chmod(currentPath, 0o600).catch(() => undefined);
+  }
+  await relaxPermissions(targetDir);
+  await fs.rm(targetDir, { recursive: true, force: true });
 }
 
 /**
@@ -259,77 +249,78 @@ async function validateAndReadSourceSkillEntry(
 }
 
 /**
- * 递归复制源 Skill 包目录到暂存目录（严格跳过符号链接与内部元数据文件），并在根目录写入托管标记文件。
+ * 将源 Skill 包递归写入同目录暂存目录（严格跳过符号链接与内部元数据文件），校验 `SKILL.md` 并写入托管标记。
  *
  * @param sourceDir - 源 Skill 目录
  * @param realSource - 已验证的源目录真实路径
- * @param targetDir - 目标 `skills/<skillName>` 目录
+ * @param stageDir - 同目录暂存路径
  * @param skillName - Skill 名称
- * @returns 写入完成时返回 resolved Promise
- * @throws {Error} 复制、缺少合法 `SKILL.md` 或原子替换失败时抛出异常
+ * @returns 暂存完成时返回 resolved Promise
+ * @throws {Error} 复制或缺少合法 `SKILL.md` 时抛出异常
  */
-async function copySkillPackageToAccount(
+async function stageSkillPackageDirectory(
   sourceDir: string,
   realSource: string,
-  targetDir: string,
+  stageDir: string,
   skillName: string,
 ): Promise<void> {
-  await replaceSkillDestination(targetDir, async (stageDir) => {
-    await fs.mkdir(stageDir, { recursive: true });
-    async function copyDir(currentSrc: string, currentDest: string): Promise<void> {
-      const entries = await fs.readdir(currentSrc, { withFileTypes: true });
-      for (const entry of entries) {
-        if (
-          entry.isSymbolicLink() ||
-          isInternalSkillRepoEntry(entry.name) ||
-          entry.name === CLAUDE_DESKTOP_MANAGED_MARKER_FILE
-        ) {
+  await fs.mkdir(stageDir, { recursive: true });
+  async function copyDir(
+    currentSrc: string,
+    currentDest: string,
+  ): Promise<void> {
+    const entries = await fs.readdir(currentSrc, { withFileTypes: true });
+    for (const entry of entries) {
+      if (
+        entry.isSymbolicLink() ||
+        isInternalSkillRepoEntry(entry.name) ||
+        entry.name === CLAUDE_DESKTOP_MANAGED_MARKER_FILE
+      ) {
+        continue;
+      }
+      const srcPath = path.join(currentSrc, entry.name);
+      const destPath = path.join(currentDest, entry.name);
+      if (entry.isDirectory()) {
+        const realChild = await fs.realpath(srcPath);
+        if (!isRealPathWithinRoot(realSource, realChild)) {
           continue;
         }
-        const srcPath = path.join(currentSrc, entry.name);
-        const destPath = path.join(currentDest, entry.name);
-        if (entry.isDirectory()) {
-          const realChild = await fs.realpath(srcPath);
-          if (!isRealPathWithinRoot(realSource, realChild)) {
-            continue;
-          }
-          await fs.mkdir(destPath, { recursive: true });
-          await copyDir(srcPath, destPath);
+        await fs.mkdir(destPath, { recursive: true });
+        await copyDir(srcPath, destPath);
+        continue;
+      }
+      if (entry.isFile()) {
+        const realFile = await fs.realpath(srcPath);
+        if (!isRealPathWithinRoot(realSource, realFile)) {
           continue;
         }
-        if (entry.isFile()) {
-          const realFile = await fs.realpath(srcPath);
-          if (!isRealPathWithinRoot(realSource, realFile)) {
-            continue;
-          }
-          await fs.copyFile(srcPath, destPath);
-        }
+        await fs.copyFile(srcPath, destPath);
       }
     }
-    await copyDir(sourceDir, stageDir);
-    const stagedRealDir = await fs.realpath(stageDir);
-    const stagedEntry = path.join(stageDir, CLAUDE_DESKTOP_SKILL_ENTRY_FILE);
-    if (!(await isSafeRegularFileWithin(stagedEntry, stagedRealDir))) {
-      throw new SkillPlatformError(
-        "path-unavailable",
-        `Claude Desktop 暂存包缺少合法 SKILL.md，已中止落盘: ${skillName}`,
-      );
-    }
-    const marker: ManagedMarkerPayload = {
-      managedBy: CLAUDE_DESKTOP_MANAGED_OWNER,
-      skillName,
-      updatedAt: new Date().toISOString(),
-    };
-    await fs.writeFile(
-      path.join(stageDir, CLAUDE_DESKTOP_MANAGED_MARKER_FILE),
-      `${JSON.stringify(marker, null, CLAUDE_DESKTOP_MANIFEST_INDENT)}\n`,
-      "utf8",
+  }
+  await copyDir(sourceDir, stageDir);
+  const stagedRealDir = await fs.realpath(stageDir);
+  const stagedEntry = path.join(stageDir, CLAUDE_DESKTOP_SKILL_ENTRY_FILE);
+  if (!(await isSafeRegularFileWithin(stagedEntry, stagedRealDir))) {
+    throw new SkillPlatformError(
+      "path-unavailable",
+      `Claude Desktop 暂存包缺少合法 SKILL.md，已中止落盘: ${skillName}`,
     );
-  });
+  }
+  const marker: ManagedMarkerPayload = {
+    managedBy: CLAUDE_DESKTOP_MANAGED_OWNER,
+    skillName,
+    updatedAt: new Date().toISOString(),
+  };
+  await fs.writeFile(
+    path.join(stageDir, CLAUDE_DESKTOP_MANAGED_MARKER_FILE),
+    `${JSON.stringify(marker, null, CLAUDE_DESKTOP_MANIFEST_INDENT)}\n`,
+    "utf8",
+  );
 }
 
 /**
- * 回滚多账号分发过程中已写入的副本目录与 `manifest.json` 变更。
+ * 逆序原子回滚多账号分发过程：还原 `manifest.json`、移除新发布目录并把同目录暂存备份原样 `rename` 换回。
  *
  * @param records - 本次分发过程记录的账号状态快照列表
  * @returns 回滚完成时返回 resolved Promise
@@ -343,20 +334,19 @@ async function rollbackAccountInstalls(
     if (rec.manifestWritten) {
       await restoreAccountManifestRaw(
         rec.accountRoot,
-        rec.previousManifestRaw,
+        rec.previousManifest,
       ).catch(() => undefined);
     }
-    if (rec.targetWritten) {
-      if (rec.previousSkillBackupDir) {
-        const backupDir = rec.previousSkillBackupDir;
-        await replaceSkillDestination(rec.targetSkillDir, async (stageDir) => {
-          await copyDirectoryPlain(backupDir, stageDir);
-        }).catch(() => undefined);
-      } else {
-        await fs
-          .rm(rec.targetSkillDir, { recursive: true, force: true })
-          .catch(() => undefined);
-      }
+    if (rec.targetPublished) {
+      await removeTempDirectoryCleanly(rec.targetSkillDir).catch(
+        () => undefined,
+      );
+    }
+    if (rec.backupDir) {
+      await fs.rename(rec.backupDir, rec.targetSkillDir).catch(() => undefined);
+    }
+    if (rec.stageDir) {
+      await removeTempDirectoryCleanly(rec.stageDir).catch(() => undefined);
     }
     if (!rec.skillsDirExisted) {
       await fs.rmdir(rec.skillsDir).catch(() => undefined);
@@ -365,7 +355,7 @@ async function rollbackAccountInstalls(
 }
 
 /**
- * 回滚卸载过程中已删除的副本目录与已修改的 `manifest.json`。
+ * 逆序原子回滚多账号卸载过程：还原 `manifest.json` 并把同目录暂存备份原样 `rename` 换回。
  *
  * @param records - 本次卸载过程记录的账号状态快照列表
  * @returns 回滚完成时返回 resolved Promise
@@ -379,14 +369,11 @@ async function rollbackAccountUninstalls(
     if (rec.manifestUpdated) {
       await restoreAccountManifestRaw(
         rec.accountRoot,
-        rec.previousManifestRaw,
+        rec.previousManifest,
       ).catch(() => undefined);
     }
-    if (rec.directoryRemoved && rec.removedSkillBackupDir) {
-      const backupDir = rec.removedSkillBackupDir;
-      await replaceSkillDestination(rec.targetSkillDir, async (stageDir) => {
-        await copyDirectoryPlain(backupDir, stageDir);
-      }).catch(() => undefined);
+    if (rec.backupDir) {
+      await fs.rename(rec.backupDir, rec.targetSkillDir).catch(() => undefined);
     }
   }
 }
@@ -396,14 +383,15 @@ async function rollbackAccountUninstalls(
  * - 源包缺少合法非软链 `SKILL.md` 时严拒分发；
  * - 无已初始化账号目录时 fail-closed 抛错，绝不创建伪造目录结构；
  * - 任一账号已存在同名但非 PromptHub 托管的条目或软链时，拒写以保护用户原有未托管条目；
- * - 任一账号写副本或写 `manifest.json` 失败时，原子回滚所有已改动账号至原状。
+ * - 更新阶段先同目录 `rename` 保留旧目录，待全部账号目录与 `manifest.json` 均成功后再统一清理备份；
+ *   任一账号失败时原子 `rename` 换回旧目录（无损保留原包内部相对软链与元数据）并恢复原 `manifest.json`。
  *
  * @param platform - Claude Desktop 平台定义
  * @param skillName - Skill 名称
  * @param sourceDir - 规范 Skill 源目录
  * @param options - 可选根目录覆盖项
  * @returns 分发完成时返回 resolved Promise
- * @throws {SkillPlatformError} 源包非法、账号未初始化、存在软链或同名未托管冲突时抛出结构化错误
+ * @throws {SkillPlatformError | Error} 源包非法、账号未初始化、存在软链、冲突或只读清单时抛出异常
  */
 export async function installClaudeDesktopSkill(
   platform: SkillPlatform,
@@ -475,45 +463,33 @@ export async function installClaudeDesktopSkill(
             `Claude Desktop 已存在同名未托管 Skill，已拒绝覆盖: ${skillName}`,
           );
         }
-      } else {
-        const existingEntry = findManifestSkillEntry(manifest, skillName);
-        if (existingEntry && !manifestHasManagedSkillEntry(manifest, skillName)) {
-          throw new SkillPlatformError(
-            "target-conflict",
-            `Claude Desktop manifest 已存在同名未托管 Skill 条目，已拒绝覆盖: ${skillName}`,
-          );
-        }
+      } else if (manifestHasUnmanagedSkillEntry(manifest, skillName)) {
+        throw new SkillPlatformError(
+          "target-conflict",
+          `Claude Desktop manifest 已存在同名未托管 Skill 条目，已拒绝覆盖: ${skillName}`,
+        );
       }
     }
 
     const rollbackRecords: AccountInstallRollbackRecord[] = [];
-    const rollbackScratchRoot = await fs.mkdtemp(
-      path.join(os.tmpdir(), "prompthub-cd-install-rollback-"),
-    );
     try {
-      for (let index = 0; index < accountRoots.length; index += 1) {
-        const accountRoot = accountRoots[index];
+      for (const accountRoot of accountRoots) {
         const skillsDir = path.join(accountRoot, CLAUDE_DESKTOP_SKILLS_SUBDIR);
         const targetSkillDir = path.join(skillsDir, skillName);
         const skillsDirExisted = await pathExistsLstat(skillsDir);
-        const targetExisted = await pathExistsLstat(targetSkillDir);
-        let previousSkillBackupDir: string | null = null;
-        if (targetExisted) {
-          previousSkillBackupDir = path.join(
-            rollbackScratchRoot,
-            `prev-skill-${index}`,
-          );
-          await copyDirectoryPlain(targetSkillDir, previousSkillBackupDir);
-        }
-        const previousManifestRaw = await readAccountManifestRaw(accountRoot);
+        const previousManifest = await readAccountManifestRaw(accountRoot);
+        const suffix = `${process.pid}-${randomUUID()}`;
+        const stageDir = path.join(skillsDir, `.${skillName}.staging-${suffix}`);
+        const backupDir = path.join(skillsDir, `.${skillName}.backup-${suffix}`);
         const record: AccountInstallRollbackRecord = {
           accountRoot,
           skillsDir,
           skillsDirExisted,
           targetSkillDir,
-          previousSkillBackupDir,
-          previousManifestRaw,
-          targetWritten: false,
+          stageDir,
+          backupDir: null,
+          targetPublished: false,
+          previousManifest,
           manifestWritten: false,
         };
         rollbackRecords.push(record);
@@ -521,13 +497,20 @@ export async function installClaudeDesktopSkill(
         if (!skillsDirExisted) {
           await fs.mkdir(skillsDir, { recursive: true });
         }
-        await copySkillPackageToAccount(
+        await stageSkillPackageDirectory(
           sourceDir,
           realSource,
-          targetSkillDir,
+          stageDir,
           skillName,
         );
-        record.targetWritten = true;
+        if (await pathExistsLstat(targetSkillDir)) {
+          await fs.rename(targetSkillDir, backupDir);
+          record.backupDir = backupDir;
+        }
+        await fs.rename(stageDir, targetSkillDir);
+        record.stageDir = null;
+        record.targetPublished = true;
+
         await updateAccountManifest(accountRoot, {
           upsert: { skillId: skillName, description },
         });
@@ -536,26 +519,28 @@ export async function installClaudeDesktopSkill(
     } catch (error) {
       await rollbackAccountInstalls(rollbackRecords);
       throw error;
-    } finally {
-      await fs
-        .rm(rollbackScratchRoot, { recursive: true, force: true })
-        .catch(() => undefined);
+    }
+
+    for (const rec of rollbackRecords) {
+      if (rec.backupDir) {
+        await removeTempDirectoryCleanly(rec.backupDir);
+      }
     }
   });
 }
 
 /**
- * 从所有已初始化 Claude Desktop Cowork 账号目录卸载 PromptHub 托管的 Skill 副本及对应 `manifest.json` 条目。
+ * 从所有已初始化 Claude Desktop Cowork 账号目录卸载 PromptHub 托管的 Skill 副本及对应 `manifest.json` 托管条目。
  * - 逐层校验 `<rootDir>` 到账号 `skills/` 父目录及目标自身无软链与越界；
  * - 严格跳过并保留无 PromptHub 托管标记的用户原有未托管条目；
  * - 若目标目录已不存在但 `manifest.json` 仍残留该 Skill 的 PromptHub 托管条目，一并清理以确保重试收敛；
- * - 任一账号删除或写清单失败时自动回滚已改动账号。
+ * - 卸载先同目录 `rename` 暂存旧目录，待全部账号更新 `manifest.json` 均成功后再统一删除，失败时原子换回。
  *
  * @param platform - Claude Desktop 平台定义
  * @param skillName - Skill 名称
  * @param options - 可选根目录覆盖项
  * @returns 卸载完成时返回 resolved Promise
- * @throws {SkillPlatformError} 根目录/父目录/目标命中软链或 manifest 损坏时抛出异常
+ * @throws {SkillPlatformError | Error} 根目录/父目录/目标命中软链、manifest 损坏或只读时抛出异常
  */
 export async function uninstallClaudeDesktopSkill(
   platform: SkillPlatform,
@@ -609,7 +594,7 @@ export async function uninstallClaudeDesktopSkill(
         ) {
           throw new SkillPlatformError(
             "path-unavailable",
-            `Path traversal detected: skill realpath escapes Claude Desktop account skills directory`,
+            "Path traversal detected: skill realpath escapes Claude Desktop account skills directory",
           );
         }
         const managed = await isPromptHubManagedSkillCopy(
@@ -640,36 +625,26 @@ export async function uninstallClaudeDesktopSkill(
     }
 
     const rollbackRecords: AccountUninstallRollbackRecord[] = [];
-    const rollbackScratchRoot = await fs.mkdtemp(
-      path.join(os.tmpdir(), "prompthub-cd-uninstall-rollback-"),
-    );
     try {
-      for (let index = 0; index < plan.length; index += 1) {
-        const item = plan[index];
-        let removedSkillBackupDir: string | null = null;
-        if (item.removeDirectory) {
-          removedSkillBackupDir = path.join(
-            rollbackScratchRoot,
-            `removed-skill-${index}`,
-          );
-          await copyDirectoryPlain(item.targetSkillDir, removedSkillBackupDir);
-        }
-        const previousManifestRaw = await readAccountManifestRaw(
-          item.accountRoot,
-        );
+      for (const item of plan) {
+        const previousManifest = await readAccountManifestRaw(item.accountRoot);
         const record: AccountUninstallRollbackRecord = {
           accountRoot: item.accountRoot,
           targetSkillDir: item.targetSkillDir,
-          removedSkillBackupDir,
-          previousManifestRaw,
-          directoryRemoved: false,
+          backupDir: null,
+          previousManifest,
           manifestUpdated: false,
         };
         rollbackRecords.push(record);
 
         if (item.removeDirectory) {
-          await fs.rm(item.targetSkillDir, { recursive: true, force: true });
-          record.directoryRemoved = true;
+          const suffix = `${process.pid}-${randomUUID()}`;
+          const backupDir = path.join(
+            path.dirname(item.targetSkillDir),
+            `.${skillName}.backup-${suffix}`,
+          );
+          await fs.rename(item.targetSkillDir, backupDir);
+          record.backupDir = backupDir;
         }
         await updateAccountManifest(item.accountRoot, {
           removeSkillId: skillName,
@@ -679,26 +654,29 @@ export async function uninstallClaudeDesktopSkill(
     } catch (error) {
       await rollbackAccountUninstalls(rollbackRecords);
       throw error;
-    } finally {
-      await fs
-        .rm(rollbackScratchRoot, { recursive: true, force: true })
-        .catch(() => undefined);
+    }
+
+    for (const rec of rollbackRecords) {
+      if (rec.backupDir) {
+        await removeTempDirectoryCleanly(rec.backupDir);
+      }
     }
   });
 }
 
 /**
  * 在 Agent Skills 视图中按具体绝对路径卸载单个账号下的 Claude Desktop 受管 Skill 目录，
- * 并同步清理该账号 `manifest.json` 对应托管条目。
+ * 并同步清理该账号 `manifest.json` 对应托管条目（绝不误删同 ID 未托管条目）。
  * - 逐层校验 `<rootDir>` 到账号 `skills/` 父目录及目标自身无软链且严格位于已初始化账号 `skills/` 内；
  * - 强制要求目标目录具备有效 `.prompthub-managed.json` 托管标记，若为用户未托管目录则严格拒删并保留原目录与清单项；
- * - 若目标目录已缺失但 `manifest.json` 残留该 Skill 的 PromptHub 托管条目，允许重试清理该失效托管清单项。
+ * - 若目标目录已缺失但 `manifest.json` 残留该 Skill 的 PromptHub 托管条目，允许重试清理该失效托管清单项；
+ * - 采用同目录 `rename` 暂存，写 `manifest.json` 失败时原样换回旧目录（保留内部相对软链与元数据）。
  *
  * @param platform - Claude Desktop 平台定义
  * @param platformSkillPath - 具体账号内的 Skill 目录路径
  * @param options - 可选根目录覆盖项
  * @returns 卸载完成时返回 resolved Promise
- * @throws {SkillPlatformError} 路径越界、命中软链、目标非 PromptHub 托管或不属于已初始化账号时抛出异常
+ * @throws {SkillPlatformError | Error} 路径越界、命中软链、目标非 PromptHub 托管、只读清单或不属于已初始化账号时抛出异常
  */
 export async function uninstallClaudeDesktopPlatformSkill(
   platform: SkillPlatform,
@@ -800,24 +778,22 @@ export async function uninstallClaudeDesktopPlatformSkill(
       );
     }
 
-    const rollbackScratchRoot = await fs.mkdtemp(
-      path.join(os.tmpdir(), "prompthub-cd-path-uninstall-rollback-"),
+    const previousManifest = await readAccountManifestRaw(matchedAccountRoot);
+    const suffix = `${process.pid}-${randomUUID()}`;
+    const backupDir = path.join(
+      path.dirname(resolvedTarget),
+      `.${matchedSkillName}.backup-${suffix}`,
     );
-    const backupDir = path.join(rollbackScratchRoot, "removed-skill");
-    const previousManifestRaw =
-      await readAccountManifestRaw(matchedAccountRoot);
     const record: AccountUninstallRollbackRecord = {
       accountRoot: matchedAccountRoot,
       targetSkillDir: resolvedTarget,
-      removedSkillBackupDir: backupDir,
-      previousManifestRaw,
-      directoryRemoved: false,
+      backupDir: null,
+      previousManifest,
       manifestUpdated: false,
     };
     try {
-      await copyDirectoryPlain(resolvedTarget, backupDir);
-      await fs.rm(resolvedTarget, { recursive: true, force: true });
-      record.directoryRemoved = true;
+      await fs.rename(resolvedTarget, backupDir);
+      record.backupDir = backupDir;
       await updateAccountManifest(matchedAccountRoot, {
         removeSkillId: matchedSkillName,
       });
@@ -825,10 +801,10 @@ export async function uninstallClaudeDesktopPlatformSkill(
     } catch (error) {
       await rollbackAccountUninstalls([record]);
       throw error;
-    } finally {
-      await fs
-        .rm(rollbackScratchRoot, { recursive: true, force: true })
-        .catch(() => undefined);
+    }
+
+    if (record.backupDir) {
+      await removeTempDirectoryCleanly(record.backupDir);
     }
   });
 }

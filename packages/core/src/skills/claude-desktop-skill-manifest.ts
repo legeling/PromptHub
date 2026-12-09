@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import * as fsSync from "node:fs";
 import * as fs from "node:fs/promises";
 import path from "node:path";
 import { hasUnsafeEnvironmentRootSymlink } from "../platform-paths";
@@ -16,6 +17,16 @@ export const CLAUDE_DESKTOP_MANAGED_MARKER_FILE = ".prompthub-managed.json";
 export const CLAUDE_DESKTOP_MANAGED_OWNER = "prompthub";
 const CLAUDE_DESKTOP_CREATOR_TYPE_USER = "user";
 export const CLAUDE_DESKTOP_MANIFEST_INDENT = 2;
+const DEFAULT_MANIFEST_FILE_MODE = 0o600;
+const STRICT_UTF8_DECODER = new TextDecoder("utf-8", {
+  fatal: true,
+  ignoreBOM: true,
+});
+
+export interface ManifestSnapshot {
+  bytes: Buffer;
+  mode: number;
+}
 
 export interface ManagedMarkerPayload {
   managedBy: string;
@@ -158,13 +169,25 @@ export async function isSafeRegularDirectory(
 }
 
 /**
- * 校验目标文件为边界内非软链常规文件，且其内容可解析为合法 JSON 对象。
+ * 以严格 UTF-8（fatal 模式）读取文件内容，拒绝包含非法 UTF-8 字节序列的文件。
+ *
+ * @param filePath - 待读取文件绝对路径
+ * @returns 解码后的 UTF-8 文本
+ * @throws {Error} I/O 失败或命中非法 UTF-8 字节时抛出异常
+ */
+async function readStrictUtf8File(filePath: string): Promise<string> {
+  const rawBytes = await fs.readFile(filePath);
+  return STRICT_UTF8_DECODER.decode(rawBytes);
+}
+
+/**
+ * 校验目标文件为边界内非软链常规文件，且其内容可按严格 UTF-8 解码并解析为合法 JSON 对象。
  * 当 `requireValidManifestSkills` 为 `true` 时，额外要求若存在 `skills` 字段则必须为数组。
  *
  * @param filePath - 待校验 JSON 文件路径
  * @param realRoot - 基准真实目录
  * @param requireValidManifestSkills - 是否按 Cowork manifest 契约校验 `skills` 字段
- * @returns 通过全部安全与 JSON 对象校验时返回 `true`
+ * @returns 通过全部安全、严格 UTF-8 与 JSON 对象校验时返回 `true`
  * @throws {never} 本函数不主动抛出异常
  */
 async function isValidJsonObjectFileWithin(
@@ -176,7 +199,7 @@ async function isValidJsonObjectFileWithin(
     return false;
   }
   try {
-    const raw = await fs.readFile(filePath, "utf8");
+    const raw = await readStrictUtf8File(filePath);
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       return false;
@@ -490,7 +513,7 @@ export async function isPromptHubManagedSkillCopy(
     if (!(await isSafeRegularFileWithin(markerPath, realDir))) {
       return false;
     }
-    const raw = await fs.readFile(markerPath, "utf8");
+    const raw = await readStrictUtf8File(markerPath);
     const parsed = JSON.parse(raw) as Partial<ManagedMarkerPayload>;
     return (
       parsed.managedBy === CLAUDE_DESKTOP_MANAGED_OWNER &&
@@ -535,7 +558,15 @@ export async function readAccountManifestObject(
       `Claude Desktop manifest escapes account root: ${manifestPath}`,
     );
   }
-  const raw = await fs.readFile(manifestPath, "utf8");
+  let raw: string;
+  try {
+    raw = await readStrictUtf8File(manifestPath);
+  } catch {
+    throw new SkillPlatformError(
+      "operation-failed",
+      `Invalid UTF-8 encoding in Claude Desktop manifest: ${manifestPath}`,
+    );
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -562,15 +593,15 @@ export async function readAccountManifestObject(
 }
 
 /**
- * 读取指定账号 `manifest.json` 的原始字节内容用于原子回滚（不存在时返回 `null`）。
+ * 读取指定账号 `manifest.json` 的原始字节内容与权限位用于原子回滚（不存在时返回 `null`）。
  *
  * @param accountRoot - 已验证的账号根目录
- * @returns 原始文件内容缓冲区或 `null`
+ * @returns 原始文件内容缓冲区与权限位快照，或 `null`
  * @throws {Error} 命中软链或读取失败时抛出异常
  */
 export async function readAccountManifestRaw(
   accountRoot: string,
-): Promise<Buffer | null> {
+): Promise<ManifestSnapshot | null> {
   const manifestPath = path.join(accountRoot, CLAUDE_DESKTOP_MANIFEST_FILE);
   let stat;
   try {
@@ -587,23 +618,27 @@ export async function readAccountManifestRaw(
       `Refusing to snapshot symlinked or non-regular Claude Desktop manifest: ${manifestPath}`,
     );
   }
-  return fs.readFile(manifestPath);
+  const bytes = await fs.readFile(manifestPath);
+  return {
+    bytes,
+    mode: stat.mode & 0o777,
+  };
 }
 
 /**
- * 将指定账号的 `manifest.json` 原子恢复至操作前原始字节状态（原始缺失时移除新建的 manifest）。
+ * 将指定账号的 `manifest.json` 原子恢复至操作前原始字节与权限位状态（原始缺失时移除新建的 manifest）。
  *
  * @param accountRoot - 已验证的账号根目录
- * @param rawBytes - 操作前原始字节，或 `null` 表示原先无该文件
+ * @param snapshot - 操作前原始字节与权限位快照，或 `null` 表示原先无该文件
  * @returns 恢复完成时返回 resolved Promise
  * @throws {Error} 原子回写或删除失败时抛出异常
  */
 export async function restoreAccountManifestRaw(
   accountRoot: string,
-  rawBytes: Buffer | null,
+  snapshot: ManifestSnapshot | null,
 ): Promise<void> {
   const manifestPath = path.join(accountRoot, CLAUDE_DESKTOP_MANIFEST_FILE);
-  if (rawBytes === null) {
+  if (snapshot === null) {
     await fs.rm(manifestPath, { force: true });
     return;
   }
@@ -612,7 +647,8 @@ export async function restoreAccountManifestRaw(
     `${CLAUDE_DESKTOP_MANIFEST_FILE}.${process.pid}.${randomUUID()}.rollback.tmp`,
   );
   try {
-    await fs.writeFile(tempPath, rawBytes, { mode: 0o600 });
+    await fs.writeFile(tempPath, snapshot.bytes, { mode: snapshot.mode });
+    await fs.chmod(tempPath, snapshot.mode);
     await fs.rename(tempPath, manifestPath);
   } finally {
     await fs.rm(tempPath, { force: true }).catch(() => undefined);
@@ -659,24 +695,66 @@ export function manifestHasManagedSkillEntry(
   manifest: Record<string, unknown> | null,
   skillId: string,
 ): boolean {
-  const entry = findManifestSkillEntry(manifest, skillId);
-  if (!entry) {
+  if (!manifest || !Array.isArray(manifest.skills)) {
     return false;
   }
-  return entry.managedBy === CLAUDE_DESKTOP_MANAGED_OWNER;
+  for (const item of manifest.skills) {
+    if (
+      item &&
+      typeof item === "object" &&
+      !Array.isArray(item) &&
+      (item as Record<string, unknown>).skillId === skillId &&
+      (item as Record<string, unknown>).managedBy ===
+        CLAUDE_DESKTOP_MANAGED_OWNER
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 判断 `manifest.json` 中是否存在非 PromptHub 托管的同 `skillId` 条目。
+ *
+ * @param manifest - 已解析的 manifest 根对象或 `null`
+ * @param skillId - 目标 Skill ID
+ * @returns 存在未带 PromptHub 托管标记的同 ID 条目时返回 `true`
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function manifestHasUnmanagedSkillEntry(
+  manifest: Record<string, unknown> | null,
+  skillId: string,
+): boolean {
+  if (!manifest || !Array.isArray(manifest.skills)) {
+    return false;
+  }
+  for (const item of manifest.skills) {
+    if (
+      item &&
+      typeof item === "object" &&
+      !Array.isArray(item) &&
+      (item as Record<string, unknown>).skillId === skillId &&
+      (item as Record<string, unknown>).managedBy !==
+        CLAUDE_DESKTOP_MANAGED_OWNER
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
  * 无损更新指定账号目录的 `manifest.json`：
  * - 原样透传所有无关顶层字段与用户原有未托管 Skill 旁项（含数字型 `updatedAt` 等原始字段，不做改写）；
+ * - 移除条目时严格仅删除带 `managedBy === "prompthub"` 的托管条目，绝不误删同 ID 未托管项；
  * - 仅对本次 PromptHub upsert 的托管条目写入 ISO 8601 `updatedAt` 与 `managedBy: "prompthub"` 归属标记；
  * - 顶层 `lastUpdated` 保留数字/ISO 原格式；
- * - 原子写入临时文件后重命名替换，防止半写损坏。
+ * - 写前校验既有 `manifest.json` 可写性（尊重只读 `0444`，不强覆盖）并保留原文件权限位。
  *
  * @param accountRoot - 已验证的账号根目录
  * @param mutation - 待写入或移除的 Skill 条目变更
  * @returns 更新完成时返回 resolved Promise
- * @throws {SkillPlatformError} manifest 命中软链或结构损坏时抛出异常
+ * @throws {SkillPlatformError | Error} manifest 命中软链、结构损坏或为只读不可写时抛出异常
  */
 export async function updateAccountManifest(
   accountRoot: string,
@@ -720,11 +798,21 @@ export async function updateAccountManifest(
     if (typeof record.skillId === "string") {
       currentId = record.skillId;
     }
-    if (mutation.removeSkillId && currentId === mutation.removeSkillId) {
+    const isManagedEntry = record.managedBy === CLAUDE_DESKTOP_MANAGED_OWNER;
+    if (
+      mutation.removeSkillId &&
+      currentId === mutation.removeSkillId &&
+      isManagedEntry
+    ) {
       changed = true;
       continue;
     }
-    if (mutation.upsert && currentId === mutation.upsert.skillId && !upserted) {
+    if (
+      mutation.upsert &&
+      currentId === mutation.upsert.skillId &&
+      isManagedEntry &&
+      !upserted
+    ) {
       let enabledValue: unknown = true;
       if (Object.prototype.hasOwnProperty.call(record, "enabled")) {
         enabledValue = record.enabled;
@@ -772,13 +860,40 @@ export async function updateAccountManifest(
 
   nextRoot.skills = nextSkills;
   const manifestPath = path.join(accountRoot, CLAUDE_DESKTOP_MANIFEST_FILE);
+  let targetFileMode = DEFAULT_MANIFEST_FILE_MODE;
+  let existingManifestStat = null;
+  try {
+    existingManifestStat = await fs.lstat(manifestPath);
+  } catch (error) {
+    if (!isEnoentError(error)) {
+      throw error;
+    }
+  }
+  if (existingManifestStat) {
+    if (
+      existingManifestStat.isSymbolicLink() ||
+      !existingManifestStat.isFile()
+    ) {
+      throw new SkillPlatformError(
+        "path-unavailable",
+        `Refusing to overwrite symlinked or non-regular Claude Desktop manifest: ${manifestPath}`,
+      );
+    }
+    fsSync.accessSync(manifestPath, fsSync.constants.W_OK);
+    targetFileMode = existingManifestStat.mode & 0o777;
+  }
+
   const tempPath = path.join(
     accountRoot,
     `${CLAUDE_DESKTOP_MANIFEST_FILE}.${process.pid}.${randomUUID()}.tmp`,
   );
   const serialized = `${JSON.stringify(nextRoot, null, CLAUDE_DESKTOP_MANIFEST_INDENT)}\n`;
   try {
-    await fs.writeFile(tempPath, serialized, { encoding: "utf8", mode: 0o600 });
+    await fs.writeFile(tempPath, serialized, {
+      encoding: "utf8",
+      mode: targetFileMode,
+    });
+    await fs.chmod(tempPath, targetFileMode);
     await fs.rename(tempPath, manifestPath);
   } finally {
     await fs.rm(tempPath, { force: true }).catch(() => undefined);
