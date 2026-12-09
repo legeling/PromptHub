@@ -75,18 +75,20 @@ function alignPropertyDeletionBounds(
 }
 
 /**
- * 基于 JSONC AST 精准移除 `mcpServers` 下单个服务属性：
+ * 基于 JSONC AST 精准移除指定顶层映射键（如 `mcpServers` 或 `context_servers`）下的单个服务属性：
  * - 唯一项且带尾逗号时同时删除尾逗号，避免残留孤立逗号；
  * - 删除首项或中间项时止于该项行尾，保留下一兄弟项前方的全部注释；
  * - 删除末尾无尾逗号项时同步摘除前一项后的分隔逗号并保留两项间注释。
  *
  * @param text - JSONC 文本
+ * @param rootKey - 顶层服务映射键名
  * @param serverName - 待移除服务名
  * @returns 移除后的 JSONC 文本
  * @throws {never} 本函数不主动抛出异常
  */
-export function removeSingleTraeServerFromJsonc(
+export function removeSingleJsoncServerProperty(
   text: string,
+  rootKey: string,
   serverName: string,
 ): string {
   const errors: ParseError[] = [];
@@ -103,7 +105,7 @@ export function removeSingleTraeServerFromJsonc(
       child.type === "property" &&
       child.children &&
       child.children.length === 2 &&
-      child.children[0].value === TRAE_MCP_ROOT_KEY &&
+      child.children[0].value === rootKey &&
       child.children[1].type === "object"
     ) {
       serversObject = child.children[1];
@@ -174,4 +176,19 @@ export function removeSingleTraeServerFromJsonc(
     content: "",
   });
   return applyEdits(text, edits);
+}
+
+/**
+ * 基于 JSONC AST 精准移除 TRAE `mcpServers` 下单个服务属性。
+ *
+ * @param text - JSONC 文本
+ * @param serverName - 待移除服务名
+ * @returns 移除后的 JSONC 文本
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function removeSingleTraeServerFromJsonc(
+  text: string,
+  serverName: string,
+): string {
+  return removeSingleJsoncServerProperty(text, TRAE_MCP_ROOT_KEY, serverName);
 }

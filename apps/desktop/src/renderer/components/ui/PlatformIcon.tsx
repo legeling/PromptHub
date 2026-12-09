@@ -134,6 +134,7 @@ const FALLBACK_ICONS: Record<string, React.ReactNode> = {
   "claude-desktop": <SparklesIcon />,
   "deepseek-harness": <BotIcon />,
   cursor: <TerminalIcon />,
+  zed: <CodeIcon />,
   copilot: <GithubIcon />,
   windsurf: <WindIcon />,
   kiro: <SparkleIcon />,

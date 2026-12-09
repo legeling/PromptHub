@@ -204,6 +204,28 @@ function getPlatformOsKey(
   return "linux";
 }
 
+function isSameFilesystemFamily(targetPlatform: NodeJS.Platform): boolean {
+  if (targetPlatform === process.platform) {
+    return true;
+  }
+  return targetPlatform !== "win32" && process.platform !== "win32";
+}
+
+function isEnvironmentRootEnabledOnPlatform(
+  platform: SkillPlatform,
+  targetPlatform: NodeJS.Platform,
+): boolean {
+  if (!platform.rootEnvironmentVariable) {
+    return false;
+  }
+  if (!platform.rootEnvironmentPlatforms) {
+    return true;
+  }
+  return platform.rootEnvironmentPlatforms.includes(
+    getPlatformOsKey(targetPlatform),
+  );
+}
+
 export function getDefaultPlatformRootDir(
   platform: SkillPlatform,
   targetPlatform: NodeJS.Platform = process.platform,
@@ -213,7 +235,11 @@ export function getDefaultPlatformRootDir(
 ): string {
   let configured: string | undefined = rootOverride?.trim();
   let fromEnvironment = false;
-  if (!configured && platform.rootEnvironmentVariable) {
+  if (
+    !configured &&
+    isEnvironmentRootEnabledOnPlatform(platform, targetPlatform) &&
+    platform.rootEnvironmentVariable
+  ) {
     configured = environment[platform.rootEnvironmentVariable]?.trim();
     fromEnvironment = Boolean(configured);
   }
@@ -232,7 +258,7 @@ export function getDefaultPlatformRootDir(
       }
       if (
         !fromEnvironment ||
-        targetPlatform !== process.platform ||
+        !isSameFilesystemFamily(targetPlatform) ||
         !hasUnsafeEnvironmentRootSymlink(candidate)
       ) {
         return candidate;
@@ -277,7 +303,10 @@ export function isPlatformRootConfigured(
     homeDir,
   );
   let configured: string | undefined;
-  if (platform.rootEnvironmentVariable) {
+  if (
+    isEnvironmentRootEnabledOnPlatform(platform, targetPlatform) &&
+    platform.rootEnvironmentVariable
+  ) {
     configured = environment[platform.rootEnvironmentVariable]?.trim();
   }
   let hasEnvironmentRoot = false;
@@ -295,7 +324,7 @@ export function isPlatformRootConfigured(
         candidate = pathApi.join(candidate, platform.rootEnvironmentSubdirectory);
       }
       if (
-        targetPlatform !== process.platform ||
+        !isSameFilesystemFamily(targetPlatform) ||
         !hasUnsafeEnvironmentRootSymlink(candidate)
       ) {
         hasEnvironmentRoot = true;

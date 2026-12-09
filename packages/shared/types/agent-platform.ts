@@ -45,6 +45,8 @@ export interface SkillPlatform {
   rootEnvironmentVariable?: string;
   /** Subdirectory under an environment-owned base such as XDG_CONFIG_HOME. */
   rootEnvironmentSubdirectory?: string;
+  /** 仅在指定操作系统上启用 `rootEnvironmentVariable`（如 Zed 仅 Linux 读取 `XDG_CONFIG_HOME`，macOS 固定 `~/.config/zed`）。 */
+  rootEnvironmentPlatforms?: SkillPlatformOsKey[];
   environmentRootRelativeToCwd?: boolean;
   legacyRootEnvironmentVariable?: string;
   rootDirFallbacks?: Partial<Record<SkillPlatformOsKey, string[]>>;
@@ -61,6 +63,8 @@ export interface SkillPlatform {
   /** 主进程最近一次宿主机探测时根目录是否真实存在。 */
   rootDirExists?: boolean;
   skillsRelativePath: string;
+  /** 是否存在本地文件级 Skills 目录；未声明默认 `true`，无本地 Skills 目录的平台（如 Zed）显式声明为 `false`。 */
+  skillsSupported?: boolean;
   /** Skill 分发策略约束：当目标运行时不跟随符号链接（如 TRAE Rust `libai_agent`）时强制使用 `"copy-only"`。 */
   skillDistributionMode?: "default" | "copy-only";
   assetModel?: "directory" | "plugin-harness";

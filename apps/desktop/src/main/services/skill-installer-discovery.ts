@@ -46,6 +46,9 @@ export async function getDefaultSkillScanEntries(
     { path: managedSkillsDir, platformName: "PromptHub" },
   ];
   for (const platform of SKILL_PLATFORMS) {
+    if (platform.skillsSupported === false) {
+      continue;
+    }
     if (isClaudeDesktopPlatform(platform.id)) {
       const accountSkillRoots = await discoverClaudeDesktopSkillScanRoots(
         getPlatformRootDir(platform),

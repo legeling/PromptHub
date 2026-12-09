@@ -21,6 +21,7 @@ import {
 import { isDshMcpTarget, readAllDshMcpEntries } from "./mcp-dsh-yaml";
 import { isHermesMcpTarget, readAllHermesMcpEntries } from "./mcp-hermes-yaml";
 import { isTraeMcpTarget, readAllTraeMcpEntries } from "./mcp-trae-jsonc";
+import { isZedMcpTarget, readAllZedMcpEntries } from "./mcp-zed-jsonc";
 import { readMcpTargetFileStrictUtf8 } from "./mcp-target-projection";
 
 function importServerEntry(
@@ -34,7 +35,7 @@ function importServerEntry(
   const record = entry as Record<string, unknown>;
   if (
     target &&
-    isTraeMcpTarget(target) &&
+    (isTraeMcpTarget(target) || isZedMcpTarget(target)) &&
     (record.type === "sse" || record.transport === "sse")
   ) {
     return null;
@@ -218,6 +219,7 @@ function parseJsonImportServers(
   const mcp = asObjectRecord(raw.mcp);
   const source =
     asObjectRecord(raw.mcpServers) ??
+    asObjectRecord(raw.context_servers) ??
     asObjectRecord(raw.servers) ??
     asObjectRecord(mcp?.servers) ??
     mcp ??
@@ -292,13 +294,16 @@ export function readMcpTargetServers(
   if (
     isDshMcpTarget(target) ||
     isHermesMcpTarget(target) ||
-    isTraeMcpTarget(target)
+    isTraeMcpTarget(target) ||
+    isZedMcpTarget(target)
   ) {
     let entries: Record<string, Record<string, unknown>>;
     if (isDshMcpTarget(target)) {
       entries = readAllDshMcpEntries(content);
     } else if (isHermesMcpTarget(target)) {
       entries = readAllHermesMcpEntries(content);
+    } else if (isZedMcpTarget(target)) {
+      entries = readAllZedMcpEntries(content);
     } else {
       entries = readAllTraeMcpEntries(content);
     }

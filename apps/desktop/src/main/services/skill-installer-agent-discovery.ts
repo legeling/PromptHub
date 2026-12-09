@@ -115,6 +115,9 @@ export async function scanAgentPlatformSkills(
   if (!platform) {
     throw new Error(`Unknown platform: ${platformId}`);
   }
+  if (platform.skillsSupported === false) {
+    return { platform, skillsDir: "", scannedSkills: [] };
+  }
 
   const skillsDir = getPlatformSkillsDir(platform);
   if (isClaudeDesktopPlatform(platform.id)) {
@@ -197,6 +200,9 @@ export async function uninstallAgentPlatformSkill(
   );
   if (!platform) {
     throw new Error(`Unknown platform: ${platformId}`);
+  }
+  if (platform.skillsSupported === false) {
+    throw new Error(`Platform does not support local skills: ${platform.name}`);
   }
   if (
     typeof platformSkillPath !== "string" ||

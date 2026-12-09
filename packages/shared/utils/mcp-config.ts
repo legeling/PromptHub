@@ -278,7 +278,7 @@ function projectMcpValues(
  */
 export function getMcpServersJsonKey(
   target: McpTargetKind,
-): "mcpServers" | "servers" | "mcp" | "amp.mcpServers" {
+): "mcpServers" | "servers" | "mcp" | "amp.mcpServers" | "context_servers" {
   if (target === "vscode") {
     return "servers";
   }
@@ -290,6 +290,9 @@ export function getMcpServersJsonKey(
   }
   if (target === "zcode" || target === "openclaw") {
     return "servers";
+  }
+  if (target === "zed") {
+    return "context_servers";
   }
   return "mcpServers";
 }
@@ -944,11 +947,54 @@ function toAntigravityMcpEntry(
   });
 }
 
+function toZedMcpEntry(
+  server: McpServerConfig,
+  options: { redactValues?: boolean } = {},
+): Record<string, unknown> {
+  if (server.transport === "sse") {
+    throw new McpConfigError(
+      "UNSUPPORTED_TRANSPORT",
+      `Zed 暂不支持 sse 传输协议（请改用 stdio 或 streamable-http）: ${server.name}`,
+    );
+  }
+  if (server.transport === "stdio") {
+    const entry: Record<string, unknown> = {};
+    if (server.command) {
+      entry.command = server.command;
+    }
+    if (server.args && server.args.length > 0) {
+      entry.args = [...server.args];
+    }
+    const env = projectMcpValues(server, "zed", "env", options.redactValues);
+    if (env) {
+      entry.env = env;
+    }
+    return entry;
+  }
+  const entry: Record<string, unknown> = {};
+  if (server.url) {
+    entry.url = server.url;
+  }
+  const headers = projectMcpValues(
+    server,
+    "zed",
+    "headers",
+    options.redactValues,
+  );
+  if (headers) {
+    entry.headers = headers;
+  }
+  return entry;
+}
+
 export function getMcpTargetEntryObject(
   target: McpTargetKind,
   server: McpServerConfig,
   options: { redactValues?: boolean } = {},
 ): Record<string, unknown> {
+  if (target === "zed") {
+    return toZedMcpEntry(server, options);
+  }
   if (target === "copilot") {
     return {
       ...toMcpServerEntry(server, target, options),

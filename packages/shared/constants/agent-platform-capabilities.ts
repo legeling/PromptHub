@@ -182,10 +182,15 @@ export function getAgentPlatformCapabilityInventory(
     };
   }
 
+  let skillsCapability = declaration("partial", "skills-relative-path");
+  if (platform.skillsSupported === false) {
+    skillsCapability = declaration("unsupported", "no-local-skills-directory");
+  }
+
   return {
     installationPath: declaration("partial", "platform-root-declaration"),
     providerModel: depth.providerModel,
-    skills: declaration("partial", "skills-relative-path"),
+    skills: skillsCapability,
     mcp: pathCapability(platform.mcpRelativePath, "mcp-relative-path"),
     rules: platform.globalRuleFile
       ? pathCapability(platform.globalRuleFile, "global-rule-path")

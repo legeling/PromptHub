@@ -55,6 +55,7 @@ describe("All directory platform Skill public workflows", () => {
   for (const platform of SKILL_PLATFORMS.filter(
     (p) =>
       p.assetModel !== "plugin-harness" &&
+      p.skillsSupported !== false &&
       p.id !== "cherry-studio" &&
       p.id !== "claude-desktop",
   ))

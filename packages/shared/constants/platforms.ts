@@ -251,6 +251,7 @@ export const DEFAULT_SKILL_PLATFORM_ORDER = [
   "oh-my-pi",
   "cline",
   "cursor",
+  "zed",
   "grok",
   "qwen",
   "qwen-work",
@@ -320,6 +321,17 @@ export function isClawPlatformId(platformId: string): boolean {
 export const SKILL_PLATFORMS: SkillPlatform[] = AGENT_DEFINITIONS.map(
   ({ platform }) => platform,
 );
+
+/**
+ * 判断指定平台是否支持本地文件级 Skills 目录（未显式声明 `skillsSupported: false` 时默认为支持）。
+ *
+ * @param platform - 平台定义
+ * @returns 支持本地 Skills 目录时返回 `true`
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function isPlatformSkillsSupported(platform: SkillPlatform): boolean {
+  return platform.skillsSupported !== false;
+}
 
 /**
  * Get platform by ID

@@ -541,3 +541,107 @@ it("discovers only legitimate initialized Claude Desktop Cowork skills in defaul
     expect(claudeDesktopSkills).toEqual(["alpha-skill", "beta-skill"]);
   });
 });
+
+it("handles zed as an independent CLI agent for JSONC context_servers MCP, config reading, and no-skills safety", async () => {
+  const root = makeTempRoot(roots);
+  await withTempHome(root, async (home) => {
+    const prefix = withDataDir(root);
+    const zedRoot = path.join(home, "custom-zed");
+    const settingsPath = path.join(zedRoot, "settings.json");
+    fs.mkdirSync(zedRoot, { recursive: true });
+    fs.writeFileSync(
+      settingsPath,
+      "{\n" +
+        "  // Keep my Zed editor comment\n" +
+        '  "theme": "Ayu Dark",\n' +
+        '  "context_servers": {\n' +
+        '    "user-zed-srv": { "command": "uvx", "args": ["user-srv"] },\n' +
+        "  },\n" +
+        "}\n",
+      "utf8",
+    );
+
+    const configured = await execCli([
+      ...prefix,
+      "agent",
+      "configure",
+      "zed",
+      "--root",
+      zedRoot,
+    ]);
+    expect(configured.exitCode, configured.joinedStderr).toBe(0);
+    expect(configured.json.paths.mcp).toBe(settingsPath);
+    expect(configured.json.paths.skills).toBe("");
+    expect(configured.json.paths.configFiles).toContain(settingsPath);
+
+    const agentGet = await execCli([...prefix, "agent", "get", "zed"]);
+    expect(agentGet.exitCode, agentGet.joinedStderr).toBe(0);
+    expect(agentGet.json.paths.mcp).toBe(settingsPath);
+    expect(agentGet.json.paths.skills).toBe("");
+
+    const configRead = await execCli([
+      ...prefix,
+      "agent",
+      "config",
+      "read",
+      "zed",
+      "settings.json",
+    ]);
+    expect(configRead.exitCode, configRead.joinedStderr).toBe(0);
+    expect(configRead.json.content).toContain("Keep my Zed editor comment");
+    expect(configRead.json.content).toContain("Ayu Dark");
+
+    const createdMcp = await execCli([
+      ...prefix,
+      "mcp",
+      "create",
+      "--name",
+      "zed-docs",
+      "--command",
+      "node",
+    ]);
+    expect(createdMcp.exitCode, createdMcp.joinedStderr).toBe(0);
+
+    const applied = await execCli([
+      ...prefix,
+      "mcp",
+      "apply",
+      "--preset",
+      "zed",
+      "--servers",
+      "zed-docs",
+    ]);
+    expect(applied.exitCode, applied.joinedStderr).toBe(0);
+
+    const updatedSettings = fs.readFileSync(settingsPath, "utf8");
+    expect(updatedSettings).toContain("// Keep my Zed editor comment");
+    expect(updatedSettings).toContain('"theme": "Ayu Dark"');
+    expect(updatedSettings).toContain('"user-zed-srv"');
+    expect(updatedSettings).toContain('"zed-docs"');
+
+    // 无本地 Skills 目录：CLI skill scan 不报错，skill distribute --platform zed 安全拒绝且不落盘
+    const scanResult = await execCli([...prefix, "skill", "scan"]);
+    expect(scanResult.exitCode, scanResult.joinedStderr).toBe(0);
+
+    const skillSource = path.join(root, "zed-rejected-skill");
+    fs.mkdirSync(skillSource, { recursive: true });
+    fs.writeFileSync(
+      path.join(skillSource, "SKILL.md"),
+      "---\nname: zed-rejected-skill\ndescription: Should not install to Zed\n---\n# Zed\n",
+      "utf8",
+    );
+    expect(
+      (await execCli([...prefix, "skill", "import", skillSource])).exitCode,
+    ).toBe(0);
+    const failedDist = await execCli([
+      ...prefix,
+      "skill",
+      "distribute",
+      "zed-rejected-skill",
+      "--platform",
+      "zed",
+    ]);
+    expect(failedDist.exitCode).not.toBe(0);
+    expect(fs.existsSync(path.join(zedRoot, "zed-rejected-skill"))).toBe(false);
+  });
+});

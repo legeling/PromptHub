@@ -453,7 +453,10 @@ export function getPlatformRootDir(
     return resolvePlatformPath(overridePath.trim());
   }
 
-  const osKey = process.platform as "darwin" | "win32" | "linux";
+  let osKey: "darwin" | "win32" | "linux" = "linux";
+  if (process.platform === "darwin" || process.platform === "win32") {
+    osKey = process.platform;
+  }
   const template = platform.rootDir[osKey] || platform.rootDir.linux;
   const primaryRoot = resolvePlatformPath(template);
   if (!platform.rootEnvironmentVariable && !platform.rootDirFallbacks) {
@@ -462,11 +465,18 @@ export function getPlatformRootDir(
 
   const environment = options.environment ?? process.env;
   const pathExists = options.pathExists ?? fs.existsSync;
-  const currentEnvironmentRoot = normalizeEnvironmentRoot(
-    environment[platform.rootEnvironmentVariable || ""],
-    platform.environmentRootRelativeToCwd,
-    options.cwd,
-  );
+  const envRootEnabled =
+    Boolean(platform.rootEnvironmentVariable) &&
+    (!platform.rootEnvironmentPlatforms ||
+      platform.rootEnvironmentPlatforms.includes(osKey));
+  let currentEnvironmentRoot: string | null = null;
+  if (envRootEnabled && platform.rootEnvironmentVariable) {
+    currentEnvironmentRoot = normalizeEnvironmentRoot(
+      environment[platform.rootEnvironmentVariable],
+      platform.environmentRootRelativeToCwd,
+      options.cwd,
+    );
+  }
   if (currentEnvironmentRoot) {
     const candidate = path.join(
       currentEnvironmentRoot,

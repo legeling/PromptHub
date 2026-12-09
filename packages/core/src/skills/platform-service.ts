@@ -345,6 +345,12 @@ export function createSkillPlatformService(
         `Unknown platform: ${platformId}`,
       );
     }
+    if (platform.skillsSupported === false) {
+      throw new SkillPlatformError(
+        "platform-unsupported",
+        `${platform.name} 不支持本地 Skills 目录分发`,
+      );
+    }
 
     // Ensure the canonical copy exists in local repo
     const canonicalDir =
@@ -411,6 +417,9 @@ export function createSkillPlatformService(
         `Unknown platform: ${platformId}`,
       );
     }
+    if (platform.skillsSupported === false) {
+      return;
+    }
 
     try {
       if (isCherryStudioPlatform(platform.id)) {
@@ -462,6 +471,10 @@ export function createSkillPlatformService(
     const status: Record<string, boolean> = {};
 
     for (const platform of getSupportedPlatforms()) {
+      if (platform.skillsSupported === false) {
+        status[platform.id] = false;
+        continue;
+      }
       const skillsDir = getPlatformSkillsDir(platform);
       const platformSkillNames = [
         skillName,
@@ -507,6 +520,9 @@ export function createSkillPlatformService(
     platformSkillName: string,
   ): Promise<SkillPlatformInstallStatus> {
     validateSkillName(platformSkillName);
+    if (platform.skillsSupported === false) {
+      return { installed: false };
+    }
     if (isCherryStudioPlatform(platform.id)) {
       if (!(await getCherryStudioSkillStatus(platform, platformSkillName))) {
         return { installed: false };
@@ -626,6 +642,12 @@ export function createSkillPlatformService(
       throw new SkillPlatformError(
         "platform-unsupported",
         `Unknown platform: ${platformId}`,
+      );
+    }
+    if (platform.skillsSupported === false) {
+      throw new SkillPlatformError(
+        "platform-unsupported",
+        `${platform.name} 不支持本地 Skills 目录分发`,
       );
     }
 
@@ -832,6 +854,12 @@ export function createSkillPlatformService(
         `Unknown platform: ${platformId}`,
       );
     }
+    if (platform.skillsSupported === false) {
+      throw new SkillPlatformError(
+        "platform-unsupported",
+        `${platform.name} 不支持本地 Skills 目录分发`,
+      );
+    }
 
     canonicalRepoPath ??=
       skill.local_repo_path ??
@@ -897,6 +925,12 @@ export function createSkillPlatformService(
         `Unknown platform: ${platformId}`,
       );
     }
+    if (platform.skillsSupported === false) {
+      throw new SkillPlatformError(
+        "platform-unsupported",
+        `${platform.name} 不支持本地 Skills 目录分发`,
+      );
+    }
 
     canonicalRepoPath ??=
       skill.local_repo_path ??
@@ -945,6 +979,9 @@ export function createSkillPlatformService(
         `Unknown platform: ${platformId}`,
       );
     }
+    if (platform.skillsSupported === false) {
+      return;
+    }
 
     await assertOwnedTarget(platform, skill, skill.local_repo_path, true);
     await withActivationRollback(
@@ -968,6 +1005,10 @@ export function createSkillPlatformService(
     const status: Record<string, boolean> = {};
 
     for (const platform of getSupportedPlatforms()) {
+      if (platform.skillsSupported === false) {
+        status[platform.id] = false;
+        continue;
+      }
       if (
         baseStatus[platform.id] &&
         (await isPlatformActivationCurrent(platform, skill))
@@ -1003,6 +1044,10 @@ export function createSkillPlatformService(
     const sourceMissing = await isSkillSourceDangling(skill);
 
     for (const platform of getSupportedPlatforms()) {
+      if (platform.skillsSupported === false) {
+        status[platform.id] = { installed: false };
+        continue;
+      }
       const installStatus = baseStatus[platform.id] ?? { installed: false };
       if (installStatus.dangling === true) {
         status[platform.id] = installStatus;

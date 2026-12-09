@@ -51,6 +51,7 @@ const PRIMARY_TARGET_IDS = [
   "zcode",
   "kilo",
   "cursor",
+  "zed",
   "windsurf",
   "kiro",
   "cline",

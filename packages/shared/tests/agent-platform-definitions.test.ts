@@ -61,6 +61,7 @@ const expectedIds = [
   "codebuddy",
   "workbuddy",
   "workbuddy-ai",
+  "zed",
 ];
 
 test("keeps every built-in identity and registration order in one definition", () => {
@@ -363,6 +364,36 @@ test("registers Qoder and Qoder CN as independent builds with distinct env vars,
   assert.equal(qoderCn.skillsRelativePath, "skills");
   assert.equal(qoderCn.mcpRelativePath, "settings.json");
   assert.equal(qoderCn.projectRuleFile, "AGENTS.md");
+});
+
+test("registers zed as an independent built-in agent with honest no-skills capabilities and native settings.json MCP", () => {
+  const zed = getPlatformById("zed");
+  assert.ok(zed);
+  assert.equal(zed.name, "Zed");
+  assert.equal(zed.rootDir.darwin, "~/.config/zed");
+  assert.equal(zed.rootDir.win32, "%APPDATA%\\Zed");
+  assert.equal(zed.rootDir.linux, "~/.config/zed");
+  assert.equal(zed.rootEnvironmentVariable, "XDG_CONFIG_HOME");
+  assert.equal(zed.rootEnvironmentSubdirectory, "zed");
+  assert.deepEqual(zed.rootEnvironmentPlatforms, ["linux"]);
+  assert.equal(zed.skillsRelativePath, "");
+  assert.equal(zed.skillsSupported, false);
+  assert.equal(zed.mcpRelativePath, "settings.json");
+  assert.deepEqual(zed.configFiles, ["settings.json"]);
+  assert.equal(zed.macBundleId, "dev.zed.Zed");
+  assert.deepEqual(zed.cli?.executableCandidates, ["zed"]);
+  assert.equal(zed.globalRuleFile, undefined);
+
+  const inventory = getAgentPlatformCapabilityInventory(zed);
+  assert.equal(inventory.skills.status, "unsupported");
+  assert.equal(inventory.mcp.status, "partial");
+  assert.equal(inventory.rules.status, "planned");
+  assert.equal(inventory.providerModel.status, "unsupported");
+  assert.equal(inventory.sessions.status, "unsupported");
+  assert.equal(inventory.usage.status, "unsupported");
+  assert.equal(inventory.appearance.status, "unsupported");
+  assert.equal(inventory.launch.status, "supported");
+  assert.equal(inventory.maintenanceCli.status, "partial");
 });
 
 test("registers claude-desktop as an independent built-in agent with honest capabilities and copy-only Cowork skills", () => {

@@ -129,13 +129,20 @@ export async function resolveAgentPlatformRoot(
       targetPlatform,
     ),
   );
-  const currentEnvironmentRoot = normalizeEnvironmentRoot(
-    environment[platform.rootEnvironmentVariable || ""],
-    environment,
-    Boolean(platform.environmentRootRelativeToCwd),
-    cwd,
-    targetPlatform,
-  );
+  const envRootAllowed =
+    Boolean(platform.rootEnvironmentVariable) &&
+    (!platform.rootEnvironmentPlatforms ||
+      platform.rootEnvironmentPlatforms.includes(platformKey));
+  let currentEnvironmentRoot: string | null = null;
+  if (envRootAllowed && platform.rootEnvironmentVariable) {
+    currentEnvironmentRoot = normalizeEnvironmentRoot(
+      environment[platform.rootEnvironmentVariable],
+      environment,
+      Boolean(platform.environmentRootRelativeToCwd),
+      cwd,
+      targetPlatform,
+    );
+  }
   if (currentEnvironmentRoot) {
     const candidate = path.join(
       currentEnvironmentRoot,

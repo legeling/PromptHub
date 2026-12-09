@@ -29,6 +29,7 @@ const COMMON_AGENT_ORDER = [
   "pi",
   "oh-my-pi",
   "cursor",
+  "zed",
   "copilot",
   "windsurf",
   "cline",
@@ -234,6 +235,9 @@ function resolveAgentSkillsPath(
   root: string,
   skillsRelativePath: string,
 ): string {
+  if (platform.skillsSupported === false) {
+    return "";
+  }
   const trimmed = skillsRelativePath.trim();
   if (trimmed.length > 0) {
     return joinPath(root, trimmed) || root;

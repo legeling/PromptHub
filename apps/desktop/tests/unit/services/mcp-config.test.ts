@@ -336,6 +336,7 @@ describe("mcp-config", () => {
     expect(getMcpServersJsonKey("codebuddy")).toBe("mcpServers");
     expect(getMcpServersJsonKey("pi")).toBe("mcpServers");
     expect(getMcpServersJsonKey("claude-desktop")).toBe("mcpServers");
+    expect(getMcpServersJsonKey("zed")).toBe("context_servers");
     expect(getMcpServersJsonKey("vscode")).toBe("servers");
     expect(getMcpServersJsonKey("opencode")).toBe("mcp");
     expect(getMcpServersJsonKey("kilo")).toBe("mcp");

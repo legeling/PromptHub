@@ -385,6 +385,7 @@ describe("Agent platform capability inventory", () => {
       "qoder",
       "qoder-cn",
       "qwen",
+      "zed",
     ]);
     for (const platform of SKILL_PLATFORMS) {
       const capability =

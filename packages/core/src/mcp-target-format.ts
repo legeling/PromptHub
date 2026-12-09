@@ -42,6 +42,16 @@ import {
   removeTraeMcpJsoncServers,
   toTraeMcpEntryObject,
 } from "./mcp-trae-jsonc";
+import {
+  buildZedMcpPreview,
+  isZedMcpTarget,
+  listMcpServerNamesInZedJsonc,
+  mergeZedMcpJsonc,
+  readZedMcpEntryObject,
+  redactZedMcpJsoncContent,
+  removeZedMcpJsoncServers,
+  toZedMcpEntryObject,
+} from "./mcp-zed-jsonc";
 import { splitLeadingUtf8Bom } from "./mcp-target-projection";
 
 /**
@@ -81,6 +91,9 @@ export function listTargetMcpServerNames(
   if (isTraeMcpTarget(target)) {
     return listMcpServerNamesInTraeJsonc(existingContent);
   }
+  if (isZedMcpTarget(target)) {
+    return listMcpServerNamesInZedJsonc(existingContent);
+  }
   if (isTomlMcpTarget(target)) {
     const { body } = splitLeadingUtf8Bom(existingContent);
     return listMcpServerNamesInToml(body);
@@ -113,6 +126,9 @@ export function getTargetMcpEntryObject(
   if (isTraeMcpTarget(target)) {
     return toTraeMcpEntryObject(server, false);
   }
+  if (isZedMcpTarget(target)) {
+    return toZedMcpEntryObject(server, false);
+  }
   return getMcpTargetEntryObject(target, server);
 }
 
@@ -139,6 +155,9 @@ export function readYamlTargetMcpEntryObject(
   if (isTraeMcpTarget(target)) {
     return readTraeMcpEntryObject(content, serverName);
   }
+  if (isZedMcpTarget(target)) {
+    return readZedMcpEntryObject(content, serverName);
+  }
   return undefined;
 }
 
@@ -162,6 +181,9 @@ export function buildTargetMcpPreview(
   }
   if (isTraeMcpTarget(target)) {
     return buildTraeMcpPreview(servers);
+  }
+  if (isZedMcpTarget(target)) {
+    return buildZedMcpPreview(servers);
   }
   return buildMcpConfigPreview(target, servers);
 }
@@ -190,6 +212,9 @@ export function mergeTargetMcpContent(
   }
   if (isTraeMcpTarget(target)) {
     return mergeTraeMcpJsonc(existingContent, servers);
+  }
+  if (isZedMcpTarget(target)) {
+    return mergeZedMcpJsonc(existingContent, servers);
   }
   if (isTomlMcpTarget(target)) {
     const { bom, body } = splitLeadingUtf8Bom(existingContent);
@@ -235,6 +260,9 @@ export function removeTargetMcpServers(
   if (isTraeMcpTarget(target)) {
     return removeTraeMcpJsoncServers(existingContent, serverNames);
   }
+  if (isZedMcpTarget(target)) {
+    return removeZedMcpJsoncServers(existingContent, serverNames);
+  }
   if (isTomlMcpTarget(target)) {
     const { bom, body } = splitLeadingUtf8Bom(existingContent);
     return `${bom}${removeCodexMcpTomlServers(body, serverNames)}`;
@@ -272,6 +300,9 @@ export function redactTargetMcpContent(
   }
   if (isTraeMcpTarget(target)) {
     return redactTraeMcpJsoncContent(content);
+  }
+  if (isZedMcpTarget(target)) {
+    return redactZedMcpJsoncContent(content);
   }
 
   const { bom, body } = splitLeadingUtf8Bom(content);

@@ -37,7 +37,10 @@ import {
 import { createNativeCommandRunner } from "./native-command";
 import { discoverClaudeDesktopAccountRoots } from "./claude-desktop-skill-platform";
 import { createSkillPlatformService } from "@prompthub/core/skills/platform-service";
-import { hasUnsafeEnvironmentRootSymlink } from "@prompthub/core/platform-paths";
+import {
+  getDefaultPlatformRootDir,
+  hasUnsafeEnvironmentRootSymlink,
+} from "@prompthub/core/platform-paths";
 export {
   parsePlatformActivationState,
   PLATFORM_ACTIVATION_STATE_FILE,
@@ -302,6 +305,113 @@ function buildDetectionRecord(
 
 const CLAUDE_DESKTOP_PLATFORM_ID = "claude-desktop";
 const CLAUDE_DESKTOP_CONFIG_FILE = "claude_desktop_config.json";
+const ZED_PLATFORM_ID = "zed";
+const ZED_SETTINGS_FILE = "settings.json";
+
+/**
+ * 精准探测 Zed 编辑器安装状态，防止空配置目录与符号链接误报：
+ * 1. macOS 核验 `dev.zed.Zed` `.app` Bundle ID；非 macOS 核验 `launchPaths` 非软链可执行文件；
+ * 2. 任一系统若 `<rootDir>/settings.json` 为非软链常规文件（且 `<rootDir>` 及祖先无软链）判定为 `installed`；
+ * 3. 若以上均不满足但真实 `zed` CLI 可解析，则判定为 `cli-only`；否则返回 `not-installed`。
+ *
+ * @param platform - Zed 平台定义
+ * @param rootDir - 解析后的配置根目录
+ * @param activePlatform - 目标操作系统平台
+ * @param osKey - 规范化 OS 键
+ * @param inspectOpts - 路径探测依赖
+ * @param probeOpts - Bundle 读取与 CLI 解析依赖
+ * @returns 分层安装态（`installed` / `cli-only` / `not-installed`）
+ * @throws {never} 本函数不主动抛出异常
+ */
+async function detectZedInstallState(
+  platform: SkillPlatform,
+  rootDir: string,
+  activePlatform: NodeJS.Platform,
+  osKey: "darwin" | "win32" | "linux",
+  inspectOpts: {
+    pathExists: (candidate: string) => Promise<boolean>;
+    customPathExistsInjected: boolean;
+  },
+  probeOpts: {
+    readFile?: (candidate: string) => Promise<string>;
+    readFileBuffer?: (candidate: string) => Promise<Buffer>;
+    parseBinaryPlist: (plistPath: string) => Promise<string | null>;
+    resolveExecutable: (candidate: string) => Promise<string | null>;
+  },
+): Promise<AgentPlatformDetectionRecord["installState"]> {
+  const homeDir = os.homedir();
+  if (activePlatform === "darwin" && platform.macBundleId) {
+    const appPaths = (platform.launchPaths?.darwin ?? []).map((candidate) =>
+      candidate.replace(/^~(?=$|[\\/])/, homeDir),
+    );
+    for (const appPath of appPaths) {
+      const bundleId = await readMacBundleIdentifier(
+        appPath,
+        inspectOpts.pathExists,
+        {
+          readFile: probeOpts.readFile,
+          readFileBuffer: probeOpts.readFileBuffer,
+          parseBinaryPlist: probeOpts.parseBinaryPlist,
+        },
+      );
+      if (bundleId === platform.macBundleId) {
+        return "installed";
+      }
+    }
+  } else {
+    const localAppData =
+      process.env.LOCALAPPDATA?.trim() ||
+      path.join(homeDir, "AppData", "Local");
+    for (const candidate of platform.launchPaths?.[osKey] ?? []) {
+      const expanded = candidate
+        .replace(/^~(?=$|[\\/])/, homeDir)
+        .replace(/%LOCALAPPDATA%/gi, localAppData)
+        .replace(/%USERPROFILE%/gi, homeDir);
+      if (await inspectOpts.pathExists(expanded)) {
+        if (inspectOpts.customPathExistsInjected) {
+          return "installed";
+        }
+        try {
+          const stat = await fs.lstat(expanded);
+          if (!stat.isSymbolicLink() && stat.isFile()) {
+            return "installed";
+          }
+        } catch {
+          // Ignore unreadable launch candidate.
+        }
+      }
+    }
+  }
+
+  const resolvedRoot = path.resolve(rootDir);
+  const rootSafe =
+    inspectOpts.customPathExistsInjected ||
+    !hasUnsafeEnvironmentRootSymlink(resolvedRoot);
+  if (rootSafe) {
+    const settingsPath = path.join(resolvedRoot, ZED_SETTINGS_FILE);
+    if (await inspectOpts.pathExists(settingsPath)) {
+      if (inspectOpts.customPathExistsInjected) {
+        return "installed";
+      }
+      try {
+        const stat = await fs.lstat(settingsPath);
+        if (!stat.isSymbolicLink() && stat.isFile()) {
+          return "installed";
+        }
+      } catch {
+        // Ignore unreadable settings file.
+      }
+    }
+  }
+
+  for (const candidate of platform.cli?.executableCandidates ?? []) {
+    if (await probeOpts.resolveExecutable(candidate)) {
+      return "cli-only";
+    }
+  }
+
+  return "not-installed";
+}
 
 /**
  * 精准探测非 macOS（Windows / Linux）上的 Claude Desktop 安装状态，防止空目录、符号链接或 Electron 卸载残留缓存目录误报：
@@ -479,6 +589,45 @@ export async function detectInstalledPlatformStates(
         state = "installed";
       }
       states[platform.id] = buildDetectionRecord(platform.id, state, inspection.existsAsDirectory);
+      continue;
+    }
+
+    if (platform.id === ZED_PLATFORM_ID) {
+      let effectiveRootDir = rootDir;
+      if (
+        options.targetPlatform &&
+        options.targetPlatform !== process.platform &&
+        !getBuiltinAgentOverride(platform.id)?.rootPath
+      ) {
+        effectiveRootDir = getDefaultPlatformRootDir(
+          platform,
+          activePlatform,
+          process.env,
+          os.homedir(),
+        );
+      }
+      const inspection = await inspectAgentRootDirectory(
+        effectiveRootDir,
+        inspectOpts,
+      );
+      const state = await detectZedInstallState(
+        platform,
+        effectiveRootDir,
+        activePlatform,
+        osKey,
+        inspectOpts,
+        {
+          readFile: options.readFile,
+          readFileBuffer: options.readFileBuffer,
+          parseBinaryPlist,
+          resolveExecutable,
+        },
+      );
+      states[platform.id] = buildDetectionRecord(
+        platform.id,
+        state,
+        inspection.existsAsDirectory,
+      );
       continue;
     }
 
