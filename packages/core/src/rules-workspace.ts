@@ -146,6 +146,33 @@ function assertPlainRuleTargetNotSymlink(meta: StoredRuleMeta): void {
 }
 
 /**
+ * 受保护地读取普通规则目标文件正文：先执行目标文件及归属父目录符号链接校验，
+ * 遇到软链、悬空软链或非常规节点时 fail-closed 抛错，杜绝越界读入托管正文与版本历史。
+ *
+ * @param meta - 规则元数据
+ * @returns 目标文件 UTF-8 文本内容
+ * @throws {Error} 当目标文件或其归属目录为符号链接、非常规节点或文件缺失时抛出异常
+ */
+function readPlainRuleTargetSafe(meta: StoredRuleMeta): string {
+  assertPlainRuleTargetNotSymlink(meta);
+  let stat: fs.Stats;
+  try {
+    stat = fs.lstatSync(meta.targetPath);
+  } catch (error) {
+    if (isNotFoundFsError(error)) {
+      throw new Error(
+        `Cannot resolve rule conflict because target file is missing: ${meta.targetPath}`,
+      );
+    }
+    throw error;
+  }
+  if (!stat.isFile()) {
+    throw new Error(`Rule target path must be a regular file: ${meta.targetPath}`);
+  }
+  return fs.readFileSync(meta.targetPath, "utf8");
+}
+
+/**
  * 检查普通规则目标文件是否存在（使用 `lstatSync` 以识别悬空软链），并判断是否可安全读写。
  *
  * @param meta - 规则元数据
@@ -683,7 +710,11 @@ export function createRulesWorkspaceService(
             targetContent = readResult.content;
           }
         } else {
-          targetContent = fs.readFileSync(meta.targetPath, "utf8");
+          try {
+            targetContent = readPlainRuleTargetSafe(meta);
+          } catch {
+            targetContent = undefined;
+          }
         }
       }
     }
@@ -829,13 +860,14 @@ export function createRulesWorkspaceService(
         versions: getRuleDb().readVersions(ruleId),
       };
     }
-    if (!fs.existsSync(meta.targetPath))
-      throw new Error(
-        `Cannot resolve rule conflict because target file is missing: ${meta.targetPath}`,
-      );
     const jsonField = getGlobalRuleJsonField(meta.platformId);
     let content: string;
     if (jsonField && meta.scope === "global") {
+      if (!fs.existsSync(meta.targetPath)) {
+        throw new Error(
+          `Cannot resolve rule conflict because target file is missing: ${meta.targetPath}`,
+        );
+      }
       const readResult = readJsonFieldRuleTarget(meta.targetPath, jsonField);
       if (readResult.invalid || readResult.content === null) {
         throw new Error(
@@ -845,6 +877,11 @@ export function createRulesWorkspaceService(
       content = readResult.content;
     } else if (isCursorMdcRuleTarget(meta)) {
       const readResult = readCursorMdcRuleTarget(meta.targetPath);
+      if (!readResult.exists) {
+        throw new Error(
+          `Cannot resolve rule conflict because target file is missing: ${meta.targetPath}`,
+        );
+      }
       if (readResult.invalid || readResult.content === null) {
         throw new Error(
           `Cannot read unsafe or invalid Cursor rule file: ${meta.targetPath}`,
@@ -852,7 +889,7 @@ export function createRulesWorkspaceService(
       }
       content = readResult.content;
     } else {
-      content = fs.readFileSync(meta.targetPath, "utf8");
+      content = readPlainRuleTargetSafe(meta);
     }
     const versions = nextVersions(ruleId, content, "manual-save");
     publish([
@@ -982,8 +1019,16 @@ export function createRulesWorkspaceService(
       if (readResult.exists && readResult.content !== null) {
         content = readResult.content;
       }
-    } else if (fs.existsSync(targetPath)) {
-      content = fs.readFileSync(targetPath, "utf8");
+    } else {
+      const pathSafety = inspectPlainRulePathSafety(meta);
+      if (pathSafety.unsafe) {
+        throw new Error(
+          `Refusing to load unsafe rule file through a symbolic link: ${targetPath}`,
+        );
+      }
+      if (pathSafety.exists) {
+        content = readPlainRuleTargetSafe(meta);
+      }
     }
     const state = inspectRuleSyncState(meta, content);
     meta.syncStatus = state.syncStatus;

@@ -14,6 +14,8 @@ import {
   SKILL_PLATFORMS,
   getPlatformById,
   getPlatformSkillsTemplate,
+  joinPlatformPath,
+  normalizeLegacySkillPathToRootTemplate,
 } from "@prompthub/shared/constants/platforms";
 
 const expectedIds = [
@@ -280,4 +282,35 @@ test("does not claim implementation from a switch or an unknown identity", () =>
     assert.equal(isAgentDepthCapabilityAvailable(id, "providerModel"), false);
     assert.equal(isAgentDepthCapabilityAvailable(id, "usage"), false);
   }
+});
+
+test("preserves Windows UNC leading backslashes in joinPlatformPath and normalizes legacy antigravity-cli skill paths", () => {
+  assert.equal(
+    joinPlatformPath(
+      "\\\\server\\share\\.gemini\\antigravity-cli",
+      "../config/skills",
+    ),
+    "\\\\server\\share\\.gemini\\config\\skills",
+  );
+  assert.equal(
+    joinPlatformPath("\\\\server\\share\\nested", "../../../config/skills"),
+    "\\\\server\\share\\config\\skills",
+  );
+
+  const antigravityCli = getPlatformById("antigravity-cli");
+  assert.ok(antigravityCli);
+  assert.equal(
+    normalizeLegacySkillPathToRootTemplate(
+      antigravityCli,
+      "C:\\Users\\Alice\\.gemini\\antigravity-cli\\skills",
+    ),
+    "C:\\Users\\Alice\\.gemini\\antigravity-cli",
+  );
+  assert.equal(
+    normalizeLegacySkillPathToRootTemplate(
+      antigravityCli,
+      "\\\\server\\share\\.gemini\\config\\skills",
+    ),
+    "\\\\server\\share\\.gemini\\antigravity-cli",
+  );
 });

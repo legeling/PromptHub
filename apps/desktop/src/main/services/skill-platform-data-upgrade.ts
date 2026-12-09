@@ -17,6 +17,7 @@ import {
   migrateAntigravitySkillLinksV1,
 } from "./migrations/antigravity-skill-links-v1";
 import {
+  type AntigravityCliMigrationCheckpoint,
   ANTIGRAVITY_CLI_SKILLS_MIGRATION,
   migrateAntigravityCliSkillsV1,
 } from "./migrations/antigravity-cli-skills-v1";
@@ -99,12 +100,14 @@ function markMigrationApplied(
  *
  * @param database - SQLite 数据库实例
  * @param checkpoint - 可选的测试中断注入回调（用于 `antigravity-skill-links-v1` 恢复测试）
+ * @param cliCheckpoint - 可选的测试中断注入回调（用于 `antigravity-cli-skills-v1` 恢复测试）
  * @returns 本次启动实际迁移或收敛的受管 Skill 总数
- * @throws {Error} 平台定义缺失、路径冲突或恢复失败时抛出异常
+ * @throws {Error} 平台定义缺失、路径冲突、激活写入失败或恢复失败时抛出异常（此时绝不写入完成标记）
  */
 export function upgradeSkillPlatformDataOnStartup(
   database: Database.Database,
   checkpoint?: (phase: AntigravityMigrationCheckpoint) => void,
+  cliCheckpoint?: (phase: AntigravityCliMigrationCheckpoint) => void,
 ): number {
   let totalMigrated = 0;
   let cachedSkills: ReturnType<SkillDB["getAll"]> | null = null;
@@ -156,6 +159,7 @@ export function upgradeSkillPlatformDataOnStartup(
         managedSkillsRoot: path.join(getDataDir(), "skills"),
         workspaceRoot: path.join(getCacheDir(), "skill-workspaces"),
         skills: loadSkills(),
+        checkpoint: cliCheckpoint,
       });
       markMigrationApplied(database, ANTIGRAVITY_CLI_SKILLS_MIGRATION);
     }

@@ -22,18 +22,25 @@ export type {
 const CURRENT_DIR_SEGMENT = ".";
 const PARENT_DIR_SEGMENT = "..";
 const WINDOWS_DRIVE_PREFIX_PATTERN = /^[A-Za-z]:[\\/]/;
+const WINDOWS_UNC_PREFIX = "\\\\";
+const POSIX_UNC_PREFIX = "//";
 const PROTECTED_TEMPLATE_ROOT_DEPTH = 1;
+const PROTECTED_UNC_ROOT_DEPTH = 2;
 
 /**
  * 将平台根目录模板与相对路径拼接并规范化折叠 `.` 与 `..` 路径段，
- * 保护 `~`、`%VAR%` 与 Windows 盘符根节点不被回退越界，确保跨平台模板展示与解析一致。
+ * 保护 `~`、`%VAR%`、Windows 盘符与 Windows UNC `\\server\share` 根节点不被回退越界，
+ * 确保跨平台模板展示与解析一致。
  *
- * @param basePath - 平台根目录模板（如 `~/.gemini/antigravity-cli`）
+ * @param basePath - 平台根目录模板（如 `~/.gemini/antigravity-cli` 或 `\\server\share\.gemini\antigravity-cli`）
  * @param relativePath - 相对路径（可含 `../config/...` 等上级相对段）
  * @returns 规范化拼接后的路径模板
  * @throws {Error} 本函数不主动抛出异常
  */
-function joinPlatformPath(basePath: string, relativePath: string): string {
+export function joinPlatformPath(
+  basePath: string,
+  relativePath: string,
+): string {
   const trimmedRelative = relativePath.trim();
   if (!trimmedRelative) {
     return basePath;
@@ -45,12 +52,17 @@ function joinPlatformPath(basePath: string, relativePath: string): string {
   }
 
   const normalizedBase = basePath.replace(/[\\/]+$/, "");
+  const isUncPath =
+    normalizedBase.startsWith(WINDOWS_UNC_PREFIX) ||
+    normalizedBase.startsWith(POSIX_UNC_PREFIX);
   const combined = `${normalizedBase}${separator}${trimmedRelative}`;
   const rawSegments = combined.split(/[\\/]+/).filter(Boolean);
   const normalizedSegments: string[] = [];
 
   let protectedDepth = 0;
-  if (
+  if (isUncPath) {
+    protectedDepth = PROTECTED_UNC_ROOT_DEPTH;
+  } else if (
     normalizedBase.startsWith("~") ||
     normalizedBase.startsWith("%") ||
     WINDOWS_DRIVE_PREFIX_PATTERN.test(normalizedBase)
@@ -72,7 +84,9 @@ function joinPlatformPath(basePath: string, relativePath: string): string {
   }
 
   let leadingSeparator = "";
-  if (normalizedBase.startsWith(separator)) {
+  if (isUncPath) {
+    leadingSeparator = `${separator}${separator}`;
+  } else if (normalizedBase.startsWith(separator)) {
     leadingSeparator = separator;
   }
   return `${leadingSeparator}${normalizedSegments.join(separator)}`;
@@ -129,11 +143,61 @@ export function getPlatformGlobalRuleTemplate(
   );
 }
 
+/**
+ * 将历史 `customSkillPlatformPaths` 中的 Skills 目录路径反推为平台根目录模板；
+ * 对 `skillsRelativePath` 包含 `..` 的平台（如 `antigravity-cli` 的 `../config/skills`），
+ * 同时兼容剥离历史直属 `.../skills` 与共享 `.../config/skills` 并归位到正确 CLI 根目录。
+ *
+ * @param platform - 内置平台定义
+ * @param skillPath - 历史自定义 Skills 目录路径
+ * @returns 归位后的平台根目录路径
+ * @throws {Error} 本函数不主动抛出异常
+ */
 export function normalizeLegacySkillPathToRootTemplate(
   platform: SkillPlatform,
   skillPath: string,
 ): string {
-  return stripTrailingRelativePath(skillPath, platform.skillsRelativePath);
+  const relativeSegments = platform.skillsRelativePath
+    .trim()
+    .split(/[\\/]+/)
+    .filter(Boolean);
+  if (!relativeSegments.includes(PARENT_DIR_SEGMENT)) {
+    return stripTrailingRelativePath(skillPath, platform.skillsRelativePath);
+  }
+
+  const trimmed = skillPath.trim().replace(/[\\/]+$/, "");
+  if (!trimmed) {
+    return trimmed;
+  }
+
+  const trailingSegments = relativeSegments.filter(
+    (segment) =>
+      segment !== PARENT_DIR_SEGMENT && segment !== CURRENT_DIR_SEGMENT,
+  );
+  if (trailingSegments.length > 0) {
+    const trailingRelative = trailingSegments.join("/");
+    const strippedShared = stripTrailingRelativePath(trimmed, trailingRelative);
+    if (strippedShared !== trimmed) {
+      const defaultRootSegments = (
+        platform.rootDir.linux ||
+        platform.rootDir.darwin ||
+        platform.rootDir.win32
+      )
+        .split(/[\\/]+/)
+        .filter(Boolean);
+      const defaultRootLeaf =
+        defaultRootSegments[defaultRootSegments.length - 1];
+      if (defaultRootLeaf) {
+        return joinPlatformPath(strippedShared, defaultRootLeaf);
+      }
+      return strippedShared;
+    }
+
+    const leafSegment = trailingSegments[trailingSegments.length - 1];
+    return stripTrailingRelativePath(trimmed, leafSegment);
+  }
+
+  return trimmed;
 }
 
 export function getPlatformMcpRelativePath(

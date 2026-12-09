@@ -12,7 +12,10 @@ import { SKILL_PLATFORMS } from "@prompthub/shared/constants/platforms";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { getDatabase } from "../../src/main/database";
-import { ANTIGRAVITY_CLI_SKILLS_MIGRATION } from "../../src/main/services/migrations/antigravity-cli-skills-v1";
+import {
+  ANTIGRAVITY_CLI_SKILLS_MIGRATION,
+  computeSkillDirectoryFingerprint,
+} from "../../src/main/services/migrations/antigravity-cli-skills-v1";
 import { scanAgentPlatformSkills } from "../../src/main/services/skill-installer-agent-discovery";
 import {
   detectInstalledPlatformStates,
@@ -297,5 +300,175 @@ describe("Antigravity CLI shared ~/.gemini/config/skills migration & compatibili
       { homeDir: path.join(runtime.root, "home") },
     );
     expect(symlinkScanRoots).toEqual([path.resolve(sharedSkillsRoot)]);
+  });
+
+  it("preserves legacy copies when users added extra files or replaced them with manual skills (fingerprint fail-closed)", async () => {
+    // 1. 已登记受管指纹 + 目标已由同 skillId 占用，但用户在旧副本手加了额外文件：必须跳过保留，绝不删丢
+    const withExtraFile = await seedLegacyCliSkill(
+      "copy-with-user-extra",
+      "copy",
+    );
+    const managedFingerprint = computeSkillDirectoryFingerprint(
+      withExtraFile.skill.local_repo_path!,
+    );
+    expect(managedFingerprint).toBeTruthy();
+
+    const oldStatePath = path.join(
+      oldCliSkillsRoot,
+      PLATFORM_ACTIVATION_STATE_FILE,
+    );
+    const stateAfterSeed = JSON.parse(
+      fs.readFileSync(oldStatePath, "utf8"),
+    ) as Record<string, Record<string, unknown>>;
+    stateAfterSeed["copy-with-user-extra"] = {
+      skillId: withExtraFile.skill.id,
+      skillName: "copy-with-user-extra",
+      installedFingerprint: managedFingerprint,
+    };
+    fs.writeFileSync(oldStatePath, JSON.stringify(stateAfterSeed, null, 2));
+
+    await skillApi.installMd(
+      withExtraFile.skill.id,
+      "# copy-with-user-extra\n",
+      "antigravity",
+    );
+    const userExtraFilePath = path.join(withExtraFile.source, "user-notes.md");
+    fs.writeFileSync(userExtraFilePath, "Important personal notes\n", "utf8");
+
+    // 2. 旧副本被替换为同名手工 Skill（无指纹记录且内容与受管仓库不一致）：必须跳过保留，不搬走不删除
+    const replacedManual = await seedLegacyCliSkill(
+      "replaced-manual-skill",
+      "copy",
+    );
+    fs.writeFileSync(
+      path.join(replacedManual.source, "SKILL.md"),
+      "# Hand-crafted manual override\n",
+      "utf8",
+    );
+
+    // 3. 干净受管副本（带正确指纹）：仍可正常迁移并在共享目标保留指纹
+    const cleanManaged = await seedLegacyCliSkill("clean-managed-copy", "copy");
+    const cleanFingerprint = computeSkillDirectoryFingerprint(
+      cleanManaged.skill.local_repo_path!,
+    );
+    const updatedState = JSON.parse(
+      fs.readFileSync(oldStatePath, "utf8"),
+    ) as Record<string, Record<string, unknown>>;
+    updatedState["clean-managed-copy"] = {
+      skillId: cleanManaged.skill.id,
+      skillName: "clean-managed-copy",
+      installedFingerprint: cleanFingerprint,
+    };
+    fs.writeFileSync(oldStatePath, JSON.stringify(updatedState, null, 2));
+
+    const migratedCount = upgradeSkillPlatformDataOnStartup(getDatabase());
+    expect(migratedCount).toBe(1);
+
+    // 含用户额外文件的旧目录与手加文件完整保留
+    expect(fs.existsSync(userExtraFilePath)).toBe(true);
+    expect(fs.readFileSync(userExtraFilePath, "utf8")).toBe(
+      "Important personal notes\n",
+    );
+
+    // 被替换为手工 Skill 的旧目录原样保留，未搬入共享目录
+    expect(fs.existsSync(replacedManual.source)).toBe(true);
+    expect(
+      fs.readFileSync(path.join(replacedManual.source, "SKILL.md"), "utf8"),
+    ).toBe("# Hand-crafted manual override\n");
+    expect(fs.existsSync(replacedManual.target)).toBe(false);
+
+    // 干净受管副本成功迁移且保留指纹
+    expect(fs.existsSync(cleanManaged.target)).toBe(true);
+    expect(fs.existsSync(cleanManaged.source)).toBe(false);
+    const sharedState = JSON.parse(
+      fs.readFileSync(
+        path.join(sharedSkillsRoot, PLATFORM_ACTIVATION_STATE_FILE),
+        "utf8",
+      ),
+    ) as Record<string, { installedFingerprint?: string }>;
+    expect(sharedState["clean-managed-copy"]?.installedFingerprint).toBe(
+      cleanFingerprint,
+    );
+  });
+
+  it("never marks migration complete when activation writes fail and self-heals idempotently on retry", async () => {
+    const copySkill = await seedLegacyCliSkill("resilient-copy-skill", "copy");
+    const linkSkill = await seedLegacyCliSkill(
+      "resilient-link-skill",
+      "symlink",
+    );
+
+    // 故障 1：文件已复制到共享目标后、目标激活映射写入前失败 -> 绝不写完成标记
+    expect(() =>
+      upgradeSkillPlatformDataOnStartup(getDatabase(), undefined, (phase) => {
+        if (phase === "items-published") {
+          throw new Error("Simulated target activation write failure");
+        }
+      }),
+    ).toThrow(/Simulated target activation write failure/);
+
+    expect(
+      getDatabase()
+        .prepare("SELECT 1 FROM schema_migrations WHERE name = ?")
+        .get(ANTIGRAVITY_CLI_SKILLS_MIGRATION),
+    ).toBeNull();
+    expect(fs.existsSync(copySkill.target)).toBe(true);
+    expect(fs.existsSync(linkSkill.target)).toBe(true);
+    expect(fs.existsSync(copySkill.source)).toBe(true);
+    expect(fs.existsSync(linkSkill.source)).toBe(true);
+
+    // 故障 2：重试续跑时，不再误报 destination conflict，但在清理旧激活映射前失败 -> 仍绝不写完成标记
+    expect(() =>
+      upgradeSkillPlatformDataOnStartup(getDatabase(), undefined, (phase) => {
+        if (phase === "sources-retired") {
+          throw new Error("Simulated source activation cleanup failure");
+        }
+      }),
+    ).toThrow(/Simulated source activation cleanup failure/);
+
+    expect(
+      getDatabase()
+        .prepare("SELECT 1 FROM schema_migrations WHERE name = ?")
+        .get(ANTIGRAVITY_CLI_SKILLS_MIGRATION),
+    ).toBeNull();
+    expect(fs.existsSync(copySkill.source)).toBe(false);
+    expect(fs.existsSync(linkSkill.source)).toBe(false);
+    const staleOldState = JSON.parse(
+      fs.readFileSync(
+        path.join(oldCliSkillsRoot, PLATFORM_ACTIVATION_STATE_FILE),
+        "utf8",
+      ),
+    ) as Record<string, unknown>;
+    expect(Object.keys(staleOldState)).toContain("resilient-copy-skill");
+
+    // 第 3 次启动重试：自动清理旧目录残留激活记录并写入迁移完成标记
+    const recoveredCount = upgradeSkillPlatformDataOnStartup(getDatabase());
+    expect(recoveredCount).toBe(2);
+    expect(
+      getDatabase()
+        .prepare("SELECT 1 FROM schema_migrations WHERE name = ?")
+        .get(ANTIGRAVITY_CLI_SKILLS_MIGRATION),
+    ).toBeDefined();
+
+    const finalOldState = JSON.parse(
+      fs.readFileSync(
+        path.join(oldCliSkillsRoot, PLATFORM_ACTIVATION_STATE_FILE),
+        "utf8",
+      ),
+    ) as Record<string, unknown>;
+    expect(finalOldState).toEqual({});
+
+    const finalTargetState = JSON.parse(
+      fs.readFileSync(
+        path.join(sharedSkillsRoot, PLATFORM_ACTIVATION_STATE_FILE),
+        "utf8",
+      ),
+    ) as Record<string, { skillId: string }>;
+    expect(finalTargetState["resilient-copy-skill"]?.skillId).toBe(
+      copySkill.skill.id,
+    );
+    expect(finalTargetState["resilient-link-skill"]?.skillId).toBe(
+      linkSkill.skill.id,
+    );
   });
 });

@@ -91,8 +91,11 @@ import {
 } from "./mcp-target-presets";
 import {
   canRewriteTomlManagedSibling,
+  collectManagedServerIdsForTargetFile,
   getMcpTargetSyncReason,
+  pruneServersFromSharedTargetBindings,
   shouldSkipDisabledMcpPlatform,
+  syncSiblingBindingEntryDigests,
 } from "./mcp-target-sync-policy";
 import {
   commitMcpTargetProjection,
@@ -236,10 +239,10 @@ function findExternalTargetConflicts(
     return [];
   }
 
-  const existingBinding = library.bindings.find(
-    (item) => item.id === createBindingId(target),
+  const managedIds = collectManagedServerIdsForTargetFile(
+    library.bindings,
+    target.path,
   );
-  const managedIds = new Set(existingBinding?.serverIds ?? []);
 
   return servers
     .filter((server) => server.enabled)
@@ -825,9 +828,10 @@ export class CoreMcpLibraryService {
     const existingBinding = library.bindings.find(
       (item) => item.id === bindingId,
     );
+    const appliedEntryDigests = buildEntryDigests(target.target, servers, now);
     const nextEntryDigests = {
       ...(existingBinding?.entryDigests ?? {}),
-      ...buildEntryDigests(target.target, servers, now),
+      ...appliedEntryDigests,
     };
     const binding: McpTargetBinding = {
       id: bindingId,
@@ -854,7 +858,13 @@ export class CoreMcpLibraryService {
       ...library,
       bindings: [
         binding,
-        ...library.bindings.filter((item) => item.id !== binding.id),
+        ...syncSiblingBindingEntryDigests(
+          library.bindings,
+          binding.id,
+          target.path,
+          appliedEntryDigests,
+          now,
+        ),
       ],
     };
     commitMcpTargetProjection({
@@ -909,30 +919,15 @@ export class CoreMcpLibraryService {
     );
 
     const now = nowMs();
-    const bindingId = createBindingId(target);
     const removedIds = new Set(target.serverIds);
     const nextLibrary = {
       ...library,
-      bindings: library.bindings
-        .map((binding) =>
-          binding.id === bindingId
-            ? {
-                ...binding,
-                serverIds: binding.serverIds.filter(
-                  (serverId) => !removedIds.has(serverId),
-                ),
-                entryDigests: binding.entryDigests
-                  ? Object.fromEntries(
-                      Object.entries(binding.entryDigests).filter(
-                        ([serverId]) => !removedIds.has(serverId),
-                      ),
-                    )
-                  : undefined,
-                updatedAt: now,
-              }
-            : binding,
-        )
-        .filter((binding) => binding.serverIds.length > 0),
+      bindings: pruneServersFromSharedTargetBindings(
+        library.bindings,
+        target.path,
+        removedIds,
+        now,
+      ),
     };
     commitMcpTargetProjection({
       filePath: target.path,
@@ -991,29 +986,14 @@ export class CoreMcpLibraryService {
         .map((server) => server.id),
     );
     const now = nowMs();
-    const bindingId = createBindingId({ ...target, serverIds: [] });
     const nextLibrary = {
       ...library,
-      bindings: library.bindings
-        .map((binding) =>
-          binding.id === bindingId
-            ? {
-                ...binding,
-                serverIds: binding.serverIds.filter(
-                  (serverId) => !removedLibraryIds.has(serverId),
-                ),
-                entryDigests: binding.entryDigests
-                  ? Object.fromEntries(
-                      Object.entries(binding.entryDigests).filter(
-                        ([serverId]) => !removedLibraryIds.has(serverId),
-                      ),
-                    )
-                  : undefined,
-                updatedAt: now,
-              }
-            : binding,
-        )
-        .filter((binding) => binding.serverIds.length > 0),
+      bindings: pruneServersFromSharedTargetBindings(
+        library.bindings,
+        target.path,
+        removedLibraryIds,
+        now,
+      ),
     };
     commitMcpTargetProjection({
       filePath: target.path,

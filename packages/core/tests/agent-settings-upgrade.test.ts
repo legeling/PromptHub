@@ -5,7 +5,10 @@ import { DatabaseAdapter, SCHEMA } from "@prompthub/db";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AgentSettingsRepository } from "../src/agent-management/agent-settings-repository";
 import { writeCanonicalStorageAuthority } from "../src/canonical-storage-authority";
-import { migrateAgentSettingsV1 } from "../src/migrations/agent-settings-v1";
+import {
+  convertAgentSettingsV1,
+  migrateAgentSettingsV1,
+} from "../src/migrations/agent-settings-v1";
 
 let root: string;
 let database: DatabaseAdapter.Database;
@@ -325,5 +328,34 @@ describe("Agent configuration upgrade and current repository", () => {
       .prepare("UPDATE settings SET value = ? WHERE key = ?")
       .run("{broken", "builtinAgentOverrides");
     expect(() => repository.read()).toThrow(/builtinAgentOverrides/);
+  });
+
+  it("derives antigravity-cli rootDir accurately from legacy customSkillPlatformPaths without treating skills/ as CLI root", () => {
+    const fromLegacyCliSkills = convertAgentSettingsV1({
+      customSkillPlatformPaths: {
+        "antigravity-cli": "~/.gemini/antigravity-cli/skills",
+      },
+    });
+    expect(
+      fromLegacyCliSkills.builtinAgentOverrides["antigravity-cli"]?.rootPath,
+    ).toBe(path.join(os.homedir(), ".gemini", "antigravity-cli"));
+
+    const fromCustomCliSkills = convertAgentSettingsV1({
+      customSkillPlatformPaths: {
+        "antigravity-cli": "/custom/agy/skills",
+      },
+    });
+    expect(
+      fromCustomCliSkills.builtinAgentOverrides["antigravity-cli"]?.rootPath,
+    ).toBe("/custom/agy");
+
+    const fromSharedConfigSkills = convertAgentSettingsV1({
+      customSkillPlatformPaths: {
+        "antigravity-cli": "~/.gemini/config/skills",
+      },
+    });
+    expect(
+      fromSharedConfigSkills.builtinAgentOverrides["antigravity-cli"]?.rootPath,
+    ).toBe(path.join(os.homedir(), ".gemini", "antigravity-cli"));
   });
 });

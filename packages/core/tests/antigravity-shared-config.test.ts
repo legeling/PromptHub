@@ -242,11 +242,20 @@ describe("Antigravity & Antigravity CLI shared ~/.gemini/config alignment (BACKL
     expect(cliRule?.id).toBe("antigravity-global");
     expect(geminiRule?.id).toBe("gemini-global");
 
-    // 软链 fail-closed 防护：目标文件为软链时拒绝读写和部署，不触碰外部文件
+    // 软链 fail-closed 防护：目标文件为软链时拒绝读写、部署与「采用外部版本」，不触碰外部文件也不写入历史
     const outsideDecoy = path.join(tempDir, "outside-gemini.txt");
     fs.writeFileSync(outsideDecoy, "OUTSIDE_SECRET", "utf8");
     fs.rmSync(sharedRulePath);
     fs.symlinkSync(outsideDecoy, sharedRulePath);
+
+    const beforeAdopt = await service.readRuleContent("antigravity-global");
+    await expect(
+      service.resolveRuleConflict("antigravity-global", "use-target"),
+    ).rejects.toThrow(/symbolic link/i);
+    const afterBlockedAdopt =
+      await service.readRuleContent("antigravity-global");
+    expect(afterBlockedAdopt.content).toBe("# Antigravity shared instructions\n");
+    expect(afterBlockedAdopt.versions).toHaveLength(beforeAdopt.versions.length);
 
     const blockedSave = await service.saveRuleContent(
       "antigravity-global",
@@ -258,12 +267,27 @@ describe("Antigravity & Antigravity CLI shared ~/.gemini/config alignment (BACKL
       service.deployRuleContent("antigravity-global"),
     ).rejects.toThrow(/symbolic link/i);
 
-    // ~/.gemini/config 目录本身是软链时，deploy 先验软链再建目录，绝不在远端写入
+    // ~/.gemini/config 目录本身是软链时，deploy 与采用外部版本均 fail-closed 拦截，绝不在远端写入或读入外部内容
     const outsideConfigDir = path.join(tempDir, "outside-config");
     fs.mkdirSync(outsideConfigDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(outsideConfigDir, "GEMINI.md"),
+      "OUTSIDE_DIR_SECRET",
+      "utf8",
+    );
     fs.rmSync(sharedConfigDir, { recursive: true, force: true });
     fs.symlinkSync(outsideConfigDir, sharedConfigDir);
 
+    const beforeDirAdopt = await service.readRuleContent("antigravity-global");
+    await expect(
+      service.resolveRuleConflict("antigravity-global", "use-target"),
+    ).rejects.toThrow(/symbolic link/i);
+    const afterDirAdopt = await service.readRuleContent("antigravity-global");
+    expect(afterDirAdopt.content).toBe(beforeDirAdopt.content);
+    expect(afterDirAdopt.content).not.toContain("OUTSIDE_DIR_SECRET");
+    expect(afterDirAdopt.versions).toHaveLength(beforeDirAdopt.versions.length);
+
+    fs.rmSync(path.join(outsideConfigDir, "GEMINI.md"));
     const blockedDirSave = await service.saveRuleContent(
       "antigravity-global",
       "# Must not write into symlinked config dir\n",
@@ -408,6 +432,59 @@ describe("Antigravity & Antigravity CLI shared ~/.gemini/config alignment (BACKL
         path: agyCliPreset.path,
         serverIds: [server.id],
       });
+      // 兄弟平台 antigravity 对同一共享 mcp_config.json 应用同一受管服务（不带 force）绝不误报 TARGET_CONFLICT
+      expect(() =>
+        mcpService.apply({
+          target: agyDesktopPreset.target,
+          scope: agyDesktopPreset.scope,
+          path: agyDesktopPreset.path,
+          serverIds: [server.id],
+        }),
+      ).not.toThrow();
+
+      // 修改服务配置后由一端重新应用，另一端兄弟绑定摘要同步刷新，不误判外部冲突
+      mcpService.updateServer(server.id, {
+        args: ["server.js", "--mode=shared"],
+      });
+      mcpService.apply({
+        target: agyDesktopPreset.target,
+        scope: agyDesktopPreset.scope,
+        path: agyDesktopPreset.path,
+        serverIds: [server.id],
+      });
+      const syncChecksAfterUpdate = mcpService.checkServerTargetSync(server.id);
+      expect(
+        syncChecksAfterUpdate.every((entry) => entry.status === "synced"),
+      ).toBe(true);
+
+      // 外部手工写入的同名服务仍应严格报 TARGET_CONFLICT
+      const externalConflictServer = mcpService.createServer({
+        name: "external-only-mcp",
+        transport: "stdio",
+        command: "node",
+        args: ["ext.js"],
+      });
+      const rawSharedMcp = JSON.parse(
+        fs.readFileSync(expectedSharedMcp, "utf8"),
+      ) as { mcpServers: Record<string, unknown> };
+      rawSharedMcp.mcpServers["external-only-mcp"] = {
+        command: "python3",
+        args: ["manual.py"],
+      };
+      fs.writeFileSync(
+        expectedSharedMcp,
+        JSON.stringify(rawSharedMcp, null, 2),
+        "utf8",
+      );
+      expect(() =>
+        mcpService.apply({
+          target: agyCliPreset.target,
+          scope: agyCliPreset.scope,
+          path: agyCliPreset.path,
+          serverIds: [externalConflictServer.id],
+        }),
+      ).toThrow(/目标配置已存在同名 MCP 服务/);
+
       const statuses = mcpService.getTargetStatus([
         agyDesktopPreset,
         agyCliPreset,
@@ -418,6 +495,7 @@ describe("Antigravity & Antigravity CLI shared ~/.gemini/config alignment (BACKL
       expect(statuses[2].exists).toBe(false);
       expect(fs.existsSync(geminiPreset.path)).toBe(false);
 
+      // 从 antigravity 一端移除后，同步清理指向同一共享文件的 antigravity-cli 过期绑定，补同步绝不把已删服务写回来
       mcpService.removeFromTarget({
         target: agyDesktopPreset.target,
         scope: agyDesktopPreset.scope,
@@ -428,8 +506,42 @@ describe("Antigravity & Antigravity CLI shared ~/.gemini/config alignment (BACKL
         agyDesktopPreset,
         agyCliPreset,
       ]);
-      expect(afterRemove[0].serverNames).toEqual([]);
-      expect(afterRemove[1].serverNames).toEqual([]);
+      expect(afterRemove[0].serverNames).not.toContain("shared-docs");
+      expect(afterRemove[1].serverNames).not.toContain("shared-docs");
+      expect(mcpService.checkServerTargetSync(server.id)).toEqual([]);
+      const resyncAfterRemove = mcpService.syncServerToBoundTargets(server.id, {
+        recreateMissing: true,
+      });
+      expect(resyncAfterRemove.updated).toEqual([]);
+      const rereadAfterResync = mcpService.getTargetStatus([agyDesktopPreset]);
+      expect(rereadAfterResync[0].serverNames).not.toContain("shared-docs");
+
+      // 按名称移除外部/托管条目时同样清理两端的共享路径绑定
+      const secondServer = mcpService.createServer({
+        name: "shared-remove-by-name",
+        transport: "stdio",
+        command: "node",
+        args: ["second.js"],
+      });
+      mcpService.apply({
+        target: agyDesktopPreset.target,
+        scope: agyDesktopPreset.scope,
+        path: agyDesktopPreset.path,
+        serverIds: [secondServer.id],
+      });
+      mcpService.apply({
+        target: agyCliPreset.target,
+        scope: agyCliPreset.scope,
+        path: agyCliPreset.path,
+        serverIds: [secondServer.id],
+      });
+      mcpService.removeNamesFromTarget({
+        target: agyCliPreset.target,
+        scope: agyCliPreset.scope,
+        path: agyCliPreset.path,
+        serverNames: ["shared-remove-by-name"],
+      });
+      expect(mcpService.checkServerTargetSync(secondServer.id)).toEqual([]);
     } finally {
       storage.dispose();
     }
