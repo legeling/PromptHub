@@ -1517,7 +1517,9 @@
     "handoffLaunchFailedAfterCopy": "無法開啟目標 Agent，但續接內容仍已複製，可手動貼上繼續。",
     "copyHandoffContext": "複製續接內容",
     "handoffContextCopied": "續接內容已複製。",
-    "copyAndOpenAgent": "複製內容並開啟 {{agent}}"
+    "copyAndOpenAgent": "複製內容並開啟 {{agent}}",
+    "skillsOnlyBadge": "僅支援 Skills",
+    "skillsOnlyOverviewHint": "此用戶端暫未提供更多本機設定介面，PromptHub 目前專注於為其管理與分發 Skills。"
   },
   "folder": {
     "new": "新增資料夾",
@@ -1687,7 +1689,9 @@
     "versionSelectToCompare": "選擇一個快照，與目前草稿進行比較。",
     "loadingSidebar": "正在載入規則側邊欄",
     "codeWorkSection": "Code / Work",
-    "clawSection": "龍蝦 Claw"
+    "clawSection": "龍蝦 Claw",
+    "overrideFileNotice": "同目錄存在 {{overrideFileName}}，原生用戶端執行時會優先採用該覆寫檔案，目前 {{ruleFileName}} 的修改可能不會直接生效。",
+    "openLocationFailed": "打開位置失敗"
   },
   "settings": {
     "videoModel": "影片模型",

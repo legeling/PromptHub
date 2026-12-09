@@ -1517,7 +1517,9 @@
     "handoffLaunchFailedAfterCopy": "対象 Agent を開けませんでした。コンテキストはコピー済みなので手動で続行できます。",
     "copyHandoffContext": "引き継ぎ内容をコピー",
     "handoffContextCopied": "引き継ぎ内容をコピーしました。",
-    "copyAndOpenAgent": "コピーして {{agent}} を開く"
+    "copyAndOpenAgent": "コピーして {{agent}} を開く",
+    "skillsOnlyBadge": "Skills のみ",
+    "skillsOnlyOverviewHint": "このクライアントは現在ほかのローカル設定インターフェースを公開していないため、PromptHub では Skills の管理と配布に特化しています。"
   },
   "folder": {
     "new": "新規フォルダ",
@@ -1687,7 +1689,9 @@
     "versionSelectToCompare": "現在の下書きと比較するスナップショットを選択してください。",
     "loadingSidebar": "ルールサイドバーを読み込み中",
     "codeWorkSection": "Code / Work",
-    "clawSection": "Claw"
+    "clawSection": "Claw",
+    "overrideFileNotice": "同じフォルダーに {{overrideFileName}} があり、クライアント実行時にそちらが優先されるため、現在の {{ruleFileName}} への変更が直接反映されない場合があります。",
+    "openLocationFailed": "場所を開けませんでした"
   },
   "settings": {
     "videoModel": "動画モデル",

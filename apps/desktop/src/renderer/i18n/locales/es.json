@@ -1518,7 +1518,9 @@
     "handoffLaunchFailedAfterCopy": "No se pudo abrir el Agent de destino. El contexto sigue copiado para continuar manualmente.",
     "copyHandoffContext": "Copiar contexto",
     "handoffContextCopied": "Contexto copiado.",
-    "copyAndOpenAgent": "Copiar y abrir {{agent}}"
+    "copyAndOpenAgent": "Copiar y abrir {{agent}}",
+    "skillsOnlyBadge": "Solo Skills",
+    "skillsOnlyOverviewHint": "Este cliente no ofrece por ahora más interfaces locales de configuración, por lo que PromptHub se centra en gestionar y distribuir sus Skills."
   },
   "folder": {
     "new": "Nueva carpeta",
@@ -1688,7 +1690,9 @@
     "versionSelectToCompare": "Selecciona una instantánea para compararla con el borrador actual.",
     "loadingSidebar": "Cargando la barra lateral de reglas",
     "codeWorkSection": "Code / Work",
-    "clawSection": "Claw"
+    "clawSection": "Claw",
+    "overrideFileNotice": "Existe {{overrideFileName}} en la misma carpeta y tiene prioridad en tiempo de ejecución, por lo que los cambios en {{ruleFileName}} podrían no aplicarse directamente.",
+    "openLocationFailed": "No se pudo abrir la ubicación"
   },
   "settings": {
     "videoModel": "Modelo de vídeo",

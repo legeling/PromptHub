@@ -162,6 +162,52 @@ export function getAgentWorkspaceTabs(
   );
 }
 
+/**
+ * 判断单个能力状态是否处于真实可用（`supported` 或 `partial`）。
+ *
+ * @param status - Agent 能力状态枚举
+ * @returns 可用时返回 true
+ * @throws {never} 本函数不主动抛出异常
+ */
+function isCapabilityAvailable(status: AgentCapabilityStatus): boolean {
+  return status === "supported" || status === "partial";
+}
+
+/**
+ * 动态判定托管 Agent 当前实际启用的工作区能力是否仅包含 Skills（即无 Rules、MCP、Plugins、
+ * Definitions/Extensions、Provider/Model、Appearance、ConfigFiles、Sessions 与 Usage）。
+ * 通过真实能力矩阵推导，不硬编码平台 ID，确保平台扩充新能力后自动退标。
+ *
+ * @param agent - 托管 Agent 摘要信息
+ * @returns 仅启用 Skills 能力时返回 true
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function isSkillsOnlyAgent(agent: ManagedAgentSummary): boolean {
+  if (isCapabilityAvailable(agent.capabilities.usage.status)) {
+    return false;
+  }
+
+  let hasEnabledSkills = false;
+  const tabs = getAgentWorkspaceTabs(agent);
+  for (const tab of tabs) {
+    if (tab.key === "overview") {
+      continue;
+    }
+
+    const enabled = isCapabilityAvailable(getAgentTabStatus(agent, tab));
+    if (tab.key === "skills") {
+      hasEnabledSkills = enabled;
+      continue;
+    }
+
+    if (enabled) {
+      return false;
+    }
+  }
+
+  return hasEnabledSkills;
+}
+
 export function isAgentTabEnabled(
   agent: ManagedAgentSummary,
   tab: AgentWorkspaceTab,

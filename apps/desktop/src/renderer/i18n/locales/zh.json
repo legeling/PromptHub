@@ -1518,7 +1518,9 @@
     "handoffLaunchFailedAfterCopy": "未能打开目标 Agent，但续接上下文仍已复制，可手动粘贴继续。",
     "copyHandoffContext": "复制续接上下文",
     "handoffContextCopied": "续接上下文已复制。",
-    "copyAndOpenAgent": "复制上下文并打开 {{agent}}"
+    "copyAndOpenAgent": "复制上下文并打开 {{agent}}",
+    "skillsOnlyBadge": "仅支持 Skills",
+    "skillsOnlyOverviewHint": "该客户端暂未提供更多本地配置接口，PromptHub 目前专注于为其管理与分发 Skills。"
   },
   "rules": {
     "title": "Rules",
@@ -1640,7 +1642,8 @@
     "versionShowMore": "查看更多 ({{count}})",
     "versionShowLess": "收起",
     "versionSelectToCompare": "选择一个快照，与当前草稿进行对比。",
-    "loadingSidebar": "正在加载规则侧边栏"
+    "loadingSidebar": "正在加载规则侧边栏",
+    "overrideFileNotice": "同目录存在 {{overrideFileName}}，原生客户端运行时会优先采用该覆盖文件，当前 {{ruleFileName}} 的修改可能不会直接生效。"
   },
   "folder": {
     "new": "新建文件夹",

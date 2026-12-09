@@ -1518,7 +1518,9 @@
     "handoffLaunchFailedAfterCopy": "Der Ziel-Agent konnte nicht geöffnet werden. Der Kontext bleibt für die manuelle Fortsetzung kopiert.",
     "copyHandoffContext": "Übergabekontext kopieren",
     "handoffContextCopied": "Übergabekontext kopiert.",
-    "copyAndOpenAgent": "Kontext kopieren und {{agent}} öffnen"
+    "copyAndOpenAgent": "Kontext kopieren und {{agent}} öffnen",
+    "skillsOnlyBadge": "Nur Skills",
+    "skillsOnlyOverviewHint": "Dieser Client stellt derzeit keine weiteren lokalen Konfigurationsschnittstellen bereit. PromptHub konzentriert sich daher auf das Verwalten und Verteilen seiner Skills."
   },
   "folder": {
     "new": "Neuer Ordner",
@@ -1688,7 +1690,9 @@
     "versionSelectToCompare": "Wählen Sie einen Snapshot zum Vergleich mit dem aktuellen Entwurf.",
     "loadingSidebar": "Regel-Seitenleiste wird geladen",
     "codeWorkSection": "Code / Work",
-    "clawSection": "Claw"
+    "clawSection": "Claw",
+    "overrideFileNotice": "Im selben Ordner liegt {{overrideFileName}} und hat zur Laufzeit Vorrang. Änderungen an {{ruleFileName}} werden daher möglicherweise nicht direkt wirksam.",
+    "openLocationFailed": "Speicherort konnte nicht geöffnet werden"
   },
   "settings": {
     "videoModel": "Videomodell",

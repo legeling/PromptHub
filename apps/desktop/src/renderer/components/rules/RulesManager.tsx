@@ -27,6 +27,7 @@ import { Modal } from "../ui/Modal";
 import { RuleAiRewriteDialog } from "./RuleAiRewriteDialog";
 import { RuleHistoryDialog } from "./RuleHistoryDialog";
 import { RuleMarkdownWorkspace } from "./RuleMarkdownWorkspace";
+import { RuleOverrideNoticeBanner } from "./RuleOverrideNoticeBanner";
 import { revealRuleFile } from "./rule-open-location";
 
 export function RulesManager() {
@@ -393,6 +394,18 @@ export function RulesManager() {
                     </Button>
                   )}
                 </div>
+              )}
+
+              {currentFile && (
+                <RuleOverrideNoticeBanner
+                  className="mt-2.5"
+                  ruleFileName={currentFile.name}
+                  overriddenByFileName={currentFile.overriddenByFileName}
+                  overrideRulePath={currentFile.overrideRulePath}
+                  onOpenError={(message) => {
+                    showToast(message, "error");
+                  }}
+                />
               )}
 
               {/* Compact diff stats in middle header when there are changes */}

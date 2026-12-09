@@ -22,6 +22,7 @@ import type {
 import { KNOWN_RULE_FILE_TEMPLATES } from "@prompthub/shared/constants/rules";
 import { useRulesStore } from "../../stores/rules.store";
 import { useSettingsStore } from "../../stores/settings.store";
+import { RuleOverrideNoticeBanner } from "../rules/RuleOverrideNoticeBanner";
 import { RulesManager } from "../rules/RulesManager";
 
 import {
@@ -288,6 +289,12 @@ function AgentRuleCreatePrompt({
       <code className="mt-3 max-w-xl break-all rounded-md border border-border bg-muted px-3 py-2 text-xs text-muted-foreground">
         {rule.path}
       </code>
+      <RuleOverrideNoticeBanner
+        className="mt-4 w-full max-w-xl"
+        ruleFileName={rule.name}
+        overriddenByFileName={rule.overriddenByFileName}
+        overrideRulePath={rule.overrideRulePath}
+      />
       {error ? (
         <p className="mt-3 text-sm text-destructive">
           {t(

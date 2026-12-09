@@ -26,6 +26,7 @@ import { isAgentRootDirMissing } from "./agent-install-display";
 import {
   getAgentCapabilityGuidance,
   isPluginHarnessAgent,
+  isSkillsOnlyAgent,
   type AgentWorkspaceNavigate,
 } from "./agent-workspace-tabs";
 import {
@@ -769,6 +770,44 @@ function PathsPanel({ agent }: { agent: ManagedAgentSummary }) {
   );
 }
 
+/**
+ * 为仅启用 Skills 能力的轻量 Agent 展示克制的能力定位标签与通俗说明，消除“页面偏空”的误解。
+ *
+ * @param props - 包含当前托管 Agent 摘要的属性对象
+ * @returns 纯 Skills 轻量提示条；非纯 Skills Agent 返回 `null`
+ * @throws {never} 本组件不主动抛出异常
+ */
+function SkillsOnlyOverviewNotice({ agent }: { agent: ManagedAgentSummary }) {
+  const { t } = useTranslation();
+  if (!isSkillsOnlyAgent(agent)) {
+    return null;
+  }
+
+  return (
+    <section
+      data-testid="agent-overview-skills-only-banner"
+      className="flex flex-wrap items-center gap-2.5 rounded-md border border-border/80 bg-muted/40 px-4 py-3 text-xs"
+    >
+      <span
+        data-testid="agent-overview-skills-only-badge"
+        className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-0.5 font-medium text-foreground"
+      >
+        <CuboidIcon
+          aria-hidden="true"
+          className="h-3.5 w-3.5 text-primary"
+        />
+        <span>{t("agents.skillsOnlyBadge", "Skills only")}</span>
+      </span>
+      <p className="min-w-0 flex-1 leading-5 text-slate-600 dark:text-slate-300">
+        {t(
+          "agents.skillsOnlyOverviewHint",
+          "This client does not currently expose additional local config interfaces, so PromptHub focuses on managing and distributing its Skills.",
+        )}
+      </p>
+    </section>
+  );
+}
+
 export function AgentOverviewPanel({
   agent,
   onNavigate,
@@ -791,6 +830,7 @@ export function AgentOverviewPanel({
       <div className="min-h-0 flex-1 overflow-y-auto bg-card">
         <AgentUsageBanner agent={agent} />
         <div className="space-y-6 px-5 py-4">
+          <SkillsOnlyOverviewNotice agent={agent} />
           <OverviewNavGrid agent={agent} onNavigate={onNavigate} />
           <PathsPanel agent={agent} />
         </div>

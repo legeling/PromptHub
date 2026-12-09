@@ -17,6 +17,7 @@ import {
   resolveAgentInstallDisplayState,
   type AgentDisplayInstallState,
 } from "./agent-install-display";
+import { isSkillsOnlyAgent } from "./agent-workspace-tabs";
 
 const AGENT_ROW_HEIGHT = 80;
 
@@ -120,6 +121,7 @@ export function AgentsSidebarPanel() {
               const agent = visibleAgents[virtualRow.index];
               const selected = selectedAgentId === agent.id;
               const displayState = resolveAgentInstallDisplayState(agent);
+              const skillsOnly = isSkillsOnlyAgent(agent);
               let statusLabel = t(`agents.${displayState}`, displayState);
               if (displayState === "cli-only") {
                 statusLabel = t(
@@ -164,8 +166,18 @@ export function AgentsSidebarPanel() {
                         />
                       </span>
                       <span className="min-w-0 flex-1">
-                        <span className="block min-w-0 truncate text-sm font-semibold text-foreground">
-                          {agent.name}
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <span className="min-w-0 truncate text-sm font-semibold text-foreground">
+                            {agent.name}
+                          </span>
+                          {skillsOnly && (
+                            <span
+                              data-testid={`agent-sidebar-skills-only-${agent.id}`}
+                              className="shrink-0 rounded-full border border-border bg-muted/60 px-1.5 py-0.5 text-[10px] font-medium leading-none text-slate-600 dark:text-slate-300"
+                            >
+                              {t("agents.skillsOnlyBadge", "Skills only")}
+                            </span>
+                          )}
                         </span>
                         <span className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
                           <span

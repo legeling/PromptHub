@@ -1518,7 +1518,9 @@
     "handoffLaunchFailedAfterCopy": "The target Agent could not be opened. The handoff context is still copied for manual continuation.",
     "copyHandoffContext": "Copy handoff context",
     "handoffContextCopied": "Handoff context copied.",
-    "copyAndOpenAgent": "Copy context and open {{agent}}"
+    "copyAndOpenAgent": "Copy context and open {{agent}}",
+    "skillsOnlyBadge": "Skills only",
+    "skillsOnlyOverviewHint": "This client does not currently expose additional local config interfaces, so PromptHub focuses on managing and distributing its Skills."
   },
   "rules": {
     "title": "Rules",
@@ -1640,7 +1642,8 @@
     "versionShowMore": "Show {{count}} more",
     "versionShowLess": "Show less",
     "versionSelectToCompare": "Select a snapshot to compare with the current draft.",
-    "loadingSidebar": "Loading rules sidebar"
+    "loadingSidebar": "Loading rules sidebar",
+    "overrideFileNotice": "{{overrideFileName}} exists in the same folder and takes priority at runtime, so changes to {{ruleFileName}} may not take effect directly."
   },
   "folder": {
     "new": "New Folder",
