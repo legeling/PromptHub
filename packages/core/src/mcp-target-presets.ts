@@ -13,6 +13,7 @@ import type { BuiltinAgentOverrideConfig } from "@prompthub/shared/types";
 import {
   getDefaultPlatformRootDir,
   isPlatformRootConfigured,
+  resolveEnvironmentMcpFilePath,
 } from "./platform-paths";
 import { discoverDshMcpConfigPath } from "./mcp-dsh-yaml-render";
 import {
@@ -98,8 +99,15 @@ export function getMcpTargetPresets(
       targetPlatform,
     });
     let targetPath: string;
+    const environmentMcpPath = resolveEnvironmentMcpFilePath(
+      platform,
+      environment,
+      homeDir,
+    );
     if (override?.mcpRelativePath) {
       targetPath = path.join(root, override.mcpRelativePath);
+    } else if (environmentMcpPath) {
+      targetPath = environmentMcpPath;
     } else if (id === "deepseek-harness") {
       targetPath = discoverDshMcpConfigPath(root);
     } else if (id === "codebuddy") {

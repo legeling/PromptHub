@@ -12,6 +12,7 @@ export const clineAgentDefinition = {
     },
     skillsRelativePath: "skills",
     mcpRelativePath: "data/settings/cline_mcp_settings.json",
+    mcpPathEnvironmentVariable: "CLINE_MCP_SETTINGS_PATH",
     globalRuleFile: "data/settings/rules/AGENTS.md",
     configFiles: [
       "data/settings/global-settings.json",

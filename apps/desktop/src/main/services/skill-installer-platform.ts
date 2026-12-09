@@ -241,7 +241,8 @@ export function getSupportedPlatforms(): SkillPlatform[] {
       platform.id === "claude" ||
       platform.id === "codebuddy" ||
       platform.id === "trae" ||
-      platform.id === "trae-cn";
+      platform.id === "trae-cn" ||
+      Boolean(platform.mcpPathEnvironmentVariable);
     if (!needsEnrichment) {
       return basePlatform;
     }
@@ -301,6 +302,57 @@ const CLI_ONLY_PROBABLE_STANDARD_PLATFORM_IDS: ReadonlySet<string> = new Set([
   "qoder",
   "qoder-cn",
 ]);
+const KIMI_PLATFORM_ID = "kimi";
+const KIMI_CURRENT_ROOT_DIR_NAME = ".kimi-code";
+const KIMI_LEGACY_ROOT_DIR_NAME = ".kimi";
+const KIMI_LEGACY_SKILLS_DIR_NAME = "skills";
+
+/**
+ * 检查 Kimi CLI 1.x 历史 `~/.kimi/skills` 是否包含实质 Skill 内容（仅在当前生效根目录为默认 `~/.kimi-code`
+ * 且 `~/.kimi` 与 `~/.kimi/skills` 均非符号链接时生效；空目录与空 `skills/` 绝不误报已安装）。
+ *
+ * @param activeRootDir - 当前解析出的 Kimi 根目录
+ * @param inspectOpts - 目录检查依赖
+ * @returns 旧版 `~/.kimi/skills` 是否包含实质 Skill 内容
+ * @throws {never} 本函数不主动抛出异常
+ */
+async function hasSubstantiveLegacyKimiSkillsDir(
+  activeRootDir: string,
+  inspectOpts: {
+    pathExists: (candidate: string) => Promise<boolean>;
+    customPathExistsInjected: boolean;
+    listDirectoryEntries?: (
+      candidate: string,
+    ) => Promise<AgentDirectoryEntry[] | null>;
+  },
+): Promise<boolean> {
+  const homeDir = os.homedir();
+  const defaultCurrentRoot = path.resolve(homeDir, KIMI_CURRENT_ROOT_DIR_NAME);
+  if (path.resolve(activeRootDir) !== defaultCurrentRoot) {
+    return false;
+  }
+  const legacyRootDir = path.resolve(homeDir, KIMI_LEGACY_ROOT_DIR_NAME);
+  const legacySkillsDir = path.join(legacyRootDir, KIMI_LEGACY_SKILLS_DIR_NAME);
+  if (!inspectOpts.customPathExistsInjected) {
+    try {
+      const rootStat = await fs.lstat(legacyRootDir);
+      if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+        return false;
+      }
+      const skillsStat = await fs.lstat(legacySkillsDir);
+      if (skillsStat.isSymbolicLink() || !skillsStat.isDirectory()) {
+        return false;
+      }
+    } catch {
+      return false;
+    }
+  }
+  const legacyInspection = await inspectAgentRootDirectory(
+    legacySkillsDir,
+    inspectOpts,
+  );
+  return legacyInspection.isSubstantive;
+}
 
 /**
  * 探测全部受支持 AI Agent 平台的分层安装状态（`installed` / `cli-only` / `not-installed`）
@@ -445,6 +497,11 @@ export async function detectInstalledPlatformStates(
     const inspection = await inspectAgentRootDirectory(parentDir, inspectOpts);
     let state: AgentPlatformDetectionRecord["installState"] = "not-installed";
     if (inspection.isSubstantive) {
+      state = "installed";
+    } else if (
+      platform.id === KIMI_PLATFORM_ID &&
+      (await hasSubstantiveLegacyKimiSkillsDir(parentDir, inspectOpts))
+    ) {
       state = "installed";
     } else if (CLI_ONLY_PROBABLE_STANDARD_PLATFORM_IDS.has(platform.id)) {
       for (const candidate of platform.cli?.executableCandidates || []) {

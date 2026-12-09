@@ -1,4 +1,5 @@
 import * as fs from "fs/promises";
+import * as os from "os";
 import * as path from "path";
 import type {
   AgentScannedSkill,
@@ -23,42 +24,63 @@ import {
 } from "./qwen-code-assets";
 
 const ANTIGRAVITY_CLI_PLATFORM_ID = "antigravity-cli";
+const KIMI_PLATFORM_ID = "kimi";
+const LEGACY_KIMI_ROOT_DIR_NAME = ".kimi";
 const LEGACY_CLI_SKILLS_SUBDIR = "skills";
 
 /**
- * 为 `antigravity-cli` 补充历史 `~/.gemini/antigravity-cli/skills` 的只读兼容发现根目录：
- * 当旧目录真实存在且非符号链接（fail-closed）且与当前共享主写入目录不同时纳入只读发现，
- * 避免老用户手工放在旧目录下的非托管 Skill 在对齐 `~/.gemini/config/skills` 后静默消失。
+ * 安全核验指定路径是否为真实存在的非符号链接目录（fail-closed）。
+ *
+ * @param dirPath - 待校验目录绝对路径
+ * @returns 路径真实存在、为常规目录且非符号链接时返回 `true`
+ * @throws {never} 本函数不主动抛出异常
+ */
+async function isSafeRegularDirectory(dirPath: string): Promise<boolean> {
+  try {
+    const stat = await fs.lstat(dirPath);
+    return !stat.isSymbolicLink() && stat.isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 为存在历史目录迁移的平台补充只读兼容 Skills 发现根目录：
+ * - `antigravity-cli`：历史 `~/.gemini/antigravity-cli/skills`；
+ * - `kimi`：Kimi CLI 1.x 历史 `~/.kimi/skills`（与新版 Kimi Code 2.x `$KIMI_CODE_HOME/skills` / `~/.kimi-code/skills` 并行只读发现，绝不静默丢弃或修改旧目录）。
+ * 所有历史目录及其归属父目录均通过 `lstat` 拒绝符号链接（fail-closed）。
  *
  * @param platformId - 平台 ID
  * @param platformRootDir - 平台当前根目录
  * @param baseRoots - 基础扫描根目录列表
+ * @param homeDir - 用户主目录（默认 `os.homedir()`）
  * @returns 合并只读兼容目录后的扫描根目录列表
- * @throws {Error} 本函数不主动抛出异常
+ * @throws {never} 本函数不主动抛出异常
  */
 async function appendLegacyCompatibilityScanRoots(
   platformId: string,
   platformRootDir: string,
   baseRoots: QwenSkillScanRoot[],
+  homeDir = os.homedir(),
 ): Promise<QwenSkillScanRoot[]> {
-  if (platformId !== ANTIGRAVITY_CLI_PLATFORM_ID) {
+  let legacyParentDir: string | null = null;
+  let legacySkillsDir: string | null = null;
+  if (platformId === ANTIGRAVITY_CLI_PLATFORM_ID) {
+    legacySkillsDir = path.resolve(platformRootDir, LEGACY_CLI_SKILLS_SUBDIR);
+  } else if (platformId === KIMI_PLATFORM_ID) {
+    legacyParentDir = path.resolve(homeDir, LEGACY_KIMI_ROOT_DIR_NAME);
+    legacySkillsDir = path.resolve(legacyParentDir, LEGACY_CLI_SKILLS_SUBDIR);
+  }
+  if (!legacySkillsDir) {
     return baseRoots;
   }
-
-  const legacySkillsDir = path.resolve(
-    platformRootDir,
-    LEGACY_CLI_SKILLS_SUBDIR,
-  );
   if (baseRoots.some((root) => path.resolve(root.path) === legacySkillsDir)) {
     return baseRoots;
   }
-
-  try {
-    const stat = await fs.lstat(legacySkillsDir);
-    if (stat.isSymbolicLink() || !stat.isDirectory()) {
-      return baseRoots;
-    }
-  } catch {
+  if (legacyParentDir && !(await isSafeRegularDirectory(legacyParentDir))) {
+    return baseRoots;
+  }
+  if (!(await isSafeRegularDirectory(legacySkillsDir))) {
     return baseRoots;
   }
 
@@ -92,6 +114,7 @@ export async function scanAgentPlatformSkills(
     platform.id,
     getPlatformRootDir(platform),
     baseScanRoots,
+    options.homeDir,
   );
   const scannedSkills = await scanLocalPreview(
     scanRoots.map((root) => root.path),

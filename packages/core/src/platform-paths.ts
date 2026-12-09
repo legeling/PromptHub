@@ -87,11 +87,66 @@ export function hasUnsafeEnvironmentRootSymlink(candidatePath: string): boolean 
   return false;
 }
 
-function resolvePlatformPath(template: string, home = os.homedir()): string {
+function resolvePlatformPath(
+  template: string,
+  home = os.homedir(),
+  environment: NodeJS.ProcessEnv = process.env,
+): string {
+  const appData =
+    environment.APPDATA?.trim() || path.join(home, "AppData", "Roaming");
+  const localAppData =
+    environment.LOCALAPPDATA?.trim() || path.join(home, "AppData", "Local");
   return template
     .replace(/^~/, home)
     .replace(/%USERPROFILE%/gi, home)
-    .replace(/%APPDATA%/gi, path.join(home, "AppData", "Roaming"));
+    .replace(/%APPDATA%/gi, appData)
+    .replace(/%LOCALAPPDATA%/gi, localAppData);
+}
+
+/**
+ * 解析平台声明的外部 MCP 配置文件路径环境变量（如 Cline 的 `CLINE_MCP_SETTINGS_PATH`）。
+ * 仅接受非空、无 NUL 字符的绝对路径，且必须通过祖先与末级软链安全校验（与 `hasUnsafeEnvironmentRootSymlink` 同源），
+ * 同时拒绝目录或非常规文件；任一校验未通过时返回 `null` 以安全回退至平台默认 MCP 路径。
+ *
+ * @param platform - 平台定义
+ * @param environment - 环境变量映射
+ * @param homeDir - 用户主目录
+ * @returns 通过安全校验的绝对 MCP 配置文件路径或 `null`
+ * @throws {Error} 本函数不主动抛出异常
+ */
+export function resolveEnvironmentMcpFilePath(
+  platform: SkillPlatform,
+  environment: NodeJS.ProcessEnv = process.env,
+  homeDir = os.homedir(),
+): string | null {
+  const envVar = platform.mcpPathEnvironmentVariable?.trim();
+  if (!envVar) {
+    return null;
+  }
+  const raw = environment[envVar]?.trim();
+  if (!raw || raw.includes("\0")) {
+    return null;
+  }
+  const expanded = resolvePlatformPath(raw, homeDir, environment);
+  if (!path.isAbsolute(expanded)) {
+    return null;
+  }
+  const candidate = path.normalize(expanded);
+  if (path.dirname(candidate) === candidate) {
+    return null;
+  }
+  if (hasUnsafeEnvironmentRootSymlink(candidate)) {
+    return null;
+  }
+  try {
+    const stat = fs.lstatSync(candidate, { throwIfNoEntry: false });
+    if (stat && !stat.isFile()) {
+      return null;
+    }
+  } catch {
+    return null;
+  }
+  return candidate;
 }
 
 function getPlatformOsKey(
@@ -118,7 +173,7 @@ export function getDefaultPlatformRootDir(
     fromEnvironment = Boolean(configured);
   }
   if (configured && !configured.includes("\0")) {
-    const expanded = resolvePlatformPath(configured, homeDir);
+    const expanded = resolvePlatformPath(configured, homeDir, environment);
     if (path.isAbsolute(expanded)) {
       let candidate = path.normalize(expanded);
       if (fromEnvironment && platform.rootEnvironmentSubdirectory) {
@@ -141,6 +196,7 @@ export function getDefaultPlatformRootDir(
   return resolvePlatformPath(
     getPlatformRootTemplate(platform, getPlatformOsKey(targetPlatform)),
     homeDir,
+    environment,
   );
 }
 
@@ -170,7 +226,7 @@ export function isPlatformRootConfigured(
   }
   let hasEnvironmentRoot = false;
   if (configured && !configured.includes("\0")) {
-    const expanded = resolvePlatformPath(configured, homeDir);
+    const expanded = resolvePlatformPath(configured, homeDir, environment);
     if (path.isAbsolute(expanded)) {
       let candidate = path.normalize(expanded);
       if (platform.rootEnvironmentSubdirectory) {
@@ -266,5 +322,5 @@ export function getDefaultPlatformGlobalRulePath(
   if (!template) {
     return null;
   }
-  return resolvePlatformPath(template, homeDir);
+  return resolvePlatformPath(template, homeDir, environment);
 }

@@ -14,6 +14,7 @@ import {
 import {
   hasUnsafeEnvironmentRootSymlink,
   isPlatformRootConfigured,
+  resolveEnvironmentMcpFilePath,
 } from "../platform-paths";
 import {
   collectProtectedContextRuleFileNames,
@@ -199,7 +200,14 @@ export async function buildCliManagedAgentInventory(
       const platformOsKey = osKey(targetPlatform);
       let resolvedMcpPath: string | undefined;
       if (!override?.mcpRelativePath?.trim()) {
-        if (platform.id === "codebuddy") {
+        const environmentMcpPath = resolveEnvironmentMcpFilePath(
+          platform,
+          environment,
+          homeDir,
+        );
+        if (environmentMcpPath) {
+          resolvedMcpPath = environmentMcpPath;
+        } else if (platform.id === "codebuddy") {
           resolvedMcpPath = discoverCodebuddyMcpConfigPath(
             root,
             homeDir,

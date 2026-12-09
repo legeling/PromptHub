@@ -4,6 +4,7 @@ import {
   collectProtectedContextRuleFileNames,
   discoverCodebuddyMcpConfigPath,
   isPlatformRootConfigured,
+  resolveEnvironmentMcpFilePath,
   resolveSettingsContextRuleFileName,
   resolveTraeMcpConfigPath,
 } from "@prompthub/core";
@@ -68,6 +69,20 @@ export function enrichBuiltinPlatformPaths(
         process.env,
       ),
     };
+  }
+  if (platform.mcpPathEnvironmentVariable) {
+    const environmentMcpPath = resolveEnvironmentMcpFilePath(
+      platform,
+      process.env,
+      homeDir,
+    );
+    if (environmentMcpPath) {
+      return {
+        ...platform,
+        resolvedRootPath: root,
+        resolvedMcpPath: environmentMcpPath,
+      };
+    }
   }
   if (platform.globalRuleSettingsContextFile && platform.globalRuleFile) {
     const ruleFileName = resolveSettingsContextRuleFileName(

@@ -15,6 +15,7 @@ export const piAgentDefinition = {
     mcpRelativePath: "mcp.json",
     pluginsRelativePath: "extensions",
     globalRuleFile: "AGENTS.md",
+    globalRuleOverrideFile: "AGENTS.override.md",
     configFiles: ["settings.json", "models.json", "AGENTS.md"],
     cli: {
       executableCandidates: ["pi"],

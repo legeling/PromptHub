@@ -49,6 +49,10 @@ export interface RuleFileDescriptor {
   targetPath?: string;
   projectRootPath?: string | null;
   syncStatus?: RuleSyncStatus;
+  /** 同目录下真实存在且优先级更高的只读覆写规则文件绝对路径（如 Codex / Pi 的 `AGENTS.override.md`）。 */
+  overrideRulePath?: string;
+  /** 同目录下触发覆写提示的覆写规则文件名（如 `"AGENTS.override.md"`）。 */
+  overriddenByFileName?: string;
 }
 
 export interface RuleFileContent extends RuleFileDescriptor {

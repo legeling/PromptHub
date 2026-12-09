@@ -245,6 +245,55 @@ function hasNonEmptyDirectoryContent(
   return false;
 }
 
+/**
+ * 检查与全局规则文件同目录的只读覆写规则文件（如 Codex / Pi 的 `AGENTS.override.md`）是否真实存在且非符号链接。
+ * 当文件缺失、为符号链接、非常规文件、与目标规则本身同路径，或遇到无权限等文件系统错误时，安全返回 `null` 不抛出异常。
+ *
+ * @param meta - 当前规则元数据
+ * @returns 覆写规则文件绝对路径与文件名；不存在或不可读时返回 `null`
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function detectGlobalRuleOverrideMetadata(
+  meta: StoredRuleMeta,
+): { overrideRulePath: string; overriddenByFileName: string } | null {
+  if (meta.scope !== "global" || !meta.targetPath) {
+    return null;
+  }
+  const platform = getPlatformById(meta.platformId);
+  const overrideFileName = platform?.globalRuleOverrideFile?.trim();
+  if (
+    !overrideFileName ||
+    overrideFileName === "." ||
+    overrideFileName === ".." ||
+    overrideFileName.includes("/") ||
+    overrideFileName.includes("\\") ||
+    overrideFileName.includes("\0")
+  ) {
+    return null;
+  }
+  const targetDir = path.dirname(path.resolve(meta.targetPath));
+  const overridePath = path.join(targetDir, overrideFileName);
+  if (pathsEqual(meta.targetPath, overridePath)) {
+    return null;
+  }
+  try {
+    const dirStat = fs.lstatSync(targetDir);
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+      return null;
+    }
+    const fileStat = fs.lstatSync(overridePath);
+    if (fileStat.isSymbolicLink() || !fileStat.isFile()) {
+      return null;
+    }
+  } catch {
+    return null;
+  }
+  return {
+    overrideRulePath: overridePath,
+    overriddenByFileName: overrideFileName,
+  };
+}
+
 export function createRulesWorkspaceService(
   deps: RulesWorkspaceServiceDeps,
 ): RulesWorkspaceService {
@@ -478,7 +527,11 @@ export function createRulesWorkspaceService(
     meta: StoredRuleMeta,
     state: RuleSyncInspection,
   ): RuleFileDescriptor {
-    return {
+    let group: RuleFileDescriptor["group"] = "workspace";
+    if (meta.scope !== "project") {
+      group = ruleGroupForKnownId(meta.id);
+    }
+    const baseDescriptor: RuleFileDescriptor = {
       id: meta.id,
       platformId: meta.platformId,
       platformName: meta.platformName,
@@ -494,10 +547,15 @@ export function createRulesWorkspaceService(
       managedPath: meta.managedPath,
       projectRootPath: meta.projectRootPath ?? null,
       exists: state.exists,
-      group:
-        meta.scope === "project" ? "workspace" : ruleGroupForKnownId(meta.id),
+      group,
       syncStatus: state.syncStatus,
     };
+    const overrideMeta = detectGlobalRuleOverrideMetadata(meta);
+    if (overrideMeta) {
+      baseDescriptor.overrideRulePath = overrideMeta.overrideRulePath;
+      baseDescriptor.overriddenByFileName = overrideMeta.overriddenByFileName;
+    }
+    return baseDescriptor;
   }
   function materializeGlobalRule(
     ruleId: KnownRuleFileId | CustomRuleFileId,

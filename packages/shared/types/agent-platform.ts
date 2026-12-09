@@ -66,6 +66,8 @@ export interface SkillPlatform {
   assetModel?: "directory" | "plugin-harness";
   harnessProfilesRelativePath?: string;
   mcpRelativePath?: string;
+  /** 指向外部 MCP 配置文件绝对路径的环境变量名（如 Cline 的 `CLINE_MCP_SETTINGS_PATH`）。 */
+  mcpPathEnvironmentVariable?: string;
   /** 按操作系统区分的 MCP 相对路径（当用户级 MCP 位于各系统应用配置目录而非 `rootDir` 内时使用）。 */
   mcpRelativePathByOs?: Partial<Record<SkillPlatformOsKey, string>>;
   /** Native MCP location when the user configuration root is explicitly set. */
@@ -76,6 +78,8 @@ export interface SkillPlatform {
   agentsRelativePath?: string;
   commandsRelativePath?: string;
   globalRuleFile?: string;
+  /** 与 `globalRuleFile` 同目录下优先级更高、会覆盖主全局规则文件的只读覆写文件名（如 `AGENTS.override.md`）。 */
+  globalRuleOverrideFile?: string;
   /** 相对于 `rootDir` 的 JSON 设置文件路径，当平台支持通过该文件中的 `context.fileName` 自定义全局规则文件名时声明（如 `settings.json`）。 */
   globalRuleSettingsContextFile?: string;
   /** Dot-separated JSON field path when global rules are stored inside a JSON settings file (e.g. personalization.customPrompt). */

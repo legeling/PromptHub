@@ -15,6 +15,7 @@ export const codexAgentDefinition = {
     mcpRelativePath: "config.toml",
     pluginsRelativePath: "plugins/cache/prompthub",
     globalRuleFile: "AGENTS.md",
+    globalRuleOverrideFile: "AGENTS.override.md",
     configFiles: ["config.toml"],
     launchPaths: {
       darwin: ["/Applications/Codex.app", "~/Applications/Codex.app"],
