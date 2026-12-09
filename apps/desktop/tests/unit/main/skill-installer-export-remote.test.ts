@@ -29,6 +29,10 @@ import {
   SKILL_PLATFORMS,
   getPlatformMcpRelativePath,
 } from "@prompthub/shared/constants/platforms";
+import {
+  discoverCodebuddyMcpConfigPath,
+  resolveTraeMcpConfigPath,
+} from "@prompthub/core";
 import { isPlatformRootConfigured } from "@prompthub/core/platform-paths";
 import * as remoteInstaller from "../../../src/main/services/skill-installer-remote";
 import * as skillInstallerUtils from "../../../src/main/services/skill-installer-utils";
@@ -940,16 +944,46 @@ describe("SkillInstaller.getSupportedPlatforms", () => {
     const platforms = SkillInstaller.getSupportedPlatforms();
     expect(platforms).toStrictEqual(
       SKILL_PLATFORMS.map((platform) => {
-        if (platform.id !== "claude") return platform;
-        const root = skillInstallerUtils.getPlatformRootDir(platform);
-        return {
-          ...platform,
-          resolvedRootPath: root,
-          mcpRelativePath: getPlatformMcpRelativePath(
-            platform,
-            isPlatformRootConfigured(platform, root),
-          ),
-        };
+        if (platform.id === "claude") {
+          const root = skillInstallerUtils.getPlatformRootDir(platform);
+          return {
+            ...platform,
+            resolvedRootPath: root,
+            mcpRelativePath: getPlatformMcpRelativePath(
+              platform,
+              isPlatformRootConfigured(platform, root),
+            ),
+          };
+        }
+        if (platform.id === "codebuddy") {
+          const root = skillInstallerUtils.getPlatformRootDir(platform);
+          return {
+            ...platform,
+            resolvedRootPath: root,
+            resolvedMcpPath: discoverCodebuddyMcpConfigPath(
+              root,
+              os.homedir(),
+              process.env,
+              isPlatformRootConfigured(platform, root),
+            ),
+          };
+        }
+        if (platform.id === "trae" || platform.id === "trae-cn") {
+          const root = skillInstallerUtils.getPlatformRootDir(platform);
+          if (!isPlatformRootConfigured(platform, root)) {
+            return {
+              ...platform,
+              resolvedRootPath: root,
+              resolvedMcpPath: resolveTraeMcpConfigPath(
+                platform.id,
+                os.homedir(),
+                process.platform,
+                process.env,
+              ),
+            };
+          }
+        }
+        return platform;
       }),
     );
     expect(platforms.length).toBeGreaterThan(0);

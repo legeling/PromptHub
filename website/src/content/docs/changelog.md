@@ -4,6 +4,42 @@
 
 后续改动将记录于此。 / Changes after 0.6.4 will be recorded here.
 
+## [0.6.5-beta.1]
+
+### Features
+
+- **Community Stores and One-Click Sharing**: Unified all four stores as community stores and added sign-in-free one-click sharing for Prompts, Skills, MCP servers, and Rules. Built-in redaction detects and blocks sensitive secrets before submission, manages local sharing credentials safely, exports Skill contribution packages, and supports one-click import via deep links.
+- **Expanded Agent Adapters**: Completed native integration for `DeepSeek Harness` (Skills, multi-profile YAML MCP configuration, Rules, and Plugins), `Hermes Agent` (`SOUL.md` rules and redacted `config.yaml` MCP management), `Reasonix` (`REASONIX.md` global rules), `TRAE IDE` / `TRAE IDE CN` (comment- and trailing-comma-preserving `User/mcp.json` JSONC editing, copy-mode Skill distribution, and accurate app detection), and `CodeBuddy` (`CODEBUDDY_CONFIG_DIR`, `codebuddy` CLI detection, and multi-path MCP discovery).
+
+### Improvements
+
+- **Honest Agent Detection and Cleaner Overview**: Added a clear `CLI installed · Pending setup` state, disabled the open-directory button when an Agent's root folder does not exist, collapsed unsupported capabilities by default on the overview page, and displayed full capability tabs and overview cards for plugin-capable Agents.
+- **Single-Language Release Notes**: Starting with `0.6.5-beta.1`, release notes use block-split localization so the in-app update dialog cleanly displays pure Chinese or pure English notes matching your interface language.
+
+### Fixes
+
+- **Community Store Browsing Experience**: Prevented the Prompt Store from showing a false offline snapshot banner when an online source returns empty results, replaced internal technical wording with clear user-facing copy, defaulted first-time Skill Store visits to `skills.sh`, and hid misleading `0` count badges on unloaded sources.
+- **Reliable Sharing and Config Safety**: Fixed Rule save-as-new conflicts, deduplicated imported MCP server names, kept pending share badges updated live, and hardened YAML/JSON/JSONC redaction and invalid-config protection so existing comments and settings stay intact.
+
+---
+
+<!-- lang:zh -->
+
+### 新功能
+
+- **社区商店与一键分享**：将 Prompt、Skill、MCP 和 Plugin 四大商店统一升级为社区商店，支持免登录将自己的 Prompt、Skill、MCP 与规则一键分享到社区；内置敏感信息识别、自动脱敏与高风险阻断，提供本地分享凭证安全管理、Skill 投稿包导出以及社区深链一键导入。
+- **主流 AI 编程助手适配补齐**：补全 `DeepSeek Harness`（支持 Skills、多 Profile YAML 格式 MCP 配置、规则与插件）、`Hermes Agent`（支持 `SOUL.md` 规则与脱敏 `config.yaml` MCP 管理）、`Reasonix`（支持 `REASONIX.md` 全局规则）、`TRAE IDE` 与 `TRAE IDE CN`（支持保留注释与尾逗号的 `User/mcp.json` 编辑、默认复制模式分发 Skills 及精准应用识别），以及 `CodeBuddy`（支持 `CODEBUDDY_CONFIG_DIR` 环境变量、`codebuddy` 命令行探测与多路径 MCP 自动发现）。
+
+### 改进
+
+- **更诚实的安装识别与更清爽的概览页**：新增「CLI 已安装 · 待初始化」状态，在目录尚未创建时禁用「打开目录」按钮避免报错；概览页默认折叠当前助手不支持的能力项，并为支持插件的助手完整展示各项能力卡片与标签页。
+- **纯净的单语更新说明**：从 `0.6.5-beta.1` 起采用按语言分块编写的更新日志，应用内检查更新弹窗会根据界面语言干净展示纯中文或纯英文说明，不再中英混排。
+
+### 问题修复
+
+- **商店浏览与默认体验修复**：修复在线来源为空时 Prompt 商店误提示“离线快照”的问题，移除界面中难懂的内部术语；首次打开 Skill 商店默认进入 `skills.sh`，并隐藏尚未加载来源的 `0` 数量角标。
+- **分享状态与配置写入保护**：修复规则另存为新条目时的冲突、MCP 导入重名处理与待同步分享徽标刷新问题；加强对 YAML、JSON 与 JSONC 配置文件的脱敏预览和异常格式保护，避免误删原有注释或其他配置项。
+
 ## [0.6.4] - 2026-12-07
 
 ### 新功能 / Features

@@ -5,11 +5,11 @@ import {
 import fs from "node:fs";
 import path from "node:path";
 import { beforeEach, afterEach, describe, it, expect, vi } from "vitest";
-import { CoreMcpLibraryService, getMcpTargetPresets } from "@prompthub/core";
 import {
-  listMcpServerNamesInJson,
-  listMcpServerNamesInToml,
-} from "@prompthub/shared/utils/mcp-config";
+  CoreMcpLibraryService,
+  getMcpTargetPresets,
+  listTargetMcpServerNames,
+} from "@prompthub/core";
 import { registerMcpIPC } from "../../src/main/ipc/mcp.ipc";
 import { mcpApi } from "../../src/preload/api/mcp";
 let runtime: SkillTestRuntime;
@@ -43,10 +43,7 @@ describe("MCP every global preset native file roundtrip", () => {
       };
       service.apply(target);
       const content = fs.readFileSync(targetPath, "utf8");
-      const names =
-        preset.target === "codex" || preset.target === "grok"
-          ? listMcpServerNamesInToml(content)
-          : listMcpServerNamesInJson(JSON.parse(content), preset.target);
+      const names = listTargetMcpServerNames(preset.target, content);
       expect(names).toContain(server.name);
       expect(content).toContain("fixture.mjs");
       await runtime.reopen();
@@ -56,10 +53,7 @@ describe("MCP every global preset native file roundtrip", () => {
       ).toEqual(["fixture.mjs"]);
       reopened.removeFromTarget(target);
       const after = fs.readFileSync(targetPath, "utf8");
-      const remaining =
-        preset.target === "codex" || preset.target === "grok"
-          ? listMcpServerNamesInToml(after)
-          : listMcpServerNamesInJson(JSON.parse(after), preset.target);
+      const remaining = listTargetMcpServerNames(preset.target, after);
       expect(remaining).not.toContain(server.name);
       reopened.deleteServer(server.id);
       expect(reopened.read().servers).toEqual([]);

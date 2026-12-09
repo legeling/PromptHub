@@ -74,16 +74,24 @@ describe("All directory platform Skill public workflows", () => {
         await skillApi.uninstallMd(skill.id, platform.id);
         expect(fs.existsSync(destination)).toBe(false);
         await skillApi.installMdSymlink(skill.id, text, platform.id);
-        expect(fs.lstatSync(destination).isSymbolicLink()).toBe(true);
-        expect(fs.realpathSync(destination)).toBe(
-          fs.realpathSync(skill.local_repo_path),
-        );
         const linkFiles = fileInventory(destination);
         delete linkFiles[".canonical-bundle-hash"];
         expect(linkFiles).toEqual(expected);
-        expect(
-          (await skillApi.getMdInstallStatusDetails(skill.id))[platform.id],
-        ).toMatchObject({ installed: true, mode: "symlink" });
+        if (platform.skillDistributionMode === "copy-only") {
+          expect(fs.lstatSync(destination).isSymbolicLink()).toBe(false);
+          expect(fs.lstatSync(destination).isDirectory()).toBe(true);
+          expect(
+            (await skillApi.getMdInstallStatusDetails(skill.id))[platform.id],
+          ).toMatchObject({ installed: true, mode: "copy" });
+        } else {
+          expect(fs.lstatSync(destination).isSymbolicLink()).toBe(true);
+          expect(fs.realpathSync(destination)).toBe(
+            fs.realpathSync(skill.local_repo_path),
+          );
+          expect(
+            (await skillApi.getMdInstallStatusDetails(skill.id))[platform.id],
+          ).toMatchObject({ installed: true, mode: "symlink" });
+        }
         await runtime.reopen();
         expect(
           fs.readFileSync(path.join(destination, "assets/binary.bin")),

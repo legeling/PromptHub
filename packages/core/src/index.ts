@@ -16,6 +16,7 @@ export * from "./ai-config";
 export * from "./image-generation-workbench";
 export * from "./rules-rewrite";
 export * from "./mcp-library";
+export * from "./mcp-target-format";
 export * from "./mcp-dsh-yaml";
 export * from "./mcp-hermes-yaml";
 export * from "./mcp-trae-jsonc";
