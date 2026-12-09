@@ -173,7 +173,7 @@ export function AgentsSidebarPanel() {
                           {skillsOnly && (
                             <span
                               data-testid={`agent-sidebar-skills-only-${agent.id}`}
-                              className="shrink-0 rounded-full border border-border bg-muted/60 px-1.5 py-0.5 text-[10px] font-medium leading-none text-slate-600 dark:text-slate-300"
+                              className="shrink-0 rounded-full border border-border bg-muted px-1.5 py-0.5 text-[10px] font-medium leading-none text-foreground/80"
                             >
                               {t("agents.skillsOnlyBadge", "Skills only")}
                             </span>

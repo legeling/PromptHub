@@ -798,7 +798,7 @@ function SkillsOnlyOverviewNotice({ agent }: { agent: ManagedAgentSummary }) {
         />
         <span>{t("agents.skillsOnlyBadge", "Skills only")}</span>
       </span>
-      <p className="min-w-0 flex-1 leading-5 text-slate-600 dark:text-slate-300">
+      <p className="min-w-0 flex-1 leading-5 text-foreground/80">
         {t(
           "agents.skillsOnlyOverviewHint",
           "This client does not currently expose additional local config interfaces, so PromptHub focuses on managing and distributing its Skills.",

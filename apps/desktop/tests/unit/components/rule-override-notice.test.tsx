@@ -116,7 +116,7 @@ describe("AGENTS.override.md rule override notice banner", () => {
 
     fireEvent.click(openButton);
     await waitFor(() => {
-      expect(onOpenError).toHaveBeenCalledWith("Permission denied");
+      expect(onOpenError).toHaveBeenCalledWith("打开位置失败");
     });
   });
 

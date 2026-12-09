@@ -1,16 +1,46 @@
 import { screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AGENT_DEFINITIONS } from "@prompthub/shared/constants/agent-definitions";
+import { getAgentPlatformCapabilityInventory } from "@prompthub/shared/constants/agent-platform-capabilities";
 import type {
   AgentCapabilityKey,
   AgentCapabilityStatus,
   ManagedAgentSummary,
 } from "@prompthub/shared/types";
+import type { AgentPlatformDefinition } from "@prompthub/shared/types/agent-platform";
 import { AgentOverviewPanel } from "../../../src/renderer/components/agent/AgentOverviewPanel";
 import { AgentsSidebarPanel } from "../../../src/renderer/components/agent/AgentsSidebarPanel";
 import { isSkillsOnlyAgent } from "../../../src/renderer/components/agent/agent-workspace-tabs";
 import { useAgentStore } from "../../../src/renderer/stores/agent.store";
 import { renderWithI18n } from "../../helpers/i18n";
 import { installWindowMocks } from "../../helpers/window";
+
+const EXPECTED_BUILTIN_AGENT_COUNT = 41;
+const EXPECTED_REAL_SKILLS_ONLY_IDS = [
+  "autoclaw",
+  "doubao",
+  "qoderwork",
+  "trae-work",
+  "trae-work-cn",
+];
+const REAL_SKILLS_PLUS_SESSIONS_IDS = ["cherry-studio", "copaw", "nanoclaw"];
+const REAL_FLAGSHIP_NON_SKILLS_ONLY_IDS = [
+  "qclaw",
+  "claude",
+  "codex",
+  "cursor",
+  "gemini",
+  "qwen",
+  "kimi",
+  "grok",
+  "copilot",
+  "qoder",
+  "qoder-cn",
+  "hermes",
+  "cline",
+  "pi",
+  "deepseek-harness",
+];
 
 vi.mock("@tanstack/react-virtual", () => ({
   useVirtualizer: ({ count }: { count: number }) => ({
@@ -46,7 +76,7 @@ function buildCapabilities(
     provider: "planned",
     appearance: "unsupported",
     assets: "partial",
-    configFiles: "unsupported",
+    configFiles: "partial",
     sessions: "planned",
     usage: "planned",
     maintenance: "planned",
@@ -92,6 +122,85 @@ function buildAgent(
   };
 }
 
+function joinMockPath(root: string, relativePath?: string): string | undefined {
+  if (!relativePath || !relativePath.trim()) {
+    return undefined;
+  }
+  return `${root}/${relativePath.trim()}`;
+}
+
+/**
+ * 使用真实内建平台定义与 `getAgentPlatformCapabilityInventory` 构建与主进程查询一致的 `ManagedAgentSummary`。
+ *
+ * @param definition - 真实内建 Agent 平台定义
+ * @returns 与主进程能力矩阵对齐的托管 Agent 摘要
+ * @throws {never} 本函数不主动抛出异常
+ */
+function buildRealBuiltinSummary(
+  definition: AgentPlatformDefinition,
+): ManagedAgentSummary {
+  const platform = definition.platform;
+  const inventory = getAgentPlatformCapabilityInventory(platform);
+  const root = platform.rootDir.darwin;
+  let workspaceKind: ManagedAgentSummary["workspaceKind"] = "standard";
+  if (platform.assetModel === "plugin-harness") {
+    workspaceKind = "plugin-harness";
+  }
+
+  let skillsPath = root;
+  if (platform.skillsRelativePath.trim().length > 0) {
+    skillsPath = `${root}/${platform.skillsRelativePath.trim()}`;
+  } else if (platform.assetModel === "plugin-harness") {
+    skillsPath = "";
+  }
+
+  let configFilesStatus: AgentCapabilityStatus = "unsupported";
+  if (inventory.configFiles.status === "partial") {
+    configFilesStatus = "partial";
+  }
+
+  let profilesPath: string | undefined;
+  if (platform.assetModel === "plugin-harness") {
+    profilesPath = joinMockPath(root, "profiles");
+  }
+
+  return {
+    id: platform.id,
+    name: platform.name,
+    icon: platform.icon,
+    isCustom: false,
+    isConfigured: true,
+    isDetected: true,
+    isPinned: false,
+    status: "installed",
+    installState: "installed",
+    rootDirExists: true,
+    workspaceKind,
+    paths: {
+      root,
+      skills: skillsPath,
+      profiles: profilesPath,
+      mcp: joinMockPath(root, platform.mcpRelativePath),
+      plugins: joinMockPath(root, platform.pluginsRelativePath),
+      rules: joinMockPath(root, platform.globalRuleFile),
+      projectRules: platform.projectRuleFile,
+      projectRuleKind: platform.projectRuleKind,
+      configFiles: [],
+      configFileRelativePaths: platform.configFiles ?? [],
+    },
+    capabilities: {
+      overview: { status: "supported" },
+      provider: { status: inventory.providerModel.status },
+      appearance: { status: inventory.appearance.status },
+      assets: { status: "partial" },
+      configFiles: { status: configFilesStatus },
+      sessions: { status: inventory.sessions.status },
+      usage: { status: inventory.usage.status },
+      maintenance: { status: inventory.maintenanceCli.status },
+    },
+  };
+}
+
 describe("skills-only lightweight agent detection and badges", () => {
   beforeEach(() => {
     installWindowMocks({});
@@ -101,22 +210,49 @@ describe("skills-only lightweight agent detection and badges", () => {
     vi.restoreAllMocks();
   });
 
-  it("dynamically identifies skills-only agents without hardcoding platform IDs", () => {
-    const doubao = buildAgent({ id: "doubao", name: "Doubao Work" });
-    const qoderwork = buildAgent({ id: "qoderwork", name: "QoderWork" });
-    const customSkillsOnly = buildAgent({
+  it("matches exact skills-only built-in agents across all 41 real platform definitions", () => {
+    expect(AGENT_DEFINITIONS).toHaveLength(EXPECTED_BUILTIN_AGENT_COUNT);
+
+    const summariesById = new Map<string, ManagedAgentSummary>();
+    const matchedIds: string[] = [];
+
+    for (const definition of AGENT_DEFINITIONS) {
+      const summary = buildRealBuiltinSummary(definition);
+      summariesById.set(summary.id, summary);
+      if (isSkillsOnlyAgent(summary)) {
+        matchedIds.push(summary.id);
+      }
+    }
+
+    matchedIds.sort();
+    expect(matchedIds).toEqual(EXPECTED_REAL_SKILLS_ONLY_IDS);
+
+    for (const sessionsAgentId of REAL_SKILLS_PLUS_SESSIONS_IDS) {
+      const summary = summariesById.get(sessionsAgentId);
+      expect(summary).toBeDefined();
+      expect(summary?.capabilities.sessions.status).toMatch(
+        /^(supported|partial)$/,
+      );
+      expect(isSkillsOnlyAgent(summary!)).toBe(false);
+    }
+
+    for (const flagshipId of REAL_FLAGSHIP_NON_SKILLS_ONLY_IDS) {
+      const summary = summariesById.get(flagshipId);
+      expect(summary).toBeDefined();
+      expect(isSkillsOnlyAgent(summary!)).toBe(false);
+    }
+  });
+
+  it("ignores universal configFiles:partial while excluding every dedicated non-Skills integration", () => {
+    const customSkillsOnlyWithConfigFiles = buildAgent({
       id: "custom-lightweight-agent",
       name: "Custom Lightweight",
       isCustom: true,
+      capabilities: buildCapabilities({ configFiles: "partial" }),
     });
-
-    expect(isSkillsOnlyAgent(doubao)).toBe(true);
-    expect(isSkillsOnlyAgent(qoderwork)).toBe(true);
-    expect(isSkillsOnlyAgent(customSkillsOnly)).toBe(true);
+    expect(isSkillsOnlyAgent(customSkillsOnlyWithConfigFiles)).toBe(true);
 
     const withRules = buildAgent({
-      id: "qclaw",
-      name: "QClaw",
       paths: {
         root: "~/.qclaw",
         skills: "~/.qclaw/skills",
@@ -161,8 +297,8 @@ describe("skills-only lightweight agent detection and badges", () => {
     const withUsage = buildAgent({
       capabilities: buildCapabilities({ usage: "supported" }),
     });
-    const withConfigFiles = buildAgent({
-      capabilities: buildCapabilities({ configFiles: "partial" }),
+    const withAppearance = buildAgent({
+      capabilities: buildCapabilities({ appearance: "supported" }),
     });
     const withDefinitions = buildAgent({
       id: "qwen",
@@ -184,7 +320,7 @@ describe("skills-only lightweight agent detection and badges", () => {
     expect(isSkillsOnlyAgent(withProvider)).toBe(false);
     expect(isSkillsOnlyAgent(withSessions)).toBe(false);
     expect(isSkillsOnlyAgent(withUsage)).toBe(false);
-    expect(isSkillsOnlyAgent(withConfigFiles)).toBe(false);
+    expect(isSkillsOnlyAgent(withAppearance)).toBe(false);
     expect(isSkillsOnlyAgent(withDefinitions)).toBe(false);
     expect(isSkillsOnlyAgent(withoutSkills)).toBe(false);
   });

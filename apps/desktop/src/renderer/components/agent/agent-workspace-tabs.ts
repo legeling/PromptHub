@@ -174,12 +174,13 @@ function isCapabilityAvailable(status: AgentCapabilityStatus): boolean {
 }
 
 /**
- * 动态判定托管 Agent 当前实际启用的工作区能力是否仅包含 Skills（即无 Rules、MCP、Plugins、
- * Definitions/Extensions、Provider/Model、Appearance、ConfigFiles、Sessions 与 Usage）。
- * 通过真实能力矩阵推导，不硬编码平台 ID，确保平台扩充新能力后自动退标。
+ * 动态判定托管 Agent 当前实际启用的专属集成能力是否仅包含 Skills（即无 Rules、MCP、Plugins、
+ * Definitions/Extensions、Provider/Model、Appearance、Sessions 与 Usage）。
+ * 全员通用的配置文件浏览（`configFiles`）与概览页（`overview`）不计入专属集成，
+ * 且严禁硬编码平台 ID，确保平台扩充新能力后自动退标。
  *
  * @param agent - 托管 Agent 摘要信息
- * @returns 仅启用 Skills 能力时返回 true
+ * @returns 仅启用 Skills 专属能力时返回 true
  * @throws {never} 本函数不主动抛出异常
  */
 export function isSkillsOnlyAgent(agent: ManagedAgentSummary): boolean {
@@ -190,7 +191,7 @@ export function isSkillsOnlyAgent(agent: ManagedAgentSummary): boolean {
   let hasEnabledSkills = false;
   const tabs = getAgentWorkspaceTabs(agent);
   for (const tab of tabs) {
-    if (tab.key === "overview") {
+    if (tab.key === "overview" || tab.key === "configFiles") {
       continue;
     }
 

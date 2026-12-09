@@ -59,9 +59,11 @@ export function RuleOverrideNoticeBanner({
       const opener = openPath ?? window.electron?.openPath;
       const result = await revealRuleFile(normalizedOverridePath, opener);
       if (!result.success) {
-        const message =
-          result.error ||
-          t("rules.openLocationFailed", "Failed to open location");
+        // 统一展示本地化失败提示，避免向非英文用户裸露主进程英文错误原文。
+        const message = t(
+          "rules.openLocationFailed",
+          "Failed to open location",
+        );
         if (onOpenError) {
           onOpenError(message);
         } else {
@@ -74,7 +76,7 @@ export function RuleOverrideNoticeBanner({
   };
 
   let containerClassName =
-    "flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-500/35 bg-amber-500/[0.08] px-3.5 py-2.5 text-left text-xs";
+    "flex flex-wrap items-center justify-between gap-3 rounded-lg border border-primary/35 bg-muted/40 px-3.5 py-2.5 text-left text-xs";
   if (className) {
     containerClassName = `${containerClassName} ${className}`;
   }
@@ -88,10 +90,10 @@ export function RuleOverrideNoticeBanner({
       <div className="flex min-w-0 flex-1 items-start gap-2.5">
         <AlertTriangleIcon
           aria-hidden="true"
-          className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400"
+          className="mt-0.5 h-4 w-4 shrink-0 text-primary"
         />
         <div className="min-w-0 space-y-1">
-          <p className="min-w-0 leading-5 text-slate-700 dark:text-slate-200">
+          <p className="min-w-0 leading-5 text-foreground">
             {t("rules.overrideFileNotice", {
               overrideFileName: normalizedOverrideName,
               ruleFileName,
