@@ -2858,7 +2858,9 @@
     },
     "desktopModuleMcpDesc": "Servidores MCP, plantillas del mercado y destinos de agentes",
     "agentFamilyCodeWork": "Code / Work",
-    "agentFamilyClaw": "Claw"
+    "agentFamilyClaw": "Claw",
+    "backupErrorPermissionTitle": "La carpeta de destino no permite escritura",
+    "backupErrorPermissionDesc": "La carpeta de destino es de solo lectura o no tiene permisos de escritura. Elige una carpeta con permisos, como Escritorio o Documentos, e inténtalo de nuevo."
   },
   "import": {
     "clipboardTitle": "Importar Prompt desde el portapapeles",
@@ -5380,6 +5382,77 @@
       "ruleTargetHint": "Crea un archivo de reglas independiente por defecto o elige un destino específico.",
       "ruleTargetSaveNewHint": "Guardar como nueva copia crea un archivo nuevo sin conflictos y nunca sobrescribe la regla existente.",
       "ruleTargetExists": "existente"
+    }
+  },
+  "crossDeviceMigration": {
+    "pageTitle": "Recuperación de migración de carpeta de datos",
+    "pageSubtitle": "Comprobando tu carpeta de datos local para recuperar el inicio conservando toda tu información.",
+    "checkingStatus": "Comprobando el estado de la carpeta de datos…",
+    "repairableTitle": "La carpeta de datos proviene de otro dispositivo o cambió de ubicación",
+    "repairableDescription": "Los archivos de claves cifrados del dispositivo anterior no se pueden leer en este equipo, pero todos tus prompts, versiones, imágenes, vídeos, Skills y reglas siguen intactos.",
+    "affectedCredentialCountSummary": "Se limpiarán {{count}} referencias de credenciales que no se pueden descifrar en este equipo",
+    "affectedRebindOnlySummary": "Es necesario volver a vincular la carpeta de datos con este dispositivo",
+    "affectedScopesLine": "Áreas afectadas: {{scopes}}",
+    "domainSettings": "Credenciales de ajustes",
+    "domainMcp": "Credenciales de MCP",
+    "domainAgent": "Credenciales de Agent",
+    "reenterCategoriesLabel": "Cuando se abra PromptHub, solo tendrás que volver a introducir estas claves si las usas:",
+    "reversiblePromise": "Antes de reparar se conserva una copia de respaldo de los archivos cifrados originales. No se borra ningún dato personal; tras reiniciar solo introduce de nuevo tus API Keys.",
+    "repairButton": "Reparar en un clic y conservar todos los datos",
+    "repairingButton": "Reparando y conservando tus datos…",
+    "recheckButton": "Volver a comprobar",
+    "repairedTitle": "Reparación completada: todos tus datos están a salvo",
+    "repairedDescription": "La carpeta de datos se vinculó a este equipo y se limpiaron las credenciales antiguas no legibles. Tus prompts, historial, archivos multimedia, Skills y reglas permanecen intactos.",
+    "repairedClearedSummary": "Se limpiaron {{total}} referencias de credenciales antiguas",
+    "repairedNoCredentialsCleared": "Se reparó la vinculación de la carpeta sin necesidad de limpiar credenciales",
+    "statSettingsCredentials": "Claves de ajustes",
+    "statMcpCredentials": "Claves MCP",
+    "statAgentCredentials": "Claves Agent",
+    "backupPreservedTitle": "Se conservaron copias de respaldo de los archivos cifrados",
+    "backupPreservedDesc": "No se eliminó ningún archivo original. Las copias quedaron guardadas en la carpeta de datos:",
+    "restartNowButton": "Reiniciar y abrir PromptHub",
+    "restartingButton": "Reiniciando PromptHub…",
+    "blockedTitle": "Reparación automática en pausa: revisa esto primero",
+    "blockedDescription": "Para proteger tus datos, la reparación automática está desactivada hasta resolver los puntos siguientes. Después pulsa Volver a comprobar.",
+    "healthyTitle": "La carpeta de datos está lista",
+    "healthyDescription": "No se detectaron problemas de migración pendientes. Ya puedes reiniciar y entrar en PromptHub.",
+    "categories": {
+      "aiProviderKeys": "API Keys de modelos de IA",
+      "webdavSync": "Credenciales de WebDAV",
+      "s3Sync": "Credenciales de almacenamiento S3",
+      "selfHostedSync": "Credenciales de sincronización propia",
+      "githubToken": "Token de acceso de GitHub",
+      "networkProxy": "Credenciales de proxy de red",
+      "syncConnection": "Credenciales de sincronización",
+      "mcpSecrets": "Claves de servidores MCP",
+      "agentProviderKeys": "Claves de proveedores Agent"
+    },
+    "blockers": {
+      "encryptionUnavailableTitle": "El llavero o sistema de credenciales no está disponible",
+      "encryptionUnavailableDesc": "Desbloquea el llavero del sistema o inicia sesión con tus credenciales del sistema operativo y pulsa Volver a comprobar.",
+      "databaseInUseTitle": "Otra ventana o proceso de PromptHub está usando los datos",
+      "databaseInUseDesc": "Cierra todas las demás ventanas o procesos en segundo plano de PromptHub y pulsa Volver a comprobar.",
+      "secretFileUnreadableTitle": "No se pueden leer los archivos cifrados de la carpeta",
+      "secretFileUnreadableDesc": "Comprueba que tu cuenta tenga permisos de lectura y escritura sobre la carpeta de datos y sus archivos, y pulsa Volver a comprobar.",
+      "mcpHistoryIncompleteTitle": "Faltan archivos del historial de MCP",
+      "mcpHistoryIncompleteDesc": "Faltan algunos archivos históricos de MCP por copiar. Completa la copia desde el dispositivo original y pulsa Volver a comprobar.",
+      "unsupportedVersionTitle": "Esta carpeta fue creada con una versión más reciente de PromptHub",
+      "unsupportedVersionDesc": "Actualiza PromptHub a la última versión antes de abrir esta carpeta de datos.",
+      "databaseCorruptTitle": "Falló la comprobación de integridad del archivo principal",
+      "databaseCorruptDesc": "El archivo de datos principal podría estar dañado y no se puede reparar automáticamente. Restaura desde una copia de seguridad o revisa la carpeta original.",
+      "databaseMissingTitle": "Falta el archivo principal de datos en la carpeta",
+      "databaseMissingDesc": "No se encontró el archivo principal de datos. Comprueba que copiaste la carpeta completa o restaura una copia de seguridad.",
+      "unsafeStoragePathTitle": "La ruta de la carpeta tiene enlaces o estructura no admitidos",
+      "unsafeStoragePathDesc": "Copia tus datos a una carpeta local normal sin enlaces simbólicos e inténtalo de nuevo.",
+      "genericTitle": "No es posible reparar automáticamente esta carpeta ahora",
+      "genericDesc": "Verifica que la carpeta de datos original se haya copiado completa o restaura desde una copia de seguridad."
+    },
+    "errors": {
+      "apiUnavailable": "La herramienta de recuperación de escritorio no está disponible en este entorno. Abre tu carpeta desde la aplicación de escritorio de PromptHub.",
+      "diagnoseFailed": "No se pudo comprobar la carpeta de datos. Pulsa Volver a comprobar para intentarlo de nuevo.",
+      "repairFailed": "La reparación automática no pudo completarse. Tus archivos originales no se modificaron. Revisa el problema y pulsa Volver a comprobar.",
+      "nothingToRepair": "No hay problemas de migración pendientes de reparar. Pulsa Volver a comprobar para actualizar.",
+      "restartFailed": "No se pudo reiniciar automáticamente. Cierra PromptHub y ábrelo de nuevo manualmente."
     }
   }
 }

@@ -2858,7 +2858,9 @@
     },
     "desktopModuleMcpDesc": "MCP 服務、市場範本和 Agent 分發目標",
     "agentFamilyCodeWork": "Code / Work",
-    "agentFamilyClaw": "龍蝦 Claw"
+    "agentFamilyClaw": "龍蝦 Claw",
+    "backupErrorPermissionTitle": "目標資料夾沒有寫入權限",
+    "backupErrorPermissionDesc": "目標資料夾為唯讀或沒有寫入權限，請改存至桌面或文件等可寫入目錄後重試。"
   },
   "import": {
     "clipboardTitle": "從剪貼簿匯入 Prompt",
@@ -5380,6 +5382,77 @@
       "ruleTargetHint": "預設建立獨立規則檔案，也可以指定寫入本機某個規則目標。",
       "ruleTargetSaveNewHint": "另存為新副本會預設建立不衝突的新規則檔案，絕不覆蓋既有規則。",
       "ruleTargetExists": "已有內容"
+    }
+  },
+  "crossDeviceMigration": {
+    "pageTitle": "資料目錄移轉修復",
+    "pageSubtitle": "正在核對本機資料目錄狀態，協助你在保留全部個人資料的前提下恢復啟動。",
+    "checkingStatus": "正在檢查本機資料目錄狀態…",
+    "repairableTitle": "偵測到資料目錄來自另一台裝置或已變更路徑",
+    "repairableDescription": "舊裝置加密保存的金鑰檔案無法在本機直接讀取，但你的全部提示詞、歷史版本、圖片與影片、Skill 與規則都完整保留，不會遺失。",
+    "affectedCredentialCountSummary": "預計清理 {{count}} 項無法在本機解密的舊憑證參照",
+    "affectedRebindOnlySummary": "需要重新綁定目前裝置的資料目錄狀態",
+    "affectedScopesLine": "影響範圍：{{scopes}}",
+    "domainSettings": "應用程式設定憑證",
+    "domainMcp": "MCP 服務憑證",
+    "domainAgent": "Agent 憑證",
+    "reenterCategoriesLabel": "進入應用程式後只需按需重新填寫以下金鑰或連線憑證：",
+    "reversiblePromise": "修復前會先將原加密檔案重新命名備份保留，不刪除任何業務資料；修復重啟後重新填寫所需 API Key 即可。",
+    "repairButton": "一鍵修復並保留全部資料",
+    "repairingButton": "正在修復並保留資料…",
+    "recheckButton": "重新檢測",
+    "repairedTitle": "修復完成，全部資料已保留",
+    "repairedDescription": "本機資料目錄已重新綁定並清理失效憑證參照，提示詞、歷史版本、媒體檔案、Skill 與規則均完好無損。",
+    "repairedClearedSummary": "共清理 {{total}} 項舊裝置憑證參照",
+    "repairedNoCredentialsCleared": "已完成目錄綁定修復，無需清理憑證參照",
+    "statSettingsCredentials": "設定憑證",
+    "statMcpCredentials": "MCP 憑證",
+    "statAgentCredentials": "Agent 憑證",
+    "backupPreservedTitle": "已為你備份保留原加密檔案",
+    "backupPreservedDesc": "原檔案未刪除，已以備份檔名保留在資料目錄中：",
+    "restartNowButton": "立即重啟進入 PromptHub",
+    "restartingButton": "正在重啟 PromptHub…",
+    "blockedTitle": "暫時無法自動修復，請先完成以下排查",
+    "blockedDescription": "為防止誤改資料，目前已暫停自動修復。依以下提示處理後，可點擊「重新檢測」再次確認。",
+    "healthyTitle": "資料目錄已就緒",
+    "healthyDescription": "未偵測到需要修復的跨裝置移轉問題，現在可以重啟進入 PromptHub。",
+    "categories": {
+      "aiProviderKeys": "AI 模型 API Key",
+      "webdavSync": "WebDAV 同步憑證",
+      "s3Sync": "S3 雲端儲存憑證",
+      "selfHostedSync": "自託管同步憑證",
+      "githubToken": "GitHub 存取權杖",
+      "networkProxy": "網路代理憑證",
+      "syncConnection": "雲端同步連線憑證",
+      "mcpSecrets": "MCP 服務金鑰",
+      "agentProviderKeys": "Agent 服務商金鑰"
+    },
+    "blockers": {
+      "encryptionUnavailableTitle": "系統鑰匙圈或憑證保護暫不可用",
+      "encryptionUnavailableDesc": "請先解鎖系統鑰匙圈或登入目前系統憑證，完成後點擊「重新檢測」。",
+      "databaseInUseTitle": "資料目錄正被其他 PromptHub 程序佔用",
+      "databaseInUseDesc": "請先關閉其他正在執行的 PromptHub 視窗或背景程序，再點擊「重新檢測」。",
+      "secretFileUnreadableTitle": "無法讀取資料目錄中的加密檔案",
+      "secretFileUnreadableDesc": "請檢查目前系統帳戶對該資料目錄及相關檔案的讀寫權限，修復權限後點擊「重新檢測」。",
+      "mcpHistoryIncompleteTitle": "MCP 歷史檔案未完整複製",
+      "mcpHistoryIncompleteDesc": "偵測到部分 MCP 歷史紀錄檔案缺失，請從原裝置補齊漏複製的 MCP 歷史檔案後點擊「重新檢測」。",
+      "unsupportedVersionTitle": "目前資料目錄由更新版本的 PromptHub 建立",
+      "unsupportedVersionDesc": "請先將 PromptHub 升級到最新版本後再開啟此資料目錄，避免舊版本無法相容。",
+      "databaseCorruptTitle": "本機主資料檔案校驗未通過",
+      "databaseCorruptDesc": "目前資料檔案可能已損壞，暫時無法自動修復。請透過歷史備份還原，或重新核對原裝置複製的資料目錄。",
+      "databaseMissingTitle": "資料目錄中缺少主資料檔案",
+      "databaseMissingDesc": "找不到完整的資料檔案，無法自動修復。請檢查是否完整複製了原始資料目錄，或使用備份還原。",
+      "unsafeStoragePathTitle": "資料目錄路徑結構存在安全限制",
+      "unsafeStoragePathDesc": "偵測到非常規符號連結或受限路徑，請將資料目錄複製到一般本機資料夾後再重試。",
+      "genericTitle": "目前資料目錄暫不符合自動修復條件",
+      "genericDesc": "請先核對原始資料目錄是否完整，或透過備份檔案還原資料後重試。"
+    },
+    "errors": {
+      "apiUnavailable": "目前環境不支援桌面端移轉修復工具，請使用 PromptHub 桌面應用程式開啟資料目錄。",
+      "diagnoseFailed": "未能完成目錄狀態檢測，請稍後點擊「重新檢測」重試。",
+      "repairFailed": "自動修復未能完成，你的原始資料維持未更動狀態。請排查後點擊「重新檢測」或稍後重試。",
+      "nothingToRepair": "目前未偵測到需要修復的跨裝置問題，請點擊「重新檢測」重新整理狀態。",
+      "restartFailed": "自動重啟未成功，請手動關閉並重新開啟 PromptHub。"
     }
   }
 }

@@ -26,8 +26,21 @@ export const BACKUP_ERROR_CANCELED = "BACKUP_EXPORT_CANCELED";
 
 const IPC_INVOKE_PREFIX_PATTERN = /^Error invoking remote method '[^']+':\s*/i;
 const LEADING_ERROR_PREFIX_PATTERN = /^Error:\s*/i;
+const TEMP_FILE_SUFFIX_PATTERN = /\.tmp-(?:\d+-)?[a-zA-Z0-9_-]+/g;
+const PERMISSION_ERROR_PATTERN = /\b(?:EACCES|EPERM|EROFS)\b/i;
 const DISK_SPACE_METRICS_PATTERN =
   /requires\s+([^,]+),\s*available\s+([^(]+?)\s*\(short by\s+([^)]+)\)/i;
+
+const SIMPLE_CODE_KEY_MAP: Record<string, readonly [string, string]> = {
+  [BACKUP_ERROR_CONCURRENT_MODIFICATION]: [
+    "settings.backupErrorConcurrentTitle",
+    "settings.backupErrorConcurrentDesc",
+  ],
+  [BACKUP_ERROR_LIMIT_EXCEEDED]: [
+    "settings.backupErrorLimitTitle",
+    "settings.backupErrorLimitDesc",
+  ],
+};
 
 /** 备份导出结构化错误可选附加参数。 */
 export interface BackupExportErrorOptions {
@@ -143,7 +156,7 @@ export function isBackupExportCanceled(error: unknown): boolean {
 }
 
 /**
- * 去除远程调用框架自动拼接的内部方法名前缀，仅保留用户可读的真实错误说明。
+ * 去除远程调用框架自动拼接的内部方法名前缀及内部临时文件后缀，仅保留用户可读的真实错误说明。
  *
  * @param rawMessage - 原始错误消息
  * @returns 清理后的可读文本
@@ -153,7 +166,48 @@ export function stripBackupInternalPrefix(rawMessage: string): string {
   let cleaned = rawMessage.trim();
   cleaned = cleaned.replace(IPC_INVOKE_PREFIX_PATTERN, "");
   cleaned = cleaned.replace(LEADING_ERROR_PREFIX_PATTERN, "");
+  cleaned = cleaned.replace(TEMP_FILE_SUFFIX_PATTERN, "");
   return cleaned.trim();
+}
+
+/**
+ * 组装供内联告警与 Toast 共享的备份失败提示结构。
+ *
+ * @param title - 错误标题
+ * @param detail - 详细原因与下一步建议
+ * @param toastDetail - 可选用于 Toast 拼接的精简正文
+ * @returns 标准化错误提示对象
+ * @throws {never} 本函数不主动抛出异常
+ */
+function buildFormattedBackupError(
+  title: string,
+  detail: string,
+  toastDetail?: string,
+): FormattedBackupExportError {
+  const summary = toastDetail ?? detail;
+  return {
+    title,
+    detail,
+    toastMessage: `${title}: ${summary}`,
+  };
+}
+
+/**
+ * 判断异常是否属于目标目录只读或无写入权限（`EACCES` / `EPERM` / `EROFS`）。
+ *
+ * @param code - 可选结构化错误码
+ * @param message - 清理后的可读错误文本
+ * @returns 若命中目录权限或只读错误则返回 true
+ * @throws {never} 本函数不主动抛出异常
+ */
+function isPermissionBackupError(
+  code: string | undefined,
+  message: string,
+): boolean {
+  if (code && PERMISSION_ERROR_PATTERN.test(code)) {
+    return true;
+  }
+  return PERMISSION_ERROR_PATTERN.test(message);
 }
 
 /**
@@ -206,31 +260,12 @@ export function formatBackupExportError(
     } else if (cleanedMessage.length > 0) {
       detail = `${cleanedMessage} ${detail}`;
     }
-    return {
-      title,
-      detail,
-      toastMessage: `${title}: ${detail}`,
-    };
+    return buildFormattedBackupError(title, detail);
   }
 
-  if (code === BACKUP_ERROR_CONCURRENT_MODIFICATION) {
-    const title = t("settings.backupErrorConcurrentTitle");
-    const detail = t("settings.backupErrorConcurrentDesc");
-    return {
-      title,
-      detail,
-      toastMessage: `${title}: ${detail}`,
-    };
-  }
-
-  if (code === BACKUP_ERROR_LIMIT_EXCEEDED) {
-    const title = t("settings.backupErrorLimitTitle");
-    const detail = t("settings.backupErrorLimitDesc");
-    return {
-      title,
-      detail,
-      toastMessage: `${title}: ${detail}`,
-    };
+  if (code && code in SIMPLE_CODE_KEY_MAP) {
+    const [simpleTitleKey, simpleDescKey] = SIMPLE_CODE_KEY_MAP[code];
+    return buildFormattedBackupError(t(simpleTitleKey), t(simpleDescKey));
   }
 
   if (code === BACKUP_ERROR_RENDERER_MEDIA_LIMIT) {
@@ -260,11 +295,14 @@ export function formatBackupExportError(
       currentSize,
       maxSize,
     });
-    return {
-      title,
-      detail,
-      toastMessage: `${title}: ${detail}`,
-    };
+    return buildFormattedBackupError(title, detail);
+  }
+
+  if (isPermissionBackupError(code, cleanedMessage)) {
+    return buildFormattedBackupError(
+      t("settings.backupErrorPermissionTitle"),
+      t("settings.backupErrorPermissionDesc"),
+    );
   }
 
   const title = t("settings.backupErrorFailedTitle");
@@ -272,17 +310,11 @@ export function formatBackupExportError(
     const detail = t("settings.backupErrorGenericWithReason", {
       reason: cleanedMessage,
     });
-    return {
-      title,
-      detail,
-      toastMessage: `${title}: ${cleanedMessage}`,
-    };
+    return buildFormattedBackupError(title, detail, cleanedMessage);
   }
 
-  const fallbackDetail = t("settings.backupErrorGenericFallback");
-  return {
+  return buildFormattedBackupError(
     title,
-    detail: fallbackDetail,
-    toastMessage: `${title}: ${fallbackDetail}`,
-  };
+    t("settings.backupErrorGenericFallback"),
+  );
 }

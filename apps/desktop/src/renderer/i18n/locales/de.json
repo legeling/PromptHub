@@ -2858,7 +2858,9 @@
     },
     "desktopModuleMcpDesc": "MCP-Server, Marktvorlagen und Agent-Ziele",
     "agentFamilyCodeWork": "Code / Work",
-    "agentFamilyClaw": "Claw"
+    "agentFamilyClaw": "Claw",
+    "backupErrorPermissionTitle": "Zielordner ist nicht beschreibbar",
+    "backupErrorPermissionDesc": "Der Zielordner ist schreibgeschützt oder es fehlen Schreibrechte. Wähle einen beschreibbaren Ordner wie Desktop oder Dokumente und versuche es erneut."
   },
   "import": {
     "clipboardTitle": "Prompt aus Zwischenablage importieren",
@@ -5380,6 +5382,77 @@
       "ruleTargetHint": "Erstellt standardmäßig eine eigenständige Regeldatei oder schreibt in ein ausgewähltes Ziel.",
       "ruleTargetSaveNewHint": "Als neue Kopie speichern legt eine neue Datei ohne Konflikte an und überschreibt bestehende Regeln nicht.",
       "ruleTargetExists": "vorhanden"
+    }
+  },
+  "crossDeviceMigration": {
+    "pageTitle": "Wiederherstellung nach Gerätewechsel",
+    "pageSubtitle": "Dein lokaler Datenordner wird geprüft, damit PromptHub mit all deinen Daten sicher starten kann.",
+    "checkingStatus": "Lokaler Datenordner wird geprüft…",
+    "repairableTitle": "Datenordner stammt von einem anderen Gerät oder wurde verschoben",
+    "repairableDescription": "Verschlüsselte Schlüsseldateien vom alten Gerät lassen sich hier nicht entschlüsseln, aber alle Prompts, Versionen, Bilder, Videos, Skills und Regeln sind vollständig erhalten.",
+    "affectedCredentialCountSummary": "{{count}} unlesbare Zugangsdaten-Verweise vom alten Gerät werden bereinigt",
+    "affectedRebindOnlySummary": "Der Datenordner muss an dieses Gerät neu gebunden werden",
+    "affectedScopesLine": "Betroffene Bereiche: {{scopes}}",
+    "domainSettings": "Einstellungs-Zugangsdaten",
+    "domainMcp": "MCP-Zugangsdaten",
+    "domainAgent": "Agent-Zugangsdaten",
+    "reenterCategoriesLabel": "Nach dem Start musst du bei Bedarf nur diese Schlüssel neu eingeben:",
+    "reversiblePromise": "Vor der Reparatur werden die alten verschlüsselten Dateien als Sicherung behalten. Es werden keine persönlichen Daten gelöscht; nach dem Neustart einfach die benötigten API-Keys neu eintragen.",
+    "repairButton": "Mit einem Klick reparieren & alle Daten behalten",
+    "repairingButton": "Reparatur läuft, Daten bleiben erhalten…",
+    "recheckButton": "Erneut prüfen",
+    "repairedTitle": "Reparatur abgeschlossen – alle Daten erhalten",
+    "repairedDescription": "Der Datenordner wurde an dieses Gerät gebunden und ungültige Zugangsdaten-Verweise wurden entfernt. Prompts, Verlauf, Medien, Skills und Regeln sind unversehrt.",
+    "repairedClearedSummary": "{{total}} alte Zugangsdaten-Verweise bereinigt",
+    "repairedNoCredentialsCleared": "Ordnerbindung repariert, keine Zugangsdaten mussten bereinigt werden",
+    "statSettingsCredentials": "Einstellungen",
+    "statMcpCredentials": "MCP-Schlüssel",
+    "statAgentCredentials": "Agent-Schlüssel",
+    "backupPreservedTitle": "Ursprüngliche verschlüsselte Dateien wurden gesichert",
+    "backupPreservedDesc": "Nichts wurde gelöscht. Die Sicherungskopien liegen im Datenordner:",
+    "restartNowButton": "Jetzt neu starten & PromptHub öffnen",
+    "restartingButton": "PromptHub wird neu gestartet…",
+    "blockedTitle": "Automatische Reparatur pausiert – bitte zuerst beheben",
+    "blockedDescription": "Zum Schutz deiner Daten ist die Ein-Klick-Reparatur erst möglich, wenn das folgende Problem behoben ist. Klicke danach auf Erneut prüfen.",
+    "healthyTitle": "Datenordner ist bereit",
+    "healthyDescription": "Es wurden keine offenen Migrationsprobleme gefunden. Du kannst PromptHub jetzt neu starten.",
+    "categories": {
+      "aiProviderKeys": "KI-Modell API-Keys",
+      "webdavSync": "WebDAV-Zugangsdaten",
+      "s3Sync": "S3-Speicher-Zugangsdaten",
+      "selfHostedSync": "Self-Hosted-Sync-Zugangsdaten",
+      "githubToken": "GitHub-Zugriffstoken",
+      "networkProxy": "Netzwerk-Proxy-Zugangsdaten",
+      "syncConnection": "Cloud-Sync-Zugangsdaten",
+      "mcpSecrets": "MCP-Server-Schlüssel",
+      "agentProviderKeys": "Agent-Anbieter-Schlüssel"
+    },
+    "blockers": {
+      "encryptionUnavailableTitle": "System-Schlüsselbund oder Anmeldeschutz nicht verfügbar",
+      "encryptionUnavailableDesc": "Entsperre den System-Schlüsselbund bzw. deine System-Anmeldedaten und klicke dann auf Erneut prüfen.",
+      "databaseInUseTitle": "Datenordner wird von einer anderen PromptHub-Instanz verwendet",
+      "databaseInUseDesc": "Schließe alle anderen geöffneten PromptHub-Fenster oder Hintergrundprozesse und klicke dann auf Erneut prüfen.",
+      "secretFileUnreadableTitle": "Verschlüsselte Dateien im Datenordner sind nicht lesbar",
+      "secretFileUnreadableDesc": "Prüfe, ob dein Benutzerkonto Lese- und Schreibrechte für den Datenordner und dessen Dateien hat, und klicke dann auf Erneut prüfen.",
+      "mcpHistoryIncompleteTitle": "MCP-Verlaufsdateien wurden nicht vollständig kopiert",
+      "mcpHistoryIncompleteDesc": "Einige MCP-Verlaufsdateien fehlen. Kopiere die fehlenden MCP-Verlaufsdateien vom ursprünglichen Gerät nach und klicke auf Erneut prüfen.",
+      "unsupportedVersionTitle": "Dieser Datenordner stammt aus einer neueren PromptHub-Version",
+      "unsupportedVersionDesc": "Aktualisiere PromptHub zuerst auf die neueste Version, bevor du diesen Datenordner öffnest.",
+      "databaseCorruptTitle": "Integritätsprüfung der Hauptdatendatei fehlgeschlagen",
+      "databaseCorruptDesc": "Die Hauptdatendatei scheint beschädigt zu sein und lässt sich nicht automatisch reparieren. Stelle ein Backup wieder her oder prüfe den ursprünglichen Quellordner.",
+      "databaseMissingTitle": "Hauptdatendatei fehlt im Datenordner",
+      "databaseMissingDesc": "Die Hauptdatendatei wurde nicht gefunden. Prüfe, ob der Datenordner vollständig kopiert wurde, oder stelle ein Backup wieder her.",
+      "unsafeStoragePathTitle": "Pfadstruktur des Datenordners ist nicht zulässig",
+      "unsafeStoragePathDesc": "Es wurden symbolische Links oder ein eingeschränkter Pfad erkannt. Kopiere die Daten in einen regulären lokalen Ordner und versuche es erneut.",
+      "genericTitle": "Automatische Reparatur derzeit nicht möglich",
+      "genericDesc": "Prüfe die Vollständigkeit des kopierten Datenordners oder stelle die Daten aus einem Backup wieder her."
+    },
+    "errors": {
+      "apiUnavailable": "Die Desktop-Wiederherstellung ist in dieser Umgebung nicht verfügbar. Öffne den Datenordner mit der PromptHub-Desktop-App.",
+      "diagnoseFailed": "Der Datenordner konnte gerade nicht geprüft werden. Klicke auf Erneut prüfen.",
+      "repairFailed": "Die automatische Reparatur konnte nicht abgeschlossen werden. Deine Originaldaten blieben unverändert. Klicke nach der Prüfung auf Erneut prüfen.",
+      "nothingToRepair": "Derzeit gibt es kein Migrationsproblem zu reparieren. Klicke auf Erneut prüfen, um den Status zu aktualisieren.",
+      "restartFailed": "Automatischer Neustart fehlgeschlagen. Bitte schließe PromptHub und öffne die App manuell erneut."
     }
   }
 }

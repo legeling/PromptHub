@@ -2868,7 +2868,9 @@
       "noteTitle": "原型说明",
       "noteDesc": "这个页面当前故意使用 mock 结构驱动。目标不是先接真实数据，而是先把未来可扩展的导航和工作区骨架看清楚，再决定如何迁移现有 Prompt / Skill 主界面。"
     },
-    "desktopModuleMcpDesc": "MCP 服务、市场模板和 Agent 分发目标"
+    "desktopModuleMcpDesc": "MCP 服务、市场模板和 Agent 分发目标",
+    "backupErrorPermissionTitle": "目标文件夹没有写入权限",
+    "backupErrorPermissionDesc": "目标文件夹为只读或没有写入权限，请更换到桌面或文稿等可写目录后重试。"
   },
   "import": {
     "clipboardTitle": "从剪切板导入 Prompt",
@@ -5418,6 +5420,77 @@
       "ruleTargetHint": "默认创建独立规则文件，也可以指定写入本地某条规则目标。",
       "ruleTargetSaveNewHint": "另存为新副本将默认创建不冲突的新规则文件，绝不覆盖已有规则。",
       "ruleTargetExists": "已有内容"
+    }
+  },
+  "crossDeviceMigration": {
+    "pageTitle": "数据目录迁移修复",
+    "pageSubtitle": "正在核对本机数据目录状态，帮助你在保留全部个人数据的前提下恢复启动。",
+    "checkingStatus": "正在检查本机数据目录状态…",
+    "repairableTitle": "检测到数据目录来自另一台设备或已更换路径",
+    "repairableDescription": "旧设备加密保存的密钥文件无法在本机直接读取，但你的全部提示词、历史版本、图片与视频、Skill 与规则都完整保留，不会丢失。",
+    "affectedCredentialCountSummary": "预计清理 {{count}} 项无法在本机解密的旧凭据引用",
+    "affectedRebindOnlySummary": "需要重新绑定当前设备的数据目录状态",
+    "affectedScopesLine": "涉及范围：{{scopes}}",
+    "domainSettings": "应用设置凭据",
+    "domainMcp": "MCP 服务凭据",
+    "domainAgent": "Agent 凭据",
+    "reenterCategoriesLabel": "进入应用后只需按需重新填写以下密钥或连接凭据：",
+    "reversiblePromise": "修复前会先将原加密文件重命名备份保留，不删除任何业务数据；修复重启后重新填写所需 API Key 即可。",
+    "repairButton": "一键修复并保留全部数据",
+    "repairingButton": "正在修复并保留数据…",
+    "recheckButton": "重新检测",
+    "repairedTitle": "修复完成，全部数据已保留",
+    "repairedDescription": "本机数据目录已重新绑定并清理失效凭据引用，提示词、历史版本、媒体文件、Skill 与规则均完好无损。",
+    "repairedClearedSummary": "共清理 {{total}} 项旧设备凭据引用",
+    "repairedNoCredentialsCleared": "已完成目录绑定修复，无需清理凭据引用",
+    "statSettingsCredentials": "设置凭据",
+    "statMcpCredentials": "MCP 凭据",
+    "statAgentCredentials": "Agent 凭据",
+    "backupPreservedTitle": "已为你备份保留原加密文件",
+    "backupPreservedDesc": "原文件未删除，已按备份文件名保留在数据目录中：",
+    "restartNowButton": "立即重启进入 PromptHub",
+    "restartingButton": "正在重启 PromptHub…",
+    "blockedTitle": "暂不能自动修复，请先完成以下排查",
+    "blockedDescription": "为防止误改数据，当前已暂停自动修复。按以下提示处理后，可点击「重新检测」再次确认。",
+    "healthyTitle": "数据目录已就绪",
+    "healthyDescription": "未检测到需要修复的跨设备迁移问题，现在可以重启进入 PromptHub。",
+    "categories": {
+      "aiProviderKeys": "AI 模型 API Key",
+      "webdavSync": "WebDAV 同步凭据",
+      "s3Sync": "S3 云存储凭据",
+      "selfHostedSync": "自托管同步凭据",
+      "githubToken": "GitHub 访问令牌",
+      "networkProxy": "网络代理凭据",
+      "syncConnection": "云同步连接凭据",
+      "mcpSecrets": "MCP 服务密钥",
+      "agentProviderKeys": "Agent 服务商密钥"
+    },
+    "blockers": {
+      "encryptionUnavailableTitle": "系统钥匙串或凭据保护暂不可用",
+      "encryptionUnavailableDesc": "请先解锁系统钥匙串或登录当前系统凭据，完成后点击「重新检测」。",
+      "databaseInUseTitle": "数据目录正被其他 PromptHub 进程占用",
+      "databaseInUseDesc": "请先关闭其他正在运行的 PromptHub 窗口或后台进程，再点击「重新检测」。",
+      "secretFileUnreadableTitle": "无法读取数据目录中的加密文件",
+      "secretFileUnreadableDesc": "请检查当前系统账户对该数据目录及相关文件的读写权限，修复权限后点击「重新检测」。",
+      "mcpHistoryIncompleteTitle": "MCP 历史文件未完整拷贝",
+      "mcpHistoryIncompleteDesc": "检测到部分 MCP 历史记录文件缺失，请从原设备补齐漏拷贝的 MCP 历史文件后点击「重新检测」。",
+      "unsupportedVersionTitle": "当前数据目录由更新版本的 PromptHub 创建",
+      "unsupportedVersionDesc": "请先将 PromptHub 升级到最新版本后再打开此数据目录，避免旧版本无法兼容。",
+      "databaseCorruptTitle": "本地主数据文件校验未通过",
+      "databaseCorruptDesc": "当前数据文件可能已损坏，暂不能自动修复。请通过历史备份恢复，或重新核对原设备复制的数据目录。",
+      "databaseMissingTitle": "数据目录中缺少主数据文件",
+      "databaseMissingDesc": "未找到完整的数据文件，无法自动修复。请检查是否完整复制了原始数据目录，或使用备份恢复。",
+      "unsafeStoragePathTitle": "数据目录路径结构存在安全限制",
+      "unsafeStoragePathDesc": "检测到非常规符号链接或受限路径，请将数据目录复制到常规本地文件夹后再重试。",
+      "genericTitle": "当前数据目录暂不满足自动修复条件",
+      "genericDesc": "请先核对原始数据目录是否完整，或通过备份文件恢复数据后重试。"
+    },
+    "errors": {
+      "apiUnavailable": "当前环境暂不支持桌面端迁移修复工具，请使用 PromptHub 桌面应用打开数据目录。",
+      "diagnoseFailed": "未能完成目录状态检测，请稍后点击「重新检测」重试。",
+      "repairFailed": "自动修复未能完成，你的原始数据保持未改动状态。请排查后点击「重新检测」或稍后重试。",
+      "nothingToRepair": "当前未检测到需要修复的跨设备问题，请点击「重新检测」刷新状态。",
+      "restartFailed": "自动重启未成功，请手动关闭并重新打开 PromptHub。"
     }
   }
 }

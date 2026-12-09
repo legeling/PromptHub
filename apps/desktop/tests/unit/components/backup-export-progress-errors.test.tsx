@@ -237,7 +237,17 @@ describe("BackupPanel full backup progress, includeMedia, and error surfacing", 
       )
       .mockRejectedValueOnce(
         new Error(
-          "Error invoking remote method 'data:workspaceSnapshot': EACCES: permission denied",
+          "Error invoking remote method 'data:workspaceSnapshot': EACCES: permission denied, open '/readonly/backup.zip.tmp-4821-550e8400-e29b-41d4-a716-446655440000'",
+        ),
+      )
+      .mockRejectedValueOnce(
+        new Error(
+          "Error invoking remote method 'data:workspaceSnapshot': EROFS: read-only file system, open '/Volumes/ReadOnly/backup.zip.tmp-4821-550e8400-e29b-41d4-a716-446655440000'",
+        ),
+      )
+      .mockRejectedValueOnce(
+        new Error(
+          "Error invoking remote method 'data:workspaceSnapshot': EIO: input/output error, write '/dest/backup.zip.tmp-4821-550e8400-e29b-41d4-a716-446655440000'",
         ),
       )
       .mockRejectedValueOnce(
@@ -264,7 +274,9 @@ describe("BackupPanel full backup progress, includeMedia, and error surfacing", 
     for (const expectedText of [
       "备份期间文件发生了变动",
       "备份体量超出单文件限制",
-      "EACCES: permission denied",
+      "目标文件夹没有写入权限",
+      "更换到桌面或文稿等可写目录",
+      "EIO: input/output error, write '/dest/backup.zip'",
     ]) {
       fireEvent.click(backupButton);
       await waitFor(() => {
@@ -273,6 +285,9 @@ describe("BackupPanel full backup progress, includeMedia, and error surfacing", 
         );
       });
     }
+    expect(screen.getByTestId("backup-export-error-full")).not.toHaveTextContent(
+      ".tmp-4821-",
+    );
 
     const toastCallsBeforeCancel = showToast.mock.calls.length;
     fireEvent.click(backupButton);

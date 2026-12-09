@@ -2858,7 +2858,9 @@
     },
     "desktopModuleMcpDesc": "MCP servers, market templates, and agent targets",
     "agentFamilyCodeWork": "Code / Work",
-    "agentFamilyClaw": "Claw"
+    "agentFamilyClaw": "Claw",
+    "backupErrorPermissionTitle": "保存先フォルダーに書き込み権限がありません",
+    "backupErrorPermissionDesc": "保存先フォルダーが読み取り専用、または書き込み権限がありません。デスクトップや書類など書き込み可能な場所を選んでやり直してください。"
   },
   "import": {
     "clipboardTitle": "クリップボードから Prompt をインポート",
@@ -5380,6 +5382,77 @@
       "ruleTargetHint": "既定では独立したルールファイルを作成します。特定のルール先を選んで書き込むこともできます。",
       "ruleTargetSaveNewHint": "新しいコピーとして保存すると衝突しない新規ファイルを作成し、既存のルールを上書きしません。",
       "ruleTargetExists": "既存あり"
+    }
+  },
+  "crossDeviceMigration": {
+    "pageTitle": "データフォルダー移行の修復",
+    "pageSubtitle": "すべての個人データを保持したまま起動できるよう、ローカルデータフォルダーを確認しています。",
+    "checkingStatus": "ローカルデータフォルダーの状態を確認しています…",
+    "repairableTitle": "別デバイスからコピーまたは移動されたデータフォルダーを検出しました",
+    "repairableDescription": "以前のデバイスで暗号化されたキーファイルはこの端末では読み込めませんが、プロンプト、履歴、画像・動画、Skill、ルールはすべてそのまま残っています。",
+    "affectedCredentialCountSummary": "この端末で復号できない古い認証情報の参照 {{count}} 件を整理します",
+    "affectedRebindOnlySummary": "現在のデバイスに合わせてデータフォルダーの状態を再紐付けします",
+    "affectedScopesLine": "対象範囲：{{scopes}}",
+    "domainSettings": "アプリ設定の認証情報",
+    "domainMcp": "MCP サービスの認証情報",
+    "domainAgent": "Agent の認証情報",
+    "reenterCategoriesLabel": "起動後、必要に応じて次のキーや接続情報を再入力してください：",
+    "reversiblePromise": "修復前に元の暗号化ファイルをバックアップとして残し、データは一切削除しません。再起動後に API Key などを再入力すればすぐ使えます。",
+    "repairButton": "ワンクリックで修復（データはすべて保持）",
+    "repairingButton": "データを保持したまま修復中…",
+    "recheckButton": "再確認",
+    "repairedTitle": "修復が完了しました（全データを保持）",
+    "repairedDescription": "データフォルダーをこの端末に再紐付けし、無効な認証情報の参照を整理しました。プロンプト、履歴、メディア、Skill、ルールはすべて無事です。",
+    "repairedClearedSummary": "古い認証情報の参照を合計 {{total}} 件整理しました",
+    "repairedNoCredentialsCleared": "フォルダーの紐付け修復が完了しました（認証情報の削除はありません）",
+    "statSettingsCredentials": "設定の認証情報",
+    "statMcpCredentials": "MCP 認証情報",
+    "statAgentCredentials": "Agent 認証情報",
+    "backupPreservedTitle": "元の暗号化ファイルをバックアップ保存しました",
+    "backupPreservedDesc": "元のファイルは削除せず、データフォルダー内に次の名前で残しています：",
+    "restartNowButton": "今すぐ再起動して PromptHub を開く",
+    "restartingButton": "PromptHub を再起動しています…",
+    "blockedTitle": "自動修復を一時停止しています（先に以下を確認してください）",
+    "blockedDescription": "データを保護するため、以下の問題が解消されるまで自動修復は実行しません。対応後に「再確認」を押してください。",
+    "healthyTitle": "データフォルダーの準備ができました",
+    "healthyDescription": "修復が必要な移行問題は見つかりませんでした。再起動して PromptHub を開けます。",
+    "categories": {
+      "aiProviderKeys": "AI モデル API Key",
+      "webdavSync": "WebDAV 同期の認証情報",
+      "s3Sync": "S3 ストレージの認証情報",
+      "selfHostedSync": "セルフホスト同期の認証情報",
+      "githubToken": "GitHub アクセストークン",
+      "networkProxy": "ネットワークプロキシの認証情報",
+      "syncConnection": "クラウド同期の接続情報",
+      "mcpSecrets": "MCP サーバーのキー",
+      "agentProviderKeys": "Agent プロバイダーのキー"
+    },
+    "blockers": {
+      "encryptionUnavailableTitle": "システムのキーチェーンまたは認証保護が利用できません",
+      "encryptionUnavailableDesc": "システムのキーチェーンをロック解除またはサインインしてから、「再確認」を押してください。",
+      "databaseInUseTitle": "別の PromptHub ウィンドウまたはプロセスがデータを使用中です",
+      "databaseInUseDesc": "実行中の他の PromptHub ウィンドウやバックグラウンドプロセスをすべて終了してから、「再確認」を押してください。",
+      "secretFileUnreadableTitle": "データフォルダー内の暗号化ファイルを読み込めません",
+      "secretFileUnreadableDesc": "現在のアカウントにデータフォルダーとファイルの読み書き権限があるか確認し、修正後に「再確認」を押してください。",
+      "mcpHistoryIncompleteTitle": "MCP の履歴ファイルが一部不足しています",
+      "mcpHistoryIncompleteDesc": "コピー漏れした MCP 履歴ファイルが見つかりました。元のデバイスから不足ファイルを補ってから「再確認」を押してください。",
+      "unsupportedVersionTitle": "このデータフォルダーは新しいバージョンの PromptHub で作成されています",
+      "unsupportedVersionDesc": "互換性を保つため、PromptHub を最新版にアップデートしてから開いてください。",
+      "databaseCorruptTitle": "メインデータファイルの整合性チェックに失敗しました",
+      "databaseCorruptDesc": "データファイルが破損している可能性があり自動修復できません。バックアップから復元するか、コピー元のフォルダーを確認してください。",
+      "databaseMissingTitle": "データフォルダーにメインデータファイルが見つかりません",
+      "databaseMissingDesc": "必要なデータファイルが不足しているため自動修復できません。元のフォルダーをすべてコピーしたか確認するか、バックアップから復元してください。",
+      "unsafeStoragePathTitle": "データフォルダーのパス構成に制限があります",
+      "unsafeStoragePathDesc": "シンボリックリンクなど非標準のパスが検出されました。通常のローカルフォルダーにコピーしてからやり直してください。",
+      "genericTitle": "現在は自動修復の条件を満たしていません",
+      "genericDesc": "元のデータフォルダーがすべてコピーされているか確認するか、バックアップから復元してください。"
+    },
+    "errors": {
+      "apiUnavailable": "この環境ではデスクトップ版の移行修復機能を利用できません。PromptHub デスクトップアプリで開いてください。",
+      "diagnoseFailed": "データフォルダーの確認を完了できませんでした。しばらくしてから「再確認」を押してください。",
+      "repairFailed": "自動修復を完了できませんでした。元のデータには変更を加えていません。状況を確認のうえ「再確認」をお試しください。",
+      "nothingToRepair": "修復が必要な移行問題は現在検出されていません。「再確認」で状態を更新してください。",
+      "restartFailed": "自動再起動に失敗しました。PromptHub を手動で終了して開き直してください。"
     }
   }
 }

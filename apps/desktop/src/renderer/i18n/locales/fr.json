@@ -2859,7 +2859,9 @@
     },
     "desktopModuleMcpDesc": "Serveurs MCP, modèles de marché et cibles agent",
     "agentFamilyCodeWork": "Code / Work",
-    "agentFamilyClaw": "Claw"
+    "agentFamilyClaw": "Claw",
+    "backupErrorPermissionTitle": "Le dossier de destination n'est pas accessible en écriture",
+    "backupErrorPermissionDesc": "Le dossier de destination est en lecture seule ou manque de droits d'écriture. Choisissez un dossier accessible, comme Bureau ou Documents, puis réessayez."
   },
   "import": {
     "clipboardTitle": "Importer un Prompt depuis le presse-papiers",
@@ -5381,6 +5383,77 @@
       "ruleTargetHint": "Crée par défaut un fichier de règles distinct ou écrit dans une cible spécifique.",
       "ruleTargetSaveNewHint": "Enregistrer comme nouvelle copie crée un fichier sans conflit et n’écrase jamais la règle existante.",
       "ruleTargetExists": "existant"
+    }
+  },
+  "crossDeviceMigration": {
+    "pageTitle": "Réparation après migration du dossier de données",
+    "pageSubtitle": "Vérification de votre dossier de données local pour redémarrer tout en conservant l'ensemble de vos données.",
+    "checkingStatus": "Vérification du dossier de données local…",
+    "repairableTitle": "Le dossier de données provient d'un autre appareil ou a été déplacé",
+    "repairableDescription": "Les fichiers de clés chiffrés de l'ancien appareil ne peuvent pas être lus ici, mais tous vos prompts, historiques, images, vidéos, Skills et règles sont intacts.",
+    "affectedCredentialCountSummary": "{{count}} références d'identifiants illisibles de l'ancien appareil seront nettoyées",
+    "affectedRebindOnlySummary": "Le dossier de données doit être rattaché à cet appareil avant le démarrage",
+    "affectedScopesLine": "Zones concernées : {{scopes}}",
+    "domainSettings": "Identifiants des paramètres",
+    "domainMcp": "Identifiants MCP",
+    "domainAgent": "Identifiants Agent",
+    "reenterCategoriesLabel": "Après ouverture de PromptHub, il vous suffira de saisir à nouveau les clés utiles :",
+    "reversiblePromise": "Les fichiers chiffrés d'origine sont sauvegardés avant la reconstruction. Aucune donnée personnelle n'est supprimée ; saisissez simplement vos clés API après le redémarrage.",
+    "repairButton": "Réparer en un clic et conserver toutes les données",
+    "repairingButton": "Réparation en cours, vos données sont préservées…",
+    "recheckButton": "Vérifier à nouveau",
+    "repairedTitle": "Réparation terminée — toutes vos données sont préservées",
+    "repairedDescription": "Votre dossier de données est rattaché à cet appareil et les identifiants obsolètes ont été nettoyés. Prompts, historiques, médias, Skills et règles restent intacts.",
+    "repairedClearedSummary": "{{total}} anciennes références d'identifiants nettoyées",
+    "repairedNoCredentialsCleared": "Rattachement du dossier réparé, aucun identifiant n'a dû être nettoyé",
+    "statSettingsCredentials": "Clés paramètres",
+    "statMcpCredentials": "Clés MCP",
+    "statAgentCredentials": "Clés Agent",
+    "backupPreservedTitle": "Les fichiers chiffrés d'origine ont été sauvegardés",
+    "backupPreservedDesc": "Rien n'a été supprimé. Les copies de sauvegarde sont conservées dans votre dossier de données :",
+    "restartNowButton": "Redémarrer et ouvrir PromptHub",
+    "restartingButton": "Redémarrage de PromptHub…",
+    "blockedTitle": "Réparation automatique en pause — vérifiez d'abord ces points",
+    "blockedDescription": "Pour protéger vos données, la réparation en un clic est désactivée tant que le blocage ci-dessous persiste. Cliquez ensuite sur Vérifier à nouveau.",
+    "healthyTitle": "Le dossier de données est prêt",
+    "healthyDescription": "Aucun problème de migration n'a été détecté. Vous pouvez redémarrer PromptHub maintenant.",
+    "categories": {
+      "aiProviderKeys": "Clés API des modèles d'IA",
+      "webdavSync": "Identifiants de synchronisation WebDAV",
+      "s3Sync": "Identifiants de stockage S3",
+      "selfHostedSync": "Identifiants de synchronisation auto-hébergée",
+      "githubToken": "Jeton d'accès GitHub",
+      "networkProxy": "Identifiants de proxy réseau",
+      "syncConnection": "Identifiants de synchronisation cloud",
+      "mcpSecrets": "Clés des serveurs MCP",
+      "agentProviderKeys": "Clés des fournisseurs Agent"
+    },
+    "blockers": {
+      "encryptionUnavailableTitle": "Le trousseau ou service de clés système est indisponible",
+      "encryptionUnavailableDesc": "Déverrouillez le trousseau système ou votre session d'identifiants, puis cliquez sur Vérifier à nouveau.",
+      "databaseInUseTitle": "Le dossier de données est utilisé par une autre instance de PromptHub",
+      "databaseInUseDesc": "Fermez toutes les autres fenêtres ou processus en arrière-plan de PromptHub, puis cliquez sur Vérifier à nouveau.",
+      "secretFileUnreadableTitle": "Impossible de lire les fichiers chiffrés du dossier",
+      "secretFileUnreadableDesc": "Vérifiez que votre compte dispose des droits de lecture et d'écriture sur le dossier de données et ses fichiers, puis cliquez sur Vérifier à nouveau.",
+      "mcpHistoryIncompleteTitle": "Des fichiers d'historique MCP sont manquants",
+      "mcpHistoryIncompleteDesc": "Certains fichiers d'historique MCP n'ont pas été copiés. Copiez les fichiers manquants depuis l'appareil d'origine puis cliquez sur Vérifier à nouveau.",
+      "unsupportedVersionTitle": "Ce dossier provient d'une version plus récente de PromptHub",
+      "unsupportedVersionDesc": "Mettez à jour PromptHub vers la dernière version avant d'ouvrir ce dossier de données.",
+      "databaseCorruptTitle": "La vérification d'intégrité du fichier principal a échoué",
+      "databaseCorruptDesc": "Le fichier principal semble endommagé et ne peut pas être réparé automatiquement. Restaurez une sauvegarde ou vérifiez le dossier source d'origine.",
+      "databaseMissingTitle": "Le fichier principal de données est absent du dossier",
+      "databaseMissingDesc": "Impossible de trouver le fichier principal de données. Vérifiez que le dossier complet a bien été copié ou restaurez une sauvegarde.",
+      "unsafeStoragePathTitle": "Le chemin du dossier contient des liens non pris en charge",
+      "unsafeStoragePathDesc": "Copiez vos données dans un dossier local standard sans liens symboliques, puis réessayez.",
+      "genericTitle": "La réparation automatique est impossible pour le moment",
+      "genericDesc": "Vérifiez que le dossier d'origine a été copié intégralement ou restaurez vos données depuis une sauvegarde."
+    },
+    "errors": {
+      "apiUnavailable": "L'outil de récupération desktop n'est pas disponible dans cet environnement. Ouvrez votre dossier avec l'application de bureau PromptHub.",
+      "diagnoseFailed": "Impossible de vérifier l'état du dossier pour le moment. Cliquez sur Vérifier à nouveau.",
+      "repairFailed": "La réparation automatique n'a pas pu aboutir. Vos fichiers d'origine n'ont pas été modifiés. Vérifiez le problème puis cliquez sur Vérifier à nouveau.",
+      "nothingToRepair": "Aucun problème de migration à réparer pour le moment. Cliquez sur Vérifier à nouveau pour actualiser.",
+      "restartFailed": "Le redémarrage automatique a échoué. Fermez puis rouvrez PromptHub manuellement."
     }
   }
 }

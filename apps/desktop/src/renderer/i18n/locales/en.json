@@ -2868,7 +2868,9 @@
       "noteTitle": "Prototype note",
       "noteDesc": "This page is intentionally driven by mock structure. The goal is to preview a scalable navigation and workspace shape before migrating the real Prompt / Skill shell."
     },
-    "desktopModuleMcpDesc": "MCP servers, market templates and agent targets"
+    "desktopModuleMcpDesc": "MCP servers, market templates and agent targets",
+    "backupErrorPermissionTitle": "Destination folder is not writable",
+    "backupErrorPermissionDesc": "The destination folder is read-only or lacks write permission. Choose a writable folder such as Desktop or Documents and try again."
   },
   "import": {
     "clipboardTitle": "Import Prompt from Clipboard",
@@ -5420,6 +5422,77 @@
       "ruleTargetHint": "Create a standalone rule file by default, or pick a specific rule target to write into.",
       "ruleTargetSaveNewHint": "Save as new copy defaults to a new rule file and will never overwrite your existing rule.",
       "ruleTargetExists": "existing"
+    }
+  },
+  "crossDeviceMigration": {
+    "pageTitle": "Data folder migration recovery",
+    "pageSubtitle": "Checking your local data folder so you can get back up and running with all your data intact.",
+    "checkingStatus": "Checking your local data folder…",
+    "repairableTitle": "Data folder was moved or copied from another device",
+    "repairableDescription": "Encrypted secret files from the previous device cannot be unlocked here, but all of your prompts, version history, images and videos, Skills, and rules are completely intact.",
+    "affectedCredentialCountSummary": "{{count}} unreadable credential references from the previous device will be cleared",
+    "affectedRebindOnlySummary": "This folder needs to be bound to the current device before starting",
+    "affectedScopesLine": "Affected areas: {{scopes}}",
+    "domainSettings": "App settings credentials",
+    "domainMcp": "MCP server credentials",
+    "domainAgent": "Agent credentials",
+    "reenterCategoriesLabel": "After PromptHub opens, just re-enter the keys you need:",
+    "reversiblePromise": "Original encrypted files are backed up and preserved before rebuilding. No personal data is deleted; you only need to re-enter your API keys after restarting.",
+    "repairButton": "Repair in one click & keep all data",
+    "repairingButton": "Repairing while keeping your data…",
+    "recheckButton": "Check again",
+    "repairedTitle": "Repair complete — all data preserved",
+    "repairedDescription": "Your data folder is now bound to this device and unreadable credential references have been cleared. All prompts, history, media, Skills, and rules remain untouched.",
+    "repairedClearedSummary": "Cleared {{total}} old credential references",
+    "repairedNoCredentialsCleared": "Folder binding repaired with no credential references to clear",
+    "statSettingsCredentials": "Settings keys",
+    "statMcpCredentials": "MCP keys",
+    "statAgentCredentials": "Agent keys",
+    "backupPreservedTitle": "Original encrypted files were backed up",
+    "backupPreservedDesc": "Nothing was deleted. Backup copies were kept in your data folder:",
+    "restartNowButton": "Restart & open PromptHub",
+    "restartingButton": "Restarting PromptHub…",
+    "blockedTitle": "Automatic repair is paused — please resolve this first",
+    "blockedDescription": "To protect your data, one-click repair is unavailable until the issue below is resolved. Once handled, click Check again.",
+    "healthyTitle": "Data folder is ready",
+    "healthyDescription": "No cross-device migration issues were found. You can restart PromptHub now.",
+    "categories": {
+      "aiProviderKeys": "AI model API keys",
+      "webdavSync": "WebDAV sync credentials",
+      "s3Sync": "S3 storage credentials",
+      "selfHostedSync": "Self-hosted sync credentials",
+      "githubToken": "GitHub access token",
+      "networkProxy": "Network proxy credentials",
+      "syncConnection": "Cloud sync credentials",
+      "mcpSecrets": "MCP server secrets",
+      "agentProviderKeys": "Agent provider keys"
+    },
+    "blockers": {
+      "encryptionUnavailableTitle": "System keychain or credential unlock is unavailable",
+      "encryptionUnavailableDesc": "Unlock your system keychain or sign in to your OS credentials, then click Check again.",
+      "databaseInUseTitle": "Data folder is currently open in another PromptHub instance",
+      "databaseInUseDesc": "Close all other running PromptHub windows or background processes, then click Check again.",
+      "secretFileUnreadableTitle": "Cannot read encrypted files in the data folder",
+      "secretFileUnreadableDesc": "Check that your user account has read and write permissions for the data folder and its files, then click Check again.",
+      "mcpHistoryIncompleteTitle": "Some MCP history files are missing",
+      "mcpHistoryIncompleteDesc": "It looks like parts of your MCP history were not copied over. Copy the missing MCP history files from the original device and click Check again.",
+      "unsupportedVersionTitle": "This data folder was created by a newer version of PromptHub",
+      "unsupportedVersionDesc": "Update PromptHub to the latest version before opening this data folder.",
+      "databaseCorruptTitle": "Main data file integrity check failed",
+      "databaseCorruptDesc": "The main data file appears damaged and cannot be repaired automatically. Restore from a backup or re-check the original folder you copied from.",
+      "databaseMissingTitle": "Main data file is missing from the folder",
+      "databaseMissingDesc": "The main data file could not be found. Make sure you copied the complete data folder from the original device, or restore from a backup.",
+      "unsafeStoragePathTitle": "Data folder path has unsupported links or structure",
+      "unsafeStoragePathDesc": "Copy your data folder into a regular local folder without symbolic links, then try again.",
+      "genericTitle": "This folder cannot be repaired automatically right now",
+      "genericDesc": "Verify that the original data folder was copied completely, or restore from an existing backup."
+    },
+    "errors": {
+      "apiUnavailable": "Desktop migration recovery is not available in this environment. Open your data folder with the PromptHub desktop app.",
+      "diagnoseFailed": "Could not check the data folder right now. Click Check again to retry.",
+      "repairFailed": "Automatic repair could not finish. Your original files were left unchanged. Resolve any system issue and click Check again.",
+      "nothingToRepair": "No cross-device migration issue needs repair right now. Click Check again to refresh.",
+      "restartFailed": "Could not restart automatically. Close and reopen PromptHub manually."
     }
   }
 }
