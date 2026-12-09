@@ -1,5 +1,7 @@
+import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { AgentUsageQuota } from "@prompthub/shared/types";
 import type { AntigravityLocalUsageResult } from "../../../src/main/services/agent-usage-antigravity-local";
@@ -944,5 +946,256 @@ describe("Agent usage service (GitHub Copilot adapter)", () => {
       status: "unavailable",
       errorCode: "http-error",
     });
+  });
+
+  it("prefers custom Copilot configRoot hosts.json and strictly selects only github.com host credentials", async () => {
+    const customRoot = "/custom/copilot-profile";
+    const customToken = "ghu_custom-root-github-token";
+    const enterpriseToken = "ghu_enterprise-secret-never-send";
+    const publicToken = "ghu_public-github-token";
+    const files = new Map<string, string>();
+    const fetchImpl = vi.fn();
+
+    const service = createAgentUsageService({
+      resolveConfigRoot: () => customRoot,
+      pathExists: vi.fn(async () => true),
+      readFile: vi.fn(async (filePath: string) => {
+        const content = files.get(filePath);
+        if (content === undefined) {
+          throw new Error("ENOENT");
+        }
+        return content;
+      }),
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      homeDir: HOME,
+      now: () => INITIAL_CLOCK,
+    });
+
+    files.set(
+      path.join(customRoot, "hosts.json"),
+      JSON.stringify({
+        "ghe.corp.local": { oauth_token: enterpriseToken },
+        "github.com:Iv1.b507a08c87ecfe98": { oauth_token: customToken },
+      }),
+    );
+    files.set(
+      GH_HOSTS_PATH,
+      `github.com:\n  oauth_token: ${publicToken}\n`,
+    );
+    fetchImpl.mockResolvedValueOnce(fakeResponse(200, copilotUserPayload()));
+
+    const customQuota = await service.getUsage("copilot", {
+      forceRefresh: true,
+    });
+    expect(customQuota.status).toBe("ok");
+    expect(fetchImpl).toHaveBeenLastCalledWith(
+      COPILOT_ENDPOINT,
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          Authorization: `token ${customToken}`,
+        }),
+      }),
+    );
+
+    files.delete(path.join(customRoot, "hosts.json"));
+    files.set(
+      GH_HOSTS_PATH,
+      [
+        "ghe.corp.local:",
+        `  oauth_token: ${enterpriseToken}`,
+        "github.com:",
+        `  oauth_token: ${publicToken}`,
+      ].join("\n"),
+    );
+    fetchImpl.mockResolvedValueOnce(fakeResponse(200, copilotUserPayload()));
+
+    const multiHostGhQuota = await service.getUsage("copilot", {
+      forceRefresh: true,
+    });
+    expect(multiHostGhQuota.status).toBe("ok");
+    expect(fetchImpl).toHaveBeenLastCalledWith(
+      COPILOT_ENDPOINT,
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          Authorization: `token ${publicToken}`,
+        }),
+      }),
+    );
+
+    files.set(
+      GH_HOSTS_PATH,
+      [
+        "ghe.corp.local:",
+        `  oauth_token: ${enterpriseToken}`,
+        "github.com.corp.local:",
+        `  oauth_token: ${enterpriseToken}`,
+      ].join("\n"),
+    );
+    files.set(
+      COPILOT_HOSTS_PATH,
+      JSON.stringify({
+        "ghe.corp.local": { oauth_token: enterpriseToken },
+        "github.com.corp.local": { oauth_token: enterpriseToken },
+      }),
+    );
+    fetchImpl.mockClear();
+
+    const enterpriseOnlyQuota = await service.getUsage("copilot", {
+      forceRefresh: true,
+    });
+    expect(enterpriseOnlyQuota).toMatchObject({
+      agentId: "copilot",
+      adapter: "copilot-oauth-v1",
+      status: "no-credentials",
+      metrics: [],
+    });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+});
+
+describe("Agent usage service (filesystem credential safety guards)", () => {
+  const tempRoots: string[] = [];
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await Promise.all(
+      tempRoots
+        .splice(0)
+        .map((dir) => fs.rm(dir, { recursive: true, force: true })),
+    );
+  });
+
+  async function makeTempDir(prefix: string): Promise<string> {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
+    tempRoots.push(dir);
+    return dir;
+  }
+
+  it("blocks dangling symlink credentials before readFile across Gemini, Grok, Copilot, and Kimi", async () => {
+    if (process.platform === "win32") {
+      return;
+    }
+    const sandbox = await makeTempDir("usage-symlink-");
+    const homeDir = path.join(sandbox, "home");
+    const geminiRoot = path.join(sandbox, "gemini");
+    const grokRoot = path.join(sandbox, "grok");
+    const copilotRoot = path.join(sandbox, "copilot");
+    const kimiRoot = path.join(sandbox, "kimi");
+    await Promise.all([
+      fs.mkdir(path.join(homeDir, ".config", "gh"), { recursive: true }),
+      fs.mkdir(path.join(homeDir, ".config", "github-copilot"), {
+        recursive: true,
+      }),
+      fs.mkdir(geminiRoot, { recursive: true }),
+      fs.mkdir(grokRoot, { recursive: true }),
+      fs.mkdir(copilotRoot, { recursive: true }),
+      fs.mkdir(path.join(kimiRoot, "credentials"), { recursive: true }),
+      fs.mkdir(path.join(kimiRoot, "oauth"), { recursive: true }),
+    ]);
+
+    const missing = path.join(sandbox, "does-not-exist");
+    await Promise.all([
+      fs.symlink(missing, path.join(geminiRoot, "oauth_creds.json")),
+      fs.symlink(missing, path.join(grokRoot, "auth.json")),
+      fs.symlink(missing, path.join(copilotRoot, "hosts.json")),
+      fs.symlink(missing, path.join(homeDir, ".config", "gh", "hosts.yml")),
+      fs.symlink(
+        missing,
+        path.join(homeDir, ".config", "github-copilot", "hosts.json"),
+      ),
+      fs.symlink(missing, path.join(kimiRoot, "credentials", "kimi-code.json")),
+      fs.symlink(missing, path.join(kimiRoot, "oauth", "kimi-code.json")),
+    ]);
+
+    const fetchImpl = vi.fn();
+    const readFileSpy = vi.spyOn(fs, "readFile");
+    const service = createAgentUsageService({
+      resolveConfigRoot: (agentId: string) => {
+        const roots: Record<string, string> = {
+          gemini: geminiRoot,
+          grok: grokRoot,
+          copilot: copilotRoot,
+          kimi: kimiRoot,
+        };
+        return roots[agentId];
+      },
+      homeDir,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      now: () => INITIAL_CLOCK,
+    });
+
+    expect((await service.getUsage("gemini")).status).toBe("no-credentials");
+    expect((await service.getUsage("grok")).status).toBe("no-credentials");
+    expect((await service.getUsage("copilot")).status).toBe("no-credentials");
+    expect(await service.getUsage("kimi")).toMatchObject({
+      status: "unavailable",
+      errorCode: "unsafe-credential-file",
+    });
+    expect(readFileSpy).not.toHaveBeenCalled();
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("blocks 300 KiB oversized credential files via lstat before calling fs.readFile", async () => {
+    const sandbox = await makeTempDir("usage-oversized-");
+    const homeDir = path.join(sandbox, "home");
+    const geminiRoot = path.join(sandbox, "gemini");
+    const grokRoot = path.join(sandbox, "grok");
+    const copilotRoot = path.join(sandbox, "copilot");
+    const kimiRoot = path.join(sandbox, "kimi");
+    await Promise.all([
+      fs.mkdir(path.join(homeDir, ".config", "gh"), { recursive: true }),
+      fs.mkdir(geminiRoot, { recursive: true }),
+      fs.mkdir(grokRoot, { recursive: true }),
+      fs.mkdir(copilotRoot, { recursive: true }),
+      fs.mkdir(path.join(kimiRoot, "credentials"), { recursive: true }),
+    ]);
+
+    const oversizedPadding = " ".repeat(300 * 1024);
+    await Promise.all([
+      fs.writeFile(
+        path.join(geminiRoot, "oauth_creds.json"),
+        `${geminiCredentialsPayload()}${oversizedPadding}`,
+      ),
+      fs.writeFile(
+        path.join(grokRoot, "auth.json"),
+        `${JSON.stringify({ "https://auth.x.ai::cli": { key: "tok" } })}${oversizedPadding}`,
+      ),
+      fs.writeFile(
+        path.join(copilotRoot, "hosts.json"),
+        `${JSON.stringify({ "github.com": { oauth_token: COPILOT_TOKEN } })}${oversizedPadding}`,
+      ),
+      fs.writeFile(
+        path.join(homeDir, ".config", "gh", "hosts.yml"),
+        `github.com:\n  oauth_token: ${COPILOT_TOKEN}\n# ${oversizedPadding}\n`,
+      ),
+      fs.writeFile(
+        path.join(kimiRoot, "credentials", "kimi-code.json"),
+        `${kimiCredentialsPayload()}${oversizedPadding}`,
+      ),
+    ]);
+
+    const fetchImpl = vi.fn();
+    const readFileSpy = vi.spyOn(fs, "readFile");
+    const service = createAgentUsageService({
+      resolveConfigRoot: (agentId: string) => {
+        const roots: Record<string, string> = {
+          gemini: geminiRoot,
+          grok: grokRoot,
+          copilot: copilotRoot,
+          kimi: kimiRoot,
+        };
+        return roots[agentId];
+      },
+      homeDir,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      now: () => INITIAL_CLOCK,
+    });
+
+    expect((await service.getUsage("gemini")).status).toBe("no-credentials");
+    expect((await service.getUsage("grok")).status).toBe("no-credentials");
+    expect((await service.getUsage("copilot")).status).toBe("no-credentials");
+    expect((await service.getUsage("kimi")).status).toBe("no-credentials");
+    expect(readFileSpy).not.toHaveBeenCalled();
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 });

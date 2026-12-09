@@ -32,6 +32,7 @@ import {
   assertConfigUnchanged,
   atomicWrite,
   fileExists,
+  isSymbolicLinkPath,
   readTextConfig,
   restoreModelConfig,
   sanitizeEndpoint,
@@ -815,7 +816,22 @@ export function createAgentKimiProviderAdapter(
       return importPreview(await readNative(context));
     },
     async planActivation(input) {
-      requireContext(input.context);
+      const configPath = requireContext(input.context);
+      if (await isSymbolicLinkPath(configPath)) {
+        return reconcileAgentProviderState({
+          profileId: input.profile.id,
+          baseline: null,
+          current: {
+            platformId: "kimi",
+            adapterVersion: ADAPTER_VERSION,
+            nativeDigest: digest("symlink"),
+            values: {},
+          },
+          desired: { platformId: "kimi", values: {} },
+          supportedKeys: [],
+          blockedReasons: ["native-config-invalid"],
+        });
+      }
       const native = await readNative(input.context);
       if (input.profile.platformId !== "kimi") {
         return reconcileAgentProviderState({

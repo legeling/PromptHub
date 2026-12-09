@@ -1,4 +1,4 @@
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, type DragEvent } from "react";
 import { useDataSettingsControllerContext } from "./useDataSettingsController";
 import { DataSettingsSection } from "./DataSettingsSection";
 import {
@@ -61,6 +61,16 @@ export function BackupPanel() {
     DEFAULT_VISIBLE_UPGRADE_BACKUPS,
     EXPANDED_UPGRADE_BACKUP_MAX_HEIGHT,
   } = useDataSettingsControllerContext();
+  const isExportBusy = isSelectiveExporting || isFullBackingUp;
+
+  const handleBackupDragActive = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    if (
+      Array.from(event.dataTransfer.items).some((item) => item.kind === "file")
+    ) {
+      setIsBackupDropTargetActive(true);
+    }
+  };
 
   return (
     <>
@@ -81,7 +91,7 @@ export function BackupPanel() {
               </div>
               <button
                 type="button"
-                disabled={isSelectiveExporting || isFullBackingUp}
+                disabled={isExportBusy}
                 onClick={() => void handleSelectiveExport()}
                 className="inline-flex h-9 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-medium text-white transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-60"
               >
@@ -161,7 +171,7 @@ export function BackupPanel() {
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  disabled={isFullBackingUp || isSelectiveExporting}
+                  disabled={isExportBusy}
                   onClick={() => void handleFullBackup()}
                   className="inline-flex h-9 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-medium text-white transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-60"
                   title={t("settings.fullBackupExport")}
@@ -177,7 +187,7 @@ export function BackupPanel() {
                 </button>
                 <button
                   type="button"
-                  disabled={isFullBackingUp || isSelectiveExporting}
+                  disabled={isExportBusy}
                   onClick={handleImportBackup}
                   title={t("settings.import")}
                   aria-label={t("settings.import")}
@@ -192,7 +202,7 @@ export function BackupPanel() {
               <Checkbox
                 checked={includeFullBackupMedia}
                 onChange={setIncludeFullBackupMedia}
-                disabled={isFullBackingUp || isSelectiveExporting}
+                disabled={isExportBusy}
                 label={t("settings.fullBackupIncludeMedia")}
               />
               <p className="pl-6 text-xs leading-5 text-muted-foreground">
@@ -215,26 +225,8 @@ export function BackupPanel() {
             )}
 
             <div
-              onDragOver={(event) => {
-                event.preventDefault();
-                if (
-                  Array.from(event.dataTransfer.items).some(
-                    (item) => item.kind === "file",
-                  )
-                ) {
-                  setIsBackupDropTargetActive(true);
-                }
-              }}
-              onDragEnter={(event) => {
-                event.preventDefault();
-                if (
-                  Array.from(event.dataTransfer.items).some(
-                    (item) => item.kind === "file",
-                  )
-                ) {
-                  setIsBackupDropTargetActive(true);
-                }
-              }}
+              onDragOver={handleBackupDragActive}
+              onDragEnter={handleBackupDragActive}
               onDragLeave={(event) => {
                 if (
                   !event.currentTarget.contains(

@@ -366,4 +366,96 @@ describe("Grok Build Provider Profile adapter", () => {
       }),
     ).rejects.toThrow("AGENT_GROK_PROVIDER_PLAN_INVALID");
   });
+
+  it("blocks preview and rejects apply when config.toml is a dangling symlink", async () => {
+    if (process.platform === "win32") {
+      return;
+    }
+    const root = await temporaryRoot();
+    const missingTarget = path.join(root, "missing-config.toml");
+    const linkPath = path.join(root, "config.toml");
+    await fs.symlink(missingTarget, linkPath);
+
+    const adapter = createAgentGrokProviderAdapter(options(root));
+    const plan = await adapter.planActivation({
+      context: context(root),
+      profile: profile(),
+      modelMappings: mappings(),
+      baseline: null,
+    });
+    expect(plan.canApply).toBe(false);
+    expect(plan.status).toBe("blocked");
+    expect(plan.blockedReasons).toContain("native-config-invalid");
+
+    await expect(
+      adapter.apply(context(root), plan, {
+        profile: profile(),
+        modelMappings: mappings(),
+      }),
+    ).rejects.toThrow("AGENT_GROK_PROVIDER_CONFIG_INVALID");
+
+    const statAfter = await fs.lstat(linkPath);
+    expect(statAfter.isSymbolicLink()).toBe(true);
+    expect(await fs.readlink(linkPath)).toBe(missingTarget);
+  });
+
+  it("activates, verifies, and rolls back consistently when providerId differs from primary model alias", async () => {
+    const root = await temporaryRoot();
+    const configPath = path.join(root, "config.toml");
+    const original = '[models]\ndefault = "grok-build"\n';
+    await fs.writeFile(configPath, original, "utf8");
+
+    const adapter = createAgentGrokProviderAdapter(options(root));
+    const distinctProfile = profile({
+      config: {
+        providerId: "team-gateway",
+        envKey: "TEAM_GROK_KEY",
+      },
+    });
+    const distinctMappings = mappings("grok-custom-alias", {
+      upstreamModelId: "grok-4",
+      contextWindow: 131_072,
+    });
+
+    const baseline = await adapter.inspect(context(root));
+    const plan = await adapter.planActivation({
+      context: context(root),
+      profile: distinctProfile,
+      modelMappings: distinctMappings,
+      baseline,
+    });
+    expect(plan.canApply).toBe(true);
+    expect(plan.status).toBe("apply");
+
+    const receipt = await adapter.apply(context(root), plan, {
+      profile: distinctProfile,
+      modelMappings: distinctMappings,
+    });
+    const verification = await adapter.verify(context(root), plan, receipt);
+    expect(verification.verified).toBe(true);
+
+    const parsed = parseToml(await fs.readFile(configPath, "utf8")) as Record<
+      string,
+      Record<string, unknown>
+    >;
+    expect(parsed.models.default).toBe("grok-custom-alias");
+    expect(parsed.model["grok-custom-alias"]).toMatchObject({
+      model: "grok-4",
+      base_url: "https://provider.example/v1",
+      env_key: "TEAM_GROK_KEY",
+      api_backend: "chat_completions",
+    });
+
+    const secondPlan = await adapter.planActivation({
+      context: context(root),
+      profile: distinctProfile,
+      modelMappings: distinctMappings,
+      baseline: verification.state,
+    });
+    expect(secondPlan.status).toBe("preserve");
+
+    const rollback = await adapter.rollback(context(root), receipt);
+    expect(rollback.restored).toBe(true);
+    expect(await fs.readFile(configPath, "utf8")).toBe(original);
+  });
 });

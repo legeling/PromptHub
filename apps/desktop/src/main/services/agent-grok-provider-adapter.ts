@@ -31,6 +31,7 @@ import {
   assertConfigUnchanged,
   atomicWrite,
   fileExists,
+  isSymbolicLinkPath,
   readTextConfig,
   restoreModelConfig,
   sanitizeEndpoint,
@@ -413,7 +414,7 @@ function resolveDesired(
   }
   if (profile.secretRef) blockedReasons.push("provider-secret-unsupported");
 
-  const currentOwnership = authOwnership(modelEntry(native, providerId));
+  const currentOwnership = authOwnership(modelEntry(native, model));
   if (
     !nativeMode &&
     (currentOwnership === "native-inline" ||
@@ -433,7 +434,7 @@ function resolveDesired(
     }
     if (
       nativeOwnership !== "platform-session" ||
-      modelEntry(native, providerId)
+      modelEntry(native, model)
     ) {
       blockedReasons.push("native-provider-state-mismatch");
     }
@@ -448,9 +449,12 @@ function resolveDesired(
     if (!ENV_KEY_PATTERN.test(envKey)) {
       blockedReasons.push("provider-env-key-invalid");
     }
-    credential = ENV_KEY_PATTERN.test(envKey)
-      ? environment[envKey]?.trim() || null
-      : null;
+    if (ENV_KEY_PATTERN.test(envKey)) {
+      const trimmedCredential = environment[envKey]?.trim();
+      if (trimmedCredential) {
+        credential = trimmedCredential;
+      }
+    }
   }
 
   if (!mapping || blockedReasons.length > 0) {
@@ -461,29 +465,43 @@ function resolveDesired(
     };
   }
 
-  const protocol = nativeMode
-    ? "platform-native"
-    : (profile.protocol as DirectProviderProtocol);
+  let protocol: GrokProtocol = "platform-native";
+  let providerName = "grok";
+  let desiredEnvKey: string | null = null;
+  let desiredAuthOwnership: AuthOwnership = "platform-session";
+  let desiredCredentialStatus: "configured" | "platform-managed" | "missing" =
+    "platform-managed";
+  if (!nativeMode) {
+    const directProtocol = profile.protocol as DirectProviderProtocol;
+    protocol = directProtocol;
+    providerName = PROTOCOL_PROVIDERS[directProtocol];
+    desiredEnvKey = envKey;
+    desiredAuthOwnership = "environment";
+    desiredCredentialStatus = "missing";
+    if (credential) {
+      desiredCredentialStatus = "configured";
+    }
+  }
+
+  let normalizedContextWindow: number | null = null;
+  if (typeof contextWindow === "number") {
+    normalizedContextWindow = contextWindow;
+  }
+
   return {
     blockedReasons: [],
     credential,
     desired: {
-      providerId,
-      provider: nativeMode
-        ? "grok"
-        : PROTOCOL_PROVIDERS[protocol as DirectProviderProtocol],
+      providerId: model,
+      provider: providerName,
       protocol,
       endpoint,
       model,
       upstreamModel,
-      contextWindow: typeof contextWindow === "number" ? contextWindow : null,
-      envKey: nativeMode ? null : envKey,
-      authOwnership: nativeMode ? "platform-session" : "environment",
-      credentialStatus: nativeMode
-        ? "platform-managed"
-        : credential
-          ? "configured"
-          : "missing",
+      contextWindow: normalizedContextWindow,
+      envKey: desiredEnvKey,
+      authOwnership: desiredAuthOwnership,
+      credentialStatus: desiredCredentialStatus,
       native: nativeMode,
     },
   };
@@ -523,11 +541,11 @@ function renderConfig(
 
   if (!desired.native) {
     const model = { ...(getRecord(data, "model") ?? {}) };
-    const entry = {
-      ...(isRecord(model[desired.providerId])
-        ? (model[desired.providerId] as JsonRecord)
-        : {}),
-    };
+    let existingEntry: JsonRecord = {};
+    if (isRecord(model[desired.model])) {
+      existingEntry = model[desired.model] as JsonRecord;
+    }
+    const entry: JsonRecord = { ...existingEntry };
     delete entry.api_key;
     delete entry.extra_headers;
     delete entry.headers;
@@ -543,7 +561,7 @@ function renderConfig(
     } else {
       delete entry.context_window;
     }
-    model[desired.providerId] = entry;
+    model[desired.model] = entry;
     data.model = model;
   }
 
@@ -750,7 +768,22 @@ export function createAgentGrokProviderAdapter(
       return importPreview(await readNative(context));
     },
     async planActivation(input) {
-      requireContext(input.context);
+      const configPath = requireContext(input.context);
+      if (await isSymbolicLinkPath(configPath)) {
+        return reconcileAgentProviderState({
+          profileId: input.profile.id,
+          baseline: null,
+          current: {
+            platformId: "grok",
+            adapterVersion: ADAPTER_VERSION,
+            nativeDigest: digest("symlink"),
+            values: {},
+          },
+          desired: { platformId: "grok", values: {} },
+          supportedKeys: [],
+          blockedReasons: ["native-config-invalid"],
+        });
+      }
       const native = await readNative(input.context);
       if (input.profile.platformId !== "grok") {
         return reconcileAgentProviderState({

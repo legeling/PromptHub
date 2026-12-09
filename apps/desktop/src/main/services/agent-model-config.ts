@@ -28,7 +28,9 @@ import type {
 import { inspectPiModelCatalog } from "./agent-pi-model-catalog";
 import { readOpenCodeConfigFiles } from "./agent-opencode-config-files";
 import {
+  assertNotSymbolicLinkPath,
   fileExists,
+  isSymbolicLinkPath,
   readTextConfig,
   sanitizeEndpoint,
 } from "./agent-model-config-io";
@@ -113,7 +115,13 @@ function providerFromModel(model: string | null): string | null {
   return model.split("/", 1)[0] || null;
 }
 
-export { fileExists, readTextConfig, sanitizeEndpoint };
+export {
+  assertNotSymbolicLinkPath,
+  fileExists,
+  isSymbolicLinkPath,
+  readTextConfig,
+  sanitizeEndpoint,
+};
 
 function normalizeModel(value: string): string {
   const model = value.trim();
@@ -968,6 +976,7 @@ export async function atomicWrite(
   targetPath: string,
   content: string,
 ): Promise<void> {
+  await assertNotSymbolicLinkPath(targetPath);
   await fs.mkdir(path.dirname(targetPath), { recursive: true });
   const temporaryPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
   try {
@@ -975,6 +984,7 @@ export async function atomicWrite(
       encoding: "utf8",
       mode: 0o600,
     });
+    await assertNotSymbolicLinkPath(targetPath);
     await fs.rename(temporaryPath, targetPath);
   } finally {
     await fs.rm(temporaryPath, { force: true }).catch(() => undefined);
@@ -985,6 +995,7 @@ export async function assertConfigUnchanged(
   targetPath: string,
   original: string | null,
 ): Promise<void> {
+  await assertNotSymbolicLinkPath(targetPath);
   const exists = await fileExists(targetPath);
   if (exists !== (original !== null)) {
     throw new Error("AGENT_MODEL_CONFIG_CONCURRENT_CHANGE");
@@ -998,6 +1009,7 @@ export async function restoreModelConfig(
   targetPath: string,
   original: string | null,
 ): Promise<void> {
+  await assertNotSymbolicLinkPath(targetPath);
   if (original === null) {
     await fs.rm(targetPath, { force: true });
     return;

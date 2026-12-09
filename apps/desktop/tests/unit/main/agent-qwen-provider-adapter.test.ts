@@ -622,4 +622,38 @@ describe("Qwen Code unified Provider Profile adapter", () => {
       expect(await fs.readFile(envPath, "utf8")).toBe(originalEnv);
     }
   });
+
+  it("blocks preview and rejects apply when settings.json or .env is a dangling symlink", async () => {
+    if (process.platform === "win32") {
+      return;
+    }
+    for (const fileName of ["settings.json", ".env"] as const) {
+      const root = await temporaryRoot();
+      const missingTarget = path.join(root, `missing-${fileName}`);
+      const linkPath = path.join(root, fileName);
+      await fs.symlink(missingTarget, linkPath);
+
+      const adapter = createAgentQwenProviderAdapter(options(root));
+      const plan = await adapter.planActivation({
+        context: context(root),
+        profile: profile(),
+        modelMappings: mappings(),
+        baseline: null,
+      });
+      expect(plan.canApply).toBe(false);
+      expect(plan.status).toBe("blocked");
+      expect(plan.blockedReasons).toContain("native-config-invalid");
+
+      await expect(
+        adapter.apply(context(root), plan, {
+          profile: profile(),
+          modelMappings: mappings(),
+        }),
+      ).rejects.toThrow("AGENT_QWEN_PROVIDER_CONFIG_INVALID");
+
+      const statAfter = await fs.lstat(linkPath);
+      expect(statAfter.isSymbolicLink()).toBe(true);
+      expect(await fs.readlink(linkPath)).toBe(missingTarget);
+    }
+  });
 });

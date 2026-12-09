@@ -44,6 +44,7 @@ import {
   assertConfigUnchanged,
   atomicWrite,
   fileExists,
+  isSymbolicLinkPath,
   readTextConfig,
   restoreModelConfig,
   sanitizeEndpoint,
@@ -696,7 +697,25 @@ export function createAgentGeminiProviderAdapter(
       };
     },
     async planActivation(input) {
-      requireContext(input.context);
+      const paths = requireContext(input.context);
+      const hasSymlinkTarget =
+        (await isSymbolicLinkPath(paths.settingsPath)) ||
+        (await isSymbolicLinkPath(paths.envPath));
+      if (hasSymlinkTarget) {
+        return reconcileAgentProviderState({
+          profileId: input.profile.id,
+          baseline: null,
+          current: {
+            platformId: "gemini",
+            adapterVersion: ADAPTER_VERSION,
+            nativeDigest: digest("symlink", "symlink"),
+            values: {},
+          },
+          desired: { platformId: "gemini", values: {} },
+          supportedKeys: [],
+          blockedReasons: ["native-config-invalid"],
+        });
+      }
       const native = await readNative(input.context);
       if (input.profile.platformId !== "gemini") {
         return reconcileAgentProviderState({

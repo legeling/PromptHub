@@ -156,49 +156,63 @@ export function useBackupExportActions(currentVersion: string) {
     setExportError(null);
   }, []);
 
-  const handleSelectiveExport = useCallback(async () => {
-    if (activeExportRef.current !== null) {
-      return;
-    }
-    activeExportRef.current = "selective";
-    setActiveExportKind("selective");
-    setExportError(null);
+  const runExportAction = useCallback(
+    async (
+      source: "full" | "selective",
+      logPrefix: string,
+      execute: () => Promise<unknown>,
+    ) => {
+      if (activeExportRef.current !== null) {
+        return;
+      }
+      activeExportRef.current = source;
+      setActiveExportKind(source);
+      setExportError(null);
+      if (source === "full") {
+        resetFullBackupProgress();
+      }
 
-    try {
-      await downloadSelectiveExport(scope.exportScope);
-      if (!isMountedRef.current) {
-        return;
+      try {
+        await execute();
+        if (!isMountedRef.current) {
+          return;
+        }
+        showToast(t("toast.exportSuccess"), "success");
+      } catch (error) {
+        if (!isMountedRef.current) {
+          return;
+        }
+        if (isBackupExportCanceled(error)) {
+          if (source === "full") {
+            resetFullBackupProgress();
+          }
+          return;
+        }
+        console.error(logPrefix, error);
+        const formatted = formatBackupExportError(error, t);
+        setExportError({
+          source,
+          title: formatted.title,
+          detail: formatted.detail,
+        });
+        showToast(formatted.toastMessage, "error");
+      } finally {
+        activeExportRef.current = null;
+        if (isMountedRef.current) {
+          setActiveExportKind(null);
+        }
       }
-      showToast(t("toast.exportSuccess"), "success");
-    } catch (error) {
-      if (!isMountedRef.current || isBackupExportCanceled(error)) {
-        return;
-      }
-      console.error("Selective export failed:", error);
-      const formatted = formatBackupExportError(error, t);
-      setExportError({
-        source: "selective",
-        title: formatted.title,
-        detail: formatted.detail,
-      });
-      showToast(formatted.toastMessage, "error");
-    } finally {
-      activeExportRef.current = null;
-      if (isMountedRef.current) {
-        setActiveExportKind(null);
-      }
-    }
-  }, [scope.exportScope, showToast, t]);
+    },
+    [resetFullBackupProgress, showToast, t],
+  );
+
+  const handleSelectiveExport = useCallback(async () => {
+    await runExportAction("selective", "Selective export failed:", () =>
+      downloadSelectiveExport(scope.exportScope),
+    );
+  }, [runExportAction, scope.exportScope]);
 
   const handleFullBackup = useCallback(async () => {
-    if (activeExportRef.current !== null) {
-      return;
-    }
-    activeExportRef.current = "full";
-    setActiveExportKind("full");
-    setExportError(null);
-    resetFullBackupProgress();
-
     const options: FullExportBackupOptions = {
       currentVersion,
       recordManualBackup: true,
@@ -206,42 +220,10 @@ export function useBackupExportActions(currentVersion: string) {
     if (!includeFullBackupMedia) {
       options.includeMedia = false;
     }
-
-    try {
-      await runFullExportBackup(options);
-      if (!isMountedRef.current) {
-        return;
-      }
-      showToast(t("toast.exportSuccess"), "success");
-    } catch (error) {
-      if (!isMountedRef.current) {
-        return;
-      }
-      if (isBackupExportCanceled(error)) {
-        resetFullBackupProgress();
-        return;
-      }
-      console.error("Backup failed:", error);
-      const formatted = formatBackupExportError(error, t);
-      setExportError({
-        source: "full",
-        title: formatted.title,
-        detail: formatted.detail,
-      });
-      showToast(formatted.toastMessage, "error");
-    } finally {
-      activeExportRef.current = null;
-      if (isMountedRef.current) {
-        setActiveExportKind(null);
-      }
-    }
-  }, [
-    currentVersion,
-    includeFullBackupMedia,
-    resetFullBackupProgress,
-    showToast,
-    t,
-  ]);
+    await runExportAction("full", "Backup failed:", () =>
+      runFullExportBackup(options),
+    );
+  }, [currentVersion, includeFullBackupMedia, runExportAction]);
 
   return {
     ...scope,

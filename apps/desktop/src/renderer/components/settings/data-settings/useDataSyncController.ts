@@ -166,14 +166,10 @@ function useSelfHostedActions(
         runSelfHostedConnectionCheck(createSelfHostedConfig(settings)),
       );
       showToast(
-        t(
-          "toast.selfHostedSyncConnectionSuccess",
-          "Backup endpoint ready. Server version {{version}}; up to {{retention}} snapshots are retained.",
-          {
-            version: capabilities.serverVersion,
-            retention: capabilities.retentionLimit,
-          },
-        ),
+        t("toast.selfHostedSyncConnectionSuccess", {
+          version: capabilities.serverVersion,
+          retention: capabilities.retentionLimit,
+        }),
         "success",
       );
     } catch (error) {
@@ -193,16 +189,12 @@ function useSelfHostedActions(
         runSelfHostedPush(createSelfHostedConfig(settings)),
       );
       showToast(
-        t(
-          "toast.selfHostedSyncPushSuccess",
-          "Created a remote backup with {{prompts}} prompts, {{folders}} folders, {{rules}} rules, and {{skills}} skills.",
-          {
-            prompts: summary.prompts,
-            folders: summary.folders,
-            rules: summary.rules,
-            skills: summary.skills,
-          },
-        ),
+        t("toast.selfHostedSyncPushSuccess", {
+          prompts: summary.prompts,
+          folders: summary.folders,
+          rules: summary.rules,
+          skills: summary.skills,
+        }),
         "success",
       );
     } catch (error) {
@@ -222,16 +214,12 @@ function useSelfHostedActions(
         runSelfHostedPull({ config: createSelfHostedConfig(settings) }),
       );
       showToast(
-        t(
-          "toast.selfHostedSyncPullSuccess",
-          "Restored {{prompts}} prompts, {{folders}} folders, {{rules}} rules, and {{skills}} skills from the latest verified backup.",
-          {
-            prompts: summary.prompts,
-            folders: summary.folders,
-            rules: summary.rules,
-            skills: summary.skills,
-          },
-        ),
+        t("toast.selfHostedSyncPullSuccess", {
+          prompts: summary.prompts,
+          folders: summary.folders,
+          rules: summary.rules,
+          skills: summary.skills,
+        }),
         "success",
       );
       setTimeout(() => window.location.reload(), 1000);

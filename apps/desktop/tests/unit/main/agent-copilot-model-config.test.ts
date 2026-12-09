@@ -333,4 +333,124 @@ describe("GitHub Copilot CLI native model boundary", () => {
     expect(rollback.restored).toBe(true);
     expect(await fs.readFile(targetPath, "utf8")).toBe(original);
   });
+
+  it("rejects invalid UTF-8 bytes in settings.json without mutating raw bytes", async () => {
+    const rootPath = await temporaryRoot();
+    const targetPath = path.join(rootPath, "settings.json");
+    const rawBytes = Buffer.concat([
+      Buffer.from("// comment "),
+      Buffer.from([0xff]),
+      Buffer.from('\n{\n  "model": "claude-sonnet-4.6"\n}\n'),
+    ]);
+    await fs.writeFile(targetPath, rawBytes);
+
+    await expect(
+      inspectAgentModelConfig({ agentId: "copilot", rootPath }),
+    ).resolves.toMatchObject({
+      status: "invalid",
+      canSetModel: false,
+      errorCode: "AGENT_MODEL_CONFIG_INVALID",
+    });
+
+    const adapter = createAgentModelProviderAdapter("copilot", {
+      backupRoot: path.join(rootPath, "backups"),
+    });
+    const plan = await adapter.planActivation({
+      context: { agentId: "copilot", platformId: "copilot", rootPath },
+      baseline: null,
+      profile: {
+        id: "copilot-utf8",
+        platformId: "copilot",
+        name: "Copilot GPT-5.4",
+        providerKind: "github-copilot",
+        protocol: "platform-native",
+        endpoint: null,
+        config: {},
+        secretRef: null,
+        source: "manual",
+        archived: false,
+        createdAt: 1,
+        updatedAt: 1,
+      },
+      modelMappings: [
+        {
+          id: "m-utf8",
+          providerProfileId: "copilot-utf8",
+          routeKey: "primary",
+          modelId: "gpt-5.4",
+          parameters: {},
+        },
+      ],
+    });
+    expect(plan.canApply).toBe(false);
+    expect(plan.blockedReasons).toContain("native-config-invalid");
+
+    await expect(
+      updateAgentModelConfig(
+        { agentId: "copilot", rootPath, model: "gpt-5.4" },
+        { backupRoot: path.join(rootPath, "backups") },
+      ),
+    ).rejects.toThrow("AGENT_MODEL_CONFIG_ENCODING_INVALID");
+
+    const bytesAfter = await fs.readFile(targetPath);
+    expect(bytesAfter.equals(rawBytes)).toBe(true);
+  });
+
+  it("blocks preview and rejects write for dangling symlink targets without replacing the link", async () => {
+    if (process.platform === "win32") {
+      return;
+    }
+    const rootPath = await temporaryRoot();
+    const missingTarget = path.join(rootPath, "missing-target.json");
+    const linkPath = path.join(rootPath, "settings.json");
+    await fs.symlink(missingTarget, linkPath);
+
+    await expect(
+      inspectAgentModelConfig({ agentId: "copilot", rootPath }),
+    ).resolves.toMatchObject({ status: "invalid", canSetModel: false });
+
+    const adapter = createAgentModelProviderAdapter("copilot", {
+      backupRoot: path.join(rootPath, "backups"),
+    });
+    const plan = await adapter.planActivation({
+      context: { agentId: "copilot", platformId: "copilot", rootPath },
+      baseline: null,
+      profile: {
+        id: "copilot-dangling",
+        platformId: "copilot",
+        name: "Copilot GPT-5.4",
+        providerKind: "github-copilot",
+        protocol: "platform-native",
+        endpoint: null,
+        config: {},
+        secretRef: null,
+        source: "manual",
+        archived: false,
+        createdAt: 1,
+        updatedAt: 1,
+      },
+      modelMappings: [
+        {
+          id: "m-dangling",
+          providerProfileId: "copilot-dangling",
+          routeKey: "primary",
+          modelId: "gpt-5.4",
+          parameters: {},
+        },
+      ],
+    });
+    expect(plan.canApply).toBe(false);
+    expect(plan.blockedReasons).toContain("native-config-invalid");
+
+    await expect(
+      updateAgentModelConfig(
+        { agentId: "copilot", rootPath, model: "gpt-5.4" },
+        { backupRoot: path.join(rootPath, "backups") },
+      ),
+    ).rejects.toThrow("AGENT_MODEL_CONFIG_SYMLINK_INVALID");
+
+    const statAfter = await fs.lstat(linkPath);
+    expect(statAfter.isSymbolicLink()).toBe(true);
+    expect(await fs.readlink(linkPath)).toBe(missingTarget);
+  });
 });

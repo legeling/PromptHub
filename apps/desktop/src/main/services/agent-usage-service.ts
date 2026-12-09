@@ -14,6 +14,7 @@ import { getPlatformById } from "@prompthub/shared/constants/platforms";
 import { isClaudeCloudProviderEnabled } from "@prompthub/shared/utils/claude-config";
 
 import { parse as parseToml } from "smol-toml";
+import { parse as parseYaml } from "yaml";
 import { isAgentDepthCapabilityAvailable } from "@prompthub/shared/constants/agent-platform-capabilities";
 import { getAgentPrimaryModelConfigPath } from "./agent-model-config-paths";
 import { parseCodexUsage } from "./agent-usage-codex";
@@ -115,6 +116,9 @@ const COPILOT_USAGE_ENDPOINT = "https://api.github.com/copilot_internal/user";
 const COPILOT_USAGE_ADAPTER = "copilot-oauth-v1";
 const CLOUDCODE_BASE_URL = "https://cloudcode-pa.googleapis.com/v1internal";
 const GEMINI_CREDENTIALS_FILE_NAME = "oauth_creds.json";
+const COPILOT_HOSTS_FILE_NAME = "hosts.json";
+const GITHUB_COM_HOST = "github.com";
+const GITHUB_COM_HOST_PREFIX = "github.com:";
 const GH_HOSTS_RELATIVE_PATH = path.join(".config", "gh", "hosts.yml");
 const COPILOT_HOSTS_RELATIVE_PATH = path.join(
   ".config",
@@ -126,7 +130,7 @@ const KEYCHAIN_TIMEOUT_MS = 10_000;
 const KEYCHAIN_MAX_BUFFER = 64 * 1024;
 const FETCH_TIMEOUT_MS = 10_000;
 const CACHE_TTL_MS = 60_000;
-const MAX_GROK_AUTH_BYTES = 256 * 1024;
+const MAX_CREDENTIAL_FILE_BYTES = 256 * 1024;
 const KIMI_WINDOW_SECONDS_BY_UNIT: Readonly<Record<string, number>> = {
   second: 1,
   minute: 60,
@@ -267,8 +271,133 @@ function parseKimiCredentials(raw: string): TokenCredentials | null {
   };
 }
 
+/**
+ * 安全读取本地用量凭据文件：先通过 `lstat` 拒绝符号链接（含悬空链接）和非普通文件，
+ * 再校验文件体积不超过 256 KiB 后才执行读盘与严格 UTF-8 解码。
+ *
+ * @param filePath - 本地凭据文件绝对路径
+ * @returns 解码后的 UTF-8 凭据文本
+ * @throws {Error} 路径为软链、目录、超限或包含非法 UTF-8 字节时抛出错误
+ */
+async function readSafeCredentialFile(filePath: string): Promise<string> {
+  const stats = await fs.lstat(filePath);
+  if (stats.isSymbolicLink() || !stats.isFile()) {
+    throw new Error("AGENT_USAGE_CREDENTIAL_UNSAFE");
+  }
+  if (stats.size > MAX_CREDENTIAL_FILE_BYTES) {
+    throw new Error("AGENT_USAGE_CREDENTIAL_TOO_LARGE");
+  }
+  const buffer = await fs.readFile(filePath);
+  if (buffer.byteLength > MAX_CREDENTIAL_FILE_BYTES) {
+    throw new Error("AGENT_USAGE_CREDENTIAL_TOO_LARGE");
+  }
+  try {
+    return new TextDecoder("utf-8", {
+      fatal: true,
+      ignoreBOM: true,
+    }).decode(buffer);
+  } catch {
+    throw new Error("AGENT_USAGE_CREDENTIAL_ENCODING_INVALID");
+  }
+}
+
+/**
+ * 判断主机键名是否严格对应 `github.com`（Copilot `hosts.json` 额外兼容 `github.com:<appId>` 形式）。
+ *
+ * @param hostKey - 配置文件中的主机键名
+ * @param allowAppSuffix - 是否允许 `github.com:<clientId>` 后缀
+ * @returns 严格匹配 `github.com` 返回 `true`，企业私有主机或仿冒域名返回 `false`
+ * @throws {never} 本函数不主动抛出异常
+ */
+function isGitHubComHostKey(
+  hostKey: string,
+  allowAppSuffix: boolean,
+): boolean {
+  const normalized = hostKey.trim().toLowerCase();
+  if (normalized === GITHUB_COM_HOST) {
+    return true;
+  }
+  if (!allowAppSuffix || !normalized.startsWith(GITHUB_COM_HOST_PREFIX)) {
+    return false;
+  }
+  const suffix = normalized.slice(GITHUB_COM_HOST_PREFIX.length);
+  return suffix.length > 0 && !suffix.includes("/") && !suffix.includes("@");
+}
+
+/**
+ * 从 `gh` CLI 的 `hosts.yml` 中仅提取 `github.com` 主机对应的 OAuth 令牌，拒绝读取其他企业主机凭据。
+ *
+ * @param raw - `hosts.yml` 原始文本
+ * @returns `github.com` OAuth 令牌，未找到或解析失败返回 `null`
+ * @throws {never} 本函数不主动抛出异常
+ */
+function extractGitHubTokenFromGhHostsYaml(raw: string): string | null {
+  let parsed: unknown;
+  try {
+    parsed = parseYaml(raw);
+  } catch {
+    return null;
+  }
+  if (!isRecord(parsed)) {
+    return null;
+  }
+  for (const [hostKey, hostValue] of Object.entries(parsed)) {
+    if (!isGitHubComHostKey(hostKey, false) || !isRecord(hostValue)) {
+      continue;
+    }
+    const directToken = toNonEmptyString(hostValue.oauth_token);
+    if (directToken) {
+      return directToken;
+    }
+    const activeUser = toNonEmptyString(hostValue.user);
+    if (activeUser && isRecord(hostValue.users)) {
+      const userRecord = hostValue.users[activeUser];
+      if (isRecord(userRecord)) {
+        const userToken = toNonEmptyString(userRecord.oauth_token);
+        if (userToken) {
+          return userToken;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * 从 Copilot `hosts.json` 中仅提取 `github.com`（或其 OAuth App 后缀）对应的令牌，拒绝企业私有主机凭据。
+ *
+ * @param raw - `hosts.json` 原始文本
+ * @returns `github.com` OAuth 令牌，未找到或解析失败返回 `null`
+ * @throws {never} 本函数不主动抛出异常
+ */
+function extractGitHubTokenFromHostsJson(raw: string): string | null {
+  const value = parseJsonObject(raw);
+  if (!value) {
+    return null;
+  }
+  for (const [hostKey, hostValue] of Object.entries(value)) {
+    if (!isGitHubComHostKey(hostKey, false) || !isRecord(hostValue)) {
+      continue;
+    }
+    const token = toNonEmptyString(hostValue.oauth_token);
+    if (token) {
+      return token;
+    }
+  }
+  for (const [hostKey, hostValue] of Object.entries(value)) {
+    if (!isGitHubComHostKey(hostKey, true) || !isRecord(hostValue)) {
+      continue;
+    }
+    const token = toNonEmptyString(hostValue.oauth_token);
+    if (token) {
+      return token;
+    }
+  }
+  return null;
+}
+
 function parseGrokCredentials(raw: string): TokenCredentials | null {
-  if (Buffer.byteLength(raw, "utf8") > MAX_GROK_AUTH_BYTES) return null;
+  if (Buffer.byteLength(raw, "utf8") > MAX_CREDENTIAL_FILE_BYTES) return null;
   const value = parseJsonObject(raw);
   if (!value) return null;
   for (const [host, candidate] of Object.entries(value)) {
@@ -523,6 +652,16 @@ export function createAgentUsageService(
   const fetchImpl = options.fetchImpl ?? fetch;
   const readFile =
     options.readFile ?? ((filePath: string) => fs.readFile(filePath, "utf8"));
+  const readCredentialFile = async (filePath: string): Promise<string> => {
+    if (options.readFile === undefined) {
+      return readSafeCredentialFile(filePath);
+    }
+    const raw = await options.readFile(filePath);
+    if (Buffer.byteLength(raw, "utf8") > MAX_CREDENTIAL_FILE_BYTES) {
+      throw new Error("AGENT_USAGE_CREDENTIAL_TOO_LARGE");
+    }
+    return raw;
+  };
   const readDir = options.readDir ?? ((dirPath: string) => fs.readdir(dirPath));
   const now = options.now ?? Date.now;
   const homeDir = options.homeDir ?? os.homedir();
@@ -536,7 +675,7 @@ export function createAgentUsageService(
       fetchImpl,
       now,
       platform,
-      readFile,
+      readFile: readCredentialFile,
       validateCredentialFile: options.readFile === undefined,
     });
 
@@ -581,7 +720,7 @@ export function createAgentUsageService(
   ): Promise<ClaudeCredentials | null> {
     const credentialsPath = path.join(configRoot, ".credentials.json");
     try {
-      const raw = await readFile(credentialsPath);
+      const raw = await readCredentialFile(credentialsPath);
       return parseCredentials(raw);
     } catch {
       return null;
@@ -687,7 +826,7 @@ export function createAgentUsageService(
     configRoot: string,
   ): Promise<CodexCredentials | null> {
     try {
-      const raw = await readFile(path.join(configRoot, "auth.json"));
+      const raw = await readCredentialFile(path.join(configRoot, "auth.json"));
       return parseCodexAuth(raw);
     } catch {
       return null;
@@ -795,7 +934,7 @@ export function createAgentUsageService(
     filePath: string,
   ): Promise<TokenCredentials | null> {
     try {
-      const raw = await readFile(filePath);
+      const raw = await readCredentialFile(filePath);
       return parseKimiCredentials(raw);
     } catch {
       return null;
@@ -903,7 +1042,7 @@ export function createAgentUsageService(
     let credentials: TokenCredentials | null = null;
     try {
       credentials = parseGrokCredentials(
-        await readFile(path.join(configRoot, "auth.json")),
+        await readCredentialFile(path.join(configRoot, "auth.json")),
       );
     } catch {
       // Missing or unreadable native auth remains an explicit no-credential state.
@@ -1015,7 +1154,9 @@ export function createAgentUsageService(
     let credentials: TokenCredentials | null = null;
     try {
       credentials = parseGeminiCredentials(
-        await readFile(path.join(configRoot, GEMINI_CREDENTIALS_FILE_NAME)),
+        await readCredentialFile(
+          path.join(configRoot, GEMINI_CREDENTIALS_FILE_NAME),
+        ),
       );
     } catch {
       credentials = null;
@@ -1060,36 +1201,51 @@ export function createAgentUsageService(
     });
   }
 
-  // GitHub OAuth tokens are reused from the gh CLI or the Copilot CLI
-  // credential stores; PromptHub never runs its own OAuth flow here.
-  async function readCopilotToken(): Promise<string | null> {
+  // GitHub OAuth tokens are reused from the configured Copilot root, gh CLI,
+  // or default Copilot CLI credential stores; PromptHub never runs its own OAuth flow here.
+  async function readCopilotToken(configRoot: string): Promise<string | null> {
+    const customHostsPath = path.join(configRoot, COPILOT_HOSTS_FILE_NAME);
     try {
-      const raw = await readFile(path.join(homeDir, GH_HOSTS_RELATIVE_PATH));
-      // hosts.yml is flat enough that a line parse avoids a YAML dependency.
-      const match = raw.match(/^\s*oauth_token:\s*(\S+)\s*$/m);
-      if (match?.[1]) return match[1];
+      const raw = await readCredentialFile(customHostsPath);
+      const token = extractGitHubTokenFromHostsJson(raw);
+      if (token) {
+        return token;
+      }
     } catch {
-      // Fall through to the Copilot hosts.json store.
+      // Fall through to gh CLI and default Copilot host stores.
     }
     try {
-      const raw = await readFile(
-        path.join(homeDir, COPILOT_HOSTS_RELATIVE_PATH),
+      const raw = await readCredentialFile(
+        path.join(homeDir, GH_HOSTS_RELATIVE_PATH),
       );
-      const value = parseJsonObject(raw);
-      if (!value) return null;
-      for (const host of Object.values(value)) {
-        const token = isRecord(host)
-          ? toNonEmptyString(host.oauth_token)
-          : null;
-        if (token) return token;
+      const token = extractGitHubTokenFromGhHostsYaml(raw);
+      if (token) {
+        return token;
       }
+    } catch {
+      // Fall through to the default Copilot hosts.json store.
+    }
+    const defaultCopilotHostsPath = path.join(
+      homeDir,
+      COPILOT_HOSTS_RELATIVE_PATH,
+    );
+    if (
+      path.resolve(defaultCopilotHostsPath) === path.resolve(customHostsPath)
+    ) {
+      return null;
+    }
+    try {
+      const raw = await readCredentialFile(defaultCopilotHostsPath);
+      return extractGitHubTokenFromHostsJson(raw);
     } catch {
       return null;
     }
-    return null;
   }
 
-  async function queryCopilotUsage(agentId: string): Promise<AgentUsageQuota> {
+  async function queryCopilotUsage(
+    agentId: string,
+    configRoot: string,
+  ): Promise<AgentUsageQuota> {
     const buildCopilotQuota = (
       status: AgentUsageQuota["status"],
       overrides: Partial<AgentUsageQuota> = {},
@@ -1099,7 +1255,7 @@ export function createAgentUsageService(
         ...overrides,
       });
 
-    const token = await readCopilotToken();
+    const token = await readCopilotToken(configRoot);
     if (!token) {
       return buildCopilotQuota("no-credentials");
     }
@@ -1160,7 +1316,7 @@ export function createAgentUsageService(
       return queryGeminiUsage(agentId, configRoot);
     }
     if (agentId === "copilot") {
-      return queryCopilotUsage(agentId);
+      return queryCopilotUsage(agentId, configRoot);
     }
     if (agentId !== "claude") {
       return buildQuota(agentId, "unavailable", now(), {
