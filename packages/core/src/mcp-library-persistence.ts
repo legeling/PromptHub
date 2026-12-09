@@ -51,17 +51,6 @@ function normalizeEntryDigests(
         serverName: record.serverName,
         recordedAt,
       };
-      if (
-        record.pausedExtraFields !== undefined &&
-        record.pausedExtraFields !== null &&
-        typeof record.pausedExtraFields === "object" &&
-        !Array.isArray(record.pausedExtraFields)
-      ) {
-        normalizedDigest.pausedExtraFields = record.pausedExtraFields as Record<
-          string,
-          unknown
-        >;
-      }
       return [[serverId, normalizedDigest] as const];
     },
   );

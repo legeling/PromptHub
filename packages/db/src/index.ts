@@ -77,7 +77,11 @@ export type {
 } from "./database-migration-intent";
 
 // DB classes
-export { McpDB } from "./mcp";
+export {
+  McpDB,
+  MCP_PAUSED_TARGET_EXTRAS_REF_PREFIX,
+  buildPausedTargetExtrasSecretRef,
+} from "./mcp";
 export { copyMcpDatabaseState, clearMcpDatabaseState } from "./mcp-transfer";
 export {
   MCP_PAUSED_SCHEMA_VERSION,

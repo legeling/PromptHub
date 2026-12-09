@@ -176,6 +176,50 @@ describe("mcp-config", () => {
     expect(restored.servers[0].headers).toEqual({
       Authorization: "Bearer local-secret",
     });
+
+    const dirtyBindingLibrary = {
+      ...local,
+      bindings: [
+        {
+          id: "zed:global:/tmp/zed/settings.json",
+          serverIds: [baseServer.id],
+          target: "zed" as const,
+          scope: "global" as const,
+          path: "/tmp/zed/settings.json",
+          enabled: true,
+          createdAt: 1,
+          updatedAt: 2,
+          pausedTargetExtras: {
+            [baseServer.id]: {
+              oauth: { client_secret: "DIRTY_BINDING_SECRET_A" },
+            },
+          },
+          entryDigests: {
+            [baseServer.id]: {
+              algorithm: "mcp-target-entry-sha256-v1" as const,
+              digest: "b".repeat(64),
+              serverName: baseServer.name,
+              recordedAt: 2,
+              pausedExtraFields: {
+                oauth: { client_secret: "DIRTY_BINDING_SECRET_B" },
+              },
+            },
+          },
+        },
+      ],
+    };
+    const sanitizedBindings = redactMcpLibraryForTransport(dirtyBindingLibrary);
+    const serialized = JSON.stringify(sanitizedBindings);
+    expect(serialized).not.toContain("DIRTY_BINDING_SECRET_A");
+    expect(serialized).not.toContain("DIRTY_BINDING_SECRET_B");
+    expect(serialized).not.toContain("pausedTargetExtras");
+    expect(serialized).not.toContain("pausedExtraFields");
+    expect(sanitizedBindings.bindings[0]?.entryDigests?.[baseServer.id]).toEqual({
+      algorithm: "mcp-target-entry-sha256-v1",
+      digest: "b".repeat(64),
+      serverName: baseServer.name,
+      recordedAt: 2,
+    });
   });
 
   it("keeps legacy references visible while redacting legacy literals", () => {

@@ -119,6 +119,38 @@ describe("Distribution IPC channels (MCP & Skill)", () => {
           },
         ],
       }),
+      readForTransport: vi.fn().mockReturnValue({
+        kind: "prompthub-mcp-library",
+        version: 1,
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        servers: [],
+        bindings: [
+          {
+            id: "zed:global:/tmp/zed/settings.json",
+            serverIds: ["srv-1"],
+            target: "zed",
+            scope: "global",
+            path: "/tmp/zed/settings.json",
+            enabled: true,
+            createdAt: 1,
+            updatedAt: 2,
+            pausedTargetExtras: {
+              "srv-1": { oauth: { client_secret: "IPC_LEAK_SENTINEL_123" } },
+            },
+            entryDigests: {
+              "srv-1": {
+                algorithm: "mcp-target-entry-sha256-v1",
+                digest: "a".repeat(64),
+                serverName: "github-mcp",
+                recordedAt: 2,
+                pausedExtraFields: {
+                  oauth: { client_secret: "IPC_LEAK_SENTINEL_456" },
+                },
+              },
+            },
+          },
+        ],
+      }),
     };
     mocks.resolveMcpAddress.mockResolvedValue({
       sourceKind: "npm",
@@ -165,6 +197,13 @@ describe("Distribution IPC channels (MCP & Skill)", () => {
     )) as { paused: boolean; server: { env?: Record<string, string> } };
     expect(paused.paused).toBe(true);
     expect(paused.server.env?.GITHUB_TOKEN).toBe(MCP_REDACTED_VALUE);
+
+    const libraryPayload = await handlers[IPC_CHANNELS.MCP_LIBRARY_GET](null);
+    const serializedLibrary = JSON.stringify(libraryPayload);
+    expect(serializedLibrary).not.toContain("IPC_LEAK_SENTINEL_123");
+    expect(serializedLibrary).not.toContain("IPC_LEAK_SENTINEL_456");
+    expect(serializedLibrary).not.toContain("pausedTargetExtras");
+    expect(serializedLibrary).not.toContain("pausedExtraFields");
 
     await expect(
       handlers[IPC_CHANNELS.MCP_RESOLVE_ADDRESS](null, "   "),

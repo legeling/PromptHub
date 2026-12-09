@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { buildPausedTargetExtrasSecretRef } from "@prompthub/db";
 import type {
   McpApplyTarget,
   McpHandshakeProbeResult,
@@ -11,10 +12,16 @@ import type {
   McpTargetKind,
 } from "@prompthub/shared/types/mcp";
 import {
+  createMcpMasterKeyStore,
+  decryptMcpSecret,
+  encryptMcpSecret,
+} from "./mcp-credentials";
+import {
   probeMcpHandshake,
   type ProbeMcpHandshakeOptions,
 } from "./mcp-handshake";
 import { redactMcpServerConfig } from "@prompthub/shared/utils/mcp-config";
+import { mcpRecords, type McpStorageOptions } from "./mcp-storage";
 import {
   listTargetMcpServerNames,
   removeTargetMcpServers,
@@ -36,7 +43,9 @@ import { isZedMcpTarget, readZedMcpEntryExtraFields } from "./mcp-zed-jsonc";
 export function withdrawPausedServerFromTarget(
   binding: McpTargetBinding,
   serverName: string,
-  onPersistPausedExtraFields?: (extraFields: Record<string, unknown>) => void,
+  onPersistPausedExtraFields?: (
+    extraFields: Record<string, unknown> | null,
+  ) => void,
 ): McpPauseAffectedTarget {
   if (!fs.existsSync(binding.path)) {
     return {
@@ -95,9 +104,9 @@ export function withdrawPausedServerFromTarget(
       },
       persist: () => {
         // 全局暂停刻意保留 SQLite 中的 binding 记录与环境变量，不删除绑定关系；
-        // 对 Zed 目标同步持久化条目上的非传输扩展字段，以便恢复时无损合回。
+        // 对 Zed 目标通过本地加密凭据库同步持久化或清理非传输扩展字段，绝不写入明文绑定。
         if (
-          zedExtraFields !== null &&
+          isZedMcpTarget(binding.target) &&
           onPersistPausedExtraFields !== undefined
         ) {
           onPersistPausedExtraFields(zedExtraFields);
@@ -143,7 +152,7 @@ export function reconcilePausedServerTargets(
   applyTarget: (target: McpApplyTarget) => void,
   onPersistPausedExtraFields?: (
     binding: McpTargetBinding,
-    extraFields: Record<string, unknown>,
+    extraFields: Record<string, unknown> | null,
   ) => void,
 ): McpPauseAffectedTarget[] {
   const affectedTargets: McpPauseAffectedTarget[] = [];
@@ -151,7 +160,7 @@ export function reconcilePausedServerTargets(
   for (const binding of boundTargets) {
     if (paused) {
       let persistExtrasCallback:
-        | ((extraFields: Record<string, unknown>) => void)
+        | ((extraFields: Record<string, unknown> | null) => void)
         | undefined;
       if (onPersistPausedExtraFields !== undefined) {
         persistExtrasCallback = (extraFields) => {
@@ -220,28 +229,118 @@ export function reconcilePausedServerTargets(
 }
 
 /**
- * 从既有目标绑定的 `entryDigests` 中提取待应用服务在暂停期间快照保存的扩展字段映射。
+ * 将暂停撤回的 Zed 条目非传输扩展字段通过设备主密钥 AES-256-GCM 加密写入 `mcp_secrets`；
+ * 若条目不再含扩展字段则清理既有凭据条目，避免在 SQLite 绑定或导出载荷中出现任何明文。
  *
- * @param {McpTargetBinding | undefined} binding 目标绑定记录
- * @param {McpServerConfig[]} servers 本次待应用的服务列表
- * @returns {Map<string, Record<string, unknown>>} `serverName -> pausedExtraFields` 映射
- * @throws {never} 本函数不主动抛出异常
+ * @param {McpStorageOptions} options MCP 存储与主密钥上下文
+ * @param {string} bindingId 目标绑定 ID
+ * @param {string} serverId MCP 服务 ID
+ * @param {Record<string, unknown> | null} extraFields 扩展字段映射或 `null`
+ * @returns {void} 无返回值
+ * @throws {Error} 当主密钥不可用或数据库未初始化时抛出异常
  */
-export function collectRestoredPausedExtraFields(
-  binding: McpTargetBinding | undefined,
-  servers: McpServerConfig[],
-): Map<string, Record<string, unknown>> {
-  const result = new Map<string, Record<string, unknown>>();
-  if (!binding?.entryDigests) {
-    return result;
+export function persistEncryptedPausedTargetExtras(
+  options: McpStorageOptions,
+  bindingId: string,
+  serverId: string,
+  extraFields: Record<string, unknown> | null,
+): void {
+  const records = mcpRecords(options);
+  const ref = buildPausedTargetExtrasSecretRef(bindingId, serverId);
+  if (extraFields === null || Object.keys(extraFields).length === 0) {
+    records.deleteSecret(ref);
+    return;
   }
+  const state = records.state();
+  if (!state) {
+    throw new Error("MCP storage state is missing");
+  }
+  const keys = options.masterKeyStore ?? createMcpMasterKeyStore();
+  const encrypted = encryptMcpSecret(
+    { ref, serverId, keyId: state.keyId },
+    JSON.stringify(extraFields),
+    keys,
+    !records.hasSecretsForKey(state.keyId),
+  );
+  records.upsertSecret(encrypted);
+}
+
+/**
+ * 从本地 `mcp_secrets` 加密凭据库解密并读取待恢复 Zed 服务的暂停扩展字段映射，
+ * 仅在存在加密记录时才访问设备主密钥库，并返回落盘成功后待清理的凭据引用列表。
+ *
+ * @param {McpStorageOptions} options MCP 存储与主密钥上下文
+ * @param {McpTargetKind} target 目标平台类型
+ * @param {string} bindingId 目标绑定 ID
+ * @param {McpServerConfig[]} servers 本次待应用的服务列表
+ * @returns {{ extraFieldsByServerName: Map<string, Record<string, unknown>>; consumedRefs: string[] }} 解密后的扩展字段映射与待清理凭据引用
+ * @throws {Error} 当已有加密记录但主密钥解密失败时抛出异常
+ */
+export function loadEncryptedPausedTargetExtras(
+  options: McpStorageOptions,
+  target: McpTargetKind,
+  bindingId: string,
+  servers: McpServerConfig[],
+): {
+  extraFieldsByServerName: Map<string, Record<string, unknown>>;
+  consumedRefs: string[];
+} {
+  const extraFieldsByServerName = new Map<string, Record<string, unknown>>();
+  const consumedRefs: string[] = [];
+  if (!isZedMcpTarget(target) || servers.length === 0) {
+    return { extraFieldsByServerName, consumedRefs };
+  }
+  const records = mcpRecords(options);
+  let keys: ReturnType<typeof createMcpMasterKeyStore> | null = null;
   for (const server of servers) {
-    const pausedExtras = binding.entryDigests[server.id]?.pausedExtraFields;
-    if (pausedExtras && Object.keys(pausedExtras).length > 0) {
-      result.set(server.name, pausedExtras);
+    const ref = buildPausedTargetExtrasSecretRef(bindingId, server.id);
+    const stored = records.secret(ref);
+    if (!stored) {
+      continue;
+    }
+    consumedRefs.push(ref);
+    if (stored.availability !== "available") {
+      continue;
+    }
+    if (keys === null) {
+      keys = options.masterKeyStore ?? createMcpMasterKeyStore();
+    }
+    const decrypted = decryptMcpSecret(stored, keys);
+    const parsed: unknown = JSON.parse(decrypted);
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      !Array.isArray(parsed) &&
+      Object.keys(parsed as Record<string, unknown>).length > 0
+    ) {
+      extraFieldsByServerName.set(
+        server.name,
+        parsed as Record<string, unknown>,
+      );
     }
   }
-  return result;
+  return { extraFieldsByServerName, consumedRefs };
+}
+
+/**
+ * 在目标配置恢复落盘校验成功后，立即删除已消费的暂停扩展字段加密凭据条目。
+ *
+ * @param {McpStorageOptions} options MCP 存储上下文
+ * @param {string[]} refs 已消费的凭据引用键列表
+ * @returns {void} 无返回值
+ * @throws {Error} 当数据库不可用时抛出异常
+ */
+export function consumeEncryptedPausedTargetExtras(
+  options: McpStorageOptions,
+  refs: readonly string[],
+): void {
+  if (refs.length === 0) {
+    return;
+  }
+  const records = mcpRecords(options);
+  for (const ref of refs) {
+    records.deleteSecret(ref);
+  }
 }
 
 /**

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import Database from "./adapter";
 import { MCP_DATABASE_COPY_BATCH_ROWS } from "./mcp-transfer";
 import type {
@@ -11,6 +12,26 @@ import type {
   McpStoredServer,
   McpStoredVersion,
 } from "@prompthub/shared/types/mcp-storage";
+
+export const MCP_PAUSED_TARGET_EXTRAS_REF_PREFIX = "mcp.paused-target-extras.";
+
+/**
+ * 为 `(bindingId, serverId)` 生成确定性的暂停目标扩展字段凭据引用键，
+ * 供加密存入 `mcp_secrets` 并在恢复、删除服务或移除绑定时精准检索与清理。
+ *
+ * @param bindingId - MCP 目标绑定 ID
+ * @param serverId - MCP 服务 ID
+ * @returns 带专用前缀的 SHA-256 凭据引用键
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function buildPausedTargetExtrasSecretRef(
+  bindingId: string,
+  serverId: string,
+): string {
+  const bindingHash = createHash("sha256").update(bindingId).digest("hex");
+  const serverHash = createHash("sha256").update(serverId).digest("hex");
+  return `${MCP_PAUSED_TARGET_EXTRAS_REF_PREFIX}${bindingHash}.${serverHash}`;
+}
 
 interface ServerRow {
   id: string;
@@ -550,9 +571,32 @@ export class McpDB {
     }
   }
   pruneSecrets(): void {
+    const pausedPrefixPattern = `${MCP_PAUSED_TARGET_EXTRAS_REF_PREFIX}%`;
     this.database.run(
-      "DELETE FROM mcp_secrets WHERE ref NOT IN (SELECT secret_ref FROM mcp_version_secrets)",
+      "DELETE FROM mcp_secrets WHERE ref NOT LIKE ? AND ref NOT IN (SELECT secret_ref FROM mcp_version_secrets)",
+      pausedPrefixPattern,
     );
+    const pausedSecretRows = this.database.all(
+      "SELECT ref FROM mcp_secrets WHERE ref LIKE ?",
+      pausedPrefixPattern,
+    ) as Array<{ ref: string }>;
+    if (pausedSecretRows.length === 0) {
+      return;
+    }
+    const activeBindings = this.database.all(
+      "SELECT binding_id, server_id FROM mcp_binding_servers",
+    ) as Array<{ binding_id: string; server_id: string }>;
+    const validPausedRefs = new Set<string>();
+    for (const row of activeBindings) {
+      validPausedRefs.add(
+        buildPausedTargetExtrasSecretRef(row.binding_id, row.server_id),
+      );
+    }
+    for (const row of pausedSecretRows) {
+      if (!validPausedRefs.has(row.ref)) {
+        this.database.run("DELETE FROM mcp_secrets WHERE ref = ?", row.ref);
+      }
+    }
   }
   secret(ref: string): McpStoredSecret | null {
     // Adapter rows are typed at the schema boundary.
@@ -584,6 +628,22 @@ export class McpDB {
       secret.ciphertext,
       secret.authTag,
     );
+  }
+  upsertSecret(secret: McpEncryptedSecret): void {
+    rejectNullBytes(secret);
+    this.database.run(
+      "INSERT OR REPLACE INTO mcp_secrets VALUES (?, ?, 'available', ?, ?, ?, ?)",
+      secret.ref,
+      secret.serverId,
+      secret.keyId,
+      secret.iv,
+      secret.ciphertext,
+      secret.authTag,
+    );
+  }
+  deleteSecret(ref: string): void {
+    rejectNullBytes(ref);
+    this.database.run("DELETE FROM mcp_secrets WHERE ref = ?", ref);
   }
   putUnavailableSecret(ref: string, serverId: string): void {
     rejectNullBytes([ref, serverId]);
@@ -698,25 +758,6 @@ export class McpDB {
           : JSON.stringify(binding.entryDigests[id]),
       ),
     );
-  }
-  updateBindingEntryDigest(
-    bindingId: string,
-    serverId: string,
-    entryDigest: NonNullable<McpTargetBinding["entryDigests"]>[string] | null,
-  ): boolean {
-    rejectNullBytes([bindingId, serverId]);
-    let serialized: string | null = null;
-    if (entryDigest !== null) {
-      rejectNullBytes(entryDigest);
-      serialized = JSON.stringify(entryDigest);
-    }
-    const result = this.database.run(
-      "UPDATE mcp_binding_servers SET entry_digest_json = ? WHERE binding_id = ? AND server_id = ?",
-      serialized,
-      bindingId,
-      serverId,
-    );
-    return result.changes > 0;
   }
   clearBindings(): void {
     this.database.run("DELETE FROM mcp_bindings");

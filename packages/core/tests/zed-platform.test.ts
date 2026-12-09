@@ -3,13 +3,21 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { closeDatabase, initDatabase } from "@prompthub/db";
+import {
+  closeDatabase,
+  FolderDB,
+  initDatabase,
+  MCP_PAUSED_TARGET_EXTRAS_REF_PREFIX,
+  PromptDB,
+} from "@prompthub/db";
 import { getPlatformById } from "@prompthub/shared/constants/platforms";
+import { redactMcpLibraryForTransport } from "@prompthub/shared/utils/mcp-config";
 import {
   buildZedMcpPreview,
   cleanupSkillDangling,
   configureRuntimePaths,
   CoreMcpLibraryService,
+  getDatabasePath,
   getDefaultPlatformRootDir,
   getMcpTargetPresets,
   inspectSkillDanglingStatus,
@@ -20,7 +28,9 @@ import {
   removeZedMcpJsoncServers,
   resetRuntimePaths,
   resolveSkillSameNameConflict,
+  SkillDB,
 } from "../src";
+import { createCliWorkspaceBundle } from "../src/cli/workspace-sync";
 import {
   readImportServersFromContent,
   readMcpTargetServers,
@@ -524,17 +534,27 @@ describe("Wave 4 Zed independent built-in platform (JSONC context_servers MCP & 
     expect(fs.existsSync(path.join(zedRoot, "demo-skill"))).toBe(false);
   });
 
-  it("respects 0444 read-only MCP targets, preserves Zed extra fields across pause/resume, keeps unchanged AST block comments, and blocks self-heal on skillsSupported=false", async () => {
+  it("respects 0444 read-only MCP targets, encrypts Zed pause extra fields without leaking secrets across reopen/redaction/export, keeps unchanged AST block comments, and blocks self-heal on skillsSupported=false", async () => {
     const sandbox = createTempDir("zed-closure-");
     const dataDir = path.join(sandbox, "data");
     const zedRoot = path.join(sandbox, "zed-root");
     fs.mkdirSync(dataDir, { recursive: true });
     fs.mkdirSync(zedRoot, { recursive: true });
     configureRuntimePaths({ userDataPath: dataDir });
-    initDatabase(path.join(dataDir, "prompthub.db"));
-    const service = new CoreMcpLibraryService();
+    const dbPath = getDatabasePath();
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    const deviceKeys = new Map<string, Buffer>();
+    const masterKeyStore = {
+      read: (id: string) => deviceKeys.get(id) ?? null,
+      write: (id: string, key: Buffer) => {
+        deviceKeys.set(id, Buffer.from(key));
+      },
+    };
+    let database = initDatabase(dbPath);
+    let service = new CoreMcpLibraryService({ database, masterKeyStore });
 
     // 1. P2-1: 值未变时跳过 AST 改写，保留数组/对象内块注释
+    const oauthSecretSentinel = "SENTINEL_ZED_OAUTH_SECRET_9911";
     const server = service.createServer({
       name: "comment-guard",
       transport: "stdio",
@@ -553,7 +573,7 @@ describe("Wave 4 Zed independent built-in platform (JSONC context_servers MCP & 
       '      "env": { "MODE": "v0" },\n' +
       '      "enabled": false,\n' +
       '      "timeout": 45,\n' +
-      '      "oauth": { "client_id": "zed-oauth" },\n' +
+      `      "oauth": { "client_id": "zed-oauth", "client_secret": "${oauthSecretSentinel}" },\n` +
       '      "settings": { "max_results": 20 },\n' +
       "    },\n" +
       "  },\n" +
@@ -579,34 +599,129 @@ describe("Wave 4 Zed independent built-in platform (JSONC context_servers MCP & 
       expect(fs.statSync(settingsPath).mode & 0o777).toBe(0o644);
     }
 
-    // 2. P1-2: pause -> resume 无损保留 enabled/timeout/oauth/settings
-    const pausedResult = service.setServerPaused(server.id, true);
-    expect(pausedResult.affectedTargets[0]?.action).toBe("withdrawn");
-    const afterPause = readAllZedMcpEntries(
-      fs.readFileSync(settingsPath, "utf8"),
-    );
-    expect(afterPause["comment-guard"]).toBeUndefined();
+    // 2. 安全 P1 + P1-2: 两轮跨 SQLite 重开 pause -> resume，
+    //    暂停期间 SQLite 绑定表、脱敏返回体、CLI 工作区导出零 client_secret 明文，
+    //    仅密文落于 mcp_secrets，恢复后完整还原 4 项扩展字段并清理凭据条目
+    for (let round = 1; round <= 2; round += 1) {
+      const pausedResult = service.setServerPaused(server.id, true);
+      expect(pausedResult.affectedTargets[0]?.action).toBe("withdrawn");
+      const afterPause = readAllZedMcpEntries(
+        fs.readFileSync(settingsPath, "utf8"),
+      );
+      expect(afterPause["comment-guard"]).toBeUndefined();
 
-    const resumedResult = service.setServerPaused(server.id, false);
-    expect(resumedResult.affectedTargets[0]?.action).toBe("restored");
-    const afterResume = readAllZedMcpEntries(
-      fs.readFileSync(settingsPath, "utf8"),
-    );
-    expect(afterResume["comment-guard"]).toMatchObject({
-      command: "npx",
-      args: ["-y", "@acme/mcp"],
-      env: { MODE: "v1" },
-      enabled: false,
-      timeout: 45,
-      oauth: { client_id: "zed-oauth" },
-      settings: { max_results: 20 },
+      const redactedPayload = JSON.stringify(
+        redactMcpLibraryForTransport(service.readForTransport()),
+      );
+      expect(redactedPayload).not.toContain(oauthSecretSentinel);
+      expect(redactedPayload).not.toContain("pausedExtraFields");
+      expect(redactedPayload).not.toContain("pausedTargetExtras");
+
+      const bindingRowsJson = JSON.stringify(
+        database.all("SELECT * FROM mcp_binding_servers"),
+      );
+      expect(bindingRowsJson).not.toContain(oauthSecretSentinel);
+      expect(bindingRowsJson).not.toContain("pausedExtraFields");
+
+      const pausedSecretRows = database.all(
+        "SELECT ref, availability, ciphertext FROM mcp_secrets WHERE ref LIKE ?",
+        `${MCP_PAUSED_TARGET_EXTRAS_REF_PREFIX}%`,
+      ) as Array<{ ref: string; availability: string; ciphertext: string | null }>;
+      expect(pausedSecretRows).toHaveLength(1);
+      expect(pausedSecretRows[0]?.availability).toBe("available");
+      expect(JSON.stringify(pausedSecretRows)).not.toContain(
+        oauthSecretSentinel,
+      );
+
+      const cliBundle = await createCliWorkspaceBundle(
+        new PromptDB(database),
+        new FolderDB(database),
+        new SkillDB(database),
+        undefined,
+        database,
+      );
+      const cliBundleJson = JSON.stringify(cliBundle);
+      expect(cliBundleJson).not.toContain(oauthSecretSentinel);
+      expect(cliBundleJson).not.toContain("pausedExtraFields");
+      expect(cliBundleJson).not.toContain("pausedTargetExtras");
+
+      // 关闭并重开 SQLite 数据库，模拟进程重启后再执行 resume
+      closeDatabase();
+      database = initDatabase(dbPath);
+      service = new CoreMcpLibraryService({ database, masterKeyStore });
+
+      const resumedResult = service.setServerPaused(server.id, false);
+      expect(resumedResult.affectedTargets[0]?.action).toBe("restored");
+      const afterResume = readAllZedMcpEntries(
+        fs.readFileSync(settingsPath, "utf8"),
+      );
+      expect(afterResume["comment-guard"]).toMatchObject({
+        command: "npx",
+        args: ["-y", "@acme/mcp"],
+        env: { MODE: "v1" },
+        enabled: false,
+        timeout: 45,
+        oauth: {
+          client_id: "zed-oauth",
+          client_secret: oauthSecretSentinel,
+        },
+        settings: { max_results: 20 },
+      });
+
+      const remainingPausedSecrets = database.all(
+        "SELECT ref FROM mcp_secrets WHERE ref LIKE ?",
+        `${MCP_PAUSED_TARGET_EXTRAS_REF_PREFIX}%`,
+      );
+      expect(remainingPausedSecrets).toHaveLength(0);
+    }
+
+    // 2b. 暂停后删除服务应级联清理 mcp_secrets 中的暂停快照凭据
+    const disposable = service.createServer({
+      name: "disposable-zed",
+      transport: "stdio",
+      command: "node",
+      args: ["tmp.js"],
+      enabled: true,
     });
-    const bindingAfterResume = service
-      .read()
-      .bindings.find((item) => item.target === "zed");
+    const disposablePath = path.join(zedRoot, "disposable-settings.json");
+    fs.writeFileSync(
+      disposablePath,
+      JSON.stringify(
+        {
+          context_servers: {
+            "disposable-zed": {
+              command: "node",
+              args: ["tmp.js"],
+              oauth: { client_secret: oauthSecretSentinel },
+            },
+          },
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+    service.apply({
+      target: "zed",
+      scope: "global",
+      path: disposablePath,
+      serverIds: [disposable.id],
+      force: true,
+    });
+    service.setServerPaused(disposable.id, true);
     expect(
-      bindingAfterResume?.entryDigests?.[server.id]?.pausedExtraFields,
-    ).toBeUndefined();
+      database.all(
+        "SELECT ref FROM mcp_secrets WHERE ref LIKE ?",
+        `${MCP_PAUSED_TARGET_EXTRAS_REF_PREFIX}%`,
+      ),
+    ).toHaveLength(1);
+    service.deleteServer(disposable.id);
+    expect(
+      database.all(
+        "SELECT ref FROM mcp_secrets WHERE ref LIKE ?",
+        `${MCP_PAUSED_TARGET_EXTRAS_REF_PREFIX}%`,
+      ),
+    ).toHaveLength(0);
 
     // 3. P1-1: 0444 只读 MCP 目标拒写，原文件逐字节不变
     if (process.platform !== "win32") {

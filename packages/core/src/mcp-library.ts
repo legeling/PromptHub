@@ -108,8 +108,10 @@ import {
   type ProbeMcpHandshakeOptions,
 } from "./mcp-handshake";
 import {
-  collectRestoredPausedExtraFields,
+  consumeEncryptedPausedTargetExtras,
   executeInstallResolvedMcp,
+  loadEncryptedPausedTargetExtras,
+  persistEncryptedPausedTargetExtras,
   reconcilePausedServerTargets,
 } from "./mcp-pause";
 import {
@@ -849,12 +851,12 @@ export class CoreMcpLibraryService {
     const existingBinding = library.bindings.find(
       (item) => item.id === bindingId,
     );
+    const pausedExtras = loadEncryptedPausedTargetExtras(
+      this.canonicalOptions, target.target, bindingId, servers,
+    );
     const content = mergeTargetMcpContent(
-      target.target,
-      existingContent,
-      servers,
-      forceOverwriteNames,
-      collectRestoredPausedExtraFields(existingBinding, servers),
+      target.target, existingContent, servers, forceOverwriteNames,
+      pausedExtras.extraFieldsByServerName,
     );
 
     const now = nowMs();
@@ -911,6 +913,7 @@ export class CoreMcpLibraryService {
         ),
       persist: () => {
         this.write(nextLibrary);
+        consumeEncryptedPausedTargetExtras(this.canonicalOptions, pausedExtras.consumedRefs);
       },
     });
 
@@ -1478,13 +1481,11 @@ export class CoreMcpLibraryService {
         this.apply(target);
       },
       (binding, pausedExtraFields) => {
-        const baseDigest =
-          binding.entryDigests?.[current.id] ??
-          buildEntryDigest(binding.target, this.hydrateSelected(current), updatedAt);
-        mcpRecords(this.canonicalOptions).updateBindingEntryDigest(
+        persistEncryptedPausedTargetExtras(
+          this.canonicalOptions,
           binding.id,
           current.id,
-          { ...baseDigest, pausedExtraFields },
+          pausedExtraFields,
         );
       },
     );

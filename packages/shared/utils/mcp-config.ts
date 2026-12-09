@@ -16,6 +16,7 @@ import {
   redactMcpTomlConfigContent,
 } from "./mcp-config-redaction";
 import { normalizeMcpNativeOptions } from "./mcp-native-options";
+import { redactMcpBindingForTransport } from "./mcp-binding-redaction";
 import {
   parseMcpJsonConfigContent,
   validateMcpJsonTargetStructure,
@@ -686,7 +687,7 @@ export function redactMcpLibraryForTransport(
   return {
     ...library,
     servers: library.servers.map(redactMcpServerConfig),
-    bindings: library.bindings.map((binding) => ({ ...binding })),
+    bindings: library.bindings.map(redactMcpBindingForTransport),
   };
 }
 
