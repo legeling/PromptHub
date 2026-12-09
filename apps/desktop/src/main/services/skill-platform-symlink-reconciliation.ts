@@ -3,9 +3,11 @@ import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 
+import { getPlatformById } from "@prompthub/shared/constants/platforms";
 import type { Skill } from "@prompthub/shared/types";
 
 import { getErrorCode } from "./skill-installer-internal";
+import { copyMaterializedSkillDirectory } from "./skill-installer-repo";
 import {
   MAX_PLATFORM_ACTIVATION_RECORDS,
   parsePlatformActivationState,
@@ -19,6 +21,8 @@ type SkillIdentity = Pick<Skill, "id" | "name">;
 export interface ManagedSkillSymlinkPlatform {
   id: string;
   skillsDir: string;
+  /** 目标平台的 Skill 分发约束：`"copy-only"` 平台严禁重建软链，需将既有托管软链安全转为真实目录复制。 */
+  skillDistributionMode?: "default" | "copy-only";
 }
 
 export interface ReconcileManagedSkillSymlinksOptions {
@@ -136,12 +140,74 @@ async function replaceManagedSymlink(input: {
   }
 }
 
+/**
+ * 判断目标平台是否声明为 `copy-only`（如 TRAE IDE / TRAE IDE CN），绝不允许新建或保留托管软链接。
+ *
+ * @param platform - 待核验的平台对象
+ * @returns 是否为 `copy-only` 平台
+ * @throws {never} 本函数不主动抛出异常
+ */
+function isCopyOnlyPlatform(platform: ManagedSkillSymlinkPlatform): boolean {
+  if (platform.skillDistributionMode === "copy-only") {
+    return true;
+  }
+  if (platform.skillDistributionMode === "default") {
+    return false;
+  }
+  return getPlatformById(platform.id)?.skillDistributionMode === "copy-only";
+}
+
+/**
+ * 将 `copy-only` 平台下的历史托管软链接安全转换为真实目录复制：
+ * 先在同目录完成隔离暂存复制并复核软链未并发变更，再通过备份槽替换软链并在异常时回滚恢复原软链。
+ *
+ * @param input - 软链路径、期望目标、规范工作区路径及可选测试注入钩子
+ * @returns 无返回值
+ * @throws {Error} 当并发变更或文件系统替换失败时抛出异常并清理暂存目录
+ */
+async function materializeManagedSymlinkToCopy(input: {
+  linkPath: string;
+  storedTarget: string;
+  workspacePath: string;
+  injectBeforePublish?: (linkPath: string) => void;
+}): Promise<void> {
+  const suffix = `prompthub-rebind-${process.pid}-${randomUUID()}`;
+  const stagePath = `${input.linkPath}.${suffix}.stage`;
+  const backupPath = `${input.linkPath}.${suffix}.backup`;
+  let stageExists = false;
+  let backupExists = false;
+  try {
+    await copyMaterializedSkillDirectory(input.workspacePath, stagePath);
+    stageExists = true;
+    input.injectBeforePublish?.(input.linkPath);
+    if ((await fs.readlink(input.linkPath)) !== input.storedTarget) {
+      throw new Error("Managed Skill link changed during reconciliation");
+    }
+    await fs.rename(input.linkPath, backupPath);
+    backupExists = true;
+    await fs.rename(stagePath, input.linkPath);
+    stageExists = false;
+    await fs.rm(backupPath, { force: true });
+    backupExists = false;
+  } catch (error) {
+    if (backupExists) {
+      await fs.rename(backupPath, input.linkPath).catch(() => undefined);
+    }
+    throw error;
+  } finally {
+    if (stageExists) {
+      await fs.rm(stagePath, { recursive: true, force: true });
+    }
+  }
+}
+
 export async function reconcileManagedSkillSymlinks(
   options: ReconcileManagedSkillSymlinksOptions,
 ): Promise<ManagedSkillSymlinkReconciliationResult> {
   const result = emptyResult();
   const skillsById = new Map(options.skills.map((skill) => [skill.id, skill]));
   for (const platform of options.platforms) {
+    const copyOnly = isCopyOnlyPlatform(platform);
     const activations = await readBoundedActivationState(
       platform.skillsDir,
       options.openActivationFile ?? fs.open,
@@ -167,13 +233,59 @@ export async function reconcileManagedSkillSymlinks(
       }
       const storedTarget = await fs.readlink(linkPath).catch(() => null);
       const workspacePath = path.join(options.canonicalWorkspaceRoot, skill.id);
+      let resolvedTarget: string | null = null;
+      if (storedTarget) {
+        resolvedTarget = resolveStoredLinkTarget(linkPath, storedTarget);
+      }
       const isLegacyManagedTarget = Boolean(
-        storedTarget &&
-        isLegacyManagedRepoTarget(
-          options.managedSkillsRoot,
-          resolveStoredLinkTarget(linkPath, storedTarget),
-        ),
+        resolvedTarget &&
+        isLegacyManagedRepoTarget(options.managedSkillsRoot, resolvedTarget),
       );
+      if (copyOnly) {
+        const isManagedCanonicalLink = Boolean(
+          resolvedTarget && resolvedTarget === path.resolve(workspacePath),
+        );
+        const isManagedSourceLink = Boolean(
+          resolvedTarget &&
+          activation.sourcePath &&
+          resolvedTarget === path.resolve(activation.sourcePath),
+        );
+        const isManagedCopyOnlyLink =
+          isLegacyManagedTarget || isManagedCanonicalLink || isManagedSourceLink;
+        if (!isManagedCopyOnlyLink || !storedTarget) {
+          try {
+            await fs.stat(linkPath);
+            result.skipped += 1;
+          } catch (error) {
+            if (getErrorCode(error) === "ENOENT") {
+              result.skipped += 1;
+            } else {
+              result.failed += 1;
+            }
+          }
+          continue;
+        }
+        const safeWorkspace = await isSafeCanonicalWorkspace(
+          options.canonicalWorkspaceRoot,
+          workspacePath,
+        );
+        if (!safeWorkspace) {
+          result.skipped += 1;
+          continue;
+        }
+        try {
+          await materializeManagedSymlinkToCopy({
+            linkPath,
+            storedTarget,
+            workspacePath,
+            injectBeforePublish: options.injectBeforePublish,
+          });
+          result.rebound += 1;
+        } catch {
+          result.failed += 1;
+        }
+        continue;
+      }
       if (!isLegacyManagedTarget) {
         try {
           await fs.stat(linkPath);

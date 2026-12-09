@@ -52,6 +52,8 @@ export interface SkillPlatform {
   /** Verified macOS CFBundleIdentifier when macOS installation must be confirmed by its .app bundle. */
   macBundleId?: string;
   resolvedRootPath?: string;
+  /** 主进程或 CLI 解析得到的真实 MCP 配置文件绝对路径（与 `getMcpTargetPresets` 口径一致）。 */
+  resolvedMcpPath?: string;
   /** 主进程最近一次宿主机探测出的分层安装状态。 */
   detectedInstallState?: AgentInstallState;
   /** 主进程最近一次宿主机探测时根目录是否真实存在。 */

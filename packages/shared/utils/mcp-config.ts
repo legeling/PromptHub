@@ -11,9 +11,15 @@ import type {
   McpTargetKind,
   McpTransport,
 } from "../types/mcp";
-import { redactMcpTomlConfigContent } from "./mcp-config-redaction";
+import {
+  redactMcpReferenceMapValues,
+  redactMcpTomlConfigContent,
+} from "./mcp-config-redaction";
 import { normalizeMcpNativeOptions } from "./mcp-native-options";
-import { parseMcpJsonConfigContent } from "./mcp-jsonc";
+import {
+  parseMcpJsonConfigContent,
+  validateMcpJsonTargetStructure,
+} from "./mcp-jsonc";
 export { parseMcpJsonConfigContent } from "./mcp-jsonc";
 
 export class McpConfigError extends Error {
@@ -288,6 +294,29 @@ export function getMcpServersJsonKey(
 }
 
 type McpJsonEntries = Record<string, Record<string, unknown>>;
+
+/**
+ * 严格校验 JSON 目标配置文件结构，拒绝非对象根节点与非对象映射的服务器容器字段（fail-closed）。
+ *
+ * @param existing - 已解析的 JSON 配置值
+ * @param target - MCP 目标平台类型
+ * @returns 校验通过的顶层对象映射
+ * @throws {McpConfigError} 当根节点或目标服务器映射容器非普通对象时抛出 `INVALID_TARGET_CONFIG`
+ */
+export function assertValidMcpJsonTargetConfig(
+  existing: unknown,
+  target: McpTargetKind,
+): Record<string, unknown> {
+  const errorMessage = validateMcpJsonTargetStructure(
+    existing,
+    getMcpServersJsonKey(target),
+    target === "zcode" || target === "openclaw",
+  );
+  if (errorMessage) {
+    throw new McpConfigError("INVALID_TARGET_CONFIG", errorMessage);
+  }
+  return existing as Record<string, unknown>;
+}
 
 /**
  * Read a target's MCP entry map without flattening agent-specific nesting.
@@ -630,7 +659,12 @@ export function redactMcpServerConfig(
   return {
     ...server,
     env: redactMcpValueMap(server.env),
+    envRefs: redactMcpReferenceMapValues(server.envRefs, MCP_REDACTED_VALUE),
     headers: redactMcpValueMap(server.headers),
+    headerRefs: redactMcpReferenceMapValues(
+      server.headerRefs,
+      MCP_REDACTED_VALUE,
+    ),
     ...(server.oauth && {
       oauth: {
         ...server.oauth,
@@ -676,7 +710,9 @@ export function mergeMcpLibraryFromTransport(
       return {
         ...server,
         env: restoreMcpValueMap(existing?.env, server.env),
+        envRefs: restoreMcpValueMap(existing?.envRefs, server.envRefs),
         headers: restoreMcpValueMap(existing?.headers, server.headers),
+        headerRefs: restoreMcpValueMap(existing?.headerRefs, server.headerRefs),
         ...(server.oauth && {
           oauth: {
             ...server.oauth,
@@ -1164,6 +1200,7 @@ export function mergeMcpServersJson(
   target: McpTargetKind,
   servers: McpServerConfig[],
 ): Record<string, unknown> {
+  assertValidMcpJsonTargetConfig(existing, target);
   const existingServers = {
     ...(getMcpJsonServerEntries(existing, target) ?? {}),
   };
@@ -1185,15 +1222,14 @@ export function removeMcpServersFromJson(
   target: McpTargetKind,
   serverNames: string[],
 ): Record<string, unknown> {
-  const entries = getMcpJsonServerEntries(existing, target);
+  const validRoot = assertValidMcpJsonTargetConfig(existing, target);
+  const entries = getMcpJsonServerEntries(validRoot, target);
   if (!entries) {
-    return existing && typeof existing === "object" && !Array.isArray(existing)
-      ? { ...(existing as Record<string, unknown>) }
-      : {};
+    return { ...validRoot };
   }
   const names = new Set(serverNames);
   return setMcpJsonServerEntries(
-    existing,
+    validRoot,
     target,
     Object.fromEntries(
       Object.entries(entries).filter(([name]) => !names.has(name)),

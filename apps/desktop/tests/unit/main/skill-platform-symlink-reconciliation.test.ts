@@ -302,6 +302,101 @@ describe("managed Skill symlink reconciliation", () => {
         .filter((entry) => entry.includes("prompthub-rebind")),
     ).toEqual([]);
   });
+
+  it("converts legacy and canonical managed symlinks into real directory copies for copy-only platforms", async () => {
+    const legacyFixture = createFixture();
+    writeActivations(legacyFixture.platformSkillsDir);
+    const { linkPath: legacyLink } = createLegacyLink(
+      legacyFixture.platformSkillsDir,
+      legacyFixture.managedSkillsRoot,
+    );
+
+    await expect(
+      reconcileManagedSkillSymlinks({
+        managedSkillsRoot: legacyFixture.managedSkillsRoot,
+        canonicalWorkspaceRoot: legacyFixture.canonicalWorkspaceRoot,
+        skills: [skill],
+        platforms: [
+          {
+            id: "trae-cn",
+            skillsDir: legacyFixture.platformSkillsDir,
+            skillDistributionMode: "copy-only",
+          },
+        ],
+      }),
+    ).resolves.toMatchObject({ inspected: 1, rebound: 1, healthy: 0, failed: 0 });
+    expect(fs.lstatSync(legacyLink).isSymbolicLink()).toBe(false);
+    expect(fs.lstatSync(legacyLink).isDirectory()).toBe(true);
+    expect(fs.readFileSync(path.join(legacyLink, "SKILL.md"), "utf8")).toBe(
+      "# Design system\n",
+    );
+
+    // Subsequent run is idempotent and never reports a symlink as healthy.
+    await expect(
+      reconcileManagedSkillSymlinks({
+        managedSkillsRoot: legacyFixture.managedSkillsRoot,
+        canonicalWorkspaceRoot: legacyFixture.canonicalWorkspaceRoot,
+        skills: [skill],
+        platforms: [
+          {
+            id: "trae-cn",
+            skillsDir: legacyFixture.platformSkillsDir,
+            skillDistributionMode: "copy-only",
+          },
+        ],
+      }),
+    ).resolves.toMatchObject({ inspected: 1, rebound: 0, healthy: 0, skipped: 1, failed: 0 });
+
+    // Even a healthy canonical symlink on a copy-only platform is converted to a real copy.
+    const canonicalFixture = createFixture();
+    writeActivations(canonicalFixture.platformSkillsDir);
+    const canonicalLink = path.join(canonicalFixture.platformSkillsDir, skill.name);
+    fs.symlinkSync(canonicalFixture.workspace, canonicalLink, "dir");
+
+    await expect(
+      reconcileManagedSkillSymlinks({
+        managedSkillsRoot: canonicalFixture.managedSkillsRoot,
+        canonicalWorkspaceRoot: canonicalFixture.canonicalWorkspaceRoot,
+        skills: [skill],
+        platforms: [
+          {
+            id: "trae",
+            skillsDir: canonicalFixture.platformSkillsDir,
+          },
+        ],
+      }),
+    ).resolves.toMatchObject({ inspected: 1, rebound: 1, healthy: 0, failed: 0 });
+    expect(fs.lstatSync(canonicalLink).isSymbolicLink()).toBe(false);
+    expect(fs.lstatSync(canonicalLink).isDirectory()).toBe(true);
+    expect(fs.readFileSync(path.join(canonicalLink, "SKILL.md"), "utf8")).toBe(
+      "# Design system\n",
+    );
+  });
+
+  it("never marks an external symlink healthy or recreates symlinks on copy-only platforms", async () => {
+    const fixture = createFixture();
+    writeActivations(fixture.platformSkillsDir);
+    const externalDir = path.join(fixture.root, "external-dir");
+    fs.mkdirSync(externalDir);
+    const linkPath = path.join(fixture.platformSkillsDir, skill.name);
+    fs.symlinkSync(externalDir, linkPath, "dir");
+
+    await expect(
+      reconcileManagedSkillSymlinks({
+        managedSkillsRoot: fixture.managedSkillsRoot,
+        canonicalWorkspaceRoot: fixture.canonicalWorkspaceRoot,
+        skills: [skill],
+        platforms: [
+          {
+            id: "trae-cn",
+            skillsDir: fixture.platformSkillsDir,
+            skillDistributionMode: "copy-only",
+          },
+        ],
+      }),
+    ).resolves.toMatchObject({ inspected: 1, rebound: 0, healthy: 0, skipped: 1, failed: 0 });
+    expect(fs.readlinkSync(linkPath)).toBe(externalDir);
+  });
 });
 
 describe("managed Skill symlink startup", () => {

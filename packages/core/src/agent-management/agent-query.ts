@@ -96,6 +96,41 @@ function resolveAgentDetectionRecord(
 }
 
 /**
+ * 解析 Agent 概览展示的 MCP 配置文件路径，优先遵循用户覆盖项，其次采用主进程/CLI
+ * 统一解析并下发的 `resolvedMcpPath`（如 TRAE `APPDATA`/`XDG_CONFIG_HOME` 与 CodeBuddy 多路径发现结果），
+ * 最后回退到基于根目录拼接的相对路径。
+ *
+ * @param platform - 平台定义对象
+ * @param root - 平台根目录
+ * @param override - 内置 Agent 覆盖配置
+ * @param osKey - 目标操作系统键
+ * @returns 解析后的 MCP 配置文件路径或 `undefined`
+ * @throws {never} 本函数不主动抛出异常
+ */
+function resolveAgentMcpPath(
+  platform: SkillPlatform,
+  root: string,
+  override: BuiltinAgentOverrideConfig,
+  osKey: SkillPlatformOsKey,
+): string | undefined {
+  if (override.mcpRelativePath?.trim()) {
+    return joinPath(root, override.mcpRelativePath);
+  }
+  const overrideRoot = override.rootPath?.trim();
+  const resolvedMcp = platform.resolvedMcpPath?.trim();
+  if (
+    resolvedMcp &&
+    (!overrideRoot || overrideRoot === platform.resolvedRootPath?.trim())
+  ) {
+    return resolvedMcp;
+  }
+  return joinPath(
+    root,
+    getPlatformMcpRelativePath(platform, Boolean(overrideRoot), osKey),
+  );
+}
+
+/**
  * 解析 Agent 的 Skills 绝对/展示路径；当 `plugin-harness` 已声明真实 `skillsRelativePath`
  *（如 DeepSeek Harness 的 `$DSH_HOME/skills`）时同样返回完整路径。
  *
@@ -337,15 +372,7 @@ export function buildManagedAgents({
             root,
             skills: resolveAgentSkillsPath(platform, root, skillsRelativePath),
             profiles: joinPath(root, platform.harnessProfilesRelativePath),
-            mcp: joinPath(
-              root,
-              override.mcpRelativePath ||
-                getPlatformMcpRelativePath(
-                  platform,
-                  Boolean(override.rootPath?.trim()),
-                  osKey,
-                ),
-            ),
+            mcp: resolveAgentMcpPath(platform, root, override, osKey),
             plugins: joinPath(
               root,
               override.pluginsRelativePath || platform.pluginsRelativePath,

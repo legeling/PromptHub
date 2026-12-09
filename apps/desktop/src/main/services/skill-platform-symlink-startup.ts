@@ -35,6 +35,7 @@ function createDefaultDependencies(): ManagedSkillSymlinkStartupDependencies {
       getSupportedPlatforms().map((platform) => ({
         id: platform.id,
         skillsDir: getPlatformSkillsDir(platform),
+        skillDistributionMode: platform.skillDistributionMode,
       })),
     reconcile: reconcileManagedSkillSymlinks,
     info: (message) => console.info(message),

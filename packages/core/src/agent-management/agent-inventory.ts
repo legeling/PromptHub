@@ -7,6 +7,10 @@ import type {
   SkillPlatformOsKey,
 } from "@prompthub/shared/constants/platforms";
 import { getPlatformMcpRelativePath } from "@prompthub/shared/constants/platforms";
+import {
+  discoverCodebuddyMcpConfigPath,
+  resolveTraeMcpConfigPath,
+} from "../mcp-trae-jsonc";
 import { isPlatformRootConfigured } from "../platform-paths";
 import type {
   AgentPlatformDetectionRecord,
@@ -166,19 +170,46 @@ export async function buildCliManagedAgentInventory(
         ? undefined
         : settings.builtinAgentOverrides[platform.id];
       const root = await resolveAgentPlatformRoot(platform, override, options);
+      const targetPlatform = options.platform ?? process.platform;
+      const environment = options.environment ?? process.env;
+      const homeDir =
+        environment.HOME || environment.USERPROFILE || os.homedir();
+      const rootConfigured = isPlatformRootConfigured(platform, root, {
+        rootOverride: override?.rootPath,
+        environment,
+        targetPlatform,
+        homeDir,
+      });
+      const platformOsKey = osKey(targetPlatform);
+      let resolvedMcpPath: string | undefined;
+      if (!override?.mcpRelativePath?.trim()) {
+        if (platform.id === "codebuddy") {
+          resolvedMcpPath = discoverCodebuddyMcpConfigPath(
+            root,
+            homeDir,
+            environment,
+            rootConfigured,
+          );
+        } else if (
+          (platform.id === "trae" || platform.id === "trae-cn") &&
+          !rootConfigured
+        ) {
+          resolvedMcpPath = resolveTraeMcpConfigPath(
+            platform.id,
+            homeDir,
+            targetPlatform,
+            environment,
+          );
+        }
+      }
       return {
         ...platform,
         resolvedRootPath: root,
+        resolvedMcpPath,
         mcpRelativePath: getPlatformMcpRelativePath(
           platform,
-          isPlatformRootConfigured(platform, root, {
-            rootOverride: override?.rootPath,
-            environment: options.environment,
-            targetPlatform: options.platform,
-            homeDir:
-              options.environment?.HOME || options.environment?.USERPROFILE,
-          }),
-          osKey(options.platform ?? process.platform),
+          rootConfigured,
+          platformOsKey,
         ),
         isConfigured:
           platform.isCustom ||
@@ -208,16 +239,21 @@ export async function buildCliManagedAgentInventory(
   const effectiveOverrides = Object.fromEntries(
     resolved
       .filter((entry) => !entry.isCustom)
-      .map((entry) => [
-        entry.id,
-        {
-          ...settings.builtinAgentOverrides[entry.id],
-          rootPath: entry.root,
-          mcpRelativePath:
-            settings.builtinAgentOverrides[entry.id]?.mcpRelativePath ||
-            entry.mcpRelativePath,
-        },
-      ]),
+      .map((entry) => {
+        const userOverride = settings.builtinAgentOverrides[entry.id];
+        let mcpRelativePath = userOverride?.mcpRelativePath;
+        if (!mcpRelativePath && !entry.resolvedMcpPath) {
+          mcpRelativePath = entry.mcpRelativePath;
+        }
+        return [
+          entry.id,
+          {
+            ...userOverride,
+            rootPath: entry.root,
+            mcpRelativePath,
+          },
+        ];
+      }),
   );
   const customEnabled = new Map(
     settings.customAgents.map((agent) => [agent.id, agent.enabled !== false]),

@@ -6,6 +6,55 @@ export function parseMcpJsonConfigContent(content: string): unknown {
   return JSON.parse(stripJsoncSyntax(trimmed));
 }
 
+/**
+ * 校验已解析的 JSON 配置结构，返回不合规时的中文错误信息；合规时返回 `null`。
+ *
+ * @param existing - 已解析的 JSON 值
+ * @param serversKey - 目标平台顶层服务器映射键名
+ * @param nestedUnderMcp - 是否嵌套于 `mcp.servers`（如 `zcode` / `openclaw`）
+ * @returns 错误消息或 `null`
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function validateMcpJsonTargetStructure(
+  existing: unknown,
+  serversKey: string,
+  nestedUnderMcp: boolean,
+): string | null {
+  if (!existing || typeof existing !== "object" || Array.isArray(existing)) {
+    return "MCP JSON 配置文件根节点必须为 JSON 对象";
+  }
+  const root = existing as Record<string, unknown>;
+  if (nestedUnderMcp) {
+    if (root.mcp !== undefined) {
+      if (
+        !root.mcp ||
+        typeof root.mcp !== "object" ||
+        Array.isArray(root.mcp)
+      ) {
+        return "MCP JSON 配置文件的 mcp 字段必须为对象";
+      }
+      const mcpContainer = root.mcp as Record<string, unknown>;
+      if (
+        mcpContainer.servers !== undefined &&
+        (!mcpContainer.servers ||
+          typeof mcpContainer.servers !== "object" ||
+          Array.isArray(mcpContainer.servers))
+      ) {
+        return "MCP JSON 配置文件的 mcp.servers 必须为对象映射";
+      }
+    }
+    return null;
+  }
+  const entries = root[serversKey];
+  if (
+    entries !== undefined &&
+    (!entries || typeof entries !== "object" || Array.isArray(entries))
+  ) {
+    return `MCP JSON 配置文件的 ${serversKey} 必须为对象映射`;
+  }
+  return null;
+}
+
 function stripJsoncSyntax(content: string): string {
   return stripTrailingJsonCommas(stripJsonComments(content));
 }

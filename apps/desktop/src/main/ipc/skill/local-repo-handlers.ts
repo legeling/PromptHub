@@ -585,6 +585,7 @@ export function registerSkillLocalRepoHandlers({ db }: SkillIPCContext): void {
       options?: {
         ifExists?: "overwrite" | "skip" | "error";
         mode?: "copy" | "symlink";
+        platformId?: string;
       },
     ) => {
       if (typeof localPath !== "string" || localPath.trim() === "") {
@@ -609,7 +610,9 @@ export function registerSkillLocalRepoHandlers({ db }: SkillIPCContext): void {
           !["overwrite", "skip", "error", undefined].includes(
             options.ifExists,
           ) ||
-          !["copy", "symlink", undefined].includes(options.mode))
+          !["copy", "symlink", undefined].includes(options.mode) ||
+          (options.platformId !== undefined &&
+            typeof options.platformId !== "string"))
       ) {
         throw new Error(
           "skill:copyRepoByPathToDirectory options.ifExists must be overwrite, skip, or error; options.mode must be copy or symlink",

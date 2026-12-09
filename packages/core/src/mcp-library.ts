@@ -45,6 +45,7 @@ import {
   type McpTargetStatusEntry,
 } from "@prompthub/shared/types/mcp";
 import {
+  assertValidMcpJsonTargetConfig,
   computeMcpTargetEntryDigest,
   getMcpJsonServerEntries,
   installMcpTemplate,
@@ -311,10 +312,10 @@ function readTargetEntryObject(
   if (isTomlMcpTarget(target)) {
     return readCodexTomlEntryObject(content, serverName);
   }
-  const raw = parseMcpJsonConfigContent(content);
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    return null;
-  }
+  const raw = assertValidMcpJsonTargetConfig(
+    parseMcpJsonConfigContent(content),
+    target,
+  );
   const targetEntries = getMcpJsonServerEntries(raw, target);
   if (!targetEntries) {
     return null;

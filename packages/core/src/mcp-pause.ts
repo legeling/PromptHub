@@ -14,26 +14,12 @@ import {
   probeMcpHandshake,
   type ProbeMcpHandshakeOptions,
 } from "./mcp-handshake";
+import { redactMcpServerConfig } from "@prompthub/shared/utils/mcp-config";
 import {
-  listMcpServerNamesInJson,
-  listMcpServerNamesInToml,
-  parseMcpJsonConfigContent,
-  redactMcpServerConfig,
-  removeCodexMcpTomlServers,
-  removeMcpServersFromJson,
-} from "@prompthub/shared/utils/mcp-config";
+  listTargetMcpServerNames,
+  removeTargetMcpServers,
+} from "./mcp-target-format";
 import { commitMcpTargetProjection } from "./mcp-target-projection";
-
-/**
- * 判断目标 Agent 配置格式是否为 TOML（Codex / Grok / custom-toml）。
- *
- * @param {McpTargetKind} target 目标平台类型
- * @returns {boolean} 为 TOML 目标返回 true
- * @throws {Error} 本函数不主动抛出异常
- */
-function isTomlMcpTarget(target: McpTargetKind): boolean {
-  return target === "codex" || target === "custom-toml" || target === "grok";
-}
 
 /**
  * 在保留数据库绑定记录与全部环境变量的前提下，仅从单个目标 Agent 配置文件中安全撤回指定 MCP 条目。
@@ -59,16 +45,10 @@ export function withdrawPausedServerFromTarget(
 
   try {
     const existingContent = fs.readFileSync(binding.path, "utf8");
-    const isToml = isTomlMcpTarget(binding.target);
-    let existingNames: string[];
-    if (isToml) {
-      existingNames = listMcpServerNamesInToml(existingContent);
-    } else {
-      existingNames = listMcpServerNamesInJson(
-        parseMcpJsonConfigContent(existingContent),
-        binding.target,
-      );
-    }
+    const existingNames = listTargetMcpServerNames(
+      binding.target,
+      existingContent,
+    );
 
     if (!existingNames.includes(serverName)) {
       return {
@@ -80,17 +60,11 @@ export function withdrawPausedServerFromTarget(
       };
     }
 
-    let nextContent: string;
-    if (isToml) {
-      nextContent = removeCodexMcpTomlServers(existingContent, [serverName]);
-    } else {
-      const updatedJson = removeMcpServersFromJson(
-        parseMcpJsonConfigContent(existingContent),
-        binding.target,
-        [serverName],
-      );
-      nextContent = `${JSON.stringify(updatedJson, null, 2)}\n`;
-    }
+    const nextContent = removeTargetMcpServers(
+      binding.target,
+      existingContent,
+      [serverName],
+    );
 
     commitMcpTargetProjection({
       filePath: binding.path,
@@ -101,15 +75,10 @@ export function withdrawPausedServerFromTarget(
         if (written !== nextContent) {
           throw new Error("撤回写入字节校验不一致");
         }
-        let remainingNames: string[];
-        if (isToml) {
-          remainingNames = listMcpServerNamesInToml(written);
-        } else {
-          remainingNames = listMcpServerNamesInJson(
-            parseMcpJsonConfigContent(written),
-            binding.target,
-          );
-        }
+        const remainingNames = listTargetMcpServerNames(
+          binding.target,
+          written,
+        );
         if (remainingNames.includes(serverName)) {
           throw new Error(`撤回校验失败，目标配置仍残留 ${serverName}`);
         }

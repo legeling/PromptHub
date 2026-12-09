@@ -28,6 +28,14 @@ import {
   MAX_SKILL_PACKAGE_FILES,
 } from "@prompthub/shared/constants/skill-package";
 import {
+  resolveProjectSkillDistributionMode,
+  type ProjectSkillDistributionFallback,
+} from "./trae-codebuddy-platform-helpers";
+export {
+  resolveProjectSkillDistributionMode,
+  type ProjectSkillDistributionFallback,
+} from "./trae-codebuddy-platform-helpers";
+import {
   computeStableTextHash,
   shouldIgnoreSkillDirectoryEntry,
 } from "@prompthub/shared/utils/skill-identity";
@@ -48,6 +56,10 @@ export interface CopyRepoByPathToDirectoryOptions {
   ifExists?: "overwrite" | "skip" | "error";
   mode?: "copy" | "symlink";
   manageGitExclude?: boolean;
+  /** 可选目标平台 ID（如 `"trae"` / `"trae-cn"`），用于识别 `copy-only` 分发约束。 */
+  platformId?: string;
+  /** 当 `copy-only` 平台强制将软链请求回退为复制模式时触发回调。 */
+  onFallback?: (info: ProjectSkillDistributionFallback) => void;
 }
 
 // ==================== Constants ====================
@@ -654,7 +666,23 @@ export async function copyRepoByPathToDirectory(
     await fs.rm(targetDir, { recursive: true, force: true });
   }
 
-  if (options.mode === "symlink") {
+  const resolvedMode = resolveProjectSkillDistributionMode(
+    resolvedTargetRootDir,
+    options.mode,
+    options.platformId,
+  );
+  if (resolvedMode.fallbackReason) {
+    console.warn(
+      `Symlink project distribution unsupported for "${skillName}" at "${resolvedTargetRootDir}"; falling back to copy mode (fallbackReason: ${resolvedMode.fallbackReason}).`,
+    );
+    options.onFallback?.({
+      requestedMode: "symlink",
+      effectiveMode: "copy",
+      fallbackReason: resolvedMode.fallbackReason,
+    });
+  }
+
+  if (resolvedMode.effectiveMode === "symlink") {
     await fs.symlink(canonicalSourceDir, targetDir, "dir");
     if (options.manageGitExclude !== false) {
       await ensureGitExcludeForTargetPath(targetDir);

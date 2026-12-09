@@ -5,23 +5,21 @@ import {
   applyEdits,
   modify,
   parse as parseJsonc,
-  parseTree,
-  type Edit,
   type FormattingOptions,
-  type Node as JsonNode,
   type ParseError,
 } from "jsonc-parser";
 import type { McpServerConfig, McpTargetKind } from "@prompthub/shared/types/mcp";
-import {
-  MCP_REDACTED_VALUE,
-  McpConfigError,
-} from "@prompthub/shared/utils/mcp-config";
+import { McpConfigError } from "@prompthub/shared/utils/mcp-config";
 
+import { removeSingleTraeServerFromJsonc } from "./mcp-trae-jsonc-remove";
 import {
-  isPureMcpEnvReference,
-  isSensitiveYamlCredentialKey,
-  redactSecretStringValue,
-} from "./mcp-yaml-redact";
+  redactSensitiveTraeArgs,
+  redactSensitiveTraeUrl,
+  redactTraeMcpJsoncContent,
+} from "./mcp-trae-redact";
+import { redactSecretStringValue } from "./mcp-yaml-redact";
+
+export { redactTraeMcpJsoncContent };
 
 const TRAE_MCP_ROOT_KEY = "mcpServers";
 const JSONC_FORMATTING_OPTIONS: FormattingOptions = {
@@ -86,11 +84,13 @@ export function resolveTraeMcpConfigPath(
 /**
  * 按 CodeBuddy Code 官方多路径优先级（`.mcp.json` → `mcp.json` → `~/.codebuddy.json`
  * 或 `$CODEBUDDY_CONFIG_DIR/.codebuddy.json`）发现现有用户级 MCP 配置文件；
- * 全部不存在时默认回落 `<codebuddyRootDir>/.mcp.json`，保证存量配置不迁移丢失。
+ * 当用户显式配置了自定义根目录（`rootConfigured === true`）时，`.codebuddy.json` 仅在
+ * `codebuddyRootDir` 内查找，绝不回落或串写 `homeDir/.codebuddy.json`。
  *
  * @param codebuddyRootDir - CodeBuddy 根目录绝对路径
  * @param homeDir - 用户主目录
  * @param environment - 环境变量映射
+ * @param rootConfigured - 是否已通过覆盖项或环境变量显式配置根目录
  * @returns 命中的 MCP 配置文件绝对路径
  * @throws {never} 本函数不主动抛出异常
  */
@@ -98,15 +98,20 @@ export function discoverCodebuddyMcpConfigPath(
   codebuddyRootDir: string,
   homeDir: string,
   environment: NodeJS.ProcessEnv = process.env,
+  rootConfigured = false,
 ): string {
-  const configuredDir = environment.CODEBUDDY_CONFIG_DIR?.trim();
   let sidecarBase = homeDir;
-  if (configuredDir && !configuredDir.includes("\0")) {
-    const expanded = configuredDir
-      .replace(/^~/, homeDir)
-      .replace(/%USERPROFILE%/gi, homeDir);
-    if (path.isAbsolute(expanded)) {
-      sidecarBase = expanded;
+  if (rootConfigured) {
+    sidecarBase = codebuddyRootDir;
+  } else {
+    const configuredDir = environment.CODEBUDDY_CONFIG_DIR?.trim();
+    if (configuredDir && !configuredDir.includes("\0")) {
+      const expanded = configuredDir
+        .replace(/^~/, homeDir)
+        .replace(/%USERPROFILE%/gi, homeDir);
+      if (path.isAbsolute(expanded)) {
+        sidecarBase = expanded;
+      }
     }
   }
   const candidates = [
@@ -123,7 +128,7 @@ export function discoverCodebuddyMcpConfigPath(
 }
 
 /**
- * 严格解析 TRAE JSONC 配置文件（允许注释与尾逗号，坏语法或非法结构 fail-closed 抛错）。
+ * 严格解析 TRAE JSONC 配置文件（允许注释与尾逗号，坏语法、非对象根或非法 `mcpServers` 含 `null` 均 fail-closed 抛错）。
  *
  * @param content - 原始 JSONC 文本
  * @returns 顶层配置对象
@@ -154,8 +159,7 @@ function parseTraeJsoncDocument(content: string): Record<string, unknown> {
   const servers = record[TRAE_MCP_ROOT_KEY];
   if (
     servers !== undefined &&
-    servers !== null &&
-    (typeof servers !== "object" || Array.isArray(servers))
+    (servers === null || typeof servers !== "object" || Array.isArray(servers))
   ) {
     throw new McpConfigError(
       "INVALID_TARGET_CONFIG",
@@ -191,17 +195,21 @@ function buildTraeStringMap(
 
 /**
  * 将标准化 `McpServerConfig` 映射为 TRAE 原生 `mcpServers.<name>` 对象
- *（不含 `type`/`transport`，仅由 `command`/`url` 决定传输方式，拒绝 `sse`）。
+ *（不含 `type`/`transport`，仅由 `command`/`url` 决定传输方式，拒绝空服务名与 `sse`）。
+ * 脱敏预览模式下同时对 URL 明文凭据特征与 `args` 中敏感 flag 值执行一致脱敏。
  *
  * @param server - 标准化后的 MCP 服务配置
  * @param redactValues - 是否对明文与混合字面量凭据脱敏
  * @returns TRAE 原生 MCP 条目对象
- * @throws {McpConfigError} 当传输协议为不支持的 `sse` 时抛出 `UNSUPPORTED_TRANSPORT`
+ * @throws {McpConfigError} 当服务名为空时抛出 `INVALID_SERVER`；当传输协议为 `sse` 时抛出 `UNSUPPORTED_TRANSPORT`
  */
 export function toTraeMcpEntryObject(
   server: McpServerConfig,
   redactValues = false,
 ): Record<string, unknown> {
+  if (typeof server.name !== "string" || server.name.trim().length === 0) {
+    throw new McpConfigError("INVALID_SERVER", "TRAE MCP 服务名称不能为空");
+  }
   if (server.transport === "sse") {
     throw new McpConfigError(
       "UNSUPPORTED_TRANSPORT",
@@ -214,7 +222,11 @@ export function toTraeMcpEntryObject(
       entry.command = server.command;
     }
     if (server.args && server.args.length > 0) {
-      entry.args = [...server.args];
+      if (redactValues) {
+        entry.args = redactSensitiveTraeArgs(server.args);
+      } else {
+        entry.args = [...server.args];
+      }
     }
     if (server.cwd) {
       entry.cwd = server.cwd;
@@ -225,7 +237,11 @@ export function toTraeMcpEntryObject(
     }
   } else {
     if (server.url) {
-      entry.url = server.url;
+      if (redactValues) {
+        entry.url = redactSensitiveTraeUrl(server.url);
+      } else {
+        entry.url = server.url;
+      }
     }
     const headersMap = buildTraeStringMap(
       server.headers,
@@ -302,7 +318,7 @@ export function readTraeMcpEntryObject(
  * @param existingContent - 现有 JSONC 文本
  * @param servers - 待写入 MCP 服务列表
  * @returns 合并后的 JSONC 文本
- * @throws {McpConfigError} 当原有 JSONC 损坏或存在不支持的 `sse` 服务时抛出异常
+ * @throws {McpConfigError} 当原有 JSONC 损坏、服务名为空或存在不支持的 `sse` 服务时抛出异常
  */
 export function mergeTraeMcpJsonc(
   existingContent: string,
@@ -327,12 +343,12 @@ export function mergeTraeMcpJsonc(
 }
 
 /**
- * 使用 `jsonc-parser` 从 TRAE `mcp.json` 中精准移除指定服务名，
- * 完整保留原文件注释、尾逗号、其他顶层字段与其余 MCP 条目。
+ * 基于 JSONC AST 从 TRAE `mcp.json` 中精准移除指定服务名，
+ * 完整保留原文件注释、其他顶层字段与其余 MCP 条目，并在返回前强制执行二次解析校验。
  *
  * @param existingContent - 现有 JSONC 文本
  * @param serverNames - 待移除服务名数组
- * @returns 更新后的 JSONC 文本
+ * @returns 更新后的合法 JSONC 文本
  * @throws {McpConfigError} 当原有 JSONC 损坏或 `mcpServers` 非对象映射时抛出异常
  */
 export function removeTraeMcpJsoncServers(
@@ -345,11 +361,9 @@ export function removeTraeMcpJsoncServers(
   }
   let text = existingContent;
   for (const serverName of serverNames) {
-    const edits = modify(text, [TRAE_MCP_ROOT_KEY, serverName], undefined, {
-      formattingOptions: JSONC_FORMATTING_OPTIONS,
-    });
-    text = applyEdits(text, edits);
+    text = removeSingleTraeServerFromJsonc(text, serverName);
   }
+  parseTraeJsoncDocument(text);
   if (!text.endsWith("\n")) {
     return `${text}\n`;
   }
@@ -357,11 +371,11 @@ export function removeTraeMcpJsoncServers(
 }
 
 /**
- * 生成 TRAE `mcp.json` 脱敏预览文本（纯 `${VAR}` 保留，其余明文与混合值统一打码）。
+ * 生成 TRAE `mcp.json` 脱敏预览文本（纯 `${VAR}` 保留，其余明文、混合值、URL 凭据与敏感 args flag 统一打码）。
  *
  * @param servers - 待预览服务列表
  * @returns 脱敏 JSON 预览文本
- * @throws {McpConfigError} 当服务使用不支持的 `sse` 协议时抛出异常
+ * @throws {McpConfigError} 当服务名为空或使用不支持的 `sse` 协议时抛出异常
  */
 export function buildTraeMcpPreview(servers: McpServerConfig[]): string {
   const mcpServers: Record<string, unknown> = {};
@@ -369,80 +383,4 @@ export function buildTraeMcpPreview(servers: McpServerConfig[]): string {
     mcpServers[server.name] = toTraeMcpEntryObject(server, true);
   }
   return `${JSON.stringify({ [TRAE_MCP_ROOT_KEY]: mcpServers }, null, 2)}\n`;
-}
-
-/**
- * 递归收集 JSONC AST 中需要脱敏的敏感字符串值编辑点（覆盖 `env`/`headers` 与旁项凭据键）。
- *
- * @param node - JSONC AST 节点
- * @param insideSecretMap - 当前是否处于 `env`/`headers` 映射下
- * @param edits - 待收集的替换编辑列表
- * @returns 无返回值
- * @throws {never} 本函数不主动抛出异常
- */
-function collectJsoncRedactionEdits(
-  node: JsonNode,
-  insideSecretMap: boolean,
-  edits: Edit[],
-): void {
-  if (node.type === "property" && node.children && node.children.length === 2) {
-    const [keyNode, valueNode] = node.children;
-    const keyName = String(keyNode.value ?? "");
-    if (
-      (keyName === "env" || keyName === "headers") &&
-      valueNode.type === "object"
-    ) {
-      collectJsoncRedactionEdits(valueNode, true, edits);
-      return;
-    }
-    if (
-      valueNode.type === "string" &&
-      typeof valueNode.value === "string" &&
-      (insideSecretMap || isSensitiveYamlCredentialKey(keyName)) &&
-      !isPureMcpEnvReference(valueNode.value)
-    ) {
-      edits.push({
-        offset: valueNode.offset,
-        length: valueNode.length,
-        content: JSON.stringify(MCP_REDACTED_VALUE),
-      });
-      return;
-    }
-    collectJsoncRedactionEdits(valueNode, false, edits);
-    return;
-  }
-  for (const child of node.children ?? []) {
-    collectJsoncRedactionEdits(child, insideSecretMap, edits);
-  }
-}
-
-/**
- * 对 TRAE JSONC 文本执行脱敏并保留原有注释与排版；语法损坏时返回安全占位串。
- *
- * @param content - 原始 JSONC 文本
- * @returns 脱敏后的 JSONC 文本
- * @throws {never} 解析失败时返回安全占位字符串
- */
-export function redactTraeMcpJsoncContent(content: string): string {
-  if (content.trim().length === 0) {
-    return content;
-  }
-  try {
-    const errors: ParseError[] = [];
-    const tree = parseTree(content, errors, {
-      allowTrailingComma: true,
-      disallowComments: false,
-    });
-    if (errors.length > 0 || !tree) {
-      return "[MCP content redacted]";
-    }
-    const edits: Edit[] = [];
-    collectJsoncRedactionEdits(tree, false, edits);
-    if (edits.length === 0) {
-      return content;
-    }
-    return applyEdits(content, edits);
-  } catch {
-    return "[MCP content redacted]";
-  }
 }

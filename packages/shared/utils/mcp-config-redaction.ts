@@ -3,6 +3,35 @@ type McpTomlRedactionOptions = {
   isReference: (value: string) => boolean;
 };
 
+const PURE_MCP_ENV_REFERENCE_PATTERN = /^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/;
+
+/**
+ * 对 `envRefs`/`headerRefs` 执行严格脱敏：仅放行纯 `${VAR}` 占位引用，
+ * 混合引用与明文字面量统一替换为脱敏占位串，防止序列化回传泄露。
+ *
+ * @param value - 原始引用映射表
+ * @param redactedValue - 脱敏占位值
+ * @returns 脱敏后的引用映射表或 `undefined`
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function redactMcpReferenceMapValues(
+  value: Record<string, string> | undefined,
+  redactedValue: string,
+): Record<string, string> | undefined {
+  if (!value || Object.keys(value).length === 0) {
+    return undefined;
+  }
+  const redacted: Record<string, string> = {};
+  for (const [key, entryValue] of Object.entries(value)) {
+    if (PURE_MCP_ENV_REFERENCE_PATTERN.test(entryValue.trim())) {
+      redacted[key] = entryValue;
+    } else {
+      redacted[key] = redactedValue;
+    }
+  }
+  return redacted;
+}
+
 /** Redact literal values in TOML inline maps while retaining references. */
 export function redactMcpTomlConfigContent(
   content: string,

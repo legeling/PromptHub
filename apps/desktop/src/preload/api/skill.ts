@@ -378,6 +378,7 @@ export const skillApi = {
     options?: {
       ifExists?: "overwrite" | "skip" | "error";
       mode?: "copy" | "symlink";
+      platformId?: string;
     },
   ) =>
     ipcRenderer.invoke(

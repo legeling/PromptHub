@@ -31,7 +31,6 @@ export const traeAgentDefinition = {
       linux: "../.config/Trae/User/mcp.json",
     },
     configuredRootMcpRelativePath: "User/mcp.json",
-    configFiles: ["settings.json", "mcp.json"],
   },
   capabilities: {
     providerModel: {

@@ -13,7 +13,9 @@ import type {
   McpTargetKind,
 } from "@prompthub/shared/types/mcp";
 import {
+  assertValidMcpJsonTargetConfig,
   getMcpJsonServerEntries,
+  McpConfigError,
   normalizeMcpServerDraft,
   parseMcpJsonConfigContent,
 } from "@prompthub/shared/utils/mcp-config";
@@ -27,8 +29,16 @@ function importServerEntry(
   now: number,
   target?: McpTargetKind,
 ): McpServerConfig | null {
+  if (name.trim().length === 0) return null;
   if (!entry || typeof entry !== "object" || Array.isArray(entry)) return null;
   const record = entry as Record<string, unknown>;
+  if (
+    target &&
+    isTraeMcpTarget(target) &&
+    (record.type === "sse" || record.transport === "sse")
+  ) {
+    return null;
+  }
   const commandParts = Array.isArray(record.command)
     ? record.command.filter((item): item is string => typeof item === "string")
     : [];
@@ -180,7 +190,25 @@ function parseJsonImportServers(
   content: string,
   now: number,
 ): McpServerConfig[] {
-  const raw = parseMcpJsonConfigContent(content) as Record<string, unknown>;
+  const parsed: unknown = parseMcpJsonConfigContent(content);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new McpConfigError(
+      "INVALID_TARGET_CONFIG",
+      "MCP JSON 配置文件根节点必须为 JSON 对象",
+    );
+  }
+  const raw = parsed as Record<string, unknown>;
+  if (
+    raw.mcpServers !== undefined &&
+    (!raw.mcpServers ||
+      typeof raw.mcpServers !== "object" ||
+      Array.isArray(raw.mcpServers))
+  ) {
+    throw new McpConfigError(
+      "INVALID_TARGET_CONFIG",
+      "MCP JSON 配置文件的 mcpServers 必须为对象映射",
+    );
+  }
   const asObjectRecord = (
     value: unknown,
   ): Record<string, unknown> | undefined =>
@@ -282,10 +310,11 @@ export function readMcpTargetServers(
         source: { type: "import", id: target, label: filePath },
       }));
   }
-  const source = getMcpJsonServerEntries(
+  const parsed = assertValidMcpJsonTargetConfig(
     parseMcpJsonConfigContent(content),
     target,
   );
+  const source = getMcpJsonServerEntries(parsed, target);
   if (!source) return [];
   return Object.entries(source)
     .map(([name, entry]) => importServerEntry(name, entry, now, target))

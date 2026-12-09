@@ -2,15 +2,14 @@ import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
 import {
-  isPlatformRootConfigured,
-  resolveTraeMcpConfigPath,
-} from "@prompthub/core";
-import {
   SKILL_PLATFORMS,
-  getPlatformMcpRelativePath,
   type SkillPlatform,
 } from "@prompthub/shared/constants/platforms";
 import type { AgentPlatformDetectionRecord } from "@prompthub/shared/types";
+import {
+  detectNonDarwinTraeInstall,
+  enrichBuiltinPlatformPaths,
+} from "./trae-codebuddy-platform-helpers";
 import {
   defaultParseBinaryPlistBundleId,
   extractDetectedPlatformIds,
@@ -234,21 +233,24 @@ export async function getPlatformStatus(
 export function getSupportedPlatforms(): SkillPlatform[] {
   const configuredBuiltinIds = new Set(getConfiguredBuiltinAgentPlatformIds());
   const builtinPlatforms = SKILL_PLATFORMS.map((platform) => {
-    const configured = configuredBuiltinIds.has(platform.id)
-      ? { ...platform, isConfigured: true }
-      : platform;
-    if (platform.id !== "claude") return configured;
-    const root = getPlatformRootDir(platform);
-    return {
-      ...configured,
-      resolvedRootPath: root,
-      mcpRelativePath: getPlatformMcpRelativePath(
-        platform,
-        isPlatformRootConfigured(platform, root, {
-          rootOverride: getBuiltinAgentOverride(platform.id)?.rootPath,
-        }),
-      ),
-    };
+    let basePlatform = platform;
+    if (configuredBuiltinIds.has(platform.id)) {
+      basePlatform = { ...platform, isConfigured: true };
+    }
+    const needsEnrichment =
+      platform.id === "claude" ||
+      platform.id === "codebuddy" ||
+      platform.id === "trae" ||
+      platform.id === "trae-cn";
+    if (!needsEnrichment) {
+      return basePlatform;
+    }
+    const root = getPlatformRootDir(basePlatform);
+    return enrichBuiltinPlatformPaths(
+      basePlatform,
+      root,
+      getBuiltinAgentOverride(platform.id)?.rootPath,
+    );
   });
 
   return [...builtinPlatforms, ...getCustomAgentPlatforms()];
@@ -373,22 +375,12 @@ export async function detectInstalledPlatformStates(
       }
       let state: AgentPlatformDetectionRecord["installState"] = "not-installed";
       if (platform.id === "trae" || platform.id === "trae-cn") {
-        const launchCandidates = (platform.launchPaths?.[osKey] ?? []).map(
-          (candidate) =>
-            candidate
-              .replace(/^~/, os.homedir())
-              .replace(
-                /%LOCALAPPDATA%/gi,
-                process.env.LOCALAPPDATA ||
-                  path.join(os.homedir(), "AppData", "Local"),
-              ),
+        const nonDarwinExists = await detectNonDarwinTraeInstall(
+          platform,
+          activePlatform,
+          osKey,
+          inspectOpts,
         );
-        const userDataDir = path.dirname(
-          resolveTraeMcpConfigPath(platform.id, os.homedir(), activePlatform),
-        );
-        const nonDarwinExists = (
-          await Promise.all([...launchCandidates, userDataDir].map(pathExists))
-        ).some(Boolean);
         if (nonDarwinExists) {
           state = "installed";
         }

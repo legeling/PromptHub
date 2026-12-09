@@ -102,7 +102,12 @@ export function getMcpTargetPresets(
     } else if (id === "deepseek-harness") {
       targetPath = discoverDshMcpConfigPath(root);
     } else if (id === "codebuddy") {
-      targetPath = discoverCodebuddyMcpConfigPath(root, homeDir, environment);
+      targetPath = discoverCodebuddyMcpConfigPath(
+        root,
+        homeDir,
+        environment,
+        rootConfigured,
+      );
     } else if ((id === "trae" || id === "trae-cn") && !rootConfigured) {
       targetPath = resolveTraeMcpConfigPath(
         id,

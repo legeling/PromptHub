@@ -1,5 +1,6 @@
 import type { McpServerConfig, McpTargetKind } from "@prompthub/shared/types/mcp";
 import {
+  assertValidMcpJsonTargetConfig,
   buildMcpConfigPreview,
   getMcpTargetEntryObject,
   listMcpServerNamesInJson,
@@ -82,10 +83,11 @@ export function listTargetMcpServerNames(
   if (isTomlMcpTarget(target)) {
     return listMcpServerNamesInToml(existingContent);
   }
-  return listMcpServerNamesInJson(
+  const parsed = assertValidMcpJsonTargetConfig(
     parseMcpJsonConfigContent(existingContent),
     target,
   );
+  return listMcpServerNamesInJson(parsed, target);
 }
 
 /**
@@ -194,12 +196,12 @@ export function mergeTargetMcpContent(
     }
     return mergeMcpToml(base, target, servers);
   }
+  const parsed = assertValidMcpJsonTargetConfig(
+    parseMcpJsonConfigContent(existingContent),
+    target,
+  );
   return `${JSON.stringify(
-    mergeMcpServersJson(
-      parseMcpJsonConfigContent(existingContent),
-      target,
-      servers,
-    ),
+    mergeMcpServersJson(parsed, target, servers),
     null,
     2,
   )}\n`;
@@ -231,12 +233,12 @@ export function removeTargetMcpServers(
   if (isTomlMcpTarget(target)) {
     return removeCodexMcpTomlServers(existingContent, serverNames);
   }
+  const parsed = assertValidMcpJsonTargetConfig(
+    parseMcpJsonConfigContent(existingContent),
+    target,
+  );
   return `${JSON.stringify(
-    removeMcpServersFromJson(
-      parseMcpJsonConfigContent(existingContent),
-      target,
-      serverNames,
-    ),
+    removeMcpServersFromJson(parsed, target, serverNames),
     null,
     2,
   )}\n`;
