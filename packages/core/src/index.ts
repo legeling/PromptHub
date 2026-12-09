@@ -18,6 +18,7 @@ export * from "./rules-rewrite";
 export * from "./mcp-library";
 export * from "./mcp-dsh-yaml";
 export * from "./mcp-hermes-yaml";
+export * from "./mcp-trae-jsonc";
 export * from "./mcp-address-resolver";
 export * from "./mcp-handshake";
 export * from "./mcp-pause";

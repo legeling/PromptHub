@@ -7,6 +7,7 @@ import path from "path";
 import {
   getPlatformById,
   getPlatformMcpRelativePath,
+  type SkillPlatformOsKey,
 } from "@prompthub/shared/constants/platforms";
 import type { BuiltinAgentOverrideConfig } from "@prompthub/shared/types";
 import {
@@ -14,6 +15,10 @@ import {
   isPlatformRootConfigured,
 } from "./platform-paths";
 import { discoverDshMcpConfigPath } from "./mcp-dsh-yaml-render";
+import {
+  discoverCodebuddyMcpConfigPath,
+  resolveTraeMcpConfigPath,
+} from "./mcp-trae-jsonc";
 import type { McpTargetPreset } from "@prompthub/shared/types/mcp";
 
 export type { McpTargetPreset } from "@prompthub/shared/types/mcp";
@@ -46,10 +51,26 @@ const PRIMARY_TARGET_IDS = [
   "windsurf",
   "kiro",
   "cline",
+  "trae",
+  "trae-cn",
   "workbuddy",
   "workbuddy-ai",
   "codebuddy",
 ] as const;
+
+/**
+ * 将 Node 平台标识映射为 `SkillPlatformOsKey`。
+ *
+ * @param targetPlatform - 目标操作系统
+ * @returns 规范化 OS 键
+ * @throws {never} 本函数不主动抛出异常
+ */
+function toPlatformOsKey(targetPlatform: NodeJS.Platform): SkillPlatformOsKey {
+  if (targetPlatform === "darwin" || targetPlatform === "win32") {
+    return targetPlatform;
+  }
+  return "linux";
+}
 
 export function getMcpTargetPresets(
   homeDir = os.homedir(),
@@ -68,20 +89,32 @@ export function getMcpTargetPresets(
       homeDir,
       override?.rootPath,
     );
+    const osKey = toPlatformOsKey(targetPlatform);
+    const rootConfigured = isPlatformRootConfigured(platform, root, {
+      rootOverride: override?.rootPath,
+      environment,
+      homeDir,
+      targetPlatform,
+    });
     let targetPath: string;
     if (override?.mcpRelativePath) {
       targetPath = path.join(root, override.mcpRelativePath);
     } else if (id === "deepseek-harness") {
       targetPath = discoverDshMcpConfigPath(root);
+    } else if (id === "codebuddy") {
+      targetPath = discoverCodebuddyMcpConfigPath(root, homeDir, environment);
+    } else if ((id === "trae" || id === "trae-cn") && !rootConfigured) {
+      targetPath = resolveTraeMcpConfigPath(
+        id,
+        homeDir,
+        targetPlatform,
+        environment,
+      );
     } else {
       const relativePath = getPlatformMcpRelativePath(
         platform,
-        isPlatformRootConfigured(platform, root, {
-          rootOverride: override?.rootPath,
-          environment,
-          homeDir,
-          targetPlatform,
-        }),
+        rootConfigured,
+        osKey,
       );
       if (!relativePath) {
         throw new Error(`Missing MCP configuration path: ${id}`);

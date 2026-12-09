@@ -343,6 +343,7 @@ export function buildManagedAgents({
                 getPlatformMcpRelativePath(
                   platform,
                   Boolean(override.rootPath?.trim()),
+                  osKey,
                 ),
             ),
             plugins: joinPath(

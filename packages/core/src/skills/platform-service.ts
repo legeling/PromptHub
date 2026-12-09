@@ -575,6 +575,9 @@ export function createSkillPlatformService(
     };
 
     try {
+      if (platform.skillDistributionMode === "copy-only") {
+        return fallbackInstall("platform-requires-copy");
+      }
       if (isCherryStudioPlatform(platform.id)) {
         await installCherryStudioSkill(platform, skillName, canonicalDir, {
           mode: "symlink",

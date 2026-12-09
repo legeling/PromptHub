@@ -98,15 +98,24 @@ export function normalizeLegacySkillPathToRootTemplate(
 export function getPlatformMcpRelativePath(
   platformOrId: SkillPlatform | string | undefined,
   configuredRoot = false,
+  osKey?: SkillPlatformOsKey,
 ): string | undefined {
-  const platform =
-    typeof platformOrId === "string"
-      ? getPlatformById(platformOrId)
-      : platformOrId;
-
-  return configuredRoot && platform?.configuredRootMcpRelativePath
-    ? platform.configuredRootMcpRelativePath
-    : platform?.mcpRelativePath;
+  let platform: SkillPlatform | undefined;
+  if (typeof platformOrId === "string") {
+    platform = getPlatformById(platformOrId);
+  } else {
+    platform = platformOrId;
+  }
+  if (!platform) {
+    return undefined;
+  }
+  if (configuredRoot && platform.configuredRootMcpRelativePath) {
+    return platform.configuredRootMcpRelativePath;
+  }
+  if (osKey && platform.mcpRelativePathByOs?.[osKey]) {
+    return platform.mcpRelativePathByOs[osKey];
+  }
+  return platform.mcpRelativePath;
 }
 
 export function getPlatformPluginsRelativePath(

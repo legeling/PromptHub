@@ -1,10 +1,16 @@
 import type { AgentPlatformDefinition } from "@prompthub/shared/types/agent-platform";
 
+/**
+ * CodeBuddy Code 内置平台定义。
+ * 支持通过 `CODEBUDDY_CONFIG_DIR` 覆盖配置目录与 `codebuddy` CLI 探测；
+ * 用户级 MCP 按 `.mcp.json` → `mcp.json` → `~/.codebuddy.json` 顺序发现，避免存量配置迁移丢失。
+ */
 export const codebuddyAgentDefinition = {
   platform: {
     id: "codebuddy",
     name: "CodeBuddy",
     icon: "Code",
+    rootEnvironmentVariable: "CODEBUDDY_CONFIG_DIR",
     rootDir: {
       darwin: "~/.codebuddy",
       win32: "%USERPROFILE%\\.codebuddy",
@@ -16,6 +22,11 @@ export const codebuddyAgentDefinition = {
     mcpRelativePath: ".mcp.json",
     globalRuleFile: "CODEBUDDY.md",
     configFiles: ["settings.json", ".mcp.json", "CODEBUDDY.md"],
+    cli: {
+      executableCandidates: ["codebuddy"],
+      versionArgs: ["--version"],
+      evidence: "official-codebuddy-cli",
+    },
   },
   capabilities: {
     providerModel: {

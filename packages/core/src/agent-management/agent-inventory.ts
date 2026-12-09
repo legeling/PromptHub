@@ -178,6 +178,7 @@ export async function buildCliManagedAgentInventory(
             homeDir:
               options.environment?.HOME || options.environment?.USERPROFILE,
           }),
+          osKey(options.platform ?? process.platform),
         ),
         isConfigured:
           platform.isCustom ||

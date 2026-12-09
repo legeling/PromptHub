@@ -31,6 +31,16 @@ import {
   removeHermesMcpYamlServers,
   toHermesMcpEntryObject,
 } from "./mcp-hermes-yaml";
+import {
+  buildTraeMcpPreview,
+  isTraeMcpTarget,
+  listMcpServerNamesInTraeJsonc,
+  mergeTraeMcpJsonc,
+  readTraeMcpEntryObject,
+  redactTraeMcpJsoncContent,
+  removeTraeMcpJsoncServers,
+  toTraeMcpEntryObject,
+} from "./mcp-trae-jsonc";
 
 /**
  * 判断目标是否使用 TOML 格式（`codex` / `custom-toml` / `grok`）。
@@ -66,6 +76,9 @@ export function listTargetMcpServerNames(
   if (isHermesMcpTarget(target)) {
     return listMcpServerNamesInHermesYaml(existingContent);
   }
+  if (isTraeMcpTarget(target)) {
+    return listMcpServerNamesInTraeJsonc(existingContent);
+  }
   if (isTomlMcpTarget(target)) {
     return listMcpServerNamesInToml(existingContent);
   }
@@ -93,6 +106,9 @@ export function getTargetMcpEntryObject(
   if (isHermesMcpTarget(target)) {
     return toHermesMcpEntryObject(server, false);
   }
+  if (isTraeMcpTarget(target)) {
+    return toTraeMcpEntryObject(server, false);
+  }
   return getMcpTargetEntryObject(target, server);
 }
 
@@ -116,6 +132,9 @@ export function readYamlTargetMcpEntryObject(
   if (isHermesMcpTarget(target)) {
     return readHermesMcpEntryObject(content, serverName);
   }
+  if (isTraeMcpTarget(target)) {
+    return readTraeMcpEntryObject(content, serverName);
+  }
   return undefined;
 }
 
@@ -136,6 +155,9 @@ export function buildTargetMcpPreview(
   }
   if (isHermesMcpTarget(target)) {
     return buildHermesMcpPreview(servers);
+  }
+  if (isTraeMcpTarget(target)) {
+    return buildTraeMcpPreview(servers);
   }
   return buildMcpConfigPreview(target, servers);
 }
@@ -161,6 +183,9 @@ export function mergeTargetMcpContent(
   }
   if (isHermesMcpTarget(target)) {
     return mergeHermesMcpYaml(existingContent, servers);
+  }
+  if (isTraeMcpTarget(target)) {
+    return mergeTraeMcpJsonc(existingContent, servers);
   }
   if (isTomlMcpTarget(target)) {
     let base = existingContent;
@@ -200,6 +225,9 @@ export function removeTargetMcpServers(
   if (isHermesMcpTarget(target)) {
     return removeHermesMcpYamlServers(existingContent, serverNames);
   }
+  if (isTraeMcpTarget(target)) {
+    return removeTraeMcpJsoncServers(existingContent, serverNames);
+  }
   if (isTomlMcpTarget(target)) {
     return removeCodexMcpTomlServers(existingContent, serverNames);
   }
@@ -231,6 +259,9 @@ export function redactTargetMcpContent(
   }
   if (isHermesMcpTarget(target)) {
     return redactHermesMcpYamlContent(content);
+  }
+  if (isTraeMcpTarget(target)) {
+    return redactTraeMcpJsoncContent(content);
   }
   return redactMcpConfigContent(target, content);
 }

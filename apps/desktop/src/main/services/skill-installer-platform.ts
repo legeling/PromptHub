@@ -1,7 +1,10 @@
 import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
-import { isPlatformRootConfigured } from "@prompthub/core";
+import {
+  isPlatformRootConfigured,
+  resolveTraeMcpConfigPath,
+} from "@prompthub/core";
 import {
   SKILL_PLATFORMS,
   getPlatformMcpRelativePath,
@@ -369,7 +372,27 @@ export async function detectInstalledPlatformStates(
         continue;
       }
       let state: AgentPlatformDetectionRecord["installState"] = "not-installed";
-      if (inspection.isSubstantive) {
+      if (platform.id === "trae" || platform.id === "trae-cn") {
+        const launchCandidates = (platform.launchPaths?.[osKey] ?? []).map(
+          (candidate) =>
+            candidate
+              .replace(/^~/, os.homedir())
+              .replace(
+                /%LOCALAPPDATA%/gi,
+                process.env.LOCALAPPDATA ||
+                  path.join(os.homedir(), "AppData", "Local"),
+              ),
+        );
+        const userDataDir = path.dirname(
+          resolveTraeMcpConfigPath(platform.id, os.homedir(), activePlatform),
+        );
+        const nonDarwinExists = (
+          await Promise.all([...launchCandidates, userDataDir].map(pathExists))
+        ).some(Boolean);
+        if (nonDarwinExists) {
+          state = "installed";
+        }
+      } else if (inspection.isSubstantive) {
         state = "installed";
       }
       states[platform.id] = buildDetectionRecord(platform.id, state, inspection.existsAsDirectory);
@@ -425,6 +448,13 @@ export async function detectInstalledPlatformStates(
     let state: AgentPlatformDetectionRecord["installState"] = "not-installed";
     if (inspection.isSubstantive) {
       state = "installed";
+    } else if (platform.id === "codebuddy") {
+      for (const candidate of platform.cli?.executableCandidates || []) {
+        if (await resolveExecutable(candidate)) {
+          state = "cli-only";
+          break;
+        }
+      }
     }
     states[platform.id] = buildDetectionRecord(platform.id, state, inspection.existsAsDirectory);
   }

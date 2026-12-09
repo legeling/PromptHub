@@ -19,6 +19,7 @@ import {
 } from "@prompthub/shared/utils/mcp-config";
 import { isDshMcpTarget, readAllDshMcpEntries } from "./mcp-dsh-yaml";
 import { isHermesMcpTarget, readAllHermesMcpEntries } from "./mcp-hermes-yaml";
+import { isTraeMcpTarget, readAllTraeMcpEntries } from "./mcp-trae-jsonc";
 
 function importServerEntry(
   name: string,
@@ -260,12 +261,18 @@ export function readMcpTargetServers(
   if (target === "codex" || target === "custom-toml" || target === "grok") {
     return parseCodexTomlServers(content, now);
   }
-  if (isDshMcpTarget(target) || isHermesMcpTarget(target)) {
+  if (
+    isDshMcpTarget(target) ||
+    isHermesMcpTarget(target) ||
+    isTraeMcpTarget(target)
+  ) {
     let entries: Record<string, Record<string, unknown>>;
     if (isDshMcpTarget(target)) {
       entries = readAllDshMcpEntries(content);
-    } else {
+    } else if (isHermesMcpTarget(target)) {
       entries = readAllHermesMcpEntries(content);
+    } else {
+      entries = readAllTraeMcpEntries(content);
     }
     return Object.entries(entries)
       .map(([name, entry]) => importServerEntry(name, entry, now, target))

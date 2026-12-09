@@ -355,6 +355,7 @@ describe("Agent platform capability inventory", () => {
     expect(diagnosticIds).toEqual([
       "antigravity-cli",
       "claude",
+      "codebuddy",
       "codex",
       "deepseek-harness",
       "kimi",

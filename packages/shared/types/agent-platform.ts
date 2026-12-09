@@ -57,9 +57,13 @@ export interface SkillPlatform {
   /** 主进程最近一次宿主机探测时根目录是否真实存在。 */
   rootDirExists?: boolean;
   skillsRelativePath: string;
+  /** Skill 分发策略约束：当目标运行时不跟随符号链接（如 TRAE Rust `libai_agent`）时强制使用 `"copy-only"`。 */
+  skillDistributionMode?: "default" | "copy-only";
   assetModel?: "directory" | "plugin-harness";
   harnessProfilesRelativePath?: string;
   mcpRelativePath?: string;
+  /** 按操作系统区分的 MCP 相对路径（当用户级 MCP 位于各系统应用配置目录而非 `rootDir` 内时使用）。 */
+  mcpRelativePathByOs?: Partial<Record<SkillPlatformOsKey, string>>;
   /** Native MCP location when the user configuration root is explicitly set. */
   configuredRootMcpRelativePath?: string;
   pluginsRelativePath?: string;
