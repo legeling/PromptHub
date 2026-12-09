@@ -26,6 +26,7 @@ import {
   cutYamlFrontmatter,
   DEFAULT_CURSOR_MDC_FRONTMATTER,
   formatCursorMdcRuleContent,
+  readCursorMdcRuleTarget,
 } from "../src/rules-cursor-mdc";
 import { createRulesWorkspaceService } from "../src/rules-workspace";
 
@@ -79,7 +80,7 @@ describe("Cursor global .mdc rule & frontmatter contract (BACKLOG-14 Wave 3A-1)"
     });
   });
 
-  it("parses and formats YAML frontmatter accurately without double-wrapping or truncating markdown rules", () => {
+  it("parses and formats YAML frontmatter accurately without double-wrapping, misclassifying markdown HR, or corrupting BOM/CRLF", () => {
     const cases: Array<{ input: string; frontmatter: string; body: string }> = [
       { input: "", frontmatter: "", body: "" },
       { input: "Use tabs.\n", frontmatter: "", body: "Use tabs.\n" },
@@ -94,9 +95,26 @@ describe("Cursor global .mdc rule & frontmatter contract (BACKLOG-14 Wave 3A-1)"
         body: "body\n",
       },
       {
-        input: "---\n---\nbody\n",
-        frontmatter: "---\n---\n",
+        input:
+          "---\ndescription: Multi glob\nglobs:\n  - src/**/*.ts\n  - packages/**/*.ts\nalwaysApply: false\n---\nbody\n",
+        frontmatter:
+          "---\ndescription: Multi glob\nglobs:\n  - src/**/*.ts\n  - packages/**/*.ts\nalwaysApply: false\n---\n",
         body: "body\n",
+      },
+      {
+        input: "---\n---\nbody\n",
+        frontmatter: "",
+        body: "---\n---\nbody\n",
+      },
+      {
+        input: "---\n# Markdown Heading\nFollow strict rules.\n---\nMore body\n",
+        frontmatter: "",
+        body: "---\n# Markdown Heading\nFollow strict rules.\n---\nMore body\n",
+      },
+      {
+        input: "---\nnote: ok\nPlain markdown sentence without colon\n---\nbody\n",
+        frontmatter: "",
+        body: "---\nnote: ok\nPlain markdown sentence without colon\n---\nbody\n",
       },
       {
         input: "---\na: 1\n---",
@@ -131,24 +149,42 @@ describe("Cursor global .mdc rule & frontmatter contract (BACKLOG-14 Wave 3A-1)"
       true,
     );
 
-    // 已自带 frontmatter 原样保留，绝不重复套娃
+    // 以普通 Markdown 水平线开头的纯正文不会被误判为 YAML frontmatter，正常补齐默认 frontmatter
+    const markdownWithHr = "---\n# Section\nUse strict mode.\n---\nDetails\n";
+    expect(formatCursorMdcRuleContent(markdownWithHr)).toBe(
+      `${DEFAULT_CURSOR_MDC_FRONTMATTER}${markdownWithHr}`,
+    );
+
+    // 已自带有效 frontmatter 原样保留，绝不重复套娃
     const customFrontDoc =
       "---\ndescription: Custom Cursor globs\nglobs: src/**/*.ts\nalwaysApply: false\n---\n# Custom body\n";
     expect(formatCursorMdcRuleContent(customFrontDoc)).toBe(customFrontDoc);
     expect(customFrontDoc.match(/^---$/gmu)?.length).toBe(2);
 
-    // 目标文件已含用户自定义 frontmatter，保存纯正文时保留用户 frontmatter
-    const preserved = formatCursorMdcRuleContent(
-      "# Updated body\n",
-      customFrontDoc,
+    // 外部非默认自定义 frontmatter 与纯正文托管副本必须判为不同步（P1 ①）
+    expect(areCursorMdcContentsSynced("# Custom body\n", customFrontDoc)).toBe(
+      false,
     );
-    expect(preserved).toBe(
-      "---\ndescription: Custom Cursor globs\nglobs: src/**/*.ts\nalwaysApply: false\n---\n# Updated body\n",
+    expect(areCursorMdcContentsSynced(customFrontDoc, customFrontDoc)).toBe(
+      true,
     );
-    expect(areCursorMdcContentsSynced("# Updated body\n", preserved)).toBe(true);
+
+    // UTF-8 BOM 与 CRLF 行尾完整保留，BOM 始终位于绝对偏移 0 且不混入中间（P2 ②）
+    const bomCrlfPlain = "\uFEFF# Windows Rule\r\nLine 2\r\n";
+    const formattedBomCrlf = formatCursorMdcRuleContent(bomCrlfPlain);
+    expect(formattedBomCrlf.startsWith("\uFEFF---\r\n")).toBe(true);
+    expect(formattedBomCrlf.indexOf("\uFEFF")).toBe(0);
+    expect(formattedBomCrlf.lastIndexOf("\uFEFF")).toBe(0);
+    expect(formattedBomCrlf.replace(/\r\n/gu, "")).not.toContain("\n");
+    expect(formattedBomCrlf).toBe(
+      "\uFEFF---\r\ndescription: Shared Cursor rules managed by PromptHub\r\nalwaysApply: true\r\n---\r\n# Windows Rule\r\nLine 2\r\n",
+    );
+    expect(areCursorMdcContentsSynced(bomCrlfPlain, formattedBomCrlf)).toBe(
+      true,
+    );
   });
 
-  it("manages ~/.cursor/rules/prompthub.mdc end-to-end without touching sibling user .mdc files", async () => {
+  it("discovers missing cursor-global when sibling .mdc exists, detects custom frontmatter out-of-sync, preserves it across backup restore, and rejects HOME project conflict", async () => {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "ph-cursor-rule-"));
     tempRoots.push(tempDir);
 
@@ -178,7 +214,47 @@ describe("Cursor global .mdc rule & frontmatter contract (BACKLOG-14 Wave 3A-1)"
       },
     });
 
-    // 1. 首次创建写入纯正文：自动补齐 alwaysApply: true frontmatter
+    // 0. 将 HOME 目录选为 Cursor 项目规则时，在尚未物化 cursor-global 前即拦截同路径冲突（P1 ②）
+    await expect(
+      service.createProjectRule({
+        id: "home-cursor",
+        kind: "cursor",
+        name: "Home",
+        rootPath: fakeHome,
+      }),
+    ).rejects.toThrow(/conflicts with global rule "cursor-global"/i);
+
+    // 1. 仅有用户自建 my-own-rule.mdc 尚无 prompthub.mdc 时，scan 返回缺失 cursor-global 描述符以便首次一键新建（P1 ③）
+    const initialScan = await service.scanRuleDescriptors();
+    const missingCursorEntry = initialScan.find(
+      (entry) => entry.id === "cursor-global",
+    );
+    expect(missingCursorEntry).toMatchObject({
+      id: "cursor-global",
+      platformId: "cursor",
+      name: "prompthub.mdc",
+      targetPath,
+      exists: false,
+      syncStatus: "target-missing",
+    });
+    expect(fs.existsSync(targetPath)).toBe(false);
+    expect(fs.readFileSync(siblingRulePath, "utf8")).toBe(siblingContent);
+
+    // 2. 首次创建写入纯正文（含 BOM + CRLF 验证）：自动补齐 alwaysApply: true frontmatter 且保留 BOM 在偏移 0
+    const savedBomCrlf = await service.saveRuleContent(
+      "cursor-global",
+      "\uFEFF# Use TypeScript strict mode\r\nLine 2\r\n",
+    );
+    expect(savedBomCrlf.syncStatus).toBe("synced");
+    const rawBytes = fs.readFileSync(targetPath);
+    expect(Array.from(rawBytes.subarray(0, 3))).toEqual([0xef, 0xbb, 0xbf]);
+    const readBack = readCursorMdcRuleTarget(targetPath);
+    expect(readBack.exists).toBe(true);
+    expect(readBack.invalid).toBe(false);
+    expect(readBack.content?.startsWith("\uFEFF---\r\n")).toBe(true);
+    expect(readBack.content?.lastIndexOf("\uFEFF")).toBe(0);
+
+    // 3. 保存标准 LF 纯正文后为 synced，且同目录用户自建 .mdc 零改动
     const savedPlain = await service.saveRuleContent(
       "cursor-global",
       "# Use TypeScript strict mode\n",
@@ -191,58 +267,85 @@ describe("Cursor global .mdc rule & frontmatter contract (BACKLOG-14 Wave 3A-1)"
     );
     expect(fs.readFileSync(siblingRulePath, "utf8")).toBe(siblingContent);
 
-    // 2. scanRuleDescriptors 正确发现 cursor-global 且为 synced
-    const listed = await service.scanRuleDescriptors();
-    const cursorEntry = listed.find((entry) => entry.id === "cursor-global");
-    expect(cursorEntry).toMatchObject({
-      id: "cursor-global",
-      platformId: "cursor",
-      name: "prompthub.mdc",
-      targetPath,
-      exists: true,
-      syncStatus: "synced",
+    // 4. 外部手工将磁盘改写为 alwaysApply: false + globs，必须判为 out-of-sync（P1 ①）
+    const userCustomFrontDoc =
+      "---\ndescription: My team rule\nglobs: packages/**/*.ts\nalwaysApply: false\n---\n# Use TypeScript strict mode\n";
+    fs.writeFileSync(targetPath, userCustomFrontDoc, "utf8");
+    const afterExternalFrontEdit = await service.readRuleContent("cursor-global");
+    expect(afterExternalFrontEdit.syncStatus).toBe("out-of-sync");
+    expect(afterExternalFrontEdit.targetContent).toBe(userCustomFrontDoc);
+
+    // 5. 导入外部完整自定义 frontmatter 入库后变为 synced，并经跨目录备份恢复重部署仍保留 alwaysApply: false（P1 ①）
+    const adopted = await service.resolveRuleConflict(
+      "cursor-global",
+      "use-target",
+    );
+    expect(adopted.syncStatus).toBe("synced");
+    expect(adopted.content).toBe(userCustomFrontDoc);
+
+    const backupRecords = await service.exportRuleBackupRecords();
+    const cursorBackup = backupRecords.find(
+      (record) => record.id === "cursor-global",
+    );
+    expect(cursorBackup?.content).toBe(userCustomFrontDoc);
+
+    const restoreTempDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), "ph-cursor-restore-"),
+    );
+    tempRoots.push(restoreTempDir);
+    const restoredHome = path.join(restoreTempDir, "home");
+    const restoredTargetPath = path.join(
+      restoredHome,
+      ".cursor",
+      "rules",
+      "prompthub.mdc",
+    );
+    const restoreDbPath = path.join(restoreTempDir, "data", "prompthub.db");
+    fs.mkdirSync(path.dirname(restoreDbPath), { recursive: true });
+    closeDatabase();
+    configureRuntimePaths({ userDataPath: restoreTempDir });
+    const restoredDb = initDatabase(restoreDbPath);
+
+    const restoredService = createRulesWorkspaceService({
+      getRulesDir,
+      createRuleDb: () => new RuleDB(restoredDb),
+      getPlatformRootDir: (platform) =>
+        path.join(restoredHome, `.${platform.id}`),
+      getPlatformGlobalRulePath: (platform) => {
+        if (!platform.globalRuleFile) {
+          return null;
+        }
+        return path.join(
+          restoredHome,
+          `.${platform.id}`,
+          platform.globalRuleFile,
+        );
+      },
     });
 
-    // 3. 用户手工改写磁盘 frontmatter（globs / alwaysApply: false），再次保存纯正文时保留自定义 frontmatter
-    const userCustomFront =
-      "---\ndescription: My team rule\nglobs: packages/**/*.ts\nalwaysApply: false\n---\n";
-    fs.writeFileSync(
-      targetPath,
-      `${userCustomFront}# Use TypeScript strict mode\n`,
-      "utf8",
-    );
-    const updatedPlain = await service.saveRuleContent(
+    await restoredService.importRuleBackupRecords(backupRecords);
+    expect(fs.existsSync(restoredTargetPath)).toBe(false);
+    const redeployedRestored = await restoredService.deployRuleContent(
       "cursor-global",
-      "# Prefer pure functions\n",
     );
-    expect(updatedPlain.syncStatus).toBe("synced");
-    expect(fs.readFileSync(targetPath, "utf8")).toBe(
-      `${userCustomFront}# Prefer pure functions\n`,
-    );
+    expect(redeployedRestored.exists).toBe(true);
+    expect(redeployedRestored.syncStatus).toBe("synced");
+    expect(fs.readFileSync(restoredTargetPath, "utf8")).toBe(userCustomFrontDoc);
 
-    // 4. 保存自带 frontmatter 的正文时原样写入，不重复嵌套
-    const explicitFrontDoc =
-      "---\ndescription: Explicit frontmatter\nalwaysApply: true\n---\n# Explicit body\n";
-    const savedExplicit = await service.saveRuleContent(
+    // 6. 显式 use-managed 覆盖外部自定义头时恢复确定性落盘并立即同步
+    await restoredService.saveRuleContent("cursor-global", "# Plain body\n");
+    fs.writeFileSync(restoredTargetPath, userCustomFrontDoc, "utf8");
+    expect(
+      (await restoredService.readRuleContent("cursor-global")).syncStatus,
+    ).toBe("out-of-sync");
+    const overwritten = await restoredService.resolveRuleConflict(
       "cursor-global",
-      explicitFrontDoc,
+      "use-managed",
     );
-    expect(savedExplicit.syncStatus).toBe("synced");
-    const explicitOnDisk = fs.readFileSync(targetPath, "utf8");
-    expect(explicitOnDisk).toBe(explicitFrontDoc);
-    expect(explicitOnDisk.match(/^---$/gmu)?.length).toBe(2);
-
-    // 5. 移除目标文件后 scan 标 target-missing，且同目录用户自建 .mdc 完好无损；显式 deploy 恢复有效 .mdc
-    fs.rmSync(targetPath);
-    expect(fs.readFileSync(siblingRulePath, "utf8")).toBe(siblingContent);
-    const afterRemove = await service.readRuleContent("cursor-global");
-    expect(afterRemove.exists).toBe(false);
-    expect(afterRemove.syncStatus).toBe("target-missing");
-
-    const redeployed = await service.deployRuleContent("cursor-global");
-    expect(redeployed.exists).toBe(true);
-    expect(redeployed.syncStatus).toBe("synced");
-    expect(fs.readFileSync(targetPath, "utf8")).toBe(explicitFrontDoc);
+    expect(overwritten.syncStatus).toBe("synced");
+    expect(fs.readFileSync(restoredTargetPath, "utf8")).toBe(
+      `${DEFAULT_CURSOR_MDC_FRONTMATTER}# Plain body\n`,
+    );
     expect(fs.readFileSync(siblingRulePath, "utf8")).toBe(siblingContent);
   });
 
@@ -326,5 +429,24 @@ describe("Cursor global .mdc rule & frontmatter contract (BACKLOG-14 Wave 3A-1)"
     await expect(service.deployRuleContent("cursor-global")).rejects.toThrow(
       /symbolic link/i,
     );
+
+    // 4. .cursor 根目录是软链且远端不含 rules 子目录时，deploy 与 save 先验软链再建目录，绝不在远端创建 rules/（P2 ④）
+    const outsideCursorDir = path.join(tempDir, "outside-cursor-root");
+    fs.mkdirSync(outsideCursorDir, { recursive: true });
+    const cursorRootDir = path.join(fakeHome, ".cursor");
+    fs.rmSync(cursorRootDir, { recursive: true, force: true });
+    fs.symlinkSync(outsideCursorDir, cursorRootDir);
+
+    const rootSymlinkSave = await service.saveRuleContent(
+      "cursor-global",
+      "# Should never create rules dir through symlinked .cursor\n",
+    );
+    expect(rootSymlinkSave.syncStatus).toBe("sync-error");
+    expect(fs.existsSync(path.join(outsideCursorDir, "rules"))).toBe(false);
+
+    await expect(service.deployRuleContent("cursor-global")).rejects.toThrow(
+      /symbolic link/i,
+    );
+    expect(fs.existsSync(path.join(outsideCursorDir, "rules"))).toBe(false);
   });
 });

@@ -74,6 +74,54 @@ export {
   ruleGroupForKnownId,
 } from "./rules-workspace-support";
 
+const MAX_ROOT_ACTIVITY_SCAN_DEPTH = 3;
+
+/**
+ * 判断目录或其浅层子目录内是否存在至少一个常规文件，用于区分“空占位平台根目录”与“用户已实际初始化的平台目录”。
+ * 跳过符号链接以避免越界或循环遍历，空目录与不存在目录均返回 `false`。
+ *
+ * @param dirPath - 待检查目录路径
+ * @param depth - 剩余可下钻的目录深度
+ * @returns 目录树中是否存在常规文件
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function hasNonEmptyDirectoryContent(
+  dirPath: string,
+  depth = MAX_ROOT_ACTIVITY_SCAN_DEPTH,
+): boolean {
+  let stat: fs.Stats;
+  try {
+    stat = fs.lstatSync(dirPath);
+  } catch {
+    return false;
+  }
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    return false;
+  }
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(dirPath, { withFileTypes: true });
+  } catch {
+    return false;
+  }
+  for (const entry of entries) {
+    if (entry.isSymbolicLink()) {
+      continue;
+    }
+    if (entry.isFile()) {
+      return true;
+    }
+    if (entry.isDirectory() && depth > 1) {
+      if (
+        hasNonEmptyDirectoryContent(path.join(dirPath, entry.name), depth - 1)
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export function createRulesWorkspaceService(
   deps: RulesWorkspaceServiceDeps,
 ): RulesWorkspaceService {
@@ -452,12 +500,26 @@ export function createRulesWorkspaceService(
         repository,
         meta,
       );
+      const platform = getPlatformById(meta.platformId);
+      let hasInitializedPlatformDirectory = false;
+      if (platform) {
+        const platformRootDir = deps.getPlatformRootDir(platform);
+        if (hasNonEmptyDirectoryContent(platformRootDir)) {
+          hasInitializedPlatformDirectory = true;
+        } else if (meta.targetPath) {
+          hasInitializedPlatformDirectory = hasNonEmptyDirectoryContent(
+            path.dirname(meta.targetPath),
+          );
+        }
+      }
       if (
         state.exists ||
         fs.existsSync(meta.managedPath) ||
-        meta.platformId.startsWith("custom:")
-      )
+        meta.platformId.startsWith("custom:") ||
+        hasInitializedPlatformDirectory
+      ) {
         result.push(descriptor(meta, state));
+      }
     }
     for (const meta of allRecords) {
       if (meta.scope !== "project") {
@@ -601,6 +663,11 @@ export function createRulesWorkspaceService(
         "Rule deployment requires a saved rule and a target path",
       );
     }
+    // Cursor `.mdc` 必须先做 `.cursor/`、`rules/` 与目标文件软链校验，通过后再创建父目录，严禁先通过软链在远端建目录。
+    if (isCursorMdcRuleTarget(meta)) {
+      await deployCursorMdcRuleTarget(meta.targetPath, readManaged(meta));
+      return readRuleContent(ruleId);
+    }
     await fsp.mkdir(path.dirname(meta.targetPath), { recursive: true });
     const jsonField = getGlobalRuleJsonField(meta.platformId);
     if (jsonField && meta.scope === "global") {
@@ -614,10 +681,6 @@ export function createRulesWorkspaceService(
         const managed = readManaged(meta);
         await writeJsonFieldRuleTarget(meta.targetPath, jsonField, managed);
       }
-      return readRuleContent(ruleId);
-    }
-    if (isCursorMdcRuleTarget(meta)) {
-      await deployCursorMdcRuleTarget(meta.targetPath, readManaged(meta));
       return readRuleContent(ruleId);
     }
     try {
@@ -702,6 +765,47 @@ export function createRulesWorkspaceService(
     publish([graph(meta, content, [...remaining].reverse())]);
     return remaining;
   }
+  /**
+   * 校验候选项目规则落盘路径是否与任一已注册全局规则（含 `cursor-global` 等）路径冲突，
+   * 避免将用户主目录误添为项目后与全局规则互写覆盖。
+   *
+   * @param targetPath - 候选项目规则目标落盘路径
+   * @param repository - 规则数据库实例
+   * @param existingRecords - 已有规则记录快照
+   * @returns 冲突的全局规则 ID，无冲突时返回 `null`
+   * @throws {Error} 本函数不主动抛出异常
+   */
+  function findConflictingGlobalRuleId(
+    targetPath: string,
+    repository: ReturnType<typeof getRuleDb>,
+    existingRecords: RuleRecord[],
+  ): RuleFileId | null {
+    for (const record of existingRecords) {
+      if (
+        record.scope === "global" &&
+        record.targetPath &&
+        pathsEqual(record.targetPath, targetPath)
+      ) {
+        return record.id;
+      }
+    }
+    for (const template of getAllGlobalRuleTemplates(
+      repository,
+      existingRecords,
+    )) {
+      let globalTargetPath: string | null = null;
+      try {
+        globalTargetPath = baseGlobalMeta(template.id).targetPath;
+      } catch {
+        globalTargetPath = null;
+      }
+      if (globalTargetPath && pathsEqual(globalTargetPath, targetPath)) {
+        return template.id;
+      }
+    }
+    return null;
+  }
+
   async function createProjectRule(
     input: CreateRuleProjectInput,
   ): Promise<RuleFileDescriptor> {
@@ -714,7 +818,8 @@ export function createRulesWorkspaceService(
     const projectId = input.id ?? crypto.randomUUID();
     assertSafeProjectId(projectId);
     const id: ProjectRuleId = `project:${projectId}`;
-    const existing = getRuleDb().getAll();
+    const repository = getRuleDb();
+    const existing = repository.getAll();
     if (existing.some((record) => record.id === id))
       throw new Error("Rule project id already exists");
     if (
@@ -725,6 +830,16 @@ export function createRulesWorkspaceService(
       )
     )
       throw new Error("Rule project target path already exists");
+    const conflictingGlobalRuleId = findConflictingGlobalRuleId(
+      targetPath,
+      repository,
+      existing,
+    );
+    if (conflictingGlobalRuleId) {
+      throw new Error(
+        `Rule project target path conflicts with global rule "${conflictingGlobalRuleId}". Manage it directly in Global Rules instead.`,
+      );
+    }
     const now = new Date().toISOString();
     const meta: StoredRuleMeta = {
       id,

@@ -855,4 +855,220 @@ describe("AgentRulesWorkspace", () => {
     ).toHaveAttribute("aria-selected", "true");
     expect(screen.getByLabelText("Select project")).toHaveValue("docs");
   });
+
+  it("offers one-click creation for missing cursor-global rules on initial setup", async () => {
+    const dualScopeCursor: ManagedAgentSummary = {
+      ...cursorAgent,
+      isDetected: true,
+      paths: {
+        ...cursorAgent.paths,
+        rules: "/Users/test/.cursor/rules/prompthub.mdc",
+        projectRules: ".cursor/rules/prompthub.mdc",
+        projectRuleKind: "cursor",
+      },
+    };
+    const createdCursorRule = content({
+      id: "cursor-global",
+      platformId: "cursor",
+      platformName: "Cursor",
+      name: "prompthub.mdc",
+      path: "/Users/test/.cursor/rules/prompthub.mdc",
+      targetPath: "/Users/test/.cursor/rules/prompthub.mdc",
+      exists: true,
+      content: "",
+    });
+    const scan = vi.fn().mockResolvedValue([]);
+    const save = vi.fn().mockResolvedValue(createdCursorRule);
+    installWindowMocks({
+      api: {
+        rules: {
+          list: vi.fn().mockResolvedValue([]),
+          scan,
+          save,
+        },
+      },
+    });
+
+    await act(async () => {
+      await renderWithI18n(<AgentRulesWorkspace agent={dualScopeCursor} />, {
+        language: "en",
+      });
+    });
+
+    expect(
+      await screen.findByRole("heading", { name: "Create prompthub.mdc?" }),
+    ).toBeVisible();
+    expect(
+      screen.getByText("/Users/test/.cursor/rules/prompthub.mdc"),
+    ).toBeVisible();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Create prompthub.mdc" }),
+    );
+
+    await waitFor(() => {
+      expect(save).toHaveBeenCalledWith("cursor-global", "");
+    });
+    expect(
+      await screen.findByRole("textbox", { name: "Rule Content" }),
+    ).toHaveValue("");
+  });
+
+  it("preserves unsaved drafts per scope when switching back and forth between Global Rules and Project Rules", async () => {
+    const dualScopeCursor: ManagedAgentSummary = {
+      ...cursorAgent,
+      paths: {
+        ...cursorAgent.paths,
+        rules: "/Users/test/.cursor/rules/prompthub.mdc",
+        projectRules: ".cursor/rules/prompthub.mdc",
+        projectRuleKind: "cursor",
+      },
+    };
+    const globalCursorDescriptor = descriptor({
+      id: "cursor-global",
+      platformId: "cursor",
+      platformName: "Cursor",
+      name: "prompthub.mdc",
+      path: "/Users/test/.cursor/rules/prompthub.mdc",
+      targetPath: "/Users/test/.cursor/rules/prompthub.mdc",
+      exists: true,
+      group: "assistant",
+    });
+    const projectCursorDescriptor = descriptor({
+      id: "project:docs.cursor",
+      platformId: "cursor",
+      platformName: "Docs / Cursor",
+      name: "prompthub.mdc",
+      path: "/workspace/docs/.cursor/rules/prompthub.mdc",
+      targetPath: "/workspace/docs/.cursor/rules/prompthub.mdc",
+      projectRootPath: "/workspace/docs",
+      exists: true,
+      group: "workspace",
+    });
+    let savedGlobalText = "# Saved global rule";
+    let savedProjectText = "# Saved project rule";
+
+    useSettingsStore.setState({
+      skillProjects: [
+        {
+          id: "docs",
+          name: "Docs",
+          rootPath: "/workspace/docs",
+          scanPaths: [],
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ],
+    });
+    const save = vi.fn().mockImplementation(
+      async (ruleId: string, nextContent: string): Promise<RuleFileContent> => {
+        if (ruleId === "project:docs.cursor") {
+          savedProjectText = nextContent;
+          return content({
+            ...projectCursorDescriptor,
+            content: savedProjectText,
+          });
+        }
+        savedGlobalText = nextContent;
+        return content({
+          ...globalCursorDescriptor,
+          content: savedGlobalText,
+        });
+      },
+    );
+    const read = vi.fn().mockImplementation(async (ruleId: string) => {
+      if (ruleId === "project:docs.cursor") {
+        return content({
+          ...projectCursorDescriptor,
+          content: savedProjectText,
+        });
+      }
+      return content({
+        ...globalCursorDescriptor,
+        content: savedGlobalText,
+      });
+    });
+    installWindowMocks({
+      api: {
+        rules: {
+          list: vi
+            .fn()
+            .mockResolvedValue([
+              globalCursorDescriptor,
+              projectCursorDescriptor,
+            ]),
+          read,
+          save,
+        },
+      },
+    });
+
+    await act(async () => {
+      await renderWithI18n(<AgentRulesWorkspace agent={dualScopeCursor} />, {
+        language: "en",
+      });
+    });
+
+    const globalEditor = await screen.findByRole("textbox", {
+      name: "Rule Content",
+    });
+    expect(globalEditor).toHaveValue("# Saved global rule");
+    fireEvent.change(globalEditor, {
+      target: { value: "# Unsaved global draft" },
+    });
+    expect(globalEditor).toHaveValue("# Unsaved global draft");
+
+    // 切到项目规则并编辑项目未保存草稿
+    fireEvent.click(screen.getByRole("tab", { name: "Project Rules" }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole("textbox", { name: "Rule Content" }),
+      ).toHaveValue("# Saved project rule");
+    });
+    const projectEditor = screen.getByRole("textbox", { name: "Rule Content" });
+    fireEvent.change(projectEditor, {
+      target: { value: "# Unsaved project draft" },
+    });
+    expect(projectEditor).toHaveValue("# Unsaved project draft");
+
+    // 切回全局规则：全局未保存草稿完整保留，未被旧正文覆盖
+    fireEvent.click(screen.getByRole("tab", { name: "Global Rules" }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole("textbox", { name: "Rule Content" }),
+      ).toHaveValue("# Unsaved global draft");
+    });
+
+    // 再切回项目规则：项目未保存草稿也完整保留，保存成功后清理该草稿缓存
+    fireEvent.click(screen.getByRole("tab", { name: "Project Rules" }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole("textbox", { name: "Rule Content" }),
+      ).toHaveValue("# Unsaved project draft");
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Save and sync to target" }),
+    );
+    await waitFor(() => {
+      expect(save).toHaveBeenCalledWith(
+        "project:docs.cursor",
+        "# Unsaved project draft",
+      );
+    });
+
+    // 保存后切出再切回，读取到的是最新已保存内容而非旧草稿
+    savedProjectText = "# Reloaded latest project content";
+    fireEvent.click(screen.getByRole("tab", { name: "Global Rules" }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole("textbox", { name: "Rule Content" }),
+      ).toHaveValue("# Unsaved global draft");
+    });
+    fireEvent.click(screen.getByRole("tab", { name: "Project Rules" }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole("textbox", { name: "Rule Content" }),
+      ).toHaveValue("# Reloaded latest project content");
+    });
+  });
 });

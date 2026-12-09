@@ -127,11 +127,28 @@ function filterVisibleRuleFiles(
   });
 }
 
+/**
+ * 更新或追加规则描述符列表中的目标项，确保首次创建尚未在扫描列表里的全局规则后可立即命中并进入编辑器。
+ *
+ * @param files - 现有规则描述符列表
+ * @param updated - 最新保存或部署后的规则描述符
+ * @returns 更新后的规则描述符列表
+ * @throws {Error} 本函数不主动抛出异常
+ */
 function updateRuleDescriptor(
   files: RuleFileDescriptor[],
   updated: RuleFileDescriptor,
 ): RuleFileDescriptor[] {
-  return files.map((file) => (file.id === updated.id ? updated : file));
+  const existsInList = files.some((file) => file.id === updated.id);
+  if (!existsInList) {
+    return [...files, updated];
+  }
+  return files.map((file) => {
+    if (file.id === updated.id) {
+      return updated;
+    }
+    return file;
+  });
 }
 
 let latestLoadFilesRequestId = 0;

@@ -176,8 +176,9 @@ describe("rules workspace storage", () => {
 
     await saveRuleContent(cursor.id, "# Updated Cursor rule\n");
     expect(fs.readFileSync(cursorTarget, "utf8")).toBe(
-      "---\ndescription: Existing Cursor rule\nalwaysApply: true\n---\n# Updated Cursor rule\n",
+      "---\ndescription: Shared Cursor rules managed by PromptHub\nalwaysApply: true\n---\n# Updated Cursor rule\n",
     );
+    expect((await readRuleContent(cursor.id)).syncStatus).toBe("synced");
     expect(fs.existsSync(path.join(projectRoot, "AGENTS.md"))).toBe(false);
 
     await expect(

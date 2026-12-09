@@ -141,10 +141,10 @@ export const KNOWN_RULE_FILE_TEMPLATES = {
     platformName: cursorPlatform.name,
     platformIcon: cursorPlatform.icon,
     platformDescription:
-      "Global Cursor always-apply rule stored in ~/.cursor/rules/prompthub.mdc; other user .mdc rules remain unmanaged.",
+      "User-level Cursor rule stored in ~/.cursor/rules/prompthub.mdc; applies via Cursor upward lookup to projects under the home directory (projects outside the home directory require a project-level rule). Other user .mdc rules remain unmanaged.",
     name: "prompthub.mdc",
     description:
-      "Global Cursor rule loaded from ~/.cursor/rules/prompthub.mdc with alwaysApply YAML frontmatter.",
+      "User-level Cursor rule loaded from ~/.cursor/rules/prompthub.mdc with alwaysApply YAML frontmatter; applies via Cursor upward lookup to projects under the home directory (use a project-level rule for projects outside it).",
     group: "assistant",
   },
   "reasonix-global": {

@@ -17,7 +17,9 @@ import { useTranslation } from "react-i18next";
 import type {
   ManagedAgentSummary,
   RuleFileDescriptor,
+  RuleFileId,
 } from "@prompthub/shared/types";
+import { KNOWN_RULE_FILE_TEMPLATES } from "@prompthub/shared/constants/rules";
 import { useRulesStore } from "../../stores/rules.store";
 import { useSettingsStore } from "../../stores/settings.store";
 import { RulesManager } from "../rules/RulesManager";
@@ -26,6 +28,76 @@ import {
   normalizeAgentRulePath as normalizeRulePath,
   findAgentGlobalRule as findAgentRule,
 } from "@prompthub/shared/utils/agent-rule-target";
+
+const PROJECT_RULE_ID_PREFIX = "project:";
+const CURSOR_AGENT_ID = "cursor";
+const CURSOR_GLOBAL_RULE_ID: RuleFileId = "cursor-global";
+const SELECTION_KEY_SEPARATOR = "\u0000";
+
+/**
+ * 为已检测到安装但尚未落盘 `prompthub.mdc` 的 Cursor 构造只读待建全局规则描述符，
+ * 以便用户可直接一键创建全局规则而不必被阻断在“仅重试”状态。
+ *
+ * @param agent - 当前 Agent 摘要
+ * @param rulePath - 规范化后的全局规则声明路径
+ * @returns 待建的 `cursor-global` 描述符；不适用时返回 `null`
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function buildPendingCursorGlobalDescriptor(
+  agent: ManagedAgentSummary,
+  rulePath: string,
+): RuleFileDescriptor | null {
+  if (agent.id !== CURSOR_AGENT_ID || !agent.isDetected || !rulePath) {
+    return null;
+  }
+  const template = KNOWN_RULE_FILE_TEMPLATES[CURSOR_GLOBAL_RULE_ID];
+  return {
+    id: template.id,
+    platformId: template.platformId,
+    platformName: template.platformName,
+    platformIcon: template.platformIcon,
+    platformDescription: template.platformDescription,
+    name: template.name,
+    description: template.description,
+    path: rulePath,
+    targetPath: rulePath,
+    projectRootPath: null,
+    exists: false,
+    group: template.group,
+    syncStatus: "target-missing",
+  };
+}
+
+/**
+ * 判断规则 ID 是否归属当前选中的双作用域标签页（全局规则 vs 项目规则）。
+ *
+ * @param ruleId - 规则唯一标识符
+ * @param scope - 当前选中的作用域标签
+ * @returns 是否匹配当前作用域
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function doesRuleBelongToScope(
+  ruleId: string,
+  scope: AgentRuleScopeTab,
+): boolean {
+  const isProjectRule = ruleId.startsWith(PROJECT_RULE_ID_PREFIX);
+  if (scope === "project") {
+    return isProjectRule;
+  }
+  return !isProjectRule;
+}
+
+/**
+ * 生成双作用域工作区内的规则草稿缓存键，隔离同一 Agent 的全局规则与各项目规则未保存草稿。
+ *
+ * @param scope - 规则所属作用域
+ * @param ruleId - 规则唯一标识符
+ * @returns 稳定的草稿映射键
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function buildScopeDraftKey(scope: AgentRuleScopeTab, ruleId: string): string {
+  return `${scope}${SELECTION_KEY_SEPARATOR}${ruleId}`;
+}
 
 function joinRulePath(rootPath: string, relativePath: string): string {
   const root = rootPath.trim().replace(/[\\/]+$/, "");
@@ -68,7 +140,10 @@ function useAgentRuleRetry(
   }, [forcedScanAttemptRef, loadFiles, selectRule, selectionKey, targetRule]);
 }
 
-function useAgentRuleSynchronization(input: AgentRuleSyncInput): () => void {
+function useAgentRuleSynchronization(input: AgentRuleSyncInput): {
+  hasCompletedForcedScan: boolean;
+  retry: () => void;
+} {
   const {
     currentFileId,
     error,
@@ -83,6 +158,9 @@ function useAgentRuleSynchronization(input: AgentRuleSyncInput): () => void {
   } = input;
   const initialLoadAttemptRef = useRef<string | null>(null);
   const forcedScanAttemptRef = useRef<string | null>(null);
+  const [completedForcedScanKey, setCompletedForcedScanKey] = useState<
+    string | null
+  >(null);
   const retry = useAgentRuleRetry(input, forcedScanAttemptRef);
 
   useEffect(() => {
@@ -96,7 +174,9 @@ function useAgentRuleSynchronization(input: AgentRuleSyncInput): () => void {
     if (!targetRule) {
       if (forcedScanAttemptRef.current === selectionKey) return;
       forcedScanAttemptRef.current = selectionKey;
-      void loadFiles({ force: true, selectInitial: false });
+      void loadFiles({ force: true, selectInitial: false }).finally(() => {
+        setCompletedForcedScanKey(selectionKey);
+      });
       return;
     }
     if (!targetRule.exists) return;
@@ -118,7 +198,10 @@ function useAgentRuleSynchronization(input: AgentRuleSyncInput): () => void {
     targetRule,
   ]);
 
-  return retry;
+  return {
+    hasCompletedForcedScan: completedForcedScanKey === selectionKey,
+    retry,
+  };
 }
 
 function useAgentRuleWorkspaceState(agent: ManagedAgentSummary) {
@@ -133,12 +216,12 @@ function useAgentRuleWorkspaceState(agent: ManagedAgentSummary) {
   const selectRule = useRulesStore((state) => state.selectRule);
   const createRule = useRulesStore((state) => state.createRule);
   const rulePath = normalizeRulePath(agent.paths.rules);
-  const selectionKey = `${agent.id}\u0000${rulePath}`;
+  const selectionKey = `${agent.id}${SELECTION_KEY_SEPARATOR}${rulePath}`;
   const targetRule = useMemo(
     () => findAgentRule(agent, availableFiles),
     [agent, availableFiles],
   );
-  const retry = useAgentRuleSynchronization({
+  const { hasCompletedForcedScan, retry } = useAgentRuleSynchronization({
     currentFileId: currentFile?.id,
     error,
     hasLoadedFiles,
@@ -150,6 +233,14 @@ function useAgentRuleWorkspaceState(agent: ManagedAgentSummary) {
     selectRule,
     targetRule,
   });
+
+  let missingRule: RuleFileDescriptor | null = null;
+  if (targetRule && !targetRule.exists) {
+    missingRule = targetRule;
+  } else if (!targetRule && hasLoadedFiles && hasCompletedForcedScan && !error) {
+    missingRule = buildPendingCursorGlobalDescriptor(agent, rulePath);
+  }
+
   return {
     createRule,
     error,
@@ -157,7 +248,7 @@ function useAgentRuleWorkspaceState(agent: ManagedAgentSummary) {
     isSaving,
     isTargetReady:
       Boolean(targetRule?.exists) && currentFile?.id === targetRule?.id,
-    missingRule: targetRule?.exists === false ? targetRule : null,
+    missingRule,
     retry,
     rulePath,
   };
@@ -456,10 +547,66 @@ function DualScopeAgentRulesWorkspace({
 }) {
   const { t } = useTranslation();
   const [activeScope, setActiveScope] = useState<AgentRuleScopeTab>("global");
+  const currentFile = useRulesStore((state) => state.currentFile);
+  const draftContent = useRulesStore((state) => state.draftContent);
+  const setDraftContent = useRulesStore((state) => state.setDraftContent);
+  const draftByRuleKeyRef = useRef<Map<string, string>>(new Map());
+  const restoredRuleKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
+    draftByRuleKeyRef.current.clear();
+    restoredRuleKeyRef.current = null;
     setActiveScope("global");
   }, [agent.id]);
+
+  // 按作用域 + 规则 ID 追踪并恢复未保存草稿，防止在全局与项目规则间来回切换时被重新读取的旧正文覆盖。
+  useEffect(() => {
+    if (!currentFile || !doesRuleBelongToScope(currentFile.id, activeScope)) {
+      return;
+    }
+
+    const ruleKey = buildScopeDraftKey(activeScope, currentFile.id);
+    if (restoredRuleKeyRef.current !== ruleKey) {
+      restoredRuleKeyRef.current = ruleKey;
+      const cachedDraft = draftByRuleKeyRef.current.get(ruleKey);
+      if (cachedDraft !== undefined && cachedDraft !== currentFile.content) {
+        setDraftContent(cachedDraft);
+      }
+      return;
+    }
+
+    if (draftContent !== currentFile.content) {
+      draftByRuleKeyRef.current.set(ruleKey, draftContent);
+    } else {
+      draftByRuleKeyRef.current.delete(ruleKey);
+    }
+  }, [activeScope, currentFile, draftContent, setDraftContent]);
+
+  const handleScopeChange = useCallback(
+    (nextScope: AgentRuleScopeTab) => {
+      if (nextScope === activeScope) {
+        return;
+      }
+      const storeState = useRulesStore.getState();
+      if (
+        storeState.currentFile &&
+        doesRuleBelongToScope(storeState.currentFile.id, activeScope)
+      ) {
+        const previousKey = buildScopeDraftKey(
+          activeScope,
+          storeState.currentFile.id,
+        );
+        if (storeState.draftContent !== storeState.currentFile.content) {
+          draftByRuleKeyRef.current.set(previousKey, storeState.draftContent);
+        } else {
+          draftByRuleKeyRef.current.delete(previousKey);
+        }
+      }
+      restoredRuleKeyRef.current = null;
+      setActiveScope(nextScope);
+    },
+    [activeScope],
+  );
 
   let globalButtonClass =
     "rounded-md px-3 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground";
@@ -491,7 +638,7 @@ function DualScopeAgentRulesWorkspace({
             role="tab"
             aria-selected={activeScope === "global"}
             className={globalButtonClass}
-            onClick={() => setActiveScope("global")}
+            onClick={() => handleScopeChange("global")}
           >
             {t("rules.globalSection", "Global Rules")}
           </button>
@@ -500,7 +647,7 @@ function DualScopeAgentRulesWorkspace({
             role="tab"
             aria-selected={activeScope === "project"}
             className={projectButtonClass}
-            onClick={() => setActiveScope("project")}
+            onClick={() => handleScopeChange("project")}
           >
             {t("rules.projectSection", "Project Rules")}
           </button>
