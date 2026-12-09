@@ -25,6 +25,103 @@ const ZED_OWNED_TRANSPORT_KEYS = [
   "url",
   "headers",
 ] as const;
+const ZED_OWNED_TRANSPORT_KEY_SET: ReadonlySet<string> = new Set(
+  ZED_OWNED_TRANSPORT_KEYS,
+);
+
+/**
+ * 判断两个 JSON 兼容值是否语义深相等，用于在值未变时跳过 JSONC AST 改写以保留注释与排版。
+ *
+ * @param left - 左侧值
+ * @param right - 右侧值
+ * @returns 语义完全相等返回 `true`
+ * @throws {never} 本函数不主动抛出异常
+ */
+function isJsonValueDeepEqual(left: unknown, right: unknown): boolean {
+  if (Object.is(left, right)) {
+    return true;
+  }
+  if (
+    typeof left !== typeof right ||
+    left === null ||
+    right === null ||
+    typeof left !== "object"
+  ) {
+    return false;
+  }
+  if (Array.isArray(left) || Array.isArray(right)) {
+    if (!Array.isArray(left) || !Array.isArray(right)) {
+      return false;
+    }
+    if (left.length !== right.length) {
+      return false;
+    }
+    for (let index = 0; index < left.length; index += 1) {
+      if (!isJsonValueDeepEqual(left[index], right[index])) {
+        return false;
+      }
+    }
+    return true;
+  }
+  const leftRecord = left as Record<string, unknown>;
+  const rightRecord = right as Record<string, unknown>;
+  const leftKeys = Object.keys(leftRecord);
+  const rightKeys = Object.keys(rightRecord);
+  if (leftKeys.length !== rightKeys.length) {
+    return false;
+  }
+  for (const key of leftKeys) {
+    if (!Object.prototype.hasOwnProperty.call(rightRecord, key)) {
+      return false;
+    }
+    if (!isJsonValueDeepEqual(leftRecord[key], rightRecord[key])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * 规范化 Zed 旧式嵌套 `command: { path, args, env }` 配置条目为扁平 `command`/`args`/`env` 形状；
+ * 若本身已是新式扁平写法或缺少有效 `command.path` 则原样返回。
+ *
+ * @param entry - 原始 `context_servers` 条目对象
+ * @returns 规范化后的条目对象
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function normalizeZedLegacyEntryRecord(
+  entry: Record<string, unknown>,
+): Record<string, unknown> {
+  if (
+    !entry.command ||
+    typeof entry.command !== "object" ||
+    Array.isArray(entry.command)
+  ) {
+    return entry;
+  }
+  const legacyCommand = entry.command as Record<string, unknown>;
+  if (
+    typeof legacyCommand.path !== "string" ||
+    legacyCommand.path.trim().length === 0
+  ) {
+    return entry;
+  }
+  const normalized: Record<string, unknown> = {
+    ...entry,
+    command: legacyCommand.path,
+  };
+  if (Array.isArray(legacyCommand.args)) {
+    normalized.args = legacyCommand.args;
+  }
+  if (
+    legacyCommand.env &&
+    typeof legacyCommand.env === "object" &&
+    !Array.isArray(legacyCommand.env)
+  ) {
+    normalized.env = legacyCommand.env;
+  }
+  return normalized;
+}
 const JSONC_FORMATTING_OPTIONS: FormattingOptions = {
   tabSize: 2,
   insertSpaces: true,
@@ -210,35 +307,50 @@ export function readAllZedMcpEntries(
     if (!rawEntry || typeof rawEntry !== "object" || Array.isArray(rawEntry)) {
       continue;
     }
-    const entry = rawEntry as Record<string, unknown>;
-    if (
-      entry.command &&
-      typeof entry.command === "object" &&
-      !Array.isArray(entry.command)
-    ) {
-      const legacyCommand = entry.command as Record<string, unknown>;
-      if (typeof legacyCommand.path === "string") {
-        const normalized: Record<string, unknown> = {
-          ...entry,
-          command: legacyCommand.path,
-        };
-        if (Array.isArray(legacyCommand.args)) {
-          normalized.args = legacyCommand.args;
-        }
-        if (
-          legacyCommand.env &&
-          typeof legacyCommand.env === "object" &&
-          !Array.isArray(legacyCommand.env)
-        ) {
-          normalized.env = legacyCommand.env;
-        }
-        result[name] = normalized;
-        continue;
-      }
-    }
-    result[name] = entry;
+    result[name] = normalizeZedLegacyEntryRecord(
+      rawEntry as Record<string, unknown>,
+    );
   }
   return result;
+}
+
+/**
+ * 提取 Zed `settings.json` 中指定服务名上除受管传输键（`command`/`args`/`env`/`url`/`headers`）
+ * 之外的全部扩展字段（如 `enabled`/`timeout`/`oauth`/`settings`），供暂停撤回时快照保存并在恢复时无损合回。
+ *
+ * @param content - JSONC 文件文本
+ * @param serverName - 服务名
+ * @returns 扩展字段深拷贝映射；若服务不存在或无扩展字段则返回 `null`
+ * @throws {McpConfigError} 当 JSONC 语法损坏或 `context_servers` 非对象映射时抛出异常
+ */
+export function readZedMcpEntryExtraFields(
+  content: string,
+  serverName: string,
+): Record<string, unknown> | null {
+  const root = parseZedJsoncDocument(content);
+  const servers = root[ZED_MCP_ROOT_KEY];
+  if (!servers || typeof servers !== "object" || Array.isArray(servers)) {
+    return null;
+  }
+  const rawEntry = (servers as Record<string, unknown>)[serverName];
+  if (!rawEntry || typeof rawEntry !== "object" || Array.isArray(rawEntry)) {
+    return null;
+  }
+  const extras: Record<string, unknown> = {};
+  let count = 0;
+  for (const [key, value] of Object.entries(
+    rawEntry as Record<string, unknown>,
+  )) {
+    if (ZED_OWNED_TRANSPORT_KEY_SET.has(key)) {
+      continue;
+    }
+    extras[key] = structuredClone(value);
+    count += 1;
+  }
+  if (count === 0) {
+    return null;
+  }
+  return extras;
 }
 
 /**
@@ -283,6 +395,7 @@ export function readZedMcpEntryObject(
 export function mergeZedMcpJsonc(
   existingContent: string,
   servers: McpServerConfig[],
+  restoredExtraFieldsByServerName?: ReadonlyMap<string, Record<string, unknown>>,
 ): string {
   const { bom, body } = splitLeadingUtf8Bom(existingContent);
   const parsedRoot = parseZedJsoncDocument(body);
@@ -304,6 +417,7 @@ export function mergeZedMcpJsonc(
 
   for (const server of servers) {
     const freshEntry = toZedMcpEntryObject(server, false);
+    const restoredExtras = restoredExtraFieldsByServerName?.get(server.name);
     const existingEntry = existingServersMap[server.name];
     if (
       existingEntry &&
@@ -313,6 +427,12 @@ export function mergeZedMcpJsonc(
       const existingRecord = existingEntry as Record<string, unknown>;
       for (const key of ZED_OWNED_TRANSPORT_KEYS) {
         if (Object.prototype.hasOwnProperty.call(freshEntry, key)) {
+          if (
+            Object.prototype.hasOwnProperty.call(existingRecord, key) &&
+            isJsonValueDeepEqual(existingRecord[key], freshEntry[key])
+          ) {
+            continue;
+          }
           const edits = modify(
             text,
             [ZED_MCP_ROOT_KEY, server.name, key],
@@ -330,12 +450,46 @@ export function mergeZedMcpJsonc(
           text = applyEdits(text, edits);
         }
       }
+      if (restoredExtras) {
+        for (const [extraKey, extraValue] of Object.entries(restoredExtras)) {
+          if (ZED_OWNED_TRANSPORT_KEY_SET.has(extraKey)) {
+            continue;
+          }
+          if (Object.prototype.hasOwnProperty.call(existingRecord, extraKey)) {
+            continue;
+          }
+          const edits = modify(
+            text,
+            [ZED_MCP_ROOT_KEY, server.name, extraKey],
+            extraValue,
+            { formattingOptions: JSONC_FORMATTING_OPTIONS },
+          );
+          text = applyEdits(text, edits);
+        }
+      }
       continue;
     }
 
-    const edits = modify(text, [ZED_MCP_ROOT_KEY, server.name], freshEntry, {
-      formattingOptions: JSONC_FORMATTING_OPTIONS,
-    });
+    const mergedFreshEntry: Record<string, unknown> = {};
+    if (restoredExtras) {
+      for (const [extraKey, extraValue] of Object.entries(restoredExtras)) {
+        if (!ZED_OWNED_TRANSPORT_KEY_SET.has(extraKey)) {
+          mergedFreshEntry[extraKey] = structuredClone(extraValue);
+        }
+      }
+    }
+    for (const [key, value] of Object.entries(freshEntry)) {
+      mergedFreshEntry[key] = value;
+    }
+
+    const edits = modify(
+      text,
+      [ZED_MCP_ROOT_KEY, server.name],
+      mergedFreshEntry,
+      {
+        formattingOptions: JSONC_FORMATTING_OPTIONS,
+      },
+    );
     text = applyEdits(text, edits);
   }
 

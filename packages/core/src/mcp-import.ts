@@ -21,7 +21,11 @@ import {
 import { isDshMcpTarget, readAllDshMcpEntries } from "./mcp-dsh-yaml";
 import { isHermesMcpTarget, readAllHermesMcpEntries } from "./mcp-hermes-yaml";
 import { isTraeMcpTarget, readAllTraeMcpEntries } from "./mcp-trae-jsonc";
-import { isZedMcpTarget, readAllZedMcpEntries } from "./mcp-zed-jsonc";
+import {
+  isZedMcpTarget,
+  normalizeZedLegacyEntryRecord,
+  readAllZedMcpEntries,
+} from "./mcp-zed-jsonc";
 import { readMcpTargetFileStrictUtf8 } from "./mcp-target-projection";
 
 function importServerEntry(
@@ -32,7 +36,9 @@ function importServerEntry(
 ): McpServerConfig | null {
   if (name.trim().length === 0) return null;
   if (!entry || typeof entry !== "object" || Array.isArray(entry)) return null;
-  const record = entry as Record<string, unknown>;
+  const record = normalizeZedLegacyEntryRecord(
+    entry as Record<string, unknown>,
+  );
   if (
     target &&
     (isTraeMcpTarget(target) || isZedMcpTarget(target)) &&

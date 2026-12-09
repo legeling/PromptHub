@@ -247,5 +247,40 @@ describe("Distribution IPC channels (MCP & Skill)", () => {
     await expect(
       handlers[IPC_CHANNELS.SKILL_CLEANUP_DANGLING](null, { skillId: "" }),
     ).rejects.toThrow();
+
+    // P1-4: skillsSupported === false 平台（如 zed）在同名冲突裁决入口直接拒写且绝不解析根目录
+    const zedPlatform = {
+      id: "zed",
+      name: "Zed",
+      icon: "Terminal",
+      rootDir: {
+        darwin: "~/.config/zed",
+        win32: "%APPDATA%\\Zed",
+        linux: "~/.config/zed",
+      },
+      skillsRelativePath: "",
+      skillsSupported: false,
+    };
+    mocks.getSupportedPlatforms.mockReturnValue([platform, zedPlatform]);
+    mocks.getPlatformSkillsDir.mockClear();
+    mocks.resolveSkillSameNameConflict.mockClear();
+    await expect(
+      handlers[IPC_CHANNELS.SKILL_RESOLVE_SAME_NAME_CONFLICT](null, {
+        skillId: "skill-1",
+        platformId: "zed",
+        decision: "use_library",
+      }),
+    ).rejects.toThrow(/does not support local Skills/i);
+    expect(mocks.getPlatformSkillsDir).not.toHaveBeenCalled();
+    expect(mocks.resolveSkillSameNameConflict).not.toHaveBeenCalled();
+
+    mocks.cleanupSkillDangling.mockClear();
+    await handlers[IPC_CHANNELS.SKILL_CLEANUP_DANGLING](null, {
+      skillId: "skill-1",
+    });
+    const cleanupArg = mocks.cleanupSkillDangling.mock.calls[0]?.[0] as {
+      platforms: Array<{ id: string }>;
+    };
+    expect(cleanupArg.platforms.map((entry) => entry.id)).toEqual(["claude"]);
   });
 });

@@ -430,6 +430,9 @@ export function registerSkillPlatformHandlers(context: SkillIPCContext): void {
       if (!platform) {
         throw new Error(`Unsupported platform: ${request.platformId}`);
       }
+      if (platform.skillsSupported === false) {
+        throw new Error(`${platform.name} does not support local Skills`);
+      }
       return resolveSkillSameNameConflict({
         skill,
         platform,
@@ -478,7 +481,9 @@ export function registerSkillPlatformHandlers(context: SkillIPCContext): void {
       }
       return cleanupSkillDangling({
         skill,
-        platforms: SkillInstaller.getSupportedPlatforms(),
+        platforms: SkillInstaller.getSupportedPlatforms().filter(
+          (platform) => platform.skillsSupported !== false,
+        ),
         getPlatformSkillsDir,
         platformIds: request.platformIds,
         clearOrphanedSourcePath: () => {

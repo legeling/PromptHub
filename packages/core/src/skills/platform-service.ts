@@ -1147,7 +1147,7 @@ export function createSkillPlatformService(
       (entry) => entry.id === platformId,
     );
     let key = platformId;
-    if (platform) {
+    if (platform && platform.skillsSupported !== false) {
       const resolvedDir = path.resolve(getPlatformSkillsDir(platform));
       if (process.platform === "win32" || process.platform === "darwin") {
         key = resolvedDir.toLowerCase();

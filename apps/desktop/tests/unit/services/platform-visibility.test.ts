@@ -64,4 +64,38 @@ describe("platform visibility", () => {
       ).map((platform) => platform.id),
     ).toEqual(["claude"]);
   });
+
+  it("excludes skillsSupported=false platforms from Skill deployable list unless explicitly opted in", () => {
+    const platforms = [
+      {
+        id: "claude",
+        name: "Claude Code",
+        icon: "Terminal",
+        rootDir: { darwin: "~/.claude", win32: "~/.claude", linux: "~/.claude" },
+        skillsRelativePath: "skills",
+      },
+      {
+        id: "zed",
+        name: "Zed",
+        icon: "Terminal",
+        rootDir: {
+          darwin: "~/.config/zed",
+          win32: "%APPDATA%\\Zed",
+          linux: "~/.config/zed",
+        },
+        skillsRelativePath: "",
+        skillsSupported: false,
+      },
+    ];
+    expect(
+      filterDeployablePlatforms(platforms, ["claude", "zed"], []).map(
+        (platform) => platform.id,
+      ),
+    ).toEqual(["claude"]);
+    expect(
+      filterDeployablePlatforms(platforms, ["claude", "zed"], [], true).map(
+        (platform) => platform.id,
+      ),
+    ).toEqual(["claude", "zed"]);
+  });
 });

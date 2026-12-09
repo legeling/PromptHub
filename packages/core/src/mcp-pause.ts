@@ -23,6 +23,7 @@ import {
   commitMcpTargetProjection,
   readMcpTargetFileStrictUtf8,
 } from "./mcp-target-projection";
+import { isZedMcpTarget, readZedMcpEntryExtraFields } from "./mcp-zed-jsonc";
 
 /**
  * 在保留数据库绑定记录与全部环境变量的前提下，仅从单个目标 Agent 配置文件中安全撤回指定 MCP 条目。
@@ -35,6 +36,7 @@ import {
 export function withdrawPausedServerFromTarget(
   binding: McpTargetBinding,
   serverName: string,
+  onPersistPausedExtraFields?: (extraFields: Record<string, unknown>) => void,
 ): McpPauseAffectedTarget {
   if (!fs.existsSync(binding.path)) {
     return {
@@ -63,6 +65,11 @@ export function withdrawPausedServerFromTarget(
       };
     }
 
+    let zedExtraFields: Record<string, unknown> | null = null;
+    if (isZedMcpTarget(binding.target)) {
+      zedExtraFields = readZedMcpEntryExtraFields(existingContent, serverName);
+    }
+
     const nextContent = removeTargetMcpServers(
       binding.target,
       existingContent,
@@ -87,7 +94,14 @@ export function withdrawPausedServerFromTarget(
         }
       },
       persist: () => {
-        // 全局暂停刻意保留 SQLite 中的 binding 记录与环境变量，不删除绑定关系。
+        // 全局暂停刻意保留 SQLite 中的 binding 记录与环境变量，不删除绑定关系；
+        // 对 Zed 目标同步持久化条目上的非传输扩展字段，以便恢复时无损合回。
+        if (
+          zedExtraFields !== null &&
+          onPersistPausedExtraFields !== undefined
+        ) {
+          onPersistPausedExtraFields(zedExtraFields);
+        }
       },
     });
 
@@ -127,12 +141,30 @@ export function reconcilePausedServerTargets(
   boundTargets: McpTargetBinding[],
   paused: boolean,
   applyTarget: (target: McpApplyTarget) => void,
+  onPersistPausedExtraFields?: (
+    binding: McpTargetBinding,
+    extraFields: Record<string, unknown>,
+  ) => void,
 ): McpPauseAffectedTarget[] {
   const affectedTargets: McpPauseAffectedTarget[] = [];
 
   for (const binding of boundTargets) {
     if (paused) {
-      affectedTargets.push(withdrawPausedServerFromTarget(binding, server.name));
+      let persistExtrasCallback:
+        | ((extraFields: Record<string, unknown>) => void)
+        | undefined;
+      if (onPersistPausedExtraFields !== undefined) {
+        persistExtrasCallback = (extraFields) => {
+          onPersistPausedExtraFields(binding, extraFields);
+        };
+      }
+      affectedTargets.push(
+        withdrawPausedServerFromTarget(
+          binding,
+          server.name,
+          persistExtrasCallback,
+        ),
+      );
       continue;
     }
     if (!server.enabled) {
@@ -185,6 +217,31 @@ export function reconcilePausedServerTargets(
   }
 
   return affectedTargets;
+}
+
+/**
+ * 从既有目标绑定的 `entryDigests` 中提取待应用服务在暂停期间快照保存的扩展字段映射。
+ *
+ * @param {McpTargetBinding | undefined} binding 目标绑定记录
+ * @param {McpServerConfig[]} servers 本次待应用的服务列表
+ * @returns {Map<string, Record<string, unknown>>} `serverName -> pausedExtraFields` 映射
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function collectRestoredPausedExtraFields(
+  binding: McpTargetBinding | undefined,
+  servers: McpServerConfig[],
+): Map<string, Record<string, unknown>> {
+  const result = new Map<string, Record<string, unknown>>();
+  if (!binding?.entryDigests) {
+    return result;
+  }
+  for (const server of servers) {
+    const pausedExtras = binding.entryDigests[server.id]?.pausedExtraFields;
+    if (pausedExtras && Object.keys(pausedExtras).length > 0) {
+      result.set(server.name, pausedExtras);
+    }
+  }
+  return result;
 }
 
 /**

@@ -367,4 +367,66 @@ describe("SkillBatchDeployDialog install mode", () => {
     expect(symlinkButton).toHaveAttribute("aria-pressed", "true");
     expect(platformButton).toHaveAttribute("aria-pressed", "false");
   });
+
+  it("never lists or pre-selects skillsSupported=false platforms such as Zed even when detected", async () => {
+    vi.mocked(window.api.skill.getSupportedPlatforms).mockResolvedValue([
+      {
+        id: "claude",
+        name: "Claude Code",
+        icon: "Terminal",
+        rootDir: {
+          darwin: "~/.claude",
+          win32: "~/.claude",
+          linux: "~/.claude",
+        },
+        skillsRelativePath: "skills",
+      },
+      {
+        id: "zed",
+        name: "Zed",
+        icon: "Terminal",
+        rootDir: {
+          darwin: "~/.config/zed",
+          win32: "%APPDATA%\\Zed",
+          linux: "~/.config/zed",
+        },
+        skillsRelativePath: "",
+        skillsSupported: false,
+      },
+    ]);
+    vi.mocked(window.api.skill.detectPlatforms).mockResolvedValue([
+      "claude",
+      "zed",
+    ]);
+
+    await renderWithI18n(
+      <SkillBatchDeployDialog
+        skills={[createSkillFixture({ id: "skill-1", name: "Writer" })]}
+        onClose={vi.fn()}
+      />,
+      { language: "en" },
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: /Claude Code/ }),
+      ).toBeInTheDocument();
+    });
+    expect(screen.queryByRole("button", { name: /Zed/ })).not.toBeInTheDocument();
+    expect(screen.queryByText("Zed")).not.toBeInTheDocument();
+
+    fireEvent.click(getSubmitButton());
+    await waitFor(() => {
+      expect(window.api.skill.installMd).toHaveBeenCalledWith(
+        "skill-1",
+        "# demo",
+        "claude",
+      );
+    });
+    expect(window.api.skill.installMd).not.toHaveBeenCalledWith(
+      "skill-1",
+      "# demo",
+      "zed",
+    );
+  });
 });

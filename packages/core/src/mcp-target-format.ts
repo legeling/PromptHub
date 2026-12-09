@@ -203,6 +203,7 @@ export function mergeTargetMcpContent(
   existingContent: string,
   servers: McpServerConfig[],
   forceOverwriteNames: string[],
+  restoredExtraFieldsByServerName?: ReadonlyMap<string, Record<string, unknown>>,
 ): string {
   if (isDshMcpTarget(target)) {
     return mergeDshMcpYaml(existingContent, servers);
@@ -214,7 +215,11 @@ export function mergeTargetMcpContent(
     return mergeTraeMcpJsonc(existingContent, servers);
   }
   if (isZedMcpTarget(target)) {
-    return mergeZedMcpJsonc(existingContent, servers);
+    return mergeZedMcpJsonc(
+      existingContent,
+      servers,
+      restoredExtraFieldsByServerName,
+    );
   }
   if (isTomlMcpTarget(target)) {
     const { bom, body } = splitLeadingUtf8Bom(existingContent);

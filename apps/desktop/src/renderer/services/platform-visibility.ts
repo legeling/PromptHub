@@ -48,14 +48,16 @@ export function filterDeployablePlatforms(
   platforms: SkillPlatform[],
   detectedPlatformIds: string[],
   disabledPlatformIds: string[],
+  includeSkillsUnsupported = false,
 ): SkillPlatform[] {
   const detectedSet = new Set(detectedPlatformIds);
 
   return filterVisiblePlatforms(
     platforms.filter(
       (platform) =>
-        detectedSet.has(platform.id) ||
-        isExplicitlyConfiguredPlatform(platform),
+        (includeSkillsUnsupported || platform.skillsSupported !== false) &&
+        (detectedSet.has(platform.id) ||
+          isExplicitlyConfiguredPlatform(platform)),
     ),
     disabledPlatformIds,
   );
@@ -68,7 +70,7 @@ export async function loadDeployableAgentPlatformIds(): Promise<string[]> {
     window.api.skill.detectPlatforms(),
   ]);
   // Settings visibility is applied by consumers so toggles take effect immediately.
-  return filterDeployablePlatforms(platforms, detectedIds, []).map(
+  return filterDeployablePlatforms(platforms, detectedIds, [], true).map(
     (platform) => platform.id,
   );
 }

@@ -533,10 +533,17 @@ export function getPlatformSkillsDir(
   platform: SkillPlatform,
   overrides?: Record<string, string>,
 ): string {
+  if (platform.skillsSupported === false) {
+    throw new Error(`${platform.name} does not support local Skills`);
+  }
   const rootDir = getPlatformRootDir(platform, overrides);
   const relativePath =
     getBuiltinAgentOverride(platform.id)?.skillsRelativePath ||
     platform.skillsRelativePath;
+
+  if (!relativePath || relativePath.trim().length === 0) {
+    throw new Error(`${platform.name} does not configure a Skills directory`);
+  }
 
   return joinRootRelativePath(rootDir, relativePath);
 }

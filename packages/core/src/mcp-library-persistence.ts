@@ -39,20 +39,30 @@ function normalizeEntryDigests(
       ) {
         return [];
       }
-      return [
-        [
-          serverId,
-          {
-            algorithm: "mcp-target-entry-sha256-v1" as const,
-            digest: record.digest,
-            serverName: record.serverName,
-            recordedAt:
-              typeof record.recordedAt === "number"
-                ? record.recordedAt
-                : Date.now(),
-          },
-        ] as const,
-      ];
+      let recordedAt = Date.now();
+      if (typeof record.recordedAt === "number") {
+        recordedAt = record.recordedAt;
+      }
+      const normalizedDigest: NonNullable<
+        McpTargetBinding["entryDigests"]
+      >[string] = {
+        algorithm: "mcp-target-entry-sha256-v1",
+        digest: record.digest,
+        serverName: record.serverName,
+        recordedAt,
+      };
+      if (
+        record.pausedExtraFields !== undefined &&
+        record.pausedExtraFields !== null &&
+        typeof record.pausedExtraFields === "object" &&
+        !Array.isArray(record.pausedExtraFields)
+      ) {
+        normalizedDigest.pausedExtraFields = record.pausedExtraFields as Record<
+          string,
+          unknown
+        >;
+      }
+      return [[serverId, normalizedDigest] as const];
     },
   );
   return entries.length > 0 ? Object.fromEntries(entries) : undefined;

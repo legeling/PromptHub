@@ -108,6 +108,7 @@ import {
   type ProbeMcpHandshakeOptions,
 } from "./mcp-handshake";
 import {
+  collectRestoredPausedExtraFields,
   executeInstallResolvedMcp,
   reconcilePausedServerTargets,
 } from "./mcp-pause";
@@ -844,18 +845,19 @@ export class CoreMcpLibraryService {
     if (target.force) {
       forceOverwriteNames = externalConflicts;
     }
+    const bindingId = createBindingId(target);
+    const existingBinding = library.bindings.find(
+      (item) => item.id === bindingId,
+    );
     const content = mergeTargetMcpContent(
       target.target,
       existingContent,
       servers,
       forceOverwriteNames,
+      collectRestoredPausedExtraFields(existingBinding, servers),
     );
 
     const now = nowMs();
-    const bindingId = createBindingId(target);
-    const existingBinding = library.bindings.find(
-      (item) => item.id === bindingId,
-    );
     const appliedEntryDigests = buildEntryDigests(target.target, servers, now);
     const nextEntryDigests = {
       ...(existingBinding?.entryDigests ?? {}),
@@ -1474,6 +1476,16 @@ export class CoreMcpLibraryService {
       paused,
       (target) => {
         this.apply(target);
+      },
+      (binding, pausedExtraFields) => {
+        const baseDigest =
+          binding.entryDigests?.[current.id] ??
+          buildEntryDigest(binding.target, this.hydrateSelected(current), updatedAt);
+        mcpRecords(this.canonicalOptions).updateBindingEntryDigest(
+          binding.id,
+          current.id,
+          { ...baseDigest, pausedExtraFields },
+        );
       },
     );
     return {

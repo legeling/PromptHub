@@ -872,6 +872,14 @@ function validateEntryDigest(
     throw new Error(`MCP binding entry digest is invalid for ${serverId}`);
   }
   assertEpoch(value.recordedAt, "binding digest recordedAt");
+  if (
+    value.pausedExtraFields !== undefined &&
+    !isRecord(value.pausedExtraFields)
+  ) {
+    throw new Error(
+      `MCP binding entry pausedExtraFields is invalid for ${serverId}`,
+    );
+  }
   return value as unknown as McpTargetEntryDigest;
 }
 

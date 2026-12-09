@@ -259,6 +259,7 @@ export interface McpTargetEntryDigest {
   digest: string;
   serverName: string;
   recordedAt: number;
+  pausedExtraFields?: Record<string, unknown>;
 }
 
 export type McpTargetSyncStatus =

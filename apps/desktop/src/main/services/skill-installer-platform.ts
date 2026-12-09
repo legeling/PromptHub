@@ -743,8 +743,14 @@ export async function detectInstalledPlatformStates(
       continue;
     }
 
-    const skillsDir = getPlatformSkillsDir(platform);
-    const parentDir = path.dirname(skillsDir);
+    let skillsDir = "";
+    let parentDir: string;
+    if (platform.skillsSupported === false) {
+      parentDir = getPlatformRootDir(platform);
+    } else {
+      skillsDir = getPlatformSkillsDir(platform);
+      parentDir = path.dirname(skillsDir);
+    }
     const inspection = await inspectAgentRootDirectory(parentDir, inspectOpts);
     let state: AgentPlatformDetectionRecord["installState"] = "not-installed";
     if (inspection.isSubstantive) {

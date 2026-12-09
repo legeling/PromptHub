@@ -7,15 +7,19 @@ import { closeDatabase, initDatabase } from "@prompthub/db";
 import { getPlatformById } from "@prompthub/shared/constants/platforms";
 import {
   buildZedMcpPreview,
+  cleanupSkillDangling,
   configureRuntimePaths,
   CoreMcpLibraryService,
   getDefaultPlatformRootDir,
   getMcpTargetPresets,
+  inspectSkillDanglingStatus,
+  inspectSkillSameNameConflict,
   mergeZedMcpJsonc,
   readAllZedMcpEntries,
   redactZedMcpJsoncContent,
   removeZedMcpJsoncServers,
   resetRuntimePaths,
+  resolveSkillSameNameConflict,
 } from "../src";
 import {
   readImportServersFromContent,
@@ -399,8 +403,19 @@ describe("Wave 4 Zed independent built-in platform (JSONC context_servers MCP & 
     expect(
       readImportServersFromContent(legacyContent, Date.now(), "json").map(
         (s) => s.name,
-      ),
-    ).toContain("modern-http");
+      ).sort(),
+    ).toEqual(["legacy-nested", "modern-http"]);
+    const genericImported = service.importFromFile(legacyZedFile);
+    expect(genericImported.imported.map((s) => s.name).sort()).toEqual([
+      "legacy-nested",
+      "modern-http",
+    ]);
+    const importedLegacy = genericImported.imported.find(
+      (s) => s.name === "legacy-nested",
+    );
+    expect(importedLegacy?.command).toBe("npx");
+    expect(importedLegacy?.args).toEqual(["-y", "demo"]);
+    expect(importedLegacy?.env).toEqual({ A: "1" });
 
     // 损坏 JSONC 与非对象 context_servers 均 fail-closed 拒写且原文件不变
     const corruptPath = path.join(zedRoot, "corrupt.json");
@@ -507,5 +522,170 @@ describe("Wave 4 Zed independent built-in platform (JSONC context_servers MCP & 
       zed: false,
     });
     expect(fs.existsSync(path.join(zedRoot, "demo-skill"))).toBe(false);
+  });
+
+  it("respects 0444 read-only MCP targets, preserves Zed extra fields across pause/resume, keeps unchanged AST block comments, and blocks self-heal on skillsSupported=false", async () => {
+    const sandbox = createTempDir("zed-closure-");
+    const dataDir = path.join(sandbox, "data");
+    const zedRoot = path.join(sandbox, "zed-root");
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.mkdirSync(zedRoot, { recursive: true });
+    configureRuntimePaths({ userDataPath: dataDir });
+    initDatabase(path.join(dataDir, "prompthub.db"));
+    const service = new CoreMcpLibraryService();
+
+    // 1. P2-1: 值未变时跳过 AST 改写，保留数组/对象内块注释
+    const server = service.createServer({
+      name: "comment-guard",
+      transport: "stdio",
+      command: "npx",
+      args: ["-y", "@acme/mcp"],
+      env: { MODE: "v1" },
+      enabled: true,
+    });
+    const settingsPath = path.join(zedRoot, "settings.json");
+    const initialJsonc =
+      "{\n" +
+      '  "context_servers": {\n' +
+      '    "comment-guard": {\n' +
+      '      "command": "npx",\n' +
+      '      "args": [/* keep-inline-arg-comment */ "-y", "@acme/mcp"],\n' +
+      '      "env": { "MODE": "v0" },\n' +
+      '      "enabled": false,\n' +
+      '      "timeout": 45,\n' +
+      '      "oauth": { "client_id": "zed-oauth" },\n' +
+      '      "settings": { "max_results": 20 },\n' +
+      "    },\n" +
+      "  },\n" +
+      "}\n";
+    fs.writeFileSync(settingsPath, initialJsonc, {
+      encoding: "utf8",
+      mode: 0o644,
+    });
+    if (process.platform !== "win32") {
+      fs.chmodSync(settingsPath, 0o644);
+    }
+
+    service.apply({
+      target: "zed",
+      scope: "global",
+      path: settingsPath,
+      serverIds: [server.id],
+      force: true,
+    });
+    const afterApply = fs.readFileSync(settingsPath, "utf8");
+    expect(afterApply).toContain("/* keep-inline-arg-comment */");
+    if (process.platform !== "win32") {
+      expect(fs.statSync(settingsPath).mode & 0o777).toBe(0o644);
+    }
+
+    // 2. P1-2: pause -> resume 无损保留 enabled/timeout/oauth/settings
+    const pausedResult = service.setServerPaused(server.id, true);
+    expect(pausedResult.affectedTargets[0]?.action).toBe("withdrawn");
+    const afterPause = readAllZedMcpEntries(
+      fs.readFileSync(settingsPath, "utf8"),
+    );
+    expect(afterPause["comment-guard"]).toBeUndefined();
+
+    const resumedResult = service.setServerPaused(server.id, false);
+    expect(resumedResult.affectedTargets[0]?.action).toBe("restored");
+    const afterResume = readAllZedMcpEntries(
+      fs.readFileSync(settingsPath, "utf8"),
+    );
+    expect(afterResume["comment-guard"]).toMatchObject({
+      command: "npx",
+      args: ["-y", "@acme/mcp"],
+      env: { MODE: "v1" },
+      enabled: false,
+      timeout: 45,
+      oauth: { client_id: "zed-oauth" },
+      settings: { max_results: 20 },
+    });
+    const bindingAfterResume = service
+      .read()
+      .bindings.find((item) => item.target === "zed");
+    expect(
+      bindingAfterResume?.entryDigests?.[server.id]?.pausedExtraFields,
+    ).toBeUndefined();
+
+    // 3. P1-1: 0444 只读 MCP 目标拒写，原文件逐字节不变
+    if (process.platform !== "win32") {
+      const readOnlyBefore = fs.readFileSync(settingsPath);
+      fs.chmodSync(settingsPath, 0o444);
+      try {
+        const updatedServer = service.updateServer(server.id, {
+          args: ["-y", "@acme/mcp@2"],
+        });
+        expect(() =>
+          service.apply({
+            target: "zed",
+            scope: "global",
+            path: settingsPath,
+            serverIds: [updatedServer.id],
+            force: true,
+          }),
+        ).toThrow(/EACCES|permission/i);
+        expect(fs.readFileSync(settingsPath).equals(readOnlyBefore)).toBe(true);
+      } finally {
+        fs.chmodSync(settingsPath, 0o644);
+      }
+    }
+
+    // 4. P1-4: Core 同名冲突检测/裁决与断链自愈前置拒绝/跳过 zed，绝不触碰 zedRoot
+    const zed = getPlatformById("zed")!;
+    const strayDir = path.join(zedRoot, "demo-skill");
+    fs.mkdirSync(strayDir, { recursive: true });
+    fs.writeFileSync(path.join(strayDir, "settings-note.txt"), "keep", "utf8");
+    const skillIdentity = {
+      id: "skill-zed-guard",
+      name: "demo-skill",
+      local_repo_path: path.join(sandbox, "missing-repo"),
+    };
+    const conflict = await inspectSkillSameNameConflict({
+      skill: skillIdentity,
+      platform: zed,
+      platformSkillsDir: zedRoot,
+    });
+    expect(conflict).toBeNull();
+    let installCalled = false;
+    await expect(
+      resolveSkillSameNameConflict({
+        skill: skillIdentity,
+        platform: zed,
+        platformSkillsDir: zedRoot,
+        backupsDir: path.join(sandbox, "backups"),
+        decision: "use_library",
+        installLibrarySkill: async () => {
+          installCalled = true;
+        },
+      }),
+    ).rejects.toThrow(/does not support local Skills/i);
+    expect(installCalled).toBe(false);
+    expect(fs.existsSync(path.join(strayDir, "settings-note.txt"))).toBe(true);
+    expect(fs.existsSync(path.join(sandbox, "backups"))).toBe(false);
+
+    let skillsDirRequested = false;
+    const danglingStatus = await inspectSkillDanglingStatus({
+      skill: skillIdentity,
+      platforms: [zed],
+      getPlatformSkillsDir: () => {
+        skillsDirRequested = true;
+        return zedRoot;
+      },
+    });
+    expect(skillsDirRequested).toBe(false);
+    expect(danglingStatus.danglingTargets).toEqual([]);
+
+    const cleanupResult = await cleanupSkillDangling({
+      skill: skillIdentity,
+      platforms: [zed],
+      getPlatformSkillsDir: () => {
+        skillsDirRequested = true;
+        return zedRoot;
+      },
+    });
+    expect(skillsDirRequested).toBe(false);
+    expect(cleanupResult.cleanedPlatformIds).toEqual([]);
+    expect(fs.existsSync(path.join(strayDir, "settings-note.txt"))).toBe(true);
   });
 });

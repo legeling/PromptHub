@@ -215,6 +215,9 @@ export async function inspectSkillSameNameConflict(params: {
   platformSkillsDir: string;
   activationRecord?: PlatformActivationRecord;
 }): Promise<SkillSameNameConflictInfo | null> {
+  if (params.platform.skillsSupported === false) {
+    return null;
+  }
   validateSkillName(params.skill.name);
   const targetDir = path.join(params.platformSkillsDir, params.skill.name);
 
@@ -392,6 +395,9 @@ export async function resolveSkillSameNameConflict(params: {
   decision: SkillSameNameConflictDecision;
   installLibrarySkill: () => Promise<void>;
 }): Promise<ResolveSkillSameNameConflictResult> {
+  if (params.platform.skillsSupported === false) {
+    throw new Error(`${params.platform.name} does not support local Skills`);
+  }
   validateSkillName(params.skill.name);
 
   if (params.decision === "keep_agent") {
@@ -522,6 +528,9 @@ export async function inspectSkillDanglingStatus(params: {
   const danglingTargets: SkillDanglingTargetEntry[] = [];
 
   for (const platform of params.platforms) {
+    if (platform.skillsSupported === false) {
+      continue;
+    }
     const skillsDir = params.getPlatformSkillsDir(platform);
     const targetPath = path.join(skillsDir, params.skill.name);
     const activationPath = path.join(skillsDir, PLATFORM_ACTIVATION_STATE_FILE);
@@ -582,9 +591,12 @@ export async function cleanupSkillDangling(params: {
   platformIds?: string[];
   clearOrphanedSourcePath?: () => void;
 }): Promise<CleanupSkillDanglingResult> {
+  const skillPlatforms = params.platforms.filter(
+    (platform) => platform.skillsSupported !== false,
+  );
   const initialStatus = await inspectSkillDanglingStatus({
     skill: params.skill,
-    platforms: params.platforms,
+    platforms: skillPlatforms,
     getPlatformSkillsDir: params.getPlatformSkillsDir,
   });
 
@@ -596,7 +608,7 @@ export async function cleanupSkillDangling(params: {
   const cleanedPlatformIds: string[] = [];
   const removedPaths: string[] = [];
   const platformById = new Map<string, SkillPlatform>();
-  for (const platform of params.platforms) {
+  for (const platform of skillPlatforms) {
     platformById.set(platform.id, platform);
   }
 
@@ -684,7 +696,7 @@ export async function cleanupSkillDangling(params: {
   };
   const finalStatus = await inspectSkillDanglingStatus({
     skill: nextSkill,
-    platforms: params.platforms,
+    platforms: skillPlatforms,
     getPlatformSkillsDir: params.getPlatformSkillsDir,
   });
 

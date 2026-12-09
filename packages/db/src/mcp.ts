@@ -699,6 +699,25 @@ export class McpDB {
       ),
     );
   }
+  updateBindingEntryDigest(
+    bindingId: string,
+    serverId: string,
+    entryDigest: NonNullable<McpTargetBinding["entryDigests"]>[string] | null,
+  ): boolean {
+    rejectNullBytes([bindingId, serverId]);
+    let serialized: string | null = null;
+    if (entryDigest !== null) {
+      rejectNullBytes(entryDigest);
+      serialized = JSON.stringify(entryDigest);
+    }
+    const result = this.database.run(
+      "UPDATE mcp_binding_servers SET entry_digest_json = ? WHERE binding_id = ? AND server_id = ?",
+      serialized,
+      bindingId,
+      serverId,
+    );
+    return result.changes > 0;
+  }
   clearBindings(): void {
     this.database.run("DELETE FROM mcp_bindings");
   }

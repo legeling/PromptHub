@@ -141,3 +141,55 @@ it("maps malformed UTF-8 target files consistently to INVALID_TARGET_CONFIG (exi
 
   expect(fs.readFileSync(badTargetPath)).toEqual(badBytes);
 });
+
+it("imports both legacy nested command.path and modern flat Zed context_servers entries via CLI mcp import", async () => {
+  const root = makeTempRoot(roots);
+  const prefix = withDataDir(root);
+  const zedSettingsPath = path.join(root, "zed-settings.json");
+  fs.writeFileSync(
+    zedSettingsPath,
+    [
+      "{",
+      "  // Zed settings with both legacy and modern context_servers shapes",
+      '  "context_servers": {',
+      '    "zed-legacy": {',
+      '      "source": "custom",',
+      '      "command": {',
+      '        "path": "npx",',
+      '        "args": ["-y", "@acme/legacy-mcp"],',
+      '        "env": { "LEGACY_FLAG": "1" },',
+      "      },",
+      "    },",
+      '    "zed-modern": {',
+      '      "command": "node",',
+      '      "args": ["server.js"],',
+      '      "env": { "MODERN_FLAG": "2" },',
+      "    },",
+      "  },",
+      "}",
+    ].join("\n"),
+    "utf8",
+  );
+
+  const importRes = await execCli([...prefix, "mcp", "import", zedSettingsPath]);
+  expect(importRes.exitCode).toBe(0);
+
+  const listRes = await execCli([...prefix, "mcp", "list"]);
+  expect(listRes.exitCode).toBe(0);
+  const listed = listRes.json as Array<{
+    name: string;
+    command?: string;
+    args?: string[];
+    env?: Record<string, string>;
+  }>;
+  expect(listed.map((item) => item.name).sort()).toEqual([
+    "zed-legacy",
+    "zed-modern",
+  ]);
+  const legacyServer = listed.find((item) => item.name === "zed-legacy");
+  const modernServer = listed.find((item) => item.name === "zed-modern");
+  expect(legacyServer?.command).toBe("npx");
+  expect(legacyServer?.args).toEqual(["-y", "@acme/legacy-mcp"]);
+  expect(modernServer?.command).toBe("node");
+  expect(modernServer?.args).toEqual(["server.js"]);
+});

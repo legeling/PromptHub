@@ -32,11 +32,13 @@ function createDefaultDependencies(): ManagedSkillSymlinkStartupDependencies {
       path.join(getCacheDir(), "skill-workspaces"),
     getSkills: (database) => new SkillDB(database).getAll(),
     getPlatforms: () =>
-      getSupportedPlatforms().map((platform) => ({
-        id: platform.id,
-        skillsDir: getPlatformSkillsDir(platform),
-        skillDistributionMode: platform.skillDistributionMode,
-      })),
+      getSupportedPlatforms()
+        .filter((platform) => platform.skillsSupported !== false)
+        .map((platform) => ({
+          id: platform.id,
+          skillsDir: getPlatformSkillsDir(platform),
+          skillDistributionMode: platform.skillDistributionMode,
+        })),
     reconcile: reconcileManagedSkillSymlinks,
     info: (message) => console.info(message),
     warn: (message, error) => console.warn(message, error),

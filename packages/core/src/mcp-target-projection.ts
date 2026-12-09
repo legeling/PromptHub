@@ -102,13 +102,24 @@ function writeTextFileAtomic(filePath: string, content: string): void {
   assertMcpTargetPathNotSymlink(filePath);
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   assertMcpTargetPathNotSymlink(filePath);
-  const mode = fs.existsSync(filePath) ? fs.statSync(filePath).mode : 0o600;
+  let existingMode: number | undefined;
+  if (fs.existsSync(filePath)) {
+    fs.accessSync(filePath, fs.constants.W_OK);
+    existingMode = fs.statSync(filePath).mode & 0o777;
+  }
+  let openMode = 0o600;
+  if (existingMode !== undefined) {
+    openMode = existingMode;
+  }
   const tempPath = `${filePath}.prompthub-tmp-${process.pid}-${randomUUID()}`;
   let descriptor: number | undefined;
 
   try {
-    descriptor = fs.openSync(tempPath, "wx", mode);
+    descriptor = fs.openSync(tempPath, "wx", openMode);
     fs.writeFileSync(descriptor, content, "utf8");
+    if (existingMode !== undefined && process.platform !== "win32") {
+      fs.fchmodSync(descriptor, existingMode);
+    }
     fs.fsyncSync(descriptor);
     try {
       fs.closeSync(descriptor);

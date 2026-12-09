@@ -491,8 +491,15 @@ describe("skill-installer-platform symlink install", () => {
       ["writer"],
     );
 
-    const { "agent-skills-global": sharedStatus, ...platformStatus } = status;
+    const {
+      "agent-skills-global": sharedStatus,
+      "claude-desktop": claudeDesktopStatus,
+      zed: zedStatus,
+      ...platformStatus
+    } = status;
     expect(Object.values(platformStatus).every(Boolean)).toBe(true);
+    expect(claudeDesktopStatus).toBe(false);
+    expect(zedStatus).toBe(false);
     expect(sharedStatus).toBe(false);
   });
 
@@ -539,9 +546,13 @@ describe("skill-installer-platform symlink install", () => {
 
     const {
       "agent-skills-global": activeSharedStatus,
+      "claude-desktop": activeClaudeDesktopStatus,
+      zed: activeZedStatus,
       ...activePlatformStatus
     } = activeStatus;
     expect(Object.values(activePlatformStatus).every(Boolean)).toBe(true);
+    expect(activeClaudeDesktopStatus).toBe(false);
+    expect(activeZedStatus).toBe(false);
     expect(activeSharedStatus).toBe(false);
     expect(Object.values(inactiveStatus).some(Boolean)).toBe(false);
     expect(

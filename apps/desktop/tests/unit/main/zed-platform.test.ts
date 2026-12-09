@@ -11,9 +11,13 @@ vi.mock("../../../src/main/database", () => ({
   getDatabase: getDatabaseMock,
 }));
 
+import { getPlatformById } from "@prompthub/shared/constants/platforms";
 import { SkillInstaller } from "../../../src/main/services/skill-installer";
 import { detectInstalledPlatformStates } from "../../../src/main/services/skill-installer-platform";
-import { invalidateCustomPathsCache } from "../../../src/main/services/skill-installer-utils";
+import {
+  getPlatformSkillsDir,
+  invalidateCustomPathsCache,
+} from "../../../src/main/services/skill-installer-utils";
 
 const tempDirs: string[] = [];
 
@@ -197,5 +201,12 @@ describe("Wave 4 Desktop zed anti-false-positive detection and no-skills safety"
         .then(() => true)
         .catch(() => false),
     ).toBe(true);
+
+    // P1-4: getPlatformSkillsDir 必须前置拒绝 skillsSupported === false 平台，绝不解析到配置根
+    const zed = getPlatformById("zed");
+    expect(zed).toBeDefined();
+    expect(() => getPlatformSkillsDir(zed!)).toThrow(
+      /does not support local Skills/i,
+    );
   });
 });
