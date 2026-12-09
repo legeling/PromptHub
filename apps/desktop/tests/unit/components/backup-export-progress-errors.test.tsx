@@ -12,6 +12,7 @@ import {
   BackupExportError,
   RENDERER_BASE64_EXPORT_MAX_MEDIA_BYTES,
   createBackupExportError,
+  stripBackupInternalPrefix,
 } from "../../../src/renderer/services/backup-export-errors";
 import { downloadSelectiveExport } from "../../../src/renderer/services/database-backup";
 import { runFullExportBackup } from "../../../src/renderer/services/backup-orchestrator";
@@ -274,8 +275,8 @@ describe("BackupPanel full backup progress, includeMedia, and error surfacing", 
     for (const expectedText of [
       "备份期间文件发生了变动",
       "备份体量超出单文件限制",
-      "目标文件夹没有写入权限",
-      "更换到桌面或文稿等可写目录",
+      "没有目录或文件读写权限",
+      "访问或写入对应目录/文件的权限",
       "EIO: input/output error, write '/dest/backup.zip'",
     ]) {
       fireEvent.click(backupButton);
@@ -318,5 +319,19 @@ describe("BackupPanel full backup progress, includeMedia, and error surfacing", 
     expect(selectiveAlert).toHaveTextContent("媒体体积过大");
     expect(selectiveAlert).toHaveTextContent("320.0 MB");
     expect(selectiveAlert).toHaveTextContent("256.0 MB");
+  });
+
+  it("strips real pid-scoped temp suffixes without altering user filenames like session.tmp-final.zip", () => {
+    expect(
+      stripBackupInternalPrefix(
+        "Error invoking remote method 'data:workspaceSnapshot': EIO: write '/dest/session.tmp-final.zip'",
+      ),
+    ).toBe("EIO: write '/dest/session.tmp-final.zip'");
+
+    expect(
+      stripBackupInternalPrefix(
+        "Error: EIO: write '/dest/session.tmp-final.zip.tmp-4821-550e8400-e29b-41d4-a716-446655440000'",
+      ),
+    ).toBe("EIO: write '/dest/session.tmp-final.zip'");
   });
 });

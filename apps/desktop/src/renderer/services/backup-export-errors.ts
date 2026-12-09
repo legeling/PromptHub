@@ -24,9 +24,9 @@ export const BACKUP_ERROR_RENDERER_MEDIA_LIMIT =
 /** 用户主动取消保存对话框错误码。 */
 export const BACKUP_ERROR_CANCELED = "BACKUP_EXPORT_CANCELED";
 
-const IPC_INVOKE_PREFIX_PATTERN = /^Error invoking remote method '[^']+':\s*/i;
-const LEADING_ERROR_PREFIX_PATTERN = /^Error:\s*/i;
-const TEMP_FILE_SUFFIX_PATTERN = /\.tmp-(?:\d+-)?[a-zA-Z0-9_-]+/g;
+const LEADING_INTERNAL_PREFIX_PATTERN =
+  /^(?:Error invoking remote method '[^']+':\s*)?(?:Error:\s*)?/i;
+const TEMP_FILE_SUFFIX_PATTERN = /\.tmp-\d+-[\w-]+(?=$|['"\s,);])/g;
 const PERMISSION_ERROR_PATTERN = /\b(?:EACCES|EPERM|EROFS)\b/i;
 const DISK_SPACE_METRICS_PATTERN =
   /requires\s+([^,]+),\s*available\s+([^(]+?)\s*\(short by\s+([^)]+)\)/i;
@@ -119,20 +119,18 @@ export function formatReadableBackupBytes(bytes: number): string {
 export function extractBackupExportErrorCode(
   error: unknown,
 ): string | undefined {
-  if (error instanceof BackupExportError) {
-    return error.code;
+  if (error === null || typeof error !== "object") {
+    return undefined;
   }
-  if (error !== null && typeof error === "object") {
-    if ("code" in error && typeof error.code === "string" && error.code) {
-      return error.code;
-    }
-    if (
-      "errorCode" in error &&
-      typeof error.errorCode === "string" &&
-      error.errorCode
-    ) {
-      return error.errorCode;
-    }
+  const record = error as {
+    code?: unknown;
+    errorCode?: unknown;
+  };
+  if (typeof record.code === "string" && record.code) {
+    return record.code;
+  }
+  if (typeof record.errorCode === "string" && record.errorCode) {
+    return record.errorCode;
   }
   return undefined;
 }
@@ -163,11 +161,11 @@ export function isBackupExportCanceled(error: unknown): boolean {
  * @throws {never} 本函数不主动抛出异常
  */
 export function stripBackupInternalPrefix(rawMessage: string): string {
-  let cleaned = rawMessage.trim();
-  cleaned = cleaned.replace(IPC_INVOKE_PREFIX_PATTERN, "");
-  cleaned = cleaned.replace(LEADING_ERROR_PREFIX_PATTERN, "");
-  cleaned = cleaned.replace(TEMP_FILE_SUFFIX_PATTERN, "");
-  return cleaned.trim();
+  return rawMessage
+    .trim()
+    .replace(LEADING_INTERNAL_PREFIX_PATTERN, "")
+    .replace(TEMP_FILE_SUFFIX_PATTERN, "")
+    .trim();
 }
 
 /**
@@ -204,10 +202,10 @@ function isPermissionBackupError(
   code: string | undefined,
   message: string,
 ): boolean {
-  if (code && PERMISSION_ERROR_PATTERN.test(code)) {
-    return true;
-  }
-  return PERMISSION_ERROR_PATTERN.test(message);
+  return (
+    PERMISSION_ERROR_PATTERN.test(code ?? "") ||
+    PERMISSION_ERROR_PATTERN.test(message)
+  );
 }
 
 /**
@@ -269,19 +267,14 @@ export function formatBackupExportError(
   }
 
   if (code === BACKUP_ERROR_RENDERER_MEDIA_LIMIT) {
-    const title = t("settings.backupErrorMediaTooLargeTitle");
-    let currentSize = formatReadableBackupBytes(
-      RENDERER_BASE64_EXPORT_MAX_MEDIA_BYTES,
-    );
-    let maxSize = formatReadableBackupBytes(
-      RENDERER_BASE64_EXPORT_MAX_MEDIA_BYTES,
-    );
+    let mediaBytes = RENDERER_BASE64_EXPORT_MAX_MEDIA_BYTES;
+    let maxBytes = RENDERER_BASE64_EXPORT_MAX_MEDIA_BYTES;
     if (error instanceof BackupExportError) {
       if (typeof error.mediaBytes === "number") {
-        currentSize = formatReadableBackupBytes(error.mediaBytes);
+        mediaBytes = error.mediaBytes;
       }
       if (typeof error.maxBytes === "number") {
-        maxSize = formatReadableBackupBytes(error.maxBytes);
+        maxBytes = error.maxBytes;
       }
     }
     const hasDesktopFullBackup =
@@ -291,11 +284,13 @@ export function formatBackupExportError(
     if (hasDesktopFullBackup) {
       descKey = "settings.backupErrorMediaTooLargeDesc";
     }
-    const detail = t(descKey, {
-      currentSize,
-      maxSize,
-    });
-    return buildFormattedBackupError(title, detail);
+    return buildFormattedBackupError(
+      t("settings.backupErrorMediaTooLargeTitle"),
+      t(descKey, {
+        currentSize: formatReadableBackupBytes(mediaBytes),
+        maxSize: formatReadableBackupBytes(maxBytes),
+      }),
+    );
   }
 
   if (isPermissionBackupError(code, cleanedMessage)) {

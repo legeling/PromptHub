@@ -2860,8 +2860,8 @@
     "desktopModuleMcpDesc": "Serveurs MCP, modèles de marché et cibles agent",
     "agentFamilyCodeWork": "Code / Work",
     "agentFamilyClaw": "Claw",
-    "backupErrorPermissionTitle": "Le dossier de destination n'est pas accessible en écriture",
-    "backupErrorPermissionDesc": "Le dossier de destination est en lecture seule ou manque de droits d'écriture. Choisissez un dossier accessible, comme Bureau ou Documents, puis réessayez."
+    "backupErrorPermissionTitle": "Accès ou écriture refusé pour ce dossier ou fichier",
+    "backupErrorPermissionDesc": "PromptHub ne dispose pas des droits de lecture ou d'écriture sur ce dossier ou fichier (ou l'emplacement est en lecture seule). Vérifiez les droits ou choisissez un dossier accessible comme Bureau ou Documents puis réessayez."
   },
   "import": {
     "clipboardTitle": "Importer un Prompt depuis le presse-papiers",
@@ -5454,6 +5454,7 @@
       "repairFailed": "La réparation automatique n'a pas pu aboutir. Vos fichiers d'origine n'ont pas été modifiés. Vérifiez le problème puis cliquez sur Vérifier à nouveau.",
       "nothingToRepair": "Aucun problème de migration à réparer pour le moment. Cliquez sur Vérifier à nouveau pour actualiser.",
       "restartFailed": "Le redémarrage automatique a échoué. Fermez puis rouvrez PromptHub manuellement."
-    }
+    },
+    "repairedNeedsFullRestartNote": "Les modifications de réparation ont bien été enregistrées, mais la session actuelle n'a pas pu se recharger automatiquement. Cliquez ci-dessous pour redémarrer complètement PromptHub et charger les données réparées."
   }
 }

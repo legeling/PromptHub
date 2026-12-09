@@ -2869,8 +2869,8 @@
       "noteDesc": "This page is intentionally driven by mock structure. The goal is to preview a scalable navigation and workspace shape before migrating the real Prompt / Skill shell."
     },
     "desktopModuleMcpDesc": "MCP servers, market templates and agent targets",
-    "backupErrorPermissionTitle": "Destination folder is not writable",
-    "backupErrorPermissionDesc": "The destination folder is read-only or lacks write permission. Choose a writable folder such as Desktop or Documents and try again."
+    "backupErrorPermissionTitle": "File or folder permission denied",
+    "backupErrorPermissionDesc": "PromptHub does not have permission to read or write this file or folder (or the location is read-only). Check permissions or choose a writable folder such as Desktop or Documents and try again."
   },
   "import": {
     "clipboardTitle": "Import Prompt from Clipboard",
@@ -5493,6 +5493,7 @@
       "repairFailed": "Automatic repair could not finish. Your original files were left unchanged. Resolve any system issue and click Check again.",
       "nothingToRepair": "No cross-device migration issue needs repair right now. Click Check again to refresh.",
       "restartFailed": "Could not restart automatically. Close and reopen PromptHub manually."
-    }
+    },
+    "repairedNeedsFullRestartNote": "Your repair changes were safely saved, but this session could not reload automatically. Click below for a full restart to open your repaired data."
   }
 }

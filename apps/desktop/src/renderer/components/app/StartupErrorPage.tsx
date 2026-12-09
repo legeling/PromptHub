@@ -78,7 +78,10 @@ function StartupErrorActions({
           {t("common.reloadPromptHub")}
         </Button>
       </div>
-      <p role="status" className="min-h-5 text-sm text-muted-foreground">
+      <p
+        role="status"
+        className="min-h-5 text-sm text-slate-600 dark:text-slate-300"
+      >
         {copyState === "copied" && t("common.errorLogCopied")}
         {copyState === "failed" && t("common.errorLogCopyFailed")}
       </p>
@@ -130,7 +133,7 @@ export function StartupErrorPage({
           <h1 className="text-2xl font-semibold text-foreground">
             {t("crossDeviceMigration.pageTitle")}
           </h1>
-          <p className="text-sm leading-6 text-muted-foreground">
+          <p className="text-sm leading-6 text-slate-600 dark:text-slate-300">
             {t("crossDeviceMigration.pageSubtitle")}
           </p>
         </header>
@@ -164,7 +167,7 @@ export function StartupErrorPage({
         <h1 className="text-xl font-semibold">
           {t("common.storageInitializationFailed")}
         </h1>
-        <p className="text-sm text-muted-foreground">
+        <p className="text-sm text-slate-600 dark:text-slate-300">
           {t("common.storageInitializationFailedDescription")}
         </p>
       </div>

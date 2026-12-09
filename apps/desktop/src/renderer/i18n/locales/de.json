@@ -2859,8 +2859,8 @@
     "desktopModuleMcpDesc": "MCP-Server, Marktvorlagen und Agent-Ziele",
     "agentFamilyCodeWork": "Code / Work",
     "agentFamilyClaw": "Claw",
-    "backupErrorPermissionTitle": "Zielordner ist nicht beschreibbar",
-    "backupErrorPermissionDesc": "Der Zielordner ist schreibgeschützt oder es fehlen Schreibrechte. Wähle einen beschreibbaren Ordner wie Desktop oder Dokumente und versuche es erneut."
+    "backupErrorPermissionTitle": "Keine Lese- oder Schreibrechte für Datei oder Ordner",
+    "backupErrorPermissionDesc": "Für die betreffende Datei oder den Ordner fehlen Lese- bzw. Schreibrechte (oder der Speicherort ist schreibgeschützt). Prüfe die Berechtigungen oder wähle einen beschreibbaren Ordner wie Desktop oder Dokumente."
   },
   "import": {
     "clipboardTitle": "Prompt aus Zwischenablage importieren",
@@ -5453,6 +5453,7 @@
       "repairFailed": "Die automatische Reparatur konnte nicht abgeschlossen werden. Deine Originaldaten blieben unverändert. Klicke nach der Prüfung auf Erneut prüfen.",
       "nothingToRepair": "Derzeit gibt es kein Migrationsproblem zu reparieren. Klicke auf Erneut prüfen, um den Status zu aktualisieren.",
       "restartFailed": "Automatischer Neustart fehlgeschlagen. Bitte schließe PromptHub und öffne die App manuell erneut."
-    }
+    },
+    "repairedNeedsFullRestartNote": "Die Reparatur wurde sicher gespeichert, konnte in dieser Sitzung aber nicht automatisch neu geladen werden. Starte PromptHub unten vollständig neu, um die reparierten Daten zu öffnen."
   }
 }

@@ -2869,8 +2869,8 @@
       "noteDesc": "这个页面当前故意使用 mock 结构驱动。目标不是先接真实数据，而是先把未来可扩展的导航和工作区骨架看清楚，再决定如何迁移现有 Prompt / Skill 主界面。"
     },
     "desktopModuleMcpDesc": "MCP 服务、市场模板和 Agent 分发目标",
-    "backupErrorPermissionTitle": "目标文件夹没有写入权限",
-    "backupErrorPermissionDesc": "目标文件夹为只读或没有写入权限，请更换到桌面或文稿等可写目录后重试。"
+    "backupErrorPermissionTitle": "没有目录或文件读写权限",
+    "backupErrorPermissionDesc": "没有访问或写入对应目录/文件的权限（或所在位置为只读），请检查权限或更换到桌面、文稿等可写目录后重试。"
   },
   "import": {
     "clipboardTitle": "从剪切板导入 Prompt",
@@ -5491,6 +5491,7 @@
       "repairFailed": "自动修复未能完成，你的原始数据保持未改动状态。请排查后点击「重新检测」或稍后重试。",
       "nothingToRepair": "当前未检测到需要修复的跨设备问题，请点击「重新检测」刷新状态。",
       "restartFailed": "自动重启未成功，请手动关闭并重新打开 PromptHub。"
-    }
+    },
+    "repairedNeedsFullRestartNote": "修复变更已安全写入磁盘，当前会话未能自动重新载入，请点击下方按钮完整重启 PromptHub 以加载修复后的数据。"
   }
 }

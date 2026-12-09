@@ -2859,8 +2859,8 @@
     "desktopModuleMcpDesc": "Servidores MCP, plantillas del mercado y destinos de agentes",
     "agentFamilyCodeWork": "Code / Work",
     "agentFamilyClaw": "Claw",
-    "backupErrorPermissionTitle": "La carpeta de destino no permite escritura",
-    "backupErrorPermissionDesc": "La carpeta de destino es de solo lectura o no tiene permisos de escritura. Elige una carpeta con permisos, como Escritorio o Documentos, e inténtalo de nuevo."
+    "backupErrorPermissionTitle": "Sin permisos de lectura o escritura en la carpeta o archivo",
+    "backupErrorPermissionDesc": "No hay permisos para leer o escribir en la carpeta o archivo indicado (o la ubicación es de solo lectura). Comprueba los permisos o elige una carpeta con escritura como Escritorio o Documentos e inténtalo de nuevo."
   },
   "import": {
     "clipboardTitle": "Importar Prompt desde el portapapeles",
@@ -5453,6 +5453,7 @@
       "repairFailed": "La reparación automática no pudo completarse. Tus archivos originales no se modificaron. Revisa el problema y pulsa Volver a comprobar.",
       "nothingToRepair": "No hay problemas de migración pendientes de reparar. Pulsa Volver a comprobar para actualizar.",
       "restartFailed": "No se pudo reiniciar automáticamente. Cierra PromptHub y ábrelo de nuevo manualmente."
-    }
+    },
+    "repairedNeedsFullRestartNote": "Los cambios de reparación se guardaron de forma segura, pero esta sesión no pudo recargarse automáticamente. Pulsa el botón de abajo para reiniciar PromptHub por completo y cargar los datos reparados."
   }
 }

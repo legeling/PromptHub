@@ -2859,8 +2859,8 @@
     "desktopModuleMcpDesc": "MCP servers, market templates, and agent targets",
     "agentFamilyCodeWork": "Code / Work",
     "agentFamilyClaw": "Claw",
-    "backupErrorPermissionTitle": "保存先フォルダーに書き込み権限がありません",
-    "backupErrorPermissionDesc": "保存先フォルダーが読み取り専用、または書き込み権限がありません。デスクトップや書類など書き込み可能な場所を選んでやり直してください。"
+    "backupErrorPermissionTitle": "フォルダーまたはファイルの読み書き権限がありません",
+    "backupErrorPermissionDesc": "対象のフォルダーまたはファイルへのアクセス・書き込み権限がないか、読み取り専用です。権限を確認するか、デスクトップや書類など書き込み可能な場所を選んでやり直してください。"
   },
   "import": {
     "clipboardTitle": "クリップボードから Prompt をインポート",
@@ -5453,6 +5453,7 @@
       "repairFailed": "自動修復を完了できませんでした。元のデータには変更を加えていません。状況を確認のうえ「再確認」をお試しください。",
       "nothingToRepair": "修復が必要な移行問題は現在検出されていません。「再確認」で状態を更新してください。",
       "restartFailed": "自動再起動に失敗しました。PromptHub を手動で終了して開き直してください。"
-    }
+    },
+    "repairedNeedsFullRestartNote": "修復内容は安全に保存されましたが、現在のセッションでは自動再読み込みできませんでした。下のボタンから PromptHub を完全に再起動して修復後のデータを読み込んでください。"
   }
 }

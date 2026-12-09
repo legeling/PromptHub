@@ -21,6 +21,8 @@ import {
 } from "./CrossDeviceMigrationStatusCards";
 import type { CrossDeviceMigrationRecoveryState } from "./useCrossDeviceMigrationRecovery";
 
+const SECONDARY_TEXT_CLASS = "text-slate-600 dark:text-slate-300";
+
 /** 跨机目录直搬引导卡片入参。 */
 export interface CrossDeviceMigrationPanelProps {
   /** 诊断与修复状态机返回值。 */
@@ -94,7 +96,7 @@ function RepairableMigrationCard({
           <h2 className="text-lg font-semibold text-foreground">
             {t("crossDeviceMigration.repairableTitle")}
           </h2>
-          <p className="text-sm leading-6 text-muted-foreground">
+          <p className={`text-sm leading-6 ${SECONDARY_TEXT_CLASS}`}>
             {t("crossDeviceMigration.repairableDescription")}
           </p>
         </div>
@@ -106,7 +108,7 @@ function RepairableMigrationCard({
             {credentialSummaryLine}
           </p>
           {affectedDomainLabels.length > 0 && (
-            <p className="text-xs text-muted-foreground">
+            <p className={`text-xs ${SECONDARY_TEXT_CLASS}`}>
               {t("crossDeviceMigration.affectedScopesLine", {
                 scopes: affectedDomainLabels.join(" · "),
               })}
@@ -116,7 +118,7 @@ function RepairableMigrationCard({
 
         <CredentialCategoryPills categories={summary.categories} />
 
-        <p className="text-xs leading-5 text-muted-foreground">
+        <p className={`text-xs leading-5 ${SECONDARY_TEXT_CLASS}`}>
           {t("crossDeviceMigration.reversiblePromise")}
         </p>
       </div>
@@ -189,7 +191,7 @@ export function CrossDeviceMigrationPanel({
         role="alert"
         className="w-full max-w-2xl rounded-xl border border-border bg-card p-6 text-left shadow-sm"
       >
-        <p className="text-sm text-muted-foreground">
+        <p className={`text-sm ${SECONDARY_TEXT_CLASS}`}>
           {t("crossDeviceMigration.errors.apiUnavailable")}
         </p>
       </section>
@@ -313,6 +315,12 @@ export function CrossDeviceMigrationPanel({
     return null;
   }
 
+  const isRestartingHealthy = state.phase === "restarting";
+  let healthyRestartLabel = t("crossDeviceMigration.restartNowButton");
+  if (isRestartingHealthy) {
+    healthyRestartLabel = t("crossDeviceMigration.restartingButton");
+  }
+
   return (
     <section
       data-testid="cross-device-healthy-card"
@@ -328,11 +336,25 @@ export function CrossDeviceMigrationPanel({
           <h2 className="text-lg font-semibold text-foreground">
             {t("crossDeviceMigration.healthyTitle")}
           </h2>
-          <p className="text-sm leading-6 text-muted-foreground">
+          <p className={`text-sm leading-6 ${SECONDARY_TEXT_CLASS}`}>
             {t("crossDeviceMigration.healthyDescription")}
           </p>
         </div>
       </div>
+
+      {state.restartFailed && (
+        <div
+          data-testid="cross-device-restart-error"
+          role="alert"
+          className="flex items-start gap-2 rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-sm text-foreground"
+        >
+          <AlertCircleIcon
+            aria-hidden="true"
+            className="mt-0.5 h-4 w-4 shrink-0 text-destructive"
+          />
+          <span>{t("crossDeviceMigration.errors.restartFailed")}</span>
+        </div>
+      )}
 
       <div className="flex flex-wrap items-center gap-3">
         <Button
@@ -342,8 +364,16 @@ export function CrossDeviceMigrationPanel({
             void state.runRestart();
           }}
         >
-          <RefreshCwIcon aria-hidden="true" className="h-4 w-4" />
-          {t("crossDeviceMigration.restartNowButton")}
+          {isRestartingHealthy && (
+            <Loader2Icon
+              aria-hidden="true"
+              className="h-4 w-4 animate-spin"
+            />
+          )}
+          {!isRestartingHealthy && (
+            <RefreshCwIcon aria-hidden="true" className="h-4 w-4" />
+          )}
+          {healthyRestartLabel}
         </Button>
 
         <Button

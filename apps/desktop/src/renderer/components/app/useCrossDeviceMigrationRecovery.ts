@@ -71,6 +71,22 @@ function resolveCrossDeviceMigrationApi(
 }
 
 /**
+ * 判断重启调用是否显式返回了失败响应结构，避免静默忽略结构化失败结果。
+ *
+ * @param value - `api.restart()` 的返回值
+ * @returns 若返回对象且 `success === false` 则返回 `true`
+ * @throws {never} 本函数不主动抛出异常
+ */
+function isRestartFailurePayload(value: unknown): boolean {
+  return (
+    value !== null &&
+    typeof value === "object" &&
+    "success" in value &&
+    value.success === false
+  );
+}
+
+/**
  * 管理启动错误页跨机目录直搬的只读诊断、一键受控自愈与重启状态流转。
  * 内置请求序号防竞态、挂载态保护与防连点锁，确保不会并发触发多次修复或写入卸载组件。
  *
@@ -165,7 +181,10 @@ export function useCrossDeviceMigrationRecovery(
         return;
       }
 
-      if (result.success) {
+      const repairedAndNeedsRestart = result.repaired && result.needsRestart;
+      // 即使正常模式下修复后进程内重绑失败（success: false），只要数据已提交修复且要求重启，
+      // 必须保留修复结果卡与「立即重启」入口，避免误丢结果并隐藏面板。
+      if (result.success || repairedAndNeedsRestart) {
         setRepairResult(result);
         if (result.diagnosticAfter) {
           setDiagnostic(result.diagnosticAfter);
@@ -206,7 +225,19 @@ export function useCrossDeviceMigrationRecovery(
     setRestartFailed(false);
 
     try {
-      await api.restart();
+      const restartResponse: unknown = await api.restart();
+      if (!mountedRef.current) {
+        return;
+      }
+
+      if (isRestartFailurePayload(restartResponse)) {
+        setRestartFailed(true);
+        if (repairResult) {
+          setPhase("repaired");
+        } else {
+          setPhase("ready");
+        }
+      }
     } catch {
       if (!mountedRef.current) {
         return;

@@ -2859,8 +2859,8 @@
     "desktopModuleMcpDesc": "MCP 服務、市場範本和 Agent 分發目標",
     "agentFamilyCodeWork": "Code / Work",
     "agentFamilyClaw": "龍蝦 Claw",
-    "backupErrorPermissionTitle": "目標資料夾沒有寫入權限",
-    "backupErrorPermissionDesc": "目標資料夾為唯讀或沒有寫入權限，請改存至桌面或文件等可寫入目錄後重試。"
+    "backupErrorPermissionTitle": "沒有目錄或檔案讀寫權限",
+    "backupErrorPermissionDesc": "沒有存取或寫入對應目錄／檔案的權限（或該位置為唯讀），請檢查權限或改存至桌面、文件等可寫入目錄後重試。"
   },
   "import": {
     "clipboardTitle": "從剪貼簿匯入 Prompt",
@@ -5453,6 +5453,7 @@
       "repairFailed": "自動修復未能完成，你的原始資料維持未更動狀態。請排查後點擊「重新檢測」或稍後重試。",
       "nothingToRepair": "目前未偵測到需要修復的跨裝置問題，請點擊「重新檢測」重新整理狀態。",
       "restartFailed": "自動重啟未成功，請手動關閉並重新開啟 PromptHub。"
-    }
+    },
+    "repairedNeedsFullRestartNote": "修復變更已安全寫入磁碟，目前工作階段未能自動重新載入，請點擊下方按鈕完整重啟 PromptHub 以載入修復後的資料。"
   }
 }

@@ -375,4 +375,99 @@ describe("StartupErrorPage cross-device migration recovery", () => {
       "Web storage failure",
     );
   });
+
+  it("keeps the repaired summary card and restart button in normal mode when repair committed but in-process rebind failed", async () => {
+    const api: CrossDeviceMigrationApi = {
+      diagnose: vi.fn().mockResolvedValue({
+        success: true,
+        diagnostic: buildRepairableDiagnostic(),
+      }),
+      repair: vi.fn().mockResolvedValue({
+        ...buildSuccessfulRepairResult(),
+        success: false,
+        repaired: true,
+        needsRestart: true,
+        errorCode: "REPAIR_FAILED",
+        error: "Failed to rebind database after cross-device migration repair",
+      }),
+      restart: vi.fn().mockResolvedValue(undefined),
+    };
+
+    await renderWithI18n(
+      <StartupErrorPage
+        error={new Error("Settings vault cannot be decrypted")}
+        crossDeviceMigrationApi={api}
+      />,
+      { language: "zh", settleAsyncEffects: true },
+    );
+
+    const repairButton = await screen.findByTestId("cross-device-repair-button");
+    fireEvent.click(repairButton);
+
+    const repairedCard = await screen.findByTestId("cross-device-repaired-card");
+    expect(repairedCard).toBeVisible();
+    expect(
+      screen.getByTestId("cross-device-rebind-restart-note"),
+    ).toHaveTextContent("完整重启 PromptHub");
+    expect(screen.getByTestId("cross-device-cleared-settings")).toHaveTextContent(
+      String(SAMPLE_EXPECTED_CLEARED_SETTINGS),
+    );
+
+    fireEvent.click(screen.getByTestId("cross-device-restart-button"));
+    await waitFor(() => {
+      expect(api.restart).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("shows an explicit restart failure alert on both the healthy card and the repaired card", async () => {
+    const healthyApi: CrossDeviceMigrationApi = {
+      diagnose: vi.fn().mockResolvedValue({
+        success: true,
+        diagnostic: buildHealthyDiagnostic(),
+      }),
+      repair: vi.fn(),
+      restart: vi.fn().mockRejectedValue(new Error("relaunch failed")),
+    };
+
+    const healthyView = await renderWithI18n(
+      <StartupErrorPage
+        recoveryMode={STARTUP_RECOVERY_MODE_CROSS_DEVICE}
+        crossDeviceMigrationApi={healthyApi}
+      />,
+      { language: "zh", settleAsyncEffects: true },
+    );
+
+    expect(await screen.findByTestId("cross-device-healthy-card")).toBeVisible();
+    fireEvent.click(screen.getByTestId("cross-device-restart-button"));
+
+    const healthyError = await screen.findByTestId("cross-device-restart-error");
+    expect(healthyError).toHaveTextContent("自动重启未成功");
+    expect(screen.getByTestId("cross-device-restart-button")).toBeEnabled();
+    healthyView.unmount();
+
+    const repairedApi: CrossDeviceMigrationApi = {
+      diagnose: vi.fn().mockResolvedValue({
+        success: true,
+        diagnostic: buildRepairableDiagnostic(),
+      }),
+      repair: vi.fn().mockResolvedValue(buildSuccessfulRepairResult()),
+      restart: vi.fn().mockRejectedValue(new Error("relaunch failed")),
+    };
+
+    await renderWithI18n(
+      <StartupErrorPage
+        recoveryMode={STARTUP_RECOVERY_MODE_CROSS_DEVICE}
+        crossDeviceMigrationApi={repairedApi}
+      />,
+      { language: "zh", settleAsyncEffects: true },
+    );
+
+    fireEvent.click(await screen.findByTestId("cross-device-repair-button"));
+    expect(await screen.findByTestId("cross-device-repaired-card")).toBeVisible();
+    fireEvent.click(screen.getByTestId("cross-device-restart-button"));
+
+    const repairedError = await screen.findByTestId("cross-device-restart-error");
+    expect(repairedError).toHaveTextContent("自动重启未成功");
+    expect(screen.getByTestId("cross-device-restart-button")).toBeEnabled();
+  });
 });

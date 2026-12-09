@@ -22,6 +22,7 @@ import {
 } from "./cross-device-migration-model";
 
 const GENERIC_BLOCKER_FALLBACK_KEY = "GENERIC_BLOCKER";
+const SECONDARY_TEXT_CLASS = "text-slate-600 dark:text-slate-300";
 
 /**
  * 渲染待重填凭据类别的轻量中性标签列表。
@@ -43,7 +44,7 @@ export function CredentialCategoryPills({
 
   return (
     <div className="space-y-2">
-      <p className="text-xs font-medium text-muted-foreground">
+      <p className={`text-xs font-medium ${SECONDARY_TEXT_CLASS}`}>
         {t("crossDeviceMigration.reenterCategoriesLabel")}
       </p>
       <ul className="flex flex-wrap gap-1.5">
@@ -81,6 +82,8 @@ export function RepairedSummaryCard({
   const { t } = useTranslation();
   const breakdown = computeRepairCredentialBreakdown(result);
   const backupFileNames = collectRepairBackupFileNames(result);
+  const needsFullRestartToReload =
+    !result.success && result.repaired && result.needsRestart;
 
   let clearedSummaryText = t("crossDeviceMigration.repairedNoCredentialsCleared");
   if (breakdown.totalCount > 0) {
@@ -109,11 +112,20 @@ export function RepairedSummaryCard({
           <h2 className="text-lg font-semibold text-foreground">
             {t("crossDeviceMigration.repairedTitle")}
           </h2>
-          <p className="text-sm leading-6 text-muted-foreground">
+          <p className={`text-sm leading-6 ${SECONDARY_TEXT_CLASS}`}>
             {t("crossDeviceMigration.repairedDescription")}
           </p>
         </div>
       </div>
+
+      {needsFullRestartToReload && (
+        <div
+          data-testid="cross-device-rebind-restart-note"
+          className="rounded-lg border border-border bg-muted/40 p-3 text-xs leading-5 text-foreground"
+        >
+          {t("crossDeviceMigration.repairedNeedsFullRestartNote")}
+        </div>
+      )}
 
       <div className="space-y-4 rounded-lg border border-border bg-muted/40 p-4">
         <p className="text-sm font-medium text-foreground">
@@ -122,7 +134,7 @@ export function RepairedSummaryCard({
 
         <dl className="grid grid-cols-3 gap-3">
           <div className="rounded-lg border border-border bg-card p-3">
-            <dt className="text-xs text-muted-foreground">
+            <dt className={`text-xs ${SECONDARY_TEXT_CLASS}`}>
               {t("crossDeviceMigration.statSettingsCredentials")}
             </dt>
             <dd
@@ -133,7 +145,7 @@ export function RepairedSummaryCard({
             </dd>
           </div>
           <div className="rounded-lg border border-border bg-card p-3">
-            <dt className="text-xs text-muted-foreground">
+            <dt className={`text-xs ${SECONDARY_TEXT_CLASS}`}>
               {t("crossDeviceMigration.statMcpCredentials")}
             </dt>
             <dd
@@ -144,7 +156,7 @@ export function RepairedSummaryCard({
             </dd>
           </div>
           <div className="rounded-lg border border-border bg-card p-3">
-            <dt className="text-xs text-muted-foreground">
+            <dt className={`text-xs ${SECONDARY_TEXT_CLASS}`}>
               {t("crossDeviceMigration.statAgentCredentials")}
             </dt>
             <dd
@@ -157,7 +169,7 @@ export function RepairedSummaryCard({
         </dl>
 
         {backupFileNames.length > 0 && (
-          <div className="space-y-1 text-xs text-muted-foreground">
+          <div className={`space-y-1 text-xs ${SECONDARY_TEXT_CLASS}`}>
             <p className="font-medium text-foreground">
               {t("crossDeviceMigration.backupPreservedTitle")}
             </p>
@@ -179,6 +191,7 @@ export function RepairedSummaryCard({
 
       {restartFailed && (
         <div
+          data-testid="cross-device-restart-error"
           role="alert"
           className="flex items-start gap-2 rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-sm text-foreground"
         >
@@ -251,7 +264,7 @@ export function BlockedMigrationCard({
           <h2 className="text-lg font-semibold text-foreground">
             {t("crossDeviceMigration.blockedTitle")}
           </h2>
-          <p className="text-sm leading-6 text-muted-foreground">
+          <p className={`text-sm leading-6 ${SECONDARY_TEXT_CLASS}`}>
             {t("crossDeviceMigration.blockedDescription")}
           </p>
         </div>
@@ -269,7 +282,7 @@ export function BlockedMigrationCard({
               <p className="text-sm font-medium text-foreground">
                 {t(guidance.titleKey)}
               </p>
-              <p className="text-xs leading-5 text-muted-foreground">
+              <p className={`text-xs leading-5 ${SECONDARY_TEXT_CLASS}`}>
                 {t(guidance.descriptionKey)}
               </p>
             </li>
