@@ -48,3 +48,14 @@
 - **原因**：仅覆盖 `HOME` 在 Windows 宿主机仍会污染真实配置目录；而对空根目录隐式物化全局规则会导致 CLI 分发测试与桌面集成验收出现虚幻规则条目和误覆盖风险。
 - **证据**：`packages/core/src/rules-workspace.ts`、`apps/desktop/src/main/ipc/rules.ipc.ts`（提交 `44c3c3156`）及 `apps/desktop/tests/unit/main/rules-workspace.test.ts`。
 - **Seen**：2
+
+---
+
+## 6. 归档备份严禁依赖 32 位 ZIP 写端或在缓存目录对大媒体做多倍全量拷贝
+
+- **规则**：
+  1. 凡涉及用户工作区或媒体库的 ZIP 导出与导入，必须使用支持 **ZIP64**（64 位偏移、64 位大小、>65,535 条目）的异步流式读写实现，并对已压缩媒体（PNG/JPG/WebP/MP4 等）使用 Store（0 级）直通，禁止使用 32 位写端（如 `fflate` 的 `Zip`）或同步 `readSync`/`writeSync` 阻塞主进程事件循环。
+  2. 导出前必须以 `fs.promises.statfs` 预检目标盘与临时盘可用空间；临时目录仅允许存放净化后的 SQLite 数据库与轻量元数据，媒体资产必须从源工作区单遍异步流式直写目标 `.zip.tmp`，并在失败时清理 `.zip.tmp` 且向 `logs/` 落盘脱敏错误原因。
+- **原因**：`fflate 0.8.2` 写端仅支持 32 位偏移量，归档一旦超过 4 GiB 必然溢出损坏；同时在 `cache/` 下先同步全量拷贝工作区再打包会造成约 3 倍磁盘写入放大，在数 GiB 媒体库下极易写爆系统盘并触发静默失败。
+- **证据**：`packages/core/src/zip64-writer.ts`、`packages/core/src/zip64-reader.ts`、`packages/core/src/workspace-snapshot-direct.ts`、`apps/desktop/src/main/services/workspace-snapshot-service.ts`、`apps/desktop/src/main/services/workspace-snapshot-preflight.ts`、`packages/core/tests/zip64-streaming.test.ts` 及 `apps/desktop/tests/unit/main/workspace-snapshot-large-backup.test.ts`。
+- **Seen**：1

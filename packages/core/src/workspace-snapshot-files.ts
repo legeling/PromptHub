@@ -155,12 +155,23 @@ function copyExternalSkillIntoCandidate(
   }
 }
 
-/** External Skill packages become owned portable packages; external targets are never written. */
+/**
+ * 捕获工作区数据库引用的外部 Skill 目录并落盘到快照暂存目录，同时保持内部 Skill 原地只读校验。
+ *
+ * @param db - 可写快照数据库实例
+ * @param sourceRoot - 当前活跃工作区根目录
+ * @param candidateRoot - 外部 Skill 落盘的快照暂存根目录
+ * @param options - 可选校验参数（直写模式下内部 Skill 根目录为 sourceRoot 而非 candidateRoot）
+ * @returns 被外部权威包接管覆盖的相对 POSIX 路径前缀列表
+ * @throws {Error} 当内部 Skill 缺失、存在符号链接或发生跨 Skill 目录冲突时抛出异常
+ */
 export function captureSnapshotSkillPackages(
   db: DatabaseAdapter.Database,
   sourceRoot: string,
   candidateRoot: string,
-): void {
+  options: { internalCheckRoot?: string } = {},
+): string[] {
+  const internalCheckRoot = options.internalCheckRoot ?? candidateRoot;
   const rows = db.all(
     "SELECT id,local_repo_path,canonical_skill_path FROM skills WHERE local_repo_path IS NOT NULL",
   ) as SnapshotSkillRow[];
@@ -176,11 +187,12 @@ export function captureSnapshotSkillPackages(
     }
   }
   const claimedExternalDestinations = new Set<string>();
+  const overriddenPrefixes: string[] = [];
   for (const row of rows) {
     const source = path.resolve(row.local_repo_path);
     const classified = classifySkillPath(sourceRoot, source);
     if (classified.internal) {
-      if (!fs.existsSync(path.join(candidateRoot, classified.relative))) {
+      if (!fs.existsSync(path.join(internalCheckRoot, classified.relative))) {
         throw new Error(`Skill package missing from snapshot: ${row.id}`);
       }
       continue;
@@ -209,6 +221,7 @@ export function captureSnapshotSkillPackages(
     const destinationPath = path.join(candidateRoot, destination);
     copyExternalSkillIntoCandidate(source, destinationPath, row.id);
     claimedExternalDestinations.add(destinationClaimKey);
+    overriddenPrefixes.push(destinationPosix);
     const target = path.join(sourceRoot, destination);
     db.run("UPDATE skills SET local_repo_path=? WHERE id=?", target, row.id);
     if (row.canonical_skill_path && path.isAbsolute(row.canonical_skill_path)) {
@@ -222,4 +235,5 @@ export function captureSnapshotSkillPackages(
       }
     }
   }
+  return overriddenPrefixes;
 }

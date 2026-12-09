@@ -305,7 +305,22 @@ function copyAndHash(
   };
 }
 
-function stableConsistencyId(entries: PortableSnapshotManifestEntry[]): string {
+/**
+ * 计算便携快照清单条目列表的确定性 SHA-256 一致性摘要。
+ *
+ * @param entries - 已按归档路径排序的清单条目列表
+ * @returns 64 位小写十六进制 SHA-256 摘要
+ * @throws {Error} 本函数不主动抛出异常
+ */
+export function computePortableSnapshotConsistencyId(
+  entries: readonly PortableSnapshotManifestEntry[],
+): string {
+  return stableConsistencyId(entries);
+}
+
+function stableConsistencyId(
+  entries: readonly PortableSnapshotManifestEntry[],
+): string {
   return crypto
     .createHash("sha256")
     .update(

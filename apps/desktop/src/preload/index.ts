@@ -1,4 +1,8 @@
-import type { WorkspaceSnapshotRequest, WorkspaceSnapshotResponse } from "@prompthub/shared/types/workspace-snapshot";
+import type {
+  WorkspaceSnapshotProgressEvent,
+  WorkspaceSnapshotRequest,
+  WorkspaceSnapshotResponse,
+} from "@prompthub/shared/types/workspace-snapshot";
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import { IPC_CHANNELS } from "@prompthub/shared/constants/ipc-channels";
 import type {
@@ -281,7 +285,27 @@ contextBridge.exposeInMainWorld("electron", {
   performRecovery: (sourcePath: string) =>
     ipcRenderer.invoke("data:performRecovery", sourcePath),
   dismissRecovery: () => ipcRenderer.invoke("data:dismissRecovery"),
-  workspaceSnapshot: (request: WorkspaceSnapshotRequest): Promise<WorkspaceSnapshotResponse> => ipcRenderer.invoke(IPC_CHANNELS.DATA_WORKSPACE_SNAPSHOT, request),
+  workspaceSnapshot: (
+    request: WorkspaceSnapshotRequest,
+  ): Promise<WorkspaceSnapshotResponse> =>
+    ipcRenderer.invoke(IPC_CHANNELS.DATA_WORKSPACE_SNAPSHOT, request),
+  onWorkspaceSnapshotProgress: (
+    listener: (progress: WorkspaceSnapshotProgressEvent) => void,
+  ): (() => void) => {
+    const handler = (
+      _event: Electron.IpcRendererEvent,
+      progress: WorkspaceSnapshotProgressEvent,
+    ): void => {
+      listener(progress);
+    };
+    ipcRenderer.on(IPC_CHANNELS.DATA_WORKSPACE_SNAPSHOT_PROGRESS, handler);
+    return () => {
+      ipcRenderer.removeListener(
+        IPC_CHANNELS.DATA_WORKSPACE_SNAPSHOT_PROGRESS,
+        handler,
+      );
+    };
+  },
   exportZip: (params: {
     scope: {
       prompts: boolean;
@@ -632,7 +656,12 @@ declare global {
         error?: string;
       }>;
       dismissRecovery?: () => Promise<{ success: boolean }>;
-      workspaceSnapshot?: (request: WorkspaceSnapshotRequest) => Promise<WorkspaceSnapshotResponse>;
+      workspaceSnapshot?: (
+        request: WorkspaceSnapshotRequest,
+      ) => Promise<WorkspaceSnapshotResponse>;
+      onWorkspaceSnapshotProgress?: (
+        listener: (progress: WorkspaceSnapshotProgressEvent) => void,
+      ) => () => void;
       exportZip?: (params: {
         scope: {
           prompts: boolean;

@@ -19,7 +19,8 @@
 | SQLite 初始化与锁 | `packages/db/src/adapter.ts`、`packages/db/src/init.ts`、`packages/db/src/schema.ts`、`packages/db/src/database-client-lock.ts`、`packages/db/src/database-safety-point.ts` | 数据库初始化、FTS5 自动恢复、跨客户端锁与升级安全点 |
 | 原子文件发布与盘点 | `packages/core/src/canonical-entry-publication.ts`、`packages/core/src/canonical-storage-authority.ts`、`packages/core/src/storage-inventory.ts`、`packages/core/src/journaled-storage-restore.ts`、`packages/core/src/prompt-resource-schema.ts` | `publishCanonicalEntries`（带 `committed` 终态 journal）、清单摘要与 `validatePromptMediaReferences` |
 | 同步作用域与 URL | `packages/shared/types/causal-sync.ts`、`packages/shared/utils/generation-transfer-scope.ts`、`packages/shared/utils/self-hosted-url.ts`、`packages/core/src/renderer-persistence-policy.ts` | `generationTransferApproved`、`generationTransferTarget`、暂停状态 `paused` 与不导出字段白名单 |
-| 升级备份与恢复 | `apps/desktop/src/main/services/upgrade-backup.ts`、`apps/desktop/src/main/services/upgrade-backup-restore.ts`、`apps/desktop/src/main/services/managed-backup-retention.ts`、`apps/desktop/src/main/services/portable-snapshot-import.ts`、`apps/desktop/src/main/services/portable-snapshot-restore.ts` | 换库前完整性与媒体引用校验、保险快照回滚、有界保留策略与便携快照导入 |
+| 升级备份与恢复 | `apps/desktop/src/main/services/upgrade-backup.ts`、`apps/desktop/src/main/services/upgrade-backup-restore.ts`、`apps/desktop/src/main/services/managed-backup-retention.ts`、`apps/desktop/src/main/services/portable-snapshot-archive.ts`、`apps/desktop/src/main/services/portable-snapshot-import.ts`、`apps/desktop/src/main/services/portable-snapshot-restore.ts` | 换库前完整性与媒体引用校验、保险快照回滚、有界保留策略与 ZIP64 便携快照导入导出 |
+| 大媒体库全量备份 | `packages/core/src/zip64-constants.ts`、`packages/core/src/zip64-writer.ts`、`packages/core/src/zip64-reader.ts`、`packages/core/src/workspace-snapshot.ts`、`packages/core/src/workspace-snapshot-direct.ts`、`apps/desktop/src/main/services/workspace-snapshot-service.ts`、`apps/desktop/src/main/services/workspace-snapshot-preflight.ts`、`apps/desktop/src/main/services/workspace-snapshot-log.ts`、`apps/desktop/src/main/services/workspace-snapshot-ipc.ts` | PKWARE APPNOTE ZIP64 异步流式读写（支持 >4 GiB 归档与旧版经典 ZIP 兼容）、零媒体临时拷贝直写、`statfs` 空间预检、`includeMedia` 轻量模式、进度推送与脱敏审计日志 |
 | 因果同步主进程 | `apps/desktop/src/main/services/causal-sync-service.ts`、`apps/desktop/src/main/webdav.ts`、`apps/desktop/src/main/s3.ts`、`apps/desktop/src/main/ipc/causal-sync.ipc.ts`、`apps/desktop/src/main/ipc/backup.ipc.ts` | 不可变远端对象与条件清单发布、WebDAV/S3 原生传输与备份 IPC |
 | 渲染层备份与同步 | `apps/desktop/src/renderer/services/backup-orchestrator.ts`、`apps/desktop/src/renderer/services/sync-backup-core.ts`、`apps/desktop/src/renderer/services/causal-sync.ts`、`apps/desktop/src/renderer/services/webdav-save-sync.ts`、`apps/desktop/src/renderer/services/self-hosted-sync.ts`、`apps/desktop/src/renderer/services/settings-snapshot.ts`、`apps/desktop/src/renderer/services/database-backup.ts` | 备份编排、增量上传、内容哈希去重、跳过（`skipped`）态静默处理与设置快照隔离 |
 
@@ -37,6 +38,8 @@
 - 替换活动 `data/` 前，`upgrade-backup-restore.ts` 按序校验：备份标识与权威标记合法、非外部根目录、无符号链接逃逸、数据库清单摘要一致、Prompt 引用的全部图片/视频文件在快照内存在。
 - 任一校验失败立即中止，活动库与既有备份零改动；替换中途故障则自动回滚至保险快照。
 - 导出完整 ZIP 后重绑数据库连接，防止继续编辑 Prompt 触发 `Database already closed`；若导入失败且自动安全快照也未能恢复，前端提示核对数据并提供数据设置入口。
+- **ZIP64 大媒体库直写与轻量保底契约**：工作区全量备份采用标准 ZIP64 异步流式读写（支持 >4 GiB 归档体积、>4 GiB 单文件偏移与 >65,535 条目，同时 100% 兼容 `v0.6.4` 及更早经典 ZIP）；已压缩媒体格式走 Store（0 级）单遍直读源盘写入目标 `.zip.tmp`（临时目录仅暂存净化后的 SQLite 与轻量元数据，零媒体临时拷贝），文本/DB 走 Deflate，刷盘后原子替换并在失败时自动清理 `.zip.tmp` 与暂存目录。
+- **空间预检、轻量模式与可观测性**：导出前先统计待导出体量并以 `fs.promises.statfs` 预检目标盘与缓存盘可用空间，不足时立即 fail-closed 返回 `INSUFFICIENT_DISK_SPACE` 与差值建议；支持 `includeMedia: false`（跳过 `data/assets/{images,videos,objects}` 与 `data/generations/assets`）导出与恢复且不误报缺图；导出阶段与字节进度通过 `data:workspaceSnapshot:progress` 推送至渲染进程，同时向 `<userData>/logs/workspace-snapshot.jsonl` 写入脱敏后的起止、预检与失败日志。
 
 ### 3.3 增量备份、目的地确认与并发保护
 
@@ -59,14 +62,20 @@
 ```bash
 pnpm typecheck && pnpm typecheck:tests
 
-# Core 文件发布与因果同步测试
+# Core 文件发布、ZIP64 流式归档与因果同步测试
 pnpm --dir packages/core exec vitest run \
   tests/canonical-entry-publication.test.ts \
-  tests/causal-sync.test.ts
+  tests/causal-sync.test.ts \
+  tests/zip64-streaming.test.ts \
+  tests/workspace-snapshot.test.ts
 
-# Desktop 升级恢复、历史夹具与同步/备份测试
+# Desktop 升级恢复、大媒体库 ZIP64 备份、历史夹具与同步/备份测试
 pnpm --dir apps/desktop exec vitest run \
   tests/unit/main/upgrade-backup-restore.test.ts \
+  tests/unit/main/workspace-snapshot-large-backup.test.ts \
+  tests/unit/main/workspace-snapshot-ipc.test.ts \
+  tests/unit/main/portable-snapshot-archive.test.ts \
+  tests/unit/main/portable-snapshot-import.test.ts \
   tests/unit/main/database-historical-fixtures.test.ts \
   tests/unit/services/generation-transfer-scope.test.ts \
   tests/unit/services/backup-orchestrator.test.ts \

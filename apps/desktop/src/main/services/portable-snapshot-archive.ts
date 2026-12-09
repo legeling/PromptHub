@@ -12,6 +12,7 @@ import {
   MCP_STORAGE_SNAPSHOT_FILE,
   mcpHistoryPath,
   readMcpHistoricalDocument,
+  Zip64FileWriter,
   type PortableSnapshotGeneratedFile,
   type PortableSnapshotScope,
 } from "@prompthub/core";
@@ -21,10 +22,7 @@ import {
   createOwnedTemporaryDatabasePath,
   cleanupOwnedTemporaryDatabase,
 } from "@prompthub/db";
-import { Zip, ZipDeflate } from "fflate";
 import { materializePortableAgentProviders } from "./portable-agent-provider-snapshot";
-
-const STREAM_BUFFER_BYTES = 1024 * 1024;
 
 export interface PortableZipScope {
   prompts: boolean;
@@ -100,91 +98,45 @@ function generatedFile(
     : null;
 }
 
-function streamFileToZip(
-  zip: Zip,
-  archivePath: string,
-  sourcePath: string,
-): void {
-  const file = new ZipDeflate(archivePath, { level: 1 });
-  zip.add(file);
-  const descriptor = fs.openSync(sourcePath, "r");
-  const buffer = Buffer.allocUnsafe(STREAM_BUFFER_BYTES);
-  try {
-    let bytesRead = fs.readSync(descriptor, buffer, 0, buffer.length, null);
-    if (bytesRead === 0) {
-      file.push(new Uint8Array(), true);
-      return;
-    }
-    while (bytesRead > 0) {
-      const chunk = Uint8Array.from(buffer.subarray(0, bytesRead));
-      const nextBytesRead = fs.readSync(
-        descriptor,
-        buffer,
-        0,
-        buffer.length,
-        null,
-      );
-      file.push(chunk, nextBytesRead === 0);
-      bytesRead = nextBytesRead;
-    }
-  } finally {
-    fs.closeSync(descriptor);
-  }
-}
-
+/**
+ * 将已校验的便携快照目录以异步流式 ZIP64 格式写入临时文件，刷盘后原子替换目标归档路径。
+ * 对已压缩媒体采用 Store（0 级）直通，对文本与数据库采用 Deflate 流式压缩；任何失败自动清理临时文件。
+ *
+ * @param snapshotPath - 已校验的便携快照目录绝对路径
+ * @param destinationPath - 目标 `.zip` 文件路径
+ * @throws {Error} 当快照校验失败、归档写入失败或原子替换失败时抛出异常
+ */
 export async function writeSnapshotZip(
   snapshotPath: string,
   destinationPath: string,
 ): Promise<void> {
   const snapshot = readPortableSnapshot(snapshotPath);
-  const temporaryPath = `${destinationPath}.tmp-${process.pid}-${crypto.randomUUID()}`;
-  fs.mkdirSync(path.dirname(destinationPath), { recursive: true });
-  const descriptor = fs.openSync(temporaryPath, "wx", 0o600);
+  const resolvedDestination = path.resolve(destinationPath);
+  const temporaryPath = `${resolvedDestination}.tmp-${process.pid}-${crypto.randomUUID()}`;
+  const writer = await Zip64FileWriter.open(temporaryPath);
+
   try {
-    await new Promise<void>((resolve, reject) => {
-      const zip = new Zip((error, chunk, final) => {
-        if (error) {
-          reject(error);
-          return;
-        }
-        try {
-          if (chunk.length > 0) fs.writeSync(descriptor, chunk);
-          if (final) resolve();
-        } catch (writeError) {
-          zip.terminate();
-          reject(writeError);
-        }
-      });
-      try {
-        for (const entry of snapshot.manifest.entries) {
-          streamFileToZip(
-            zip,
-            entry.path,
-            path.join(snapshotPath, ...entry.path.split("/")),
-          );
-        }
-        streamFileToZip(
-          zip,
-          "portable-manifest.json",
-          path.join(snapshotPath, "portable-manifest.json"),
-        );
-        zip.end();
-      } catch (error) {
-        zip.terminate();
-        reject(error);
-      }
-    });
-    fs.fsyncSync(descriptor);
+    for (const entry of snapshot.manifest.entries) {
+      await writer.addFile(
+        entry.path,
+        path.join(snapshotPath, ...entry.path.split("/")),
+      );
+    }
+    await writer.addFile(
+      "portable-manifest.json",
+      path.join(snapshotPath, "portable-manifest.json"),
+    );
+    await writer.finalize();
   } catch (error) {
-    fs.closeSync(descriptor);
-    fs.rmSync(temporaryPath, { force: true });
+    await writer.abort();
+    await fs.promises.rm(temporaryPath, { force: true });
     throw error;
   }
-  fs.closeSync(descriptor);
+
   try {
-    fs.renameSync(temporaryPath, destinationPath);
+    await fs.promises.rename(temporaryPath, resolvedDestination);
   } catch (error) {
-    fs.rmSync(temporaryPath, { force: true });
+    await fs.promises.rm(temporaryPath, { force: true });
     throw error;
   }
 }

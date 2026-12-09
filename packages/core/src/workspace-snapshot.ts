@@ -1,4 +1,11 @@
 import { captureSnapshotSkillPackages } from "./workspace-snapshot-files";
+import {
+  buildWorkspaceSnapshotDirectPlan,
+  buildWorkspaceSnapshotOmissions,
+  resolveWorkspaceExcludedPaths,
+  WORKSPACE_SNAPSHOT_DATABASE_FILE,
+  type WorkspaceSnapshotDirectPlan,
+} from "./workspace-snapshot-direct";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
@@ -39,16 +46,17 @@ import {
 
 export const WORKSPACE_SNAPSHOT_FILE = "workspace-snapshot.json";
 export const WORKSPACE_SNAPSHOT_KIND = "prompthub-workspace-snapshot";
+export {
+  isWorkspaceMediaRelativePath,
+  scanWorkspaceSnapshotEstimate,
+  WORKSPACE_SNAPSHOT_MEDIA_PREFIXES,
+  type WorkspaceSnapshotDirectEntry,
+  type WorkspaceSnapshotDirectPlan,
+  type WorkspaceSnapshotVolumeEstimate,
+} from "./workspace-snapshot-direct";
+
 const MAX_HEADER_BYTES = 4096;
-const DATABASE_FILE = "data/prompthub.db";
-const EXCLUDED_PATHS = [
-  DATABASE_FILE,
-  "secrets",
-  "config",
-  "data/recovery",
-  "data/operations/journals",
-  "data/operations/storage-maintenance.json",
-];
+const DATABASE_FILE = WORKSPACE_SNAPSHOT_DATABASE_FILE;
 
 function assertDatabaseClosed(): void {
   if (activeDatabase)
@@ -73,11 +81,20 @@ function verifyDatabase(file: string): void {
   }
 }
 
+/**
+ * 在活跃数据库已关闭前提下，创建完整（或不含媒体）的目录形态工作区便携快照。
+ *
+ * @param options - 活跃根目录、目标快照目录及可选 `includeMedia` 开关（默认 true）
+ * @returns 已通过一致性校验的便携快照元数据与落盘路径
+ * @throws {Error} 当数据库未关闭、源库损坏或文件系统写入失败时抛出异常
+ */
 export function createWorkspaceSnapshot(options: {
   activeRoot: string;
   destinationPath: string;
+  includeMedia?: boolean;
 }): PortableSnapshotResult {
   assertDatabaseClosed();
+  const includeMedia = options.includeMedia ?? true;
   const source = path.resolve(options.activeRoot);
   const working = `${options.destinationPath}.capture-${crypto.randomUUID()}`;
   const maintenance = acquireStorageMaintenanceIntent(source, {
@@ -88,7 +105,7 @@ export function createWorkspaceSnapshot(options: {
     verifyDatabase(path.join(source, DATABASE_FILE));
     const inventory = createStorageInventory(source, {
       includeSecrets: false,
-      excludeRelativePaths: EXCLUDED_PATHS,
+      excludeRelativePaths: resolveWorkspaceExcludedPaths(includeMedia),
     });
     copyStorageInventory(inventory, working);
     createConsistentDatabaseImage(
@@ -122,13 +139,12 @@ export function createWorkspaceSnapshot(options: {
               version: 1,
               databaseSchemaVersion: CURRENT_DATABASE_SCHEMA_VERSION,
               layoutEpoch: 1,
+              includeMedia,
             }),
           ),
         },
       ],
-      omissions: [
-        "Device credentials, device configuration, caches, logs and recovery copies",
-      ],
+      omissions: buildWorkspaceSnapshotOmissions(includeMedia),
     });
   } finally {
     try {
@@ -136,6 +152,83 @@ export function createWorkspaceSnapshot(options: {
     } finally {
       maintenance.release();
     }
+  }
+}
+
+/**
+ * 面向大媒体库 ZIP64 直写导出的轻量暂存阶段：
+ * 仅在临时目录生成净化后的一致性 SQLite 副本、快照头与外部 Skill 副本（0 字节媒体临时拷贝），
+ * 其余工作区文件全部规划为从源工作区直接异步流式读入目标 ZIP64 文件。
+ *
+ * @param options - 活跃根目录、轻量暂存目录与可选 `includeMedia` 开关（默认 true）
+ * @returns 可供 ZIP64 写入器单遍消费的直写计划
+ * @throws {Error} 当数据库未关闭、源库完整性校验失败、Skill 冲突或发现符号链接时抛出异常并清理暂存目录
+ */
+export function stageWorkspaceSnapshotForDirectZip(options: {
+  activeRoot: string;
+  stagingPath: string;
+  includeMedia?: boolean;
+}): WorkspaceSnapshotDirectPlan {
+  assertDatabaseClosed();
+  const includeMedia = options.includeMedia ?? true;
+  const source = path.resolve(options.activeRoot);
+  const stagingPath = path.resolve(options.stagingPath);
+  const maintenance = acquireStorageMaintenanceIntent(source, {
+    operationId: crypto.randomUUID(),
+    operationKind: "workspace-snapshot",
+  });
+
+  try {
+    verifyDatabase(path.join(source, DATABASE_FILE));
+    fs.mkdirSync(path.join(stagingPath, "data"), {
+      recursive: true,
+      mode: 0o700,
+    });
+    const stagedDatabasePath = path.join(stagingPath, DATABASE_FILE);
+    createConsistentDatabaseImage(
+      path.join(source, DATABASE_FILE),
+      stagedDatabasePath,
+    );
+
+    let overriddenPrefixes: string[] = [];
+    const db = new DatabaseAdapter(stagedDatabasePath);
+    try {
+      overriddenPrefixes = captureSnapshotSkillPackages(
+        db,
+        source,
+        stagingPath,
+        { internalCheckRoot: source },
+      );
+      sanitizeSnapshotDatabase(db, source);
+    } finally {
+      db.close();
+    }
+
+    verifyDatabase(stagedDatabasePath);
+    const headerPayload = JSON.stringify({
+      kind: WORKSPACE_SNAPSHOT_KIND,
+      version: 1,
+      databaseSchemaVersion: CURRENT_DATABASE_SCHEMA_VERSION,
+      layoutEpoch: 1,
+      includeMedia,
+    });
+    fs.writeFileSync(
+      path.join(stagingPath, WORKSPACE_SNAPSHOT_FILE),
+      headerPayload,
+      { mode: 0o600 },
+    );
+
+    return buildWorkspaceSnapshotDirectPlan({
+      activeRoot: source,
+      stagingPath,
+      includeMedia,
+      overriddenPrefixes,
+    });
+  } catch (error) {
+    fs.rmSync(stagingPath, { recursive: true, force: true });
+    throw error;
+  } finally {
+    maintenance.release();
   }
 }
 
@@ -160,11 +253,13 @@ export function validateWorkspaceSnapshot(
     header.version !== 1 ||
     header.layoutEpoch !== 1 ||
     !Number.isInteger(header.databaseSchemaVersion) ||
-    header.databaseSchemaVersion > CURRENT_DATABASE_SCHEMA_VERSION
-  )
+    header.databaseSchemaVersion > CURRENT_DATABASE_SCHEMA_VERSION ||
+    (header.includeMedia !== undefined && typeof header.includeMedia !== "boolean")
+  ) {
     throw new Error(
       "Unsupported newer workspace snapshot; upgrade PromptHub before restoring",
     );
+  }
   if (
     snapshot.manifest.entries.some(
       (item) =>

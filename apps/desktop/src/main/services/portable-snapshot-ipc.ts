@@ -69,7 +69,7 @@ function portableSourcePaths() {
 function registerExportHandler(onDatabaseReopened?: () => void): void {
   ipcMain.handle(
     "data:exportZip",
-    async (_event, params: { scope: ExportZipScope }) => {
+    async (event, params: { scope: ExportZipScope }) => {
       try {
         const date = new Date().toISOString().split("T")[0];
         const selected = await dialog.showSaveDialog({
@@ -77,7 +77,9 @@ function registerExportHandler(onDatabaseReopened?: () => void): void {
           defaultPath: `prompthub-export-${date}.zip`,
           filters: [{ name: "ZIP Archive", extensions: ["zip"] }],
         });
-        if (selected.canceled || !selected.filePath) return { canceled: true };
+        if (selected.canceled || !selected.filePath) {
+          return { canceled: true };
+        }
         const scope = params.scope;
         const normalizedScope = {
           ...scope,
@@ -89,7 +91,22 @@ function registerExportHandler(onDatabaseReopened?: () => void): void {
           normalizedScope.settingsJson &&
           normalizedScope.aiConfigJson
         ) {
-          await exportWorkspaceArchive(selected.filePath, onDatabaseReopened);
+          await exportWorkspaceArchive(selected.filePath, onDatabaseReopened, {
+            includeMedia: true,
+            action: "export",
+            onProgress: (progress) => {
+              if (
+                event.sender &&
+                !event.sender.isDestroyed() &&
+                typeof event.sender.send === "function"
+              ) {
+                event.sender.send(
+                  IPC_CHANNELS.DATA_WORKSPACE_SNAPSHOT_PROGRESS,
+                  progress,
+                );
+              }
+            },
+          });
           return { canceled: false, filePath: selected.filePath };
         }
         const result = await createPortableSnapshotZip({
@@ -99,9 +116,13 @@ function registerExportHandler(onDatabaseReopened?: () => void): void {
         });
         return { canceled: false, filePath: result.filePath };
       } catch (error) {
+        let errorMessage = String(error);
+        if (error instanceof Error) {
+          errorMessage = error.message;
+        }
         return {
           canceled: false,
-          error: error instanceof Error ? error.message : String(error),
+          error: errorMessage,
         };
       }
     },

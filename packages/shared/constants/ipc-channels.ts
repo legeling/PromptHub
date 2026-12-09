@@ -439,6 +439,7 @@ export const IPC_CHANNELS = {
   DATA_DISMISS_RECOVERY: "data:dismissRecovery",
   DATA_EXPORT_ZIP: "data:exportZip",
   DATA_WORKSPACE_SNAPSHOT: "data:workspaceSnapshot",
+  DATA_WORKSPACE_SNAPSHOT_PROGRESS: "data:workspaceSnapshot:progress",
   DATA_PORTABLE_PREVIEW: "data:portablePreview",
   DATA_PORTABLE_RESTORE: "data:portableRestore",
   DATA_PORTABLE_LOGICAL_RESTORE: "data:portableLogicalRestore",

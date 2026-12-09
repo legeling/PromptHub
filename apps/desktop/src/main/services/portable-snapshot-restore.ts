@@ -58,7 +58,10 @@ import { verifyCanonicalAuthorityRoot } from "./canonical-storage-authority";
 import { prepareCanonicalPortableCandidate } from "./portable-snapshot-candidate";
 import { RETIRED_AGENT_SETTING_KEYS } from "@prompthub/core/agent-management/agent-settings-contract";
 import { readPortableAgentProviderGraphs } from "./portable-agent-provider-snapshot";
-import { extractPortableSnapshotZip } from "./portable-snapshot-import";
+import {
+  extractPortableSnapshotZip,
+  extractPortableSnapshotZipAsync,
+} from "./portable-snapshot-import";
 
 const LOGICAL_FILE_NAME = "import-with-prompthub.json";
 const MAX_CANONICAL_CHECKPOINT_MANIFEST_BYTES = 1024 * 1024;
@@ -985,7 +988,7 @@ export async function restorePortableSnapshotArchive(
       activeInventory.totalBytes + archiveStats.size + CAPACITY_HEADROOM_BYTES,
       options.getAvailableBytes,
     );
-    const snapshot = extractPortableSnapshotZip({
+    const snapshot = await extractPortableSnapshotZipAsync({
       sourcePath: options.archivePath,
       destinationPath: extractionPath,
     });
