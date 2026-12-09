@@ -353,10 +353,11 @@ describe("desktop cross-device migration service and IPC (BACKLOG-20 Slice 2A)",
     ).toEqual(SAMPLE_IMAGE_BYTES);
   });
 
-  it("refuses cross-device fallback and returns fatal when the database itself is genuinely corrupt", async () => {
+  it("opens read-only recovery guidance window for genuinely corrupt database while strictly refusing repair", async () => {
     const fixture = createMigratedDesktopFixture(roots);
     const corruptDbPath = path.join(fixture.targetRoot, "data", "prompthub.db");
-    fs.writeFileSync(corruptDbPath, crypto.randomBytes(4096));
+    const corruptBytes = crypto.randomBytes(4096);
+    fs.writeFileSync(corruptDbPath, corruptBytes);
 
     const openRecoveryWindowSpy = vi.fn(async () => undefined);
     const controller = createStartupRecoveryController({
@@ -377,9 +378,9 @@ describe("desktop cross-device migration service and IPC (BACKLOG-20 Slice 2A)",
     const outcome = await controller.handleStartupError(
       new Error("SQLITE_NOTADB: file is not a database"),
     );
-    expect(outcome).toBe("fatal");
-    expect(controller.getActiveMode()).toBeNull();
-    expect(openRecoveryWindowSpy).not.toHaveBeenCalled();
+    expect(outcome).toBe("cross-device-migration-recovery");
+    expect(controller.getActiveMode()).toBe("cross-device-migration");
+    expect(openRecoveryWindowSpy).toHaveBeenCalledTimes(1);
 
     const diag = diagnoseDesktopCrossDeviceMigration({
       activeRoot: fixture.targetRoot,
@@ -394,7 +395,9 @@ describe("desktop cross-device migration service and IPC (BACKLOG-20 Slice 2A)",
       masterKeyStore: fixture.targetKeyStore,
     });
     expect(repair.success).toBe(false);
+    expect(repair.repaired).toBe(false);
     expect(repair.errorCode).toBe("DATABASE_CORRUPT");
+    expect(fs.readFileSync(corruptDbPath)).toEqual(corruptBytes);
   });
 
   it("safely closes and reopens active database when repairing during normal-mode StartupErrorPage flow", () => {
@@ -646,7 +649,8 @@ describe("desktop cross-device migration service and IPC (BACKLOG-20 Slice 2A)",
     expect(repairResult.repaired).toBe(true);
     expect(repairResult.clearedReferenceCount).toBe(2);
 
-    // 2. 存在其他外部活跃进程租约（使用必定存活的父进程 PID != process.pid）：必须严格拦截为 fatal/DATABASE_IN_USE
+    // 2. 存在其他外部活跃进程租约（使用必定存活的父进程 PID != process.pid）：
+    //    打开只读恢复引导窗口（1 次）展示「关闭其他实例并重新检测」指引，同时诊断 canRepair=false 且修复严格拒绝。
     const externalFixture = createMigratedDesktopFixture(roots);
     writeRuntimeLayoutState(externalFixture.targetRoot);
     writeCanonicalStorageAuthority(externalFixture.targetRoot, {
@@ -691,9 +695,9 @@ describe("desktop cross-device migration service and IPC (BACKLOG-20 Slice 2A)",
       const blockedOutcome = await externalController.handleStartupError(
         new Error("Simulated settings credential read failure"),
       );
-      expect(blockedOutcome).toBe("fatal");
-      expect(externalController.getActiveMode()).toBeNull();
-      expect(blockedWindowSpy).not.toHaveBeenCalled();
+      expect(blockedOutcome).toBe("cross-device-migration-recovery");
+      expect(externalController.getActiveMode()).toBe("cross-device-migration");
+      expect(blockedWindowSpy).toHaveBeenCalledTimes(1);
 
       const blockedDiag = diagnoseDesktopCrossDeviceMigration({
         activeRoot: externalFixture.targetRoot,
@@ -701,8 +705,64 @@ describe("desktop cross-device migration service and IPC (BACKLOG-20 Slice 2A)",
       });
       expect(blockedDiag.canRepair).toBe(false);
       expect(blockedDiag.blockers).toContain("DATABASE_IN_USE");
+
+      const blockedRepair = repairDesktopCrossDeviceMigration({
+        activeRoot: externalFixture.targetRoot,
+        earlyStartupRecoveryMode: true,
+        masterKeyStore: externalFixture.targetKeyStore,
+      });
+      expect(blockedRepair.success).toBe(false);
+      expect(blockedRepair.repaired).toBe(false);
+      expect(blockedRepair.errorCode).toBe("DATABASE_IN_USE");
     } finally {
       externalLease.release();
     }
+
+    // 3. 存储完全健康但因非存储原因崩溃，或恢复窗口本身无法打开时，保持原 fatal 兜底
+    const healthyWindowSpy = vi.fn(async () => undefined);
+    const healthyController = createStartupRecoveryController({
+      getRootPath: () => fixture.targetRoot,
+      getDatabasePathSafe: () => dbPath,
+      windowId: () => AUTHORIZED_WINDOW_ID,
+      isDatabaseOpen: () => false,
+      closeAndClearDatabase: () => closeDatabase(),
+      reopenDatabase: () => initDesktopDatabase(),
+      onDatabaseReopened: () => undefined,
+      openRecoveryWindow: healthyWindowSpy,
+      restart: () => undefined,
+      quit: () => undefined,
+      logEvent: () => undefined,
+      masterKeyStore: fixture.targetKeyStore,
+    });
+    const healthyOutcome = await healthyController.handleStartupError(
+      new Error("Unrelated non-storage startup crash"),
+    );
+    expect(healthyOutcome).toBe("fatal");
+    expect(healthyController.getActiveMode()).toBeNull();
+    expect(healthyWindowSpy).not.toHaveBeenCalled();
+
+    const brokenWindowFixture = createMigratedDesktopFixture(roots);
+    const failingWindowController = createStartupRecoveryController({
+      getRootPath: () => brokenWindowFixture.targetRoot,
+      getDatabasePathSafe: () =>
+        path.join(brokenWindowFixture.targetRoot, "data", "prompthub.db"),
+      windowId: () => AUTHORIZED_WINDOW_ID,
+      isDatabaseOpen: () => false,
+      closeAndClearDatabase: () => closeDatabase(),
+      reopenDatabase: () => initDesktopDatabase(),
+      onDatabaseReopened: () => undefined,
+      openRecoveryWindow: async () => {
+        throw new Error("Simulated BrowserWindow creation failure");
+      },
+      restart: () => undefined,
+      quit: () => undefined,
+      logEvent: () => undefined,
+      masterKeyStore: brokenWindowFixture.targetKeyStore,
+    });
+    const windowFailOutcome = await failingWindowController.handleStartupError(
+      new Error("Storage layout mismatch"),
+    );
+    expect(windowFailOutcome).toBe("fatal");
+    expect(failingWindowController.getActiveMode()).toBeNull();
   });
 });

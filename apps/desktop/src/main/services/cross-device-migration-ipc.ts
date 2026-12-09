@@ -4,6 +4,7 @@ import type { LegacySettingsEncryption } from "@prompthub/core/migrations/settin
 import { PromptWorkspaceRecoveryRequired } from "@prompthub/core/migrations/prompt-workspace-v2";
 import { IPC_CHANNELS } from "@prompthub/shared/constants/ipc-channels";
 import type {
+  CrossDeviceMigrationDiagnostic,
   CrossDeviceMigrationDiagnosticResult,
   CrossDeviceMigrationRepairResult,
 } from "@prompthub/shared/types/cross-device-migration";
@@ -70,6 +71,8 @@ export interface StartupFailureRecoveryFallbackOptions {
   activatePromptWorkspaceRecovery: () => void;
   /** 标记激活跨机目录直搬恢复界面。 */
   activateCrossDeviceMigrationRecovery: () => void;
+  /** 可选在打开恢复窗口失败时重置恢复模式标记。 */
+  resetRecoveryMode?: () => void;
   /** 返回 Prompt 工作区恢复模式是否激活。 */
   isPromptWorkspaceRecoveryActive: () => boolean;
   /** 返回主窗口 `webContents.id`。 */
@@ -229,13 +232,14 @@ export function registerCrossDeviceMigrationIPC(
 /**
  * 统一处理主进程 `app.whenReady()` 捕获到的启动失败：
  * 1. 若为 `PromptWorkspaceRecoveryRequired`，切入 Prompt 工作区冲突恢复界面；
- * 2. 否则执行只读跨机目录直搬诊断，仅当确诊 `canRepair === true`（且无坏库/未来版本/钥匙串不可用等阻塞）时，
- *    保持零文件修改进入受控恢复窗口等待用户显式确认；
- * 3. 其他真正致命或坏库错误严格返回 `"fatal"`，维持原有 fail-closed 错误弹窗退出行为。
+ * 2. 否则执行只读跨机目录直搬诊断，只要确诊可修复（`canRepair === true`）或命中已知存储/跨机阻断
+ *    （`summaryCode !== "HEALTHY"` 且存在 `blockers`），即保持零文件修改打开恢复引导窗口（`canRepair === false`
+ *    时严格维持只读禁修护栏，仅向用户展示本地化处理指引与重新检测入口）；
+ * 3. 仅在诊断本身失败、存储完全健康却因非存储原因启动崩溃、或恢复窗口无法打开时返回 `"fatal"` 走原错误弹窗退出兜底。
  *
  * @param options - 启动兜底分流参数
  * @returns 实际命中的兜底分流结果
- * @throws {Error} 仅当打开恢复窗口本身失败时向上抛出
+ * @throws {Error} 本函数不主动抛出异常（窗口打开失败收敛为 `"fatal"`）
  */
 export async function handleStartupFailureWithRecoveryFallback(
   options: StartupFailureRecoveryFallbackOptions,
@@ -258,27 +262,52 @@ export async function handleStartupFailureWithRecoveryFallback(
       event: "startup:prompt_workspace_recovery_required",
       conflictCount: options.error.review.conflicts.length,
     });
-    await options.openRecoveryWindow();
+    try {
+      await options.openRecoveryWindow();
+    } catch {
+      if (options.resetRecoveryMode) {
+        options.resetRecoveryMode();
+      }
+      return "fatal";
+    }
     return "prompt-workspace-recovery";
   }
 
-  const diagnostic = diagnoseDesktopCrossDeviceMigration({
-    activeRoot: options.activeRoot,
-    masterKeyStore: options.masterKeyStore,
-    mcpMasterKeyStore: options.mcpMasterKeyStore,
-    legacyEncryption: options.legacyEncryption,
-  });
+  let diagnostic: CrossDeviceMigrationDiagnostic;
+  try {
+    diagnostic = diagnoseDesktopCrossDeviceMigration({
+      activeRoot: options.activeRoot,
+      masterKeyStore: options.masterKeyStore,
+      mcpMasterKeyStore: options.mcpMasterKeyStore,
+      legacyEncryption: options.legacyEncryption,
+    });
+  } catch {
+    return "fatal";
+  }
 
-  if (diagnostic.canRepair) {
+  const hasKnownStorageBlockers =
+    diagnostic.summaryCode !== "HEALTHY" && diagnostic.blockers.length > 0;
+
+  if (diagnostic.canRepair || hasKnownStorageBlockers) {
     options.activateCrossDeviceMigrationRecovery();
     appendCrossDeviceMigrationLog(options.activeRoot, {
       event: "startup:cross_device_migration_required",
+      canRepair: diagnostic.canRepair,
+      summaryCode: diagnostic.summaryCode,
       issues: diagnostic.issues,
+      blockers: diagnostic.blockers,
       affectedRelativePaths: diagnostic.affectedRelativePaths,
       danglingReferenceCount: diagnostic.danglingReferenceCount,
       credentialCategoriesToReenter: diagnostic.credentialCategoriesToReenter,
     });
-    await options.openRecoveryWindow();
+    try {
+      await options.openRecoveryWindow();
+    } catch {
+      if (options.resetRecoveryMode) {
+        options.resetRecoveryMode();
+      }
+      return "fatal";
+    }
     return "cross-device-migration-recovery";
   }
 
@@ -370,6 +399,9 @@ export function createStartupRecoveryController(
         },
         activateCrossDeviceMigrationRecovery: () => {
           activeMode = "cross-device-migration";
+        },
+        resetRecoveryMode: () => {
+          activeMode = null;
         },
         isPromptWorkspaceRecoveryActive: () =>
           activeMode === "prompt-workspace",
