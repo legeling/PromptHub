@@ -189,3 +189,66 @@ it.each(["cursor", "codex", "opencode", "claude", "kimi"])(
     });
   },
 );
+
+it("keeps qoder-cn CLI agent get and rules scan/save aligned on custom root context.fileName over env var", async () => {
+  const root = makeTempRoot(roots);
+  await withTempHome(root, async (home) => {
+    const prefix = withDataDir(root);
+    const oldEnvRoot = path.join(home, "old-env-qoder-cn");
+    const customNewRoot = path.join(home, "custom-new-qoder-cn");
+    fs.mkdirSync(oldEnvRoot, { recursive: true });
+    fs.mkdirSync(customNewRoot, { recursive: true });
+    fs.writeFileSync(
+      path.join(oldEnvRoot, "settings.json"),
+      JSON.stringify({ context: { fileName: "OLD_ENV.md" } }),
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(customNewRoot, "settings.json"),
+      JSON.stringify({ context: { fileName: "CUSTOM.md" } }),
+      "utf8",
+    );
+
+    vi.stubEnv("QODERCN_CONFIG_DIR", oldEnvRoot);
+
+    const configured = await execCli([
+      ...prefix,
+      "agent",
+      "configure",
+      "qoder-cn",
+      "--root",
+      customNewRoot,
+    ]);
+    expect(configured.exitCode, configured.joinedStderr).toBe(0);
+    expect(configured.json.paths.root).toBe(customNewRoot);
+    expect(configured.json.paths.rules).toBe(path.join(customNewRoot, "CUSTOM.md"));
+
+    const fetched = await execCli([...prefix, "agent", "get", "qoder-cn"]);
+    expect(fetched.exitCode, fetched.joinedStderr).toBe(0);
+    expect(fetched.json.paths.root).toBe(customNewRoot);
+    expect(fetched.json.paths.rules).toBe(path.join(customNewRoot, "CUSTOM.md"));
+
+    const scanned = await execCli([...prefix, "rules", "scan"]);
+    expect(scanned.exitCode, scanned.joinedStderr).toBe(0);
+    const cnRule = (scanned.json as Array<{ id: string; targetPath: string }>).find(
+      (item) => item.id === "qoder-cn-global",
+    );
+    expect(cnRule?.targetPath).toBe(path.join(customNewRoot, "CUSTOM.md"));
+
+    const saved = await execCli([
+      ...prefix,
+      "rules",
+      "save",
+      "qoder-cn-global",
+      "--content",
+      "# CLI custom root rule\n",
+    ]);
+    expect(saved.exitCode, saved.joinedStderr).toBe(0);
+    expect(saved.json.targetPath).toBe(path.join(customNewRoot, "CUSTOM.md"));
+    expect(fs.readFileSync(path.join(customNewRoot, "CUSTOM.md"), "utf8")).toBe(
+      "# CLI custom root rule\n",
+    );
+    expect(fs.existsSync(path.join(oldEnvRoot, "OLD_ENV.md"))).toBe(false);
+    expect(fs.existsSync(path.join(oldEnvRoot, "CUSTOM.md"))).toBe(false);
+  });
+});

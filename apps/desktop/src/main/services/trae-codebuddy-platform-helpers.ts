@@ -1,6 +1,7 @@
 import * as os from "node:os";
 import * as path from "node:path";
 import {
+  collectProtectedContextRuleFileNames,
   discoverCodebuddyMcpConfigPath,
   isPlatformRootConfigured,
   resolveSettingsContextRuleFileName,
@@ -73,6 +74,7 @@ export function enrichBuiltinPlatformPaths(
       root,
       platform.globalRuleSettingsContextFile,
       platform.globalRuleFile,
+      collectProtectedContextRuleFileNames(platform),
     );
     return {
       ...platform,

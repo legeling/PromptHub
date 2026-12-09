@@ -9,21 +9,30 @@ import {
   RULE_PLATFORM_ORDER,
 } from "@prompthub/shared/constants/rules";
 import { findAgentGlobalRule } from "@prompthub/shared/utils/agent-rule-target";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
+import {
+  buildCliManagedAgentInventory,
+  resolveAgentPlatformRoot,
+} from "../src/agent-management/agent-inventory";
 import { buildManagedAgents } from "../src/agent-management/agent-query";
+import { AgentSettingsRepository } from "../src/agent-management/agent-settings-repository";
 import { RuleDB } from "../src/database";
 import { CoreMcpLibraryService } from "../src/mcp-library";
 import { getMcpTargetPresets } from "../src/mcp-target-presets";
 import {
   getDefaultPlatformGlobalRulePath,
   getDefaultPlatformRootDir,
+  hasUnsafeEnvironmentRootSymlink,
+  isPlatformRootConfigured,
 } from "../src/platform-paths";
 import {
+  collectProtectedContextRuleFileNames,
   isSafeContextRuleFileName,
   resolveSettingsContextRuleFileName,
 } from "../src/rules-context-filename";
 import { createRulesWorkspaceService } from "../src/rules-workspace";
+import { coreRulesWorkspaceService } from "../src/rules-workspace-default";
 import {
   configureRuntimePaths,
   getRulesDir,
@@ -36,6 +45,7 @@ describe("Qoder global AGENTS.md & Qoder CN split (BACKLOG-14 Wave 3A-3)", () =>
   const tempRoots: string[] = [];
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     closeDatabase();
     resetRuntimePaths();
     for (const dir of tempRoots.splice(0)) {
@@ -137,6 +147,260 @@ describe("Qoder global AGENTS.md & Qoder CN split (BACKLOG-14 Wave 3A-3)", () =>
         fakeHome,
       ),
     ).toBe(path.join(fakeHome, ".qoder-cn"));
+
+    // 祖先目录软链同样被拦截，且合法的 macOS /var 系统临时目录路径不被误伤
+    const symlinkAncestor = path.join(tempDir, "symlink-ancestor");
+    fs.symlinkSync(outsideTarget, symlinkAncestor, "dir");
+    const nestedUnderSymlinkAncestor = path.join(symlinkAncestor, "nested-qoder");
+    expect(hasUnsafeEnvironmentRootSymlink(intlEnvRoot)).toBe(false);
+    expect(hasUnsafeEnvironmentRootSymlink(symlinkEnvRoot)).toBe(true);
+    expect(hasUnsafeEnvironmentRootSymlink(nestedUnderSymlinkAncestor)).toBe(true);
+    expect(
+      getDefaultPlatformRootDir(
+        qoder,
+        "darwin",
+        { QODER_CONFIG_DIR: nestedUnderSymlinkAncestor },
+        fakeHome,
+      ),
+    ).toBe(path.join(fakeHome, ".qoder"));
+    expect(
+      isPlatformRootConfigured(qoder, path.join(fakeHome, ".qoder"), {
+        environment: { QODER_CONFIG_DIR: nestedUnderSymlinkAncestor },
+        homeDir: fakeHome,
+        targetPlatform: "darwin",
+      }),
+    ).toBe(false);
+  });
+
+  it("rejects leaf and ancestor symlinked env roots consistently in agent-inventory and exposes resolved context.fileName in agent get", async () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "ph-qoder-inv-"));
+    tempRoots.push(tempDir);
+
+    const fakeHome = path.join(tempDir, "home");
+    const outsideTarget = path.join(tempDir, "outside");
+    const leafSymlink = path.join(tempDir, "leaf-link");
+    const ancestorSymlink = path.join(tempDir, "ancestor-link");
+    const validIntlRoot = path.join(tempDir, "valid-intl");
+    const validCnRoot = path.join(tempDir, "valid-cn");
+    fs.mkdirSync(fakeHome, { recursive: true });
+    fs.mkdirSync(outsideTarget, { recursive: true });
+    fs.mkdirSync(validIntlRoot, { recursive: true });
+    fs.mkdirSync(validCnRoot, { recursive: true });
+    fs.symlinkSync(outsideTarget, leafSymlink, "dir");
+    fs.symlinkSync(outsideTarget, ancestorSymlink, "dir");
+
+    const qoder = getPlatformById("qoder")!;
+    const qoderCn = getPlatformById("qoder-cn")!;
+    const expectedDefaultIntl = path.join(fakeHome, ".qoder");
+    const expectedDefaultCn = path.join(fakeHome, ".qoder-cn");
+
+    // 末级软链与祖先软链在 agent-inventory 中同样被拒并回退默认根
+    expect(
+      await resolveAgentPlatformRoot(qoder, undefined, {
+        environment: { HOME: fakeHome, QODER_CONFIG_DIR: leafSymlink },
+        platform: "darwin",
+      }),
+    ).toBe(expectedDefaultIntl);
+    expect(
+      await resolveAgentPlatformRoot(qoderCn, undefined, {
+        environment: {
+          HOME: fakeHome,
+          QODERCN_CONFIG_DIR: path.join(ancestorSymlink, "nested-cn"),
+        },
+        platform: "darwin",
+      }),
+    ).toBe(expectedDefaultCn);
+
+    // 有效自定义目录下配置 context.fileName 时，agent-inventory / agent get 展示实际解析后的规则路径
+    fs.writeFileSync(
+      path.join(validIntlRoot, "settings.json"),
+      JSON.stringify({ context: { fileName: "INTL.md" } }),
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(validCnRoot, "settings.json"),
+      JSON.stringify({ context: { fileName: "CUSTOM.md" } }),
+      "utf8",
+    );
+
+    const inventory = await buildCliManagedAgentInventory(
+      [qoder, qoderCn],
+      {
+        builtinAgentOverrides: {},
+        customAgents: [],
+        disabledPlatformIds: [],
+        agentIdentityPreferences: {},
+      },
+      {
+        environment: {
+          HOME: fakeHome,
+          QODER_CONFIG_DIR: validIntlRoot,
+          QODERCN_CONFIG_DIR: validCnRoot,
+        },
+        platform: "darwin",
+      },
+    );
+    expect(inventory.find((item) => item.id === "qoder")?.paths.rules).toBe(
+      path.join(validIntlRoot, "INTL.md"),
+    );
+    expect(inventory.find((item) => item.id === "qoder-cn")?.paths.rules).toBe(
+      path.join(validCnRoot, "CUSTOM.md"),
+    );
+  });
+
+  it("blocks config filenames and structured config extensions in context.fileName and preserves settings.json untouched", async () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "ph-qoder-cfg-"));
+    tempRoots.push(tempDir);
+
+    const rootDir = path.join(tempDir, ".qoder-cn");
+    fs.mkdirSync(rootDir, { recursive: true });
+    const qoderCn = getPlatformById("qoder-cn")!;
+    const protectedNames = collectProtectedContextRuleFileNames(qoderCn);
+
+    expect(isSafeContextRuleFileName("settings.json", protectedNames)).toBe(false);
+    expect(isSafeContextRuleFileName("SETTINGS.JSON", protectedNames)).toBe(false);
+    expect(isSafeContextRuleFileName("mcp.jsonc", protectedNames)).toBe(false);
+    expect(isSafeContextRuleFileName("config.yaml", protectedNames)).toBe(false);
+    expect(isSafeContextRuleFileName("config.YML", protectedNames)).toBe(false);
+    expect(isSafeContextRuleFileName("config.toml", protectedNames)).toBe(false);
+    expect(isSafeContextRuleFileName("CUSTOM.md", protectedNames)).toBe(true);
+
+    const originalSettings = JSON.stringify(
+      {
+        context: { fileName: "settings.json" },
+        model: { name: "qwen-max" },
+        mcpServers: { demo: { command: "node" } },
+      },
+      null,
+      2,
+    );
+    const settingsPath = path.join(rootDir, "settings.json");
+    fs.writeFileSync(settingsPath, originalSettings, "utf8");
+
+    expect(
+      resolveSettingsContextRuleFileName(
+        rootDir,
+        "settings.json",
+        "AGENTS.md",
+        protectedNames,
+      ),
+    ).toBe("AGENTS.md");
+
+    // rules scan/save 写入 AGENTS.md，原 settings.json 零改动
+    const dbPath = path.join(tempDir, "data", "prompthub.db");
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    configureRuntimePaths({ userDataPath: tempDir });
+    const db = initDatabase(dbPath);
+    const env: NodeJS.ProcessEnv = { QODERCN_CONFIG_DIR: rootDir };
+    const service = createRulesWorkspaceService({
+      getRulesDir,
+      createRuleDb: () => new RuleDB(db),
+      getPlatformRootDir: (platform) =>
+        getDefaultPlatformRootDir(platform, "darwin", env, tempDir),
+      getPlatformGlobalRulePath: (platform) =>
+        getDefaultPlatformGlobalRulePath(platform, "darwin", env, tempDir),
+    });
+
+    const saved = await service.saveRuleContent(
+      "qoder-cn-global",
+      "# Safe fallback rule\n",
+    );
+    expect(saved.targetPath).toBe(path.join(rootDir, "AGENTS.md"));
+    expect(fs.readFileSync(path.join(rootDir, "AGENTS.md"), "utf8")).toBe(
+      "# Safe fallback rule\n",
+    );
+    expect(fs.readFileSync(settingsPath, "utf8")).toBe(originalSettings);
+  });
+
+  it("prioritizes persisted custom root over QODERCN_CONFIG_DIR in coreRulesWorkspaceService scan and save", async () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "ph-qoder-override-"));
+    tempRoots.push(tempDir);
+
+    const oldEnvRoot = path.join(tempDir, "old-env-qoder-cn");
+    const customNewRoot = path.join(tempDir, "custom-new-qoder-cn");
+    fs.mkdirSync(oldEnvRoot, { recursive: true });
+    fs.mkdirSync(customNewRoot, { recursive: true });
+    fs.writeFileSync(
+      path.join(oldEnvRoot, "settings.json"),
+      JSON.stringify({ context: { fileName: "OLD_ENV.md" } }),
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(customNewRoot, "settings.json"),
+      JSON.stringify({ context: { fileName: "CUSTOM.md" } }),
+      "utf8",
+    );
+
+    vi.stubEnv("QODERCN_CONFIG_DIR", oldEnvRoot);
+    const userDataDir = path.join(tempDir, "user-data");
+    configureRuntimePaths({ userDataPath: userDataDir });
+    const db = initDatabase(path.join(userDataDir, "data", "prompthub.db"));
+    const repo = new AgentSettingsRepository(db);
+    repo.setBuiltinOverride(
+      "qoder-cn",
+      { rootPath: customNewRoot },
+      new Set(["qoder-cn"]),
+    );
+
+    const scanned = await coreRulesWorkspaceService.scanRuleDescriptors();
+    const cnDescriptor = scanned.find((entry) => entry.id === "qoder-cn-global");
+    expect(cnDescriptor?.targetPath).toBe(path.join(customNewRoot, "CUSTOM.md"));
+
+    const saved = await coreRulesWorkspaceService.saveRuleContent(
+      "qoder-cn-global",
+      "# Saved to custom root\n",
+    );
+    expect(saved.targetPath).toBe(path.join(customNewRoot, "CUSTOM.md"));
+    expect(fs.readFileSync(path.join(customNewRoot, "CUSTOM.md"), "utf8")).toBe(
+      "# Saved to custom root\n",
+    );
+    expect(fs.existsSync(path.join(oldEnvRoot, "OLD_ENV.md"))).toBe(false);
+    expect(fs.existsSync(path.join(oldEnvRoot, "CUSTOM.md"))).toBe(false);
+  });
+
+  it("falls back to AGENTS.md without failing rules scan when a Qoder root directory is unreadable (EACCES)", async () => {
+    if (process.platform === "win32" || process.getuid?.() === 0) {
+      return;
+    }
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "ph-qoder-perm-"));
+    tempRoots.push(tempDir);
+
+    const lockedRoot = path.join(tempDir, "locked-qoder");
+    fs.mkdirSync(lockedRoot, { recursive: true });
+    fs.writeFileSync(
+      path.join(lockedRoot, "settings.json"),
+      JSON.stringify({ context: { fileName: "LOCKED.md" } }),
+      "utf8",
+    );
+
+    fs.chmodSync(lockedRoot, 0o000);
+    try {
+      expect(
+        resolveSettingsContextRuleFileName(
+          lockedRoot,
+          "settings.json",
+          "AGENTS.md",
+        ),
+      ).toBe("AGENTS.md");
+
+      const userDataDir = path.join(tempDir, "user-data");
+      configureRuntimePaths({ userDataPath: userDataDir });
+      const db = initDatabase(path.join(userDataDir, "data", "prompthub.db"));
+      const env: NodeJS.ProcessEnv = { QODER_CONFIG_DIR: lockedRoot };
+      const service = createRulesWorkspaceService({
+        getRulesDir,
+        createRuleDb: () => new RuleDB(db),
+        getPlatformRootDir: (platform) =>
+          getDefaultPlatformRootDir(platform, "darwin", env, tempDir),
+        getPlatformGlobalRulePath: (platform) =>
+          getDefaultPlatformGlobalRulePath(platform, "darwin", env, tempDir),
+      });
+
+      const descriptors = await service.scanRuleDescriptors();
+      expect(Array.isArray(descriptors)).toBe(true);
+    } finally {
+      fs.chmodSync(lockedRoot, 0o755);
+    }
   });
 
   it("reads settings.json context.fileName safely and falls back to AGENTS.md on traversal, absolute paths, symlinks, or corrupt JSON", () => {

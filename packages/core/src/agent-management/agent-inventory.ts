@@ -11,7 +11,14 @@ import {
   discoverCodebuddyMcpConfigPath,
   resolveTraeMcpConfigPath,
 } from "../mcp-trae-jsonc";
-import { isPlatformRootConfigured } from "../platform-paths";
+import {
+  hasUnsafeEnvironmentRootSymlink,
+  isPlatformRootConfigured,
+} from "../platform-paths";
+import {
+  collectProtectedContextRuleFileNames,
+  resolveSettingsContextRuleFileName,
+} from "../rules-context-filename";
 import type {
   AgentPlatformDetectionRecord,
   BuiltinAgentOverrideConfig,
@@ -107,9 +114,13 @@ export async function resolveAgentPlatformRoot(
     cwd,
   );
   if (currentEnvironmentRoot) {
-    return path.join(
-      currentEnvironmentRoot, platform.rootEnvironmentSubdirectory ?? "",
+    const candidate = path.join(
+      currentEnvironmentRoot,
+      platform.rootEnvironmentSubdirectory ?? "",
     );
+    if (!hasUnsafeEnvironmentRootSymlink(candidate)) {
+      return candidate;
+    }
   }
   if (await pathExists(primary)) return primary;
 
@@ -119,7 +130,12 @@ export async function resolveAgentPlatformRoot(
     false,
     cwd,
   );
-  if (legacyEnvironmentRoot) return legacyEnvironmentRoot;
+  if (
+    legacyEnvironmentRoot &&
+    !hasUnsafeEnvironmentRootSymlink(legacyEnvironmentRoot)
+  ) {
+    return legacyEnvironmentRoot;
+  }
 
   for (const fallback of platform.rootDirFallbacks?.[platformKey] ?? []) {
     const candidate = path.normalize(expandRootTemplate(fallback, environment));
@@ -202,10 +218,25 @@ export async function buildCliManagedAgentInventory(
           );
         }
       }
+      let resolvedGlobalRulePath: string | undefined;
+      if (
+        !override?.rulesRelativePath?.trim() &&
+        platform.globalRuleSettingsContextFile &&
+        platform.globalRuleFile
+      ) {
+        const ruleFileName = resolveSettingsContextRuleFileName(
+          root,
+          platform.globalRuleSettingsContextFile,
+          platform.globalRuleFile,
+          collectProtectedContextRuleFileNames(platform),
+        );
+        resolvedGlobalRulePath = path.join(root, ruleFileName);
+      }
       return {
         ...platform,
         resolvedRootPath: root,
         resolvedMcpPath,
+        resolvedGlobalRulePath,
         mcpRelativePath: getPlatformMcpRelativePath(
           platform,
           rootConfigured,

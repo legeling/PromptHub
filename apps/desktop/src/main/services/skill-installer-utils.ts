@@ -17,7 +17,11 @@ import {
   resolvePublicAddress,
 } from "./skill-installer-remote";
 import type { MCPServerConfig } from "@prompthub/shared/types/skill";
-import { resolveSettingsContextRuleFileName } from "@prompthub/core";
+import {
+  collectProtectedContextRuleFileNames,
+  hasUnsafeEnvironmentRootSymlink,
+  resolveSettingsContextRuleFileName,
+} from "@prompthub/core";
 import {
   getPlatformById,
   getPlatformMcpRelativePath,
@@ -464,10 +468,13 @@ export function getPlatformRootDir(
     options.cwd,
   );
   if (currentEnvironmentRoot) {
-    return path.join(
+    const candidate = path.join(
       currentEnvironmentRoot,
       platform.rootEnvironmentSubdirectory ?? "",
     );
+    if (!hasUnsafeEnvironmentRootSymlink(candidate)) {
+      return candidate;
+    }
   }
   if (pathExists(primaryRoot)) return primaryRoot;
 
@@ -476,7 +483,12 @@ export function getPlatformRootDir(
     false,
     options.cwd,
   );
-  if (legacyEnvironmentRoot) return legacyEnvironmentRoot;
+  if (
+    legacyEnvironmentRoot &&
+    !hasUnsafeEnvironmentRootSymlink(legacyEnvironmentRoot)
+  ) {
+    return legacyEnvironmentRoot;
+  }
 
   for (const fallback of platform.rootDirFallbacks?.[osKey] || []) {
     const candidate = resolvePlatformPath(fallback);
@@ -501,8 +513,7 @@ function normalizeEnvironmentRoot(
   if (!candidate) {
     return null;
   }
-  const stat = fs.lstatSync(candidate, { throwIfNoEntry: false });
-  if (stat && stat.isSymbolicLink()) {
+  if (hasUnsafeEnvironmentRootSymlink(candidate)) {
     return null;
   }
   return candidate;
@@ -541,6 +552,7 @@ export function getPlatformGlobalRulePath(
       rootDir,
       platform.globalRuleSettingsContextFile,
       platform.globalRuleFile,
+      collectProtectedContextRuleFileNames(platform),
     );
     return joinRootRelativePath(rootDir, resolvedFileName);
   }

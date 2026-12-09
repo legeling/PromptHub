@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
-import { createReadStream, lstatSync } from "node:fs";
+import { createReadStream } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import readline from "node:readline";
+
+import { hasUnsafeEnvironmentRootSymlink } from "@prompthub/core";
 
 import type {
   AgentSessionDetail,
@@ -55,8 +57,7 @@ export function resolveQoderSessionRoots(options: {
       return null;
     }
     const normalized = path.normalize(expanded);
-    const stat = lstatSync(normalized, { throwIfNoEntry: false });
-    if (stat && stat.isSymbolicLink()) {
+    if (hasUnsafeEnvironmentRootSymlink(normalized)) {
       return null;
     }
     return normalized;

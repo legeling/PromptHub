@@ -8,18 +8,77 @@ import {
   type SkillPlatform,
   type SkillPlatformOsKey,
 } from "@prompthub/shared/constants/platforms";
-import { resolveSettingsContextRuleFileName } from "./rules-context-filename";
+import {
+  collectProtectedContextRuleFileNames,
+  resolveSettingsContextRuleFileName,
+} from "./rules-context-filename";
+
+const MACOS_SYSTEM_SYMLINK_TARGETS: Readonly<Record<string, string>> = {
+  "/var": "/private/var",
+  "/tmp": "/private/tmp",
+  "/etc": "/private/etc",
+};
 
 /**
- * 判断候选路径节点本身是否为符号链接，防止环境变量指向软链造成配置目录越界。
+ * 判断指定路径节点是否为 macOS 合法的系统根符号链接（如 `/var -> /private/var`、
+ * `/tmp -> /private/tmp`、`/etc -> /private/etc`），避免误伤系统临时目录与标准系统路径。
  *
- * @param candidatePath - 待检查的绝对路径
- * @returns 节点存在且为符号链接时返回 `true`
+ * @param candidatePath - 当前遍历到的祖先路径
+ * @returns 属于已验证的 macOS 系统符号根时返回 `true`
  * @throws {Error} 本函数不主动抛出异常
  */
-function isPathNodeSymbolicLink(candidatePath: string): boolean {
-  const stat = fs.lstatSync(candidatePath, { throwIfNoEntry: false });
-  return Boolean(stat && stat.isSymbolicLink());
+function isAllowedMacSystemSymlink(candidatePath: string): boolean {
+  if (process.platform !== "darwin") {
+    return false;
+  }
+  const expectedTarget = MACOS_SYSTEM_SYMLINK_TARGETS[candidatePath];
+  if (!expectedTarget) {
+    return false;
+  }
+  try {
+    return fs.realpathSync(candidatePath) === expectedTarget;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 检查环境变量自定义根目录及其所有已存在的非系统祖先段中是否包含符号链接。
+ * 合法跳过 macOS 系统符号根（`/var`、`/tmp`、`/etc`）；若任意自定义祖先目录或末级节点
+ * 为符号链接，或在检查过程中出现无法核验的文件系统错误，均 fail-closed 返回 `true`。
+ *
+ * @param candidatePath - 待检查的绝对路径
+ * @returns 存在不安全符号链接或无法核验时返回 `true`
+ * @throws {Error} 本函数不主动抛出异常
+ */
+export function hasUnsafeEnvironmentRootSymlink(candidatePath: string): boolean {
+  const normalized = path.normalize(candidatePath);
+  const parsed = path.parse(normalized);
+  if (!parsed.root) {
+    return true;
+  }
+  const remainder = normalized.slice(parsed.root.length);
+  const segments = remainder.split(/[\\/]+/).filter(Boolean);
+  let cursor = parsed.root;
+  for (const segment of segments) {
+    cursor = path.join(cursor, segment);
+    let stat: fs.Stats | undefined;
+    try {
+      stat = fs.lstatSync(cursor, { throwIfNoEntry: false });
+    } catch {
+      return true;
+    }
+    if (!stat) {
+      return false;
+    }
+    if (stat.isSymbolicLink()) {
+      if (isAllowedMacSystemSymlink(cursor)) {
+        continue;
+      }
+      return true;
+    }
+  }
+  return false;
 }
 
 function resolvePlatformPath(template: string, home = os.homedir()): string {
@@ -55,12 +114,12 @@ export function getDefaultPlatformRootDir(
   if (configured && !configured.includes("\0")) {
     const expanded = resolvePlatformPath(configured, homeDir);
     if (path.isAbsolute(expanded)) {
-      if (!fromEnvironment || !isPathNodeSymbolicLink(expanded)) {
-        let subdirectory = "";
-        if (fromEnvironment && platform.rootEnvironmentSubdirectory) {
-          subdirectory = platform.rootEnvironmentSubdirectory;
-        }
-        return path.join(expanded, subdirectory);
+      let candidate = path.normalize(expanded);
+      if (fromEnvironment && platform.rootEnvironmentSubdirectory) {
+        candidate = path.join(candidate, platform.rootEnvironmentSubdirectory);
+      }
+      if (!fromEnvironment || !hasUnsafeEnvironmentRootSymlink(candidate)) {
+        return candidate;
       }
     }
     if (fromEnvironment && platform.environmentRootRelativeToCwd) {
@@ -68,7 +127,7 @@ export function getDefaultPlatformRootDir(
         expanded,
         platform.rootEnvironmentSubdirectory ?? "",
       );
-      if (!isPathNodeSymbolicLink(resolvedRelative)) {
+      if (!hasUnsafeEnvironmentRootSymlink(resolvedRelative)) {
         return resolvedRelative;
       }
     }
@@ -94,7 +153,10 @@ export function isPlatformRootConfigured(
   const targetPlatform = options.targetPlatform ?? process.platform;
   const environment = options.environment ?? process.env;
   const declared = getDefaultPlatformRootDir(
-    platform, targetPlatform, {}, homeDir,
+    platform,
+    targetPlatform,
+    {},
+    homeDir,
   );
   let configured: string | undefined;
   if (platform.rootEnvironmentVariable) {
@@ -103,22 +165,40 @@ export function isPlatformRootConfigured(
   let hasEnvironmentRoot = false;
   if (configured && !configured.includes("\0")) {
     const expanded = resolvePlatformPath(configured, homeDir);
-    if (path.isAbsolute(expanded) && !isPathNodeSymbolicLink(expanded)) {
-      hasEnvironmentRoot = true;
+    if (path.isAbsolute(expanded)) {
+      let candidate = path.normalize(expanded);
+      if (platform.rootEnvironmentSubdirectory) {
+        candidate = path.join(candidate, platform.rootEnvironmentSubdirectory);
+      }
+      if (!hasUnsafeEnvironmentRootSymlink(candidate)) {
+        hasEnvironmentRoot = true;
+      }
+    } else if (platform.environmentRootRelativeToCwd) {
+      const candidate = path.resolve(
+        expanded,
+        platform.rootEnvironmentSubdirectory ?? "",
+      );
+      if (!hasUnsafeEnvironmentRootSymlink(candidate)) {
+        hasEnvironmentRoot = true;
+      }
     }
   }
-  return hasEnvironmentRoot ||
-    path.normalize(rootPath) !== path.normalize(declared);
+  return (
+    hasEnvironmentRoot || path.normalize(rootPath) !== path.normalize(declared)
+  );
 }
 
 /**
- * 解析平台默认全局规则文件绝对路径；若平台声明了 `globalRuleSettingsContextFile`（如 Qoder/Qoder CN 的 `settings.json`），
- * 会安全读取其中的 `context.fileName` 并在缺失、损坏或非法时回退默认 `globalRuleFile`。
+ * 解析平台默认全局规则文件绝对路径：优先遵循显式 Agent 自定义根目录与规则相对路径覆盖项；
+ * 若平台声明了 `globalRuleSettingsContextFile`（如 Qoder/Qoder CN 的 `settings.json`），
+ * 会安全读取其中的 `context.fileName` 并在缺失、损坏、无权或非法时回退默认 `globalRuleFile`。
  *
  * @param platform - 平台定义
  * @param targetPlatform - 目标操作系统平台
  * @param environment - 环境变量映射
  * @param homeDir - 用户主目录
+ * @param rootOverride - 可选的显式保存自定义根目录路径
+ * @param rulesRelativePathOverride - 可选的显式保存自定义规则相对路径
  * @returns 全局规则文件绝对路径或 `null`
  * @throws {Error} 本函数不主动抛出异常
  */
@@ -127,7 +207,21 @@ export function getDefaultPlatformGlobalRulePath(
   targetPlatform: NodeJS.Platform = process.platform,
   environment: NodeJS.ProcessEnv = process.env,
   homeDir = os.homedir(),
+  rootOverride?: string,
+  rulesRelativePathOverride?: string,
 ): string | null {
+  const trimmedRulesOverride = rulesRelativePathOverride?.trim();
+  const trimmedRootOverride = rootOverride?.trim();
+  if (trimmedRulesOverride) {
+    const rootDir = getDefaultPlatformRootDir(
+      platform,
+      targetPlatform,
+      environment,
+      homeDir,
+      trimmedRootOverride,
+    );
+    return path.join(rootDir, trimmedRulesOverride);
+  }
   if (!platform.globalRuleFile) {
     return null;
   }
@@ -137,17 +231,25 @@ export function getDefaultPlatformGlobalRulePath(
       targetPlatform,
       environment,
       homeDir,
+      trimmedRootOverride,
     );
     const fileName = resolveSettingsContextRuleFileName(
       rootDir,
       platform.globalRuleSettingsContextFile,
       platform.globalRuleFile,
+      collectProtectedContextRuleFileNames(platform),
     );
     return path.join(rootDir, fileName);
   }
-  if (platform.rootEnvironmentVariable) {
+  if (trimmedRootOverride || platform.rootEnvironmentVariable) {
     return path.join(
-      getDefaultPlatformRootDir(platform, targetPlatform, environment, homeDir),
+      getDefaultPlatformRootDir(
+        platform,
+        targetPlatform,
+        environment,
+        homeDir,
+        trimmedRootOverride,
+      ),
       platform.globalRuleFile,
     );
   }

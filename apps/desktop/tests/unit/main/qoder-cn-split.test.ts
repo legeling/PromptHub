@@ -10,6 +10,7 @@ import {
   inspectAgentModelConfig,
   updateAgentModelConfig,
 } from "../../../src/main/services/agent-model-config";
+import { resolveQoderSessionRoots } from "../../../src/main/services/agent-session-qoder";
 import { createAgentSessionService } from "../../../src/main/services/agent-session-service";
 import { detectInstalledPlatformStates } from "../../../src/main/services/skill-installer-platform";
 import {
@@ -99,6 +100,31 @@ describe("Qoder & Qoder CN desktop split, detection, sessions, and model config 
     expect(enrichedCn.resolvedGlobalRulePath).toBe(
       path.join(cnRoot, "AGENTS.md"),
     );
+
+    // 4. 环境变量指向末级软链或祖先软链时，Desktop getPlatformRootDir 与会话根解析一致回退默认根
+    const outsideDir = path.join(tempDir, "outside-target");
+    const leafSymlink = path.join(tempDir, "qoder-leaf-link");
+    const ancestorSymlink = path.join(tempDir, "qoder-ancestor-link");
+    await fs.mkdir(outsideDir, { recursive: true });
+    await fs.symlink(outsideDir, leafSymlink, "dir");
+    await fs.symlink(outsideDir, ancestorSymlink, "dir");
+    const nestedAncestorEnv = path.join(ancestorSymlink, "nested-qoder-cn");
+
+    vi.stubEnv("QODER_CONFIG_DIR", leafSymlink);
+    vi.stubEnv("QODERCN_CONFIG_DIR", nestedAncestorEnv);
+    expect(getPlatformRootDir(qoder)).toBe(path.join(os.homedir(), ".qoder"));
+    expect(getPlatformRootDir(qoderCn)).toBe(
+      path.join(os.homedir(), ".qoder-cn"),
+    );
+    const sessionRoots = resolveQoderSessionRoots({
+      homeDir: tempDir,
+      environment: {
+        QODER_CONFIG_DIR: leafSymlink,
+        QODERCN_CONFIG_DIR: nestedAncestorEnv,
+      },
+    });
+    expect(sessionRoots.qoder).toBe(path.join(tempDir, ".qoder"));
+    expect(sessionRoots.qoderCn).toBe(path.join(tempDir, ".qoder-cn"));
   });
 
   it("isolates Qoder and Qoder CN sessions and supports qoder-cn model config inspection/updates", async () => {
