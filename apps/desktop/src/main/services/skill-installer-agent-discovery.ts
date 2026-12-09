@@ -90,7 +90,14 @@ async function appendLegacyCompatibilityScanRoots(
   ];
 }
 
-type ScanLocalPreview = (paths: string[]) => Promise<ScannedSkill[]>;
+export interface ScanLocalPreviewOptions {
+  strictNoSymlinksPaths?: ReadonlySet<string>;
+}
+
+type ScanLocalPreview = (
+  paths: string[],
+  options?: ScanLocalPreviewOptions,
+) => Promise<ScannedSkill[]>;
 
 export async function scanAgentPlatformSkills(
   platformId: string,
@@ -116,9 +123,20 @@ export async function scanAgentPlatformSkills(
     baseScanRoots,
     options.homeDir,
   );
-  const scannedSkills = await scanLocalPreview(
-    scanRoots.map((root) => root.path),
+  const strictNoSymlinksPaths = new Set(
+    scanRoots
+      .filter((root) => root.readOnlyDiscovery)
+      .map((root) => path.resolve(root.path)),
   );
+  const rootPaths = scanRoots.map((root) => root.path);
+  let scannedSkills: ScannedSkill[];
+  if (strictNoSymlinksPaths.size > 0) {
+    scannedSkills = await scanLocalPreview(rootPaths, {
+      strictNoSymlinksPaths,
+    });
+  } else {
+    scannedSkills = await scanLocalPreview(rootPaths);
+  }
   const isCherryStudio = isCherryStudioPlatform(platform.id);
   const agentSkills = await Promise.all(
     scannedSkills.map(async (skill): Promise<AgentScannedSkill> => {

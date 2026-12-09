@@ -20,6 +20,7 @@ const MACOS_SYSTEM_SYMLINK_TARGETS: Readonly<Record<string, string>> = {
 };
 const WINDOWS_PATH_SEPARATOR_PATTERN = /[\\/]+/;
 const POSIX_PATH_SEPARATOR_PATTERN = /\/+/;
+const HOME_PREFIX_PATTERN = /^~(?=$|[\\/])/;
 
 /**
  * 判断指定路径节点是否为 macOS 合法的系统根符号链接（如 `/var -> /private/var`、
@@ -87,20 +88,54 @@ export function hasUnsafeEnvironmentRootSymlink(candidatePath: string): boolean 
   return false;
 }
 
+/**
+ * 按目标操作系统展开路径模板中的主目录与 Windows 环境变量占位符：
+ * - `~` 仅匹配整段前缀（`/^~(?=$|[\\/])/`），拒绝把 `~other/file` 误展开为绝对路径；
+ * - 仅当 `targetPlatform === "win32"` 时展开 `%USERPROFILE%`、`%APPDATA%` 与 `%LOCALAPPDATA%`
+ *   （并使用 `path.win32.join` 构造默认值以避免混合分隔符），POSIX 平台保留字面量目录名。
+ *
+ * @param template - 原始路径模板或环境变量值
+ * @param home - 用户主目录
+ * @param environment - 环境变量映射
+ * @param targetPlatform - 目标操作系统平台
+ * @returns 展开后的路径字符串
+ * @throws {never} 本函数不主动抛出异常
+ */
 function resolvePlatformPath(
   template: string,
   home = os.homedir(),
   environment: NodeJS.ProcessEnv = process.env,
+  targetPlatform: NodeJS.Platform = process.platform,
 ): string {
+  const expandedHome = template.replace(HOME_PREFIX_PATTERN, home);
+  if (targetPlatform !== "win32") {
+    return expandedHome;
+  }
   const appData =
-    environment.APPDATA?.trim() || path.join(home, "AppData", "Roaming");
+    environment.APPDATA?.trim() || path.win32.join(home, "AppData", "Roaming");
   const localAppData =
-    environment.LOCALAPPDATA?.trim() || path.join(home, "AppData", "Local");
-  return template
-    .replace(/^~/, home)
+    environment.LOCALAPPDATA?.trim() ||
+    path.win32.join(home, "AppData", "Local");
+  return expandedHome
     .replace(/%USERPROFILE%/gi, home)
     .replace(/%APPDATA%/gi, appData)
     .replace(/%LOCALAPPDATA%/gi, localAppData);
+}
+
+/**
+ * 按目标平台返回对应的 Node 路径操作模块（`win32` 返回 `path.win32`，其余平台返回 `path.posix`）。
+ *
+ * @param targetPlatform - 目标操作系统平台
+ * @returns 对应平台的 path 实现
+ * @throws {never} 本函数不主动抛出异常
+ */
+function getPlatformPathApi(
+  targetPlatform: NodeJS.Platform,
+): path.PlatformPath {
+  if (targetPlatform === "win32") {
+    return path.win32;
+  }
+  return path.posix;
 }
 
 /**
@@ -111,6 +146,7 @@ function resolvePlatformPath(
  * @param platform - 平台定义
  * @param environment - 环境变量映射
  * @param homeDir - 用户主目录
+ * @param targetPlatform - 目标操作系统平台
  * @returns 通过安全校验的绝对 MCP 配置文件路径或 `null`
  * @throws {Error} 本函数不主动抛出异常
  */
@@ -118,6 +154,7 @@ export function resolveEnvironmentMcpFilePath(
   platform: SkillPlatform,
   environment: NodeJS.ProcessEnv = process.env,
   homeDir = os.homedir(),
+  targetPlatform: NodeJS.Platform = process.platform,
 ): string | null {
   const envVar = platform.mcpPathEnvironmentVariable?.trim();
   if (!envVar) {
@@ -127,24 +164,32 @@ export function resolveEnvironmentMcpFilePath(
   if (!raw || raw.includes("\0")) {
     return null;
   }
-  const expanded = resolvePlatformPath(raw, homeDir, environment);
-  if (!path.isAbsolute(expanded)) {
+  const expanded = resolvePlatformPath(
+    raw,
+    homeDir,
+    environment,
+    targetPlatform,
+  );
+  const pathApi = getPlatformPathApi(targetPlatform);
+  if (!pathApi.isAbsolute(expanded)) {
     return null;
   }
-  const candidate = path.normalize(expanded);
-  if (path.dirname(candidate) === candidate) {
+  const candidate = pathApi.normalize(expanded);
+  if (pathApi.dirname(candidate) === candidate) {
     return null;
   }
-  if (hasUnsafeEnvironmentRootSymlink(candidate)) {
-    return null;
-  }
-  try {
-    const stat = fs.lstatSync(candidate, { throwIfNoEntry: false });
-    if (stat && !stat.isFile()) {
+  if (targetPlatform === process.platform) {
+    if (hasUnsafeEnvironmentRootSymlink(candidate)) {
       return null;
     }
-  } catch {
-    return null;
+    try {
+      const stat = fs.lstatSync(candidate, { throwIfNoEntry: false });
+      if (stat && !stat.isFile()) {
+        return null;
+      }
+    } catch {
+      return null;
+    }
   }
   return candidate;
 }
@@ -173,13 +218,23 @@ export function getDefaultPlatformRootDir(
     fromEnvironment = Boolean(configured);
   }
   if (configured && !configured.includes("\0")) {
-    const expanded = resolvePlatformPath(configured, homeDir, environment);
-    if (path.isAbsolute(expanded)) {
-      let candidate = path.normalize(expanded);
+    const expanded = resolvePlatformPath(
+      configured,
+      homeDir,
+      environment,
+      targetPlatform,
+    );
+    const pathApi = getPlatformPathApi(targetPlatform);
+    if (pathApi.isAbsolute(expanded)) {
+      let candidate = pathApi.normalize(expanded);
       if (fromEnvironment && platform.rootEnvironmentSubdirectory) {
-        candidate = path.join(candidate, platform.rootEnvironmentSubdirectory);
+        candidate = pathApi.join(candidate, platform.rootEnvironmentSubdirectory);
       }
-      if (!fromEnvironment || !hasUnsafeEnvironmentRootSymlink(candidate)) {
+      if (
+        !fromEnvironment ||
+        targetPlatform !== process.platform ||
+        !hasUnsafeEnvironmentRootSymlink(candidate)
+      ) {
         return candidate;
       }
     }
@@ -197,6 +252,7 @@ export function getDefaultPlatformRootDir(
     getPlatformRootTemplate(platform, getPlatformOsKey(targetPlatform)),
     homeDir,
     environment,
+    targetPlatform,
   );
 }
 
@@ -226,13 +282,22 @@ export function isPlatformRootConfigured(
   }
   let hasEnvironmentRoot = false;
   if (configured && !configured.includes("\0")) {
-    const expanded = resolvePlatformPath(configured, homeDir, environment);
-    if (path.isAbsolute(expanded)) {
-      let candidate = path.normalize(expanded);
+    const expanded = resolvePlatformPath(
+      configured,
+      homeDir,
+      environment,
+      targetPlatform,
+    );
+    const pathApi = getPlatformPathApi(targetPlatform);
+    if (pathApi.isAbsolute(expanded)) {
+      let candidate = pathApi.normalize(expanded);
       if (platform.rootEnvironmentSubdirectory) {
-        candidate = path.join(candidate, platform.rootEnvironmentSubdirectory);
+        candidate = pathApi.join(candidate, platform.rootEnvironmentSubdirectory);
       }
-      if (!hasUnsafeEnvironmentRootSymlink(candidate)) {
+      if (
+        targetPlatform !== process.platform ||
+        !hasUnsafeEnvironmentRootSymlink(candidate)
+      ) {
         hasEnvironmentRoot = true;
       }
     } else if (platform.environmentRootRelativeToCwd) {
@@ -322,5 +387,5 @@ export function getDefaultPlatformGlobalRulePath(
   if (!template) {
     return null;
   }
-  return resolvePlatformPath(template, homeDir, environment);
+  return resolvePlatformPath(template, homeDir, environment, targetPlatform);
 }

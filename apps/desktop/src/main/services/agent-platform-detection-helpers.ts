@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { promisify } from "node:util";
+import { collectSkillDirsStrict } from "@prompthub/core/skills/directory-discovery";
 import type { SkillPlatform } from "@prompthub/shared/constants/platforms";
 import type { AgentPlatformDetectionRecord } from "@prompthub/shared/types";
 
@@ -170,6 +171,77 @@ async function evaluateSubstantiveEntries(
     }
   }
   return false;
+}
+
+const SKILL_ENTRY_FILE_NAME = "SKILL.md";
+
+/**
+ * 判定历史只读兼容 Skills 目录（如 Kimi CLI 1.x `~/.kimi/skills`）是否包含至少一个可发现的实质技能：
+ * 仅当目录下存在非符号链接子目录且其内部包含合法非符号链接 `SKILL.md` 文件（真实路径不逃逸扫描根）时返回 `true`；
+ * 空目录、仅含散文件、空子目录、软链子目录、悬空子链接或软链 `SKILL.md` 均返回 `false`。
+ *
+ * @param skillsDirPath - 历史 Skills 目录绝对路径
+ * @param options - 路径存在性与目录读取依赖
+ * @returns 是否包含至少一个实质可发现技能
+ * @throws {never} 本函数不主动抛出异常
+ */
+export async function hasSubstantiveLegacySkillsDirectory(
+  skillsDirPath: string,
+  options: {
+    pathExists: (candidate: string) => Promise<boolean>;
+    customPathExistsInjected: boolean;
+    listDirectoryEntries?: (
+      candidate: string,
+    ) => Promise<AgentDirectoryEntry[] | null>;
+  },
+): Promise<boolean> {
+  if (!(await options.pathExists(skillsDirPath))) {
+    return false;
+  }
+  if (options.listDirectoryEntries) {
+    const entries = await options.listDirectoryEntries(skillsDirPath);
+    if (!entries) {
+      return false;
+    }
+    const meaningful = filterMetaEntries(entries);
+    for (const entry of meaningful) {
+      if (!entry.isDirectory) {
+        continue;
+      }
+      const childDir = path.join(skillsDirPath, entry.name);
+      const childEntries = await options.listDirectoryEntries(childDir);
+      if (childEntries) {
+        if (
+          childEntries.some(
+            (child) =>
+              !child.isDirectory && child.name === SKILL_ENTRY_FILE_NAME,
+          )
+        ) {
+          return true;
+        }
+        continue;
+      }
+      if (await options.pathExists(path.join(childDir, SKILL_ENTRY_FILE_NAME))) {
+        return true;
+      }
+    }
+    return false;
+  }
+  try {
+    const stat = await fs.lstat(skillsDirPath);
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+  try {
+    const normalizedRoot = path.resolve(skillsDirPath);
+    const discoveredDirs = await collectSkillDirsStrict(normalizedRoot);
+    return discoveredDirs.some((dir) => path.resolve(dir) !== normalizedRoot);
+  } catch {
+    return false;
+  }
 }
 
 /**

@@ -252,3 +252,70 @@ it("keeps qoder-cn CLI agent get and rules scan/save aligned on custom root cont
     expect(fs.existsSync(path.join(oldEnvRoot, "CUSTOM.md"))).toBe(false);
   });
 });
+
+it("aligns Cline agent get configFiles and agent config read/list with validated external CLINE_MCP_SETTINGS_PATH", async () => {
+  const root = makeTempRoot(roots);
+  await withTempHome(root, async (home) => {
+    const prefix = withDataDir(root);
+    const defaultMcpPath = path.join(
+      home,
+      ".cline",
+      "data",
+      "settings",
+      "cline_mcp_settings.json",
+    );
+    const externalMcpPath = path.join(
+      root,
+      "external-cline",
+      "cline_mcp_settings.json",
+    );
+    fs.mkdirSync(path.dirname(defaultMcpPath), { recursive: true });
+    fs.mkdirSync(path.dirname(externalMcpPath), { recursive: true });
+    fs.writeFileSync(
+      defaultMcpPath,
+      JSON.stringify({ mcpServers: { "old-default": { command: "old" } } }),
+      "utf8",
+    );
+    const externalPayload = JSON.stringify({
+      mcpServers: { "external-env": { command: "node", args: ["ext.js"] } },
+    });
+    fs.writeFileSync(externalMcpPath, externalPayload, "utf8");
+    vi.stubEnv("CLINE_MCP_SETTINGS_PATH", externalMcpPath);
+
+    const fetched = await execCli([...prefix, "agent", "get", "cline"]);
+    expect(fetched.exitCode, fetched.joinedStderr).toBe(0);
+    expect(fetched.json.paths.mcp).toBe(externalMcpPath);
+    expect(fetched.json.paths.configFiles).toContain(externalMcpPath);
+    expect(fetched.json.paths.configFiles).not.toContain(defaultMcpPath);
+
+    const listed = await execCli([...prefix, "agent", "config", "list", "cline"]);
+    expect(listed.exitCode, listed.joinedStderr).toBe(0);
+    const mcpEntry = (
+      listed.json as Array<{ path: string; size?: number }>
+    ).find((item) => item.path === "data/settings/cline_mcp_settings.json");
+    expect(mcpEntry?.size).toBe(Buffer.byteLength(externalPayload, "utf8"));
+
+    const readByLogicalPath = await execCli([
+      ...prefix,
+      "agent",
+      "config",
+      "read",
+      "cline",
+      "data/settings/cline_mcp_settings.json",
+    ]);
+    expect(readByLogicalPath.exitCode, readByLogicalPath.joinedStderr).toBe(0);
+    expect(readByLogicalPath.json.content).toContain("external-env");
+    expect(readByLogicalPath.json.content).not.toContain("old-default");
+
+    const readByExternalPath = await execCli([
+      ...prefix,
+      "agent",
+      "config",
+      "read",
+      "cline",
+      externalMcpPath,
+    ]);
+    expect(readByExternalPath.exitCode, readByExternalPath.joinedStderr).toBe(0);
+    expect(readByExternalPath.json.content).toContain("external-env");
+  });
+});

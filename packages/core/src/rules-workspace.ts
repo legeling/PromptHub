@@ -22,6 +22,7 @@ import type {
   RuleSyncStatus,
   RuleVersionSnapshot,
 } from "@prompthub/shared/types";
+import { hasUnsafeEnvironmentRootSymlink } from "./platform-paths";
 import { migrateRuleHistoryV1 } from "./migrations/rule-history-v1";
 import {
   getRuleManagedPath,
@@ -130,13 +131,18 @@ function assertRuleNodeNotSymlink(
 }
 
 /**
- * 校验非 Cursor 规则目标文件及其归属目录均无符号链接，防止通过软链越界读取或在软链远端建目录写文件。
+ * 校验非 Cursor 规则目标文件及其全部已存在祖先目录均无符号链接，防止通过任意高层或直接父目录软链越界读写。
  *
  * @param meta - 规则元数据
- * @throws {Error} 当目标文件或其归属配置目录为符号链接或非常规类型时抛出异常
+ * @throws {Error} 当目标文件或其任意祖先目录为符号链接或非常规类型时抛出异常
  */
 function assertPlainRuleTargetNotSymlink(meta: StoredRuleMeta): void {
   const resolved = path.resolve(meta.targetPath);
+  if (hasUnsafeEnvironmentRootSymlink(resolved)) {
+    throw new Error(
+      `Refusing to access rule path through a symbolic link: ${resolved}`,
+    );
+  }
   const parentDir = path.dirname(resolved);
   if (meta.id === ANTIGRAVITY_GLOBAL_RULE_ID) {
     assertRuleNodeNotSymlink(path.dirname(parentDir), "directory");
@@ -212,9 +218,13 @@ function hasNonEmptyDirectoryContent(
   dirPath: string,
   depth = MAX_ROOT_ACTIVITY_SCAN_DEPTH,
 ): boolean {
+  const resolvedDir = path.resolve(dirPath);
+  if (hasUnsafeEnvironmentRootSymlink(resolvedDir)) {
+    return false;
+  }
   let stat: fs.Stats;
   try {
-    stat = fs.lstatSync(dirPath);
+    stat = fs.lstatSync(resolvedDir);
   } catch {
     return false;
   }
@@ -277,6 +287,9 @@ function detectGlobalRuleOverrideMetadata(
     return null;
   }
   try {
+    if (hasUnsafeEnvironmentRootSymlink(overridePath)) {
+      return null;
+    }
     const dirStat = fs.lstatSync(targetDir);
     if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
       return null;
@@ -285,6 +298,7 @@ function detectGlobalRuleOverrideMetadata(
     if (fileStat.isSymbolicLink() || !fileStat.isFile()) {
       return null;
     }
+    fs.accessSync(overridePath, fs.constants.R_OK);
   } catch {
     return null;
   }

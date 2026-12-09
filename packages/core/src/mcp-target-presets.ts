@@ -103,6 +103,7 @@ export function getMcpTargetPresets(
       platform,
       environment,
       homeDir,
+      targetPlatform,
     );
     if (override?.mcpRelativePath) {
       targetPath = path.join(root, override.mcpRelativePath);

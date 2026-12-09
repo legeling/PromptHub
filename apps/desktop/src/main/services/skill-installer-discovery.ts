@@ -10,6 +10,7 @@ import { collectSkillDirsFromRepo } from "@prompthub/core/skills/directory-disco
 export {
   collectSkillDirs,
   collectSkillDirsFromRepo,
+  collectSkillDirsStrict,
 } from "@prompthub/core/skills/directory-discovery";
 import { sanitizeImportedSkillDraft } from "./skill-import-sanitize";
 import { fileExists, getErrorCode } from "./skill-installer-internal";
@@ -31,11 +32,101 @@ export function getDefaultSkillScanEntries(
   return entries;
 }
 
+/**
+ * 判断真实路径是否严格位于指定真实基准目录内（或与其完全相同）。
+ *
+ * @param realBaseDir - 已解析的真实基准目录
+ * @param realTargetPath - 待校验目标的真实路径
+ * @returns 位于基准目录内时返回 `true`
+ * @throws {never} 本函数不主动抛出异常
+ */
+function isRealPathInsideBase(
+  realBaseDir: string,
+  realTargetPath: string,
+): boolean {
+  if (realTargetPath === realBaseDir) {
+    return true;
+  }
+  let prefix = `${realBaseDir}${path.sep}`;
+  if (realBaseDir.endsWith(path.sep)) {
+    prefix = realBaseDir;
+  }
+  return realTargetPath.startsWith(prefix);
+}
+
+/**
+ * 在读取 `SKILL.md` 前执行符号链接与真实路径边界校验：
+ * 1. 通过 `lstat` 拒绝 `SKILL.md` 为符号链接或非常规文件；
+ * 2. 校验 `SKILL.md` 的 `realpath` 严格位于当前 Skill 目录真实路径内；
+ * 3. 若处于严格只读兼容扫描根（`strictRealScanRoot !== null`），额外校验 Skill 目录自身非符号链接，
+ *    且 Skill 目录与 `SKILL.md` 的 `realpath` 均严格位于该扫描根真实路径内，杜绝越界读盘。
+ *
+ * @param skillMdPath - `SKILL.md` 绝对路径
+ * @param skillFolderPath - 所属 Skill 目录绝对路径
+ * @param strictRealScanRoot - 严格模式扫描根真实路径；普通模式为 `null`
+ * @returns 校验通过时返回 resolved Promise
+ * @throws {Error} 命中符号链接、非常规文件或真实路径逃逸边界时抛出异常
+ */
+export async function assertSafeSkillEntryFileRead(
+  skillMdPath: string,
+  skillFolderPath: string,
+  strictRealScanRoot: string | null,
+): Promise<void> {
+  if (strictRealScanRoot !== null) {
+    const folderStat = await fs.lstat(skillFolderPath);
+    if (folderStat.isSymbolicLink() || !folderStat.isDirectory()) {
+      throw new Error(
+        `Refusing to scan symlinked skill directory inside strict root: ${skillFolderPath}`,
+      );
+    }
+  }
+  const entryStat = await fs.lstat(skillMdPath);
+  if (entryStat.isSymbolicLink() || !entryStat.isFile()) {
+    throw new Error(
+      `Refusing to read symlinked or non-regular SKILL.md: ${skillMdPath}`,
+    );
+  }
+  const [realFolder, realEntry] = await Promise.all([
+    fs.realpath(skillFolderPath),
+    fs.realpath(skillMdPath),
+  ]);
+  if (!isRealPathInsideBase(realFolder, realEntry)) {
+    throw new Error(
+      `SKILL.md realpath escapes skill directory boundary: ${skillMdPath}`,
+    );
+  }
+  if (strictRealScanRoot !== null) {
+    if (
+      !isRealPathInsideBase(strictRealScanRoot, realFolder) ||
+      !isRealPathInsideBase(strictRealScanRoot, realEntry)
+    ) {
+      throw new Error(
+        `Skill entry realpath escapes strict scan root boundary: ${skillMdPath}`,
+      );
+    }
+  }
+}
+
 /** Read the optional manifest without hiding permission, I/O, or JSON errors. */
 export async function readSkillManifest(dir: string): Promise<SkillManifest> {
   const manifestPath = path.join(dir, "manifest.json");
   let content: string;
   try {
+    const manifestStat = await fs.lstat(manifestPath);
+    if (manifestStat.isSymbolicLink() || !manifestStat.isFile()) {
+      throw new Error(
+        `Refusing to read symlinked or non-regular manifest.json: ${manifestPath}`,
+      );
+    }
+    const [realDir, realManifest] = await Promise.all([
+      fs.realpath(dir),
+      fs.realpath(manifestPath),
+    ]);
+    if (!isRealPathInsideBase(realDir, realManifest)) {
+      throw new Error(
+        `manifest.json realpath escapes skill directory boundary: ${manifestPath}`,
+      );
+    }
     content = await fs.readFile(manifestPath, "utf-8");
   } catch (error: unknown) {
     if (getErrorCode(error) === "ENOENT") return {};

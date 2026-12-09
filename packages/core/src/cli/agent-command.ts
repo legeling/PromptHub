@@ -205,12 +205,40 @@ function agentRows(agents: CliManagedAgent[]): Array<Record<string, unknown>> {
   }));
 }
 
+/**
+ * 根据已解析的 Agent 资产路径构建配置文件读写上下文；当声明配置文件实际解析到外部绝对路径
+ * （例如 Cline 通过安全校验生效的 `CLINE_MCP_SETTINGS_PATH`）时自动写入 `externalFileOverrides`，
+ * 保证 `agent get`、`agent config list` 与 `agent config read` 口径完全一致。
+ *
+ * @param agent - 已解析的 CLI 受管 Agent 摘要
+ * @returns 配置文件读写上下文
+ * @throws {never} 本函数不主动抛出异常
+ */
 function toAgentConfigContext(agent: CliManagedAgent): AgentConfigContext {
-  return {
+  const externalFileOverrides: Record<string, string> = {};
+  const relativePaths = agent.paths.configFileRelativePaths;
+  const resolvedFiles = agent.paths.configFiles;
+  for (let index = 0; index < relativePaths.length; index += 1) {
+    const relativePath = relativePaths[index];
+    const resolvedFile = resolvedFiles[index];
+    if (!relativePath || !resolvedFile || !path.isAbsolute(resolvedFile)) {
+      continue;
+    }
+    const defaultInRoot = path.resolve(agent.paths.root, relativePath);
+    const normalizedResolved = path.resolve(resolvedFile);
+    if (normalizedResolved !== defaultInRoot) {
+      externalFileOverrides[relativePath] = normalizedResolved;
+    }
+  }
+  const context: AgentConfigContext = {
     agentId: agent.id,
     rootPath: agent.paths.root,
-    relativePaths: agent.paths.configFileRelativePaths,
+    relativePaths,
   };
+  if (Object.keys(externalFileOverrides).length > 0) {
+    context.externalFileOverrides = externalFileOverrides;
+  }
+  return context;
 }
 
 function toCliAgentConfigError(error: unknown): CliError | null {

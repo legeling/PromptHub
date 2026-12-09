@@ -3,7 +3,16 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { getPlatformById } from "@prompthub/shared/constants/platforms";
+import {
+  AgentSettingsRepository,
+  configureRuntimePaths,
+  resetRuntimePaths,
+} from "@prompthub/core";
+import { closeDatabase, initDatabase } from "@prompthub/db";
+import {
+  getPlatformById,
+  SKILL_PLATFORMS,
+} from "@prompthub/shared/constants/platforms";
 
 const { getDatabaseMock } = vi.hoisted(() => ({
   getDatabaseMock: vi.fn(),
@@ -17,6 +26,11 @@ import {
   scanAgentPlatformSkills,
   uninstallAgentPlatformSkill,
 } from "../../../src/main/services/skill-installer-agent-discovery";
+import { SkillInstaller } from "../../../src/main/services/skill-installer";
+import {
+  createDesktopMcpLibraryService,
+  getDesktopMcpTargetPresets,
+} from "../../../src/main/services/desktop-mcp-library";
 import {
   detectInstalledPlatformStates,
   getSupportedPlatforms,
@@ -52,6 +66,8 @@ describe("Wave 3C-1 Desktop calibrations (Kimi 1.x/2.x skills compatibility & Cl
 
   afterEach(async () => {
     vi.restoreAllMocks();
+    closeDatabase();
+    resetRuntimePaths();
     if (originalHome === undefined) {
       delete process.env.HOME;
     } else {
@@ -188,7 +204,7 @@ describe("Wave 3C-1 Desktop calibrations (Kimi 1.x/2.x skills compatibility & Cl
     process.env.HOME = fakeHome;
     delete process.env.KIMI_CODE_HOME;
 
-    // 空 ~/.kimi 与空 ~/.kimi/skills 不误报为已安装
+    // 空 ~/.kimi 与空 ~/.kimi/skills、仅含普通散文件、空子目录或悬空子链接均不得误报已安装
     const legacySkillsDir = path.join(fakeHome, ".kimi", "skills");
     await fs.mkdir(legacySkillsDir, { recursive: true });
     const emptyStates = await detectInstalledPlatformStates({
@@ -196,7 +212,26 @@ describe("Wave 3C-1 Desktop calibrations (Kimi 1.x/2.x skills compatibility & Cl
     });
     expect(emptyStates.kimi?.installState).toBe("not-installed");
 
-    // 存在真实非空旧版技能后如实识别为已安装
+    await fs.writeFile(
+      path.join(legacySkillsDir, "notes.txt"),
+      "stray file\n",
+      "utf8",
+    );
+    await fs.mkdir(path.join(legacySkillsDir, "empty-subdir"), {
+      recursive: true,
+    });
+    if (process.platform !== "win32") {
+      await fs.symlink(
+        path.join(sandbox, "missing-skill-target"),
+        path.join(legacySkillsDir, "dangling-child"),
+      );
+    }
+    const noiseOnlyStates = await detectInstalledPlatformStates({
+      resolveExecutable: async () => null,
+    });
+    expect(noiseOnlyStates.kimi?.installState).toBe("not-installed");
+
+    // 存在真实非软链子目录且含合法非软链 SKILL.md 后如实识别为已安装
     await fs.mkdir(path.join(legacySkillsDir, "legacy-skill"), {
       recursive: true,
     });
@@ -209,6 +244,16 @@ describe("Wave 3C-1 Desktop calibrations (Kimi 1.x/2.x skills compatibility & Cl
       resolveExecutable: async () => null,
     });
     expect(installedStates.kimi?.installState).toBe("installed");
+
+    // 新自定义根为空但旧 ~/.kimi/skills 存在真实可发现技能时，仍如实识别为 installed（与扫描口径对齐）
+    const emptyCustomKimiHome = path.join(sandbox, "empty-custom-kimi");
+    await fs.mkdir(emptyCustomKimiHome, { recursive: true });
+    process.env.KIMI_CODE_HOME = emptyCustomKimiHome;
+    const customEmptyWithLegacyStates = await detectInstalledPlatformStates({
+      resolveExecutable: async () => null,
+    });
+    expect(customEmptyWithLegacyStates.kimi?.installState).toBe("installed");
+    delete process.env.KIMI_CODE_HOME;
 
     // 符号链接形式的 ~/.kimi/skills 不得误报已安装且不纳入只读扫描
     if (process.platform !== "win32") {
@@ -264,5 +309,114 @@ describe("Wave 3C-1 Desktop calibrations (Kimi 1.x/2.x skills compatibility & Cl
       );
       expect(symlinkCline?.resolvedMcpPath).toBeUndefined();
     }
+  });
+
+  it("blocks symlinked subdirs and symlinked SKILL.md inside legacy ~/.kimi/skills during real scanPlatformSkills", async () => {
+    if (process.platform === "win32") {
+      return;
+    }
+    const sandbox = await makeTempDir("wave3c-kimi-strict-scan-");
+    const fakeHome = path.join(sandbox, "home");
+    const legacySkillsDir = path.join(fakeHome, ".kimi", "skills");
+    const outsideDir = path.join(sandbox, "outside-secret");
+    await fs.mkdir(path.join(legacySkillsDir, "safe-legacy"), {
+      recursive: true,
+    });
+    await fs.mkdir(path.join(legacySkillsDir, "escaped-md"), {
+      recursive: true,
+    });
+    await fs.mkdir(path.join(outsideDir, "outside-pkg"), { recursive: true });
+
+    await fs.writeFile(
+      path.join(legacySkillsDir, "safe-legacy", "SKILL.md"),
+      "---\nname: safe-legacy\ndescription: Safe\n---\n# Safe\n",
+      "utf8",
+    );
+    await fs.writeFile(
+      path.join(outsideDir, "outside-pkg", "SKILL.md"),
+      "---\nname: outside-pkg\ndescription: Escaped\n---\n# Escaped\n",
+      "utf8",
+    );
+    const secretFile = path.join(outsideDir, "secret.md");
+    await fs.writeFile(
+      secretFile,
+      "---\nname: leaked-secret\ndescription: Secret\n---\nSECRET_TOKEN_VALUE\n",
+      "utf8",
+    );
+    await fs.symlink(
+      path.join(outsideDir, "outside-pkg"),
+      path.join(legacySkillsDir, "linked-pkg"),
+    );
+    await fs.symlink(
+      secretFile,
+      path.join(legacySkillsDir, "escaped-md", "SKILL.md"),
+    );
+
+    process.env.HOME = fakeHome;
+    delete process.env.KIMI_CODE_HOME;
+
+    const result = await SkillInstaller.scanPlatformSkills("kimi", {
+      homeDir: fakeHome,
+    });
+    expect(result.scannedSkills.map((item) => item.name)).toEqual([
+      "safe-legacy",
+    ]);
+    expect(result.scannedSkills[0]?.isReadOnlyDiscovery).toBe(true);
+  });
+
+  it("unifies desktop MCP target presets and parameterless getTargetStatus when both CLINE_MCP_SETTINGS_PATH and explicit mcpRelativePath are set", async () => {
+    const sandbox = await makeTempDir("wave3c-cline-unified-");
+    const fakeHome = path.join(sandbox, "home");
+    const explicitMcpPath = path.join(
+      fakeHome,
+      ".cline",
+      "custom",
+      "explicit_mcp.json",
+    );
+    const envMcpPath = path.join(sandbox, "env_cline_mcp.json");
+    await fs.mkdir(path.dirname(explicitMcpPath), { recursive: true });
+    await fs.writeFile(
+      explicitMcpPath,
+      JSON.stringify({
+        mcpServers: {
+          "explicit-server": { command: "node", args: ["explicit.js"] },
+        },
+      }),
+      "utf8",
+    );
+    await fs.writeFile(
+      envMcpPath,
+      JSON.stringify({
+        mcpServers: {
+          "env-only-server": { command: "node", args: ["env.js"] },
+        },
+      }),
+      "utf8",
+    );
+
+    const dataDir = path.join(sandbox, "user-data");
+    await fs.mkdir(dataDir, { recursive: true });
+    configureRuntimePaths({ userDataPath: dataDir });
+    const db = initDatabase(path.join(dataDir, "prompthub.db"));
+    const builtinIds = new Set(SKILL_PLATFORMS.map((item) => item.id));
+    new AgentSettingsRepository(db).setBuiltinOverride(
+      "cline",
+      { mcpRelativePath: "custom/explicit_mcp.json" },
+      builtinIds,
+    );
+
+    process.env.HOME = fakeHome;
+    process.env.CLINE_MCP_SETTINGS_PATH = envMcpPath;
+    getDatabaseMock.mockReturnValue(db);
+    invalidateCustomPathsCache();
+
+    const presets = getDesktopMcpTargetPresets();
+    const clinePreset = presets.find((entry) => entry.id === "cline");
+    expect(clinePreset?.path).toBe(explicitMcpPath);
+
+    const statusList = createDesktopMcpLibraryService().getTargetStatus();
+    const clineStatus = statusList.find((entry) => entry.presetId === "cline");
+    expect(clineStatus?.path).toBe(explicitMcpPath);
+    expect(clineStatus?.serverNames).toEqual(["explicit-server"]);
   });
 });

@@ -504,8 +504,15 @@ function classifySyncStatus(
   return "conflict";
 }
 
+export interface CoreMcpLibraryServiceOptions extends McpStorageOptions {
+  /** 可选默认目标预设解析器（如桌面端注入持久化内置 Agent 覆盖项后的预设列表）。 */
+  getDefaultTargetPresets?: () => McpTargetPreset[];
+}
+
 export class CoreMcpLibraryService {
-  constructor(private readonly canonicalOptions: McpStorageOptions = {}) {
+  constructor(
+    private readonly canonicalOptions: CoreMcpLibraryServiceOptions = {},
+  ) {
     if (
       !new McpDB(canonicalOptions.database ?? getDatabase()).state()?.adoptedAt
     )
@@ -1234,10 +1241,16 @@ export class CoreMcpLibraryService {
    * 扫描所有目标平台配置文件，报告其中实际存在的 MCP 服务名。
    * 分发状态以真实文件为准，而非记录的 binding。
    */
-  getTargetStatus(
-    presets: McpTargetPreset[] = getMcpTargetPresets(),
-  ): McpTargetStatusEntry[] {
-    return presets.map((preset) => {
+  getTargetStatus(presets?: McpTargetPreset[]): McpTargetStatusEntry[] {
+    let resolvedPresets: McpTargetPreset[];
+    if (presets !== undefined) {
+      resolvedPresets = presets;
+    } else if (this.canonicalOptions.getDefaultTargetPresets) {
+      resolvedPresets = this.canonicalOptions.getDefaultTargetPresets();
+    } else {
+      resolvedPresets = getMcpTargetPresets();
+    }
+    return resolvedPresets.map((preset) => {
       try {
         try {
           fs.statSync(preset.path);

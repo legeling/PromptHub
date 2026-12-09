@@ -16,6 +16,7 @@ export interface AgentConfigContext {
   agentId: string;
   rootPath: string;
   relativePaths: string[];
+  externalFileOverrides?: Record<string, string>;
 }
 
 export function getClaudeNativeConfigDirectory(
@@ -68,11 +69,35 @@ export function getAgentConfigContext(agentId: unknown): AgentConfigContext {
     new Set(declaredPaths.map(normalizeDeclaredPath).filter(Boolean)),
   );
 
-  return {
+  const rootPath = getPlatformRootDir(platform);
+  const context: AgentConfigContext = {
     agentId: normalizedAgentId,
-    rootPath: getPlatformRootDir(platform),
+    rootPath,
     relativePaths,
   };
+  if (
+    !override?.configRelativePaths?.length &&
+    !override?.mcpRelativePath?.trim() &&
+    platform.mcpRelativePath?.trim() &&
+    platform.resolvedMcpPath?.trim() &&
+    path.isAbsolute(platform.resolvedMcpPath)
+  ) {
+    const normalizedMcpRelative = normalizeDeclaredPath(
+      platform.mcpRelativePath,
+    );
+    const resolvedMcp = path.resolve(platform.resolvedMcpPath);
+    if (
+      normalizedMcpRelative &&
+      relativePaths.includes(normalizedMcpRelative) &&
+      resolvedMcp !== path.resolve(rootPath, normalizedMcpRelative)
+    ) {
+      context.externalFileOverrides = {
+        [normalizedMcpRelative]: resolvedMcp,
+      };
+    }
+  }
+
+  return context;
 }
 
 export function requireAllowlistedAgentConfigPath(

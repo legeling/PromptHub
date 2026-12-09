@@ -96,6 +96,64 @@ function resolveAgentDetectionRecord(
 }
 
 /**
+ * 规范化 Agent 配置相对路径用于比对（统一斜杠并移除前导 `./`）。
+ *
+ * @param value - 原始相对路径
+ * @returns 规范化后的 POSIX 风格相对路径
+ * @throws {never} 本函数不主动抛出异常
+ */
+function normalizeConfigRelativePath(value: string): string {
+  return value
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/^\.\/+/, "")
+    .replace(/\/+/g, "/");
+}
+
+/**
+ * 解析 Agent 展示与 CLI `agent get` 使用的配置文件绝对路径列表：
+ * 当未配置用户自定义 `configRelativePaths` 覆盖项，且当前生效的 `resolvedMcpPath`
+ * 与平台默认 `mcpRelativePath` 不同（如外部 `CLINE_MCP_SETTINGS_PATH` 生效）时，
+ * 将对应条目同步映射为真实生效的 `resolvedMcpPath`，保证 `agent get` 与 MCP 解析完全一致。
+ *
+ * @param platform - 平台定义对象
+ * @param root - 平台根目录
+ * @param override - 内置 Agent 覆盖配置
+ * @param resolvedMcpPath - 当前生效的 MCP 配置文件路径
+ * @param configRelativePaths - 声明的相对配置文件路径列表
+ * @returns 生效的配置文件路径列表
+ * @throws {never} 本函数不主动抛出异常
+ */
+function resolveAgentConfigFiles(
+  platform: SkillPlatform,
+  root: string,
+  override: BuiltinAgentOverrideConfig,
+  resolvedMcpPath: string | undefined,
+  configRelativePaths: string[],
+): string[] {
+  let defaultMcpRelative = "";
+  if (!override.configRelativePaths && platform.mcpRelativePath?.trim()) {
+    defaultMcpRelative = normalizeConfigRelativePath(platform.mcpRelativePath);
+  }
+  const results: string[] = [];
+  for (const relativePath of configRelativePaths) {
+    if (
+      defaultMcpRelative &&
+      resolvedMcpPath &&
+      normalizeConfigRelativePath(relativePath) === defaultMcpRelative
+    ) {
+      results.push(resolvedMcpPath);
+      continue;
+    }
+    const joined = joinPath(root, relativePath);
+    if (joined) {
+      results.push(joined);
+    }
+  }
+  return results;
+}
+
+/**
  * 解析 Agent 概览展示的 MCP 配置文件路径，优先遵循用户覆盖项，其次采用主进程/CLI
  * 统一解析并下发的 `resolvedMcpPath`（如 TRAE `APPDATA`/`XDG_CONFIG_HOME` 与 CodeBuddy 多路径发现结果），
  * 最后回退到基于根目录拼接的相对路径。
@@ -374,6 +432,19 @@ export function buildManagedAgents({
           override.skillsRelativePath || platform.skillsRelativePath;
         const configRelativePaths =
           override.configRelativePaths || platform.configFiles || [];
+        const resolvedMcpPath = resolveAgentMcpPath(
+          platform,
+          root,
+          override,
+          osKey,
+        );
+        const resolvedConfigFiles = resolveAgentConfigFiles(
+          platform,
+          root,
+          override,
+          resolvedMcpPath,
+          configRelativePaths,
+        );
 
         return {
           id: platform.id,
@@ -402,7 +473,7 @@ export function buildManagedAgents({
             root,
             skills: resolveAgentSkillsPath(platform, root, skillsRelativePath),
             profiles: joinPath(root, platform.harnessProfilesRelativePath),
-            mcp: resolveAgentMcpPath(platform, root, override, osKey),
+            mcp: resolvedMcpPath,
             plugins: joinPath(
               root,
               override.pluginsRelativePath || platform.pluginsRelativePath,
@@ -410,9 +481,7 @@ export function buildManagedAgents({
             rules: resolveAgentGlobalRulePath(platform, root, override),
             projectRules: platform.projectRuleFile,
             projectRuleKind: platform.projectRuleKind,
-            configFiles: configRelativePaths
-              .map((relativePath) => joinPath(root, relativePath))
-              .filter((path): path is string => Boolean(path)),
+            configFiles: resolvedConfigFiles,
             configFileRelativePaths: configRelativePaths,
           },
           capabilities: buildCapabilities(platform),

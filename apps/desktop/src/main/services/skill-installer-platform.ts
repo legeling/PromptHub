@@ -13,6 +13,7 @@ import {
 import {
   defaultParseBinaryPlistBundleId,
   extractDetectedPlatformIds,
+  hasSubstantiveLegacySkillsDirectory,
   inspectAgentRootDirectory,
   readMacBundleIdentifier,
   verifyDshExecutableIdentity,
@@ -303,21 +304,22 @@ const CLI_ONLY_PROBABLE_STANDARD_PLATFORM_IDS: ReadonlySet<string> = new Set([
   "qoder-cn",
 ]);
 const KIMI_PLATFORM_ID = "kimi";
-const KIMI_CURRENT_ROOT_DIR_NAME = ".kimi-code";
 const KIMI_LEGACY_ROOT_DIR_NAME = ".kimi";
 const KIMI_LEGACY_SKILLS_DIR_NAME = "skills";
 
 /**
- * 检查 Kimi CLI 1.x 历史 `~/.kimi/skills` 是否包含实质 Skill 内容（仅在当前生效根目录为默认 `~/.kimi-code`
- * 且 `~/.kimi` 与 `~/.kimi/skills` 均非符号链接时生效；空目录与空 `skills/` 绝不误报已安装）。
+ * 检查 Kimi CLI 1.x 历史 `~/.kimi/skills` 是否包含至少一个可发现的非软链实质技能：
+ * 只要当前生效 Skills 目录与 `~/.kimi/skills` 不同（无论是默认 `~/.kimi-code/skills` 还是自定义新根），
+ * 且 `~/.kimi` 与 `~/.kimi/skills` 均非符号链接并包含至少一个含合法非软链 `SKILL.md` 的子目录时返回 `true`；
+ * 空目录、普通散文件、空子目录、软链子目录或悬空子链接均返回 `false`。
  *
- * @param activeRootDir - 当前解析出的 Kimi 根目录
+ * @param activeSkillsDir - 当前解析出的 Kimi Skills 目录
  * @param inspectOpts - 目录检查依赖
- * @returns 旧版 `~/.kimi/skills` 是否包含实质 Skill 内容
+ * @returns 旧版 `~/.kimi/skills` 是否包含可发现的实质 Skill
  * @throws {never} 本函数不主动抛出异常
  */
 async function hasSubstantiveLegacyKimiSkillsDir(
-  activeRootDir: string,
+  activeSkillsDir: string,
   inspectOpts: {
     pathExists: (candidate: string) => Promise<boolean>;
     customPathExistsInjected: boolean;
@@ -327,12 +329,11 @@ async function hasSubstantiveLegacyKimiSkillsDir(
   },
 ): Promise<boolean> {
   const homeDir = os.homedir();
-  const defaultCurrentRoot = path.resolve(homeDir, KIMI_CURRENT_ROOT_DIR_NAME);
-  if (path.resolve(activeRootDir) !== defaultCurrentRoot) {
-    return false;
-  }
   const legacyRootDir = path.resolve(homeDir, KIMI_LEGACY_ROOT_DIR_NAME);
   const legacySkillsDir = path.join(legacyRootDir, KIMI_LEGACY_SKILLS_DIR_NAME);
+  if (path.resolve(activeSkillsDir) === legacySkillsDir) {
+    return false;
+  }
   if (!inspectOpts.customPathExistsInjected) {
     try {
       const rootStat = await fs.lstat(legacyRootDir);
@@ -347,11 +348,7 @@ async function hasSubstantiveLegacyKimiSkillsDir(
       return false;
     }
   }
-  const legacyInspection = await inspectAgentRootDirectory(
-    legacySkillsDir,
-    inspectOpts,
-  );
-  return legacyInspection.isSubstantive;
+  return hasSubstantiveLegacySkillsDirectory(legacySkillsDir, inspectOpts);
 }
 
 /**
@@ -500,7 +497,7 @@ export async function detectInstalledPlatformStates(
       state = "installed";
     } else if (
       platform.id === KIMI_PLATFORM_ID &&
-      (await hasSubstantiveLegacyKimiSkillsDir(parentDir, inspectOpts))
+      (await hasSubstantiveLegacyKimiSkillsDir(skillsDir, inspectOpts))
     ) {
       state = "installed";
     } else if (CLI_ONLY_PROBABLE_STANDARD_PLATFORM_IDS.has(platform.id)) {

@@ -1,12 +1,10 @@
 import { ipcMain } from "electron";
 import { registerMcpVersionIPC } from "./mcp-version.ipc";
 import {
-  getMcpTargetPresets,
   resolveMcpAddress,
   type McpTargetPreset,
 } from "@prompthub/core";
 import { IPC_CHANNELS } from "@prompthub/shared/constants/ipc-channels";
-import { SKILL_PLATFORMS } from "@prompthub/shared/constants/platforms";
 import { isMcpTargetKind } from "@prompthub/shared/types/mcp";
 import {
   mergeMcpLibraryFromTransport,
@@ -14,7 +12,6 @@ import {
   redactMcpServerConfig,
 } from "@prompthub/shared/utils/mcp-config";
 import { SkillInstaller } from "../services/skill-installer";
-import { getBuiltinAgentOverride } from "../services/skill-installer-utils";
 import {
   authorizeMcpMarketFetch,
   readRegisteredMcpMarketSources,
@@ -40,7 +37,10 @@ import type {
   McpTargetKind,
   McpTargetScope,
 } from "@prompthub/shared/types/mcp";
-import { createDesktopMcpLibraryService } from "../services/desktop-mcp-library";
+import {
+  createDesktopMcpLibraryService,
+  getDesktopMcpTargetPresets,
+} from "../services/desktop-mcp-library";
 import { exportMcpStorageFiles, restoreMcpStorageFiles } from "../services/mcp-storage-file-snapshot";
 
 const MCP_TARGET_SCOPES = new Set<McpTargetScope>([
@@ -212,9 +212,7 @@ export function registerMcpIPC(
       replaceCustomMcpMarketSources(Array.isArray(sources) ? sources : []),
   );
   ipcMain.handle(IPC_CHANNELS.MCP_TARGET_PRESETS, async () =>
-    getMcpTargetPresets(undefined, undefined, undefined, Object.fromEntries(
-      SKILL_PLATFORMS.map(({ id }) => [id, getBuiltinAgentOverride(id) ?? {}]),
-    )),
+    getDesktopMcpTargetPresets(),
   );
   ipcMain.handle(
     IPC_CHANNELS.MCP_SERVER_CREATE,
@@ -301,8 +299,14 @@ export function registerMcpIPC(
   );
   ipcMain.handle(
     IPC_CHANNELS.MCP_TARGET_STATUS,
-    async (_event, presets?: McpTargetPreset[]) =>
-      service.getTargetStatus(normalizeMcpTargetPresetPayload(presets)),
+    async (_event, presets?: McpTargetPreset[]) => {
+      const normalizedPresets = normalizeMcpTargetPresetPayload(presets);
+      let targetPresets = normalizedPresets;
+      if (targetPresets === undefined) {
+        targetPresets = getDesktopMcpTargetPresets();
+      }
+      return service.getTargetStatus(targetPresets);
+    },
   );
   ipcMain.handle(
     IPC_CHANNELS.MCP_IMPORT_FILE,

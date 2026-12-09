@@ -50,16 +50,24 @@ function osKey(platform: NodeJS.Platform): SkillPlatformOsKey {
   return "linux";
 }
 
+const HOME_PREFIX_PATTERN = /^~(?=$|[\\/])/;
+
 function expandRootTemplate(
   template: string,
   environment: NodeJS.ProcessEnv,
+  targetPlatform: NodeJS.Platform = process.platform,
 ): string {
   const home = environment.HOME || environment.USERPROFILE || os.homedir();
-  const appData = environment.APPDATA || path.join(home, "AppData", "Roaming");
+  const expandedHome = template.replace(HOME_PREFIX_PATTERN, home);
+  if (targetPlatform !== "win32") {
+    return expandedHome;
+  }
+  const appData =
+    environment.APPDATA?.trim() || path.win32.join(home, "AppData", "Roaming");
   const localAppData =
-    environment.LOCALAPPDATA || path.join(home, "AppData", "Local");
-  return template
-    .replace(/^~/, home)
+    environment.LOCALAPPDATA?.trim() ||
+    path.win32.join(home, "AppData", "Local");
+  return expandedHome
     .replace(/%USERPROFILE%/gi, home)
     .replace(/%APPDATA%/gi, appData)
     .replace(/%LOCALAPPDATA%/gi, localAppData);
@@ -70,11 +78,23 @@ function normalizeEnvironmentRoot(
   environment: NodeJS.ProcessEnv,
   allowRelative: boolean,
   cwd: string,
+  targetPlatform: NodeJS.Platform = process.platform,
 ): string | null {
   if (!value?.trim() || value.includes("\0")) return null;
-  const expanded = expandRootTemplate(value.trim(), environment);
-  if (path.isAbsolute(expanded)) return path.normalize(expanded);
-  return allowRelative ? path.resolve(cwd, expanded) : null;
+  const expanded = expandRootTemplate(
+    value.trim(),
+    environment,
+    targetPlatform,
+  );
+  let pathApi = path.posix;
+  if (targetPlatform === "win32") {
+    pathApi = path.win32;
+  }
+  if (pathApi.isAbsolute(expanded)) return pathApi.normalize(expanded);
+  if (allowRelative) {
+    return path.resolve(cwd, expanded);
+  }
+  return null;
 }
 
 async function defaultPathExists(candidate: string): Promise<boolean> {
@@ -97,7 +117,7 @@ export async function resolveAgentPlatformRoot(
   const pathExists = options.pathExists ?? defaultPathExists;
   if (override?.rootPath?.trim()) {
     return path.normalize(
-      expandRootTemplate(override.rootPath.trim(), environment),
+      expandRootTemplate(override.rootPath.trim(), environment, targetPlatform),
     );
   }
 
@@ -106,6 +126,7 @@ export async function resolveAgentPlatformRoot(
     expandRootTemplate(
       platform.rootDir[platformKey] || platform.rootDir.linux,
       environment,
+      targetPlatform,
     ),
   );
   const currentEnvironmentRoot = normalizeEnvironmentRoot(
@@ -113,6 +134,7 @@ export async function resolveAgentPlatformRoot(
     environment,
     Boolean(platform.environmentRootRelativeToCwd),
     cwd,
+    targetPlatform,
   );
   if (currentEnvironmentRoot) {
     const candidate = path.join(
@@ -130,6 +152,7 @@ export async function resolveAgentPlatformRoot(
     environment,
     false,
     cwd,
+    targetPlatform,
   );
   if (
     legacyEnvironmentRoot &&
@@ -139,7 +162,9 @@ export async function resolveAgentPlatformRoot(
   }
 
   for (const fallback of platform.rootDirFallbacks?.[platformKey] ?? []) {
-    const candidate = path.normalize(expandRootTemplate(fallback, environment));
+    const candidate = path.normalize(
+      expandRootTemplate(fallback, environment, targetPlatform),
+    );
     if (await pathExists(candidate)) return candidate;
   }
   return primary;
@@ -204,6 +229,7 @@ export async function buildCliManagedAgentInventory(
           platform,
           environment,
           homeDir,
+          targetPlatform,
         );
         if (environmentMcpPath) {
           resolvedMcpPath = environmentMcpPath;

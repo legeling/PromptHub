@@ -280,8 +280,10 @@ import {
   saveToLocalRepoBySkillId,
 } from "./skill-installer-replacement";
 import {
+  assertSafeSkillEntryFileRead,
   collectSkillDirs,
   collectSkillDirsFromRepo,
+  collectSkillDirsStrict,
   getDefaultSkillScanEntries,
   getScannedSkillInstallMetadata,
   readSkillManifest,
@@ -291,6 +293,7 @@ import {
 import {
   scanAgentPlatformSkills,
   uninstallAgentPlatformSkill,
+  type ScanLocalPreviewOptions,
 } from "./skill-installer-agent-discovery";
 import {
   detectInstalledPlatforms,
@@ -411,7 +414,8 @@ export class SkillInstaller {
   ) {
     return scanAgentPlatformSkills(
       platformId,
-      (paths) => this.scanLocalPreview(paths),
+      (paths, previewOptions) =>
+        this.scanLocalPreview(paths, undefined, undefined, previewOptions),
       options,
     );
   }
@@ -1070,6 +1074,11 @@ export class SkillInstaller {
           let skillDisplayName = path.basename(skillFolderPath);
 
           try {
+            await assertSafeSkillEntryFileRead(
+              skillMdPath,
+              skillFolderPath,
+              null,
+            );
             const instructions = await fs.readFile(skillMdPath, "utf-8");
             const manifest = await this.readManifest(skillFolderPath);
 
@@ -1163,6 +1172,7 @@ export class SkillInstaller {
     customPaths?: string[],
     db?: SkillDB,
     aiConfig?: SafetyScanAIConfig,
+    previewOptions?: ScanLocalPreviewOptions,
   ): Promise<ScannedSkill[]> {
     // Use a map keyed by skill folder path to deduplicate across platforms
     const skillMap = new Map<string, ScannedSkill>();
@@ -1193,12 +1203,31 @@ export class SkillInstaller {
         }
 
         try {
-          const skillDirs = await SkillInstaller.collectSkillDirs(scanPath);
+          const isStrictNoSymlinks = Boolean(
+            previewOptions?.strictNoSymlinksPaths?.has(path.resolve(scanPath)),
+          );
+          let strictRealScanRoot: string | null = null;
+          let skillDirs: string[];
+          if (isStrictNoSymlinks) {
+            const scanRootStat = await fs.lstat(scanPath);
+            if (scanRootStat.isSymbolicLink() || !scanRootStat.isDirectory()) {
+              return;
+            }
+            strictRealScanRoot = await fs.realpath(scanPath);
+            skillDirs = await collectSkillDirsStrict(scanPath);
+          } else {
+            skillDirs = await SkillInstaller.collectSkillDirs(scanPath);
+          }
 
           for (const skillFolderPath of skillDirs) {
             const skillMdPath = path.join(skillFolderPath, "SKILL.md");
 
             try {
+              await assertSafeSkillEntryFileRead(
+                skillMdPath,
+                skillFolderPath,
+                strictRealScanRoot,
+              );
               const instructions = await fs.readFile(skillMdPath, "utf-8");
               const manifest = await this.readManifest(skillFolderPath);
               const parsedSkill = parseSkillMd(instructions);

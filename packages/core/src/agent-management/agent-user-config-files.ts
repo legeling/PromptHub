@@ -13,6 +13,7 @@ import {
 } from "jsonc-parser";
 import { parse as parseToml } from "smol-toml";
 import { parseDocument } from "yaml";
+import { hasUnsafeEnvironmentRootSymlink } from "../platform-paths";
 
 const MAX_CONFIG_DEPTH = 6;
 const MAX_CONFIG_ENTRIES = 2_000;
@@ -133,6 +134,11 @@ export interface AgentConfigContext {
   agentId: string;
   rootPath: string;
   relativePaths: string[];
+  /**
+   * 经安全校验生效的外部配置文件覆盖映射（如 Cline `CLINE_MCP_SETTINGS_PATH`）：
+   * key 为声明逻辑相对路径，value 为真实生效的外部绝对路径。
+   */
+  externalFileOverrides?: Record<string, string>;
 }
 
 export interface AgentConfigBackupInput {
@@ -404,12 +410,124 @@ async function assertExistingTarget(
   }
 }
 
+/**
+ * 匹配声明式外部配置文件覆盖项：同时支持按逻辑相对路径（如 `data/settings/cline_mcp_settings.json`）
+ * 或按 `agent get` 暴露的外部绝对路径定位目标文件。
+ *
+ * @param context - Agent 配置上下文
+ * @param rawPath - 调用方传入的相对路径或外部绝对路径
+ * @returns 命中时返回规范化逻辑相对路径与外部绝对路径；未命中时返回 `null`
+ * @throws {never} 本函数不主动抛出异常
+ */
+function resolveExternalFileOverride(
+  context: AgentConfigContext,
+  rawPath: string,
+): { relativePath: string; targetPath: string } | null {
+  const overrides = context.externalFileOverrides;
+  if (!overrides) {
+    return null;
+  }
+  const trimmed = rawPath.trim();
+  if (!trimmed || trimmed.includes("\0")) {
+    return null;
+  }
+  let normalizedRelative: string | null = null;
+  if (!path.isAbsolute(trimmed)) {
+    try {
+      normalizedRelative = normalizeRelativePath(trimmed);
+    } catch {
+      normalizedRelative = null;
+    }
+  }
+  let resolvedAbsolute: string | null = null;
+  if (path.isAbsolute(trimmed)) {
+    resolvedAbsolute = path.resolve(trimmed);
+  }
+  for (const [declaredKey, externalTarget] of Object.entries(overrides)) {
+    let normalizedKey: string;
+    try {
+      normalizedKey = normalizeRelativePath(declaredKey);
+    } catch {
+      continue;
+    }
+    const trimmedTarget = externalTarget.trim();
+    if (!trimmedTarget || trimmedTarget.includes("\0")) {
+      continue;
+    }
+    if (!path.isAbsolute(trimmedTarget)) {
+      continue;
+    }
+    const resolvedTarget = path.resolve(trimmedTarget);
+    if (normalizedRelative !== null && normalizedKey === normalizedRelative) {
+      return { relativePath: normalizedKey, targetPath: resolvedTarget };
+    }
+    if (resolvedAbsolute !== null && resolvedTarget === resolvedAbsolute) {
+      return { relativePath: normalizedKey, targetPath: resolvedTarget };
+    }
+  }
+  return null;
+}
+
+/**
+ * 校验外部覆盖配置文件路径的安全性（全祖先与末级软链拒绝、常规文件与大小上限检查）。
+ *
+ * @param relativePath - 声明逻辑相对路径
+ * @param targetPath - 外部文件绝对路径
+ * @param allowMissing - 是否允许目标文件尚不存在
+ * @returns 校验通过的目标信息
+ * @throws {Error} 路径非法、命中软链、文件超限或缺失时抛出规范错误码
+ */
+async function assertSafeExternalTarget(
+  relativePath: string,
+  targetPath: string,
+  allowMissing: boolean,
+): Promise<{ relativePath: string; targetPath: string; exists: boolean }> {
+  if (!isEditableConfigPath(relativePath)) {
+    throw new Error("AGENT_CONFIG_PATH_EXCLUDED");
+  }
+  if (!targetPath || targetPath.includes("\0") || !path.isAbsolute(targetPath)) {
+    throw new Error("AGENT_CONFIG_PATH_INVALID");
+  }
+  if (hasUnsafeEnvironmentRootSymlink(targetPath)) {
+    throw new Error("AGENT_CONFIG_SYMLINK_REJECTED");
+  }
+  let stat: Awaited<ReturnType<typeof fs.lstat>> | null = null;
+  try {
+    stat = await fs.lstat(targetPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      throw error;
+    }
+  }
+  if (!stat) {
+    if (!allowMissing) {
+      throw new Error("AGENT_CONFIG_FILE_NOT_DISCOVERED");
+    }
+    return { relativePath, targetPath, exists: false };
+  }
+  if (stat.isSymbolicLink()) {
+    throw new Error("AGENT_CONFIG_SYMLINK_REJECTED");
+  }
+  if (!stat.isFile() || stat.size > MAX_CONFIG_FILE_BYTES) {
+    throw new Error("AGENT_CONFIG_FILE_INVALID");
+  }
+  return { relativePath, targetPath, exists: true };
+}
+
 async function assertSafeTarget(
   context: AgentConfigContext,
   relativePath: string,
   allowMissing: boolean,
   isDiscovered?: (relativePath: string) => Promise<boolean>,
 ): Promise<{ relativePath: string; targetPath: string; exists: boolean }> {
+  const externalOverride = resolveExternalFileOverride(context, relativePath);
+  if (externalOverride) {
+    return assertSafeExternalTarget(
+      externalOverride.relativePath,
+      externalOverride.targetPath,
+      allowMissing,
+    );
+  }
   const normalized = normalizeRelativePath(relativePath);
   if (!isEditableConfigPath(normalized)) {
     throw new Error("AGENT_CONFIG_PATH_EXCLUDED");
@@ -440,6 +558,7 @@ async function assertSafeTarget(
 async function discoverExistingFiles(
   rootPath: string,
   declaredPaths: string[],
+  overriddenRelativePaths: ReadonlySet<string>,
 ): Promise<Array<{ path: string; size: number }>> {
   if (!(await pathExists(rootPath))) return [];
   const rootStat = await fs.lstat(rootPath);
@@ -476,7 +595,13 @@ async function discoverExistingFiles(
         }
         continue;
       }
-      if (!entry.isFile() || !isEditableConfigPath(relativePath)) continue;
+      if (
+        !entry.isFile() ||
+        overriddenRelativePaths.has(relativePath) ||
+        !isEditableConfigPath(relativePath)
+      ) {
+        continue;
+      }
       const stat = await fs.stat(fullPath);
       if (stat.size <= MAX_CONFIG_FILE_BYTES) {
         files.push({ path: relativePath, size: stat.size });
@@ -519,10 +644,14 @@ export function createAgentUserConfigFileService(options: {
   const writeAtomically = options.writeAtomically ?? atomicWrite;
 
   function discoveryKey(context: AgentConfigContext): string {
+    const overrideEntries = Object.entries(
+      context.externalFileOverrides ?? {},
+    ).sort(([left], [right]) => left.localeCompare(right));
     return JSON.stringify([
       context.agentId,
       path.resolve(context.rootPath),
       [...context.relativePaths].sort(),
+      overrideEntries,
     ]);
   }
 
@@ -539,9 +668,20 @@ export function createAgentUserConfigFileService(options: {
         return cached;
       }
     }
+    const overriddenRelativePaths = new Set<string>();
+    for (const declaredKey of Object.keys(
+      context.externalFileOverrides ?? {},
+    )) {
+      try {
+        overriddenRelativePaths.add(normalizeRelativePath(declaredKey));
+      } catch {
+        // Ignore invalid override keys during discovery.
+      }
+    }
     const pending = discoverExistingFiles(
       context.rootPath,
       context.relativePaths,
+      overriddenRelativePaths,
     );
     discoveryCache.delete(key);
     while (discoveryCache.size >= MAX_DISCOVERY_CACHE_ENTRIES) {
@@ -712,7 +852,12 @@ export function createAgentUserConfigFileService(options: {
     relativePath: string,
     operation: () => Promise<T>,
   ): Promise<T> {
-    const key = `${context.agentId}:${path.resolve(context.rootPath, relativePath)}`;
+    const externalOverride = resolveExternalFileOverride(context, relativePath);
+    let lockTargetPath = path.resolve(context.rootPath, relativePath);
+    if (externalOverride) {
+      lockTargetPath = externalOverride.targetPath;
+    }
+    const key = `${context.agentId}:${lockTargetPath}`;
     const previous = mutationTails.get(key) ?? Promise.resolve();
     let release!: () => void;
     const tail = new Promise<void>((resolve) => {

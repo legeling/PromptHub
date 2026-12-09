@@ -613,7 +613,13 @@ export const useMcpStore = create<McpState>()(
           targetInventoryError: null,
         });
         try {
-          const targetStatus = await window.api.mcp.getTargetStatus();
+          const currentPresets = get().targetPresets;
+          let targetStatus: McpTargetStatusEntry[];
+          if (currentPresets.length > 0) {
+            targetStatus = await window.api.mcp.getTargetStatus(currentPresets);
+          } else {
+            targetStatus = await window.api.mcp.getTargetStatus();
+          }
           set({
             targetStatus: mergeMcpTargetObservations(
               get().targetStatus,

@@ -486,10 +486,14 @@ export function AgentMcpAssetPanel({
   const confirmRemove = (): void => {
     if (!pendingRemoval || isRemoving) return;
     setIsRemoving(true);
+    let removalPath = pendingRemoval.preset.path;
+    if (pendingRemoval.status.path) {
+      removalPath = pendingRemoval.status.path;
+    }
     void removeTargetNames({
       target: pendingRemoval.preset.target,
       scope: pendingRemoval.preset.scope,
-      path: pendingRemoval.preset.path,
+      path: removalPath,
       serverNames: [pendingRemoval.serverName],
     })
       .then(async () => {

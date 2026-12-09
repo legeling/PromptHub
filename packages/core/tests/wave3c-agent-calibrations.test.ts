@@ -17,6 +17,7 @@ import {
   resolveEnvironmentMcpFilePath,
   RuleDB,
 } from "../src";
+import { collectSkillDirsStrict } from "../src/skills/directory-discovery";
 import type { AgentManagementSettings } from "../src/agent-management/agent-settings-repository";
 
 function createEmptyAgentSettings(): AgentManagementSettings {
@@ -230,6 +231,22 @@ describe("Wave 3C-1 Core calibrations (Cline MCP env, Codex/Pi override, Hermes 
       expect(piDirEntry?.overriddenByFileName).toBeUndefined();
 
       if (typeof process.getuid === "function" && process.getuid() !== 0) {
+        // AGENTS.override.md 自身 chmod 000 不可读时也必须安全忽略（目录仍可读）
+        const unreadableOverride = path.join(piDir, "AGENTS.override.md");
+        fs.rmSync(unreadableOverride, { recursive: true, force: true });
+        fs.writeFileSync(unreadableOverride, "# Unreadable Override\n", "utf8");
+        fs.chmodSync(unreadableOverride, 0o000);
+        try {
+          const unreadableFileScan = await service.scanRuleDescriptors();
+          const piUnreadable = unreadableFileScan.find(
+            (item) => item.id === "pi-global",
+          );
+          expect(piUnreadable?.overrideRulePath).toBeUndefined();
+          expect(piUnreadable?.overriddenByFileName).toBeUndefined();
+        } finally {
+          fs.chmodSync(unreadableOverride, 0o644);
+        }
+
         fs.chmodSync(codexDir, 0o000);
         try {
           const unreadableScan = await service.scanRuleDescriptors();
@@ -334,6 +351,157 @@ describe("Wave 3C-1 Core calibrations (Cline MCP env, Codex/Pi override, Hermes 
       await expect(service.deployRuleContent("hermes-global")).rejects.toThrow(
         /symbolic link/i,
       );
+
+      // 持久化自定义根高层祖先为软链时（非直接父目录为软链），写入保存与部署同样严格拒写
+      const realRemoteRoot = path.join(sandbox, "remote-hermes-target");
+      const nestedInsideRemote = path.join(realRemoteRoot, "team", "hermes");
+      fs.mkdirSync(nestedInsideRemote, { recursive: true });
+      const linkedHighAncestor = path.join(sandbox, "linked-high-ancestor");
+      fs.symlinkSync(realRemoteRoot, linkedHighAncestor);
+      const customRootThroughLinkedAncestor = path.join(
+        linkedHighAncestor,
+        "team",
+        "hermes",
+      );
+
+      const persistedRootService = createRulesWorkspaceService({
+        getRulesDir,
+        createRuleDb: () => new RuleDB(db),
+        getPlatformRootDir: (platform) => {
+          if (platform.id === "hermes") {
+            return getDefaultPlatformRootDir(
+              platform,
+              process.platform,
+              {},
+              homeDir,
+              customRootThroughLinkedAncestor,
+            );
+          }
+          return getDefaultPlatformRootDir(
+            platform,
+            process.platform,
+            {},
+            homeDir,
+          );
+        },
+        getPlatformGlobalRulePath: (platform) => {
+          if (platform.id === "hermes") {
+            return getDefaultPlatformGlobalRulePath(
+              platform,
+              process.platform,
+              {},
+              homeDir,
+              customRootThroughLinkedAncestor,
+            );
+          }
+          return getDefaultPlatformGlobalRulePath(
+            platform,
+            process.platform,
+            {},
+            homeDir,
+          );
+        },
+      });
+
+      const ancestorBlockedSave = await persistedRootService.saveRuleContent(
+        "hermes-global",
+        "# Blocked High Ancestor Write\n",
+      );
+      expect(ancestorBlockedSave.syncStatus).toBe("sync-error");
+      expect(fs.existsSync(path.join(nestedInsideRemote, "SOUL.md"))).toBe(
+        false,
+      );
+      await expect(
+        persistedRootService.deployRuleContent("hermes-global"),
+      ).rejects.toThrow(/symbolic link/i);
     }
+  });
+
+  it("expands Windows env placeholders only on win32 and restricts tilde expansion to exact home prefixes", () => {
+    const sandbox = createTempDir("wave3c-path-expand-");
+    const homeDir = path.join(sandbox, "home");
+    fs.mkdirSync(homeDir, { recursive: true });
+    const cline = getPlatformById("cline");
+    const hermes = getPlatformById("hermes");
+    expect(cline).toBeDefined();
+    expect(hermes).toBeDefined();
+
+    // win32 默认 AppData\Local 拼接不混入 POSIX 分隔符
+    expect(
+      getDefaultPlatformRootDir(hermes!, "win32", {}, "C:\\Users\\Alice"),
+    ).toBe("C:\\Users\\Alice\\AppData\\Local\\hermes");
+
+    // POSIX 上字面量 %LOCALAPPDATA% / %APPDATA% / %USERPROFILE% 目录名不得被改址
+    const literalPercentDir = path.join(sandbox, "%LOCALAPPDATA%", "mcp.json");
+    expect(
+      resolveEnvironmentMcpFilePath(
+        cline!,
+        {
+          HOME: homeDir,
+          LOCALAPPDATA: path.join(sandbox, "hijacked"),
+          CLINE_MCP_SETTINGS_PATH: literalPercentDir,
+        },
+        homeDir,
+        "darwin",
+      ),
+    ).toBe(literalPercentDir);
+    expect(
+      getDefaultPlatformRootDir(
+        hermes!,
+        "linux",
+        {
+          LOCALAPPDATA: "/tmp/should-not-expand",
+          HERMES_HOME: "/opt/%LOCALAPPDATA%/hermes",
+        },
+        "/home/alice",
+      ),
+    ).toBe("/opt/%LOCALAPPDATA%/hermes");
+
+    // ~other/file 不得被误展开为 homeDir + "other/file" 绝对路径
+    expect(
+      resolveEnvironmentMcpFilePath(
+        cline!,
+        { HOME: homeDir, CLINE_MCP_SETTINGS_PATH: "~other/cline_mcp.json" },
+        homeDir,
+        "darwin",
+      ),
+    ).toBeNull();
+    expect(
+      resolveEnvironmentMcpFilePath(
+        cline!,
+        { HOME: homeDir, CLINE_MCP_SETTINGS_PATH: "~/custom/cline_mcp.json" },
+        homeDir,
+        "darwin",
+      ),
+    ).toBe(path.join(homeDir, "custom", "cline_mcp.json"));
+  });
+
+  it("strictly blocks symlinked skill subdirectories and symlinked SKILL.md inside strict scan roots", async () => {
+    if (process.platform === "win32") {
+      return;
+    }
+    const sandbox = createTempDir("wave3c-strict-skills-");
+    const scanRoot = path.join(sandbox, "legacy-skills");
+    const outsideRoot = path.join(sandbox, "outside");
+    const validSkillDir = path.join(scanRoot, "valid-skill");
+    const symlinkedFileSkillDir = path.join(scanRoot, "symlink-file-skill");
+    const outsideSkillDir = path.join(outsideRoot, "escaped-skill");
+    fs.mkdirSync(validSkillDir, { recursive: true });
+    fs.mkdirSync(symlinkedFileSkillDir, { recursive: true });
+    fs.mkdirSync(outsideSkillDir, { recursive: true });
+
+    fs.writeFileSync(path.join(validSkillDir, "SKILL.md"), "# Valid\n", "utf8");
+    const outsideSecret = path.join(outsideRoot, "secret.txt");
+    fs.writeFileSync(outsideSecret, "TOP-SECRET-CONTENT\n", "utf8");
+    fs.writeFileSync(
+      path.join(outsideSkillDir, "SKILL.md"),
+      "# Escaped Skill\n",
+      "utf8",
+    );
+    fs.symlinkSync(outsideSkillDir, path.join(scanRoot, "linked-subdir"));
+    fs.symlinkSync(outsideSecret, path.join(symlinkedFileSkillDir, "SKILL.md"));
+
+    const discovered = await collectSkillDirsStrict(scanRoot);
+    expect(discovered).toEqual([validSkillDir]);
   });
 });
