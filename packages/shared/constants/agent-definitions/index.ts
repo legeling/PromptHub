@@ -1,5 +1,6 @@
 import type { AgentPlatformDefinition } from "@prompthub/shared/types/agent-platform";
 import { claudeAgentDefinition } from "@prompthub/shared/constants/agent-definitions/claude";
+import { claudeDesktopAgentDefinition } from "@prompthub/shared/constants/agent-definitions/claude-desktop";
 import { deepseekHarnessAgentDefinition } from "@prompthub/shared/constants/agent-definitions/deepseek-harness";
 import { copilotAgentDefinition } from "@prompthub/shared/constants/agent-definitions/copilot";
 import { cursorAgentDefinition } from "@prompthub/shared/constants/agent-definitions/cursor";
@@ -43,6 +44,7 @@ import { workbuddyAiAgentDefinition } from "@prompthub/shared/constants/agent-de
 
 export const AGENT_DEFINITIONS: AgentPlatformDefinition[] = [
   claudeAgentDefinition,
+  claudeDesktopAgentDefinition,
   deepseekHarnessAgentDefinition,
   copilotAgentDefinition,
   cursorAgentDefinition,

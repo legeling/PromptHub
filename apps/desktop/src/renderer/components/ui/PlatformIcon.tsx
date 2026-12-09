@@ -66,6 +66,7 @@ type PlatformIconSource = string | { light: string; dark: string };
 // 平台图标映射
 const PLATFORM_ICONS: Record<string, PlatformIconSource> = {
   claude: claudeIcon,
+  "claude-desktop": claudeIcon,
   "deepseek-harness": {
     light: deepseekHarnessLightIcon,
     dark: deepseekHarnessDarkIcon,
@@ -130,6 +131,7 @@ const PLATFORM_ICONS: Record<string, PlatformIconSource> = {
 // 没有内置品牌资源时的 Lucide 图标 fallback
 const FALLBACK_ICONS: Record<string, React.ReactNode> = {
   claude: <SparklesIcon />,
+  "claude-desktop": <SparklesIcon />,
   "deepseek-harness": <BotIcon />,
   cursor: <TerminalIcon />,
   copilot: <GithubIcon />,

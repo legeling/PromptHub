@@ -319,3 +319,122 @@ it("aligns Cline agent get configFiles and agent config read/list with validated
     expect(readByExternalPath.json.content).toContain("external-env");
   });
 });
+
+it("handles claude-desktop as an independent CLI agent for MCP and Cowork multi-account copy-only Skills without touching claude", async () => {
+  const root = makeTempRoot(roots);
+  await withTempHome(root, async (home) => {
+    const prefix = withDataDir(root);
+    const desktopRoot = path.join(home, "custom-claude-desktop");
+    const accountRoot = path.join(
+      desktopRoot,
+      "local-agent-mode-sessions",
+      "skills-plugin",
+      "org-cli",
+      "acct-cli",
+    );
+    fs.mkdirSync(accountRoot, { recursive: true });
+    fs.writeFileSync(
+      path.join(accountRoot, "manifest.json"),
+      JSON.stringify({ lastUpdated: 1700000000000, skills: [] }),
+      "utf8",
+    );
+    const desktopConfigPath = path.join(
+      desktopRoot,
+      "claude_desktop_config.json",
+    );
+    fs.writeFileSync(
+      desktopConfigPath,
+      JSON.stringify({ preferences: { theme: "dark" }, mcpServers: {} }),
+      "utf8",
+    );
+    const claudeCodeConfigPath = path.join(home, ".claude.json");
+    fs.writeFileSync(
+      claudeCodeConfigPath,
+      JSON.stringify({ mcpServers: { "claude-code-stay": { command: "uvx" } } }),
+      "utf8",
+    );
+
+    const configured = await execCli([
+      ...prefix,
+      "agent",
+      "configure",
+      "claude-desktop",
+      "--root",
+      desktopRoot,
+    ]);
+    expect(configured.exitCode, configured.joinedStderr).toBe(0);
+    expect(configured.json.paths.mcp).toBe(desktopConfigPath);
+    expect(configured.json.paths.configFiles).toContain(desktopConfigPath);
+
+    const createdMcp = await execCli([
+      ...prefix,
+      "mcp",
+      "create",
+      "--name",
+      "desktop-docs",
+      "--command",
+      "node",
+    ]);
+    expect(createdMcp.exitCode, createdMcp.joinedStderr).toBe(0);
+
+    const applied = await execCli([
+      ...prefix,
+      "mcp",
+      "apply",
+      "--preset",
+      "claude-desktop",
+      "--servers",
+      "desktop-docs",
+    ]);
+    expect(applied.exitCode, applied.joinedStderr).toBe(0);
+    const desktopJson = JSON.parse(
+      fs.readFileSync(desktopConfigPath, "utf8"),
+    ) as { preferences?: { theme?: string }; mcpServers?: Record<string, unknown> };
+    expect(desktopJson.preferences).toEqual({ theme: "dark" });
+    expect(Object.keys(desktopJson.mcpServers ?? {})).toContain("desktop-docs");
+    expect(fs.readFileSync(claudeCodeConfigPath, "utf8")).not.toContain(
+      "desktop-docs",
+    );
+
+    const skillSource = path.join(root, "cowork-skill");
+    fs.mkdirSync(skillSource, { recursive: true });
+    fs.writeFileSync(
+      path.join(skillSource, "SKILL.md"),
+      "---\nname: cowork-skill\ndescription: Cowork CLI test\n---\n# Cowork\n",
+      "utf8",
+    );
+    expect(
+      (await execCli([...prefix, "skill", "import", skillSource])).exitCode,
+    ).toBe(0);
+    const distributed = await execCli([
+      ...prefix,
+      "skill",
+      "distribute",
+      "cowork-skill",
+      "--platform",
+      "claude-desktop",
+    ]);
+    expect(distributed.exitCode, distributed.joinedStderr).toBe(0);
+    const copiedSkillDir = path.join(accountRoot, "skills", "cowork-skill");
+    expect(fs.lstatSync(copiedSkillDir).isSymbolicLink()).toBe(false);
+    expect(fs.existsSync(path.join(copiedSkillDir, "SKILL.md"))).toBe(true);
+
+    const manifestAfter = JSON.parse(
+      fs.readFileSync(path.join(accountRoot, "manifest.json"), "utf8"),
+    ) as { skills: Array<{ skillId: string }> };
+    expect(manifestAfter.skills.map((entry) => entry.skillId)).toEqual([
+      "cowork-skill",
+    ]);
+
+    const undistributed = await execCli([
+      ...prefix,
+      "skill",
+      "undistribute",
+      "cowork-skill",
+      "--platform",
+      "claude-desktop",
+    ]);
+    expect(undistributed.exitCode, undistributed.joinedStderr).toBe(0);
+    expect(fs.existsSync(copiedSkillDir)).toBe(false);
+  });
+});

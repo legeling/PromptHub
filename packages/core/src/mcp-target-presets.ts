@@ -28,6 +28,7 @@ export type { McpTargetPreset } from "@prompthub/shared/types/mcp";
 // registry do not implicitly become writable MCP targets.
 const PRIMARY_TARGET_IDS = [
   "claude",
+  "claude-desktop",
   "codex",
   "deepseek-harness",
   "hermes",
@@ -175,14 +176,6 @@ function applicationTargets(
         ? path.join(homeDir, "AppData", "Roaming")
         : path.join(homeDir, ".config");
   return [
-    {
-      id: "claude-desktop",
-      target: "claude-desktop",
-      scope: "global",
-      label: "Claude Desktop",
-      path: path.join(applicationRoot, "Claude", "claude_desktop_config.json"),
-      platformId: "claude",
-    },
     {
       id: "vscode",
       target: "vscode",

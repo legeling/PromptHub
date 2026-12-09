@@ -3,10 +3,13 @@ import fs from "fs";
 import path from "path";
 
 import { McpConfigError } from "@prompthub/shared/utils/mcp-config";
+import { hasUnsafeEnvironmentRootSymlink } from "./platform-paths";
 
 const INVALID_TARGET_UTF8_ERROR_CODE = "INVALID_TARGET_CONFIG";
 const INVALID_TARGET_UTF8_ERROR_MESSAGE =
   "目标 MCP 配置文件包含无效的 UTF-8 字节序列，已拒绝读写以保护原文件";
+const INVALID_TARGET_SYMLINK_ERROR_MESSAGE =
+  "目标 MCP 配置文件或其祖先目录包含符号链接，已拒绝读写以防越界篡改";
 const UTF8_BOM_CHAR = "\uFEFF";
 const STRICT_UTF8_DECODER = new TextDecoder("utf-8", {
   fatal: true,
@@ -39,15 +42,34 @@ export function splitLeadingUtf8Bom(content: string): {
 }
 
 /**
+ * 校验目标 MCP 配置文件及全部已存在祖先目录均无符号链接（合法跳过 macOS 系统符号根），
+ * 防止通过软链或悬空软链越界读取或在外部位置创建/覆写文件。
+ *
+ * @param filePath - 目标 MCP 配置文件路径
+ * @returns 无返回值
+ * @throws {McpConfigError} 命中符号链接或无法安全核验时抛出 `INVALID_TARGET_CONFIG`
+ */
+export function assertMcpTargetPathNotSymlink(filePath: string): void {
+  const resolved = path.resolve(filePath);
+  if (hasUnsafeEnvironmentRootSymlink(resolved)) {
+    throw new McpConfigError(
+      INVALID_TARGET_UTF8_ERROR_CODE,
+      `${INVALID_TARGET_SYMLINK_ERROR_MESSAGE}: ${resolved}`,
+    );
+  }
+}
+
+/**
  * 以严格 UTF-8 模式读取外部目标 MCP 配置文件。
  * 遇到任意非法 UTF-8 字节序列时立即 fail-closed 抛错，避免静默替换为 U+FFFD 后写回破坏原文件；
  * 保留 `ignoreBOM: true` 以确保含 BOM 的合法 UTF-8 文件与 Node 原生读取结果逐字符一致。
  *
  * @param filePath - 目标配置文件路径
  * @returns 严格解码后的 UTF-8 文本内容
- * @throws {McpConfigError} 当文件内容包含非法 UTF-8 字节序列时抛出 `INVALID_TARGET_CONFIG`
+ * @throws {McpConfigError} 当路径命中软链或文件内容包含非法 UTF-8 字节序列时抛出 `INVALID_TARGET_CONFIG`
  */
 export function readMcpTargetFileStrictUtf8(filePath: string): string {
+  assertMcpTargetPathNotSymlink(filePath);
   const rawBuffer = fs.readFileSync(filePath);
 
   try {
@@ -77,7 +99,9 @@ function errorMessage(error: unknown): string {
 }
 
 function writeTextFileAtomic(filePath: string, content: string): void {
+  assertMcpTargetPathNotSymlink(filePath);
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  assertMcpTargetPathNotSymlink(filePath);
   const mode = fs.existsSync(filePath) ? fs.statSync(filePath).mode : 0o600;
   const tempPath = `${filePath}.prompthub-tmp-${process.pid}-${randomUUID()}`;
   let descriptor: number | undefined;

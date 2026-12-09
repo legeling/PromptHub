@@ -11,6 +11,11 @@ import {
   isCherryStudioPlatform,
   uninstallCherryStudioPlatformSkill,
 } from "./cherry-studio-skill-platform";
+import {
+  discoverClaudeDesktopSkillScanRoots,
+  isClaudeDesktopPlatform,
+  uninstallClaudeDesktopPlatformSkill,
+} from "./claude-desktop-skill-platform";
 import { fileExists, isPathWithin } from "./skill-installer-internal";
 import { getSupportedPlatforms } from "./skill-installer-platform";
 import {
@@ -112,6 +117,27 @@ export async function scanAgentPlatformSkills(
   }
 
   const skillsDir = getPlatformSkillsDir(platform);
+  if (isClaudeDesktopPlatform(platform.id)) {
+    const accountSkillRoots = await discoverClaudeDesktopSkillScanRoots(
+      getPlatformRootDir(platform),
+    );
+    if (accountSkillRoots.length === 0) {
+      return { platform, skillsDir, scannedSkills: [] };
+    }
+    const strictNoSymlinksPaths = new Set(
+      accountSkillRoots.map((rootPath) => path.resolve(rootPath)),
+    );
+    const scannedSkills = await scanLocalPreview(accountSkillRoots, {
+      strictNoSymlinksPaths,
+    });
+    const agentSkills: AgentScannedSkill[] = scannedSkills.map((skill) => ({
+      ...skill,
+      installMode: skill.installMode ?? "copy",
+      platformSkillPath: skill.localPath,
+      platforms: [platform.name],
+    }));
+    return { platform, skillsDir, scannedSkills: agentSkills };
+  }
   const baseScanRoots = getQwenSkillScanRoots(
     platform.id,
     skillsDir,
@@ -181,6 +207,10 @@ export async function uninstallAgentPlatformSkill(
 
   const skillsDir = path.resolve(getPlatformSkillsDir(platform));
   const targetPath = path.resolve(platformSkillPath);
+  if (isClaudeDesktopPlatform(platform.id)) {
+    await uninstallClaudeDesktopPlatformSkill(platform, targetPath);
+    return;
+  }
   const relativeTarget = path.relative(skillsDir, targetPath);
   if (
     !isPathWithin(skillsDir, targetPath) ||

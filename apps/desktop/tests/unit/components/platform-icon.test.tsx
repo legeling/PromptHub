@@ -165,6 +165,13 @@ describe("PlatformIcon", () => {
     expect(icon).toHaveAttribute("src", expect.stringContaining("zcode.svg"));
   });
 
+  it("renders the Claude brand icon for claude-desktop instead of generic fallback", () => {
+    render(<PlatformIcon platformId="claude-desktop" size={20} />);
+
+    const icon = screen.getByRole("img", { name: "claude-desktop icon" });
+    expect(icon).toHaveAttribute("src", expect.stringContaining("claude.png"));
+  });
+
   it("renders the Grok brand icon in both light and dark themes", () => {
     render(<PlatformIcon platformId="grok" size={20} />);
 

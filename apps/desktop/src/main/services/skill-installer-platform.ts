@@ -35,7 +35,9 @@ import {
   validateMCPConfig,
 } from "./skill-installer-utils";
 import { createNativeCommandRunner } from "./native-command";
+import { discoverClaudeDesktopAccountRoots } from "./claude-desktop-skill-platform";
 import { createSkillPlatformService } from "@prompthub/core/skills/platform-service";
+import { hasUnsafeEnvironmentRootSymlink } from "@prompthub/core/platform-paths";
 export {
   parsePlatformActivationState,
   PLATFORM_ACTIVATION_STATE_FILE,
@@ -298,6 +300,83 @@ function buildDetectionRecord(
   return { platformId, installState, rootDirExists };
 }
 
+const CLAUDE_DESKTOP_PLATFORM_ID = "claude-desktop";
+const CLAUDE_DESKTOP_CONFIG_FILE = "claude_desktop_config.json";
+
+/**
+ * 精准探测非 macOS（Windows / Linux）上的 Claude Desktop 安装状态，防止空目录、符号链接或 Electron 卸载残留缓存目录误报：
+ * 满足以下任一真实证据时返回 `true`：
+ * 1. `launchPaths` 声明的可执行文件真实存在；
+ * 2. `<rootDir>/claude_desktop_config.json` 为非符号链接常规文件（且 `<rootDir>` 及祖先无符号链接）；
+ * 3. 存在至少一个已初始化的 Cowork 账号目录（含非软链 `manifest.json` 或 `.claude-plugin/plugin.json`）。
+ *
+ * @param platform - Claude Desktop 平台定义
+ * @param rootDir - 解析后的配置根目录
+ * @param osKey - 目标操作系统键
+ * @param inspectOpts - 路径存在性探测依赖
+ * @returns 具备实质安装证据时返回 `true`
+ * @throws {never} 本函数不主动抛出异常
+ */
+async function detectNonDarwinClaudeDesktopInstall(
+  platform: SkillPlatform,
+  rootDir: string,
+  osKey: "darwin" | "win32" | "linux",
+  inspectOpts: {
+    pathExists: (candidate: string) => Promise<boolean>;
+    customPathExistsInjected: boolean;
+  },
+): Promise<boolean> {
+  const launchCandidates = platform.launchPaths?.[osKey] ?? [];
+  const homeDir = os.homedir();
+  const localAppData =
+    process.env.LOCALAPPDATA?.trim() || path.join(homeDir, "AppData", "Local");
+  for (const candidate of launchCandidates) {
+    const expanded = candidate
+      .replace(/^~(?=$|[\\/])/, homeDir)
+      .replace(/%LOCALAPPDATA%/gi, localAppData)
+      .replace(/%USERPROFILE%/gi, homeDir);
+    if (await inspectOpts.pathExists(expanded)) {
+      if (inspectOpts.customPathExistsInjected) {
+        return true;
+      }
+      try {
+        const stat = await fs.lstat(expanded);
+        if (!stat.isSymbolicLink() && stat.isFile()) {
+          return true;
+        }
+      } catch {
+        // Ignore unreadable launch candidate.
+      }
+    }
+  }
+
+  const resolvedRoot = path.resolve(rootDir);
+  if (
+    !inspectOpts.customPathExistsInjected &&
+    hasUnsafeEnvironmentRootSymlink(resolvedRoot)
+  ) {
+    return false;
+  }
+
+  const configPath = path.join(resolvedRoot, CLAUDE_DESKTOP_CONFIG_FILE);
+  if (await inspectOpts.pathExists(configPath)) {
+    if (inspectOpts.customPathExistsInjected) {
+      return true;
+    }
+    try {
+      const stat = await fs.lstat(configPath);
+      if (!stat.isSymbolicLink() && stat.isFile()) {
+        return true;
+      }
+    } catch {
+      // Ignore invalid config entry.
+    }
+  }
+
+  const accounts = await discoverClaudeDesktopAccountRoots(resolvedRoot);
+  return accounts.length > 0;
+}
+
 const CLI_ONLY_PROBABLE_STANDARD_PLATFORM_IDS: ReadonlySet<string> = new Set([
   "codebuddy",
   "qoder",
@@ -437,6 +516,32 @@ export async function detectInstalledPlatformStates(
           inspectOpts,
         );
         if (nonDarwinExists) {
+          state = "installed";
+        }
+      } else if (platform.id === CLAUDE_DESKTOP_PLATFORM_ID) {
+        let effectiveRootDir = rootDir;
+        if (
+          options.targetPlatform &&
+          options.targetPlatform !== process.platform &&
+          !getBuiltinAgentOverride(platform.id)?.rootPath
+        ) {
+          const homeDir = os.homedir();
+          const appData =
+            process.env.APPDATA?.trim() ||
+            path.join(homeDir, "AppData", "Roaming");
+          effectiveRootDir = platform.rootDir[osKey]
+            .replace(/^~(?=$|[\\/])/, homeDir)
+            .replace(/%APPDATA%/gi, appData)
+            .replace(/%USERPROFILE%/gi, homeDir);
+        }
+        if (
+          await detectNonDarwinClaudeDesktopInstall(
+            platform,
+            effectiveRootDir,
+            osKey,
+            inspectOpts,
+          )
+        ) {
           state = "installed";
         }
       } else if (inspection.isSubstantive) {

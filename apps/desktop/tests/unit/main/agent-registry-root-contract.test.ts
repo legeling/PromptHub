@@ -82,7 +82,7 @@ it("preserves Qwen's declared relative environment-root contract", async () => {
   ).toBe(path.join(expected, "settings.json"));
 });
 
-it("does not move separate application targets with an Agent root", () => {
+it("does not move separate application targets or claude-desktop when claude root moves", () => {
   const overrides = Object.fromEntries(
     AGENT_DEFINITIONS.map(({ platform }) => [
       platform.id,
@@ -91,12 +91,21 @@ it("does not move separate application targets with an Agent root", () => {
   );
   const before = getMcpTargetPresets(home, "darwin", {});
   const after = getMcpTargetPresets(home, "darwin", {}, overrides);
-  for (const id of ["claude-desktop", "vscode"]) {
+  for (const id of ["vscode"]) {
     expect(before.some((p) => p.id === id)).toBe(true);
     expect(after.find((p) => p.id === id)).toEqual(
       before.find((p) => p.id === id),
     );
   }
+  const afterOnlyClaude = getMcpTargetPresets(home, "darwin", {}, {
+    claude: { rootPath: "/selected/claude" },
+  });
+  expect(afterOnlyClaude.find((p) => p.id === "claude-desktop")).toEqual(
+    before.find((p) => p.id === "claude-desktop"),
+  );
+  expect(after.find((p) => p.id === "claude-desktop")?.path).toBe(
+    "/selected/claude-desktop/claude_desktop_config.json",
+  );
 });
 
 it("scopes Codex quota cache and its read to the captured selected root", async () => {

@@ -58,6 +58,7 @@ const expectedPlannedSessionAdapters = [
   "amp",
   "antigravity",
   "autoclaw",
+  "claude-desktop",
   "codebuddy",
   "deepseek-harness",
   "doubao",

@@ -20,6 +20,7 @@ import {
 
 const expectedIds = [
   "claude",
+  "claude-desktop",
   "deepseek-harness",
   "copilot",
   "cursor",
@@ -362,4 +363,35 @@ test("registers Qoder and Qoder CN as independent builds with distinct env vars,
   assert.equal(qoderCn.skillsRelativePath, "skills");
   assert.equal(qoderCn.mcpRelativePath, "settings.json");
   assert.equal(qoderCn.projectRuleFile, "AGENTS.md");
+});
+
+test("registers claude-desktop as an independent built-in agent with honest capabilities and copy-only Cowork skills", () => {
+  const desktop = getPlatformById("claude-desktop");
+  const claudeCode = getPlatformById("claude");
+  assert.ok(desktop);
+  assert.ok(claudeCode);
+
+  assert.equal(desktop.name, "Claude Desktop");
+  assert.equal(desktop.rootDir.darwin, "~/Library/Application Support/Claude");
+  assert.equal(desktop.rootDir.win32, "%APPDATA%\\Claude");
+  assert.equal(desktop.rootDir.linux, "~/.config/Claude");
+  assert.equal(desktop.mcpRelativePath, "claude_desktop_config.json");
+  assert.deepEqual(desktop.configFiles, ["claude_desktop_config.json"]);
+  assert.equal(desktop.skillDistributionMode, "copy-only");
+  assert.equal(desktop.macBundleId, "com.anthropic.claudefordesktop");
+  assert.equal(desktop.globalRuleFile, undefined);
+  assert.equal(desktop.projectRuleFile, undefined);
+
+  const inventory = getAgentPlatformCapabilityInventory(desktop);
+  assert.equal(inventory.mcp.status, "partial");
+  assert.equal(inventory.skills.status, "partial");
+  assert.equal(inventory.rules.status, "planned");
+  assert.equal(inventory.providerModel.status, "unsupported");
+  assert.equal(inventory.sessions.status, "planned");
+  assert.equal(inventory.usage.status, "unsupported");
+  assert.equal(inventory.appearance.status, "unsupported");
+
+  // 确保 Claude Code 既有契约零回归
+  assert.equal(claudeCode.mcpRelativePath, "../.claude.json");
+  assert.equal(claudeCode.globalRuleFile, "CLAUDE.md");
 });

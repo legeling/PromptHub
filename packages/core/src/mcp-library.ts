@@ -98,6 +98,7 @@ import {
   syncSiblingBindingEntryDigests,
 } from "./mcp-target-sync-policy";
 import {
+  assertMcpTargetPathNotSymlink,
   commitMcpTargetProjection,
   readMcpTargetFileStrictUtf8,
 } from "./mcp-target-projection";
@@ -129,6 +130,25 @@ const MCP_LIBRARY_DIR_NAME = "mcp";
 const MCP_LIBRARY_FILE_NAME = "library.json";
 const LEGACY_MCP_LIBRARY_FILE_NAME = "mcp-library.json";
 const INVALID_TARGET_CONFIG_ERROR_CODE = "INVALID_TARGET_CONFIG";
+
+/**
+ * 校验外部目标 MCP 配置文件路径及全部已存在祖先目录均无符号链接，
+ * 并在命中软链时统一抛出 `CoreMcpError("INVALID_TARGET_CONFIG", ...)`。
+ *
+ * @param filePath - 目标配置文件路径
+ * @returns 无返回值
+ * @throws {CoreMcpError} 目标路径或祖先目录为符号链接时抛出 `INVALID_TARGET_CONFIG`
+ */
+function assertTargetConfigPathSafe(filePath: string): void {
+  try {
+    assertMcpTargetPathNotSymlink(filePath);
+  } catch (error: unknown) {
+    if (error instanceof McpConfigError) {
+      throw new CoreMcpError(INVALID_TARGET_CONFIG_ERROR_CODE, error.message);
+    }
+    throw error;
+  }
+}
 
 /**
  * 严格按 UTF-8 解码读取外部目标 MCP 配置文件，防止非法字节被静默替换为替换字符后写回破坏原文件。
@@ -795,6 +815,7 @@ export class CoreMcpLibraryService {
         "没有已启用且未暂停的 MCP 服务可分发",
       );
     }
+    assertTargetConfigPathSafe(target.path);
     const targetExisted = fs.existsSync(target.path);
     let existingContent = "";
     if (targetExisted) {
@@ -911,6 +932,7 @@ export class CoreMcpLibraryService {
   removeFromTarget(target: McpApplyTarget): McpRemoveResult {
     const library = this.readForTransport();
     const servers = selectServers(library, target.serverIds);
+    assertTargetConfigPathSafe(target.path);
     if (!fs.existsSync(target.path)) {
       throw new CoreMcpError(
         "TARGET_NOT_FOUND",
@@ -971,6 +993,7 @@ export class CoreMcpLibraryService {
     if (target.serverNames.length === 0) {
       throw new CoreMcpError("NO_SERVER_NAMES", "没有可移除的 MCP 服务名称");
     }
+    assertTargetConfigPathSafe(target.path);
     if (!fs.existsSync(target.path)) {
       throw new CoreMcpError(
         "TARGET_NOT_FOUND",
@@ -1252,8 +1275,9 @@ export class CoreMcpLibraryService {
     }
     return resolvedPresets.map((preset) => {
       try {
+        assertTargetConfigPathSafe(preset.path);
         try {
-          fs.statSync(preset.path);
+          fs.lstatSync(preset.path);
         } catch (error) {
           if (
             error instanceof Error &&

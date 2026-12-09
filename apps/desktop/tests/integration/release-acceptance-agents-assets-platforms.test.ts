@@ -53,7 +53,10 @@ beforeEach(async () => {
 afterEach(() => runtime?.dispose());
 describe("All directory platform Skill public workflows", () => {
   for (const platform of SKILL_PLATFORMS.filter(
-    (p) => p.assetModel !== "plugin-harness" && p.id !== "cherry-studio",
+    (p) =>
+      p.assetModel !== "plugin-harness" &&
+      p.id !== "cherry-studio" &&
+      p.id !== "claude-desktop",
   ))
     it(
       platform.id + " copy/link inventory, state, reopen and uninstall",

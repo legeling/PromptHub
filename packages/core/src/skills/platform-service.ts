@@ -47,6 +47,7 @@ import {
   isInternalSkillRepoEntry,
 } from "./platform-files";
 import * as cherry from "./cherry-studio-skill-platform";
+import * as claudeDesktop from "./claude-desktop-skill-platform";
 export type {
   SkillMdInstallOptions,
   SkillPlatformIdentity,
@@ -70,9 +71,15 @@ export function createSkillPlatformService(
     initSkillsDir,
   } = deps;
   const isCherryStudioPlatform = cherry.isCherryStudioPlatform;
+  const isClaudeDesktopPlatform = claudeDesktop.isClaudeDesktopPlatform;
   const cherryOptions = (
     platform: SkillPlatform,
   ): cherry.CherryStudioPlatformOptions => ({
+    overrides: { [platform.id]: deps.getPlatformRootDir(platform) },
+  });
+  const claudeDesktopOptions = (
+    platform: SkillPlatform,
+  ): claudeDesktop.ClaudeDesktopPlatformOptions => ({
     overrides: { [platform.id]: deps.getPlatformRootDir(platform) },
   });
   const installCherryStudioSkill: typeof cherry.installCherryStudioSkill = (
@@ -120,6 +127,9 @@ export function createSkillPlatformService(
     skill: Pick<Skill, "id" | "name">,
     sourcePath?: string,
   ): Promise<void> {
+    if (isClaudeDesktopPlatform(platform.id)) {
+      return;
+    }
     const state = await readPlatformActivationState(platform);
     const target = path.join(getPlatformSkillsDir(platform), skill.name);
     const installedFingerprint = isCherryStudioPlatform(platform.id)
@@ -138,6 +148,9 @@ export function createSkillPlatformService(
     platform: SkillPlatform,
     skill: Pick<Skill, "id" | "name">,
   ): Promise<void> {
+    if (isClaudeDesktopPlatform(platform.id)) {
+      return;
+    }
     const state = await readPlatformActivationState(platform);
     const current = state[skill.name];
     if (!current) {
@@ -154,6 +167,13 @@ export function createSkillPlatformService(
     platform: SkillPlatform,
     skill: Pick<Skill, "id" | "name">,
   ): Promise<boolean> {
+    if (isClaudeDesktopPlatform(platform.id)) {
+      return claudeDesktop.isClaudeDesktopSkillManaged(
+        platform,
+        skill.name,
+        claudeDesktopOptions(platform),
+      );
+    }
     const state = await readPlatformActivationState(platform);
     const current = state[skill.name];
     if (!current) {
@@ -270,6 +290,27 @@ export function createSkillPlatformService(
     }
   }
 
+  async function cleanupLegacyClaudeDesktopSkills(
+    platform: SkillPlatform,
+    effectivePlatformSkillName: string,
+    legacySkillNames?: string[],
+  ): Promise<void> {
+    if (!legacySkillNames || legacySkillNames.length === 0) {
+      return;
+    }
+
+    for (const legacyName of legacySkillNames) {
+      if (!legacyName || legacyName === effectivePlatformSkillName) {
+        continue;
+      }
+      await claudeDesktop.uninstallClaudeDesktopSkill(
+        platform,
+        legacyName,
+        claudeDesktopOptions(platform),
+      );
+    }
+  }
+
   async function copySkillRepoToPlatform(
     sourceDir: string,
     targetDir: string,
@@ -323,6 +364,20 @@ export function createSkillPlatformService(
         );
         return;
       }
+      if (isClaudeDesktopPlatform(platform.id)) {
+        await claudeDesktop.installClaudeDesktopSkill(
+          platform,
+          skillName,
+          canonicalDir,
+          claudeDesktopOptions(platform),
+        );
+        await cleanupLegacyClaudeDesktopSkills(
+          platform,
+          skillName,
+          options?.legacySkillNames,
+        );
+        return;
+      }
 
       await fs.mkdir(skillsDir, { recursive: true });
       await copySkillRepoToPlatform(canonicalDir, skillDir);
@@ -361,6 +416,19 @@ export function createSkillPlatformService(
       if (isCherryStudioPlatform(platform.id)) {
         await uninstallCherryStudioSkill(platform, skillName);
         await cleanupLegacyCherryStudioSkills(
+          platform,
+          skillName,
+          options?.legacySkillNames,
+        );
+        return;
+      }
+      if (isClaudeDesktopPlatform(platform.id)) {
+        await claudeDesktop.uninstallClaudeDesktopSkill(
+          platform,
+          skillName,
+          claudeDesktopOptions(platform),
+        );
+        await cleanupLegacyClaudeDesktopSkills(
           platform,
           skillName,
           options?.legacySkillNames,
@@ -409,6 +477,19 @@ export function createSkillPlatformService(
           }
           continue;
         }
+        if (isClaudeDesktopPlatform(platform.id)) {
+          if (
+            await claudeDesktop.getClaudeDesktopSkillStatus(
+              platform,
+              platformSkillName,
+              claudeDesktopOptions(platform),
+            )
+          ) {
+            status[platform.id] = true;
+            break;
+          }
+          continue;
+        }
 
         const skillMdPath = path.join(skillsDir, platformSkillName, "SKILL.md");
         if (await fileExists(skillMdPath)) {
@@ -444,6 +525,17 @@ export function createSkillPlatformService(
       } catch {
         return { installed: true, mode: "copy" };
       }
+    }
+    if (isClaudeDesktopPlatform(platform.id)) {
+      const installed = await claudeDesktop.getClaudeDesktopSkillStatus(
+        platform,
+        platformSkillName,
+        claudeDesktopOptions(platform),
+      );
+      if (!installed) {
+        return { installed: false };
+      }
+      return { installed: true, mode: "copy" };
     }
 
     const skillDir = path.join(
@@ -652,7 +744,12 @@ export function createSkillPlatformService(
     operation: () => Promise<T>,
     legacySkillNames: string[] = [],
   ): Promise<T> {
-    if (isCherryStudioPlatform(platform.id)) return operation();
+    if (
+      isCherryStudioPlatform(platform.id) ||
+      isClaudeDesktopPlatform(platform.id)
+    ) {
+      return operation();
+    }
     const legacyNames = [...new Set(legacySkillNames)].filter(
       (name) => name && name !== skill.name,
     );
@@ -685,7 +782,12 @@ export function createSkillPlatformService(
     source?: string,
     removing = false,
   ): Promise<void> {
-    if (isCherryStudioPlatform(platform.id)) return;
+    if (
+      isCherryStudioPlatform(platform.id) ||
+      isClaudeDesktopPlatform(platform.id)
+    ) {
+      return;
+    }
     const state = await readPlatformActivationState(platform);
     await assertPlatformContentWritable(
       path.join(getPlatformSkillsDir(platform), skill.name),
@@ -914,7 +1016,10 @@ export function createSkillPlatformService(
           skill.name
         ];
         let contentState: SkillPlatformInstallStatus["contentState"];
-        if (!isCherryStudioPlatform(platform.id)) {
+        if (
+          !isCherryStudioPlatform(platform.id) &&
+          !isClaudeDesktopPlatform(platform.id)
+        ) {
           contentState = await inspectPlatformContent(
             path.join(getPlatformSkillsDir(platform), skill.name),
             skill.local_repo_path,
@@ -942,7 +1047,10 @@ export function createSkillPlatformService(
       const fallbackEntry: SkillPlatformInstallStatus = {
         installed: false,
       };
-      if (!isCherryStudioPlatform(platform.id)) {
+      if (
+        !isCherryStudioPlatform(platform.id) &&
+        !isClaudeDesktopPlatform(platform.id)
+      ) {
         const activationRecord = (await readPlatformActivationState(platform))[
           skill.name
         ];

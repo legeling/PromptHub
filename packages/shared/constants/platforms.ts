@@ -236,6 +236,7 @@ export function getPlatformPluginsRelativePath(
 
 export const DEFAULT_SKILL_PLATFORM_ORDER = [
   "claude",
+  "claude-desktop",
   "codex",
   "deepseek-harness",
   "kimi",

@@ -17,6 +17,7 @@ import type {
 
 const COMMON_AGENT_ORDER = [
   "claude",
+  "claude-desktop",
   "codex",
   "deepseek-harness",
   "antigravity",
