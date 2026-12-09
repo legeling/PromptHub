@@ -1,14 +1,16 @@
 /**
- * 跨机目录直搬可诊断故障码（用户直接复制 PromptHub 数据目录至新设备/新路径时触发的三道启动卡死门槛）。
+ * 跨机目录直搬可诊断故障码（用户直接复制 PromptHub 数据目录至新设备/新路径时触发的启动与凭据门槛）。
  */
 export type CrossDeviceMigrationIssueCode =
   | "LAYOUT_ROOT_IDENTITY_MISMATCH"
   | "AUTHORITY_ROOT_IDENTITY_MISMATCH"
   | "VAULT_UNREADABLE"
-  | "DANGLING_SECRET_REFERENCES";
+  | "DANGLING_SECRET_REFERENCES"
+  | "MCP_SECRETS_UNREADABLE"
+  | "AGENT_SECRETS_UNREADABLE";
 
 /**
- * 阻止执行跨机自愈的安全护栏码（用于严防误修真损坏数据库、未来版本库、符号链接或并发占用）。
+ * 阻止执行跨机自愈的安全护栏码（用于严防误修真坏库、未来版本库、钥匙串暂不可用、符号链接或并发占用）。
  */
 export type CrossDeviceMigrationBlockerCode =
   | "DATABASE_MISSING"
@@ -16,6 +18,8 @@ export type CrossDeviceMigrationBlockerCode =
   | "DATABASE_NEWER_SCHEMA"
   | "UNSAFE_STORAGE_PATH"
   | "UNSUPPORTED_STORAGE_METADATA"
+  | "ENCRYPTION_UNAVAILABLE"
+  | "UNSUPPORTED_VAULT_VERSION"
   | "DATABASE_IN_USE";
 
 /**
@@ -28,7 +32,9 @@ export type CrossDeviceCredentialCategory =
   | "self_hosted_sync"
   | "github_token"
   | "network_proxy"
-  | "sync_connection";
+  | "sync_connection"
+  | "mcp_secrets"
+  | "agent_provider_keys";
 
 /**
  * 跨机目录直搬诊断汇总结论码。
@@ -43,7 +49,7 @@ export type CrossDeviceMigrationSummaryCode =
  * 跨机目录直搬只读诊断报告（严格脱敏，仅含相对路径摘要、计数与分类码，不含绝对路径或任何凭据明文）。
  */
 export interface CrossDeviceMigrationDiagnostic {
-  /** 是否命中至少一项跨机目录直搬启动故障。 */
+  /** 是否命中至少一项跨机目录直搬启动或凭据故障。 */
   detected: boolean;
   /** 是否满足全部安全护栏并允许用户显式触发一键受控自愈。 */
   canRepair: boolean;
@@ -53,9 +59,9 @@ export interface CrossDeviceMigrationDiagnostic {
   issues: CrossDeviceMigrationIssueCode[];
   /** 阻止自愈的安全护栏列表（非空时必须拒绝修复）。 */
   blockers: CrossDeviceMigrationBlockerCode[];
-  /** 受影响的存储相对路径摘要（如 `data/.authority-state.json`、`secrets/vault.enc`）。 */
+  /** 受影响的存储相对路径摘要（如 `data/.authority-state.json`、`secrets/vault.enc`、`agent-secrets.json`）。 */
   affectedRelativePaths: string[];
-  /** 检测到的失效或悬空凭据引用条数。 */
+  /** 检测到的失效或悬空凭据引用总条数（含 settings、MCP 与 Agent Provider）。 */
   danglingReferenceCount: number;
   /** 修复后需要用户重新填写的凭据类别列表（去重有序）。 */
   credentialCategoriesToReenter: CrossDeviceCredentialCategory[];
@@ -100,12 +106,20 @@ export interface CrossDeviceMigrationRepairResult {
   repaired: boolean;
   /** 是否需要重启应用以重新走完完整主进程启动链路。 */
   needsRestart: boolean;
-  /** 事务内实际清理的失效凭据引用条数。 */
+  /** 事务内实际清理的失效凭据引用总条数（含 settings、MCP 与 Agent Provider）。 */
   clearedReferenceCount: number;
+  /** 事务内清理的 MCP 失效凭据条数。 */
+  clearedMcpSecretCount: number;
+  /** 事务内清理的 Agent Provider 失效凭据引用条数。 */
+  clearedAgentSecretCount: number;
   /** 是否将不可解密的旧 `secrets/vault.enc` 原子改名为 `.bak` 保留证据。 */
   vaultBackedUp: boolean;
   /** 若备份了旧 `vault.enc`，返回仅含文件名的备份名称（如 `vault.enc.unreadable-20261209T164500Z.bak`）。 */
   vaultBackupFileName: string | null;
+  /** 是否将不可解密的旧 `agent-secrets.json` 原子改名为 `.bak` 保留证据。 */
+  agentSecretsBackedUp: boolean;
+  /** 若备份了旧 `agent-secrets.json`，返回仅含文件名的备份名称。 */
+  agentSecretsBackupFileName: string | null;
   /** 是否重绑定了 `data/.layout-state.json` 的 `rootIdentity`。 */
   reboundLayoutState: boolean;
   /** 是否重绑定了 `data/.authority-state.json` 的 `rootIdentity`。 */
@@ -118,7 +132,7 @@ export interface CrossDeviceMigrationRepairResult {
   diagnosticAfter?: CrossDeviceMigrationDiagnostic;
   /** 失败或被护栏拦截时的结构化错误码。 */
   errorCode?: CrossDeviceMigrationRepairErrorCode;
-  /** 面向日志与前端展示的可读错误说明（不含敏感信息）。 */
+  /** 面向日志与前端展示的固定安全错误说明（不含敏感信息或内部路径）。 */
   error?: string;
 }
 

@@ -58,6 +58,7 @@ import {
   registerCrossDeviceMigrationIPC,
 } from "../../../src/main/services/cross-device-migration-ipc";
 import {
+  appendCrossDeviceMigrationLog,
   diagnoseDesktopCrossDeviceMigration,
   repairDesktopCrossDeviceMigration,
 } from "../../../src/main/services/cross-device-migration-service";
@@ -299,7 +300,7 @@ describe("desktop cross-device migration service and IPC (BACKLOG-20 Slice 2A)",
     // 4. 验证脱敏日志写入 <activeRoot>/logs/startup.log 且绝不含本机路径与凭据明文
     const startupLogPath = path.join(fixture.targetRoot, "logs", "startup.log");
     const logText = fs.readFileSync(startupLogPath, "utf8");
-    expect(logText).toContain("startup:cross_device_migration_diagnosed");
+    expect(logText).not.toContain("startup:cross_device_migration_diagnosed");
     expect(logText).toContain("startup:cross_device_migration_required");
     expect(logText).toContain("startup:cross_device_migration_repair");
     expect(logText).not.toContain(fixture.targetRoot);
@@ -428,5 +429,86 @@ describe("desktop cross-device migration service and IPC (BACKLOG-20 Slice 2A)",
     expect(result.clearedReferenceCount).toBe(2);
     expect(reopenedSpy).toHaveBeenCalledTimes(1);
     expect(databaseOpen).toBe(true);
+  });
+
+  it("keeps diagnose strictly read-only, blocks log symlinks, surfaces rebind failures, and returns fixed scrubbed IPC errors", () => {
+    const fixture = createMigratedDesktopFixture(roots);
+    const logPath = path.join(fixture.targetRoot, "logs", "startup.log");
+
+    // 1. diagnose 严格只读，绝不创建 logs/ 目录或写入 startup.log
+    const diag = diagnoseDesktopCrossDeviceMigration({
+      activeRoot: fixture.targetRoot,
+      masterKeyStore: fixture.targetKeyStore,
+    });
+    expect(diag.detected).toBe(true);
+    expect(fs.existsSync(path.join(fixture.targetRoot, "logs"))).toBe(false);
+    expect(fs.existsSync(logPath)).toBe(false);
+
+    // 2. 日志软链防护：若 logs/startup.log 或 logs/ 是符号链接，绝不跟随写入
+    const outsideDecoy = path.join(fixture.parentDir, "outside-log-target.txt");
+    fs.writeFileSync(outsideDecoy, "untouched-outside-content", "utf8");
+    fs.mkdirSync(path.join(fixture.targetRoot, "logs"), { recursive: true });
+    fs.symlinkSync(outsideDecoy, logPath);
+    appendCrossDeviceMigrationLog(fixture.targetRoot, {
+      event: "startup:should_not_write_symlink",
+    });
+    expect(fs.readFileSync(outsideDecoy, "utf8")).toBe(
+      "untouched-outside-content",
+    );
+    fs.rmSync(logPath, { force: true });
+
+    // 3. 正常模式重绑业务 IPC 抛错时必须返回 success=false 与固定安全摘要（不谎报成功、不泄露路径）
+    writeRuntimeLayoutState(fixture.targetRoot);
+    writeCanonicalStorageAuthority(fixture.targetRoot, {
+      consistencyId: SAMPLE_CONSISTENCY_ID,
+      operationId: "op-rebind-fail-test",
+    });
+    configureRuntimePaths({ userDataPath: fixture.targetRoot });
+    initDesktopDatabase();
+
+    const rebindFailed = repairDesktopCrossDeviceMigration({
+      activeRoot: fixture.targetRoot,
+      earlyStartupRecoveryMode: false,
+      isDatabaseOpen: () => true,
+      closeActiveDatabase: () => closeDatabase(),
+      reopenActiveDatabase: () => initDesktopDatabase(),
+      onDatabaseReopened: () => {
+        throw new Error(
+          `Sensitive IPC rebind failure at ${fixture.targetRoot}/secret-internal`,
+        );
+      },
+      masterKeyStore: fixture.targetKeyStore,
+    });
+    expect(rebindFailed.success).toBe(false);
+    expect(rebindFailed.errorCode).toBe("REPAIR_FAILED");
+    expect(rebindFailed.error).toBe(
+      "Failed to rebind database after cross-device migration repair",
+    );
+    expect(rebindFailed.error).not.toContain(fixture.targetRoot);
+
+    // 4. IPC handler 内部抛带绝对路径异常时返回固定安全摘要，不泄露原始路径
+    registerCrossDeviceMigrationIPC({
+      getRootPath: () => {
+        throw new Error(`Leaked path ${fixture.targetRoot}/private`);
+      },
+      windowId: () => AUTHORIZED_WINDOW_ID,
+      isEarlyStartupRecoveryMode: () => false,
+      isDatabaseOpen: () => false,
+      closeDatabase: () => undefined,
+      reopenDatabase: () => initDesktopDatabase(),
+      restart: () => undefined,
+    });
+    const diagHandler = ipcHandlers.get(
+      IPC_CHANNELS.CROSS_DEVICE_MIGRATION_DIAGNOSE,
+    );
+    const ipcFail = diagHandler?.(
+      createMockIpcEvent(AUTHORIZED_WINDOW_ID, true),
+    ) as CrossDeviceMigrationDiagnosticResult | undefined;
+    expect(ipcFail?.success).toBe(false);
+    if (!ipcFail || !("error" in ipcFail)) {
+      throw new Error("Expected failed IPC response");
+    }
+    expect(ipcFail.error).toBe("Cross-device migration diagnosis failed");
+    expect(ipcFail.error).not.toContain(fixture.targetRoot);
   });
 });

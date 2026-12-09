@@ -23,9 +23,31 @@ import {
   getCanonicalStorageAuthorityPath,
   writeCanonicalStorageAuthority,
 } from "./canonical-storage-authority";
+import {
+  allocateUnreadableBackupPath,
+  applyMcpSecretCleanupInTransaction,
+  captureFileBytesSnapshot,
+  inspectAgentSecretsFileStrict,
+  inspectSettingsVaultStrict,
+  isPlainRecord,
+  restoreFileBytesSnapshot,
+  scanAgentProfilesDanglingReferences,
+  scanMcpUnreadableSecrets,
+  scanSettingsDanglingReferences,
+  writeEmptyLocalAgentSecrets,
+  writeEmptyLocalSettingsVault,
+  type AgentProfilesDanglingPlan,
+  type FileBytesSnapshot,
+  type McpSecretsInspectionPlan,
+  type SecretFileInspection,
+  type SettingsDanglingPlan,
+} from "./cross-device-migration-secrets";
 import type { DeviceMasterKeyStore } from "./device-keyring";
+import {
+  createMcpMasterKeyStore,
+  type McpMasterKeyStore,
+} from "./mcp-credentials";
 import type { LegacySettingsEncryption } from "./migrations/settings-sqlite-v1";
-import { FLAT_SECRET_FIELDS } from "./renderer-persistence-policy";
 import {
   assertStoragePathComponentsSafe,
   CURRENT_LAYOUT_EPOCH,
@@ -35,65 +57,26 @@ import {
   type RuntimeLayoutEpoch,
   writeRuntimeLayoutState,
 } from "./runtime-storage-context";
-import { SETTINGS_PRIVATE_KEYS, SETTINGS_VAULT_PATH } from "./settings-storage";
-import {
-  createSettingsMasterKeyStore,
-  decryptSettingsVault,
-  parseSettingsVault,
-  type SettingsVaultDocument,
-} from "./settings-vault";
+import { SETTINGS_VAULT_PATH } from "./settings-storage";
+import { createSettingsMasterKeyStore } from "./settings-vault";
 import {
   acquireStorageMaintenanceIntent,
   StorageMaintenanceBusyError,
   type StorageMaintenanceIntent,
 } from "./storage-maintenance-intent";
-import {
-  deriveLocalResourceDeviceId,
-  deriveStorageRootIdentity,
-} from "./storage-root-identity";
+import { deriveStorageRootIdentity } from "./storage-root-identity";
 
 const SQLITE_HEADER_MAGIC = "SQLite format 3\x00";
 const SQLITE_HEADER_BYTES = 16;
 const AUTHORITY_CONSISTENCY_ID_PATTERN = /^[a-f0-9]{64}$/u;
 const AUTHORITY_OPERATION_ID_PATTERN = /^[a-zA-Z0-9._-]{1,128}$/u;
-const BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/u;
-const LEGACY_VAULT_KIND = "prompthub-device-secret-vault";
-const LEGACY_VAULT_VERSION = 1;
-const CURRENT_VAULT_VERSION = 2;
-const PRIVATE_DIR_MODE = 0o700;
-const PRIVATE_FILE_MODE = 0o600;
-const RANDOM_SUFFIX_BYTES = 4;
 
-const RELATIVE_DATABASE_PATH = "data/prompthub.db";
+const RELATIVE_CANONICAL_DATABASE_PATH = "data/prompthub.db";
+const RELATIVE_LEGACY_DATABASE_PATH = "prompthub.db";
 const RELATIVE_LAYOUT_STATE_PATH = `data/${LAYOUT_STATE_FILE_NAME}`;
 const RELATIVE_AUTHORITY_STATE_PATH = `data/${CANONICAL_STORAGE_AUTHORITY_FILE_NAME}`;
 const RELATIVE_VAULT_PATH = SETTINGS_VAULT_PATH;
-
-const AI_COLLECTION_DOMAINS = ["aiProviders", "aiModels"] as const;
-const CONNECTION_DOMAINS = ["networkProxy", "sync"] as const;
-const CONNECTION_SECRET_REF_FIELDS = ["usernameRef", "passwordRef"] as const;
-
-const FLAT_FIELD_CATEGORY_MAP: Readonly<
-  Record<string, CrossDeviceCredentialCategory>
-> = {
-  webdavUsername: "webdav_sync",
-  webdavPassword: "webdav_sync",
-  webdavEncryptionPassword: "webdav_sync",
-  selfHostedSyncUsername: "self_hosted_sync",
-  selfHostedSyncPassword: "self_hosted_sync",
-  s3AccessKeyId: "s3_sync",
-  s3SecretAccessKey: "s3_sync",
-  s3EncryptionPassword: "s3_sync",
-  aiApiKey: "ai_provider_keys",
-  githubToken: "github_token",
-};
-
-const CONNECTION_DOMAIN_CATEGORY_MAP: Readonly<
-  Record<(typeof CONNECTION_DOMAINS)[number], CrossDeviceCredentialCategory>
-> = {
-  networkProxy: "network_proxy",
-  sync: "sync_connection",
-};
+const RELATIVE_AGENT_SECRETS_PATH = "agent-secrets.json";
 
 const DATABASE_BLOCKER_SET: ReadonlySet<CrossDeviceMigrationBlockerCode> =
   new Set([
@@ -103,13 +86,22 @@ const DATABASE_BLOCKER_SET: ReadonlySet<CrossDeviceMigrationBlockerCode> =
     "DATABASE_IN_USE",
   ]);
 
+/** 修复阶段标识（供单测注入精确故障点验证全原子回滚）。 */
+export type CrossDeviceMigrationRepairStage =
+  | "vault-backup"
+  | "agent-secrets-backup"
+  | "layout-rebind"
+  | "authority-rebind";
+
 /** 跨机目录直搬诊断选项。 */
 export interface DiagnoseCrossDeviceMigrationOptions {
   /** 活跃数据根目录（即 `<userData>`）。 */
   activeRoot: string;
-  /** 可选主密钥存储覆写（未传时使用系统钥匙串 `PromptHub.Settings`）。 */
+  /** 可选设置主密钥存储覆写（未传时使用系统钥匙串 `PromptHub.Settings`）。 */
   masterKeyStore?: DeviceMasterKeyStore;
-  /** 可选旧版 v1 `vault.enc` 解密器（Desktop 主进程传入 Electron `safeStorage`）。 */
+  /** 可选 MCP 主密钥存储覆写（未传时使用系统钥匙串 `PromptHub.MCP`）。 */
+  mcpMasterKeyStore?: McpMasterKeyStore;
+  /** 可选旧版 v1 `vault.enc` 与 `agent-secrets.json` 解密器（Desktop 主进程传入 Electron `safeStorage`）。 */
   legacyEncryption?: LegacySettingsEncryption;
 }
 
@@ -120,6 +112,8 @@ export interface RepairCrossDeviceMigrationOptions
   now?: Date;
   /** 可选操作 ID 覆写。 */
   operationId?: string;
+  /** 仅用于测试故障注入，验证任意阶段失败时 SQLite 与全部磁盘文件 100% 原子回滚。 */
+  injectFailure?: (stage: CrossDeviceMigrationRepairStage) => void;
 }
 
 interface ParsedAuthoritySummary {
@@ -136,46 +130,29 @@ interface ParsedLayoutSummary {
   unsupportedOrInvalid: boolean;
 }
 
-interface VaultInspectionSummary {
-  present: boolean;
-  readable: boolean;
-  availableSecretRefs: Set<string>;
-}
-
 interface DatabaseInspectionSummary {
   healthy: boolean;
   schemaVersion: number | null;
   blocker: CrossDeviceMigrationBlockerCode | null;
 }
 
-interface DanglingReferencesPlan {
-  danglingCount: number;
-  categories: Set<CrossDeviceCredentialCategory>;
-  flatKeysToDelete: string[];
-  updatedSettings: Record<string, unknown>;
-}
-
 interface InternalInspection {
   activeRoot: string;
   databasePath: string;
+  databaseRelativePath: string;
   vaultPath: string;
+  agentSecretsPath: string;
+  layoutStatePath: string;
+  authorityStatePath: string;
   layout: ParsedLayoutSummary;
   authority: ParsedAuthoritySummary;
-  vault: VaultInspectionSummary;
+  vault: SecretFileInspection;
+  agentSecrets: SecretFileInspection;
   database: DatabaseInspectionSummary;
-  danglingPlan: DanglingReferencesPlan;
+  settingsPlan: SettingsDanglingPlan;
+  mcpPlan: McpSecretsInspectionPlan;
+  agentProfilesPlan: AgentProfilesDanglingPlan;
   diagnostic: CrossDeviceMigrationDiagnostic;
-}
-
-/**
- * 判断值是否为非数组普通对象。
- *
- * @param value - 待判断值
- * @returns 是否为键值对记录对象
- * @throws {Error} 本函数不主动抛出异常
- */
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 /**
@@ -207,21 +184,7 @@ function isNotFoundError(error: unknown): boolean {
 }
 
 /**
- * 格式化 UTC 紧凑时间戳（`YYYYMMDDTHHMMSSZ`），用于不可读 `vault.enc` 备份文件名。
- *
- * @param date - 时间对象
- * @returns 仅含字母与数字的 UTC 时间戳字符串
- * @throws {Error} 本函数不主动抛出异常
- */
-function formatBackupTimestamp(date: Date): string {
-  return date
-    .toISOString()
-    .replace(/[-:]/gu, "")
-    .replace(/\.\d{3}Z$/u, "Z");
-}
-
-/**
- * 安全校验单个目标路径是否位于 `activeRoot` 内且路径链无符号链接，并检查文件形态。
+ * 安全校验单个目标路径是否位于 `activeRoot` 内且路径链无符号链接，并校验文件形态。
  *
  * @param activeRoot - 活跃根目录
  * @param targetPath - 目标绝对路径
@@ -397,6 +360,42 @@ function inspectAuthorityState(
 }
 
 /**
+ * 对齐 `runtime-storage-context.ts` 的布局约定解析数据库路径：
+ * 支持标准 epoch 1（`data/prompthub.db`）及受支持的 epoch 0 根目录数据库（`prompthub.db`）。
+ *
+ * @param activeRoot - 活跃根目录
+ * @param layout - 布局状态摘要
+ * @returns 解析出的数据库绝对路径与相对路径
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function resolveDatabaseLocation(
+  activeRoot: string,
+  layout: ParsedLayoutSummary,
+): { databasePath: string; relativePath: string } {
+  const canonicalPath = path.join(activeRoot, "data", "prompthub.db");
+  const legacyPath = path.join(activeRoot, "prompthub.db");
+
+  if (layout.present && layout.layoutEpoch === LEGACY_LAYOUT_EPOCH) {
+    return {
+      databasePath: legacyPath,
+      relativePath: RELATIVE_LEGACY_DATABASE_PATH,
+    };
+  }
+
+  if (!layout.present && !fs.existsSync(canonicalPath) && fs.existsSync(legacyPath)) {
+    return {
+      databasePath: legacyPath,
+      relativePath: RELATIVE_LEGACY_DATABASE_PATH,
+    };
+  }
+
+  return {
+    databasePath: canonicalPath,
+    relativePath: RELATIVE_CANONICAL_DATABASE_PATH,
+  };
+}
+
+/**
  * 校验 SQLite 文件头魔数，提前拦截截断或非 SQLite 文件。
  *
  * @param databasePath - SQLite 数据库绝对路径
@@ -429,7 +428,7 @@ function hasValidSqliteHeader(databasePath: string): boolean {
 }
 
 /**
- * 对打开的 SQLite 数据库执行 `PRAGMA integrity_check` 与 `PRAGMA foreign_key_check`。
+ * 对已打开的 SQLite 数据库执行 `PRAGMA integrity_check` 与 `PRAGMA foreign_key_check`。
  *
  * @param database - 已打开的数据库连接
  * @returns 完整性与外键检查是否全部通过
@@ -459,7 +458,7 @@ function verifySqliteIntegrityAndForeignKeys(
 }
 
 /**
- * 以只读模式校验 SQLite 数据库存在性、魔数、schema 版本上限、`integrity_check` 与 `foreign_key_check`。
+ * 以只读模式校验 SQLite 存在性、魔数、schema 版本上限、`integrity_check` 与 `foreign_key_check`。
  *
  * @param databasePath - 数据库绝对路径
  * @returns 数据库健康检查摘要
@@ -532,251 +531,6 @@ function inspectDatabaseHealth(databasePath: string): DatabaseInspectionSummary 
 }
 
 /**
- * 探测 `secrets/vault.enc`（兼容 v2 钥匙串加密与 v1 历史 DPAPI/safeStorage 格式）在本机是否可解密；
- * 仅提取可用凭据引用的键名集合，绝不暴露任何凭据明文。
- *
- * @param vaultPath - `secrets/vault.enc` 绝对路径
- * @param keyStore - 本机主密钥存储
- * @param legacyEncryption - 可选 v1 历史解密器
- * @returns 凭据库存在性、可读性与可用引用键名集合
- * @throws {Error} 本函数不主动抛出异常
- */
-function inspectSettingsVault(
-  vaultPath: string,
-  keyStore: DeviceMasterKeyStore,
-  legacyEncryption?: LegacySettingsEncryption,
-): VaultInspectionSummary {
-  if (!fs.existsSync(vaultPath)) {
-    return {
-      present: false,
-      readable: true,
-      availableSecretRefs: new Set<string>(),
-    };
-  }
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(fs.readFileSync(vaultPath, "utf8"));
-  } catch {
-    return {
-      present: true,
-      readable: false,
-      availableSecretRefs: new Set<string>(),
-    };
-  }
-
-  if (
-    isPlainRecord(parsed) &&
-    parsed.kind === LEGACY_VAULT_KIND &&
-    parsed.version === LEGACY_VAULT_VERSION &&
-    isPlainRecord(parsed.secrets)
-  ) {
-    const entries = Object.entries(parsed.secrets);
-    if (entries.length === 0) {
-      return {
-        present: true,
-        readable: true,
-        availableSecretRefs: new Set<string>(),
-      };
-    }
-    if (!legacyEncryption || !legacyEncryption.isEncryptionAvailable()) {
-      return {
-        present: true,
-        readable: false,
-        availableSecretRefs: new Set<string>(),
-      };
-    }
-
-    const availableRefs = new Set<string>();
-    try {
-      for (const [ref, encodedValue] of entries) {
-        if (
-          typeof encodedValue !== "string" ||
-          encodedValue.length === 0 ||
-          !BASE64_PATTERN.test(encodedValue)
-        ) {
-          return {
-            present: true,
-            readable: false,
-            availableSecretRefs: new Set<string>(),
-          };
-        }
-        legacyEncryption.decryptString(Buffer.from(encodedValue, "base64"));
-        availableRefs.add(ref);
-      }
-      return {
-        present: true,
-        readable: true,
-        availableSecretRefs: availableRefs,
-      };
-    } catch {
-      return {
-        present: true,
-        readable: false,
-        availableSecretRefs: new Set<string>(),
-      };
-    }
-  }
-
-  try {
-    const document = parseSettingsVault(parsed);
-    const decrypted = decryptSettingsVault(document, keyStore);
-    return {
-      present: true,
-      readable: true,
-      availableSecretRefs: new Set<string>(Object.keys(decrypted)),
-    };
-  } catch {
-    return {
-      present: true,
-      readable: false,
-      availableSecretRefs: new Set<string>(),
-    };
-  }
-}
-
-/**
- * 判断一条凭据引用是否已悬空或因 `vault.enc` 不可解密而失效。
- *
- * @param ref - 存储在设置中的引用值
- * @param vault - 当前 `vault.enc` 检测摘要
- * @returns 该引用是否已失效
- * @throws {Error} 本函数不主动抛出异常
- */
-function isSecretReferenceBroken(
-  ref: unknown,
-  vault: VaultInspectionSummary,
-): boolean {
-  if (!vault.readable) {
-    return true;
-  }
-  if (typeof ref !== "string" || ref.length === 0) {
-    return true;
-  }
-  return !vault.availableSecretRefs.has(ref);
-}
-
-/**
- * 扫描 SQLite `settings` 表中所有失效或悬空的 `secretRef`、`apiKeyRef`、`usernameRef`、`passwordRef`，
- * 生成精准最小化清理计划，严格保留其余业务设置与非密钥结构。
- *
- * @param databasePath - SQLite 数据库绝对路径
- * @param vault - `vault.enc` 检测摘要
- * @returns 悬空引用统计与待清理变更计划
- * @throws {Error} 本函数不主动抛出异常
- */
-function scanDanglingSettingsReferences(
-  databasePath: string,
-  vault: VaultInspectionSummary,
-): DanglingReferencesPlan {
-  const plan: DanglingReferencesPlan = {
-    danglingCount: 0,
-    categories: new Set<CrossDeviceCredentialCategory>(),
-    flatKeysToDelete: [],
-    updatedSettings: {},
-  };
-
-  let database: DatabaseAdapter.Database | null = null;
-  try {
-    database = new DatabaseAdapter(databasePath, { readOnly: true });
-    const tableRow = database.get(
-      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'settings'",
-    ) as { name?: string } | null;
-    if (!tableRow) {
-      return plan;
-    }
-
-    const rawEntries = new SettingsDB(database).rawEntries();
-    const parsedByKey = new Map<string, unknown>();
-    for (const entry of rawEntries) {
-      if (SETTINGS_PRIVATE_KEYS.has(entry.key)) {
-        continue;
-      }
-      try {
-        parsedByKey.set(entry.key, JSON.parse(entry.value));
-      } catch {
-        // 跳过无法解析为 JSON 的历史自由字符串，保持非破坏性诊断。
-      }
-    }
-
-    for (const field of FLAT_SECRET_FIELDS) {
-      if (!parsedByKey.has(field)) {
-        continue;
-      }
-      const value = parsedByKey.get(field);
-      if (!isPlainRecord(value) || !("secretRef" in value)) {
-        continue;
-      }
-      if (isSecretReferenceBroken(value.secretRef, vault)) {
-        plan.danglingCount += 1;
-        plan.flatKeysToDelete.push(field);
-        const category = FLAT_FIELD_CATEGORY_MAP[field];
-        if (category) {
-          plan.categories.add(category);
-        }
-      }
-    }
-
-    for (const domain of AI_COLLECTION_DOMAINS) {
-      const value = parsedByKey.get(domain);
-      if (!Array.isArray(value)) {
-        continue;
-      }
-      let domainMutated = false;
-      const cleanedItems: unknown[] = [];
-      for (const item of value) {
-        if (!isPlainRecord(item) || !("apiKeyRef" in item)) {
-          cleanedItems.push(item);
-          continue;
-        }
-        if (isSecretReferenceBroken(item.apiKeyRef, vault)) {
-          plan.danglingCount += 1;
-          plan.categories.add("ai_provider_keys");
-          const nextItem: Record<string, unknown> = { ...item };
-          delete nextItem.apiKeyRef;
-          cleanedItems.push(nextItem);
-          domainMutated = true;
-        } else {
-          cleanedItems.push(item);
-        }
-      }
-      if (domainMutated) {
-        plan.updatedSettings[domain] = cleanedItems;
-      }
-    }
-
-    for (const domain of CONNECTION_DOMAINS) {
-      const value = parsedByKey.get(domain);
-      if (!isPlainRecord(value)) {
-        continue;
-      }
-      let domainMutated = false;
-      const nextConnection: Record<string, unknown> = { ...value };
-      for (const refField of CONNECTION_SECRET_REF_FIELDS) {
-        if (!(refField in nextConnection)) {
-          continue;
-        }
-        if (isSecretReferenceBroken(nextConnection[refField], vault)) {
-          plan.danglingCount += 1;
-          plan.categories.add(CONNECTION_DOMAIN_CATEGORY_MAP[domain]);
-          delete nextConnection[refField];
-          domainMutated = true;
-        }
-      }
-      if (domainMutated) {
-        plan.updatedSettings[domain] = nextConnection;
-      }
-    }
-
-    return plan;
-  } finally {
-    if (database !== null) {
-      database.close();
-    }
-  }
-}
-
-/**
  * 推导跨机直搬诊断汇总结论码。
  *
  * @param detected - 是否检测到跨机直搬故障
@@ -804,219 +558,47 @@ function resolveSummaryCode(
 }
 
 /**
- * 执行完整的只读内部检查，供诊断与受控自愈共享同一事实源。
+ * 构造拒绝修复时的统一失败结果对象。
  *
- * @param options - 诊断参数
- * @returns 完整内部检查状态与对外脱敏诊断结果
+ * @param errorCode - 结构化错误码
+ * @param error - 固定安全错误文案
+ * @param categories - 需要重填的凭据类别列表
+ * @param diagnosticAfter - 可选诊断状态
+ * @returns 失败响应对象
  * @throws {Error} 本函数不主动抛出异常
  */
-function runInternalInspection(
-  options: DiagnoseCrossDeviceMigrationOptions,
-): InternalInspection {
-  const activeRoot = path.resolve(options.activeRoot);
-  const databasePath = path.join(activeRoot, "data", "prompthub.db");
-  const vaultPath = path.join(activeRoot, "secrets", "vault.enc");
-  const expectedRootIdentity = deriveStorageRootIdentity(activeRoot);
-  const keyStore = options.masterKeyStore ?? createSettingsMasterKeyStore();
-
-  const issues: CrossDeviceMigrationIssueCode[] = [];
-  const blockers: CrossDeviceMigrationBlockerCode[] = [];
-  const affectedRelativePaths: string[] = [];
-
-  const pathChecks: Array<{ targetPath: string; kind: "file" | "directory" }> = [
-    { targetPath: activeRoot, kind: "directory" },
-    { targetPath: path.join(activeRoot, "data"), kind: "directory" },
-    { targetPath: databasePath, kind: "file" },
-    {
-      targetPath: path.join(activeRoot, "data", LAYOUT_STATE_FILE_NAME),
-      kind: "file",
-    },
-    {
-      targetPath: getCanonicalStorageAuthorityPath(activeRoot),
-      kind: "file",
-    },
-    { targetPath: path.join(activeRoot, "secrets"), kind: "directory" },
-    { targetPath: vaultPath, kind: "file" },
-  ];
-
-  for (const check of pathChecks) {
-    const result = inspectSafePath(activeRoot, check.targetPath, check.kind);
-    if (!result.safe) {
-      pushUnique(blockers, "UNSAFE_STORAGE_PATH");
-    }
-  }
-
-  let database: DatabaseInspectionSummary = {
-    healthy: false,
-    schemaVersion: null,
-    blocker: "UNSAFE_STORAGE_PATH",
-  };
-  let layout: ParsedLayoutSummary = {
-    present: false,
-    rootIdentityMatches: true,
-    layoutEpoch: null,
-    unsupportedOrInvalid: false,
-  };
-  let authority: ParsedAuthoritySummary = {
-    present: false,
-    rootIdentityMatches: true,
-    consistencyId: null,
-    unsupportedOrInvalid: false,
-  };
-  let vault: VaultInspectionSummary = {
-    present: false,
-    readable: true,
-    availableSecretRefs: new Set<string>(),
-  };
-  let danglingPlan: DanglingReferencesPlan = {
-    danglingCount: 0,
-    categories: new Set<CrossDeviceCredentialCategory>(),
-    flatKeysToDelete: [],
-    updatedSettings: {},
-  };
-
-  if (!blockers.includes("UNSAFE_STORAGE_PATH")) {
-    database = inspectDatabaseHealth(databasePath);
-    if (database.blocker !== null) {
-      pushUnique(blockers, database.blocker);
-    }
-
-    layout = inspectLayoutState(activeRoot, expectedRootIdentity);
-    if (layout.unsupportedOrInvalid) {
-      pushUnique(blockers, "UNSUPPORTED_STORAGE_METADATA");
-    } else if (layout.present && !layout.rootIdentityMatches) {
-      pushUnique(issues, "LAYOUT_ROOT_IDENTITY_MISMATCH");
-      pushUnique(affectedRelativePaths, RELATIVE_LAYOUT_STATE_PATH);
-    }
-
-    authority = inspectAuthorityState(activeRoot, expectedRootIdentity);
-    if (authority.unsupportedOrInvalid) {
-      pushUnique(blockers, "UNSUPPORTED_STORAGE_METADATA");
-    } else if (authority.present && !authority.rootIdentityMatches) {
-      pushUnique(issues, "AUTHORITY_ROOT_IDENTITY_MISMATCH");
-      pushUnique(affectedRelativePaths, RELATIVE_AUTHORITY_STATE_PATH);
-    }
-
-    vault = inspectSettingsVault(vaultPath, keyStore, options.legacyEncryption);
-    if (vault.present && !vault.readable) {
-      pushUnique(issues, "VAULT_UNREADABLE");
-      pushUnique(affectedRelativePaths, RELATIVE_VAULT_PATH);
-    }
-
-    if (database.healthy) {
-      danglingPlan = scanDanglingSettingsReferences(databasePath, vault);
-      if (danglingPlan.danglingCount > 0) {
-        pushUnique(issues, "DANGLING_SECRET_REFERENCES");
-        pushUnique(affectedRelativePaths, RELATIVE_DATABASE_PATH);
-      }
-    }
-  }
-
-  const detected = issues.length > 0;
-  const canRepair = detected && blockers.length === 0;
-  const credentialCategoriesToReenter = Array.from(
-    danglingPlan.categories,
-  ).sort();
-
-  const diagnostic: CrossDeviceMigrationDiagnostic = {
-    detected,
-    canRepair,
-    summaryCode: resolveSummaryCode(detected, blockers),
-    issues,
-    blockers,
-    affectedRelativePaths,
-    danglingReferenceCount: danglingPlan.danglingCount,
-    credentialCategoriesToReenter,
-    databaseHealthy: database.healthy,
-    databaseSchemaVersion: database.schemaVersion,
-    vaultPresent: vault.present,
-    vaultReadable: vault.readable,
-  };
-
+function buildBlockedRepairResult(
+  errorCode: CrossDeviceMigrationRepairResult["errorCode"],
+  error: string,
+  categories: CrossDeviceCredentialCategory[],
+  diagnosticAfter?: CrossDeviceMigrationDiagnostic,
+): CrossDeviceMigrationRepairResult {
   return {
-    activeRoot,
-    databasePath,
-    vaultPath,
-    layout,
-    authority,
-    vault,
-    database,
-    danglingPlan,
-    diagnostic,
+    success: false,
+    repaired: false,
+    needsRestart: false,
+    clearedReferenceCount: 0,
+    clearedMcpSecretCount: 0,
+    clearedAgentSecretCount: 0,
+    vaultBackedUp: false,
+    vaultBackupFileName: null,
+    agentSecretsBackedUp: false,
+    agentSecretsBackupFileName: null,
+    reboundLayoutState: false,
+    reboundAuthorityState: false,
+    resolvedIssues: [],
+    credentialCategoriesToReenter: categories,
+    diagnosticAfter,
+    errorCode,
+    error,
   };
 }
 
 /**
- * 原子写出空白 v2 本机凭据库文档（`payload: null`），不触碰 OS 钥匙串且可直接被新设备读取。
- *
- * @param activeRoot - 活跃根目录
- * @param vaultPath - `secrets/vault.enc` 绝对路径
- * @throws {Error} 当目录创建、落盘或原子重命名失败时抛出异常
- */
-function writeEmptyLocalSettingsVault(
-  activeRoot: string,
-  vaultPath: string,
-): void {
-  const secretsDir = path.dirname(vaultPath);
-  fs.mkdirSync(secretsDir, { recursive: true, mode: PRIVATE_DIR_MODE });
-
-  const document: SettingsVaultDocument = {
-    kind: LEGACY_VAULT_KIND,
-    version: CURRENT_VAULT_VERSION,
-    keyId: `settings:${deriveLocalResourceDeviceId(activeRoot)}`,
-    payload: null,
-  };
-
-  const temporaryPath = `${vaultPath}.tmp-${process.pid}-${crypto.randomUUID()}`;
-  let descriptor: number | null = null;
-  try {
-    descriptor = fs.openSync(temporaryPath, "wx", PRIVATE_FILE_MODE);
-    fs.writeFileSync(descriptor, `${JSON.stringify(document, null, 2)}\n`, "utf8");
-    fs.fsyncSync(descriptor);
-    fs.closeSync(descriptor);
-    descriptor = null;
-    fs.renameSync(temporaryPath, vaultPath);
-  } catch (error) {
-    if (descriptor !== null) {
-      fs.closeSync(descriptor);
-    }
-    fs.rmSync(temporaryPath, { force: true });
-    throw error;
-  }
-}
-
-/**
- * 为不可解密的旧 `secrets/vault.enc` 分配同目录独占 `.bak` 文件名，严禁覆盖既有备份。
- *
- * @param secretsDir - `secrets/` 目录绝对路径
- * @param now - 当前时间戳
- * @returns 唯一备份文件名与绝对路径
- * @throws {Error} 本函数不主动抛出异常
- */
-function allocateVaultBackupPath(
-  secretsDir: string,
-  now: Date,
-): { fileName: string; fullPath: string } {
-  const stamp = formatBackupTimestamp(now);
-  const baseName = `vault.enc.unreadable-${stamp}.bak`;
-  const basePath = path.join(secretsDir, baseName);
-  if (!fs.existsSync(basePath)) {
-    return { fileName: baseName, fullPath: basePath };
-  }
-
-  const suffix = crypto.randomBytes(RANDOM_SUFFIX_BYTES).toString("hex");
-  const uniqueName = `vault.enc.unreadable-${stamp}-${suffix}.bak`;
-  return {
-    fileName: uniqueName,
-    fullPath: path.join(secretsDir, uniqueName),
-  };
-}
-
-/**
- * 生成安全阻塞码对应的可读错误信息（不含本机路径或敏感数据）。
+ * 生成安全阻塞码对应的固定可读错误说明（不含本机路径或敏感数据）。
  *
  * @param blocker - 安全阻塞护栏码
- * @returns 可读错误说明
+ * @returns 固定安全错误说明
  * @throws {Error} 本函数不主动抛出异常
  */
 function describeBlocker(blocker: CrossDeviceMigrationBlockerCode): string {
@@ -1035,13 +617,280 @@ function describeBlocker(blocker: CrossDeviceMigrationBlockerCode): string {
   if (blocker === "UNSUPPORTED_STORAGE_METADATA") {
     return "Storage layout or authority metadata is corrupted or uses an unsupported newer version";
   }
+  if (blocker === "ENCRYPTION_UNAVAILABLE") {
+    return "Device keychain or secure storage is currently unavailable; unlock the keychain and try again";
+  }
+  if (blocker === "UNSUPPORTED_VAULT_VERSION") {
+    return "Credential vault uses a newer unsupported format version; upgrade PromptHub before retrying";
+  }
   return "Another PromptHub process is currently holding the database; close other instances before repairing";
 }
 
 /**
- * 只读诊断当前数据目录是否存在跨机目录直搬引发的三道启动卡死故障
- *（`rootIdentity` 不匹配、不可解密 `vault.enc`、悬空 `secretRef`/`apiKeyRef`/`usernameRef`/`passwordRef`）。
- * 本函数严格只读，绝不修改任何文件或数据库记录。
+ * 执行完整的只读内部检查，供诊断与受控自愈共享同一事实源。
+ *
+ * @param options - 诊断参数
+ * @returns 完整内部检查状态与对外脱敏诊断结果
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function runInternalInspection(
+  options: DiagnoseCrossDeviceMigrationOptions,
+): InternalInspection {
+  const activeRoot = path.resolve(options.activeRoot);
+  const layoutStatePath = path.join(activeRoot, "data", LAYOUT_STATE_FILE_NAME);
+  const authorityStatePath = getCanonicalStorageAuthorityPath(activeRoot);
+  const vaultPath = path.join(activeRoot, "secrets", "vault.enc");
+  const agentSecretsPath = path.join(activeRoot, RELATIVE_AGENT_SECRETS_PATH);
+  const expectedRootIdentity = deriveStorageRootIdentity(activeRoot);
+  const settingsKeyStore =
+    options.masterKeyStore ?? createSettingsMasterKeyStore();
+  const mcpKeyStore = options.mcpMasterKeyStore ?? createMcpMasterKeyStore();
+
+  const issues: CrossDeviceMigrationIssueCode[] = [];
+  const blockers: CrossDeviceMigrationBlockerCode[] = [];
+  const affectedRelativePaths: string[] = [];
+  const categories = new Set<CrossDeviceCredentialCategory>();
+
+  const preliminaryChecks: Array<{
+    targetPath: string;
+    kind: "file" | "directory";
+  }> = [
+    { targetPath: activeRoot, kind: "directory" },
+    { targetPath: path.join(activeRoot, "data"), kind: "directory" },
+    { targetPath: layoutStatePath, kind: "file" },
+    { targetPath: authorityStatePath, kind: "file" },
+    { targetPath: path.join(activeRoot, "secrets"), kind: "directory" },
+    { targetPath: vaultPath, kind: "file" },
+    { targetPath: agentSecretsPath, kind: "file" },
+  ];
+
+  for (const check of preliminaryChecks) {
+    const result = inspectSafePath(activeRoot, check.targetPath, check.kind);
+    if (!result.safe) {
+      pushUnique(blockers, "UNSAFE_STORAGE_PATH");
+    }
+  }
+
+  let layout: ParsedLayoutSummary = {
+    present: false,
+    rootIdentityMatches: true,
+    layoutEpoch: null,
+    unsupportedOrInvalid: false,
+  };
+  let authority: ParsedAuthoritySummary = {
+    present: false,
+    rootIdentityMatches: true,
+    consistencyId: null,
+    unsupportedOrInvalid: false,
+  };
+  let databasePath = path.join(activeRoot, "data", "prompthub.db");
+  let databaseRelativePath = RELATIVE_CANONICAL_DATABASE_PATH;
+  let database: DatabaseInspectionSummary = {
+    healthy: false,
+    schemaVersion: null,
+    blocker: "UNSAFE_STORAGE_PATH",
+  };
+  let vault: SecretFileInspection = {
+    present: false,
+    readable: true,
+    availableSecretRefs: new Set<string>(),
+    blocker: null,
+  };
+  let agentSecrets: SecretFileInspection = {
+    present: false,
+    readable: true,
+    availableSecretRefs: new Set<string>(),
+    blocker: null,
+  };
+  let settingsPlan: SettingsDanglingPlan = {
+    danglingCount: 0,
+    categories: new Set<CrossDeviceCredentialCategory>(),
+    flatKeysToDelete: [],
+    updatedSettings: {},
+    schemaCorrupt: false,
+  };
+  let mcpPlan: McpSecretsInspectionPlan = {
+    brokenRefs: new Set<string>(),
+    brokenCount: 0,
+    shouldRebindDeviceState: false,
+    blocker: null,
+    schemaCorrupt: false,
+  };
+  let agentProfilesPlan: AgentProfilesDanglingPlan = {
+    profileIdsToClear: [],
+    danglingCount: 0,
+    schemaCorrupt: false,
+  };
+
+  if (!blockers.includes("UNSAFE_STORAGE_PATH")) {
+    layout = inspectLayoutState(activeRoot, expectedRootIdentity);
+    if (layout.unsupportedOrInvalid) {
+      pushUnique(blockers, "UNSUPPORTED_STORAGE_METADATA");
+    } else if (layout.present && !layout.rootIdentityMatches) {
+      pushUnique(issues, "LAYOUT_ROOT_IDENTITY_MISMATCH");
+      pushUnique(affectedRelativePaths, RELATIVE_LAYOUT_STATE_PATH);
+    }
+
+    const dbLocation = resolveDatabaseLocation(activeRoot, layout);
+    databasePath = dbLocation.databasePath;
+    databaseRelativePath = dbLocation.relativePath;
+
+    const dbPathCheck = inspectSafePath(activeRoot, databasePath, "file");
+    if (!dbPathCheck.safe) {
+      pushUnique(blockers, "UNSAFE_STORAGE_PATH");
+    } else {
+      database = inspectDatabaseHealth(databasePath);
+      if (database.blocker !== null) {
+        pushUnique(blockers, database.blocker);
+      }
+
+      if (dbPathCheck.exists) {
+        try {
+          const leases = inspectDatabaseClientLeases(databasePath);
+          if (leases.livePids.length > 0 || leases.unknownEntries.length > 0) {
+            pushUnique(blockers, "DATABASE_IN_USE");
+          }
+        } catch {
+          pushUnique(blockers, "DATABASE_IN_USE");
+        }
+      }
+    }
+
+    authority = inspectAuthorityState(activeRoot, expectedRootIdentity);
+    if (authority.unsupportedOrInvalid) {
+      pushUnique(blockers, "UNSUPPORTED_STORAGE_METADATA");
+    } else if (authority.present && !authority.rootIdentityMatches) {
+      pushUnique(issues, "AUTHORITY_ROOT_IDENTITY_MISMATCH");
+      pushUnique(affectedRelativePaths, RELATIVE_AUTHORITY_STATE_PATH);
+    }
+
+    vault = inspectSettingsVaultStrict(
+      vaultPath,
+      settingsKeyStore,
+      options.legacyEncryption,
+    );
+    if (vault.blocker !== null) {
+      pushUnique(blockers, vault.blocker);
+    } else if (vault.present && !vault.readable) {
+      pushUnique(issues, "VAULT_UNREADABLE");
+      pushUnique(affectedRelativePaths, RELATIVE_VAULT_PATH);
+    }
+
+    agentSecrets = inspectAgentSecretsFileStrict(
+      agentSecretsPath,
+      options.legacyEncryption,
+    );
+    if (agentSecrets.blocker !== null) {
+      pushUnique(blockers, agentSecrets.blocker);
+    } else if (agentSecrets.present && !agentSecrets.readable) {
+      pushUnique(issues, "AGENT_SECRETS_UNREADABLE");
+      pushUnique(affectedRelativePaths, RELATIVE_AGENT_SECRETS_PATH);
+      categories.add("agent_provider_keys");
+    }
+
+    if (database.healthy && !blockers.includes("UNSAFE_STORAGE_PATH")) {
+      let readOnlyDb: DatabaseAdapter.Database | null = null;
+      try {
+        readOnlyDb = new DatabaseAdapter(databasePath, { readOnly: true });
+
+        if (vault.blocker === null) {
+          settingsPlan = scanSettingsDanglingReferences(readOnlyDb, vault);
+          if (settingsPlan.schemaCorrupt) {
+            database = { ...database, healthy: false, blocker: "DATABASE_CORRUPT" };
+            pushUnique(blockers, "DATABASE_CORRUPT");
+          } else if (settingsPlan.danglingCount > 0) {
+            pushUnique(issues, "DANGLING_SECRET_REFERENCES");
+            pushUnique(affectedRelativePaths, databaseRelativePath);
+            for (const category of settingsPlan.categories) {
+              categories.add(category);
+            }
+          }
+        }
+
+        mcpPlan = scanMcpUnreadableSecrets(readOnlyDb, mcpKeyStore);
+        if (mcpPlan.schemaCorrupt) {
+          database = { ...database, healthy: false, blocker: "DATABASE_CORRUPT" };
+          pushUnique(blockers, "DATABASE_CORRUPT");
+        } else if (mcpPlan.blocker !== null) {
+          pushUnique(blockers, mcpPlan.blocker);
+        } else if (mcpPlan.brokenCount > 0) {
+          pushUnique(issues, "MCP_SECRETS_UNREADABLE");
+          pushUnique(affectedRelativePaths, databaseRelativePath);
+          categories.add("mcp_secrets");
+        }
+
+        if (agentSecrets.blocker === null) {
+          agentProfilesPlan = scanAgentProfilesDanglingReferences(
+            readOnlyDb,
+            agentSecrets,
+          );
+          if (agentProfilesPlan.schemaCorrupt) {
+            database = { ...database, healthy: false, blocker: "DATABASE_CORRUPT" };
+            pushUnique(blockers, "DATABASE_CORRUPT");
+          } else if (agentProfilesPlan.danglingCount > 0) {
+            pushUnique(issues, "AGENT_SECRETS_UNREADABLE");
+            pushUnique(affectedRelativePaths, databaseRelativePath);
+            categories.add("agent_provider_keys");
+          }
+        }
+      } catch {
+        database = { ...database, healthy: false, blocker: "DATABASE_CORRUPT" };
+        pushUnique(blockers, "DATABASE_CORRUPT");
+      } finally {
+        if (readOnlyDb !== null) {
+          readOnlyDb.close();
+        }
+      }
+    }
+  }
+
+  const totalDanglingCount =
+    settingsPlan.danglingCount +
+    mcpPlan.brokenCount +
+    agentProfilesPlan.danglingCount;
+  const detected = issues.length > 0;
+  const canRepair = detected && blockers.length === 0;
+  const credentialCategoriesToReenter = Array.from(categories).sort();
+
+  const diagnostic: CrossDeviceMigrationDiagnostic = {
+    detected,
+    canRepair,
+    summaryCode: resolveSummaryCode(detected, blockers),
+    issues,
+    blockers,
+    affectedRelativePaths,
+    danglingReferenceCount: totalDanglingCount,
+    credentialCategoriesToReenter,
+    databaseHealthy: database.healthy,
+    databaseSchemaVersion: database.schemaVersion,
+    vaultPresent: vault.present,
+    vaultReadable: vault.readable,
+  };
+
+  return {
+    activeRoot,
+    databasePath,
+    databaseRelativePath,
+    vaultPath,
+    agentSecretsPath,
+    layoutStatePath,
+    authorityStatePath,
+    layout,
+    authority,
+    vault,
+    agentSecrets,
+    database,
+    settingsPlan,
+    mcpPlan,
+    agentProfilesPlan,
+    diagnostic,
+  };
+}
+
+/**
+ * 只读诊断当前数据目录是否存在跨机目录直搬引发的启动与凭据故障
+ *（`rootIdentity` 不匹配、不可解密 `vault.enc` / `agent-secrets.json` / MCP 加密凭据及悬空引用）。
+ * 本函数严格只读，绝不修改任何文件、日志或数据库记录。
  *
  * @param options - 活跃目录与可选密钥存储配置
  * @returns 结构化脱敏诊断报告
@@ -1054,15 +903,15 @@ export function diagnoseCrossDeviceMigration(
 }
 
 /**
- * 执行用户显式触发的跨机目录直搬受控自愈（安全、可逆、零业务数据丢失）：
- * 1. 先检查活跃客户端锁、数据库完整性（`integrity_check` + `foreign_key_check`）与 schema 版本上限；
- * 2. 若 `secrets/vault.enc` 无法解密，先原子改名备份为 `vault.enc.unreadable-<timestamp>.bak`，再初始化空白本机凭据库；
- * 3. 在 SQLite 单个事务内精准清理 `settings` 表中的悬空凭据引用，严格保留全部业务数据；
- * 4. 复核数据库完整性通过后，将 `.layout-state.json` 与 `.authority-state.json` 的 `rootIdentity` 合法重绑定至当前目录。
+ * 执行用户显式触发的跨机目录直搬受控自愈（全原子、可逆、零业务数据丢失）：
+ * 1. 先检查活跃客户端锁、数据库完整性（`integrity_check` + `foreign_key_check`）、schema 版本上限、钥匙串可用性与 vault 版本护栏；
+ * 2. 在 SQLite 单个未提交事务内执行 settings、MCP 凭据（含摘要重算）与 Agent Provider 引用清理并复核完整性；
+ * 3. 在 SQLite 事务 `COMMIT` 之前完成不可解 `vault.enc` / `agent-secrets.json` 的 `.bak` 原子备份重建与 `.layout-state.json` / `.authority-state.json` 重绑定；
+ * 4. 全部落盘通过后再 `COMMIT` SQLite 事务；任一步失败立即 `ROLLBACK` SQLite 并按逆序将所有磁盘文件还原至修复前逐字节原状。
  *
  * @param options - 活跃目录、可选密钥存储与时间戳参数
  * @returns 脱敏修复结果摘要与修复后复诊状态
- * @throws {Error} 内部预期故障均收敛为结构化返回对象；仅在维护锁严重异常时可能抛出
+ * @throws {Error} 预期故障均收敛为结构化返回对象
  */
 export function repairCrossDeviceMigration(
   options: RepairCrossDeviceMigrationOptions,
@@ -1075,22 +924,12 @@ export function repairCrossDeviceMigration(
   const preCheck = runInternalInspection(options);
   if (preCheck.diagnostic.blockers.length > 0) {
     const primaryBlocker = preCheck.diagnostic.blockers[0];
-    return {
-      success: false,
-      repaired: false,
-      needsRestart: false,
-      clearedReferenceCount: 0,
-      vaultBackedUp: false,
-      vaultBackupFileName: null,
-      reboundLayoutState: false,
-      reboundAuthorityState: false,
-      resolvedIssues: [],
-      credentialCategoriesToReenter:
-        preCheck.diagnostic.credentialCategoriesToReenter,
-      diagnosticAfter: preCheck.diagnostic,
-      errorCode: primaryBlocker,
-      error: describeBlocker(primaryBlocker),
-    };
+    return buildBlockedRepairResult(
+      primaryBlocker,
+      describeBlocker(primaryBlocker),
+      preCheck.diagnostic.credentialCategoriesToReenter,
+      preCheck.diagnostic,
+    );
   }
 
   if (!preCheck.diagnostic.detected) {
@@ -1099,8 +938,12 @@ export function repairCrossDeviceMigration(
       repaired: false,
       needsRestart: false,
       clearedReferenceCount: 0,
+      clearedMcpSecretCount: 0,
+      clearedAgentSecretCount: 0,
       vaultBackedUp: false,
       vaultBackupFileName: null,
+      agentSecretsBackedUp: false,
+      agentSecretsBackupFileName: null,
       reboundLayoutState: false,
       reboundAuthorityState: false,
       resolvedIssues: [],
@@ -1118,69 +961,42 @@ export function repairCrossDeviceMigration(
     });
   } catch (error) {
     if (error instanceof StorageMaintenanceBusyError) {
-      return {
-        success: false,
-        repaired: false,
-        needsRestart: false,
-        clearedReferenceCount: 0,
-        vaultBackedUp: false,
-        vaultBackupFileName: null,
-        reboundLayoutState: false,
-        reboundAuthorityState: false,
-        resolvedIssues: [],
-        credentialCategoriesToReenter:
-          preCheck.diagnostic.credentialCategoriesToReenter,
-        diagnosticAfter: preCheck.diagnostic,
-        errorCode: "DATABASE_IN_USE",
-        error: describeBlocker("DATABASE_IN_USE"),
-      };
+      return buildBlockedRepairResult(
+        "DATABASE_IN_USE",
+        describeBlocker("DATABASE_IN_USE"),
+        preCheck.diagnostic.credentialCategoriesToReenter,
+        preCheck.diagnostic,
+      );
     }
-    throw error;
+    return buildBlockedRepairResult(
+      "REPAIR_FAILED",
+      "Failed to acquire storage maintenance lock for cross-device repair",
+      preCheck.diagnostic.credentialCategoriesToReenter,
+      preCheck.diagnostic,
+    );
   }
 
   let vaultBackupFullPath: string | null = null;
   let vaultBackupFileName: string | null = null;
   let createdFreshVault = false;
+  let agentBackupFullPath: string | null = null;
+  let agentBackupFileName: string | null = null;
+  let createdFreshAgentSecrets = false;
+  let layoutSnapshot: FileBytesSnapshot | null = null;
+  let authoritySnapshot: FileBytesSnapshot | null = null;
+  let wroteLayoutState = false;
+  let wroteAuthorityState = false;
 
   try {
-    const leases = inspectDatabaseClientLeases(preCheck.databasePath);
-    if (leases.livePids.length > 0 || leases.unknownEntries.length > 0) {
-      return {
-        success: false,
-        repaired: false,
-        needsRestart: false,
-        clearedReferenceCount: 0,
-        vaultBackedUp: false,
-        vaultBackupFileName: null,
-        reboundLayoutState: false,
-        reboundAuthorityState: false,
-        resolvedIssues: [],
-        credentialCategoriesToReenter:
-          preCheck.diagnostic.credentialCategoriesToReenter,
-        errorCode: "DATABASE_IN_USE",
-        error: describeBlocker("DATABASE_IN_USE"),
-      };
-    }
-
     const inspection = runInternalInspection(options);
     if (inspection.diagnostic.blockers.length > 0) {
       const primaryBlocker = inspection.diagnostic.blockers[0];
-      return {
-        success: false,
-        repaired: false,
-        needsRestart: false,
-        clearedReferenceCount: 0,
-        vaultBackedUp: false,
-        vaultBackupFileName: null,
-        reboundLayoutState: false,
-        reboundAuthorityState: false,
-        resolvedIssues: [],
-        credentialCategoriesToReenter:
-          inspection.diagnostic.credentialCategoriesToReenter,
-        diagnosticAfter: inspection.diagnostic,
-        errorCode: primaryBlocker,
-        error: describeBlocker(primaryBlocker),
-      };
+      return buildBlockedRepairResult(
+        primaryBlocker,
+        describeBlocker(primaryBlocker),
+        inspection.diagnostic.credentialCategoriesToReenter,
+        inspection.diagnostic,
+      );
     }
 
     if (!inspection.diagnostic.detected) {
@@ -1189,8 +1005,12 @@ export function repairCrossDeviceMigration(
         repaired: false,
         needsRestart: false,
         clearedReferenceCount: 0,
+        clearedMcpSecretCount: 0,
+        clearedAgentSecretCount: 0,
         vaultBackedUp: false,
         vaultBackupFileName: null,
+        agentSecretsBackedUp: false,
+        agentSecretsBackupFileName: null,
         reboundLayoutState: false,
         reboundAuthorityState: false,
         resolvedIssues: [],
@@ -1200,96 +1020,157 @@ export function repairCrossDeviceMigration(
       };
     }
 
+    layoutSnapshot = captureFileBytesSnapshot(inspection.layoutStatePath);
+    authoritySnapshot = captureFileBytesSnapshot(inspection.authorityStatePath);
+
     const resolvedIssues: CrossDeviceMigrationIssueCode[] = [];
+    let clearedSettingsCount = 0;
+    let clearedMcpSecretCount = 0;
+    let clearedAgentSecretCount = 0;
     let vaultBackedUp = false;
-    let clearedReferenceCount = 0;
+    let agentSecretsBackedUp = false;
     let reboundLayoutState = false;
     let reboundAuthorityState = false;
 
-    // 步骤 1：若旧 secrets/vault.enc 无法解密，先原子改名保留 .bak 证据，再初始化空白本机凭据库。
-    if (inspection.vault.present && !inspection.vault.readable) {
-      const backupTarget = allocateVaultBackupPath(
-        path.dirname(inspection.vaultPath),
-        now,
-      );
-      fs.renameSync(inspection.vaultPath, backupTarget.fullPath);
-      vaultBackupFullPath = backupTarget.fullPath;
-      vaultBackupFileName = backupTarget.fileName;
-      vaultBackedUp = true;
-
-      writeEmptyLocalSettingsVault(activeRoot, inspection.vaultPath);
-      createdFreshVault = true;
-      pushUnique(resolvedIssues, "VAULT_UNREADABLE");
-    }
-
-    // 步骤 2：在 SQLite 单事务内精准清理悬空凭据引用，严格保留业务数据，并复核 integrity_check + foreign_key_check。
-    if (inspection.danglingPlan.danglingCount > 0) {
-      const database = new DatabaseAdapter(inspection.databasePath);
-      try {
-        database.pragma("foreign_keys = ON");
-        const settingsDb = new SettingsDB(database);
-        database.transaction(() => {
-          if (inspection.danglingPlan.flatKeysToDelete.length > 0) {
-            settingsDb.deleteKeys(inspection.danglingPlan.flatKeysToDelete);
+    // 在单个 SQLite 事务提交之前完成全部磁盘文件备份/写入与标记重绑定，
+    // 确保任何一步失败时 SQLite 自动 ROLLBACK 且所有磁盘文件逆序 100% 逐字节还原。
+    const database = new DatabaseAdapter(inspection.databasePath);
+    try {
+      database.pragma("foreign_keys = ON");
+      const settingsDb = new SettingsDB(database);
+      const executeAtomicRepair = database.transaction(() => {
+        if (inspection.settingsPlan.danglingCount > 0) {
+          if (inspection.settingsPlan.flatKeysToDelete.length > 0) {
+            settingsDb.deleteKeys(inspection.settingsPlan.flatKeysToDelete);
           }
-          if (Object.keys(inspection.danglingPlan.updatedSettings).length > 0) {
-            settingsDb.set(inspection.danglingPlan.updatedSettings);
+          if (Object.keys(inspection.settingsPlan.updatedSettings).length > 0) {
+            settingsDb.set(inspection.settingsPlan.updatedSettings);
           }
-        })();
+          clearedSettingsCount = inspection.settingsPlan.danglingCount;
+          pushUnique(resolvedIssues, "DANGLING_SECRET_REFERENCES");
+        }
+
+        if (inspection.mcpPlan.brokenCount > 0) {
+          clearedMcpSecretCount = applyMcpSecretCleanupInTransaction(
+            database,
+            activeRoot,
+            inspection.mcpPlan,
+          );
+          pushUnique(resolvedIssues, "MCP_SECRETS_UNREADABLE");
+        }
+
+        if (inspection.agentProfilesPlan.danglingCount > 0) {
+          const clearProfileSecretStmt = database.prepare(
+            "UPDATE agent_provider_profiles SET secret_ref = NULL WHERE id = ?",
+          );
+          for (const profileId of inspection.agentProfilesPlan.profileIdsToClear) {
+            clearProfileSecretStmt.run(profileId);
+          }
+          clearedAgentSecretCount = inspection.agentProfilesPlan.danglingCount;
+          pushUnique(resolvedIssues, "AGENT_SECRETS_UNREADABLE");
+        }
 
         if (!verifySqliteIntegrityAndForeignKeys(database)) {
           throw new Error(
-            "Database integrity verification failed after cleaning dangling secret references",
+            "Database integrity verification failed before committing cross-device repair",
           );
         }
-        clearedReferenceCount = inspection.danglingPlan.danglingCount;
-        pushUnique(resolvedIssues, "DANGLING_SECRET_REFERENCES");
-      } finally {
-        database.close();
-      }
-    } else {
-      // 未修改数据库时仍强制复核 integrity_check 与 foreign_key_check，通过后才允许重绑定 rootIdentity。
-      const verifiedDatabase = inspectDatabaseHealth(inspection.databasePath);
-      if (!verifiedDatabase.healthy) {
-        throw new Error(
-          "Database integrity verification failed before rebinding rootIdentity",
-        );
-      }
-    }
 
-    // 步骤 3：仅在数据库完整性校验通过后，将 .layout-state.json 与 .authority-state.json 合法重绑定至当前目录。
-    if (inspection.layout.present && !inspection.layout.rootIdentityMatches) {
-      writeRuntimeLayoutState(activeRoot, {
-        layoutEpoch: inspection.layout.layoutEpoch ?? CURRENT_LAYOUT_EPOCH,
-        lastVerifiedOperation: operationId,
-        now,
-      });
-      reboundLayoutState = true;
-      pushUnique(resolvedIssues, "LAYOUT_ROOT_IDENTITY_MISMATCH");
-    }
+        // 文件阶段 1：不可解密的 secrets/vault.enc 原子备份为 .bak 并重建空白本机 v2 凭据库。
+        if (inspection.vault.present && !inspection.vault.readable) {
+          if (options.injectFailure) {
+            options.injectFailure("vault-backup");
+          }
+          const backupTarget = allocateUnreadableBackupPath(
+            path.dirname(inspection.vaultPath),
+            "vault.enc",
+            now,
+          );
+          fs.renameSync(inspection.vaultPath, backupTarget.fullPath);
+          vaultBackupFullPath = backupTarget.fullPath;
+          vaultBackupFileName = backupTarget.fileName;
+          vaultBackedUp = true;
 
-    if (
-      inspection.authority.present &&
-      !inspection.authority.rootIdentityMatches &&
-      inspection.authority.consistencyId !== null
-    ) {
-      writeCanonicalStorageAuthority(activeRoot, {
-        consistencyId: inspection.authority.consistencyId,
-        operationId,
-        now,
+          writeEmptyLocalSettingsVault(activeRoot, inspection.vaultPath);
+          createdFreshVault = true;
+          pushUnique(resolvedIssues, "VAULT_UNREADABLE");
+        }
+
+        // 文件阶段 2：不可解密的 agent-secrets.json 原子备份为 .bak 并重建空白本机 v1 凭据文件。
+        if (inspection.agentSecrets.present && !inspection.agentSecrets.readable) {
+          if (options.injectFailure) {
+            options.injectFailure("agent-secrets-backup");
+          }
+          const backupTarget = allocateUnreadableBackupPath(
+            path.dirname(inspection.agentSecretsPath),
+            RELATIVE_AGENT_SECRETS_PATH,
+            now,
+          );
+          fs.renameSync(inspection.agentSecretsPath, backupTarget.fullPath);
+          agentBackupFullPath = backupTarget.fullPath;
+          agentBackupFileName = backupTarget.fileName;
+          agentSecretsBackedUp = true;
+
+          writeEmptyLocalAgentSecrets(inspection.agentSecretsPath);
+          createdFreshAgentSecrets = true;
+          pushUnique(resolvedIssues, "AGENT_SECRETS_UNREADABLE");
+        }
+
+        // 文件阶段 3：重绑定 .layout-state.json。
+        if (inspection.layout.present && !inspection.layout.rootIdentityMatches) {
+          if (options.injectFailure) {
+            options.injectFailure("layout-rebind");
+          }
+          writeRuntimeLayoutState(activeRoot, {
+            layoutEpoch: inspection.layout.layoutEpoch ?? CURRENT_LAYOUT_EPOCH,
+            lastVerifiedOperation: operationId,
+            now,
+          });
+          wroteLayoutState = true;
+          reboundLayoutState = true;
+          pushUnique(resolvedIssues, "LAYOUT_ROOT_IDENTITY_MISMATCH");
+        }
+
+        // 文件阶段 4：重绑定 .authority-state.json。
+        if (
+          inspection.authority.present &&
+          !inspection.authority.rootIdentityMatches &&
+          inspection.authority.consistencyId !== null
+        ) {
+          if (options.injectFailure) {
+            options.injectFailure("authority-rebind");
+          }
+          writeCanonicalStorageAuthority(activeRoot, {
+            consistencyId: inspection.authority.consistencyId,
+            operationId,
+            now,
+          });
+          wroteAuthorityState = true;
+          reboundAuthorityState = true;
+          pushUnique(resolvedIssues, "AUTHORITY_ROOT_IDENTITY_MISMATCH");
+        }
       });
-      reboundAuthorityState = true;
-      pushUnique(resolvedIssues, "AUTHORITY_ROOT_IDENTITY_MISMATCH");
+
+      executeAtomicRepair();
+    } finally {
+      database.close();
     }
 
     const diagnosticAfter = runInternalInspection(options).diagnostic;
+    const clearedReferenceCount =
+      clearedSettingsCount + clearedMcpSecretCount + clearedAgentSecretCount;
+
     return {
       success: true,
       repaired: true,
       needsRestart: true,
       clearedReferenceCount,
+      clearedMcpSecretCount,
+      clearedAgentSecretCount,
       vaultBackedUp,
       vaultBackupFileName,
+      agentSecretsBackedUp,
+      agentSecretsBackupFileName: agentBackupFileName,
       reboundLayoutState,
       reboundAuthorityState,
       resolvedIssues,
@@ -1297,8 +1178,32 @@ export function repairCrossDeviceMigration(
         inspection.diagnostic.credentialCategoriesToReenter,
       diagnosticAfter,
     };
-  } catch (error) {
-    // 若数据库事务或后续步骤失败，自动将已改名备份的旧 vault.enc 还原，保持可逆。
+  } catch {
+    // 逆序还原全部已改动的磁盘文件，确保与 SQLite ROLLBACK 保持严格一致。
+    if (wroteAuthorityState && authoritySnapshot !== null) {
+      try {
+        restoreFileBytesSnapshot(authoritySnapshot);
+      } catch {
+        // 尽力还原其余文件，不中断回滚链。
+      }
+    }
+    if (wroteLayoutState && layoutSnapshot !== null) {
+      try {
+        restoreFileBytesSnapshot(layoutSnapshot);
+      } catch {
+        // 尽力还原其余文件，不中断回滚链。
+      }
+    }
+    if (agentBackupFullPath !== null && fs.existsSync(agentBackupFullPath)) {
+      try {
+        if (createdFreshAgentSecrets) {
+          fs.rmSync(preCheck.agentSecretsPath, { force: true });
+        }
+        fs.renameSync(agentBackupFullPath, preCheck.agentSecretsPath);
+      } catch {
+        // 尽力还原其余文件，不中断回滚链。
+      }
+    }
     if (vaultBackupFullPath !== null && fs.existsSync(vaultBackupFullPath)) {
       try {
         if (createdFreshVault) {
@@ -1306,30 +1211,16 @@ export function repairCrossDeviceMigration(
         }
         fs.renameSync(vaultBackupFullPath, preCheck.vaultPath);
       } catch {
-        // 保留原始异常，不掩盖根因。
+        // 尽力还原其余文件，不中断回滚链。
       }
     }
 
-    let message = "Cross-device migration repair failed";
-    if (error instanceof Error && error.message.length > 0) {
-      message = error.message;
-    }
-
-    return {
-      success: false,
-      repaired: false,
-      needsRestart: false,
-      clearedReferenceCount: 0,
-      vaultBackedUp: false,
-      vaultBackupFileName: null,
-      reboundLayoutState: false,
-      reboundAuthorityState: false,
-      resolvedIssues: [],
-      credentialCategoriesToReenter:
-        preCheck.diagnostic.credentialCategoriesToReenter,
-      errorCode: "REPAIR_FAILED",
-      error: message,
-    };
+    return buildBlockedRepairResult(
+      "REPAIR_FAILED",
+      "Cross-device migration repair failed and all changes were rolled back",
+      preCheck.diagnostic.credentialCategoriesToReenter,
+      runInternalInspection(options).diagnostic,
+    );
   } finally {
     maintenance.release();
   }

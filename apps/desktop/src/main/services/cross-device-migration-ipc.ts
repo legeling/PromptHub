@@ -1,4 +1,5 @@
 import type { DeviceMasterKeyStore } from "@prompthub/core/device-keyring";
+import type { McpMasterKeyStore } from "@prompthub/core/mcp-credentials";
 import type { LegacySettingsEncryption } from "@prompthub/core/migrations/settings-sqlite-v1";
 import { PromptWorkspaceRecoveryRequired } from "@prompthub/core/migrations/prompt-workspace-v2";
 import { IPC_CHANNELS } from "@prompthub/shared/constants/ipc-channels";
@@ -15,6 +16,18 @@ import {
   repairDesktopCrossDeviceMigration,
 } from "./cross-device-migration-service";
 import { registerPromptWorkspaceRecoveryIPC } from "./prompt-workspace-recovery";
+
+const UNAUTHORIZED_WINDOW_ERROR_MESSAGE =
+  "Cross-device migration action is not available to this window";
+const SAFE_DIAGNOSE_ERROR_MESSAGE = "Cross-device migration diagnosis failed";
+const SAFE_REPAIR_ERROR_MESSAGE = "Cross-device migration repair failed";
+
+class CrossDeviceMigrationAuthorizationError extends Error {
+  public constructor() {
+    super(UNAUTHORIZED_WINDOW_ERROR_MESSAGE);
+    this.name = "CrossDeviceMigrationAuthorizationError";
+  }
+}
 
 /** 跨机目录直搬 IPC 处理器注册选项。 */
 export interface RegisterCrossDeviceMigrationIpcOptions {
@@ -34,9 +47,11 @@ export interface RegisterCrossDeviceMigrationIpcOptions {
   onDatabaseReopened?: (database: Database) => void;
   /** 触发应用重启。 */
   restart: () => void;
-  /** 可选主密钥存储覆写（供隔离单测使用）。 */
+  /** 可选设置主密钥存储覆写（供隔离单测使用）。 */
   masterKeyStore?: DeviceMasterKeyStore;
-  /** 可选旧版 v1 `vault.enc` 解密器覆写（供隔离单测使用）。 */
+  /** 可选 MCP 主密钥存储覆写（供隔离单测使用）。 */
+  mcpMasterKeyStore?: McpMasterKeyStore;
+  /** 可选旧版 v1 `vault.enc` 与 `agent-secrets.json` 解密器覆写（供隔离单测使用）。 */
   legacyEncryption?: LegacySettingsEncryption;
 }
 
@@ -66,8 +81,10 @@ export interface StartupFailureRecoveryFallbackOptions {
   quit: () => void;
   /** 记录启动事件。 */
   logEvent: (entry: { event: string; [key: string]: unknown }) => void;
-  /** 可选主密钥存储覆写（供单测使用）。 */
+  /** 可选设置主密钥存储覆写（供单测使用）。 */
   masterKeyStore?: DeviceMasterKeyStore;
+  /** 可选 MCP 主密钥存储覆写（供单测使用）。 */
+  mcpMasterKeyStore?: McpMasterKeyStore;
   /** 可选旧版 v1 解密器覆写（供单测使用）。 */
   legacyEncryption?: LegacySettingsEncryption;
 }
@@ -83,7 +100,7 @@ export type StartupFailureFallbackOutcome =
  *
  * @param event - Electron IPC 调用事件
  * @param windowId - 获取主窗口 `webContents.id` 的回调
- * @throws {Error} 当发送者不匹配主窗口或非主 frame 时抛出拒绝异常
+ * @throws {CrossDeviceMigrationAuthorizationError} 当发送者不匹配主窗口或非主 frame 时抛出拒绝异常
  */
 function assertAuthorizedMainFrame(
   event: IpcMainInvokeEvent,
@@ -95,29 +112,28 @@ function assertAuthorizedMainFrame(
     event.sender.id !== expectedWindowId ||
     event.senderFrame !== event.sender.mainFrame
   ) {
-    throw new Error("Cross-device migration action is not available to this window");
+    throw new CrossDeviceMigrationAuthorizationError();
   }
 }
 
 /**
- * 提取简短可读错误文本，避免向渲染层透传原始堆栈或敏感数据。
+ * 将 IPC 异常映射为固定安全错误摘要，严禁向渲染层透传原始异常消息、SQL 语句或本机绝对路径。
  *
  * @param error - 捕获到的异常
- * @param fallback - 兜底错误消息
- * @returns 可读错误文本
+ * @param fallback - 固定安全兜底文案
+ * @returns 固定安全错误文案
  * @throws {Error} 本函数不主动抛出异常
  */
-function toSafeErrorMessage(error: unknown, fallback: string): string {
-  if (error instanceof Error && error.message.length > 0) {
-    return error.message;
+function toFixedSafeIpcErrorMessage(error: unknown, fallback: string): string {
+  if (error instanceof CrossDeviceMigrationAuthorizationError) {
+    return UNAUTHORIZED_WINDOW_ERROR_MESSAGE;
   }
   return fallback;
 }
 
 /**
  * 幂等注册跨机目录直搬只读诊断、受控自愈与重启 IPC 处理器。
- * 正常启动模式（应对渲染层 `StartupErrorPage` 命中不可解 `vault.enc` 或悬空引用）
- * 与主进程早期恢复模式（应对 `rootIdentity` 不匹配）共享同一套契约。
+ * 正常启动模式与主进程早期恢复模式共享同一套契约，所有异常严格收敛为固定安全摘要。
  *
  * @param options - 路径、窗口授权与数据库生命周期回调
  * @throws {Error} 本函数不主动抛出异常
@@ -137,16 +153,14 @@ export function registerCrossDeviceMigrationIPC(
         const diagnostic = diagnoseDesktopCrossDeviceMigration({
           activeRoot: options.getRootPath(),
           masterKeyStore: options.masterKeyStore,
+          mcpMasterKeyStore: options.mcpMasterKeyStore,
           legacyEncryption: options.legacyEncryption,
         });
         return { success: true, diagnostic };
       } catch (error) {
         return {
           success: false,
-          error: toSafeErrorMessage(
-            error,
-            "Cross-device migration diagnosis failed",
-          ),
+          error: toFixedSafeIpcErrorMessage(error, SAFE_DIAGNOSE_ERROR_MESSAGE),
         };
       }
     },
@@ -165,6 +179,7 @@ export function registerCrossDeviceMigrationIPC(
           reopenActiveDatabase: options.reopenDatabase,
           onDatabaseReopened: options.onDatabaseReopened,
           masterKeyStore: options.masterKeyStore,
+          mcpMasterKeyStore: options.mcpMasterKeyStore,
           legacyEncryption: options.legacyEncryption,
         });
       } catch (error) {
@@ -173,17 +188,18 @@ export function registerCrossDeviceMigrationIPC(
           repaired: false,
           needsRestart: false,
           clearedReferenceCount: 0,
+          clearedMcpSecretCount: 0,
+          clearedAgentSecretCount: 0,
           vaultBackedUp: false,
           vaultBackupFileName: null,
+          agentSecretsBackedUp: false,
+          agentSecretsBackupFileName: null,
           reboundLayoutState: false,
           reboundAuthorityState: false,
           resolvedIssues: [],
           credentialCategoriesToReenter: [],
           errorCode: "REPAIR_FAILED",
-          error: toSafeErrorMessage(
-            error,
-            "Cross-device migration repair failed",
-          ),
+          error: toFixedSafeIpcErrorMessage(error, SAFE_REPAIR_ERROR_MESSAGE),
         };
       }
     },
@@ -191,6 +207,9 @@ export function registerCrossDeviceMigrationIPC(
 
   ipcMain.handle(IPC_CHANNELS.CROSS_DEVICE_MIGRATION_RESTART, (event) => {
     assertAuthorizedMainFrame(event, options.windowId);
+    appendCrossDeviceMigrationLog(options.getRootPath(), {
+      event: "startup:cross_device_migration_restart",
+    });
     options.restart();
   });
 }
@@ -198,7 +217,7 @@ export function registerCrossDeviceMigrationIPC(
 /**
  * 统一处理主进程 `app.whenReady()` 捕获到的启动失败：
  * 1. 若为 `PromptWorkspaceRecoveryRequired`，切入 Prompt 工作区冲突恢复界面；
- * 2. 否则执行只读跨机目录直搬诊断，仅当确诊 `canRepair === true`（且无坏库/未来版本阻塞）时，
+ * 2. 否则执行只读跨机目录直搬诊断，仅当确诊 `canRepair === true`（且无坏库/未来版本/钥匙串不可用等阻塞）时，
  *    保持零文件修改进入受控恢复窗口等待用户显式确认；
  * 3. 其他真正致命或坏库错误严格返回 `"fatal"`，维持原有 fail-closed 错误弹窗退出行为。
  *
@@ -231,6 +250,7 @@ export async function handleStartupFailureWithRecoveryFallback(
   const diagnostic = diagnoseDesktopCrossDeviceMigration({
     activeRoot: options.activeRoot,
     masterKeyStore: options.masterKeyStore,
+    mcpMasterKeyStore: options.mcpMasterKeyStore,
     legacyEncryption: options.legacyEncryption,
   });
 
@@ -280,8 +300,10 @@ export interface StartupRecoveryControllerOptions {
   quit: () => void;
   /** 记录主进程启动日志事件。 */
   logEvent: (entry: { event: string; [key: string]: unknown }) => void;
-  /** 可选主密钥存储覆写（供隔离单测使用）。 */
+  /** 可选设置主密钥存储覆写（供隔离单测使用）。 */
   masterKeyStore?: DeviceMasterKeyStore;
+  /** 可选 MCP 主密钥存储覆写（供隔离单测使用）。 */
+  mcpMasterKeyStore?: McpMasterKeyStore;
   /** 可选旧版 v1 解密器覆写（供隔离单测使用）。 */
   legacyEncryption?: LegacySettingsEncryption;
 }
@@ -319,6 +341,7 @@ export function createStartupRecoveryController(
         onDatabaseReopened: options.onDatabaseReopened,
         restart: options.restart,
         masterKeyStore: options.masterKeyStore,
+        mcpMasterKeyStore: options.mcpMasterKeyStore,
         legacyEncryption: options.legacyEncryption,
       });
     },
@@ -342,6 +365,7 @@ export function createStartupRecoveryController(
         quit: options.quit,
         logEvent: options.logEvent,
         masterKeyStore: options.masterKeyStore,
+        mcpMasterKeyStore: options.mcpMasterKeyStore,
         legacyEncryption: options.legacyEncryption,
       }),
   };

@@ -4,15 +4,19 @@ import os from "node:os";
 import path from "node:path";
 
 import {
+  AgentProviderProfileDB,
   closeDatabase,
   CURRENT_DATABASE_SCHEMA_VERSION,
   DatabaseAdapter,
   initDatabase,
+  McpDB,
   PromptDB,
 } from "@prompthub/db";
 import { acquireDatabaseClientLease } from "@prompthub/db/database-client-lock";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { AgentProviderProfileService } from "../src/agent-management/agent-provider-profile-service";
+import { createAgentSecretStore } from "../src/agent-management/agent-secret-store";
 import {
   readCanonicalStorageAuthority,
   writeCanonicalStorageAuthority,
@@ -22,7 +26,14 @@ import {
   repairCrossDeviceMigration,
 } from "../src/cross-device-migration";
 import type { DeviceMasterKeyStore } from "../src/device-keyring";
+import { encryptMcpSecret } from "../src/mcp-credentials";
 import {
+  computeMcpSemanticDigest,
+  extractMcpSecrets,
+} from "../src/mcp-resource-schema";
+import { readMcpSqliteLibrary } from "../src/mcp-storage";
+import {
+  LEGACY_LAYOUT_EPOCH,
   resolveRuntimeStorageContext,
   writeRuntimeLayoutState,
 } from "../src/runtime-storage-context";
@@ -647,7 +658,7 @@ describe("cross-device directory migration diagnosis and repair (BACKLOG-20 Slic
     expect(symlinkDiagnostic.canRepair).toBe(false);
     expect(symlinkDiagnostic.blockers).toContain("UNSAFE_STORAGE_PATH");
 
-    // 4. 活跃客户端锁护栏：另一进程占用数据库时拒绝修复
+    // 4. 活跃客户端锁护栏：诊断即返回 DATABASE_IN_USE 且修复拒绝执行
     const busyFixture = createSourceMachineFixture(roots, {
       withAuthority: false,
       withSecrets: true,
@@ -657,6 +668,13 @@ describe("cross-device directory migration diagnosis and repair (BACKLOG-20 Slic
     const busyDbPath = path.join(busyTarget, "data", "prompthub.db");
     const lease = acquireDatabaseClientLease(busyDbPath);
     try {
+      const busyDiagnostic = diagnoseCrossDeviceMigration({
+        activeRoot: busyTarget,
+        masterKeyStore: createMemoryKeyStore(),
+      });
+      expect(busyDiagnostic.canRepair).toBe(false);
+      expect(busyDiagnostic.blockers).toContain("DATABASE_IN_USE");
+
       const busyRepair = repairCrossDeviceMigration({
         activeRoot: busyTarget,
         masterKeyStore: createMemoryKeyStore(),
@@ -667,5 +685,514 @@ describe("cross-device directory migration diagnosis and repair (BACKLOG-20 Slic
     } finally {
       lease.release();
     }
+  });
+
+  it("rolls back SQLite, vault.enc, agent-secrets.json, and both marker files byte-for-byte when final authority rebind fails", async () => {
+    const fixture = createSourceMachineFixture(roots, {
+      withAuthority: true,
+      withSecrets: true,
+    });
+    const sourceEncryption = {
+      isEncryptionAvailable: () => true,
+      encryptString: (value: string) => Buffer.from(`enc-a:${value}`, "utf8"),
+      decryptString: (value: Buffer) => {
+        const text = value.toString("utf8");
+        if (!text.startsWith("enc-a:")) {
+          throw new Error("wrong machine key");
+        }
+        return text.slice("enc-a:".length);
+      },
+    };
+    const agentSecretsStore = createAgentSecretStore({
+      userDataPath: fixture.sourceRoot,
+      encryption: sourceEncryption,
+    });
+    await agentSecretsStore.write("agent-provider:profile-atomic", "secret-atomic-1");
+
+    const dbSource = new DatabaseAdapter(
+      path.join(fixture.sourceRoot, "data", "prompthub.db"),
+    );
+    try {
+      new AgentProviderProfileDB(dbSource).createProfileWithMappings(
+        {
+          platformId: "claude",
+          name: "Atomic Profile",
+          providerKind: "anthropic-compatible",
+          protocol: "messages",
+          endpoint: "https://api.example.invalid",
+          config: {},
+          secretRef: "agent-provider:profile-atomic",
+          source: "manual",
+        },
+        [],
+      );
+    } finally {
+      dbSource.close();
+    }
+
+    const targetRoot = path.join(fixture.parentDir, "machine-b-rollback");
+    copyDirectoryToNewMachine(fixture.sourceRoot, targetRoot);
+
+    const targetEncryption = {
+      isEncryptionAvailable: () => true,
+      decryptString: () => {
+        throw new Error("cannot decrypt on machine B");
+      },
+    };
+
+    const vaultBefore = fs.readFileSync(
+      path.join(targetRoot, "secrets", "vault.enc"),
+    );
+    const agentBefore = fs.readFileSync(
+      path.join(targetRoot, "agent-secrets.json"),
+    );
+    const layoutBefore = fs.readFileSync(
+      path.join(targetRoot, "data", ".layout-state.json"),
+    );
+    const authorityBefore = fs.readFileSync(
+      path.join(targetRoot, "data", ".authority-state.json"),
+    );
+
+    const failed = repairCrossDeviceMigration({
+      activeRoot: targetRoot,
+      masterKeyStore: createMemoryKeyStore(),
+      mcpMasterKeyStore: createMemoryKeyStore(),
+      legacyEncryption: targetEncryption,
+      now: FIXED_TEST_DATE,
+      injectFailure: (stage) => {
+        if (stage === "authority-rebind") {
+          throw new Error("Simulated final authority write failure");
+        }
+      },
+    });
+    expect(failed.success).toBe(false);
+    expect(failed.repaired).toBe(false);
+    expect(failed.errorCode).toBe("REPAIR_FAILED");
+
+    // 全部磁盘文件逐字节还原，且零 .bak 残留
+    expect(fs.readFileSync(path.join(targetRoot, "secrets", "vault.enc"))).toEqual(
+      vaultBefore,
+    );
+    expect(fs.readFileSync(path.join(targetRoot, "agent-secrets.json"))).toEqual(
+      agentBefore,
+    );
+    expect(
+      fs.readFileSync(path.join(targetRoot, "data", ".layout-state.json")),
+    ).toEqual(layoutBefore);
+    expect(
+      fs.readFileSync(path.join(targetRoot, "data", ".authority-state.json")),
+    ).toEqual(authorityBefore);
+    expect(
+      fs
+        .readdirSync(path.join(targetRoot, "secrets"))
+        .filter((name) => name.endsWith(".bak")),
+    ).toEqual([]);
+    expect(
+      fs.readdirSync(targetRoot).filter((name) => name.endsWith(".bak")),
+    ).toEqual([]);
+
+    // SQLite 事务完整 ROLLBACK，settings 与 agent_provider_profiles 引用 100% 保持原样
+    const dbCheck = new DatabaseAdapter(
+      path.join(targetRoot, "data", "prompthub.db"),
+      { readOnly: true },
+    );
+    try {
+      const aiKeyRow = dbCheck.get(
+        "SELECT value FROM settings WHERE key = 'aiApiKey'",
+      ) as { value?: string } | null;
+      expect(aiKeyRow?.value).toContain("secretRef");
+      const profileRow = dbCheck.get(
+        "SELECT secret_ref FROM agent_provider_profiles WHERE name = 'Atomic Profile'",
+      ) as { secret_ref?: string | null } | null;
+      expect(profileRow?.secret_ref).toBe("agent-provider:profile-atomic");
+    } finally {
+      dbCheck.close();
+    }
+  });
+
+  it("blocks repair with ENCRYPTION_UNAVAILABLE or UNSUPPORTED_VAULT_VERSION without touching vault.enc or settings", () => {
+    // 1. 本机钥匙串临时拒绝访问 -> ENCRYPTION_UNAVAILABLE blocker，严禁清空用户设置
+    const lockedFixture = createSourceMachineFixture(roots, {
+      withAuthority: false,
+      withSecrets: true,
+    });
+    const lockedVaultBefore = fs.readFileSync(
+      path.join(lockedFixture.sourceRoot, "secrets", "vault.enc"),
+    );
+    const lockedKeyStore: DeviceMasterKeyStore = {
+      read: () => {
+        throw new Error("Keychain is locked by OS");
+      },
+      write: () => {
+        throw new Error("Keychain is locked by OS");
+      },
+    };
+
+    const lockedDiag = diagnoseCrossDeviceMigration({
+      activeRoot: lockedFixture.sourceRoot,
+      masterKeyStore: lockedKeyStore,
+    });
+    expect(lockedDiag.canRepair).toBe(false);
+    expect(lockedDiag.blockers).toContain("ENCRYPTION_UNAVAILABLE");
+
+    const lockedRepair = repairCrossDeviceMigration({
+      activeRoot: lockedFixture.sourceRoot,
+      masterKeyStore: lockedKeyStore,
+      now: FIXED_TEST_DATE,
+    });
+    expect(lockedRepair.success).toBe(false);
+    expect(lockedRepair.errorCode).toBe("ENCRYPTION_UNAVAILABLE");
+    expect(
+      fs.readFileSync(path.join(lockedFixture.sourceRoot, "secrets", "vault.enc")),
+    ).toEqual(lockedVaultBefore);
+
+    // 2. 更高版本 vault.enc (version: 99) -> UNSUPPORTED_VAULT_VERSION blocker，绝不降级覆盖
+    const futureVaultFixture = createSourceMachineFixture(roots, {
+      withAuthority: false,
+      withSecrets: true,
+    });
+    const futureVaultPath = path.join(
+      futureVaultFixture.sourceRoot,
+      "secrets",
+      "vault.enc",
+    );
+    const futureVaultPayload = Buffer.from(
+      JSON.stringify({
+        kind: "prompthub-device-secret-vault",
+        version: 99,
+        keyId: "settings:future-device",
+        payload: { iv: "AA==", authTag: "AA==", ciphertext: "AA==" },
+      }),
+      "utf8",
+    );
+    fs.writeFileSync(futureVaultPath, futureVaultPayload);
+
+    const futureVaultDiag = diagnoseCrossDeviceMigration({
+      activeRoot: futureVaultFixture.sourceRoot,
+      masterKeyStore: createMemoryKeyStore(),
+    });
+    expect(futureVaultDiag.canRepair).toBe(false);
+    expect(futureVaultDiag.blockers).toContain("UNSUPPORTED_VAULT_VERSION");
+
+    const futureVaultRepair = repairCrossDeviceMigration({
+      activeRoot: futureVaultFixture.sourceRoot,
+      masterKeyStore: createMemoryKeyStore(),
+      now: FIXED_TEST_DATE,
+    });
+    expect(futureVaultRepair.success).toBe(false);
+    expect(futureVaultRepair.errorCode).toBe("UNSUPPORTED_VAULT_VERSION");
+    expect(fs.readFileSync(futureVaultPath)).toEqual(futureVaultPayload);
+  });
+
+  it("repairs MCP SQLite encrypted credentials and Agent agent-secrets.json end-to-end and unblocks Agent credential replace/clear", async () => {
+    const fixture = createSourceMachineFixture(roots, {
+      withAuthority: false,
+      withSecrets: true,
+    });
+    const sourceMcpKeyStore = createMemoryKeyStore();
+    const sourceEncryption = {
+      isEncryptionAvailable: () => true,
+      encryptString: (value: string) => Buffer.from(`src:${value}`, "utf8"),
+      decryptString: (value: Buffer) => {
+        const raw = value.toString("utf8");
+        if (!raw.startsWith("src:")) {
+          throw new Error("cross-machine decrypt fail");
+        }
+        return raw.slice("src:".length);
+      },
+    };
+    const targetEncryption = {
+      isEncryptionAvailable: () => true,
+      encryptString: (value: string) => Buffer.from(`dst:${value}`, "utf8"),
+      decryptString: (value: Buffer) => {
+        const raw = value.toString("utf8");
+        if (!raw.startsWith("dst:")) {
+          throw new Error("cross-machine decrypt fail");
+        }
+        return raw.slice("dst:".length);
+      },
+    };
+
+    // 1. 写入源机 MCP 加密凭据与 Agent Provider 凭据
+    const dbSource = new DatabaseAdapter(
+      path.join(fixture.sourceRoot, "data", "prompthub.db"),
+    );
+    let agentProfileId = "";
+    try {
+      const mcpDb = new McpDB(dbSource);
+      mcpDb.putState({
+        formatVersion: 1,
+        deviceId: "device-source-a",
+        keyId: "mcp:device-source-a",
+        adoptedAt: "2026-12-09T00:00:00.000Z",
+      });
+      const rawMcpServer = {
+        id: "mcp-server-1",
+        name: "github-mcp",
+        displayName: "GitHub MCP",
+        transport: "stdio" as const,
+        command: "npx",
+        args: ["-y", "@modelcontextprotocol/server-github"],
+        env: {
+          GITHUB_PERSONAL_ACCESS_TOKEN: "source-mcp-secret-token",
+        },
+        enabled: true,
+        isFavorite: false,
+        source: { type: "manual" as const },
+        createdAt: 1733700000000,
+        updatedAt: 1733700000000,
+      };
+      const extractedMcp = extractMcpSecrets(rawMcpServer, 1);
+      mcpDb.transaction(() => {
+        mcpDb.putServer({
+          server: extractedMcp.server,
+          currentVersion: 1,
+          maxVersion: 1,
+        });
+        for (const secret of extractedMcp.secrets) {
+          mcpDb.putSecret(
+            encryptMcpSecret(
+              {
+                ref: secret.ref,
+                serverId: "mcp-server-1",
+                keyId: "mcp:device-source-a",
+              },
+              secret.value,
+              sourceMcpKeyStore,
+              true,
+            ),
+          );
+        }
+        mcpDb.putVersion({
+          serverId: "mcp-server-1",
+          version: 1,
+          createdAt: "2026-12-09T00:00:00.000Z",
+          semanticDigest: computeMcpSemanticDigest(
+            extractedMcp.server,
+            extractedMcp.references,
+          ),
+          contentSha256: "c".repeat(64),
+          contentPath: "mcp-server-1/versions/000001.json",
+          secretReferences: extractedMcp.references,
+        });
+      });
+
+      const createdProfile = new AgentProviderProfileDB(
+        dbSource,
+      ).createProfileWithMappings(
+        {
+          platformId: "claude",
+          name: "Cross-Machine Claude",
+          providerKind: "anthropic-compatible",
+          protocol: "messages",
+          endpoint: "https://api.example.invalid",
+          config: {},
+          secretRef: "agent-provider:profile-cross",
+          source: "manual",
+        },
+        [],
+      );
+      agentProfileId = createdProfile.id;
+    } finally {
+      dbSource.close();
+    }
+
+    const sourceAgentSecrets = createAgentSecretStore({
+      userDataPath: fixture.sourceRoot,
+      encryption: sourceEncryption,
+    });
+    await sourceAgentSecrets.write(
+      "agent-provider:profile-cross",
+      "source-agent-api-key",
+    );
+
+    // 2. 复制到新设备目录
+    const targetRoot = path.join(fixture.parentDir, "machine-b-mcp-agent");
+    copyDirectoryToNewMachine(fixture.sourceRoot, targetRoot);
+    const targetSettingsKeys = createMemoryKeyStore();
+    const targetMcpKeys = createMemoryKeyStore();
+    const originalAgentSecretsBytes = fs.readFileSync(
+      path.join(targetRoot, "agent-secrets.json"),
+    );
+
+    // 未修复前：MCP 读取必然因跨机缺主密钥报错；同时验证 AgentProviderProfileService 本身不会因旧密文不可解而死锁
+    const dbCheckDeadlock = new DatabaseAdapter(
+      path.join(targetRoot, "data", "prompthub.db"),
+    );
+    try {
+      expect(() =>
+        readMcpSqliteLibrary(
+          { database: dbCheckDeadlock, masterKeyStore: targetMcpKeys },
+          false,
+        ),
+      ).toThrow();
+    } finally {
+      dbCheckDeadlock.close();
+    }
+
+    // 3. 诊断命中 MCP_SECRETS_UNREADABLE 与 AGENT_SECRETS_UNREADABLE
+    const diagnostic = diagnoseCrossDeviceMigration({
+      activeRoot: targetRoot,
+      masterKeyStore: targetSettingsKeys,
+      mcpMasterKeyStore: targetMcpKeys,
+      legacyEncryption: targetEncryption,
+    });
+    expect(diagnostic.canRepair).toBe(true);
+    expect(diagnostic.issues).toContain("MCP_SECRETS_UNREADABLE");
+    expect(diagnostic.issues).toContain("AGENT_SECRETS_UNREADABLE");
+    expect(diagnostic.credentialCategoriesToReenter).toContain("mcp_secrets");
+    expect(diagnostic.credentialCategoriesToReenter).toContain(
+      "agent_provider_keys",
+    );
+
+    // 4. 一键受控自愈
+    const repaired = repairCrossDeviceMigration({
+      activeRoot: targetRoot,
+      masterKeyStore: targetSettingsKeys,
+      mcpMasterKeyStore: targetMcpKeys,
+      legacyEncryption: targetEncryption,
+      now: FIXED_TEST_DATE,
+    });
+    expect(repaired.success).toBe(true);
+    expect(repaired.repaired).toBe(true);
+    expect(repaired.clearedMcpSecretCount).toBe(1);
+    expect(repaired.clearedAgentSecretCount).toBe(1);
+    expect(repaired.agentSecretsBackedUp).toBe(true);
+    expect(repaired.agentSecretsBackupFileName).toBe(
+      "agent-secrets.json.unreadable-20261209T164500Z.bak",
+    );
+    expect(repaired.diagnosticAfter?.detected).toBe(false);
+    expect(repaired.diagnosticAfter?.summaryCode).toBe("HEALTHY");
+
+    // 原 agent-secrets.json 完整备份在 .bak 文件中
+    expect(
+      fs.readFileSync(
+        path.join(
+          targetRoot,
+          "agent-secrets.json.unreadable-20261209T164500Z.bak",
+        ),
+      ),
+    ).toEqual(originalAgentSecretsBytes);
+
+    // 5. 修复后实证：MCP 实际配置 100% 可读且保留全部非密钥结构；Agent Provider 可直接重填和清除新凭据
+    const dbAfter = new DatabaseAdapter(
+      path.join(targetRoot, "data", "prompthub.db"),
+    );
+    try {
+      const mcpLibrary = readMcpSqliteLibrary(
+        { database: dbAfter, masterKeyStore: targetMcpKeys },
+        false,
+      );
+      expect(mcpLibrary.servers).toHaveLength(1);
+      expect(mcpLibrary.servers[0]?.name).toBe("github-mcp");
+      expect(mcpLibrary.servers[0]?.command).toBe("npx");
+      expect(mcpLibrary.servers[0]?.args).toEqual([
+        "-y",
+        "@modelcontextprotocol/server-github",
+      ]);
+      expect(mcpLibrary.servers[0]?.env).toBeUndefined();
+
+      const profileDb = new AgentProviderProfileDB(dbAfter);
+      const targetAgentSecrets = createAgentSecretStore({
+        userDataPath: targetRoot,
+        encryption: targetEncryption,
+      });
+      const profileService = new AgentProviderProfileService(
+        profileDb,
+        targetAgentSecrets,
+      );
+      const listed = await profileService.list();
+      const targetProfile = listed.find((item) => item.id === agentProfileId);
+      expect(targetProfile?.secretState).toBe("none");
+
+      const replaced = await profileService.update({
+        id: agentProfileId,
+        expectedUpdatedAt: targetProfile!.updatedAt,
+        profile: { name: "Cross-Machine Claude" },
+        secretAction: "replace",
+        secret: "sk-new-machine-agent-key",
+      });
+      expect(replaced.secretState).toBe("available");
+      expect(
+        await targetAgentSecrets.read(`agent-provider:${agentProfileId}`),
+      ).toBe("sk-new-machine-agent-key");
+
+      // 即使底层密文突然不可解密，replace/clear 也绝不因先读旧密文死锁
+      fs.writeFileSync(
+        path.join(targetRoot, "agent-secrets.json"),
+        JSON.stringify({
+          version: 1,
+          secrets: {
+            [`agent-provider:${agentProfileId}`]: Buffer.from(
+              "src:unreadable-old-ciphertext",
+              "utf8",
+            ).toString("base64"),
+          },
+        }),
+        "utf8",
+      );
+      const cleared = await profileService.update({
+        id: agentProfileId,
+        expectedUpdatedAt: replaced.updatedAt,
+        profile: { name: "Cross-Machine Claude" },
+        secretAction: "clear",
+      });
+      expect(cleared.secretState).toBe("none");
+    } finally {
+      dbAfter.close();
+    }
+  });
+
+  it("supports epoch 0 root-level databases and converges broken settings schema into DATABASE_CORRUPT blocker", () => {
+    // 1. epoch 0 根目录数据库（<activeRoot>/prompthub.db）不误报 DATABASE_MISSING
+    const parentDir = fs.mkdtempSync(path.join(os.tmpdir(), "ph-epoch0-"));
+    roots.push(parentDir);
+    const sourceEpoch0 = path.join(parentDir, "legacy-a");
+    const targetEpoch0 = path.join(parentDir, "legacy-b");
+    fs.mkdirSync(sourceEpoch0, { recursive: true });
+    writeRuntimeLayoutState(sourceEpoch0, { layoutEpoch: LEGACY_LAYOUT_EPOCH });
+    initDatabase(path.join(sourceEpoch0, "prompthub.db"));
+    closeDatabase();
+    copyDirectoryToNewMachine(sourceEpoch0, targetEpoch0);
+
+    const epoch0Diag = diagnoseCrossDeviceMigration({
+      activeRoot: targetEpoch0,
+      masterKeyStore: createMemoryKeyStore(),
+    });
+    expect(epoch0Diag.databaseHealthy).toBe(true);
+    expect(epoch0Diag.blockers).toEqual([]);
+    expect(epoch0Diag.canRepair).toBe(true);
+    expect(epoch0Diag.issues).toEqual(["LAYOUT_ROOT_IDENTITY_MISMATCH"]);
+
+    const epoch0Repair = repairCrossDeviceMigration({
+      activeRoot: targetEpoch0,
+      masterKeyStore: createMemoryKeyStore(),
+      now: FIXED_TEST_DATE,
+    });
+    expect(epoch0Repair.success).toBe(true);
+    expect(epoch0Repair.reboundLayoutState).toBe(true);
+    expect(resolveRuntimeStorageContext(targetEpoch0).layoutEpoch).toBe(
+      LEGACY_LAYOUT_EPOCH,
+    );
+
+    // 2. settings 表缺列等 SQL schema 损坏：安全收敛为 DATABASE_CORRUPT blocker，不抛未捕获异常
+    const brokenSchemaRoot = path.join(parentDir, "broken-schema");
+    copyDirectoryToNewMachine(sourceEpoch0, brokenSchemaRoot);
+    const brokenDb = new DatabaseAdapter(
+      path.join(brokenSchemaRoot, "prompthub.db"),
+    );
+    try {
+      brokenDb.exec("DROP TABLE settings; CREATE TABLE settings (broken_col INT);");
+    } finally {
+      brokenDb.close();
+    }
+
+    const brokenDiag = diagnoseCrossDeviceMigration({
+      activeRoot: brokenSchemaRoot,
+      masterKeyStore: createMemoryKeyStore(),
+    });
+    expect(brokenDiag.databaseHealthy).toBe(false);
+    expect(brokenDiag.canRepair).toBe(false);
+    expect(brokenDiag.blockers).toContain("DATABASE_CORRUPT");
   });
 });

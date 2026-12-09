@@ -204,7 +204,6 @@ export class AgentProviderProfileService {
     requireSupportedProvider(existing.platformId);
     const priorMappings = this.storage.listModelMappings(id);
     const priorRef = existing.secretRef;
-    const priorSecret = priorRef ? await this.secrets.read(priorRef) : null;
 
     if (request.secretAction === "preserve") {
       if (request.secret !== undefined && request.secret !== null) {
@@ -219,6 +218,8 @@ export class AgentProviderProfileService {
         ),
       );
     }
+
+    const priorSecret = await this.readPriorSecretBestEffort(priorRef);
 
     if (request.secretAction === "replace") {
       const secret = requireSecret(request.secret);
@@ -364,7 +365,7 @@ export class AgentProviderProfileService {
     const profile = this.storage.getProfileById(id);
     if (!profile) throw new Error("AGENT_PROVIDER_PROFILE_NOT_FOUND");
     const ref = profile.secretRef;
-    const priorSecret = ref ? await this.secrets.read(ref) : null;
+    const priorSecret = await this.readPriorSecretBestEffort(ref);
     if (ref) await this.secrets.clear(ref);
     try {
       if (!this.storage.deleteProfile(id)) {
@@ -426,6 +427,27 @@ export class AgentProviderProfileService {
           ? "available"
           : "missing",
     };
+  }
+
+  /**
+   * 尽力读取旧凭据明文以便失败时回滚；若底层旧密文因跨机迁移已无法解密，
+   * 返回 `null` 而不阻塞用户主动覆盖、清除或删除该凭据（防止死锁）。
+   *
+   * @param ref - 旧凭据引用键名
+   * @returns 可解密时的旧凭据明文，或不可读取时的 `null`
+   * @throws {Error} 本函数不主动抛出异常
+   */
+  private async readPriorSecretBestEffort(
+    ref: string | null,
+  ): Promise<string | null> {
+    if (!ref) {
+      return null;
+    }
+    try {
+      return await this.secrets.read(ref);
+    } catch {
+      return null;
+    }
   }
 
   private async restoreSecret(

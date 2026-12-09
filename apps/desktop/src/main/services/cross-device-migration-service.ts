@@ -5,9 +5,12 @@ import {
   diagnoseCrossDeviceMigration,
   refreshRuntimeStorageContext,
   repairCrossDeviceMigration,
+  type CrossDeviceMigrationRepairStage,
 } from "@prompthub/core";
 import type { DeviceMasterKeyStore } from "@prompthub/core/device-keyring";
+import type { McpMasterKeyStore } from "@prompthub/core/mcp-credentials";
 import type { LegacySettingsEncryption } from "@prompthub/core/migrations/settings-sqlite-v1";
+import { assertStoragePathComponentsSafe } from "@prompthub/core/runtime-storage-context";
 import type {
   CrossDeviceMigrationDiagnostic,
   CrossDeviceMigrationRepairResult,
@@ -21,14 +24,18 @@ const STARTUP_LOG_FILE_NAME = "startup.log";
 const MAX_STARTUP_LOG_BYTES = 512 * 1024;
 const NEWLINE_BYTE = 0x0a;
 const PRIVATE_DIR_MODE = 0o700;
+const REBIND_DATABASE_ERROR_MESSAGE =
+  "Failed to rebind database after cross-device migration repair";
 
 /** 跨机目录直搬主进程服务基础配置。 */
 export interface DesktopCrossDeviceMigrationBaseOptions {
   /** 活跃数据根目录（即 `<userData>`）。 */
   activeRoot: string;
-  /** 可选主密钥存储覆写（测试注入隔离钥匙串）。 */
+  /** 可选设置主密钥存储覆写（测试注入隔离钥匙串）。 */
   masterKeyStore?: DeviceMasterKeyStore;
-  /** 可选旧版 v1 `vault.enc` 解密器（默认使用 Electron `safeStorage`）。 */
+  /** 可选 MCP 主密钥存储覆写（测试注入隔离钥匙串）。 */
+  mcpMasterKeyStore?: McpMasterKeyStore;
+  /** 可选旧版 v1 `vault.enc` 与 `agent-secrets.json` 解密器（默认使用 Electron `safeStorage`）。 */
   legacyEncryption?: LegacySettingsEncryption;
 }
 
@@ -51,15 +58,64 @@ export interface DesktopCrossDeviceMigrationRepairOptions
   now?: Date;
   /** 可选操作 ID 覆写。 */
   operationId?: string;
+  /** 仅用于测试故障注入，验证全原子回滚。 */
+  injectFailure?: (stage: CrossDeviceMigrationRepairStage) => void;
 }
 
 /**
- * 直接向 `<activeRoot>/logs/startup.log` 追加脱敏诊断或修复日志。
- * 不依赖 `getLogsDir()`，确保在 `data/.layout-state.json` 尚未重绑定时也能安全留痕且不触发路径身份异常。
+ * 校验日志目录与目标日志文件严格位于 `activeRoot` 内且均非符号链接/非常规文件，防止日志越界写穿软链。
+ *
+ * @param resolvedRoot - 已规范化的活跃数据根目录
+ * @param logsDir - 日志目录绝对路径
+ * @param logFilePath - 日志文件绝对路径
+ * @returns 是否允许安全写入
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function isStartupLogTargetSafe(
+  resolvedRoot: string,
+  logsDir: string,
+  logFilePath: string,
+): boolean {
+  try {
+    assertStoragePathComponentsSafe(resolvedRoot, logFilePath);
+  } catch {
+    return false;
+  }
+
+  try {
+    const dirStat = fs.lstatSync(logsDir);
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+      return false;
+    }
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT") {
+      return false;
+    }
+  }
+
+  try {
+    const fileStat = fs.lstatSync(logFilePath);
+    if (fileStat.isSymbolicLink() || !fileStat.isFile()) {
+      return false;
+    }
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT") {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+/**
+ * 直接向 `<activeRoot>/logs/startup.log` 追加脱敏修复或恢复状态变更日志。
+ * 不依赖 `getLogsDir()`（兼容 `.layout-state.json` 未重绑定状态），且在建目录、轮转与追加前均做 `lstat` 软链校验。
  *
  * @param activeRoot - 活跃数据根目录
  * @param entry - 白名单脱敏结构化日志负载（禁止包含本机绝对路径或凭据明文）
- * @throws {Error} 本函数不主动抛出异常（日志落盘失败绝不阻断诊断或自愈流程）
+ * @throws {Error} 本函数不主动抛出异常（日志落盘失败或发现软链时安全放弃，绝不阻断主流程）
  */
 export function appendCrossDeviceMigrationLog(
   activeRoot: string,
@@ -69,10 +125,23 @@ export function appendCrossDeviceMigrationLog(
     const resolvedRoot = path.resolve(activeRoot);
     const logsDir = path.join(resolvedRoot, STARTUP_LOG_DIR_NAME);
     const logFilePath = path.join(logsDir, STARTUP_LOG_FILE_NAME);
+
+    if (!isStartupLogTargetSafe(resolvedRoot, logsDir, logFilePath)) {
+      return;
+    }
+
     fs.mkdirSync(logsDir, { recursive: true, mode: PRIVATE_DIR_MODE });
 
+    // 建目录后再次确认目录与目标文件仍无软链替换（缩小 TOCTOU 窗口）。
+    if (!isStartupLogTargetSafe(resolvedRoot, logsDir, logFilePath)) {
+      return;
+    }
+
     if (fs.existsSync(logFilePath)) {
-      const stat = fs.statSync(logFilePath);
+      const stat = fs.lstatSync(logFilePath);
+      if (stat.isSymbolicLink() || !stat.isFile()) {
+        return;
+      }
       if (stat.size > MAX_STARTUP_LOG_BYTES) {
         const buffer = fs.readFileSync(logFilePath);
         const halfStart = Math.floor(buffer.length / 2);
@@ -98,9 +167,9 @@ export function appendCrossDeviceMigrationLog(
 }
 
 /**
- * 解析旧版 v1 `vault.enc` 解密器：若调用方未显式覆写则使用 Electron `safeStorage`。
+ * 解析旧版 v1 `vault.enc` 与 `agent-secrets.json` 解密器：未显式覆写时使用 Electron `safeStorage`。
  *
- * @param override - 可选外部注入的解密器
+ * @param override - 可选外部注入解密器
  * @returns 可用的解密器实例
  * @throws {Error} 本函数不主动抛出异常
  */
@@ -117,8 +186,8 @@ function resolveLegacyEncryption(
 }
 
 /**
- * 只读诊断当前桌面端数据目录是否存在跨机目录直搬引发的三道启动卡死故障，
- * 并在命中故障或安全护栏时向 `<activeRoot>/logs/startup.log` 记录脱敏事件。
+ * 严格只读诊断当前桌面端数据目录是否存在跨机目录直搬引发的启动与凭据故障。
+ * 本函数严禁创建任何目录或写入任何日志文件（`startup.log` 仅由显式状态变更操作写入）。
  *
  * @param options - 活跃目录与可选密钥存储配置
  * @returns 结构化脱敏诊断报告
@@ -127,39 +196,21 @@ function resolveLegacyEncryption(
 export function diagnoseDesktopCrossDeviceMigration(
   options: DesktopCrossDeviceMigrationBaseOptions,
 ): CrossDeviceMigrationDiagnostic {
-  const diagnostic = diagnoseCrossDeviceMigration({
+  return diagnoseCrossDeviceMigration({
     activeRoot: options.activeRoot,
     masterKeyStore: options.masterKeyStore,
+    mcpMasterKeyStore: options.mcpMasterKeyStore,
     legacyEncryption: resolveLegacyEncryption(options.legacyEncryption),
   });
-
-  if (diagnostic.detected || diagnostic.blockers.length > 0) {
-    appendCrossDeviceMigrationLog(options.activeRoot, {
-      event: "startup:cross_device_migration_diagnosed",
-      detected: diagnostic.detected,
-      canRepair: diagnostic.canRepair,
-      summaryCode: diagnostic.summaryCode,
-      issues: diagnostic.issues,
-      blockers: diagnostic.blockers,
-      affectedRelativePaths: diagnostic.affectedRelativePaths,
-      danglingReferenceCount: diagnostic.danglingReferenceCount,
-      credentialCategoriesToReenter: diagnostic.credentialCategoriesToReenter,
-      databaseHealthy: diagnostic.databaseHealthy,
-      databaseSchemaVersion: diagnostic.databaseSchemaVersion,
-      vaultPresent: diagnostic.vaultPresent,
-      vaultReadable: diagnostic.vaultReadable,
-    });
-  }
-
-  return diagnostic;
 }
 
 /**
  * 在主进程安全编排跨机目录直搬受控自愈：
  * 1. 先安全关闭已打开的业务数据库连接，避免客户端锁阻拦或句柄冲突；
- * 2. 调用 Core 引擎执行可逆备份 `vault.enc`、事务清理悬空引用、DB 完整性复核与 `rootIdentity` 重绑定；
- * 3. 修复后刷新运行时存储上下文，并在非早期恢复模式下安全重开并重绑数据库；
- * 4. 向 `<activeRoot>/logs/startup.log` 追加脱敏修复结果摘要。
+ * 2. 调用 Core 引擎执行全原子可逆修复；
+ * 3. 修复后刷新运行时存储上下文，并在非早期恢复模式下安全重开并重绑业务 IPC；
+ *    若重开或重绑失败，明确返回 `success: false` 与固定安全错误摘要（绝不谎报成功）；
+ * 4. 向 `<activeRoot>/logs/startup.log` 追加脱敏修复结果摘要（带软链防护）。
  *
  * @param options - 活跃目录、数据库生命周期钩子与可选密钥存储配置
  * @returns 脱敏受控自愈结果摘要
@@ -184,20 +235,23 @@ export function repairDesktopCrossDeviceMigration(
   }
 
   let result: CrossDeviceMigrationRepairResult;
+  let rebindFailed = false;
   try {
     result = repairCrossDeviceMigration({
       activeRoot: options.activeRoot,
       masterKeyStore: options.masterKeyStore,
+      mcpMasterKeyStore: options.mcpMasterKeyStore,
       legacyEncryption: resolveLegacyEncryption(options.legacyEncryption),
       now: options.now,
       operationId: options.operationId,
+      injectFailure: options.injectFailure,
     });
   } finally {
     if (shouldManageDatabase) {
       try {
         refreshContext();
       } catch {
-        // 刷新上下文失败时不阻塞数据库恢复，交由后续启动链路报告。
+        // 上下文刷新失败由后续重开数据库显式暴露。
       }
       try {
         const reopened = reopenActive();
@@ -205,9 +259,19 @@ export function repairDesktopCrossDeviceMigration(
           options.onDatabaseReopened(reopened);
         }
       } catch {
-        // 若本身为损坏数据库且修复被拒绝，保留原结构化拒绝结果而非掩盖错误。
+        rebindFailed = true;
       }
     }
+  }
+
+  if (rebindFailed && result.success) {
+    result = {
+      ...result,
+      success: false,
+      needsRestart: true,
+      errorCode: "REPAIR_FAILED",
+      error: REBIND_DATABASE_ERROR_MESSAGE,
+    };
   }
 
   if (earlyRecovery && result.success && result.repaired) {
@@ -224,8 +288,12 @@ export function repairDesktopCrossDeviceMigration(
     repaired: result.repaired,
     needsRestart: result.needsRestart,
     clearedReferenceCount: result.clearedReferenceCount,
+    clearedMcpSecretCount: result.clearedMcpSecretCount,
+    clearedAgentSecretCount: result.clearedAgentSecretCount,
     vaultBackedUp: result.vaultBackedUp,
     vaultBackupFileName: result.vaultBackupFileName,
+    agentSecretsBackedUp: result.agentSecretsBackedUp,
+    agentSecretsBackupFileName: result.agentSecretsBackupFileName,
     reboundLayoutState: result.reboundLayoutState,
     reboundAuthorityState: result.reboundAuthorityState,
     resolvedIssues: result.resolvedIssues,
