@@ -14,7 +14,9 @@ import {
   resolveWorkspaceSnapshotDirectLimits,
   scanWorkspaceSnapshotEstimate,
   stageWorkspaceSnapshotForDirectZip,
+  WORKSPACE_SNAPSHOT_ERROR_LIMIT_EXCEEDED,
   WORKSPACE_SNAPSHOT_MANIFEST_RESERVE_ENTRIES,
+  WorkspaceSnapshotLimitError,
   type WorkspaceSnapshotDirectLimits,
   type WorkspaceSnapshotDirectPlan,
 } from "@prompthub/core/workspace-snapshot";
@@ -36,26 +38,10 @@ const PROGRESS_THROTTLE_INTERVAL_MS = 100;
 const PORTABLE_MANIFEST_FILE_NAME = PORTABLE_SNAPSHOT_MANIFEST_FILE_NAME;
 const WORKSPACE_SNAPSHOT_SCOPES = ["configuration", "workspace"];
 
-/** 导出归档触及导出与恢复共享契约上限（条目数、清单大小或总字节数）时返回的错误码。 */
-export const WORKSPACE_SNAPSHOT_ERROR_LIMIT_EXCEEDED = "SNAPSHOT_LIMIT_EXCEEDED";
-
-/**
- * 导出归档超出与恢复端共享契约上限时抛出的结构化错误（确保绝不签发自己无法恢复的归档）。
- */
-export class WorkspaceSnapshotLimitError extends Error {
-  public readonly code = WORKSPACE_SNAPSHOT_ERROR_LIMIT_EXCEEDED;
-
-  /**
-   * 构造导出契约上限超限错误。
-   *
-   * @param message - 明确说明超限项、实际值与共享上限的可读消息
-   * @throws {Error} 本构造函数不主动抛出异常
-   */
-  public constructor(message: string) {
-    super(message);
-    this.name = "WorkspaceSnapshotLimitError";
-  }
-}
+export {
+  WORKSPACE_SNAPSHOT_ERROR_LIMIT_EXCEEDED,
+  WorkspaceSnapshotLimitError,
+};
 
 /** 工作区归档导出可选配置。 */
 export interface ExportWorkspaceArchiveOptions {
@@ -81,6 +67,8 @@ export interface ExportWorkspaceArchiveOptions {
   limits?: WorkspaceSnapshotDirectLimits;
   /** 仅用于测试验证直写计划的暂存体量与条目分布。 */
   onDirectPlanReady?: (plan: WorkspaceSnapshotDirectPlan) => void;
+  /** 仅用于测试在 SQLite 一致性副本复制完成瞬间触发外部文件修改，验证 DB 复制前基线防撕裂。 */
+  onAfterDatabaseImageCopied?: () => void;
   /** 仅用于测试故障注入，验证写失败时自动清理 .zip.tmp。 */
   injectWriteFailure?: (
     stage: "entry" | "finalize",
@@ -283,6 +271,7 @@ export async function exportWorkspaceArchive(
         stagingPath,
         includeMedia,
         limits: resolvedLimits,
+        onAfterDatabaseImageCopied: options.onAfterDatabaseImageCopied,
       });
       counts = workspaceSnapshotCountsFromDatabase(
         plan.databasePath,

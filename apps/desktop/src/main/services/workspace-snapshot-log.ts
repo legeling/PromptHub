@@ -25,6 +25,27 @@ const MAX_FAILURE_STACK_FRAMES = 8;
 /** 失败事件错误类名截断上限。 */
 const MAX_ERROR_NAME_CHARS = 64;
 
+/** 未知错误码的固定安全兜底摘要（绝不将未知异常原始首行自由文本落盘）。 */
+export const DEFAULT_FAILURE_ERROR_SUMMARY = "Workspace snapshot export failed";
+
+/** 已知错误码到固定安全可读摘要的严格映射表。 */
+const FAILURE_ERROR_CODE_SUMMARIES: Readonly<Record<string, string>> = {
+  INSUFFICIENT_DISK_SPACE:
+    "Insufficient disk space for workspace snapshot export",
+  SNAPSHOT_CONCURRENT_MODIFICATION:
+    "Workspace file modified concurrently during snapshot export",
+  SNAPSHOT_LIMIT_EXCEEDED:
+    "Workspace snapshot exceeded shared archive safety limits",
+  EACCES: "Permission denied while accessing workspace snapshot path",
+  EPERM: "Operation not permitted while writing workspace snapshot",
+  ENOENT: "Required workspace snapshot file or directory was not found",
+  ENOSPC: "No space left on device while writing workspace snapshot",
+  EEXIST: "Target workspace snapshot path already exists",
+  EROFS: "Target filesystem is read-only during workspace snapshot export",
+  EBUSY: "Workspace file or resource is busy during snapshot export",
+  EMFILE: "Too many open files during workspace snapshot export",
+};
+
 /** 结构化日志敏感键名匹配模式：命中后一律无条件遮盖其值（兼容非标准凭据格式）。 */
 const SENSITIVE_LOG_KEY_PATTERN =
   /(?:token|secret|key|password|passwd|auth|cookie|credential)/iu;
@@ -174,7 +195,25 @@ export function extractSafeStackFrames(rawStack?: string): string[] {
 }
 
 /**
- * 构造 `backup.failed` 事件的白名单安全诊断摘要：仅保留错误名、错误码、截断脱敏的单行摘要与精简帧。
+ * 依据结构化错误码映射到固定安全可读摘要；未知错误码统一返回固定兜底摘要，
+ * 杜绝未知异常原始首行（含非标准中文口令或任意凭据文本）落盘。
+ *
+ * @param errorCode - 可选结构化错误码
+ * @returns 固定安全可读摘要
+ * @throws {Error} 本函数不主动抛出异常
+ */
+export function resolveSafeFailureSummary(errorCode?: string): string {
+  if (typeof errorCode === "string" && errorCode.length > 0) {
+    const mapped = FAILURE_ERROR_CODE_SUMMARIES[errorCode];
+    if (mapped) {
+      return mapped;
+    }
+  }
+  return DEFAULT_FAILURE_ERROR_SUMMARY;
+}
+
+/**
+ * 构造 `backup.failed` 事件的白名单安全诊断摘要：仅保留错误名、错误码、按错误码映射的固定安全摘要与精简帧。
  *
  * @param error - 捕获到的异常对象
  * @param errorCode - 可选结构化错误码
@@ -186,21 +225,15 @@ export function buildSafeFailureLogDetails(
   errorCode?: string,
 ): SafeWorkspaceSnapshotFailureDetails {
   let rawName = "Error";
-  let rawMessage = String(error);
   let rawStack: string | undefined;
 
   if (error instanceof Error) {
     rawName = error.name || "Error";
-    rawMessage = error.message;
     rawStack = error.stack;
   }
 
-  const firstLine = rawMessage.split(/\r?\n/u)[0] ?? "";
   const errorName = sanitizeWorkspaceSnapshotLogText(rawName, MAX_ERROR_NAME_CHARS);
-  const errorSummary = sanitizeWorkspaceSnapshotLogText(
-    firstLine,
-    MAX_FAILURE_SUMMARY_CHARS,
-  );
+  const errorSummary = resolveSafeFailureSummary(errorCode);
   const stackFrames = extractSafeStackFrames(rawStack);
 
   return {

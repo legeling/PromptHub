@@ -59,6 +59,27 @@ const IGNORED_OS_METADATA_NAMES: ReadonlySet<string> = new Set([
 /** 归档内为 `portable-manifest.json` 预留的条目数量。 */
 export const WORKSPACE_SNAPSHOT_MANIFEST_RESERVE_ENTRIES = 1;
 
+/** 导出归档触及导出与恢复共享契约上限（条目数、清单大小、深度或总字节数）时返回的错误码。 */
+export const WORKSPACE_SNAPSHOT_ERROR_LIMIT_EXCEEDED = "SNAPSHOT_LIMIT_EXCEEDED";
+
+/**
+ * 工作区快照超出导出与恢复共享契约上限时抛出的结构化错误（确保前端可精准分流且绝不签发超限归档）。
+ */
+export class WorkspaceSnapshotLimitError extends Error {
+  public readonly code = WORKSPACE_SNAPSHOT_ERROR_LIMIT_EXCEEDED;
+
+  /**
+   * 构造工作区快照契约上限超限错误。
+   *
+   * @param message - 明确说明超限项、实际值与上限的可读消息
+   * @throws {Error} 本构造函数不主动抛出异常
+   */
+  public constructor(message: string) {
+    super(message);
+    this.name = "WorkspaceSnapshotLimitError";
+  }
+}
+
 const SKILL_IGNORE_FILE_NAME = ".prompthubignore";
 
 /** 工作区直写导出上限配置（默认与恢复端 `PORTABLE_SNAPSHOT_MAX_*` 完全一致）。 */
@@ -304,7 +325,9 @@ function scanDirectoryFiles(params: {
     depth: number,
   ): void => {
     if (depth > params.limits.maxDepth) {
-      throw new Error(`Workspace snapshot exceeds maxDepth at ${currentPath}`);
+      throw new WorkspaceSnapshotLimitError(
+        `Workspace snapshot exceeds maxDepth at ${currentPath}`,
+      );
     }
 
     const stats = fs.lstatSync(currentPath);
@@ -349,14 +372,18 @@ function scanDirectoryFiles(params: {
 
     visited += 1;
     if (visited > maxPayloadEntries) {
-      throw new Error("Workspace snapshot exceeds maxEntries");
+      throw new WorkspaceSnapshotLimitError(
+        `Workspace snapshot exceeds maxEntries (${visited + WORKSPACE_SNAPSHOT_MANIFEST_RESERVE_ENTRIES} > ${params.limits.maxEntries})`,
+      );
     }
     if (stats.size > params.limits.maxFileBytes) {
-      throw new Error(`Workspace snapshot file exceeds maxFileBytes: ${currentPath}`);
+      throw new WorkspaceSnapshotLimitError(
+        `Workspace snapshot file exceeds maxFileBytes: ${currentPath}`,
+      );
     }
     totalBytes += stats.size;
     if (totalBytes > params.limits.maxBytes) {
-      throw new Error("Workspace snapshot exceeds maxBytes");
+      throw new WorkspaceSnapshotLimitError("Workspace snapshot exceeds maxBytes");
     }
 
     results.push({
@@ -407,7 +434,9 @@ function estimateExternalSkillDirectory(
 
   const visit = (currentPath: string, depth: number): void => {
     if (depth > maxDepth) {
-      throw new Error(`External Skill package exceeds maxDepth at ${currentPath}`);
+      throw new WorkspaceSnapshotLimitError(
+        `External Skill package exceeds maxDepth at ${currentPath}`,
+      );
     }
     const stat = fs.lstatSync(currentPath);
     if (stat.isSymbolicLink()) {
@@ -579,9 +608,38 @@ export function scanWorkspaceSnapshotEstimate(options: {
 }
 
 /**
+ * 在复制 SQLite 数据库之前采集工作区 `data/` 直读文件（含媒体资产）的冻结元数据基线，
+ * 封死 DB 复制完成与直写计划扫描之间的并发改写时间窗。
+ *
+ * @param options - 活跃根目录、includeMedia 开关与可选上限配置
+ * @returns 已冻结源文件指纹（`size`/`mtimeMs`/`ctimeMs`/`ino`）的直读条目列表
+ * @throws {Error} 当发现符号链接、非常规文件或超出安全上限时抛出异常
+ */
+export function captureWorkspaceDirectBaseline(options: {
+  activeRoot: string;
+  includeMedia?: boolean;
+  limits?: WorkspaceSnapshotDirectLimits;
+}): WorkspaceSnapshotDirectEntry[] {
+  const sourceRoot = path.resolve(options.activeRoot);
+  const includeMedia = options.includeMedia ?? true;
+  const limits = resolveWorkspaceSnapshotDirectLimits(options.limits);
+  return scanDirectoryFiles({
+    rootPath: sourceRoot,
+    startDirectory: path.join(sourceRoot, "data"),
+    archivePrefix: "data",
+    scope: "workspace",
+    isStaged: false,
+    includeMedia,
+    overriddenPrefixes: [],
+    skipWorkspaceExclusions: false,
+    limits,
+  });
+}
+
+/**
  * 合并轻量暂存目录（净化 DB + 清单头 + 外部 Skill）与源工作区 `data/` 直读文件，生成零媒体拷贝的 ZIP64 直写计划。
  *
- * @param options - 源工作区、暂存目录、includeMedia 开关、被外部 Skill 覆盖的前缀列表与可选上限配置
+ * @param options - 源工作区、暂存目录、includeMedia 开关、被外部 Skill 覆盖的前缀列表、可选 DB 复制前基线与上限配置
  * @returns 有序、无重名且已冻结源文件指纹的直写条目计划
  * @throws {Error} 当路径重复、超出导出与恢复共享上限或存在非法文件类型时抛出异常
  */
@@ -590,6 +648,7 @@ export function buildWorkspaceSnapshotDirectPlan(options: {
   stagingPath: string;
   includeMedia?: boolean;
   overriddenPrefixes: readonly string[];
+  preCapturedDirectEntries?: readonly WorkspaceSnapshotDirectEntry[];
   limits?: WorkspaceSnapshotDirectLimits;
 }): WorkspaceSnapshotDirectPlan {
   const sourceRoot = path.resolve(options.activeRoot);
@@ -625,17 +684,29 @@ export function buildWorkspaceSnapshotDirectPlan(options: {
     sourceStat: extractZip64SourceFileStat(headerStat),
   };
 
-  const directDataEntries = scanDirectoryFiles({
-    rootPath: sourceRoot,
-    startDirectory: path.join(sourceRoot, "data"),
-    archivePrefix: "data",
-    scope: "workspace",
-    isStaged: false,
-    includeMedia,
-    overriddenPrefixes: options.overriddenPrefixes,
-    skipWorkspaceExclusions: false,
-    limits,
-  });
+  let directDataEntries: WorkspaceSnapshotDirectEntry[];
+  if (options.preCapturedDirectEntries) {
+    directDataEntries = options.preCapturedDirectEntries.filter((entry) => {
+      for (const prefix of options.overriddenPrefixes) {
+        if (pathsOverlap(entry.archivePath, prefix)) {
+          return false;
+        }
+      }
+      return true;
+    });
+  } else {
+    directDataEntries = scanDirectoryFiles({
+      rootPath: sourceRoot,
+      startDirectory: path.join(sourceRoot, "data"),
+      archivePrefix: "data",
+      scope: "workspace",
+      isStaged: false,
+      includeMedia,
+      overriddenPrefixes: options.overriddenPrefixes,
+      skipWorkspaceExclusions: false,
+      limits,
+    });
+  }
 
   const combined = [...stagedDataEntries, headerEntry, ...directDataEntries];
   combined.sort((left, right) => left.archivePath.localeCompare(right.archivePath));
@@ -670,12 +741,12 @@ export function buildWorkspaceSnapshotDirectPlan(options: {
 
   // 导出条目加上 portable-manifest.json 必须不超过恢复端共享 maxEntries 上限。
   if (combined.length + WORKSPACE_SNAPSHOT_MANIFEST_RESERVE_ENTRIES > limits.maxEntries) {
-    throw new Error(
+    throw new WorkspaceSnapshotLimitError(
       `Workspace snapshot exceeds maxEntries (${combined.length + WORKSPACE_SNAPSHOT_MANIFEST_RESERVE_ENTRIES} > ${limits.maxEntries})`,
     );
   }
   if (totalBytes > limits.maxBytes) {
-    throw new Error("Workspace snapshot exceeds maxBytes");
+    throw new WorkspaceSnapshotLimitError("Workspace snapshot exceeds maxBytes");
   }
 
   return {

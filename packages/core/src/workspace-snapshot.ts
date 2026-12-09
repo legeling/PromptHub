@@ -2,6 +2,7 @@ import { captureSnapshotSkillPackages } from "./workspace-snapshot-files";
 import {
   buildWorkspaceSnapshotDirectPlan,
   buildWorkspaceSnapshotOmissions,
+  captureWorkspaceDirectBaseline,
   resolveWorkspaceExcludedPaths,
   WORKSPACE_SNAPSHOT_DATABASE_FILE,
   type WorkspaceSnapshotDirectLimits,
@@ -48,11 +49,14 @@ import {
 export const WORKSPACE_SNAPSHOT_FILE = "workspace-snapshot.json";
 export const WORKSPACE_SNAPSHOT_KIND = "prompthub-workspace-snapshot";
 export {
+  captureWorkspaceDirectBaseline,
   isWorkspaceMediaRelativePath,
   resolveWorkspaceSnapshotDirectLimits,
   scanWorkspaceSnapshotEstimate,
+  WORKSPACE_SNAPSHOT_ERROR_LIMIT_EXCEEDED,
   WORKSPACE_SNAPSHOT_MANIFEST_RESERVE_ENTRIES,
   WORKSPACE_SNAPSHOT_MEDIA_PREFIXES,
+  WorkspaceSnapshotLimitError,
   type ResolvedWorkspaceSnapshotDirectLimits,
   type WorkspaceSnapshotDirectEntry,
   type WorkspaceSnapshotDirectLimits,
@@ -174,6 +178,7 @@ export function stageWorkspaceSnapshotForDirectZip(options: {
   stagingPath: string;
   includeMedia?: boolean;
   limits?: WorkspaceSnapshotDirectLimits;
+  onAfterDatabaseImageCopied?: () => void;
 }): WorkspaceSnapshotDirectPlan {
   assertDatabaseClosed();
   const includeMedia = options.includeMedia ?? true;
@@ -186,6 +191,13 @@ export function stageWorkspaceSnapshotForDirectZip(options: {
 
   try {
     verifyDatabase(path.join(source, DATABASE_FILE));
+    // 先于 SQLite 一致性副本采集直读文件基线，封死 DB 复制完成与计划扫描之间的并发改写窗口。
+    const preCapturedDirectEntries = captureWorkspaceDirectBaseline({
+      activeRoot: source,
+      includeMedia,
+      limits: options.limits,
+    });
+
     fs.mkdirSync(path.join(stagingPath, "data"), {
       recursive: true,
       mode: 0o700,
@@ -195,6 +207,9 @@ export function stageWorkspaceSnapshotForDirectZip(options: {
       path.join(source, DATABASE_FILE),
       stagedDatabasePath,
     );
+    if (options.onAfterDatabaseImageCopied) {
+      options.onAfterDatabaseImageCopied();
+    }
 
     let overriddenPrefixes: string[] = [];
     const db = new DatabaseAdapter(stagedDatabasePath);
@@ -229,6 +244,7 @@ export function stageWorkspaceSnapshotForDirectZip(options: {
       stagingPath,
       includeMedia,
       overriddenPrefixes,
+      preCapturedDirectEntries,
       limits: options.limits,
     });
   } catch (error) {

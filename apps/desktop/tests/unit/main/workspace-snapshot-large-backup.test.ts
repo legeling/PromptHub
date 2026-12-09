@@ -30,7 +30,9 @@ import {
 } from "../../../src/main/runtime-paths";
 import { restorePortableSnapshotArchive } from "../../../src/main/services/portable-snapshot-restore";
 import {
+  DEFAULT_FAILURE_ERROR_SUMMARY,
   getWorkspaceSnapshotLogPath,
+  resolveSafeFailureSummary,
   sanitizeWorkspaceSnapshotLogValue,
   WORKSPACE_SNAPSHOT_REDACTED,
   writeWorkspaceSnapshotLog,
@@ -62,6 +64,7 @@ const EXTERNAL_SKILL_PAYLOAD_BYTES = 4 * 1024 * 1024;
 const TEMP_HEADROOM_PLUS_DB_ESTIMATE_BYTES = 66 * 1024 * 1024;
 const RESTORE_HEADROOM_BYTES = 64 * 1024 * 1024;
 const TIGHT_MANIFEST_BYTES_LIMIT = 128;
+const TIGHT_SCAN_ENTRIES_LIMIT = 2;
 
 /**
  * 递归统计目录内所有常规文件的路径与总字节数。
@@ -448,15 +451,70 @@ describe("workspace snapshot large backup (BACKLOG-20 Slice 1A)", () => {
     expect(logContent).toContain('"event":"backup.failed"');
     expect(logContent).not.toContain(fakeSecretToken);
     expect(logContent).not.toContain(os.homedir());
-    expect(logContent).toContain(WORKSPACE_SNAPSHOT_REDACTED);
+    expect(logContent).not.toContain("Disk I/O failed");
 
     const parsedFailureLog = JSON.parse(
       logContent.trim().split("\n").at(-1) ?? "{}",
     ) as Record<string, unknown>;
     expect(parsedFailureLog.stack).toBeUndefined();
     expect(parsedFailureLog.errorMessage).toBeUndefined();
-    expect(typeof parsedFailureLog.errorSummary).toBe("string");
+    expect(parsedFailureLog.errorSummary).toBe(DEFAULT_FAILURE_ERROR_SUMMARY);
     expect(Array.isArray(parsedFailureLog.stackFrames)).toBe(true);
+  });
+
+  it("aborts export with SNAPSHOT_CONCURRENT_MODIFICATION when an image changes right after DB copy and before plan scan", async () => {
+    const fixture = createWorkspaceFixture(roots);
+    const destination = path.join(fixture.root, "exports", "db-window-torn.zip");
+    const targetImagePath = path.join(
+      fixture.userDataDir,
+      "data",
+      "assets",
+      "images",
+      "img-0.png",
+    );
+
+    await expect(
+      exportWorkspaceArchive(destination, undefined, {
+        includeMedia: true,
+        activeRootOverride: fixture.userDataDir,
+        cacheDirOverride: fixture.cacheDir,
+        logsDirOverride: fixture.logsDir,
+        onAfterDatabaseImageCopied: () => {
+          // 模拟在 SQLite 一致性副本刚复制完成、直写计划尚未生成时，外部立刻改写图片文件。
+          fs.writeFileSync(
+            targetImagePath,
+            crypto.randomBytes(MEDIA_IMAGE_BYTES + 29),
+          );
+        },
+      }),
+    ).rejects.toSatisfy((error: unknown) => {
+      expect(error).toBeInstanceOf(Zip64SourceModifiedError);
+      expect((error as Zip64SourceModifiedError).code).toBe(
+        ZIP64_ERROR_SOURCE_MODIFIED,
+      );
+      return true;
+    });
+
+    expect(fs.existsSync(destination)).toBe(false);
+    expect(
+      fs
+        .readdirSync(path.dirname(destination))
+        .filter((name) => name.includes(".tmp-")),
+    ).toEqual([]);
+    expect(
+      fs.readdirSync(path.join(fixture.cacheDir, "workspace-snapshots")),
+    ).toEqual([]);
+
+    const logLines = fs
+      .readFileSync(getWorkspaceSnapshotLogPath(fixture.logsDir), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    const failedEvent = logLines.find((entry) => entry.event === "backup.failed");
+    expect(failedEvent?.errorCode).toBe(ZIP64_ERROR_SOURCE_MODIFIED);
+    expect(failedEvent?.errorSummary).toBe(
+      resolveSafeFailureSummary(ZIP64_ERROR_SOURCE_MODIFIED),
+    );
   });
 
   it("aborts export with SNAPSHOT_CONCURRENT_MODIFICATION when an image changes after DB snapshot", async () => {
@@ -515,7 +573,28 @@ describe("workspace snapshot large backup (BACKLOG-20 Slice 1A)", () => {
       includeMedia: true,
     });
 
-    // 1. maxEntries 仅够容纳载荷条目而不含 portable-manifest.json（N + 1 > N），必须拒绝且不落盘
+    // 1a. scanDirectoryFiles 阶段触发 maxEntries 超限时必须携带 SNAPSHOT_LIMIT_EXCEEDED 错误码
+    const scanOverEntriesDest = path.join(fixture.root, "exports", "scan-over-entries.zip");
+    await expect(
+      exportWorkspaceArchive(scanOverEntriesDest, undefined, {
+        includeMedia: true,
+        activeRootOverride: fixture.userDataDir,
+        cacheDirOverride: fixture.cacheDir,
+        logsDirOverride: fixture.logsDir,
+        limits: {
+          maxEntries: TIGHT_SCAN_ENTRIES_LIMIT,
+        },
+      }),
+    ).rejects.toSatisfy((error: unknown) => {
+      expect(error).toBeInstanceOf(WorkspaceSnapshotLimitError);
+      expect((error as WorkspaceSnapshotLimitError).code).toBe(
+        WORKSPACE_SNAPSHOT_ERROR_LIMIT_EXCEEDED,
+      );
+      return true;
+    });
+    expect(fs.existsSync(scanOverEntriesDest)).toBe(false);
+
+    // 1b. maxEntries 仅够容纳载荷条目而不含 portable-manifest.json（N + 1 > N），必须拒绝且带统一错误码
     const overEntriesDest = path.join(fixture.root, "exports", "over-entries.zip");
     await expect(
       exportWorkspaceArchive(overEntriesDest, undefined, {
@@ -527,7 +606,13 @@ describe("workspace snapshot large backup (BACKLOG-20 Slice 1A)", () => {
           maxEntries: estimate.totalFiles,
         },
       }),
-    ).rejects.toThrow(/maxEntries/i);
+    ).rejects.toSatisfy((error: unknown) => {
+      expect(error).toBeInstanceOf(WorkspaceSnapshotLimitError);
+      expect((error as WorkspaceSnapshotLimitError).code).toBe(
+        WORKSPACE_SNAPSHOT_ERROR_LIMIT_EXCEEDED,
+      );
+      return true;
+    });
     expect(fs.existsSync(overEntriesDest)).toBe(false);
 
     // 2. 序列化后的 portable-manifest.json 超出共享清单字节上限，必须在 rename 前拒签并清理 .zip.tmp
@@ -563,6 +648,7 @@ describe("workspace snapshot large backup (BACKLOG-20 Slice 1A)", () => {
     const nonStandardSecret = "opaque-custom-val-99887766";
     const nonStandardCookie = "sid-custom-cookie-445566";
     const nonStandardAuth = "plain-opaque-auth-112233";
+    const chinesePassphrase = "星辰虚构内部口令七九五三";
 
     await expect(
       exportWorkspaceArchive(destination, undefined, {
@@ -573,21 +659,48 @@ describe("workspace snapshot large backup (BACKLOG-20 Slice 1A)", () => {
         injectWriteFailure: (stage) => {
           if (stage === "entry") {
             throw new Error(
-              `Upload failed: customSecret=${nonStandardSecret}; cookie=${nonStandardCookie}\nmultiline-dump authToken="${nonStandardAuth}"`,
+              `未知导出异常：管理员中文口令为 ${chinesePassphrase}；customSecret=${nonStandardSecret}; cookie=${nonStandardCookie}\nmultiline-dump authToken="${nonStandardAuth}"`,
             );
           }
         },
       }),
-    ).rejects.toThrow(/Upload failed/);
+    ).rejects.toThrow(/未知导出异常/);
 
     const logContent = fs.readFileSync(
       getWorkspaceSnapshotLogPath(fixture.logsDir),
       "utf8",
     );
+    expect(logContent).not.toContain(chinesePassphrase);
+    expect(logContent).not.toContain("未知导出异常");
     expect(logContent).not.toContain(nonStandardSecret);
     expect(logContent).not.toContain(nonStandardCookie);
     expect(logContent).not.toContain(nonStandardAuth);
     expect(logContent).not.toContain("multiline-dump");
+
+    const failedRecord = JSON.parse(
+      logContent.trim().split("\n").at(-1) ?? "{}",
+    ) as Record<string, unknown>;
+    expect(failedRecord.errorSummary).toBe(DEFAULT_FAILURE_ERROR_SUMMARY);
+
+    // 验证已知错误码均映射为固定安全摘要，未知错误码统一回落至默认安全摘要
+    for (const knownCode of [
+      WORKSPACE_SNAPSHOT_ERROR_INSUFFICIENT_SPACE,
+      ZIP64_ERROR_SOURCE_MODIFIED,
+      WORKSPACE_SNAPSHOT_ERROR_LIMIT_EXCEEDED,
+      "EACCES",
+      "EPERM",
+      "ENOENT",
+      "ENOSPC",
+      "EEXIST",
+    ]) {
+      const mapped = resolveSafeFailureSummary(knownCode);
+      expect(mapped.length).toBeGreaterThan(0);
+      expect(mapped).not.toBe(DEFAULT_FAILURE_ERROR_SUMMARY);
+    }
+    expect(resolveSafeFailureSummary("UNKNOWN_CUSTOM_CODE")).toBe(
+      DEFAULT_FAILURE_ERROR_SUMMARY,
+    );
+    expect(resolveSafeFailureSummary(undefined)).toBe(DEFAULT_FAILURE_ERROR_SUMMARY);
 
     // 直接校验结构化敏感键名递归遮盖与 backup.failed 白名单剔除非白名单字段
     const sanitizedObject = sanitizeWorkspaceSnapshotLogValue({
