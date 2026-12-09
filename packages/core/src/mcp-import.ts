@@ -294,7 +294,12 @@ export function readMcpTargetServers(
   now: number,
 ): McpServerConfig[] {
   const content = readMcpTargetFileStrictUtf8(filePath);
-  if (target === "codex" || target === "custom-toml" || target === "grok") {
+  if (
+    target === "codex" ||
+    target === "custom-toml" ||
+    target === "grok" ||
+    target === "grok-app"
+  ) {
     return parseCodexTomlServers(content, now);
   }
   if (

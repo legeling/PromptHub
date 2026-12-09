@@ -645,3 +645,151 @@ it("handles zed as an independent CLI agent for JSONC context_servers MCP, confi
     expect(fs.existsSync(path.join(zedRoot, "zed-rejected-skill"))).toBe(false);
   });
 });
+
+it("handles grok-app as an independent CLI agent for TOML MCP, Rules, Skills, and config reading isolated from grok", async () => {
+  const root = makeTempRoot(roots);
+  await withTempHome(root, async (home) => {
+    const prefix = withDataDir(root);
+    const grokRoot = path.join(home, ".grok");
+    const grokAppRoot = path.join(home, "custom-grok-app-agent-home");
+    fs.mkdirSync(grokRoot, { recursive: true });
+    fs.mkdirSync(grokAppRoot, { recursive: true });
+
+    const grokConfigPath = path.join(grokRoot, "config.toml");
+    const grokRulePath = path.join(grokRoot, "AGENTS.md");
+    fs.writeFileSync(grokConfigPath, '[models]\ndefault = "grok"\n', "utf8");
+    fs.writeFileSync(grokRulePath, "# Grok Build Rule\n", "utf8");
+
+    const grokAppConfigPath = path.join(grokAppRoot, "config.toml");
+    const grokAppRulePath = path.join(grokAppRoot, "AGENTS.md");
+    fs.writeFileSync(
+      grokAppConfigPath,
+      '[models]\ndefault = "grok"\n\n[model.custom]\nbase_url = "https://example.test/v1"\n',
+      "utf8",
+    );
+    fs.writeFileSync(grokAppRulePath, "# Initial Grok App Rule\n", "utf8");
+
+    expect(
+      (
+        await execCli([
+          ...prefix,
+          "agent",
+          "configure",
+          "grok-app",
+          "--root",
+          grokAppRoot,
+        ])
+      ).exitCode,
+    ).toBe(0);
+
+    const agentGet = await execCli([...prefix, "agent", "get", "grok-app"]);
+    expect(agentGet.exitCode, agentGet.joinedStderr).toBe(0);
+    expect(agentGet.json.id).toBe("grok-app");
+    expect(agentGet.json.paths.root).toBe(grokAppRoot);
+    expect(agentGet.json.paths.mcp).toBe(grokAppConfigPath);
+    expect(agentGet.json.paths.rules).toBe(grokAppRulePath);
+    expect(agentGet.json.paths.skills).toBe(path.join(grokAppRoot, "skills"));
+
+    const configRead = await execCli([
+      ...prefix,
+      "agent",
+      "config",
+      "read",
+      "grok-app",
+      "config.toml",
+    ]);
+    expect(configRead.exitCode, configRead.joinedStderr).toBe(0);
+    expect(configRead.json.content).toContain("[model.custom]");
+
+    // MCP 分发到 grok-app 不影响 grok
+    expect(
+      (
+        await execCli([
+          ...prefix,
+          "mcp",
+          "create",
+          "--name",
+          "grok-app-docs",
+          "--command",
+          "node",
+        ])
+      ).exitCode,
+    ).toBe(0);
+    expect(
+      (
+        await execCli([
+          ...prefix,
+          "mcp",
+          "apply",
+          "--preset",
+          "grok-app",
+          "--servers",
+          "grok-app-docs",
+        ])
+      ).exitCode,
+    ).toBe(0);
+    expect(fs.readFileSync(grokAppConfigPath, "utf8")).toContain(
+      "[mcp_servers.grok-app-docs]",
+    );
+    expect(fs.readFileSync(grokConfigPath, "utf8")).not.toContain(
+      "grok-app-docs",
+    );
+
+    // Rules 写入 grok-app-global 不影响 grok-global
+    const rulesSave = await execCli([
+      ...prefix,
+      "rules",
+      "save",
+      "grok-app-global",
+      "--content",
+      "# Saved Grok App Rule\n",
+    ]);
+    expect(rulesSave.exitCode, rulesSave.joinedStderr).toBe(0);
+    expect(fs.readFileSync(grokAppRulePath, "utf8")).toBe(
+      "# Saved Grok App Rule\n",
+    );
+    expect(fs.readFileSync(grokRulePath, "utf8")).toBe("# Grok Build Rule\n");
+
+    // Skills 分发与卸载隔离
+    const skillSource = path.join(root, "grok-app-cli-skill");
+    fs.mkdirSync(skillSource, { recursive: true });
+    fs.writeFileSync(
+      path.join(skillSource, "SKILL.md"),
+      "---\nname: grok-app-cli-skill\ndescription: Grok App CLI Skill\n---\n# Hi\n",
+      "utf8",
+    );
+    expect(
+      (await execCli([...prefix, "skill", "import", skillSource])).exitCode,
+    ).toBe(0);
+    const distributed = await execCli([
+      ...prefix,
+      "skill",
+      "distribute",
+      "grok-app-cli-skill",
+      "--platform",
+      "grok-app",
+    ]);
+    expect(distributed.exitCode, distributed.joinedStderr).toBe(0);
+    expect(
+      fs.existsSync(
+        path.join(grokAppRoot, "skills", "grok-app-cli-skill", "SKILL.md"),
+      ),
+    ).toBe(true);
+    expect(
+      fs.existsSync(path.join(grokRoot, "skills", "grok-app-cli-skill")),
+    ).toBe(false);
+
+    const undistributed = await execCli([
+      ...prefix,
+      "skill",
+      "undistribute",
+      "grok-app-cli-skill",
+      "--platform",
+      "grok-app",
+    ]);
+    expect(undistributed.exitCode, undistributed.joinedStderr).toBe(0);
+    expect(
+      fs.existsSync(path.join(grokAppRoot, "skills", "grok-app-cli-skill")),
+    ).toBe(false);
+  });
+});

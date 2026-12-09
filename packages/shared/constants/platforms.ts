@@ -253,6 +253,7 @@ export const DEFAULT_SKILL_PLATFORM_ORDER = [
   "cursor",
   "zed",
   "grok",
+  "grok-app",
   "qwen",
   "qwen-work",
   "cherry-studio",

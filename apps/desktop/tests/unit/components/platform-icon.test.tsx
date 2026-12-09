@@ -187,6 +187,21 @@ describe("PlatformIcon", () => {
     );
   });
 
+  it("renders the Grok brand icon for independent grok-app platform", () => {
+    render(<PlatformIcon platformId="grok-app" size={20} />);
+
+    const icons = screen.getAllByRole("img", { name: "grok-app icon" });
+    expect(icons).toHaveLength(2);
+    expect(icons[0]).toHaveAttribute(
+      "src",
+      expect.stringContaining("grok-light.svg"),
+    );
+    expect(icons[1]).toHaveAttribute(
+      "src",
+      expect.stringContaining("grok-dark.svg"),
+    );
+  });
+
   it("keeps bundled platform PNG assets as real PNG files", () => {
     const invalidPngFiles = readdirSync(platformAssetsDir)
       .filter((fileName) => fileName.endsWith(".png"))

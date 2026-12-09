@@ -15,6 +15,7 @@ const codexPlatform = requirePlatform("codex");
 const reasonixPlatform = requirePlatform("reasonix");
 const zcodePlatform = requirePlatform("zcode");
 const grokPlatform = requirePlatform("grok");
+const grokAppPlatform = requirePlatform("grok-app");
 const qwenPlatform = requirePlatform("qwen");
 const qwenWorkPlatform = requirePlatform("qwen-work");
 const kimiPlatform = requirePlatform("kimi");
@@ -68,6 +69,7 @@ export const RULE_PLATFORM_ORDER = [
   "reasonix",
   "zcode",
   "grok",
+  "grok-app",
   "qwen",
   "qwen-work",
   "kimi",
@@ -186,6 +188,18 @@ export const KNOWN_RULE_FILE_TEMPLATES = {
       "Global Grok Build instructions stored in the local Grok configuration directory.",
     name: "AGENTS.md",
     description: "Global Grok Build instructions loaded for every project.",
+    group: "assistant",
+  },
+  "grok-app-global": {
+    id: "grok-app-global",
+    platformId: "grok-app",
+    platformName: grokAppPlatform.name,
+    platformIcon: grokAppPlatform.icon,
+    platformDescription:
+      "Global Grok App instructions stored in the independent mode agent-home directory.",
+    name: "AGENTS.md",
+    description:
+      "Global Grok App instructions loaded from agent-home/AGENTS.md.",
     group: "assistant",
   },
   "qwen-global": {

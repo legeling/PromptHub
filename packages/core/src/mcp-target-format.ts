@@ -63,8 +63,16 @@ import { splitLeadingUtf8Bom } from "./mcp-target-projection";
  */
 export function isTomlMcpTarget(
   target: McpTargetKind,
-): target is Extract<McpTargetKind, "codex" | "custom-toml" | "grok"> {
-  return target === "codex" || target === "custom-toml" || target === "grok";
+): target is Extract<
+  McpTargetKind,
+  "codex" | "custom-toml" | "grok" | "grok-app"
+> {
+  return (
+    target === "codex" ||
+    target === "custom-toml" ||
+    target === "grok" ||
+    target === "grok-app"
+  );
 }
 
 /**

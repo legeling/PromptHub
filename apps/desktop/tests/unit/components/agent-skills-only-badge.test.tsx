@@ -15,7 +15,7 @@ import { useAgentStore } from "../../../src/renderer/stores/agent.store";
 import { renderWithI18n } from "../../helpers/i18n";
 import { installWindowMocks } from "../../helpers/window";
 
-const EXPECTED_BUILTIN_AGENT_COUNT = 43;
+const EXPECTED_BUILTIN_AGENT_COUNT = 44;
 const EXPECTED_REAL_SKILLS_ONLY_IDS = [
   "autoclaw",
   "doubao",
@@ -35,6 +35,7 @@ const REAL_FLAGSHIP_NON_SKILLS_ONLY_IDS = [
   "qwen",
   "kimi",
   "grok",
+  "grok-app",
   "copilot",
   "qoder",
   "qoder-cn",

@@ -34,6 +34,7 @@ const COMMON_AGENT_ORDER = [
   "windsurf",
   "cline",
   "openclaw",
+  "grok-app",
 ] as const;
 
 const DISPLAY_NAMES: Record<AgentIdentityChoice, string> = {

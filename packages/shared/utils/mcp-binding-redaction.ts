@@ -1,7 +1,28 @@
 import type {
   McpTargetBinding,
   McpTargetEntryDigest,
+  McpTargetKind,
 } from "../types/mcp";
+
+export type TomlMcpTarget = "codex" | "custom-toml" | "grok" | "grok-app";
+
+/**
+ * 判断 MCP 目标是否采用 TOML `[mcp_servers.<name>]` 协议格式。
+ *
+ * @param target - MCP 目标类型
+ * @returns 为 `codex` / `custom-toml` / `grok` / `grok-app` 时返回 `true`
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function isTomlMcpTarget(
+  target: McpTargetKind,
+): target is TomlMcpTarget {
+  return (
+    target === "codex" ||
+    target === "custom-toml" ||
+    target === "grok" ||
+    target === "grok-app"
+  );
+}
 
 /**
  * 脱敏单个 MCP 目标绑定以供 IPC 传输与工作区导出：

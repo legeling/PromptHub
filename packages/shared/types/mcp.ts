@@ -25,6 +25,7 @@ export const MCP_TARGET_KINDS = [
   "oh-my-pi",
   "zcode",
   "grok",
+  "grok-app",
   "openclaw",
   "qoder",
   "qoder-cn",

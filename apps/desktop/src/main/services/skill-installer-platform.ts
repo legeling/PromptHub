@@ -307,6 +307,128 @@ const CLAUDE_DESKTOP_PLATFORM_ID = "claude-desktop";
 const CLAUDE_DESKTOP_CONFIG_FILE = "claude_desktop_config.json";
 const ZED_PLATFORM_ID = "zed";
 const ZED_SETTINGS_FILE = "settings.json";
+const GROK_APP_PLATFORM_ID = "grok-app";
+const GROK_APP_CONFIG_FILES = ["config.toml", "AGENTS.md"] as const;
+
+/**
+ * 精准探测 Grok App 桌面端安装状态，防止空 `agent-home`、空 `skills/` 与符号链接误报：
+ * 1. macOS 核验 `com.grokapp.grok-app` `.app` Bundle ID；非 macOS 核验 `launchPaths` 非软链可执行文件；
+ * 2. 任一系统若解析后的 `agent-home` 根目录（含经软链校验的 `$GROK_APP_HOME/agent-home`）无祖先/末级软链，
+ *    且存在非软链常规文件 `config.toml` / `AGENTS.md`，或非软链 `skills/` 下含至少一个合法实质 Skill，判定为 `installed`；
+ * 3. 空目录、仅含空子目录或命中符号链接均返回 `not-installed`。
+ *
+ * @param platform - Grok App 平台定义
+ * @param rootDir - 解析后的 `agent-home` 根目录
+ * @param activePlatform - 目标操作系统平台
+ * @param osKey - 规范化 OS 键
+ * @param inspectOpts - 路径与目录探测依赖
+ * @param probeOpts - macOS Bundle ID 读取依赖
+ * @returns 分层安装态（`installed` / `not-installed`）
+ * @throws {never} 本函数不主动抛出异常
+ */
+async function detectGrokAppInstallState(
+  platform: SkillPlatform,
+  rootDir: string,
+  activePlatform: NodeJS.Platform,
+  osKey: "darwin" | "win32" | "linux",
+  inspectOpts: {
+    pathExists: (candidate: string) => Promise<boolean>;
+    customPathExistsInjected: boolean;
+    listDirectoryEntries?: (
+      candidate: string,
+    ) => Promise<AgentDirectoryEntry[] | null>;
+  },
+  probeOpts: {
+    readFile?: (candidate: string) => Promise<string>;
+    readFileBuffer?: (candidate: string) => Promise<Buffer>;
+    parseBinaryPlist: (plistPath: string) => Promise<string | null>;
+  },
+): Promise<AgentPlatformDetectionRecord["installState"]> {
+  const homeDir = os.homedir();
+  if (activePlatform === "darwin" && platform.macBundleId) {
+    const appPaths = (platform.launchPaths?.darwin ?? []).map((candidate) =>
+      candidate.replace(/^~(?=$|[\\/])/, homeDir),
+    );
+    for (const appPath of appPaths) {
+      const bundleId = await readMacBundleIdentifier(
+        appPath,
+        inspectOpts.pathExists,
+        {
+          readFile: probeOpts.readFile,
+          readFileBuffer: probeOpts.readFileBuffer,
+          parseBinaryPlist: probeOpts.parseBinaryPlist,
+        },
+      );
+      if (bundleId === platform.macBundleId) {
+        return "installed";
+      }
+    }
+  } else {
+    const localAppData =
+      process.env.LOCALAPPDATA?.trim() ||
+      path.join(homeDir, "AppData", "Local");
+    for (const candidate of platform.launchPaths?.[osKey] ?? []) {
+      const expanded = candidate
+        .replace(/^~(?=$|[\\/])/, homeDir)
+        .replace(/%LOCALAPPDATA%/gi, localAppData)
+        .replace(/%USERPROFILE%/gi, homeDir);
+      if (await inspectOpts.pathExists(expanded)) {
+        if (inspectOpts.customPathExistsInjected) {
+          return "installed";
+        }
+        try {
+          const stat = await fs.lstat(expanded);
+          if (!stat.isSymbolicLink() && stat.isFile()) {
+            return "installed";
+          }
+        } catch {
+          // Ignore unreadable launch candidate.
+        }
+      }
+    }
+  }
+
+  const resolvedRoot = path.resolve(rootDir);
+  const rootSafe =
+    inspectOpts.customPathExistsInjected ||
+    !hasUnsafeEnvironmentRootSymlink(resolvedRoot);
+  if (!rootSafe) {
+    return "not-installed";
+  }
+
+  for (const fileName of GROK_APP_CONFIG_FILES) {
+    const candidatePath = path.join(resolvedRoot, fileName);
+    if (await inspectOpts.pathExists(candidatePath)) {
+      if (inspectOpts.customPathExistsInjected) {
+        return "installed";
+      }
+      try {
+        const stat = await fs.lstat(candidatePath);
+        if (!stat.isSymbolicLink() && stat.isFile()) {
+          return "installed";
+        }
+      } catch {
+        // Ignore unreadable config file.
+      }
+    }
+  }
+
+  const skillsDir = path.join(resolvedRoot, platform.skillsRelativePath);
+  if (!inspectOpts.customPathExistsInjected) {
+    try {
+      const skillsStat = await fs.lstat(skillsDir);
+      if (skillsStat.isSymbolicLink() || !skillsStat.isDirectory()) {
+        return "not-installed";
+      }
+    } catch {
+      return "not-installed";
+    }
+  }
+  if (await hasSubstantiveLegacySkillsDirectory(skillsDir, inspectOpts)) {
+    return "installed";
+  }
+  return "not-installed";
+}
 
 /**
  * 精准探测 Zed 编辑器安装状态，防止空配置目录与符号链接误报：
@@ -621,6 +743,44 @@ export async function detectInstalledPlatformStates(
           readFileBuffer: options.readFileBuffer,
           parseBinaryPlist,
           resolveExecutable,
+        },
+      );
+      states[platform.id] = buildDetectionRecord(
+        platform.id,
+        state,
+        inspection.existsAsDirectory,
+      );
+      continue;
+    }
+
+    if (platform.id === GROK_APP_PLATFORM_ID) {
+      let effectiveRootDir = rootDir;
+      if (
+        options.targetPlatform &&
+        options.targetPlatform !== process.platform &&
+        !getBuiltinAgentOverride(platform.id)?.rootPath
+      ) {
+        effectiveRootDir = getDefaultPlatformRootDir(
+          platform,
+          activePlatform,
+          process.env,
+          os.homedir(),
+        );
+      }
+      const inspection = await inspectAgentRootDirectory(
+        effectiveRootDir,
+        inspectOpts,
+      );
+      const state = await detectGrokAppInstallState(
+        platform,
+        effectiveRootDir,
+        activePlatform,
+        osKey,
+        inspectOpts,
+        {
+          readFile: options.readFile,
+          readFileBuffer: options.readFileBuffer,
+          parseBinaryPlist,
         },
       );
       states[platform.id] = buildDetectionRecord(

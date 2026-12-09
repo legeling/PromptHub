@@ -62,6 +62,7 @@ const expectedPlannedSessionAdapters = [
   "codebuddy",
   "deepseek-harness",
   "doubao",
+  "grok-app",
   "qclaw",
   "qoderwork",
   "qwen-work",

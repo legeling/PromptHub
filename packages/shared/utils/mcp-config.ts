@@ -16,7 +16,11 @@ import {
   redactMcpTomlConfigContent,
 } from "./mcp-config-redaction";
 import { normalizeMcpNativeOptions } from "./mcp-native-options";
-import { redactMcpBindingForTransport } from "./mcp-binding-redaction";
+import {
+  isTomlMcpTarget,
+  redactMcpBindingForTransport,
+  type TomlMcpTarget,
+} from "./mcp-binding-redaction";
 import {
   parseMcpJsonConfigContent,
   validateMcpJsonTargetStructure,
@@ -866,6 +870,10 @@ function toCodexTomlMcpEntry(
     });
   }
 
+  let headerKey = "http_headers";
+  if (target === "grok" || target === "grok-app") headerKey = "headers";
+  let headerSource = server;
+  if (target === "codex") headerSource = { ...server, headerRefs: undefined };
   return stripUndefined({
     ...native,
     url: server.url,
@@ -874,12 +882,7 @@ function toCodexTomlMcpEntry(
       http_headers_helper: server.httpHeadersHelper,
       env_http_headers: codexHeaderEnvironment(server.headerRefs),
     }),
-    [target === "grok" ? "headers" : "http_headers"]: projectMcpValues(
-      target === "codex" ? { ...server, headerRefs: undefined } : server,
-      target,
-      "headers",
-      options.redactValues,
-    ),
+    [headerKey]: projectMcpValues(headerSource, target, "headers", options.redactValues),
   });
 }
 
@@ -1023,7 +1026,7 @@ export function getMcpTargetEntryObject(
   if (target === "antigravity" || target === "antigravity-cli") {
     return toAntigravityMcpEntry(server, options);
   }
-  if (target === "codex" || target === "custom-toml" || target === "grok") {
+  if (isTomlMcpTarget(target)) {
     return toCodexTomlMcpEntry(server, target, options);
   }
   return toMcpServerEntry(server, target, options);
@@ -1132,7 +1135,7 @@ export function buildMcpTargetJson(
 }
 
 export function buildMcpToml(
-  target: "codex" | "custom-toml" | "grok",
+  target: TomlMcpTarget,
   servers: McpServerConfig[],
   options: { redactValues?: boolean } = {},
 ): string {
@@ -1172,7 +1175,7 @@ export function buildMcpConfigPreview(
   target: McpTargetKind,
   servers: McpServerConfig[],
 ): string {
-  if (target === "codex" || target === "custom-toml" || target === "grok") {
+  if (isTomlMcpTarget(target)) {
     return `${buildMcpToml(target, servers, { redactValues: true })}\n`;
   }
   return `${JSON.stringify(
@@ -1188,7 +1191,7 @@ export function redactMcpConfigContent(
   content: string,
 ): string {
   if (!content.trim()) return content;
-  if (target === "codex" || target === "custom-toml" || target === "grok") {
+  if (isTomlMcpTarget(target)) {
     return redactMcpTomlConfigContent(content, {
       redactedValue: MCP_REDACTED_VALUE,
       isReference: hasMcpEnvReference,
@@ -1436,7 +1439,7 @@ export function mergeCodexMcpToml(
 
 export function mergeMcpToml(
   existingContent: string,
-  target: "codex" | "custom-toml" | "grok",
+  target: TomlMcpTarget,
   servers: McpServerConfig[],
 ): string {
   const retained: string[] = [];

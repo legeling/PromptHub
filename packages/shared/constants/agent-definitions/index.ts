@@ -25,6 +25,7 @@ import { reasonixAgentDefinition } from "@prompthub/shared/constants/agent-defin
 import { augmentAgentDefinition } from "@prompthub/shared/constants/agent-definitions/augment";
 import { zcodeAgentDefinition } from "@prompthub/shared/constants/agent-definitions/zcode";
 import { grokAgentDefinition } from "@prompthub/shared/constants/agent-definitions/grok";
+import { grokAppAgentDefinition } from "@prompthub/shared/constants/agent-definitions/grok-app";
 import { qwenAgentDefinition } from "@prompthub/shared/constants/agent-definitions/qwen";
 import { qwenWorkAgentDefinition } from "@prompthub/shared/constants/agent-definitions/qwen-work";
 import { kiloAgentDefinition } from "@prompthub/shared/constants/agent-definitions/kilo";
@@ -70,6 +71,7 @@ export const AGENT_DEFINITIONS: AgentPlatformDefinition[] = [
   augmentAgentDefinition,
   zcodeAgentDefinition,
   grokAgentDefinition,
+  grokAppAgentDefinition,
   qwenAgentDefinition,
   qwenWorkAgentDefinition,
   kiloAgentDefinition,

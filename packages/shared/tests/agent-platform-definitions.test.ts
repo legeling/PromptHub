@@ -45,6 +45,7 @@ const expectedIds = [
   "augment",
   "zcode",
   "grok",
+  "grok-app",
   "qwen",
   "qwen-work",
   "kilo",
@@ -425,4 +426,45 @@ test("registers claude-desktop as an independent built-in agent with honest capa
   // 确保 Claude Code 既有契约零回归
   assert.equal(claudeCode.mcpRelativePath, "../.claude.json");
   assert.equal(claudeCode.globalRuleFile, "CLAUDE.md");
+});
+
+test("registers grok-app as an independent built-in agent isolated from grok with honest capabilities", () => {
+  const grokApp = getPlatformById("grok-app");
+  const grokBuild = getPlatformById("grok");
+  assert.ok(grokApp);
+  assert.ok(grokBuild);
+
+  assert.equal(grokApp.name, "Grok App");
+  assert.equal(
+    grokApp.rootDir.darwin,
+    "~/Library/Application Support/com.grokapp.grok-app/agent-home",
+  );
+  assert.equal(
+    grokApp.rootDir.win32,
+    "%APPDATA%\\grokapp\\grok-app\\data\\agent-home",
+  );
+  assert.equal(grokApp.rootDir.linux, "~/.local/share/grok-app/agent-home");
+  assert.equal(grokApp.rootEnvironmentVariable, "GROK_APP_HOME");
+  assert.equal(grokApp.rootEnvironmentSubdirectory, "agent-home");
+  assert.equal(grokApp.skillsRelativePath, "skills");
+  assert.equal(grokApp.mcpRelativePath, "config.toml");
+  assert.equal(grokApp.globalRuleFile, "AGENTS.md");
+  assert.deepEqual(grokApp.configFiles, ["config.toml"]);
+  assert.equal(grokApp.macBundleId, "com.grokapp.grok-app");
+
+  const inventory = getAgentPlatformCapabilityInventory(grokApp);
+  assert.equal(inventory.skills.status, "partial");
+  assert.equal(inventory.mcp.status, "partial");
+  assert.equal(inventory.rules.status, "partial");
+  assert.equal(inventory.providerModel.status, "unsupported");
+  assert.equal(inventory.sessions.status, "planned");
+  assert.equal(inventory.usage.status, "unsupported");
+  assert.equal(inventory.appearance.status, "unsupported");
+  assert.equal(inventory.launch.status, "supported");
+
+  // 确保 Grok Build (~/.grok) 既有契约零回归
+  assert.equal(grokBuild.rootDir.darwin, "~/.grok");
+  assert.equal(grokBuild.rootEnvironmentVariable, "GROK_HOME");
+  assert.equal(grokBuild.mcpRelativePath, "config.toml");
+  assert.equal(grokBuild.globalRuleFile, "AGENTS.md");
 });

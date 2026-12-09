@@ -61,6 +61,10 @@ import deepseekHarnessDarkIcon from "../../assets/platforms/deepseek-harness-dar
 import doubaoIcon from "../../assets/providers/doubao.svg";
 
 type PlatformIconSource = string | { light: string; dark: string };
+const GROK_ICON: PlatformIconSource = {
+  light: grokLightIcon,
+  dark: grokDarkIcon,
+};
 
 // Platform icon mapping
 // 平台图标映射
@@ -95,10 +99,8 @@ const PLATFORM_ICONS: Record<string, PlatformIconSource> = {
     dark: chatgptDarkIcon,
   },
   zcode: zcodeIcon,
-  grok: {
-    light: grokLightIcon,
-    dark: grokDarkIcon,
-  },
+  grok: GROK_ICON,
+  "grok-app": GROK_ICON,
   kilo: {
     light: kiloLightIcon,
     dark: kiloDarkIcon,
