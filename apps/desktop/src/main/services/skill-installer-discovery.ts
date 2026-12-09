@@ -12,18 +12,55 @@ export {
   collectSkillDirsFromRepo,
   collectSkillDirsStrict,
 } from "@prompthub/core/skills/directory-discovery";
+import {
+  discoverClaudeDesktopSkillScanRoots,
+  isClaudeDesktopPlatform,
+} from "./claude-desktop-skill-platform";
 import { sanitizeImportedSkillDraft } from "./skill-import-sanitize";
 import { fileExists, getErrorCode } from "./skill-installer-internal";
 import { isManagedRepoPath } from "./skill-installer-repo";
-import { getPlatformSkillsDir } from "./skill-installer-utils";
+import {
+  getPlatformRootDir,
+  getPlatformSkillsDir,
+} from "./skill-installer-utils";
 import { parseSkillMd } from "./skill-validator";
 
-/** Build the de-duplicated local directories that participate in discovery. */
-export function getDefaultSkillScanEntries(
+export interface DefaultSkillScanEntry {
+  path: string;
+  platformName: string;
+  strictNoSymlinks?: boolean;
+}
+
+/**
+ * 构建去重后的默认本地 Skill 扫描目录列表；对 Claude Desktop 复用已初始化 Cowork 账号发现与严格无软链口径，
+ * 确保桌面通用扫描与 Agent 专页发现 100% 同口径。
+ *
+ * @param managedSkillsDir - PromptHub 受管 Skills 根目录
+ * @returns 待扫描目录及平台归属元数据列表
+ * @throws {never} 本函数不主动抛出异常
+ */
+export async function getDefaultSkillScanEntries(
   managedSkillsDir: string,
-): Array<{ path: string; platformName: string }> {
-  const entries = [{ path: managedSkillsDir, platformName: "PromptHub" }];
+): Promise<DefaultSkillScanEntry[]> {
+  const entries: DefaultSkillScanEntry[] = [
+    { path: managedSkillsDir, platformName: "PromptHub" },
+  ];
   for (const platform of SKILL_PLATFORMS) {
+    if (isClaudeDesktopPlatform(platform.id)) {
+      const accountSkillRoots = await discoverClaudeDesktopSkillScanRoots(
+        getPlatformRootDir(platform),
+      );
+      for (const accountSkillsDir of accountSkillRoots) {
+        if (!entries.some((entry) => entry.path === accountSkillsDir)) {
+          entries.push({
+            path: accountSkillsDir,
+            platformName: platform.name,
+            strictNoSymlinks: true,
+          });
+        }
+      }
+      continue;
+    }
     const resolved = getPlatformSkillsDir(platform);
     if (!entries.some((entry) => entry.path === resolved)) {
       entries.push({ path: resolved, platformName: platform.name });

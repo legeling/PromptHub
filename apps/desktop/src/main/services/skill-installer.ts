@@ -1053,11 +1053,9 @@ export class SkillInstaller {
     }
     let count = 0;
     const skipped: string[] = [];
-    const scanPaths = getDefaultSkillScanEntries(this.skillsDir).map(
-      (entry) => entry.path,
-    );
+    const scanEntries = await getDefaultSkillScanEntries(this.skillsDir);
 
-    for (const scanPath of scanPaths) {
+    for (const { path: scanPath, strictNoSymlinks } of scanEntries) {
       if (!(await fileExists(scanPath))) {
         console.log(`Scan path does not exist, skipping: ${scanPath}`);
         continue;
@@ -1065,7 +1063,18 @@ export class SkillInstaller {
 
       try {
         console.log(`Scanning path for skills: ${scanPath}`);
-        const skillDirs = await this.collectSkillDirs(scanPath);
+        let strictRealScanRoot: string | null = null;
+        let skillDirs: string[];
+        if (strictNoSymlinks) {
+          const scanRootStat = await fs.lstat(scanPath);
+          if (scanRootStat.isSymbolicLink() || !scanRootStat.isDirectory()) {
+            continue;
+          }
+          strictRealScanRoot = await fs.realpath(scanPath);
+          skillDirs = await collectSkillDirsStrict(scanPath);
+        } else {
+          skillDirs = await this.collectSkillDirs(scanPath);
+        }
 
         for (const skillFolderPath of skillDirs) {
           if (registeredPaths.has(await normalizeExistingPath(skillFolderPath)))
@@ -1077,7 +1086,7 @@ export class SkillInstaller {
             await assertSafeSkillEntryFileRead(
               skillMdPath,
               skillFolderPath,
-              null,
+              strictRealScanRoot,
             );
             const instructions = await fs.readFile(skillMdPath, "utf-8");
             const manifest = await this.readManifest(skillFolderPath);
@@ -1177,7 +1186,11 @@ export class SkillInstaller {
     // Use a map keyed by skill folder path to deduplicate across platforms
     const skillMap = new Map<string, ScannedSkill>();
 
-    let scanEntries: Array<{ path: string; platformName: string }>;
+    let scanEntries: Array<{
+      path: string;
+      platformName: string;
+      strictNoSymlinks?: boolean;
+    }>;
 
     if (customPaths && customPaths.length > 0) {
       // Only scan the user-specified directories — do NOT mix in defaults
@@ -1190,22 +1203,27 @@ export class SkillInstaller {
       }
     } else {
       // No custom paths: scan all default platform directories
-      scanEntries = getDefaultSkillScanEntries(this.skillsDir);
+      scanEntries = await getDefaultSkillScanEntries(this.skillsDir);
     }
 
     // Scan all platform directories in parallel.  The inner map-merge uses
     // only synchronous operations between reads, so concurrent access to
     // skillMap is safe in the single-threaded event loop.
     const settled = await Promise.allSettled(
-      scanEntries.map(async ({ path: scanPath, platformName }) => {
+      scanEntries.map(async (scanEntry) => {
+        const { path: scanPath, platformName, strictNoSymlinks } = scanEntry;
         if (!(await fileExists(scanPath))) {
           return;
         }
 
         try {
-          const isStrictNoSymlinks = Boolean(
-            previewOptions?.strictNoSymlinksPaths?.has(path.resolve(scanPath)),
-          );
+          const isStrictNoSymlinks =
+            Boolean(strictNoSymlinks) ||
+            Boolean(
+              previewOptions?.strictNoSymlinksPaths?.has(
+                path.resolve(scanPath),
+              ),
+            );
           let strictRealScanRoot: string | null = null;
           let skillDirs: string[];
           if (isStrictNoSymlinks) {

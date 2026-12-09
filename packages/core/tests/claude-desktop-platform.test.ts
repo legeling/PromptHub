@@ -16,7 +16,9 @@ import { createSkillPlatformService } from "../src/skills/platform-service";
 import {
   discoverClaudeDesktopAccountRoots,
   discoverClaudeDesktopSkillScanRoots,
+  installClaudeDesktopSkill,
   uninstallClaudeDesktopPlatformSkill,
+  uninstallClaudeDesktopSkill,
 } from "../src/skills/claude-desktop-skill-platform";
 
 const tempDirs: string[] = [];
@@ -359,7 +361,7 @@ describe("Wave 4 Claude Desktop independent built-in platform (MCP & Cowork mult
     }
     expect(fs.existsSync(path.join(uninitializedAccount, "skills"))).toBe(false);
 
-    // 验证账号 A manifest 无损维护：保留顶层自定义字段、用户条目、数字 lastUpdated、ISO updatedAt
+    // 验证账号 A manifest 无损维护：保留顶层自定义字段、用户条目原始字段（含数字 updatedAt）、数字 lastUpdated；仅托管条目写 ISO updatedAt
     const manifestA = JSON.parse(
       fs.readFileSync(path.join(accountA, "manifest.json"), "utf8"),
     ) as {
@@ -379,7 +381,15 @@ describe("Wave 4 Claude Desktop independent built-in platform (MCP & Cowork mult
     const briefEntryA = manifestA.skills.find(
       (entry) => entry.skillId === "daily-brief",
     );
-    expect(typeof userOwnEntry?.updatedAt).toBe("string");
+    expect(userOwnEntry).toEqual({
+      skillId: "user-own",
+      name: "user-own",
+      description: "Handcrafted",
+      creatorType: "user",
+      syncManaged: true,
+      updatedAt: 1700000000000,
+      enabled: true,
+    });
     expect(briefEntryA).toMatchObject({
       skillId: "daily-brief",
       name: "daily-brief",
@@ -387,6 +397,7 @@ describe("Wave 4 Claude Desktop independent built-in platform (MCP & Cowork mult
       creatorType: "user",
       syncManaged: false,
       enabled: true,
+      managedBy: "prompthub",
     });
     expect(typeof briefEntryA?.updatedAt).toBe("string");
 
@@ -481,7 +492,7 @@ describe("Wave 4 Claude Desktop independent built-in platform (MCP & Cowork mult
       "user-own",
     ]);
 
-    // 8. 平台按路径单卸载校验越界与正常清理
+    // 8. 平台按路径单卸载校验越界、严拒未托管用户目录、仅允许卸载托管副本
     await expect(
       uninstallClaudeDesktopPlatformSkill(
         platform!,
@@ -490,15 +501,369 @@ describe("Wave 4 Claude Desktop independent built-in platform (MCP & Cowork mult
       ),
     ).rejects.toThrow(/outside initialized Claude Desktop accounts/i);
 
-    await uninstallClaudeDesktopPlatformSkill(
-      platform!,
-      path.join(accountA, "skills", "user-own"),
-      { overrides: { "claude-desktop": desktopRoot } },
+    await expect(
+      uninstallClaudeDesktopPlatformSkill(
+        platform!,
+        path.join(accountA, "skills", "user-own"),
+        { overrides: { "claude-desktop": desktopRoot } },
+      ),
+    ).rejects.toThrow(/并非由 PromptHub 托管/);
+    expect(fs.existsSync(path.join(accountA, "skills", "user-own", "SKILL.md"))).toBe(
+      true,
     );
-    expect(fs.existsSync(path.join(accountA, "skills", "user-own"))).toBe(false);
-    const manifestAAfterDirectRemove = JSON.parse(
+    const manifestAAfterRefusedRemove = JSON.parse(
       await fsp.readFile(path.join(accountA, "manifest.json"), "utf8"),
     ) as { skills: Array<Record<string, unknown>> };
-    expect(manifestAAfterDirectRemove.skills).toEqual([]);
+    expect(
+      manifestAAfterRefusedRemove.skills.map((entry) => entry.skillId),
+    ).toEqual(["user-own"]);
+    expect(manifestAAfterRefusedRemove.skills[0]?.updatedAt).toBe(1700000000000);
+
+    // 重新分发托管副本后，按路径单卸载仅移除账号 A 的托管副本与清单项，不伤及未托管 user-own 与账号 B
+    await platformService.installSkillMd(
+      "daily-brief",
+      skillContent,
+      "claude-desktop",
+      sourceSkillDir,
+    );
+    await uninstallClaudeDesktopPlatformSkill(
+      platform!,
+      path.join(accountA, "skills", "daily-brief"),
+      { overrides: { "claude-desktop": desktopRoot } },
+    );
+    expect(fs.existsSync(path.join(accountA, "skills", "daily-brief"))).toBe(
+      false,
+    );
+    expect(fs.existsSync(path.join(accountB, "skills", "daily-brief"))).toBe(
+      true,
+    );
+    const manifestAAfterManagedRemove = JSON.parse(
+      await fsp.readFile(path.join(accountA, "manifest.json"), "utf8"),
+    ) as { skills: Array<Record<string, unknown>> };
+    expect(
+      manifestAAfterManagedRemove.skills.map((entry) => entry.skillId),
+    ).toEqual(["user-own"]);
+  });
+
+  it("enforces source SKILL.md validation, rejects corrupt credentials, blocks symlinked skills dirs on uninstall, rolls back partial multi-account failures, and cleans stale managed manifest entries on retry", async () => {
+    const sandbox = createTempDir("claude-desktop-hardening-");
+    const userDataDir = path.join(sandbox, "user-data");
+    fs.mkdirSync(userDataDir, { recursive: true });
+    configureRuntimePaths({ userDataPath: userDataDir });
+    const desktopRoot = path.join(sandbox, "Claude");
+    const pluginBase = path.join(
+      desktopRoot,
+      "local-agent-mode-sessions",
+      "skills-plugin",
+    );
+    const platform = getPlatformById("claude-desktop")!;
+    const options = { overrides: { "claude-desktop": desktopRoot } };
+
+    const accountA = path.join(pluginBase, "org-1", "acct-a");
+    const accountB = path.join(pluginBase, "org-1", "acct-b");
+    const badPluginAcct = path.join(pluginBase, "org-1", "bad-plugin");
+    const arrayPluginAcct = path.join(pluginBase, "org-1", "array-plugin");
+    const badManifestAcct = path.join(pluginBase, "org-1", "bad-manifest");
+
+    fs.mkdirSync(accountA, { recursive: true });
+    const initialManifestA = `${JSON.stringify(
+      {
+        lastUpdated: 1700000000000,
+        skills: [
+          {
+            skillId: "keep-unmanaged",
+            name: "keep-unmanaged",
+            updatedAt: 1700000123456,
+            syncManaged: true,
+          },
+        ],
+      },
+      null,
+      2,
+    )}\n`;
+    fs.writeFileSync(path.join(accountA, "manifest.json"), initialManifestA, "utf8");
+
+    fs.mkdirSync(path.join(accountB, ".claude-plugin"), { recursive: true });
+    fs.writeFileSync(
+      path.join(accountB, ".claude-plugin", "plugin.json"),
+      JSON.stringify({ name: "anthropic-skills" }),
+      "utf8",
+    );
+
+    // 损坏 JSON 与非对象 plugin.json / manifest.json 均不得被识别为已初始化账号
+    fs.mkdirSync(path.join(badPluginAcct, ".claude-plugin"), { recursive: true });
+    fs.writeFileSync(
+      path.join(badPluginAcct, ".claude-plugin", "plugin.json"),
+      "{not-valid-json",
+      "utf8",
+    );
+    fs.mkdirSync(path.join(arrayPluginAcct, ".claude-plugin"), {
+      recursive: true,
+    });
+    fs.writeFileSync(
+      path.join(arrayPluginAcct, ".claude-plugin", "plugin.json"),
+      "[]",
+      "utf8",
+    );
+    fs.mkdirSync(path.join(badManifestAcct, ".claude-plugin"), {
+      recursive: true,
+    });
+    fs.writeFileSync(
+      path.join(badManifestAcct, ".claude-plugin", "plugin.json"),
+      JSON.stringify({ name: "valid-plugin-behind-corrupt-manifest" }),
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(badManifestAcct, "manifest.json"),
+      "{broken-manifest",
+      "utf8",
+    );
+
+    const discovered = await discoverClaudeDesktopAccountRoots(desktopRoot);
+    expect(discovered).toEqual([accountA, accountB]);
+
+    // 源包缺少 SKILL.md 严拒分发
+    const missingEntrySource = path.join(sandbox, "src-missing-entry");
+    fs.mkdirSync(missingEntrySource, { recursive: true });
+    fs.writeFileSync(
+      path.join(missingEntrySource, "README.md"),
+      "no entry\n",
+      "utf8",
+    );
+    await expect(
+      installClaudeDesktopSkill(platform, "broken-pkg", missingEntrySource, options),
+    ).rejects.toThrow(/缺少合法 SKILL\.md/);
+    expect(fs.existsSync(path.join(accountA, "skills", "broken-pkg"))).toBe(
+      false,
+    );
+    expect(fs.readFileSync(path.join(accountA, "manifest.json"), "utf8")).toBe(
+      initialManifestA,
+    );
+
+    // 源包 SKILL.md 为符号链接严拒分发
+    if (process.platform !== "win32") {
+      const externalMd = path.join(sandbox, "external-skill.md");
+      fs.writeFileSync(
+        externalMd,
+        "---\nname: linked-entry\ndescription: Outside\n---\n# Outside\n",
+        "utf8",
+      );
+      const symlinkEntrySource = path.join(sandbox, "src-symlink-entry");
+      fs.mkdirSync(symlinkEntrySource, { recursive: true });
+      fs.symlinkSync(externalMd, path.join(symlinkEntrySource, "SKILL.md"));
+      await expect(
+        installClaudeDesktopSkill(
+          platform,
+          "linked-entry",
+          symlinkEntrySource,
+          options,
+        ),
+      ).rejects.toThrow(/符号链接/);
+      expect(fs.existsSync(path.join(accountA, "skills", "linked-entry"))).toBe(
+        false,
+      );
+      expect(fs.existsSync(path.join(accountB, "manifest.json"))).toBe(false);
+    }
+
+    // 准备合法源包 v1 与 v2
+    const validSourceV1 = path.join(sandbox, "src-atomic-v1");
+    fs.mkdirSync(validSourceV1, { recursive: true });
+    fs.writeFileSync(
+      path.join(validSourceV1, "SKILL.md"),
+      "---\nname: atomic-skill\ndescription: Version 1\n---\n# V1\n",
+      "utf8",
+    );
+    const validSourceV2 = path.join(sandbox, "src-atomic-v2");
+    fs.mkdirSync(validSourceV2, { recursive: true });
+    fs.writeFileSync(
+      path.join(validSourceV2, "SKILL.md"),
+      "---\nname: atomic-skill\ndescription: Version 2\n---\n# V2\n",
+      "utf8",
+    );
+
+    // 多账号分发原子回滚：账号 B 根目录只读导致写 manifest.json 失败时，回滚账号 A 副本与清单及账号 B 半写副本
+    if (process.platform !== "win32") {
+      fs.mkdirSync(path.join(accountB, "skills"), { recursive: true });
+      fs.chmodSync(accountB, 0o555);
+      try {
+        await expect(
+          installClaudeDesktopSkill(
+            platform,
+            "atomic-skill",
+            validSourceV1,
+            options,
+          ),
+        ).rejects.toThrow();
+      } finally {
+        fs.chmodSync(accountB, 0o755);
+      }
+      expect(fs.existsSync(path.join(accountA, "skills", "atomic-skill"))).toBe(
+        false,
+      );
+      expect(fs.existsSync(path.join(accountB, "skills", "atomic-skill"))).toBe(
+        false,
+      );
+      expect(fs.readFileSync(path.join(accountA, "manifest.json"), "utf8")).toBe(
+        initialManifestA,
+      );
+      expect(fs.existsSync(path.join(accountB, "manifest.json"))).toBe(false);
+    }
+
+    // 正常分发 v1 至两账号，再模拟更新 v2 时账号 B skills 目录不可写 -> 账号 A 回滚至 v1
+    await installClaudeDesktopSkill(
+      platform,
+      "atomic-skill",
+      validSourceV1,
+      options,
+    );
+    const manifestAAfterV1 = fs.readFileSync(
+      path.join(accountA, "manifest.json"),
+      "utf8",
+    );
+    if (process.platform !== "win32") {
+      fs.chmodSync(path.join(accountB, "skills"), 0o555);
+      try {
+        await expect(
+          installClaudeDesktopSkill(
+            platform,
+            "atomic-skill",
+            validSourceV2,
+            options,
+          ),
+        ).rejects.toThrow();
+      } finally {
+        fs.chmodSync(path.join(accountB, "skills"), 0o755);
+      }
+      expect(
+        fs.readFileSync(
+          path.join(accountA, "skills", "atomic-skill", "SKILL.md"),
+          "utf8",
+        ),
+      ).toContain("# V1");
+      expect(fs.readFileSync(path.join(accountA, "manifest.json"), "utf8")).toBe(
+        manifestAAfterV1,
+      );
+    }
+
+    // 卸载重试清理失效托管清单项：模拟账号 A 目录已被删但 manifest.json 仍残留托管项（同时含未托管旁项）
+    fs.rmSync(path.join(accountA, "skills", "atomic-skill"), {
+      recursive: true,
+      force: true,
+    });
+    await uninstallClaudeDesktopSkill(platform, "atomic-skill", options);
+    expect(fs.existsSync(path.join(accountB, "skills", "atomic-skill"))).toBe(
+      false,
+    );
+    const manifestAAfterRetry = JSON.parse(
+      fs.readFileSync(path.join(accountA, "manifest.json"), "utf8"),
+    ) as { skills: Array<Record<string, unknown>> };
+    expect(manifestAAfterRetry.skills).toEqual([
+      {
+        skillId: "keep-unmanaged",
+        name: "keep-unmanaged",
+        updatedAt: 1700000123456,
+        syncManaged: true,
+      },
+    ]);
+    const manifestBAfterRetry = JSON.parse(
+      fs.readFileSync(path.join(accountB, "manifest.json"), "utf8"),
+    ) as { skills: Array<Record<string, unknown>> };
+    expect(manifestBAfterRetry.skills).toEqual([]);
+
+    // 按路径卸载也支持清理目录已缺失的失效托管清单项
+    await installClaudeDesktopSkill(
+      platform,
+      "atomic-skill",
+      validSourceV1,
+      options,
+    );
+    fs.rmSync(path.join(accountA, "skills", "atomic-skill"), {
+      recursive: true,
+      force: true,
+    });
+    await uninstallClaudeDesktopPlatformSkill(
+      platform,
+      path.join(accountA, "skills", "atomic-skill"),
+      options,
+    );
+    const manifestAAfterPathRetry = JSON.parse(
+      fs.readFileSync(path.join(accountA, "manifest.json"), "utf8"),
+    ) as { skills: Array<Record<string, unknown>> };
+    expect(
+      manifestAAfterPathRetry.skills.map((entry) => entry.skillId),
+    ).toEqual(["keep-unmanaged"]);
+
+    // 多账号卸载原子回滚：账号 B 根目录只读导致写 manifest.json 失败时，账号 A 被删目录与清单必须完整回滚
+    if (process.platform !== "win32") {
+      await installClaudeDesktopSkill(
+        platform,
+        "atomic-skill",
+        validSourceV1,
+        options,
+      );
+      const manifestABeforeFailedUninstall = fs.readFileSync(
+        path.join(accountA, "manifest.json"),
+        "utf8",
+      );
+      fs.chmodSync(accountB, 0o555);
+      try {
+        await expect(
+          uninstallClaudeDesktopSkill(platform, "atomic-skill", options),
+        ).rejects.toThrow();
+      } finally {
+        fs.chmodSync(accountB, 0o755);
+      }
+      expect(
+        fs.existsSync(
+          path.join(accountA, "skills", "atomic-skill", "SKILL.md"),
+        ),
+      ).toBe(true);
+      expect(
+        fs.existsSync(
+          path.join(accountB, "skills", "atomic-skill", "SKILL.md"),
+        ),
+      ).toBe(true);
+      expect(
+        fs.readFileSync(path.join(accountA, "manifest.json"), "utf8"),
+      ).toBe(manifestABeforeFailedUninstall);
+    }
+
+    // 两条卸载路径对符号链接 skills/ 父目录严格 fail-closed 拦截，绝不越界删除外部目录
+    if (process.platform !== "win32") {
+      const outsideSkillsDir = path.join(sandbox, "outside-skills-victim");
+      const outsideManagedCopy = path.join(outsideSkillsDir, "atomic-skill");
+      fs.mkdirSync(outsideManagedCopy, { recursive: true });
+      fs.writeFileSync(
+        path.join(outsideManagedCopy, ".prompthub-managed.json"),
+        JSON.stringify({
+          managedBy: "prompthub",
+          skillName: "atomic-skill",
+          updatedAt: new Date().toISOString(),
+        }),
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(outsideManagedCopy, "SKILL.md"),
+        "---\nname: atomic-skill\n---\n# Victim\n",
+        "utf8",
+      );
+      const acctBSkillsDir = path.join(accountB, "skills");
+      fs.rmSync(acctBSkillsDir, { recursive: true, force: true });
+      fs.symlinkSync(outsideSkillsDir, acctBSkillsDir);
+
+      await expect(
+        uninstallClaudeDesktopSkill(platform, "atomic-skill", options),
+      ).rejects.toThrow(/symlinked/i);
+      await expect(
+        uninstallClaudeDesktopPlatformSkill(
+          platform,
+          path.join(acctBSkillsDir, "atomic-skill"),
+          options,
+        ),
+      ).rejects.toThrow(/symlinked/i);
+      expect(fs.existsSync(path.join(outsideManagedCopy, "SKILL.md"))).toBe(
+        true,
+      );
+    }
   });
 });

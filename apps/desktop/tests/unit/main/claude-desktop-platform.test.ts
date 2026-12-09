@@ -246,14 +246,53 @@ describe("Wave 4 Desktop claude-desktop detection and Cowork multi-account scan"
       "beta-skill",
     ]);
 
-    // 通过桌面卸载入口移除 alpha-skill 并同步清理账号 A manifest.json
+    // 桌面通用扫描（无 customPaths）与 Agent 专页发现 100% 同口径：仅返回 2 个合法包，绝不混入未初始化账号或软链包
+    const generalScanned = await SkillInstaller.scanLocalPreview();
+    const generalClaudeDesktopNames = generalScanned
+      .filter((item) => item.platforms.includes("Claude Desktop"))
+      .map((item) => item.name)
+      .sort();
+    expect(generalClaudeDesktopNames).toEqual(["alpha-skill", "beta-skill"]);
+
+    // 按路径卸载严格守住托管标记：未托管用户目录 alpha-skill 必须拒删且保留目录与 manifest
+    await expect(
+      SkillInstaller.uninstallPlatformSkill(
+        "claude-desktop",
+        path.join(accountA, "skills", "alpha-skill"),
+      ),
+    ).rejects.toThrow(/并非由 PromptHub 托管/);
+    const manifestAfterRefused = JSON.parse(
+      await fs.readFile(path.join(accountA, "manifest.json"), "utf8"),
+    ) as { skills: Array<Record<string, unknown>> };
+    expect(manifestAfterRefused.skills.map((entry) => entry.skillId)).toEqual([
+      "alpha-skill",
+    ]);
+
+    // PromptHub 托管副本可通过桌面按路径卸载正常清理，同时保留未托管 alpha-skill
+    const managedSource = path.join(sandbox, "managed-source");
+    await fs.mkdir(managedSource, { recursive: true });
+    const managedContent =
+      "---\nname: managed-skill\ndescription: Managed Copy\n---\n# Managed\n";
+    await fs.writeFile(
+      path.join(managedSource, "SKILL.md"),
+      managedContent,
+      "utf8",
+    );
+    await SkillInstaller.installSkillMd(
+      "managed-skill",
+      managedContent,
+      "claude-desktop",
+      managedSource,
+    );
     await SkillInstaller.uninstallPlatformSkill(
       "claude-desktop",
-      path.join(accountA, "skills", "alpha-skill"),
+      path.join(accountA, "skills", "managed-skill"),
     );
     const afterManifestA = JSON.parse(
       await fs.readFile(path.join(accountA, "manifest.json"), "utf8"),
     ) as { skills: Array<Record<string, unknown>> };
-    expect(afterManifestA.skills).toEqual([]);
+    expect(afterManifestA.skills.map((entry) => entry.skillId)).toEqual([
+      "alpha-skill",
+    ]);
   });
 });

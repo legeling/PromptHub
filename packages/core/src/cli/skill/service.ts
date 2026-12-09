@@ -7,6 +7,16 @@ import {
   type SkillSourceInstallOptions,
 } from "../../skills/git-source";
 import fs from "fs/promises";
+import {
+  discoverClaudeDesktopSkillScanRoots,
+  isClaudeDesktopPlatform,
+} from "../../skills/claude-desktop-skill-platform";
+import { collectSkillDirsStrict } from "../../skills/directory-discovery";
+import {
+  isRealPathWithinRoot,
+  isSafeRegularDirectory,
+  isSafeRegularFileWithin,
+} from "../../skills/claude-desktop-skill-manifest";
 import { getCliAgentAssetInventory } from "../agent-assets";
 import { scanSkillContent } from "@prompthub/shared/utils/skill-content-scan";
 import path from "path";
@@ -782,84 +792,147 @@ export function createCliSkillService(
       updateCliSkillFromSource(db, id, deps, options),
     scanLocalPreview: async (customPaths?: string[], skillDb?: SkillDB) => {
       const skillMap = new Map<string, ScannedSkill>();
-      const scanEntries =
-        customPaths && customPaths.length > 0
-          ? customPaths
-              .map((customPath) => resolvePlatformPath(customPath.trim()))
-              .filter(Boolean)
-              .map((scanPath) => ({ path: scanPath, platformName: "Custom" }))
-          : [
-              { path: getSkillsDir(), platformName: "PromptHub" },
-              ...(await getCliAgentAssetInventory()).flatMap((platform) =>
-                platform.paths.skills
-                  ? [
-                      {
-                        path: platform.paths.skills,
-                        platformName: platform.name,
-                      },
-                    ]
-                  : [],
-              ),
-            ];
+      const scanEntries: Array<{
+        path: string;
+        platformName: string;
+        strictNoSymlinks: boolean;
+      }> = [];
+      if (customPaths && customPaths.length > 0) {
+        for (const customPath of customPaths) {
+          const resolved = resolvePlatformPath(customPath.trim());
+          if (resolved) {
+            scanEntries.push({
+              path: resolved,
+              platformName: "Custom",
+              strictNoSymlinks: false,
+            });
+          }
+        }
+      } else {
+        scanEntries.push({
+          path: getSkillsDir(),
+          platformName: "PromptHub",
+          strictNoSymlinks: false,
+        });
+        const inventory = await getCliAgentAssetInventory();
+        for (const platform of inventory) {
+          if (isClaudeDesktopPlatform(platform.id)) {
+            const accountSkillRoots =
+              await discoverClaudeDesktopSkillScanRoots(platform.paths.root);
+            for (const accountSkillsDir of accountSkillRoots) {
+              scanEntries.push({
+                path: accountSkillsDir,
+                platformName: platform.name,
+                strictNoSymlinks: true,
+              });
+            }
+            continue;
+          }
+          if (platform.paths.skills) {
+            scanEntries.push({
+              path: platform.paths.skills,
+              platformName: platform.name,
+              strictNoSymlinks: false,
+            });
+          }
+        }
+      }
 
       await Promise.all(
-        scanEntries.map(async ({ path: scanPath, platformName }) => {
-          if (!(await fileExists(scanPath))) {
-            return;
-          }
-
-          const skillDirs = await collectSkillDirs(scanPath);
-          for (const skillFolderPath of skillDirs) {
-            const skillMdPath = path.join(skillFolderPath, "SKILL.md");
-            try {
-              const instructions = await fs.readFile(skillMdPath, "utf-8");
-              const manifest = await readManifest(skillFolderPath);
-              const parsed = parseSkillMd(instructions);
-              const name =
-                sanitizeString(parsed?.frontmatter.name) ||
-                sanitizeString(manifest.name) ||
-                path.basename(skillFolderPath);
-              if (!name) {
-                continue;
-              }
-
-              const existing = skillMap.get(skillFolderPath);
-              if (existing) {
-                if (!existing.platforms.includes(platformName)) {
-                  existing.platforms.push(platformName);
-                }
-                continue;
-              }
-
-              skillMap.set(skillFolderPath, {
-                name,
-                description:
-                  sanitizeString(
-                    parsed?.frontmatter.description,
-                    sanitizeString(manifest.description, ""),
-                  ) || "",
-                version: sanitizeString(
-                  parsed?.frontmatter.version,
-                  sanitizeString(manifest.version),
-                ),
-                author:
-                  sanitizeString(
-                    parsed?.frontmatter.author,
-                    sanitizeString(manifest.author, "Local"),
-                  ) || "Local",
-                tags: sanitizeTags(parsed?.frontmatter.tags, manifest.tags),
-                instructions,
-                directory_fingerprint:
-                  await computeRepoDirectoryFingerprintByPath(skillFolderPath),
-                filePath: skillMdPath,
-                localPath: skillFolderPath,
-                platforms: [platformName],
-              });
-            } catch {
-              // Ignore malformed skills so scan previews remain resilient.
+        scanEntries.map(
+          async ({ path: scanPath, platformName, strictNoSymlinks }) => {
+            if (!(await fileExists(scanPath))) {
+              return;
             }
-          }
-        }),
+
+            let realScanRoot: string | null = null;
+            let skillDirs: string[];
+            if (strictNoSymlinks) {
+              if (!(await isSafeRegularDirectory(scanPath))) {
+                return;
+              }
+              realScanRoot = await fs.realpath(scanPath).catch(() => null);
+              if (!realScanRoot) {
+                return;
+              }
+              skillDirs = await collectSkillDirsStrict(scanPath);
+            } else {
+              skillDirs = await collectSkillDirs(scanPath);
+            }
+
+            for (const skillFolderPath of skillDirs) {
+              const skillMdPath = path.join(skillFolderPath, "SKILL.md");
+              try {
+                if (realScanRoot !== null) {
+                  if (
+                    !(await isSafeRegularDirectory(
+                      skillFolderPath,
+                      realScanRoot,
+                    ))
+                  ) {
+                    continue;
+                  }
+                  if (
+                    !(await isSafeRegularFileWithin(skillMdPath, realScanRoot))
+                  ) {
+                    continue;
+                  }
+                  const realFolder = await fs.realpath(skillFolderPath);
+                  if (!isRealPathWithinRoot(realScanRoot, realFolder)) {
+                    continue;
+                  }
+                }
+                const instructions = await fs.readFile(skillMdPath, "utf-8");
+                const manifest = await readManifest(skillFolderPath);
+                const parsed = parseSkillMd(instructions);
+                const name =
+                  sanitizeString(parsed?.frontmatter.name) ||
+                  sanitizeString(manifest.name) ||
+                  path.basename(skillFolderPath);
+                if (!name) {
+                  continue;
+                }
+
+                const existing = skillMap.get(skillFolderPath);
+                if (existing) {
+                  if (!existing.platforms.includes(platformName)) {
+                    existing.platforms.push(platformName);
+                  }
+                  continue;
+                }
+
+                skillMap.set(skillFolderPath, {
+                  name,
+                  description:
+                    sanitizeString(
+                      parsed?.frontmatter.description,
+                      sanitizeString(manifest.description, ""),
+                    ) || "",
+                  version: sanitizeString(
+                    parsed?.frontmatter.version,
+                    sanitizeString(manifest.version),
+                  ),
+                  author:
+                    sanitizeString(
+                      parsed?.frontmatter.author,
+                      sanitizeString(manifest.author, "Local"),
+                    ) || "Local",
+                  tags: sanitizeTags(parsed?.frontmatter.tags, manifest.tags),
+                  instructions,
+                  directory_fingerprint:
+                    await computeRepoDirectoryFingerprintByPath(
+                      skillFolderPath,
+                    ),
+                  filePath: skillMdPath,
+                  localPath: skillFolderPath,
+                  platforms: [platformName],
+                });
+              } catch {
+                // Ignore malformed skills so scan previews remain resilient.
+              }
+            }
+          },
+        ),
       );
 
       const results = Array.from(skillMap.values());

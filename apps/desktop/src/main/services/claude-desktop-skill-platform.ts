@@ -83,13 +83,14 @@ export function uninstallClaudeDesktopSkill(
 }
 
 /**
- * 以桌面端生效根目录按绝对路径卸载单个账号下的 Claude Desktop Skill。
+ * 以桌面端生效根目录按绝对路径卸载单个账号下的 Claude Desktop 受管 Skill
+ *（强制校验祖先/父目录无软链与 `.prompthub-managed.json` 托管标记，严拒删除用户未托管目录）。
  *
  * @param platform - 平台定义
  * @param targetPath - 具体账号内的 Skill 目录路径
  * @param options - 可选覆盖项
  * @returns 卸载完成 Promise
- * @throws {Error} 路径越界或命中软链时抛出异常
+ * @throws {Error} 路径越界、命中软链或目标非 PromptHub 托管时抛出异常
  */
 export function uninstallClaudeDesktopPlatformSkill(
   ...[platform, targetPath, options]: Parameters<

@@ -8,7 +8,7 @@
 
 - **SQLite 元数据 + 目录包文件**：Skill 与 Plugin 的元数据、标签、收藏、来源信息与版本历史由 SQLite 管理；完整目录包文件（含 `SKILL.md`、嵌套文本与二进制资源、原生 manifest）落盘在受管存储目录中，保持整包无损读写与导出。
 - **所有权区分**：严格区分「PromptHub 托管包/受管副本」与「用户外部原目录/外部软链」。删除或卸载托管记录前明确提示所有权范围，避免误删用户外部仓库。
-- **平台分发策略**：按 `packages/shared/constants/skill-distribution-targets.ts` 与平台能力矩阵决定复制（copy-only，如 Cherry Studio、Claude Desktop）或受管软链分发；所有路径写入受目录穿越与软链逃逸保护。Claude Desktop Cowork Skills 通过 `packages/core/src/skills/claude-desktop-skill-platform.ts` 仅发现 `<rootDir>/local-agent-mode-sessions/skills-plugin/<org>/<account>/` 中含非软链 `manifest.json` 或 `.claude-plugin/plugin.json` 的真实已初始化账号目录，强制以 copy 模式同步至账号内 `skills/` 并无损维护同级 `manifest.json`（带托管标记保护用户原有未托管条目；无已初始化账号时 fail-closed 提示，不创建伪造目录）。
+- **平台分发策略**：按 `packages/shared/constants/skill-distribution-targets.ts` 与平台能力矩阵决定复制（copy-only，如 Cherry Studio、Claude Desktop）或受管软链分发；所有路径写入受目录穿越与软链逃逸保护。Claude Desktop Cowork Skills 通过 `packages/core/src/skills/claude-desktop-skill-platform.ts` 与 `claude-desktop-skill-manifest.ts` 仅发现 `<rootDir>/local-agent-mode-sessions/skills-plugin/<org>/<account>/` 中含合法非软链 JSON 对象 `manifest.json` 或 `.claude-plugin/plugin.json` 的真实已初始化账号目录（桌面通用扫描、Agent 专页与 CLI 默认 `skill scan` 同口径），分发前校验源包存在合法非软链 `SKILL.md`，强制以 copy 模式多账号原子同步（任一账号失败时回滚前序与当前账号副本及清单）并维护同级 `manifest.json`（无损保留顶层扩展键及用户原有未托管旁项原始字段，含数字型 `updatedAt`，仅对 PromptHub 托管条目写入 ISO `updatedAt` 与托管归属标记）；按名称停发与按路径单卸载统一校验全祖先及 `skills/` 父目录无软链与 `.prompthub-managed.json` 托管标记，严拒删除用户未托管目录，并在目录已缺失时支持重试清理失效的 PromptHub 托管清单项；无已初始化账号时 fail-closed 提示，不创建伪造目录。
 
 ---
 

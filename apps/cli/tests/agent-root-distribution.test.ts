@@ -438,3 +438,106 @@ it("handles claude-desktop as an independent CLI agent for MCP and Cowork multi-
     expect(fs.existsSync(copiedSkillDir)).toBe(false);
   });
 });
+
+it("discovers only legitimate initialized Claude Desktop Cowork skills in default CLI skill scan", async () => {
+  const root = makeTempRoot(roots);
+  await withTempHome(root, async (home) => {
+    const prefix = withDataDir(root);
+    const desktopRoot = path.join(home, "custom-claude-desktop-scan");
+    const pluginBase = path.join(
+      desktopRoot,
+      "local-agent-mode-sessions",
+      "skills-plugin",
+    );
+    const accountA = path.join(pluginBase, "org-1", "acct-a");
+    const accountB = path.join(pluginBase, "org-1", "acct-b");
+    const uninitialized = path.join(pluginBase, "org-1", "uninit");
+    const corruptPlugin = path.join(pluginBase, "org-1", "corrupt-plugin");
+
+    fs.mkdirSync(path.join(accountA, "skills", "alpha-skill"), {
+      recursive: true,
+    });
+    fs.writeFileSync(
+      path.join(accountA, "manifest.json"),
+      JSON.stringify({ lastUpdated: "2026-01-01T00:00:00.000Z", skills: [] }),
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(accountA, "skills", "alpha-skill", "SKILL.md"),
+      "---\nname: alpha-skill\ndescription: Alpha Cowork\n---\n# Alpha\n",
+      "utf8",
+    );
+
+    fs.mkdirSync(path.join(accountB, ".claude-plugin"), { recursive: true });
+    fs.writeFileSync(
+      path.join(accountB, ".claude-plugin", "plugin.json"),
+      JSON.stringify({ name: "anthropic-skills" }),
+      "utf8",
+    );
+    fs.mkdirSync(path.join(accountB, "skills", "beta-skill"), {
+      recursive: true,
+    });
+    fs.writeFileSync(
+      path.join(accountB, "skills", "beta-skill", "SKILL.md"),
+      "---\nname: beta-skill\ndescription: Beta Cowork\n---\n# Beta\n",
+      "utf8",
+    );
+
+    fs.mkdirSync(path.join(uninitialized, "skills", "ghost-skill"), {
+      recursive: true,
+    });
+    fs.writeFileSync(
+      path.join(uninitialized, "skills", "ghost-skill", "SKILL.md"),
+      "---\nname: ghost-skill\n---\n# Ghost\n",
+      "utf8",
+    );
+
+    fs.mkdirSync(path.join(corruptPlugin, ".claude-plugin"), {
+      recursive: true,
+    });
+    fs.writeFileSync(
+      path.join(corruptPlugin, ".claude-plugin", "plugin.json"),
+      "{broken-json",
+      "utf8",
+    );
+    fs.mkdirSync(path.join(corruptPlugin, "skills", "corrupt-skill"), {
+      recursive: true,
+    });
+    fs.writeFileSync(
+      path.join(corruptPlugin, "skills", "corrupt-skill", "SKILL.md"),
+      "---\nname: corrupt-skill\n---\n# Corrupt\n",
+      "utf8",
+    );
+
+    if (process.platform !== "win32") {
+      const outside = path.join(root, "outside-cli-skill");
+      fs.mkdirSync(outside, { recursive: true });
+      fs.writeFileSync(
+        path.join(outside, "SKILL.md"),
+        "---\nname: linked-skill\n---\n# Linked\n",
+        "utf8",
+      );
+      fs.symlinkSync(outside, path.join(accountA, "skills", "linked-skill"));
+    }
+
+    const configured = await execCli([
+      ...prefix,
+      "agent",
+      "configure",
+      "claude-desktop",
+      "--root",
+      desktopRoot,
+    ]);
+    expect(configured.exitCode, configured.joinedStderr).toBe(0);
+
+    const scanned = await execCli([...prefix, "skill", "scan"]);
+    expect(scanned.exitCode, scanned.joinedStderr).toBe(0);
+    const claudeDesktopSkills = (
+      scanned.json as Array<{ name: string; platforms: string[] }>
+    )
+      .filter((entry) => entry.platforms.includes("Claude Desktop"))
+      .map((entry) => entry.name)
+      .sort();
+    expect(claudeDesktopSkills).toEqual(["alpha-skill", "beta-skill"]);
+  });
+});

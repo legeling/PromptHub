@@ -103,6 +103,12 @@ async function fetchConfiguredArchive(source: string): Promise<Uint8Array> {
 export async function readManifest(skillDir: string): Promise<SkillManifest> {
   const manifestPath = path.join(skillDir, "manifest.json");
   try {
+    const manifestStat = await fs.lstat(manifestPath);
+    if (manifestStat.isSymbolicLink() || !manifestStat.isFile()) {
+      throw new Error(
+        `Refusing to read symlinked or non-regular manifest.json: ${manifestPath}`,
+      );
+    }
     const content = await fs.readFile(manifestPath, "utf-8");
     const parsed = JSON.parse(content) as Record<string, unknown>;
     return {
@@ -114,19 +120,23 @@ export async function readManifest(skillDir: string): Promise<SkillManifest> {
       instructions: sanitizeString(parsed.instructions),
     };
   } catch (error) {
-    const errorCode =
+    let errorCode: string | undefined;
+    if (
       typeof error === "object" &&
       error !== null &&
       "code" in error &&
       typeof error.code === "string"
-        ? error.code
-        : undefined;
+    ) {
+      errorCode = error.code;
+    }
     if (errorCode === "ENOENT") {
       return {};
     }
-    throw new Error(
-      `Failed to parse manifest.json in ${skillDir}: ${error instanceof Error ? error.message : String(error)}`,
-    );
+    let detail = String(error);
+    if (error instanceof Error) {
+      detail = error.message;
+    }
+    throw new Error(`Failed to parse manifest.json in ${skillDir}: ${detail}`);
   }
 }
 
