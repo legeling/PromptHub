@@ -31,6 +31,90 @@ export const MAX_PREVIEW_FILE_SIZE_BYTES = 5 * 1_048_576;
 export const GIT_CLONE_TIMEOUT_MS = 60_000;
 export type FetchLike = typeof fetch;
 
+const SKILL_DISTRIBUTION_MODE_COPY = "copy" as const;
+const SKILL_DISTRIBUTION_MODE_SYMLINK = "symlink" as const;
+const PLATFORM_DISTRIBUTION_COPY_ONLY = "copy-only" as const;
+
+/**
+ * 将路径统一按正斜杠拆分为小写非空路径段，兼容 macOS、Linux 与 Windows 分隔符。
+ *
+ * @param rawPath - 原始目录路径
+ * @returns 规范化后的小写路径段数组
+ * @throws {never} 本函数不主动抛出异常
+ */
+function normalizeLowercasePathSegments(rawPath: string): string[] {
+  return rawPath
+    .replace(/\\/g, "/")
+    .split("/")
+    .filter((segment) => segment.length > 0)
+    .map((segment) => segment.toLowerCase());
+}
+
+/**
+ * 判断项目 Skill 目标根目录是否归属声明为 `copy-only` 的平台目录（如 `.trae/skills`、`.trae-cn/skills`）。
+ * TRAE Rust `libai_agent` 不跟随符号链接，因此项目级分发也必须与桌面端一致强制使用复制模式。
+ *
+ * @param targetRootDir - 已解析的项目 Skill 目标根目录路径
+ * @returns 若命中 `copy-only` 平台目录则返回 `true`
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function isCopyOnlyProjectSkillRootDir(targetRootDir: string): boolean {
+  const actualSegments = normalizeLowercasePathSegments(targetRootDir);
+
+  for (const platform of SKILL_PLATFORMS) {
+    if (platform.skillDistributionMode !== PLATFORM_DISTRIBUTION_COPY_ONLY) {
+      continue;
+    }
+
+    const rootSegment = path.posix
+      .basename(platform.rootDir.darwin.replace(/\\/g, "/"))
+      .toLowerCase();
+    const skillsSegments = normalizeLowercasePathSegments(
+      platform.skillsRelativePath,
+    );
+    const expectedTail = [rootSegment, ...skillsSegments];
+    if (actualSegments.length < expectedTail.length) {
+      continue;
+    }
+
+    const actualTail = actualSegments.slice(
+      actualSegments.length - expectedTail.length,
+    );
+    const matched = expectedTail.every(
+      (segment, index) => actualTail[index] === segment,
+    );
+    if (matched) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * 计算 CLI 项目 Skill 分发的实际落盘模式；当目标目录命中 `copy-only` 平台（如 `.trae/skills`、`.trae-cn/skills`）时，
+ * 即使显式传入 `"symlink"` 也强制回落为 `"copy"`。
+ *
+ * @param targetRootDir - 已解析的项目 Skill 目标根目录路径
+ * @param requestedMode - 调用方请求的落盘模式
+ * @returns 实际应执行的落盘模式（`"copy"` 或 `"symlink"`）
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function resolveCliProjectSkillMode(
+  targetRootDir: string,
+  requestedMode: "copy" | "symlink" | undefined,
+): "copy" | "symlink" {
+  if (requestedMode !== SKILL_DISTRIBUTION_MODE_SYMLINK) {
+    return SKILL_DISTRIBUTION_MODE_COPY;
+  }
+
+  if (isCopyOnlyProjectSkillRootDir(targetRootDir)) {
+    return SKILL_DISTRIBUTION_MODE_COPY;
+  }
+
+  return SKILL_DISTRIBUTION_MODE_SYMLINK;
+}
+
 export function resolvePlatformPath(template: string): string {
   const home = os.homedir();
   return template

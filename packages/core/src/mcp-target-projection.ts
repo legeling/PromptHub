@@ -2,6 +2,38 @@ import { randomUUID } from "crypto";
 import fs from "fs";
 import path from "path";
 
+import { McpConfigError } from "@prompthub/shared/utils/mcp-config";
+
+const INVALID_TARGET_UTF8_ERROR_CODE = "INVALID_TARGET_CONFIG";
+const INVALID_TARGET_UTF8_ERROR_MESSAGE =
+  "目标 MCP 配置文件包含无效的 UTF-8 字节序列，已拒绝读写以保护原文件";
+const STRICT_UTF8_DECODER = new TextDecoder("utf-8", {
+  fatal: true,
+  ignoreBOM: true,
+});
+
+/**
+ * 以严格 UTF-8 模式读取外部目标 MCP 配置文件。
+ * 遇到任意非法 UTF-8 字节序列时立即 fail-closed 抛错，避免静默替换为 U+FFFD 后写回破坏原文件；
+ * 保留 `ignoreBOM: true` 以确保含 BOM 的合法 UTF-8 文件与 Node 原生读取结果逐字符一致。
+ *
+ * @param filePath - 目标配置文件路径
+ * @returns 严格解码后的 UTF-8 文本内容
+ * @throws {McpConfigError} 当文件内容包含非法 UTF-8 字节序列时抛出 `INVALID_TARGET_CONFIG`
+ */
+export function readMcpTargetFileStrictUtf8(filePath: string): string {
+  const rawBuffer = fs.readFileSync(filePath);
+
+  try {
+    return STRICT_UTF8_DECODER.decode(rawBuffer);
+  } catch {
+    throw new McpConfigError(
+      INVALID_TARGET_UTF8_ERROR_CODE,
+      INVALID_TARGET_UTF8_ERROR_MESSAGE,
+    );
+  }
+}
+
 export interface McpTargetProjectionCommit {
   filePath: string;
   previousContent?: string;

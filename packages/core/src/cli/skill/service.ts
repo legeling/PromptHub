@@ -57,6 +57,7 @@ import {
   readFileContent,
   validateRepoPackageInventory,
   resolvePlatformPath,
+  resolveCliProjectSkillMode,
   resolveRepoBasePath,
   resolveRepoTargetPath,
   walkRepoDir,
@@ -592,7 +593,7 @@ export function createCliSkillService(
     );
     const skillName = validateSkillName(skill.name);
     const skillDir = path.join(targetRootDir, skillName);
-    const mode = options.mode ?? "copy";
+    const mode = resolveCliProjectSkillMode(targetRootDir, options.mode);
     const ifExists = options.ifExists ?? "skip";
     const canonicalRepoPath = await fs.realpath(repoPath);
 

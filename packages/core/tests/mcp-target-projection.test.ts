@@ -3,7 +3,22 @@ import os from "os";
 import path from "path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { commitMcpTargetProjection } from "../src/mcp-target-projection";
+import {
+  configureRuntimePaths,
+  resetRuntimePaths,
+} from "../src/runtime-paths";
+import {
+  writeCanonicalStorageAuthority,
+  writeRuntimeLayoutState,
+} from "../src";
+import { CoreMcpError, CoreMcpLibraryService } from "../src/mcp-library";
+import { readMcpTargetServers } from "../src/mcp-import";
+import { withdrawPausedServerFromTarget } from "../src/mcp-pause";
+import {
+  commitMcpTargetProjection,
+  readMcpTargetFileStrictUtf8,
+} from "../src/mcp-target-projection";
+import { createMcpTestStorage } from "./helpers/mcp-storage";
 
 describe("commitMcpTargetProjection", () => {
   let root: string;
@@ -220,5 +235,141 @@ describe("commitMcpTargetProjection", () => {
 
     expect(fs.readFileSync(targetPath, "utf8")).toBe("candidate");
     expect(fs.readdirSync(path.dirname(targetPath))).toEqual(["mcp.json"]);
+  });
+});
+
+const INVALID_UTF8_TARGET_BYTES = Buffer.concat([
+  Buffer.from("{\n  // invalid utf8 byte below: ", "utf8"),
+  Buffer.from([0xff, 0xfe]),
+  Buffer.from('\n  "mcpServers": {}\n}\n', "utf8"),
+]);
+const UTF8_BOM_PREFIX = Buffer.from([0xef, 0xbb, 0xbf]);
+
+/**
+ * 断言给定回调抛出指定错误码的 `CoreMcpError`。
+ *
+ * @param action - 待执行操作
+ * @param expectedCode - 预期错误码
+ * @returns 无返回值
+ * @throws {Error} 断言不满足时抛出异常
+ */
+function expectCoreMcpErrorCode(action: () => void, expectedCode: string): void {
+  let caught: unknown;
+  try {
+    action();
+  } catch (error: unknown) {
+    caught = error;
+  }
+
+  expect(caught).toBeInstanceOf(CoreMcpError);
+  if (caught instanceof CoreMcpError) {
+    expect(caught.code).toBe(expectedCode);
+    expect(caught.message).toMatch(/UTF-8/);
+  }
+}
+
+describe("strict UTF-8 target config reads (fail-closed)", () => {
+  let userDataRoot: string;
+  let mcpStorage: ReturnType<typeof createMcpTestStorage>;
+
+  beforeEach(() => {
+    userDataRoot = fs.mkdtempSync(
+      path.join(os.tmpdir(), "mcp-strict-utf8-"),
+    );
+    configureRuntimePaths({ userDataPath: userDataRoot });
+    mcpStorage = createMcpTestStorage();
+    writeRuntimeLayoutState(userDataRoot);
+    writeCanonicalStorageAuthority(userDataRoot, {
+      consistencyId: "e".repeat(64),
+      operationId: "mcp-strict-utf8-test",
+    });
+  });
+
+  afterEach(() => {
+    mcpStorage.dispose();
+    resetRuntimePaths();
+    fs.rmSync(userDataRoot, { recursive: true, force: true });
+  });
+
+  it("rejects non-UTF-8 target MCP files across apply/remove/pause/import without altering original bytes", () => {
+    const service = new CoreMcpLibraryService();
+    const server = service.createServer({
+      name: "context7",
+      displayName: "Context7",
+      transport: "stdio",
+      command: "npx",
+      args: ["-y", "@upstash/context7-mcp"],
+      enabled: true,
+    });
+
+    const traeConfigPath = path.join(
+      userDataRoot,
+      "trae",
+      "User",
+      "mcp.json",
+    );
+    fs.mkdirSync(path.dirname(traeConfigPath), { recursive: true });
+    fs.writeFileSync(traeConfigPath, INVALID_UTF8_TARGET_BYTES);
+
+    expectCoreMcpErrorCode(() => {
+      service.apply({
+        target: "trae",
+        scope: "global",
+        path: traeConfigPath,
+        serverIds: [server.id],
+      });
+    }, "INVALID_TARGET_CONFIG");
+
+    expectCoreMcpErrorCode(() => {
+      service.removeFromTarget({
+        target: "trae",
+        scope: "global",
+        path: traeConfigPath,
+        serverIds: [server.id],
+      });
+    }, "INVALID_TARGET_CONFIG");
+
+    expectCoreMcpErrorCode(() => {
+      service.removeNamesFromTarget({
+        target: "trae",
+        scope: "global",
+        path: traeConfigPath,
+        serverNames: [server.name],
+      });
+    }, "INVALID_TARGET_CONFIG");
+
+    expect(() =>
+      readMcpTargetServers(traeConfigPath, "trae", Date.now()),
+    ).toThrow(/UTF-8/);
+
+    const pauseResult = withdrawPausedServerFromTarget(
+      {
+        id: `trae:global:${traeConfigPath}`,
+        target: "trae",
+        scope: "global",
+        path: traeConfigPath,
+        serverIds: [server.id],
+        enabled: true,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      },
+      server.name,
+    );
+    expect(pauseResult.action).toBe("failed");
+    expect(pauseResult.reason).toMatch(/UTF-8/);
+
+    expect(fs.readFileSync(traeConfigPath)).toEqual(INVALID_UTF8_TARGET_BYTES);
+  });
+
+  it("reads valid UTF-8 target files with BOM without stripping BOM bytes unexpectedly", () => {
+    const bomFilePath = path.join(userDataRoot, "bom-mcp.json");
+    const body = '{\n  "mcpServers": {}\n}\n';
+    fs.writeFileSync(
+      bomFilePath,
+      Buffer.concat([UTF8_BOM_PREFIX, Buffer.from(body, "utf8")]),
+    );
+
+    const decoded = readMcpTargetFileStrictUtf8(bomFilePath);
+    expect(decoded).toBe(`\uFEFF${body}`);
   });
 });

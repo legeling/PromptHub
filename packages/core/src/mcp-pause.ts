@@ -19,7 +19,10 @@ import {
   listTargetMcpServerNames,
   removeTargetMcpServers,
 } from "./mcp-target-format";
-import { commitMcpTargetProjection } from "./mcp-target-projection";
+import {
+  commitMcpTargetProjection,
+  readMcpTargetFileStrictUtf8,
+} from "./mcp-target-projection";
 
 /**
  * 在保留数据库绑定记录与全部环境变量的前提下，仅从单个目标 Agent 配置文件中安全撤回指定 MCP 条目。
@@ -44,7 +47,7 @@ export function withdrawPausedServerFromTarget(
   }
 
   try {
-    const existingContent = fs.readFileSync(binding.path, "utf8");
+    const existingContent = readMcpTargetFileStrictUtf8(binding.path);
     const existingNames = listTargetMcpServerNames(
       binding.target,
       existingContent,
@@ -71,7 +74,7 @@ export function withdrawPausedServerFromTarget(
       previousContent: existingContent,
       nextContent,
       verify: () => {
-        const written = fs.readFileSync(binding.path, "utf8");
+        const written = readMcpTargetFileStrictUtf8(binding.path);
         if (written !== nextContent) {
           throw new Error("撤回写入字节校验不一致");
         }

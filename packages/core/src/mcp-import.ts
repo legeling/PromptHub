@@ -1,4 +1,3 @@
-import fs from "fs";
 import path from "path";
 import { parse as parseToml } from "smol-toml";
 import { normalizeMcpNativeOptions } from "@prompthub/shared/utils/mcp-native-options";
@@ -22,6 +21,7 @@ import {
 import { isDshMcpTarget, readAllDshMcpEntries } from "./mcp-dsh-yaml";
 import { isHermesMcpTarget, readAllHermesMcpEntries } from "./mcp-hermes-yaml";
 import { isTraeMcpTarget, readAllTraeMcpEntries } from "./mcp-trae-jsonc";
+import { readMcpTargetFileStrictUtf8 } from "./mcp-target-projection";
 
 function importServerEntry(
   name: string,
@@ -249,7 +249,7 @@ export function readMcpImportServers(
   filePath: string,
   now: number,
 ): McpServerConfig[] {
-  const content = fs.readFileSync(filePath, "utf8");
+  const content = readMcpTargetFileStrictUtf8(filePath);
   const format =
     path.extname(filePath).toLowerCase() === ".toml" ? "toml" : "json";
   return readImportServersFromContent(content, now, format);
@@ -285,7 +285,7 @@ export function readMcpTargetServers(
   target: McpTargetKind,
   now: number,
 ): McpServerConfig[] {
-  const content = fs.readFileSync(filePath, "utf8");
+  const content = readMcpTargetFileStrictUtf8(filePath);
   if (target === "codex" || target === "custom-toml" || target === "grok") {
     return parseCodexTomlServers(content, now);
   }

@@ -2,6 +2,10 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  isCopyOnlyProjectSkillRootDir,
+  resolveCliProjectSkillMode,
+} from "../src/cli/skill/paths";
 import { replaceSkillDestination } from "../src/skills/destination";
 
 describe("Skill destination replacement", () => {
@@ -125,5 +129,38 @@ describe("Skill destination replacement", () => {
     console.info(
       `Skill replacement fixture: 128 files / 2 MiB in ${Math.round(performance.now() - started)} ms`,
     );
+  });
+});
+
+describe("CLI project skill copy-only path resolution", () => {
+  it("forces copy mode for TRAE and TRAE CN project skill directories across POSIX and Windows separators", () => {
+    expect(isCopyOnlyProjectSkillRootDir("/workspace/app/.trae/skills")).toBe(
+      true,
+    );
+    expect(
+      isCopyOnlyProjectSkillRootDir("/workspace/app/.trae-cn/skills/"),
+    ).toBe(true);
+    expect(
+      isCopyOnlyProjectSkillRootDir("C:\\workspace\\app\\.trae\\skills"),
+    ).toBe(true);
+    expect(
+      isCopyOnlyProjectSkillRootDir("C:\\workspace\\app\\.Trae-CN\\Skills\\"),
+    ).toBe(true);
+    expect(isCopyOnlyProjectSkillRootDir("/workspace/app/.agents/skills")).toBe(
+      false,
+    );
+
+    expect(
+      resolveCliProjectSkillMode("/workspace/app/.trae/skills", "symlink"),
+    ).toBe("copy");
+    expect(
+      resolveCliProjectSkillMode("C:\\proj\\.trae-cn\\skills", "symlink"),
+    ).toBe("copy");
+    expect(
+      resolveCliProjectSkillMode("/workspace/app/.agents/skills", "symlink"),
+    ).toBe("symlink");
+    expect(
+      resolveCliProjectSkillMode("/workspace/app/.agents/skills", undefined),
+    ).toBe("copy");
   });
 });

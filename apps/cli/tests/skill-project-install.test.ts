@@ -199,4 +199,71 @@ describe("CLI project Skill installation", () => {
       ]),
     );
   });
+
+  it("forces copy mode instead of symlink when installing project skills into .trae/skills or .trae-cn/skills", async () => {
+    const root = makeTempRoot(tempDirs);
+    const projectRoot = path.join(root, "trae-project");
+    fs.mkdirSync(projectRoot, { recursive: true });
+
+    const installRes = await execCli([
+      ...withDataDir(root),
+      "skill",
+      "install",
+      createSkillPackage(root, "trae-skill"),
+    ]);
+    expect(installRes.exitCode).toBe(0);
+
+    const traeTargets = [
+      path.join(projectRoot, ".trae", "skills"),
+      path.join(projectRoot, ".trae-cn", "skills"),
+    ];
+
+    for (const targetRootDir of traeTargets) {
+      const result = await execCli([
+        ...withDataDir(root),
+        "skill",
+        "project-install",
+        "trae-skill",
+        "--project",
+        projectRoot,
+        "--target",
+        targetRootDir,
+        "--mode",
+        "symlink",
+      ]);
+
+      expect(result.exitCode).toBe(0);
+      expect(result.json.mode).toBe("copy");
+
+      const installedDir = path.join(targetRootDir, "trae-skill");
+      const stat = fs.lstatSync(installedDir);
+      expect(stat.isSymbolicLink()).toBe(false);
+      expect(stat.isDirectory()).toBe(true);
+      expect(
+        fs.readFileSync(
+          path.join(installedDir, "assets", "helper.txt"),
+          "utf8",
+        ),
+      ).toBe("helper v1");
+    }
+
+    const standardTarget = path.join(projectRoot, ".agents", "skills");
+    const standardResult = await execCli([
+      ...withDataDir(root),
+      "skill",
+      "project-install",
+      "trae-skill",
+      "--project",
+      projectRoot,
+      "--target",
+      standardTarget,
+      "--mode",
+      "symlink",
+    ]);
+    expect(standardResult.exitCode).toBe(0);
+    expect(standardResult.json.mode).toBe("symlink");
+    expect(
+      fs.lstatSync(path.join(standardTarget, "trae-skill")).isSymbolicLink(),
+    ).toBe(true);
+  });
 });

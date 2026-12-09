@@ -49,6 +49,7 @@ import {
   computeMcpTargetEntryDigest,
   getMcpJsonServerEntries,
   installMcpTemplate,
+  McpConfigError,
   normalizeMcpServerDraft,
   parseMcpJsonConfigContent,
   redactMcpServerConfig,
@@ -93,7 +94,10 @@ import {
   getMcpTargetSyncReason,
   shouldSkipDisabledMcpPlatform,
 } from "./mcp-target-sync-policy";
-import { commitMcpTargetProjection } from "./mcp-target-projection";
+import {
+  commitMcpTargetProjection,
+  readMcpTargetFileStrictUtf8,
+} from "./mcp-target-projection";
 import { createMcpHealthResult } from "./mcp-health";
 import {
   probeMcpHandshake,
@@ -121,6 +125,26 @@ export { readMcpLibraryRecoverySource } from "./mcp-library-persistence";
 const MCP_LIBRARY_DIR_NAME = "mcp";
 const MCP_LIBRARY_FILE_NAME = "library.json";
 const LEGACY_MCP_LIBRARY_FILE_NAME = "mcp-library.json";
+const INVALID_TARGET_CONFIG_ERROR_CODE = "INVALID_TARGET_CONFIG";
+
+/**
+ * 严格按 UTF-8 解码读取外部目标 MCP 配置文件，防止非法字节被静默替换为替换字符后写回破坏原文件。
+ *
+ * @param filePath - 目标配置文件绝对路径
+ * @returns 合法 UTF-8 文本内容
+ * @throws {CoreMcpError} 当文件含非法 UTF-8 字节时抛出 `INVALID_TARGET_CONFIG`
+ */
+function readTargetConfigStrictUtf8(filePath: string): string {
+  try {
+    return readMcpTargetFileStrictUtf8(filePath);
+  } catch (error: unknown) {
+    if (error instanceof McpConfigError) {
+      throw new CoreMcpError(INVALID_TARGET_CONFIG_ERROR_CODE, error.message);
+    }
+
+    throw error;
+  }
+}
 
 export class CoreMcpError extends Error {
   code: string;
@@ -245,7 +269,7 @@ function verifyMcpTargetProjection(
   absentNames: string[],
 ): void {
   try {
-    const writtenContent = fs.readFileSync(filePath, "utf8");
+    const writtenContent = readTargetConfigStrictUtf8(filePath);
     if (writtenContent !== expectedContent) {
       throw new Error("written bytes do not match the projected content");
     }
@@ -304,7 +328,7 @@ function readTargetEntryObject(
   target: McpTargetKind,
   serverName: string,
 ): Record<string, unknown> | null {
-  const content = fs.readFileSync(filePath, "utf8");
+  const content = readTargetConfigStrictUtf8(filePath);
   const yamlEntry = readYamlTargetMcpEntryObject(target, content, serverName);
   if (yamlEntry !== undefined) {
     return yamlEntry;
@@ -762,9 +786,10 @@ export class CoreMcpLibraryService {
       );
     }
     const targetExisted = fs.existsSync(target.path);
-    const existingContent = targetExisted
-      ? fs.readFileSync(target.path, "utf8")
-      : "";
+    let existingContent = "";
+    if (targetExisted) {
+      existingContent = readTargetConfigStrictUtf8(target.path);
+    }
     const externalConflicts = findExternalTargetConflicts(
       library,
       target,
@@ -875,7 +900,7 @@ export class CoreMcpLibraryService {
         `目标配置文件不存在: ${target.path}`,
       );
     }
-    const existingContent = fs.readFileSync(target.path, "utf8");
+    const existingContent = readTargetConfigStrictUtf8(target.path);
     const serverNames = servers.map((server) => server.name);
     const content = removeTargetMcpServers(
       target.target,
@@ -952,7 +977,7 @@ export class CoreMcpLibraryService {
     }
 
     const library = this.readForTransport();
-    const existingContent = fs.readFileSync(target.path, "utf8");
+    const existingContent = readTargetConfigStrictUtf8(target.path);
     const content = removeTargetMcpServers(
       target.target,
       existingContent,
