@@ -4,6 +4,7 @@ import {
   buildWorkspaceSnapshotOmissions,
   resolveWorkspaceExcludedPaths,
   WORKSPACE_SNAPSHOT_DATABASE_FILE,
+  type WorkspaceSnapshotDirectLimits,
   type WorkspaceSnapshotDirectPlan,
 } from "./workspace-snapshot-direct";
 import fs from "node:fs";
@@ -48,9 +49,13 @@ export const WORKSPACE_SNAPSHOT_FILE = "workspace-snapshot.json";
 export const WORKSPACE_SNAPSHOT_KIND = "prompthub-workspace-snapshot";
 export {
   isWorkspaceMediaRelativePath,
+  resolveWorkspaceSnapshotDirectLimits,
   scanWorkspaceSnapshotEstimate,
+  WORKSPACE_SNAPSHOT_MANIFEST_RESERVE_ENTRIES,
   WORKSPACE_SNAPSHOT_MEDIA_PREFIXES,
+  type ResolvedWorkspaceSnapshotDirectLimits,
   type WorkspaceSnapshotDirectEntry,
+  type WorkspaceSnapshotDirectLimits,
   type WorkspaceSnapshotDirectPlan,
   type WorkspaceSnapshotVolumeEstimate,
 } from "./workspace-snapshot-direct";
@@ -168,6 +173,7 @@ export function stageWorkspaceSnapshotForDirectZip(options: {
   activeRoot: string;
   stagingPath: string;
   includeMedia?: boolean;
+  limits?: WorkspaceSnapshotDirectLimits;
 }): WorkspaceSnapshotDirectPlan {
   assertDatabaseClosed();
   const includeMedia = options.includeMedia ?? true;
@@ -223,6 +229,7 @@ export function stageWorkspaceSnapshotForDirectZip(options: {
       stagingPath,
       includeMedia,
       overriddenPrefixes,
+      limits: options.limits,
     });
   } catch (error) {
     fs.rmSync(stagingPath, { recursive: true, force: true });

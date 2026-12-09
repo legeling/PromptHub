@@ -23,8 +23,10 @@ import {
   copyStorageInventory,
   createRendererPersistenceStore,
   createStorageInventory,
+  listZip64Entries,
   normalizeSlug,
   parsePortableLogicalEnvelope,
+  PORTABLE_SNAPSHOT_MAX_ENTRIES,
   MAX_PORTABLE_LOGICAL_BYTES,
   runJournaledStorageRestore,
   type PortableLogicalEnvelope,
@@ -62,6 +64,7 @@ import {
   extractPortableSnapshotZip,
   extractPortableSnapshotZipAsync,
 } from "./portable-snapshot-import";
+import { assertRestoreSnapshotDiskSpace } from "./workspace-snapshot-preflight";
 
 const LOGICAL_FILE_NAME = "import-with-prompthub.json";
 const MAX_CANONICAL_CHECKPOINT_MANIFEST_BYTES = 1024 * 1024;
@@ -96,7 +99,8 @@ export interface RestorePortableSnapshotOptions {
   cacheRoot: string;
   encryption: RendererPersistenceEncryption;
   operationId?: string;
-  getAvailableBytes?: (targetPath: string) => number;
+  getAvailableBytes?: (targetPath: string) => number | Promise<number>;
+  getFilesystemDeviceId?: (targetPath: string) => number | Promise<number>;
 }
 
 export interface RestorePortableLogicalSnapshotOptions {
@@ -968,13 +972,41 @@ async function prepareCandidate(
   });
 }
 
+/**
+ * 估算待恢复归档解压后的载荷字节数：优先读取 ZIP64 中央目录汇总未压缩总大小，并与压缩包自身大小取较大值。
+ *
+ * @param archivePath - 归档文件路径
+ * @param archiveSizeBytes - 归档文件压缩后大小
+ * @returns 估算解压载荷字节数
+ * @throws {Error} 当中央目录超出最大条目上限或归档结构非法时抛出异常
+ */
+async function estimateArchiveExtractedBytes(
+  archivePath: string,
+  archiveSizeBytes: number,
+): Promise<number> {
+  const listing = await listZip64Entries(archivePath, {
+    maxEntries: PORTABLE_SNAPSHOT_MAX_ENTRIES,
+  });
+  let totalUncompressed = 0n;
+  for (const entry of listing.entries) {
+    totalUncompressed += entry.uncompressedSize;
+  }
+  const maxSafeBig = BigInt(Number.MAX_SAFE_INTEGER);
+  let clampedUncompressed = Number.MAX_SAFE_INTEGER;
+  if (totalUncompressed <= maxSafeBig) {
+    clampedUncompressed = Number(totalUncompressed);
+  }
+  return Math.max(archiveSizeBytes, clampedUncompressed);
+}
+
 export async function restorePortableSnapshotArchive(
   options: RestorePortableSnapshotOptions,
 ): Promise<PortableSnapshotRestoreResult> {
   const activeRoot = path.resolve(options.activeRoot);
+  const resolvedCacheRoot = path.resolve(options.cacheRoot);
   const operationId = options.operationId ?? crypto.randomUUID();
   const extractionPath = path.join(
-    path.resolve(options.cacheRoot),
+    resolvedCacheRoot,
     "portable-imports",
     operationId,
   );
@@ -982,14 +1014,27 @@ export async function restorePortableSnapshotArchive(
     const activeInventory = createStorageInventory(activeRoot, {
       includeSecrets: true,
     });
-    const archiveStats = fs.lstatSync(path.resolve(options.archivePath));
-    assertCapacity(
-      activeRoot,
-      activeInventory.totalBytes + archiveStats.size + CAPACITY_HEADROOM_BYTES,
-      options.getAvailableBytes,
+    const resolvedArchivePath = path.resolve(options.archivePath);
+    const archiveStats = fs.lstatSync(resolvedArchivePath);
+    if (archiveStats.isSymbolicLink() || !archiveStats.isFile()) {
+      throw new Error(
+        `Portable ZIP source is not a regular file: ${resolvedArchivePath}`,
+      );
+    }
+    const extractedPayloadBytes = await estimateArchiveExtractedBytes(
+      resolvedArchivePath,
+      archiveStats.size,
     );
+    await assertRestoreSnapshotDiskSpace({
+      activeRoot,
+      cacheRoot: resolvedCacheRoot,
+      activeInventoryBytes: activeInventory.totalBytes,
+      extractedPayloadBytes,
+      getAvailableBytes: options.getAvailableBytes,
+      getFilesystemDeviceId: options.getFilesystemDeviceId,
+    });
     const snapshot = await extractPortableSnapshotZipAsync({
-      sourcePath: options.archivePath,
+      sourcePath: resolvedArchivePath,
       destinationPath: extractionPath,
     });
     if (isWorkspaceSnapshot(snapshot)) {

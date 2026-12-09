@@ -5,13 +5,17 @@ import path from "node:path";
 import {
   computePortableSnapshotConsistencyId,
   PORTABLE_SNAPSHOT_FORMAT_VERSION,
+  PORTABLE_SNAPSHOT_MANIFEST_FILE_NAME,
   Zip64FileWriter,
   type PortableSnapshotManifest,
   type PortableSnapshotManifestEntry,
 } from "@prompthub/core";
 import {
+  resolveWorkspaceSnapshotDirectLimits,
   scanWorkspaceSnapshotEstimate,
   stageWorkspaceSnapshotForDirectZip,
+  WORKSPACE_SNAPSHOT_MANIFEST_RESERVE_ENTRIES,
+  type WorkspaceSnapshotDirectLimits,
   type WorkspaceSnapshotDirectPlan,
 } from "@prompthub/core/workspace-snapshot";
 import type {
@@ -21,13 +25,37 @@ import type {
 
 import { closeDatabase, initDatabase } from "../database";
 import { getCacheDir, getUserDataPath } from "../runtime-paths";
-import { writeWorkspaceSnapshotLog } from "./workspace-snapshot-log";
+import {
+  buildSafeFailureLogDetails,
+  writeWorkspaceSnapshotLog,
+} from "./workspace-snapshot-log";
 import { assertWorkspaceSnapshotDiskSpace } from "./workspace-snapshot-preflight";
 import { workspaceSnapshotCountsFromDatabase } from "./workspace-snapshot-preview";
 
 const PROGRESS_THROTTLE_INTERVAL_MS = 100;
-const PORTABLE_MANIFEST_FILE_NAME = "portable-manifest.json";
+const PORTABLE_MANIFEST_FILE_NAME = PORTABLE_SNAPSHOT_MANIFEST_FILE_NAME;
 const WORKSPACE_SNAPSHOT_SCOPES = ["configuration", "workspace"];
+
+/** 导出归档触及导出与恢复共享契约上限（条目数、清单大小或总字节数）时返回的错误码。 */
+export const WORKSPACE_SNAPSHOT_ERROR_LIMIT_EXCEEDED = "SNAPSHOT_LIMIT_EXCEEDED";
+
+/**
+ * 导出归档超出与恢复端共享契约上限时抛出的结构化错误（确保绝不签发自己无法恢复的归档）。
+ */
+export class WorkspaceSnapshotLimitError extends Error {
+  public readonly code = WORKSPACE_SNAPSHOT_ERROR_LIMIT_EXCEEDED;
+
+  /**
+   * 构造导出契约上限超限错误。
+   *
+   * @param message - 明确说明超限项、实际值与共享上限的可读消息
+   * @throws {Error} 本构造函数不主动抛出异常
+   */
+  public constructor(message: string) {
+    super(message);
+    this.name = "WorkspaceSnapshotLimitError";
+  }
+}
 
 /** 工作区归档导出可选配置。 */
 export interface ExportWorkspaceArchiveOptions {
@@ -49,6 +77,8 @@ export interface ExportWorkspaceArchiveOptions {
   getAvailableBytes?: (existingDirectoryPath: string) => Promise<number>;
   /** 可注入文件系统设备 ID 探测函数（供同盘/跨盘空间测试使用）。 */
   getFilesystemDeviceId?: (existingDirectoryPath: string) => Promise<number>;
+  /** 可选导出与恢复共享上限覆写（仅用于边界测试）。 */
+  limits?: WorkspaceSnapshotDirectLimits;
   /** 仅用于测试验证直写计划的暂存体量与条目分布。 */
   onDirectPlanReady?: (plan: WorkspaceSnapshotDirectPlan) => void;
   /** 仅用于测试故障注入，验证写失败时自动清理 .zip.tmp。 */
@@ -189,9 +219,11 @@ export async function exportWorkspaceArchive(
   try {
     emitProgressSafely(options.onProgress, buildProgressEvent("preflight"));
 
+    const resolvedLimits = resolveWorkspaceSnapshotDirectLimits(options.limits);
     const estimate = scanWorkspaceSnapshotEstimate({
       activeRoot,
       includeMedia,
+      limits: resolvedLimits,
     });
     totalFiles = estimate.totalFiles;
     totalBytes = estimate.totalPayloadBytes;
@@ -208,6 +240,7 @@ export async function exportWorkspaceArchive(
       totalPayloadBytes: estimate.totalPayloadBytes,
       totalFiles: estimate.totalFiles,
       databaseBytes: estimate.databaseBytes,
+      externalSkillBytes: estimate.externalSkillBytes,
       includeMedia,
       getAvailableBytes: options.getAvailableBytes,
       getFilesystemDeviceId: options.getFilesystemDeviceId,
@@ -224,6 +257,8 @@ export async function exportWorkspaceArchive(
         databaseBytes: estimate.databaseBytes,
         mediaFileCount: estimate.mediaFileCount,
         mediaBytes: estimate.mediaBytes,
+        externalSkillFiles: estimate.externalSkillFiles,
+        externalSkillBytes: estimate.externalSkillBytes,
         destinationRequiredBytes: spaceCheck.destinationRequiredBytes,
         destinationAvailableBytes: spaceCheck.destinationAvailableBytes,
         tempRequiredBytes: spaceCheck.tempRequiredBytes,
@@ -247,6 +282,7 @@ export async function exportWorkspaceArchive(
         activeRoot,
         stagingPath,
         includeMedia,
+        limits: resolvedLimits,
       });
       counts = workspaceSnapshotCountsFromDatabase(
         plan.databasePath,
@@ -300,6 +336,7 @@ export async function exportWorkspaceArchive(
       }
 
       const written = await writer.addFile(entry.archivePath, entry.sourcePath, {
+        expectedSourceStat: entry.sourceStat,
         onChunkRead: (bytesDelta) => {
           processedBytes += bytesDelta;
           const now = Date.now();
@@ -347,6 +384,14 @@ export async function exportWorkspaceArchive(
       manifestTotalBytes += manifestEntry.sizeBytes;
     }
 
+    const totalArchiveEntryCount =
+      manifestEntries.length + WORKSPACE_SNAPSHOT_MANIFEST_RESERVE_ENTRIES;
+    if (totalArchiveEntryCount > resolvedLimits.maxEntries) {
+      throw new WorkspaceSnapshotLimitError(
+        `Workspace snapshot archive entry count (${totalArchiveEntryCount}) exceeds shared restore limit (${resolvedLimits.maxEntries})`,
+      );
+    }
+
     const manifest: PortableSnapshotManifest = {
       kind: "prompthub-portable-snapshot",
       formatVersion: PORTABLE_SNAPSHOT_FORMAT_VERSION,
@@ -360,16 +405,34 @@ export async function exportWorkspaceArchive(
       entries: manifestEntries,
     };
 
+    const manifestBuffer = Buffer.from(
+      `${JSON.stringify(manifest, null, 2)}\n`,
+      "utf8",
+    );
+    if (manifestBuffer.byteLength > resolvedLimits.maxManifestBytes) {
+      throw new WorkspaceSnapshotLimitError(
+        `Workspace snapshot manifest size (${manifestBuffer.byteLength} bytes) exceeds shared restore limit (${resolvedLimits.maxManifestBytes} bytes)`,
+      );
+    }
+    if (manifestTotalBytes + manifestBuffer.byteLength > resolvedLimits.maxBytes) {
+      throw new WorkspaceSnapshotLimitError(
+        `Workspace snapshot total extracted size (${manifestTotalBytes + manifestBuffer.byteLength} bytes) exceeds shared restore limit (${resolvedLimits.maxBytes} bytes)`,
+      );
+    }
+
     if (options.injectWriteFailure) {
       options.injectWriteFailure("finalize");
     }
 
-    await writer.addBuffer(
-      PORTABLE_MANIFEST_FILE_NAME,
-      Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, "utf8"),
-    );
+    await writer.addBuffer(PORTABLE_MANIFEST_FILE_NAME, manifestBuffer);
     const finalized = await writer.finalize();
     writer = null;
+
+    if (finalized.entryCount > resolvedLimits.maxEntries) {
+      throw new WorkspaceSnapshotLimitError(
+        `Finalized ZIP64 entry count (${finalized.entryCount}) exceeds shared restore limit (${resolvedLimits.maxEntries})`,
+      );
+    }
 
     await fs.promises.rename(temporaryZipPath, resolvedDestination);
     renamedToDestination = true;
@@ -413,10 +476,7 @@ export async function exportWorkspaceArchive(
 
     const errorCode = extractErrorCode(error);
     const errorMessage = extractErrorMessage(error);
-    let errorStack: string | undefined;
-    if (error instanceof Error) {
-      errorStack = error.stack;
-    }
+    const safeFailure = buildSafeFailureLogDetails(error, errorCode);
 
     writeWorkspaceSnapshotLog(
       {
@@ -425,9 +485,10 @@ export async function exportWorkspaceArchive(
         action,
         includeMedia,
         phase: currentPhase,
-        errorCode,
-        errorMessage,
-        stack: errorStack,
+        errorName: safeFailure.errorName,
+        errorCode: safeFailure.errorCode,
+        errorSummary: safeFailure.errorSummary,
+        stackFrames: safeFailure.stackFrames,
         processedFiles,
         totalFiles,
         processedBytes,

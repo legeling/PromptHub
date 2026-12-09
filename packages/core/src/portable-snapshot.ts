@@ -3,13 +3,26 @@ import fs from "fs";
 import path from "path";
 
 export const PORTABLE_SNAPSHOT_FORMAT_VERSION = 1;
-const MANIFEST_FILE_NAME = "portable-manifest.json";
+/** 便携快照清单文件名。 */
+export const PORTABLE_SNAPSHOT_MANIFEST_FILE_NAME = "portable-manifest.json";
+/** 便携快照导出与恢复共享的最大归档条目数上限（含清单本身）。 */
+export const PORTABLE_SNAPSHOT_MAX_ENTRIES = 100_000;
+/** 便携快照导出与恢复共享的最大总字节数上限（100 GiB）。 */
+export const PORTABLE_SNAPSHOT_MAX_BYTES = 100 * 1024 * 1024 * 1024;
+/** 便携快照导出与恢复共享的单文件最大字节数上限（10 GiB）。 */
+export const PORTABLE_SNAPSHOT_MAX_FILE_BYTES = 10 * 1024 * 1024 * 1024;
+/** 便携快照导出与恢复共享的最大目录嵌套深度上限。 */
+export const PORTABLE_SNAPSHOT_MAX_DEPTH = 32;
+/** 便携快照导出与恢复共享的清单及生成文件最大字节数上限（16 MiB）。 */
+export const PORTABLE_SNAPSHOT_MAX_MANIFEST_BYTES = 16 * 1024 * 1024;
+
+const MANIFEST_FILE_NAME = PORTABLE_SNAPSHOT_MANIFEST_FILE_NAME;
 const COPY_BUFFER_BYTES = 1024 * 1024;
-const DEFAULT_MAX_ENTRIES = 100_000;
-const DEFAULT_MAX_BYTES = 100 * 1024 * 1024 * 1024;
-const DEFAULT_MAX_FILE_BYTES = 10 * 1024 * 1024 * 1024;
-const DEFAULT_MAX_DEPTH = 32;
-const MAX_GENERATED_FILE_BYTES = 16 * 1024 * 1024;
+const DEFAULT_MAX_ENTRIES = PORTABLE_SNAPSHOT_MAX_ENTRIES;
+const DEFAULT_MAX_BYTES = PORTABLE_SNAPSHOT_MAX_BYTES;
+const DEFAULT_MAX_FILE_BYTES = PORTABLE_SNAPSHOT_MAX_FILE_BYTES;
+const DEFAULT_MAX_DEPTH = PORTABLE_SNAPSHOT_MAX_DEPTH;
+const MAX_GENERATED_FILE_BYTES = PORTABLE_SNAPSHOT_MAX_MANIFEST_BYTES;
 
 export interface PortableSnapshotScope {
   id: string;

@@ -7,11 +7,57 @@ import { getLogsDir } from "../runtime-paths";
 /** 工作区备份诊断日志文件名（落盘在 `<userData>/logs/` 下）。 */
 export const WORKSPACE_SNAPSHOT_LOG_FILE_NAME = "workspace-snapshot.jsonl";
 
+/** 脱敏替换占位符。 */
+export const WORKSPACE_SNAPSHOT_REDACTED = "[redacted]";
+
 /** 单文件最大日志容量（512 KiB），超限时截断最早一半并按换行对齐。 */
 const MAX_WORKSPACE_SNAPSHOT_LOG_BYTES = 512 * 1024;
 
-/** 文本截断上限（防止超长堆栈或异常信息刷爆日志）。 */
-const MAX_LOG_TEXT_CHARS = 2000;
+/** 常规日志文本截断上限。 */
+const MAX_LOG_TEXT_CHARS = 512;
+
+/** 失败事件安全错误摘要截断上限（防止自由文本或大块配置落盘）。 */
+const MAX_FAILURE_SUMMARY_CHARS = 240;
+
+/** 失败事件允许保留的精简堆栈帧上限（仅含脱敏文件路径与行列号）。 */
+const MAX_FAILURE_STACK_FRAMES = 8;
+
+/** 失败事件错误类名截断上限。 */
+const MAX_ERROR_NAME_CHARS = 64;
+
+/** 结构化日志敏感键名匹配模式：命中后一律无条件遮盖其值（兼容非标准凭据格式）。 */
+const SENSITIVE_LOG_KEY_PATTERN =
+  /(?:token|secret|key|password|passwd|auth|cookie|credential)/iu;
+
+/** V8 堆栈帧解析正则（仅匹配 `at <fn> (<file>:<line>:<col>)` 或 `at <file>:<line>:<col>`，跳过第 0 行原始消息）。 */
+const V8_STACK_FRAME_PATTERN =
+  /^\s*at\s+(?:(?<fn>[A-Za-z0-9_.$<>[\]\s]+?)\s+\()?(?<loc>[^()\r\n]+:\d+:\d+)\)?\s*$/u;
+
+/** `backup.failed` 事件允许持久化的白名单字段集合（严禁落盘原始 stack 或未裁剪自由对象）。 */
+const BACKUP_FAILED_ALLOWED_FIELDS: ReadonlySet<string> = new Set([
+  "event",
+  "operationId",
+  "action",
+  "includeMedia",
+  "phase",
+  "errorName",
+  "errorCode",
+  "errorSummary",
+  "stackFrames",
+  "processedFiles",
+  "totalFiles",
+  "processedBytes",
+  "totalBytes",
+  "durationMs",
+]);
+
+/** 失败事件精简脱敏诊断摘要结构。 */
+export interface SafeWorkspaceSnapshotFailureDetails {
+  errorName: string;
+  errorCode?: string;
+  errorSummary: string;
+  stackFrames: string[];
+}
 
 /**
  * 工作区快照审计日志事件结构。
@@ -50,30 +96,119 @@ function scrubHomeDirInText(value: string): string {
 }
 
 /**
- * 对错误消息、堆栈与路径执行严格凭据脱敏与用户主目录替换，避免泄露 Token、密钥、密码或本机路径。
+ * 对错误摘要与路径执行严格凭据脱敏与用户主目录替换，避免泄露 Token、密钥、密码、Cookie 或本机路径。
  *
  * @param rawText - 原始日志文本
+ * @param maxLength - 可选最大截断长度（默认 512 字符）
  * @returns 安全可落盘的脱敏文本
  * @throws {Error} 本函数不主动抛出异常
  */
-export function sanitizeWorkspaceSnapshotLogText(rawText: string): string {
+export function sanitizeWorkspaceSnapshotLogText(
+  rawText: string,
+  maxLength: number = MAX_LOG_TEXT_CHARS,
+): string {
   const scrubbedHome = scrubHomeDirInText(rawText);
-  const scrubbedUrls = scrubbedHome.replace(
-    /([a-z][a-z0-9+.-]*:\/\/)([^/\s:@]+):([^/\s@]+)@/giu,
-    "$1[redacted]:[redacted]@",
-  );
-  const scrubbedTokens = scrubbedUrls
-    .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/-]+=*/giu, "$1[redacted]")
+  const scrubbedUrls = scrubbedHome
     .replace(
-      /\b(sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{16,}|gho_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,})\b/gu,
-      "[redacted]",
+      /([a-z][a-z0-9+.-]*:\/\/)([^/\s:@]+):([^/\s@]+)@/giu,
+      `$1${WORKSPACE_SNAPSHOT_REDACTED}:${WORKSPACE_SNAPSHOT_REDACTED}@`,
     )
     .replace(
-      /((?:api[_-]?key|password|passwd|secret|token|authorization)\s*[=:]\s*)(["']?)[^\s"',;}\]]+\2/giu,
-      "$1[redacted]",
+      /([?&][^=&\s]*(?:token|secret|key|password|passwd|auth|cookie|credential|signature|sig)[^=&\s]*=)[^&#\s]+/giu,
+      `$1${WORKSPACE_SNAPSHOT_REDACTED}`,
+    );
+  const scrubbedTokens = scrubbedUrls
+    .replace(
+      /\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+/-]+=*/giu,
+      `$1 ${WORKSPACE_SNAPSHOT_REDACTED}`,
+    )
+    .replace(
+      /\b(sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{16,}|gho_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|(?:AKIA|ASIA)[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})\b/gu,
+      WORKSPACE_SNAPSHOT_REDACTED,
+    )
+    .replace(
+      /(["']?[A-Za-z0-9_.-]*(?:token|secret|key|password|passwd|auth|cookie|credential)[A-Za-z0-9_.-]*["']?\s*[=:]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"',;}\]]+)/giu,
+      `$1${WORKSPACE_SNAPSHOT_REDACTED}`,
     );
 
-  return scrubbedTokens.slice(0, MAX_LOG_TEXT_CHARS);
+  return scrubbedTokens.slice(0, maxLength);
+}
+
+/**
+ * 从异常堆栈中仅提取包含脱敏文件路径与行列号的精简堆栈帧，彻底丢弃第 0 行自由错误消息文本。
+ *
+ * @param rawStack - 原始 `Error.stack` 字符串
+ * @returns 最多 8 条精简安全堆栈帧
+ * @throws {Error} 本函数不主动抛出异常
+ */
+export function extractSafeStackFrames(rawStack?: string): string[] {
+  if (typeof rawStack !== "string" || rawStack.length === 0) {
+    return [];
+  }
+
+  const lines = rawStack.split(/\r?\n/u);
+  const frames: string[] = [];
+  // 跳过第 0 行，避免包含原始 Error.message 自由文本。
+  for (let index = 1; index < lines.length; index += 1) {
+    const match = V8_STACK_FRAME_PATTERN.exec(lines[index]);
+    if (!match || !match.groups) {
+      continue;
+    }
+    const rawLoc = match.groups.loc;
+    const scrubbedLoc = sanitizeWorkspaceSnapshotLogText(
+      rawLoc,
+      MAX_FAILURE_SUMMARY_CHARS,
+    );
+    const fnName = match.groups.fn?.trim();
+    if (fnName && fnName.length > 0) {
+      frames.push(`${fnName} (${scrubbedLoc})`);
+    } else {
+      frames.push(scrubbedLoc);
+    }
+    if (frames.length >= MAX_FAILURE_STACK_FRAMES) {
+      break;
+    }
+  }
+
+  return frames;
+}
+
+/**
+ * 构造 `backup.failed` 事件的白名单安全诊断摘要：仅保留错误名、错误码、截断脱敏的单行摘要与精简帧。
+ *
+ * @param error - 捕获到的异常对象
+ * @param errorCode - 可选结构化错误码
+ * @returns 严格脱敏后的白名单失败摘要
+ * @throws {Error} 本函数不主动抛出异常
+ */
+export function buildSafeFailureLogDetails(
+  error: unknown,
+  errorCode?: string,
+): SafeWorkspaceSnapshotFailureDetails {
+  let rawName = "Error";
+  let rawMessage = String(error);
+  let rawStack: string | undefined;
+
+  if (error instanceof Error) {
+    rawName = error.name || "Error";
+    rawMessage = error.message;
+    rawStack = error.stack;
+  }
+
+  const firstLine = rawMessage.split(/\r?\n/u)[0] ?? "";
+  const errorName = sanitizeWorkspaceSnapshotLogText(rawName, MAX_ERROR_NAME_CHARS);
+  const errorSummary = sanitizeWorkspaceSnapshotLogText(
+    firstLine,
+    MAX_FAILURE_SUMMARY_CHARS,
+  );
+  const stackFrames = extractSafeStackFrames(rawStack);
+
+  return {
+    errorName,
+    errorCode,
+    errorSummary,
+    stackFrames,
+  };
 }
 
 /**
@@ -117,27 +252,56 @@ function rotateLogIfOversized(logFilePath: string): void {
 }
 
 /**
- * 递归清洗日志对象中的字符串字段，确保不落盘任何敏感凭据或用户主目录绝对路径。
+ * 递归清洗日志对象：对所有命中敏感键名模式（`token`/`secret`/`key`/`password`/`auth`/`cookie`/`credential`）
+ * 的属性无条件遮盖为 `[redacted]`，并对普通字符串执行文本脱敏，防止任意非标准格式凭据对象落盘。
  *
  * @param value - 待清洗值
  * @returns 脱敏后的值
  * @throws {Error} 本函数不主动抛出异常
  */
-function sanitizeLogValue(value: unknown): unknown {
+export function sanitizeWorkspaceSnapshotLogValue(value: unknown): unknown {
   if (typeof value === "string") {
     return sanitizeWorkspaceSnapshotLogText(value);
   }
   if (Array.isArray(value)) {
-    return value.map((item) => sanitizeLogValue(item));
+    return value.map((item) => sanitizeWorkspaceSnapshotLogValue(item));
   }
   if (value !== null && typeof value === "object") {
     const clean: Record<string, unknown> = {};
     for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-      clean[key] = sanitizeLogValue(entry);
+      if (SENSITIVE_LOG_KEY_PATTERN.test(key)) {
+        clean[key] = WORKSPACE_SNAPSHOT_REDACTED;
+      } else {
+        clean[key] = sanitizeWorkspaceSnapshotLogValue(entry);
+      }
     }
     return clean;
   }
   return value;
+}
+
+/**
+ * 对审计日志记录执行事件白名单过滤（针对 `backup.failed`）与递归敏感键脱敏。
+ *
+ * @param record - 原始结构化审计日志记录
+ * @returns 仅包含安全字段与脱敏值的对象
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function prepareSafeLogRecord(
+  record: WorkspaceSnapshotLogRecord,
+): Record<string, unknown> {
+  if (record.event === "backup.failed") {
+    const filtered: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(record)) {
+      if (!BACKUP_FAILED_ALLOWED_FIELDS.has(key) || entry === undefined) {
+        continue;
+      }
+      filtered[key] = entry;
+    }
+    return sanitizeWorkspaceSnapshotLogValue(filtered) as Record<string, unknown>;
+  }
+
+  return sanitizeWorkspaceSnapshotLogValue(record) as Record<string, unknown>;
 }
 
 /**
@@ -156,7 +320,7 @@ export function writeWorkspaceSnapshotLog(
     const logFilePath = getWorkspaceSnapshotLogPath(logsDirOverride);
     fs.mkdirSync(path.dirname(logFilePath), { recursive: true });
     rotateLogIfOversized(logFilePath);
-    const sanitized = sanitizeLogValue(record) as Record<string, unknown>;
+    const sanitized = prepareSafeLogRecord(record);
     const payload = {
       ts: new Date().toISOString(),
       pid: process.pid,

@@ -11,6 +11,7 @@ import {
   ZIP32_MAX_UINT16,
   ZIP32_MAX_UINT32,
   ZIP64_EOCD_BODY_SIZE,
+  ZIP64_EOCD_FIXED_PREFIX_BYTES,
   ZIP64_EOCD_LOCATOR_SIZE,
   ZIP64_EOCD_SIZE,
   ZIP64_EXTRA_HEADER_ID,
@@ -18,6 +19,7 @@ import {
   ZIP_COMPRESSION_DEFLATE,
   ZIP_COMPRESSION_STORE,
   ZIP_EOCD_SIZE,
+  ZIP_FLAG_DATA_DESCRIPTOR,
   ZIP_FLAG_ENCRYPTED,
   ZIP_FLAG_UTF8,
   ZIP_HOST_OS_UNIX,
@@ -70,12 +72,22 @@ export interface Zip64ExtractOptions {
   chunkBytes?: number;
 }
 
+/** 列出 ZIP64 中央目录时的可选边界参数。 */
+export interface Zip64ListOptions {
+  /** 最大允许条目数量（解析中央目录前提前止损，防止畸形归档构造超量对象）。 */
+  maxEntries?: number;
+}
+
 interface ParsedEocdHeader {
   eocdOffset: bigint;
+  diskNumber: number;
+  cdStartDisk: number;
+  entriesOnDisk32: number;
   entryCount32: number;
   cdSize32: number;
   cdOffset32: number;
-  needsZip64: boolean;
+  /** 仅当磁盘号或 32 位偏移/大小触达哨兵值时才强制要求存在 ZIP64 Locator；65,535 项经典 ZIP 允许回落验证。 */
+  requiresZip64Locator: boolean;
 }
 
 interface ResolvedCentralDirectory {
@@ -172,24 +184,25 @@ function parseEocdFromTail(
     const cdSize32 = tailBuffer.readUInt32LE(offset + 12);
     const cdOffset32 = tailBuffer.readUInt32LE(offset + 16);
 
-    const needsZip64 =
+    const requiresZip64Locator =
       diskNumber === ZIP32_MAX_UINT16 ||
       cdStartDisk === ZIP32_MAX_UINT16 ||
-      entriesOnDisk === ZIP32_MAX_UINT16 ||
-      entryCount32 === ZIP32_MAX_UINT16 ||
       cdSize32 === ZIP32_MAX_UINT32 ||
       cdOffset32 === ZIP32_MAX_UINT32;
 
-    if (!needsZip64 && (diskNumber !== 0 || cdStartDisk !== 0)) {
+    if (!requiresZip64Locator && (diskNumber !== 0 || cdStartDisk !== 0)) {
       throw new Error("Multi-disk ZIP archives are not supported");
     }
 
     return {
       eocdOffset: tailStartOffset + BigInt(offset),
+      diskNumber,
+      cdStartDisk,
+      entriesOnDisk32: entriesOnDisk,
       entryCount32,
       cdSize32,
       cdOffset32,
-      needsZip64,
+      requiresZip64Locator,
     };
   }
 
@@ -269,19 +282,27 @@ function parseZip64ExtraField(
 }
 
 /**
- * 解析中央目录缓冲中的所有条目元数据，同时执行加密、符号链接与压缩方式白名单校验。
+ * 解析中央目录缓冲中的所有条目元数据，同时执行提前条目上限止损、精确字节消费核验以及加密/符号链接/压缩方式校验。
  *
  * @param cdBuffer - 中央目录完整字节缓冲
  * @param expectedEntryCount - 预期条目数量
  * @param cdOffset - 中央目录在归档文件中的起始偏移
+ * @param maxEntries - 可选条目数上限（解析条目对象前即止损）
  * @returns 解析出的条目元数据列表
- * @throws {Error} 当中央目录结构损坏、加密、含符号链接或压缩方式不受支持时抛出异常
+ * @throws {Error} 当条目超限、中央目录结构损坏或未精确消费全部字节、加密、含符号链接或压缩方式不受支持时抛出异常
  */
 function parseCentralDirectoryEntries(
   cdBuffer: Buffer,
   expectedEntryCount: bigint,
   cdOffset: bigint,
+  maxEntries?: number,
 ): Zip64EntryMetadata[] {
+  if (maxEntries !== undefined && expectedEntryCount > BigInt(maxEntries)) {
+    throw new Error(
+      `Portable ZIP exceeds maxEntries limit (${expectedEntryCount.toString()} > ${maxEntries})`,
+    );
+  }
+
   const safeExpectedCount = toSafeFileOffset(expectedEntryCount, "entry count");
   const entries: Zip64EntryMetadata[] = [];
   let cursor = 0;
@@ -382,6 +403,11 @@ function parseCentralDirectoryEntries(
     cursor = nextCursor;
   }
 
+  // 解析完所有预期条目后必须精确消费整个 cdSize，防止尾部夹带未声明条目或 65536+ 条目漏检。
+  if (cursor !== cdBuffer.length) {
+    throw new Error("Portable ZIP central directory size does not match parsed entries");
+  }
+
   return entries;
 }
 
@@ -389,10 +415,16 @@ function parseCentralDirectoryEntries(
  * 校验 ZIP64 EOCD 记录并提取 64 位中央目录定位信息。
  *
  * @param zip64EocdBuffer - 56 字节 ZIP64 EOCD 缓冲
+ * @param zip64EocdOffset - ZIP64 EOCD 在归档中的起始偏移
+ * @param locatorOffset - ZIP64 EOCD 定位器在归档中的起始偏移
  * @returns 64 位条目数、中央目录大小与偏移
- * @throws {Error} 当 ZIP64 EOCD 签名、长度或多卷字段非法时抛出异常
+ * @throws {Error} 当 ZIP64 EOCD 签名、长度、边界或多卷字段非法时抛出异常
  */
-function parseZip64EocdRecord(zip64EocdBuffer: Buffer): ResolvedCentralDirectory {
+function parseZip64EocdRecord(
+  zip64EocdBuffer: Buffer,
+  zip64EocdOffset: bigint,
+  locatorOffset: bigint,
+): ResolvedCentralDirectory {
   if (zip64EocdBuffer.length < ZIP64_EOCD_SIZE) {
     throw new Error("ZIP64 EOCD record is truncated");
   }
@@ -404,6 +436,9 @@ function parseZip64EocdRecord(zip64EocdBuffer: Buffer): ResolvedCentralDirectory
   if (recordBodySize < ZIP64_EOCD_BODY_SIZE) {
     throw new Error("ZIP64 EOCD record size is invalid");
   }
+  if (zip64EocdOffset + ZIP64_EOCD_FIXED_PREFIX_BYTES + recordBodySize > locatorOffset) {
+    throw new Error("ZIP64 EOCD record exceeds locator bounds");
+  }
 
   const diskNumber = zip64EocdBuffer.readUInt32LE(16);
   const cdStartDisk = zip64EocdBuffer.readUInt32LE(20);
@@ -411,7 +446,11 @@ function parseZip64EocdRecord(zip64EocdBuffer: Buffer): ResolvedCentralDirectory
     throw new Error("Multi-disk ZIP64 archives are not supported");
   }
 
+  const entriesOnDisk = zip64EocdBuffer.readBigUInt64LE(24);
   const entryCount = zip64EocdBuffer.readBigUInt64LE(32);
+  if (entriesOnDisk !== entryCount) {
+    throw new Error("ZIP64 EOCD entry counts do not match");
+  }
   const cdSize = zip64EocdBuffer.readBigUInt64LE(40);
   const cdOffset = zip64EocdBuffer.readBigUInt64LE(48);
 
@@ -533,19 +572,28 @@ async function readExactAsync(
 }
 
 /**
- * 校验本地文件头签名并计算条目载荷在归档中的起始偏移。
+ * 校验 30 字节本地文件头基础字段与边界，返回可变区（文件名 + Extra）长度与载荷起始偏移。
  *
  * @param lfhBuffer - 30 字节本地文件头缓冲
  * @param entry - 中央目录条目元数据
  * @param centralDirOffset - 中央目录起始偏移
- * @returns 条目载荷起始偏移（BigInt）
- * @throws {Error} 当本地文件头损坏或载荷越界覆盖中央目录时抛出异常
+ * @returns 载荷起始偏移与可变区长度元数据
+ * @throws {Error} 当本地文件头损坏、加密、压缩方式不一致或载荷越界覆盖中央目录时抛出异常
  */
-function resolveEntryDataOffset(
+function parseLocalHeaderFixedFields(
   lfhBuffer: Buffer,
   entry: Zip64EntryMetadata,
   centralDirOffset: bigint,
-): bigint {
+): {
+  lfhFlags: number;
+  lfhCrc32: number;
+  lfhCompSize32: number;
+  lfhUncompSize32: number;
+  lfhNameLength: number;
+  lfhExtraLength: number;
+  variableOffset: bigint;
+  dataOffset: bigint;
+} {
   if (
     lfhBuffer.length < ZIP_LOCAL_HEADER_SIZE ||
     lfhBuffer.readUInt32LE(0) !== ZIP_SIG_LOCAL_FILE_HEADER
@@ -553,19 +601,184 @@ function resolveEntryDataOffset(
     throw new Error(`Portable ZIP local file header is invalid: ${entry.name}`);
   }
 
+  const lfhFlags = lfhBuffer.readUInt16LE(6);
+  if ((lfhFlags & ZIP_FLAG_ENCRYPTED) !== 0) {
+    throw new Error(`Encrypted ZIP local header is not supported: ${entry.name}`);
+  }
+
+  const lfhCompression = lfhBuffer.readUInt16LE(8);
+  if (lfhCompression !== entry.compressionMethod) {
+    throw new Error(
+      `Portable ZIP local header compression method mismatch: ${entry.name}`,
+    );
+  }
+
+  const lfhCrc32 = lfhBuffer.readUInt32LE(14);
+  const lfhCompSize32 = lfhBuffer.readUInt32LE(18);
+  const lfhUncompSize32 = lfhBuffer.readUInt32LE(22);
   const lfhNameLength = lfhBuffer.readUInt16LE(26);
   const lfhExtraLength = lfhBuffer.readUInt16LE(28);
+  const variableOffset = entry.localHeaderOffset + BigInt(ZIP_LOCAL_HEADER_SIZE);
   const dataOffset =
-    entry.localHeaderOffset +
-    BigInt(ZIP_LOCAL_HEADER_SIZE) +
-    BigInt(lfhNameLength) +
-    BigInt(lfhExtraLength);
+    variableOffset + BigInt(lfhNameLength) + BigInt(lfhExtraLength);
 
   if (dataOffset + entry.compressedSize > centralDirOffset) {
     throw new Error(`Portable ZIP entry payload exceeds archive bounds: ${entry.name}`);
   }
 
-  return dataOffset;
+  return {
+    lfhFlags,
+    lfhCrc32,
+    lfhCompSize32,
+    lfhUncompSize32,
+    lfhNameLength,
+    lfhExtraLength,
+    variableOffset,
+    dataOffset,
+  };
+}
+
+/**
+ * 将本地文件头可变区（文件名与可选 ZIP64 扩展块）与中央目录条目元数据执行严格交叉核对。
+ *
+ * @param fixed - 已解析的 30 字节本地头字段
+ * @param variableBuffer - 紧随 30 字节本地头之后的文件名 + Extra 字段缓冲
+ * @param entry - 中央目录条目元数据
+ * @throws {Error} 当文件名、未压缩大小、压缩大小或 CRC-32 与中央目录不一致时抛出异常
+ */
+function crossCheckLocalHeaderVariableFields(
+  fixed: ReturnType<typeof parseLocalHeaderFixedFields>,
+  variableBuffer: Buffer,
+  entry: Zip64EntryMetadata,
+): void {
+  let nameEncoding: BufferEncoding = "latin1";
+  if ((fixed.lfhFlags & ZIP_FLAG_UTF8) !== 0) {
+    nameEncoding = "utf8";
+  }
+  const lfhName = variableBuffer
+    .subarray(0, fixed.lfhNameLength)
+    .toString(nameEncoding);
+  if (lfhName !== entry.name) {
+    throw new Error(
+      `Portable ZIP local header file name mismatch: ${entry.name}`,
+    );
+  }
+
+  const hasDataDescriptor = (fixed.lfhFlags & ZIP_FLAG_DATA_DESCRIPTOR) !== 0;
+  if (!hasDataDescriptor) {
+    const needUncomp64 = fixed.lfhUncompSize32 === ZIP32_MAX_UINT32;
+    const needComp64 = fixed.lfhCompSize32 === ZIP32_MAX_UINT32;
+    let lfhUncompSize = BigInt(fixed.lfhUncompSize32);
+    let lfhCompSize = BigInt(fixed.lfhCompSize32);
+
+    if (needUncomp64 || needComp64) {
+      const lfhExtra = variableBuffer.subarray(
+        fixed.lfhNameLength,
+        fixed.lfhNameLength + fixed.lfhExtraLength,
+      );
+      const parsedExtra = parseZip64ExtraField(
+        lfhExtra,
+        needUncomp64,
+        needComp64,
+        false,
+      );
+      if (parsedExtra.uncompressedSize !== undefined) {
+        lfhUncompSize = parsedExtra.uncompressedSize;
+      }
+      if (parsedExtra.compressedSize !== undefined) {
+        lfhCompSize = parsedExtra.compressedSize;
+      }
+    }
+
+    if (lfhUncompSize !== entry.uncompressedSize) {
+      throw new Error(
+        `Portable ZIP local header uncompressed size mismatch: ${entry.name}`,
+      );
+    }
+    if (lfhCompSize !== entry.compressedSize) {
+      throw new Error(
+        `Portable ZIP local header compressed size mismatch: ${entry.name}`,
+      );
+    }
+    if (fixed.lfhCrc32 !== entry.crc32) {
+      throw new Error(
+        `Portable ZIP local header CRC32 mismatch: ${entry.name}`,
+      );
+    }
+    return;
+  }
+
+  if (
+    fixed.lfhUncompSize32 !== 0 &&
+    fixed.lfhUncompSize32 !== ZIP32_MAX_UINT32 &&
+    BigInt(fixed.lfhUncompSize32) !== entry.uncompressedSize
+  ) {
+    throw new Error(
+      `Portable ZIP local header uncompressed size mismatch: ${entry.name}`,
+    );
+  }
+}
+
+/**
+ * 同步读取并交叉校验本地文件头与中央目录元数据，返回条目载荷起始偏移。
+ *
+ * @param fd - 归档只读文件描述符
+ * @param entry - 中央目录条目元数据
+ * @param centralDirOffset - 中央目录起始偏移
+ * @returns 校验通过后的载荷起始偏移
+ * @throws {Error} 当本地头损坏或与中央目录不一致时抛出异常
+ */
+function readAndVerifyLocalHeaderSync(
+  fd: number,
+  entry: Zip64EntryMetadata,
+  centralDirOffset: bigint,
+): bigint {
+  const lfhBuffer = readExactSync(
+    fd,
+    entry.localHeaderOffset,
+    ZIP_LOCAL_HEADER_SIZE,
+  );
+  const fixed = parseLocalHeaderFixedFields(lfhBuffer, entry, centralDirOffset);
+  const variableLength = fixed.lfhNameLength + fixed.lfhExtraLength;
+  let variableBuffer: Buffer = Buffer.alloc(0);
+  if (variableLength > 0) {
+    variableBuffer = readExactSync(fd, fixed.variableOffset, variableLength);
+  }
+  crossCheckLocalHeaderVariableFields(fixed, variableBuffer, entry);
+  return fixed.dataOffset;
+}
+
+/**
+ * 异步读取并交叉校验本地文件头与中央目录元数据，返回条目载荷起始偏移。
+ *
+ * @param handle - 归档只读 FileHandle
+ * @param entry - 中央目录条目元数据
+ * @param centralDirOffset - 中央目录起始偏移
+ * @returns 校验通过后的载荷起始偏移
+ * @throws {Error} 当本地头损坏或与中央目录不一致时抛出异常
+ */
+async function readAndVerifyLocalHeaderAsync(
+  handle: fs.promises.FileHandle,
+  entry: Zip64EntryMetadata,
+  centralDirOffset: bigint,
+): Promise<bigint> {
+  const lfhBuffer = await readExactAsync(
+    handle,
+    entry.localHeaderOffset,
+    ZIP_LOCAL_HEADER_SIZE,
+  );
+  const fixed = parseLocalHeaderFixedFields(lfhBuffer, entry, centralDirOffset);
+  const variableLength = fixed.lfhNameLength + fixed.lfhExtraLength;
+  let variableBuffer: Buffer = Buffer.alloc(0);
+  if (variableLength > 0) {
+    variableBuffer = await readExactAsync(
+      handle,
+      fixed.variableOffset,
+      variableLength,
+    );
+  }
+  crossCheckLocalHeaderVariableFields(fixed, variableBuffer, entry);
+  return fixed.dataOffset;
 }
 
 /**
@@ -573,12 +786,14 @@ function resolveEntryDataOffset(
  *
  * @param fd - 已打开的只读文件描述符
  * @param archiveSizeBytes - 归档文件总字节数（BigInt）
+ * @param maxEntries - 可选最大条目数上限（解析中央目录前即止损）
  * @returns 完整中央目录解析结果
- * @throws {Error} 当归档格式损坏、超出中央目录大小上限或不支持特性时抛出异常
+ * @throws {Error} 当归档格式损坏、条目超限、超出中央目录大小上限或不支持特性时抛出异常
  */
 function readDirectoryFromFdSync(
   fd: number,
   archiveSizeBytes: bigint,
+  maxEntries?: number,
 ): Zip64DirectoryListing {
   if (archiveSizeBytes === 0n) {
     throw new Error("Portable ZIP is empty");
@@ -599,6 +814,7 @@ function readDirectoryFromFdSync(
     cdOffset: BigInt(eocd.cdOffset32),
     usedZip64: false,
   };
+  let cdBoundaryLimit = eocd.eocdOffset;
 
   const locatorOffset = eocd.eocdOffset - BigInt(ZIP64_EOCD_LOCATOR_SIZE);
   let foundZip64Locator = false;
@@ -611,18 +827,33 @@ function readDirectoryFromFdSync(
         throw new Error("ZIP64 EOCD locator points outside archive bounds");
       }
       const zip64EocdBuf = readExactSync(fd, zip64EocdOffset, ZIP64_EOCD_SIZE);
-      resolved = parseZip64EocdRecord(zip64EocdBuf);
+      resolved = parseZip64EocdRecord(
+        zip64EocdBuf,
+        zip64EocdOffset,
+        locatorOffset,
+      );
+      cdBoundaryLimit = zip64EocdOffset;
     }
   }
 
-  if (eocd.needsZip64 && !foundZip64Locator) {
-    throw new Error("ZIP64 archive is missing its ZIP64 EOCD locator");
+  if (!foundZip64Locator) {
+    if (eocd.requiresZip64Locator) {
+      throw new Error("ZIP64 archive is missing its ZIP64 EOCD locator");
+    }
+    if (eocd.entriesOnDisk32 !== eocd.entryCount32) {
+      throw new Error("Portable ZIP EOCD entry counts do not match");
+    }
   }
 
+  if (maxEntries !== undefined && resolved.entryCount > BigInt(maxEntries)) {
+    throw new Error(
+      `Portable ZIP exceeds maxEntries limit (${resolved.entryCount.toString()} > ${maxEntries})`,
+    );
+  }
   if (resolved.cdSize > BigInt(ZIP_MAX_CENTRAL_DIR_BYTES)) {
     throw new Error("Portable ZIP central directory exceeds maximum allowed size");
   }
-  if (resolved.cdOffset + resolved.cdSize > eocd.eocdOffset) {
+  if (resolved.cdOffset + resolved.cdSize > cdBoundaryLimit) {
     throw new Error("Portable ZIP central directory exceeds archive bounds");
   }
 
@@ -631,6 +862,7 @@ function readDirectoryFromFdSync(
     cdBuffer,
     resolved.entryCount,
     resolved.cdOffset,
+    maxEntries,
   );
   const anyEntryZip64 = entries.some((entry) => entry.usedZip64);
 
@@ -648,12 +880,14 @@ function readDirectoryFromFdSync(
  *
  * @param handle - 已打开的只读 FileHandle
  * @param archiveSizeBytes - 归档文件总字节数（BigInt）
+ * @param maxEntries - 可选最大条目数上限（解析中央目录前即止损）
  * @returns 完整中央目录解析结果
- * @throws {Error} 当归档格式损坏、超出中央目录大小上限或不支持特性时抛出异常
+ * @throws {Error} 当归档格式损坏、条目超限、超出中央目录大小上限或不支持特性时抛出异常
  */
 async function readDirectoryFromHandleAsync(
   handle: fs.promises.FileHandle,
   archiveSizeBytes: bigint,
+  maxEntries?: number,
 ): Promise<Zip64DirectoryListing> {
   if (archiveSizeBytes === 0n) {
     throw new Error("Portable ZIP is empty");
@@ -678,6 +912,7 @@ async function readDirectoryFromHandleAsync(
     cdOffset: BigInt(eocd.cdOffset32),
     usedZip64: false,
   };
+  let cdBoundaryLimit = eocd.eocdOffset;
 
   const locatorOffset = eocd.eocdOffset - BigInt(ZIP64_EOCD_LOCATOR_SIZE);
   let foundZip64Locator = false;
@@ -698,18 +933,33 @@ async function readDirectoryFromHandleAsync(
         zip64EocdOffset,
         ZIP64_EOCD_SIZE,
       );
-      resolved = parseZip64EocdRecord(zip64EocdBuf);
+      resolved = parseZip64EocdRecord(
+        zip64EocdBuf,
+        zip64EocdOffset,
+        locatorOffset,
+      );
+      cdBoundaryLimit = zip64EocdOffset;
     }
   }
 
-  if (eocd.needsZip64 && !foundZip64Locator) {
-    throw new Error("ZIP64 archive is missing its ZIP64 EOCD locator");
+  if (!foundZip64Locator) {
+    if (eocd.requiresZip64Locator) {
+      throw new Error("ZIP64 archive is missing its ZIP64 EOCD locator");
+    }
+    if (eocd.entriesOnDisk32 !== eocd.entryCount32) {
+      throw new Error("Portable ZIP EOCD entry counts do not match");
+    }
   }
 
+  if (maxEntries !== undefined && resolved.entryCount > BigInt(maxEntries)) {
+    throw new Error(
+      `Portable ZIP exceeds maxEntries limit (${resolved.entryCount.toString()} > ${maxEntries})`,
+    );
+  }
   if (resolved.cdSize > BigInt(ZIP_MAX_CENTRAL_DIR_BYTES)) {
     throw new Error("Portable ZIP central directory exceeds maximum allowed size");
   }
-  if (resolved.cdOffset + resolved.cdSize > eocd.eocdOffset) {
+  if (resolved.cdOffset + resolved.cdSize > cdBoundaryLimit) {
     throw new Error("Portable ZIP central directory exceeds archive bounds");
   }
 
@@ -722,6 +972,7 @@ async function readDirectoryFromHandleAsync(
     cdBuffer,
     resolved.entryCount,
     resolved.cdOffset,
+    maxEntries,
   );
   const anyEntryZip64 = entries.some((entry) => entry.usedZip64);
 
@@ -738,31 +989,37 @@ async function readDirectoryFromHandleAsync(
  * 异步列出 ZIP / ZIP64 归档中的所有条目元数据（不解压载荷）。
  *
  * @param archivePath - ZIP 归档文件路径
+ * @param options - 可选条目上限配置
  * @returns 中央目录清单
- * @throws {Error} 当文件不存在或归档格式损坏时抛出异常
+ * @throws {Error} 当文件不存在、条目超限或归档格式损坏时抛出异常
  */
 export async function listZip64Entries(
   archivePath: string,
+  options: Zip64ListOptions = {},
 ): Promise<Zip64DirectoryListing> {
   const resolvedPath = path.resolve(archivePath);
-  const stats = await fs.promises.stat(resolvedPath, { bigint: true });
   const handle = await fs.promises.open(resolvedPath, "r");
   try {
-    return await readDirectoryFromHandleAsync(handle, stats.size);
+    const stats = await handle.stat({ bigint: true });
+    return await readDirectoryFromHandleAsync(
+      handle,
+      stats.size,
+      options.maxEntries,
+    );
   } finally {
     await handle.close();
   }
 }
 
 /**
- * 同步流式解压 ZIP / ZIP64 归档到空目标目录，严格校验路径安全、大小上限与 CRC-32 完整性。
+ * 同步流式解压 ZIP / ZIP64 归档到尚不存在的目标目录，严格执行独占目录创建、路径安全、大小上限与 CRC-32 完整性校验。
  * 兼容经典 32 位 ZIP 与 >4 GiB ZIP64 归档，Store 与 Deflate 均按块流式落盘保持有界内存。
  *
  * @param sourcePath - 源 ZIP / ZIP64 归档路径
- * @param destinationPath - 目标解压目录（调用方需保证目标目录尚不存在）
+ * @param destinationPath - 目标解压目录（必须尚不存在；已存在时立即抛 EEXIST 且不删除已有内容）
  * @param options - 安全与容量上限配置
  * @returns 已解压目录清单摘要
- * @throws {Error} 当归档损坏、路径非法、超限或 CRC-32 不匹配时抛出异常并清理目标目录
+ * @throws {Error} 当目标目录已存在、归档损坏、路径非法、超限或 CRC-32 不匹配时抛出异常（仅清理本次新建目录）
  */
 export function extractZip64Sync(
   sourcePath: string,
@@ -772,24 +1029,41 @@ export function extractZip64Sync(
   const chunkBytes = options.chunkBytes ?? ZIP_STREAM_CHUNK_BYTES;
   const resolvedSource = path.resolve(sourcePath);
   const resolvedDest = path.resolve(destinationPath);
-  const stats = fs.statSync(resolvedSource, { bigint: true });
-
-  fs.mkdirSync(resolvedDest, { recursive: true, mode: 0o700 });
   const sourceFd = fs.openSync(resolvedSource, "r");
   const entryPaths = new Set<string>();
   const caseFoldedPaths = new Set<string>();
-  let extractedCount = 0;
+  let processedEntries = 0;
   let extractedTotalBytes = 0n;
   const maxBytesBig = BigInt(options.maxBytes);
   const maxFileBytesBig = BigInt(options.maxFileBytes);
+  let createdDestination = false;
 
   try {
-    const listing = readDirectoryFromFdSync(sourceFd, stats.size);
+    const stats = fs.fstatSync(sourceFd, { bigint: true });
+    fs.mkdirSync(path.dirname(resolvedDest), { recursive: true, mode: 0o700 });
+    fs.mkdirSync(resolvedDest, { mode: 0o700 });
+    createdDestination = true;
+
+    const listing = readDirectoryFromFdSync(
+      sourceFd,
+      stats.size,
+      options.maxEntries,
+    );
     const readBuffer = Buffer.allocUnsafe(chunkBytes);
 
     for (const entry of listing.entries) {
+      processedEntries += 1;
+      if (processedEntries > options.maxEntries) {
+        throw new Error(`Portable ZIP exceeds maxEntries limit: ${entry.name}`);
+      }
+
       const normalizedPath = normalizeZipEntryPath(entry.name, options.maxDepth);
       if (normalizedPath === null) {
+        if (entry.uncompressedSize !== 0n) {
+          throw new Error(
+            `Portable ZIP directory entry has non-zero size: ${entry.name}`,
+          );
+        }
         continue;
       }
 
@@ -797,22 +1071,15 @@ export function extractZip64Sync(
       if (
         entryPaths.has(normalizedPath) ||
         caseFoldedPaths.has(foldedPath) ||
-        extractedCount >= options.maxEntries ||
         entry.uncompressedSize > maxFileBytesBig
       ) {
         throw new Error(`Portable ZIP contains an invalid entry: ${normalizedPath}`);
       }
       entryPaths.add(normalizedPath);
       caseFoldedPaths.add(foldedPath);
-      extractedCount += 1;
 
-      const lfhBuffer = readExactSync(
+      const dataOffset = readAndVerifyLocalHeaderSync(
         sourceFd,
-        entry.localHeaderOffset,
-        ZIP_LOCAL_HEADER_SIZE,
-      );
-      const dataOffset = resolveEntryDataOffset(
-        lfhBuffer,
         entry,
         listing.centralDirOffset,
       );
@@ -943,7 +1210,9 @@ export function extractZip64Sync(
 
     return listing;
   } catch (error) {
-    fs.rmSync(resolvedDest, { recursive: true, force: true });
+    if (createdDestination) {
+      fs.rmSync(resolvedDest, { recursive: true, force: true });
+    }
     throw error;
   } finally {
     fs.closeSync(sourceFd);
@@ -951,14 +1220,14 @@ export function extractZip64Sync(
 }
 
 /**
- * 异步流式解压 ZIP / ZIP64 归档到空目标目录，不阻塞 Electron 主进程事件循环。
+ * 异步流式解压 ZIP / ZIP64 归档到尚不存在的目标目录，不阻塞 Electron 主进程事件循环。
  * 使用原生 C++ `zlib.createInflateRaw()` 与异步分块落盘，支持 >4 GiB 归档与旧版经典 ZIP。
  *
  * @param sourcePath - 源 ZIP / ZIP64 归档路径
- * @param destinationPath - 目标解压目录（调用方需保证目标目录尚不存在）
+ * @param destinationPath - 目标解压目录（必须尚不存在；已存在时立即抛 EEXIST 且不删除已有内容）
  * @param options - 安全与容量上限配置
  * @returns 已解压目录清单摘要
- * @throws {Error} 当归档损坏、路径非法、超限或 CRC-32 不匹配时抛出异常并清理目标目录
+ * @throws {Error} 当目标目录已存在、归档损坏、路径非法、超限或 CRC-32 不匹配时抛出异常（仅清理本次新建目录）
  */
 export async function extractZip64Archive(
   sourcePath: string,
@@ -968,23 +1237,43 @@ export async function extractZip64Archive(
   const chunkBytes = options.chunkBytes ?? ZIP_STREAM_CHUNK_BYTES;
   const resolvedSource = path.resolve(sourcePath);
   const resolvedDest = path.resolve(destinationPath);
-  const stats = await fs.promises.stat(resolvedSource, { bigint: true });
-
-  await fs.promises.mkdir(resolvedDest, { recursive: true, mode: 0o700 });
   const sourceHandle = await fs.promises.open(resolvedSource, "r");
   const entryPaths = new Set<string>();
   const caseFoldedPaths = new Set<string>();
-  let extractedCount = 0;
+  let processedEntries = 0;
   let extractedTotalBytes = 0n;
   const maxBytesBig = BigInt(options.maxBytes);
   const maxFileBytesBig = BigInt(options.maxFileBytes);
+  let createdDestination = false;
 
   try {
-    const listing = await readDirectoryFromHandleAsync(sourceHandle, stats.size);
+    const stats = await sourceHandle.stat({ bigint: true });
+    await fs.promises.mkdir(path.dirname(resolvedDest), {
+      recursive: true,
+      mode: 0o700,
+    });
+    await fs.promises.mkdir(resolvedDest, { mode: 0o700 });
+    createdDestination = true;
+
+    const listing = await readDirectoryFromHandleAsync(
+      sourceHandle,
+      stats.size,
+      options.maxEntries,
+    );
 
     for (const entry of listing.entries) {
+      processedEntries += 1;
+      if (processedEntries > options.maxEntries) {
+        throw new Error(`Portable ZIP exceeds maxEntries limit: ${entry.name}`);
+      }
+
       const normalizedPath = normalizeZipEntryPath(entry.name, options.maxDepth);
       if (normalizedPath === null) {
+        if (entry.uncompressedSize !== 0n) {
+          throw new Error(
+            `Portable ZIP directory entry has non-zero size: ${entry.name}`,
+          );
+        }
         continue;
       }
 
@@ -992,22 +1281,15 @@ export async function extractZip64Archive(
       if (
         entryPaths.has(normalizedPath) ||
         caseFoldedPaths.has(foldedPath) ||
-        extractedCount >= options.maxEntries ||
         entry.uncompressedSize > maxFileBytesBig
       ) {
         throw new Error(`Portable ZIP contains an invalid entry: ${normalizedPath}`);
       }
       entryPaths.add(normalizedPath);
       caseFoldedPaths.add(foldedPath);
-      extractedCount += 1;
 
-      const lfhBuffer = await readExactAsync(
+      const dataOffset = await readAndVerifyLocalHeaderAsync(
         sourceHandle,
-        entry.localHeaderOffset,
-        ZIP_LOCAL_HEADER_SIZE,
-      );
-      const dataOffset = resolveEntryDataOffset(
-        lfhBuffer,
         entry,
         listing.centralDirOffset,
       );
@@ -1133,7 +1415,9 @@ export async function extractZip64Archive(
 
     return listing;
   } catch (error) {
-    await fs.promises.rm(resolvedDest, { recursive: true, force: true });
+    if (createdDestination) {
+      await fs.promises.rm(resolvedDest, { recursive: true, force: true });
+    }
     throw error;
   } finally {
     await sourceHandle.close();

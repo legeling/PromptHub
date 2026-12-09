@@ -8,10 +8,13 @@ import path from "node:path";
 
 import {
   listZip64Entries,
+  ZIP64_ERROR_SOURCE_MODIFIED,
   ZIP_COMPRESSION_DEFLATE,
   ZIP_COMPRESSION_STORE,
+  Zip64SourceModifiedError,
 } from "@prompthub/core";
 import { writeRuntimeLayoutState } from "@prompthub/core/runtime-storage-context";
+import { scanWorkspaceSnapshotEstimate } from "@prompthub/core/workspace-snapshot";
 import {
   closeDatabase,
   DatabaseAdapter,
@@ -28,12 +31,19 @@ import {
 import { restorePortableSnapshotArchive } from "../../../src/main/services/portable-snapshot-restore";
 import {
   getWorkspaceSnapshotLogPath,
+  sanitizeWorkspaceSnapshotLogValue,
+  WORKSPACE_SNAPSHOT_REDACTED,
+  writeWorkspaceSnapshotLog,
 } from "../../../src/main/services/workspace-snapshot-log";
 import {
   WORKSPACE_SNAPSHOT_ERROR_INSUFFICIENT_SPACE,
   WorkspaceSnapshotSpaceError,
 } from "../../../src/main/services/workspace-snapshot-preflight";
-import { exportWorkspaceArchive } from "../../../src/main/services/workspace-snapshot-service";
+import {
+  exportWorkspaceArchive,
+  WORKSPACE_SNAPSHOT_ERROR_LIMIT_EXCEEDED,
+  WorkspaceSnapshotLimitError,
+} from "../../../src/main/services/workspace-snapshot-service";
 
 const MOCK_ENCRYPTION = {
   isEncryptionAvailable: () => false,
@@ -48,6 +58,10 @@ const INSUFFICIENT_BYTES = 1024;
 const PLENTY_OF_SPACE_BYTES = 100 * 1024 * 1024 * 1024;
 const DEV_ID_PRIMARY = 101;
 const DEV_ID_EXTERNAL = 202;
+const EXTERNAL_SKILL_PAYLOAD_BYTES = 4 * 1024 * 1024;
+const TEMP_HEADROOM_PLUS_DB_ESTIMATE_BYTES = 66 * 1024 * 1024;
+const RESTORE_HEADROOM_BYTES = 64 * 1024 * 1024;
+const TIGHT_MANIFEST_BYTES_LIMIT = 128;
 
 /**
  * 递归统计目录内所有常规文件的路径与总字节数。
@@ -434,7 +448,357 @@ describe("workspace snapshot large backup (BACKLOG-20 Slice 1A)", () => {
     expect(logContent).toContain('"event":"backup.failed"');
     expect(logContent).not.toContain(fakeSecretToken);
     expect(logContent).not.toContain(os.homedir());
-    expect(logContent).toContain("[redacted]");
+    expect(logContent).toContain(WORKSPACE_SNAPSHOT_REDACTED);
+
+    const parsedFailureLog = JSON.parse(
+      logContent.trim().split("\n").at(-1) ?? "{}",
+    ) as Record<string, unknown>;
+    expect(parsedFailureLog.stack).toBeUndefined();
+    expect(parsedFailureLog.errorMessage).toBeUndefined();
+    expect(typeof parsedFailureLog.errorSummary).toBe("string");
+    expect(Array.isArray(parsedFailureLog.stackFrames)).toBe(true);
+  });
+
+  it("aborts export with SNAPSHOT_CONCURRENT_MODIFICATION when an image changes after DB snapshot", async () => {
+    const fixture = createWorkspaceFixture(roots);
+    const destination = path.join(fixture.root, "exports", "torn-backup.zip");
+    const targetImagePath = path.join(
+      fixture.userDataDir,
+      "data",
+      "assets",
+      "images",
+      "img-0.png",
+    );
+
+    await expect(
+      exportWorkspaceArchive(destination, undefined, {
+        includeMedia: true,
+        activeRootOverride: fixture.userDataDir,
+        cacheDirOverride: fixture.cacheDir,
+        logsDirOverride: fixture.logsDir,
+        onDirectPlanReady: () => {
+          // 模拟在 DB 快照完成、维护锁释放后，用户或后台任务修改了图片文件。
+          fs.writeFileSync(targetImagePath, crypto.randomBytes(MEDIA_IMAGE_BYTES + 17));
+        },
+      }),
+    ).rejects.toSatisfy((error: unknown) => {
+      expect(error).toBeInstanceOf(Zip64SourceModifiedError);
+      expect((error as Zip64SourceModifiedError).code).toBe(
+        ZIP64_ERROR_SOURCE_MODIFIED,
+      );
+      return true;
+    });
+
+    expect(fs.existsSync(destination)).toBe(false);
+    expect(
+      fs
+        .readdirSync(path.dirname(destination))
+        .filter((name) => name.includes(".tmp-")),
+    ).toEqual([]);
+    expect(
+      fs.readdirSync(path.join(fixture.cacheDir, "workspace-snapshots")),
+    ).toEqual([]);
+
+    const logLines = fs
+      .readFileSync(getWorkspaceSnapshotLogPath(fixture.logsDir), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    const failedEvent = logLines.find((entry) => entry.event === "backup.failed");
+    expect(failedEvent?.errorCode).toBe(ZIP64_ERROR_SOURCE_MODIFIED);
+  });
+
+  it("rejects exports exceeding shared restore entry limit (including manifest) or 16 MiB manifest byte cap", async () => {
+    const fixture = createWorkspaceFixture(roots);
+    const estimate = scanWorkspaceSnapshotEstimate({
+      activeRoot: fixture.userDataDir,
+      includeMedia: true,
+    });
+
+    // 1. maxEntries 仅够容纳载荷条目而不含 portable-manifest.json（N + 1 > N），必须拒绝且不落盘
+    const overEntriesDest = path.join(fixture.root, "exports", "over-entries.zip");
+    await expect(
+      exportWorkspaceArchive(overEntriesDest, undefined, {
+        includeMedia: true,
+        activeRootOverride: fixture.userDataDir,
+        cacheDirOverride: fixture.cacheDir,
+        logsDirOverride: fixture.logsDir,
+        limits: {
+          maxEntries: estimate.totalFiles,
+        },
+      }),
+    ).rejects.toThrow(/maxEntries/i);
+    expect(fs.existsSync(overEntriesDest)).toBe(false);
+
+    // 2. 序列化后的 portable-manifest.json 超出共享清单字节上限，必须在 rename 前拒签并清理 .zip.tmp
+    const overManifestDest = path.join(fixture.root, "exports", "over-manifest.zip");
+    await expect(
+      exportWorkspaceArchive(overManifestDest, undefined, {
+        includeMedia: true,
+        activeRootOverride: fixture.userDataDir,
+        cacheDirOverride: fixture.cacheDir,
+        logsDirOverride: fixture.logsDir,
+        limits: {
+          maxManifestBytes: TIGHT_MANIFEST_BYTES_LIMIT,
+        },
+      }),
+    ).rejects.toSatisfy((error: unknown) => {
+      expect(error).toBeInstanceOf(WorkspaceSnapshotLimitError);
+      expect((error as WorkspaceSnapshotLimitError).code).toBe(
+        WORKSPACE_SNAPSHOT_ERROR_LIMIT_EXCEEDED,
+      );
+      return true;
+    });
+    expect(fs.existsSync(overManifestDest)).toBe(false);
+    expect(
+      fs
+        .readdirSync(path.dirname(overManifestDest))
+        .filter((name) => name.includes(".tmp-")),
+    ).toEqual([]);
+  });
+
+  it("enforces backup.failed field whitelist and masks non-standard credentials by key name and text", async () => {
+    const fixture = createWorkspaceFixture(roots);
+    const destination = path.join(fixture.root, "exports", "cred-fail.zip");
+    const nonStandardSecret = "opaque-custom-val-99887766";
+    const nonStandardCookie = "sid-custom-cookie-445566";
+    const nonStandardAuth = "plain-opaque-auth-112233";
+
+    await expect(
+      exportWorkspaceArchive(destination, undefined, {
+        includeMedia: true,
+        activeRootOverride: fixture.userDataDir,
+        cacheDirOverride: fixture.cacheDir,
+        logsDirOverride: fixture.logsDir,
+        injectWriteFailure: (stage) => {
+          if (stage === "entry") {
+            throw new Error(
+              `Upload failed: customSecret=${nonStandardSecret}; cookie=${nonStandardCookie}\nmultiline-dump authToken="${nonStandardAuth}"`,
+            );
+          }
+        },
+      }),
+    ).rejects.toThrow(/Upload failed/);
+
+    const logContent = fs.readFileSync(
+      getWorkspaceSnapshotLogPath(fixture.logsDir),
+      "utf8",
+    );
+    expect(logContent).not.toContain(nonStandardSecret);
+    expect(logContent).not.toContain(nonStandardCookie);
+    expect(logContent).not.toContain(nonStandardAuth);
+    expect(logContent).not.toContain("multiline-dump");
+
+    // 直接校验结构化敏感键名递归遮盖与 backup.failed 白名单剔除非白名单字段
+    const sanitizedObject = sanitizeWorkspaceSnapshotLogValue({
+      safeField: "visible",
+      customToken: "opaque-token-aaa",
+      apiSecret: { nestedRaw: "opaque-secret-bbb" },
+      clientKey: "opaque-key-ccc",
+      dbPassword: "opaque-password-ddd",
+      upstreamAuth: "opaque-auth-eee",
+      browserCookie: "opaque-cookie-fff",
+      vaultCredential: ["opaque-cred-ggg"],
+      nested: {
+        sessionToken: "opaque-nested-hhh",
+      },
+    }) as Record<string, unknown>;
+    expect(sanitizedObject.safeField).toBe("visible");
+    expect(sanitizedObject.customToken).toBe(WORKSPACE_SNAPSHOT_REDACTED);
+    expect(sanitizedObject.apiSecret).toBe(WORKSPACE_SNAPSHOT_REDACTED);
+    expect(sanitizedObject.clientKey).toBe(WORKSPACE_SNAPSHOT_REDACTED);
+    expect(sanitizedObject.dbPassword).toBe(WORKSPACE_SNAPSHOT_REDACTED);
+    expect(sanitizedObject.upstreamAuth).toBe(WORKSPACE_SNAPSHOT_REDACTED);
+    expect(sanitizedObject.browserCookie).toBe(WORKSPACE_SNAPSHOT_REDACTED);
+    expect(sanitizedObject.vaultCredential).toBe(WORKSPACE_SNAPSHOT_REDACTED);
+    expect((sanitizedObject.nested as Record<string, unknown>).sessionToken).toBe(
+      WORKSPACE_SNAPSHOT_REDACTED,
+    );
+
+    const directLogDir = path.join(fixture.root, "direct-logs");
+    writeWorkspaceSnapshotLog(
+      {
+        event: "backup.failed",
+        operationId: "op-whitelist-test",
+        action: "export",
+        includeMedia: true,
+        phase: "archiving",
+        errorName: "Error",
+        errorSummary: "safe summary",
+        stackFrames: ["fn (~/file.ts:10:2)"],
+        stack: "Error: raw-leak-token-zzz\n    at secretFn (/tmp/a.ts:1:1)",
+        rawError: "raw-leak-body-yyy",
+        credentials: { userPassword: "raw-leak-password-xxx" },
+      },
+      directLogDir,
+    );
+    const directLogText = fs.readFileSync(
+      getWorkspaceSnapshotLogPath(directLogDir),
+      "utf8",
+    );
+    expect(directLogText).not.toContain("raw-leak-token-zzz");
+    expect(directLogText).not.toContain("raw-leak-body-yyy");
+    expect(directLogText).not.toContain("raw-leak-password-xxx");
+    const parsedDirect = JSON.parse(directLogText.trim()) as Record<string, unknown>;
+    expect(parsedDirect.stack).toBeUndefined();
+    expect(parsedDirect.rawError).toBeUndefined();
+    expect(parsedDirect.credentials).toBeUndefined();
+    expect(parsedDirect.errorSummary).toBe("safe summary");
+  });
+
+  it("includes external Skill packages in export preflight and checks both active and cache partitions on restore", async () => {
+    const fixture = createWorkspaceFixture(roots);
+
+    // 1. 注册一个位于工作区外部的 Skill 目录（含 4 MiB 有效文件与 1 个被 .prompthubignore 忽略的文件）
+    const externalSkillDir = path.join(fixture.root, "external-skill-repo");
+    fs.mkdirSync(externalSkillDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(externalSkillDir, "SKILL.md"),
+      "---\nname: external-big-skill\ndescription: External skill for preflight sizing\n---\n# External Big Skill\n",
+      "utf8",
+    );
+    fs.writeFileSync(path.join(externalSkillDir, ".prompthubignore"), "ignored.bin\n", "utf8");
+    fs.writeFileSync(
+      path.join(externalSkillDir, "bundle.bin"),
+      crypto.randomBytes(EXTERNAL_SKILL_PAYLOAD_BYTES),
+    );
+    fs.writeFileSync(
+      path.join(externalSkillDir, "ignored.bin"),
+      crypto.randomBytes(EXTERNAL_SKILL_PAYLOAD_BYTES),
+    );
+
+    const db = new DatabaseAdapter(path.join(fixture.userDataDir, "data", "prompthub.db"));
+    try {
+      db.run(
+        "INSERT INTO skills (id, name, local_repo_path, canonical_skill_path, created_at, updated_at) VALUES (?, ?, ?, ?, 1, 1)",
+        "external-big-skill",
+        "external-big-skill",
+        externalSkillDir,
+        path.join(externalSkillDir, "SKILL.md"),
+      );
+    } finally {
+      db.close();
+    }
+
+    const estimate = scanWorkspaceSnapshotEstimate({
+      activeRoot: fixture.userDataDir,
+      includeMedia: false,
+    });
+    expect(estimate.externalSkillFiles).toBe(3);
+    expect(estimate.externalSkillBytes).toBeGreaterThanOrEqual(
+      EXTERNAL_SKILL_PAYLOAD_BYTES,
+    );
+    expect(estimate.externalSkillBytes).toBeLessThan(
+      EXTERNAL_SKILL_PAYLOAD_BYTES * 2,
+    );
+
+    // 临时缓存盘仅够容纳 DB + 64 MiB，但不足以再放下 4 MiB 外链 Skill 暂存副本 -> 必须命中 temporary 空间不足
+    const extSkillExportDest = path.join(fixture.root, "ext-export", "backup.zip");
+    await expect(
+      exportWorkspaceArchive(extSkillExportDest, undefined, {
+        includeMedia: false,
+        activeRootOverride: fixture.userDataDir,
+        cacheDirOverride: fixture.cacheDir,
+        logsDirOverride: fixture.logsDir,
+        getFilesystemDeviceId: async (dirPath) => {
+          if (dirPath.includes("workspace-snapshots")) {
+            return DEV_ID_PRIMARY;
+          }
+          return DEV_ID_EXTERNAL;
+        },
+        getAvailableBytes: async (dirPath) => {
+          if (dirPath.includes("workspace-snapshots")) {
+            return TEMP_HEADROOM_PLUS_DB_ESTIMATE_BYTES;
+          }
+          return PLENTY_OF_SPACE_BYTES;
+        },
+      }),
+    ).rejects.toSatisfy((error: unknown) => {
+      expect(error).toBeInstanceOf(WorkspaceSnapshotSpaceError);
+      expect((error as WorkspaceSnapshotSpaceError).targetArea).toBe("temporary");
+      return true;
+    });
+
+    // 2. 正常导出一份备份，用于验证恢复前活动盘 + 缓存盘同盘合并/异盘分算预检
+    const archivePath = path.join(fixture.root, "exports", "for-restore-preflight.zip");
+    await exportWorkspaceArchive(archivePath, undefined, {
+      includeMedia: true,
+      activeRootOverride: fixture.userDataDir,
+      cacheDirOverride: fixture.cacheDir,
+      logsDirOverride: fixture.logsDir,
+    });
+
+    closeDatabase();
+    const restoreRoot = path.join(fixture.root, "restore-preflight-active");
+    const separateCacheRoot = path.join(fixture.root, "restore-preflight-cache");
+    fs.mkdirSync(separateCacheRoot, { recursive: true });
+    writeRuntimeLayoutState(restoreRoot);
+    initDatabase(path.join(restoreRoot, "data", "prompthub.db"));
+    closeDatabase();
+
+    // 2a. 同盘合并：仅够单盘（~80 MiB），不足以同时承担活动盘 + 缓存解压盘双份需求（>128 MiB）
+    const sameDiskShort = await restorePortableSnapshotArchive({
+      archivePath,
+      activeRoot: restoreRoot,
+      cacheRoot: separateCacheRoot,
+      encryption: MOCK_ENCRYPTION,
+      operationId: "restore-same-disk-short",
+      getFilesystemDeviceId: () => DEV_ID_PRIMARY,
+      getAvailableBytes: () => RESTORE_HEADROOM_BYTES + 20 * 1024 * 1024,
+    });
+    expect(sameDiskShort.success).toBe(false);
+    expect(sameDiskShort.error).toMatch(/Insufficient space.*\(shared\)/i);
+    expect(
+      fs.existsSync(
+        path.join(separateCacheRoot, "portable-imports", "restore-same-disk-short"),
+      ),
+    ).toBe(false);
+
+    // 2b. 异盘分算：活动盘充足，但缓存解压盘不足
+    const cacheDiskShort = await restorePortableSnapshotArchive({
+      archivePath,
+      activeRoot: restoreRoot,
+      cacheRoot: separateCacheRoot,
+      encryption: MOCK_ENCRYPTION,
+      operationId: "restore-cache-disk-short",
+      getFilesystemDeviceId: (targetDir) => {
+        if (targetDir.includes("restore-preflight-cache")) {
+          return DEV_ID_EXTERNAL;
+        }
+        return DEV_ID_PRIMARY;
+      },
+      getAvailableBytes: (targetDir) => {
+        if (targetDir.includes("restore-preflight-cache")) {
+          return INSUFFICIENT_BYTES;
+        }
+        return PLENTY_OF_SPACE_BYTES;
+      },
+    });
+    expect(cacheDiskShort.success).toBe(false);
+    expect(cacheDiskShort.error).toMatch(/Insufficient space.*\(cache\)/i);
+
+    // 2c. 异盘分算：缓存解压盘充足，但活动工作区盘不足
+    const activeDiskShort = await restorePortableSnapshotArchive({
+      archivePath,
+      activeRoot: restoreRoot,
+      cacheRoot: separateCacheRoot,
+      encryption: MOCK_ENCRYPTION,
+      operationId: "restore-active-disk-short",
+      getFilesystemDeviceId: (targetDir) => {
+        if (targetDir.includes("restore-preflight-cache")) {
+          return DEV_ID_EXTERNAL;
+        }
+        return DEV_ID_PRIMARY;
+      },
+      getAvailableBytes: (targetDir) => {
+        if (targetDir.includes("restore-preflight-cache")) {
+          return PLENTY_OF_SPACE_BYTES;
+        }
+        return INSUFFICIENT_BYTES;
+      },
+    });
+    expect(activeDiskShort.success).toBe(false);
+    expect(activeDiskShort.error).toMatch(/Insufficient space.*\(active\)/i);
   });
 
   it("supports includeMedia=false lightweight export and restores cleanly without false missing-media errors", async () => {

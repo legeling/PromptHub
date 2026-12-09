@@ -40,6 +40,40 @@ import {
   type ZipCompressionMethod,
 } from "./zip64-constants";
 
+/** 源文件在备份规划与流式写入期间被并发修改、替换或删除时返回的错误码。 */
+export const ZIP64_ERROR_SOURCE_MODIFIED = "SNAPSHOT_CONCURRENT_MODIFICATION";
+
+/** 规划期冻结的源文件元数据指纹（用于流式写入前后的并发篡改防护）。 */
+export interface Zip64SourceFileStat {
+  size: number;
+  mtimeMs: number;
+  ctimeMs: number;
+  ino: number;
+}
+
+/**
+ * 源文件在 DB 快照与归档流式写入之间发生修改、替换或删除时抛出的结构化错误。
+ */
+export class Zip64SourceModifiedError extends Error {
+  public readonly code = ZIP64_ERROR_SOURCE_MODIFIED;
+  public readonly sourcePath: string;
+
+  /**
+   * 构造源文件并发修改错误。
+   *
+   * @param sourcePath - 发生变化的源文件路径
+   * @param reason - 具体变化阶段或原因描述
+   * @throws {Error} 本构造函数不主动抛出异常
+   */
+  public constructor(sourcePath: string, reason: string) {
+    super(
+      `Snapshot source file was modified concurrently (${reason}): ${sourcePath}`,
+    );
+    this.name = "Zip64SourceModifiedError";
+    this.sourcePath = sourcePath;
+  }
+}
+
 /** 写入单个归档条目时的可选参数。 */
 export interface Zip64EntryOptions {
   /** 显式指定压缩方式；未指定时按路径扩展名自动选择。 */
@@ -48,8 +82,10 @@ export interface Zip64EntryOptions {
   modifiedAt?: Date;
   /** 每写出源数据块后的增量字节回调（用于平滑推送进度）。 */
   onChunkRead?: (bytesDelta: number) => void;
-  /** 是否在写入文件前后执行 lstat 一致性校验（防止备份中途源文件被篡改）。 */
+  /** 是否在写入文件前后执行元数据一致性校验（防止备份中途源文件被篡改）。 */
   verifySourceUnchanged?: boolean;
+  /** 规划期冻结的源文件元数据指纹；传入时在打开句柄后与读取结束前双重核对 `fstat` 与 `lstat`。 */
+  expectedSourceStat?: Zip64SourceFileStat;
   /** 仅用于流式生成器场景：预估原始字节数以决定是否预留 LFH ZIP64 扩展区。 */
   expectedSizeBytes?: bigint;
 }
@@ -132,6 +168,60 @@ function encodeValidatedEntryName(archivePath: string): Buffer {
   }
 
   return encoded;
+}
+
+/**
+ * 提取文件 `fs.Stats` 中用于并发篡改校验的不可变元数据指纹。
+ *
+ * @param stats - 文件状态对象
+ * @returns 包含大小、修改时间、状态变更时间与 inode 的指纹对象
+ * @throws {Error} 本函数不主动抛出异常
+ */
+export function extractZip64SourceFileStat(
+  stats: fs.Stats,
+): Zip64SourceFileStat {
+  return {
+    size: stats.size,
+    mtimeMs: stats.mtimeMs,
+    ctimeMs: stats.ctimeMs,
+    ino: stats.ino,
+  };
+}
+
+/**
+ * 判断实际文件状态是否与规划期冻结的元数据指纹完全一致。
+ *
+ * @param actual - 当前 `fstat` 或 `lstat` 获取的状态对象
+ * @param expected - 规划期冻结的元数据指纹
+ * @returns 是否完全一致
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function isSourceStatMatching(
+  actual: fs.Stats,
+  expected: Zip64SourceFileStat,
+): boolean {
+  return (
+    actual.size === expected.size &&
+    actual.mtimeMs === expected.mtimeMs &&
+    actual.ctimeMs === expected.ctimeMs &&
+    actual.ino === expected.ino
+  );
+}
+
+/**
+ * 判断异常是否为文件不存在错误（ENOENT）。
+ *
+ * @param error - 捕获到的异常对象
+ * @returns 是否为 ENOENT
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function isNotFoundError(error: unknown): boolean {
+  return (
+    error !== null &&
+    typeof error === "object" &&
+    "code" in error &&
+    (error as NodeJS.ErrnoException).code === "ENOENT"
+  );
 }
 
 /**
@@ -480,12 +570,15 @@ export class Zip64FileWriter {
 
   /**
    * 将磁盘上的常规文件以异步分块方式流式写入 ZIP64 归档，并在单遍读取中同步计算 SHA-256 与 CRC-32。
+   * 当提供规划期冻结元数据 `expectedSourceStat`（或开启 `verifySourceUnchanged`）时，在打开句柄后与读取结束前
+   * 分别核对 `fstat` 与 `lstat`（`size`/`mtimeMs`/`ctimeMs`/`ino`），检测到并发修改/替换/删除立即 fail-closed。
    *
    * @param archivePath - 归档内 POSIX 相对路径
    * @param sourcePath - 磁盘源文件路径
    * @param options - 可选条目写入配置
    * @returns 条目写入摘要（含 SHA-256 与 CRC-32）
-   * @throws {Error} 当源文件为符号链接、非常规文件、写入中途被修改或读写失败时抛出异常
+   * @throws {Zip64SourceModifiedError} 当源文件在规划后或写入途中被修改、替换或删除时抛出异常
+   * @throws {Error} 当源文件为符号链接、非常规文件或读写失败时抛出异常
    */
   public async addFile(
     archivePath: string,
@@ -493,52 +586,115 @@ export class Zip64FileWriter {
     options: Zip64EntryOptions = {},
   ): Promise<Zip64WrittenEntrySummary> {
     this.assertWritable();
-    const before = await fs.promises.lstat(sourcePath);
-    if (before.isSymbolicLink() || !before.isFile()) {
+
+    let beforeLstat: fs.Stats;
+    try {
+      beforeLstat = await fs.promises.lstat(sourcePath);
+    } catch (error) {
+      if (options.expectedSourceStat && isNotFoundError(error)) {
+        throw new Zip64SourceModifiedError(sourcePath, "deleted before open");
+      }
+      throw error;
+    }
+
+    if (beforeLstat.isSymbolicLink() || !beforeLstat.isFile()) {
       throw new Error(`ZIP64 source is not a regular file: ${sourcePath}`);
     }
 
-    const expectedSize = BigInt(before.size);
-    const modifiedAt = options.modifiedAt ?? before.mtime;
+    if (
+      options.expectedSourceStat &&
+      !isSourceStatMatching(beforeLstat, options.expectedSourceStat)
+    ) {
+      throw new Zip64SourceModifiedError(sourcePath, "changed before open");
+    }
+
+    const baselineStat =
+      options.expectedSourceStat ?? extractZip64SourceFileStat(beforeLstat);
+    const expectedSize = BigInt(baselineStat.size);
+    const modifiedAt = options.modifiedAt ?? beforeLstat.mtime;
     const chunkBytes = this.chunkBytes;
 
-    async function* readFileChunks(): AsyncIterable<Uint8Array> {
-      const sourceHandle = await fs.promises.open(sourcePath, "r");
-      const buffer = Buffer.allocUnsafe(chunkBytes);
-      try {
+    let sourceHandle: fs.promises.FileHandle;
+    try {
+      sourceHandle = await fs.promises.open(sourcePath, "r");
+    } catch (error) {
+      if (options.expectedSourceStat && isNotFoundError(error)) {
+        throw new Zip64SourceModifiedError(sourcePath, "deleted on open");
+      }
+      throw error;
+    }
+
+    try {
+      const openedFstat = await sourceHandle.stat();
+      if (!openedFstat.isFile() || !isSourceStatMatching(openedFstat, baselineStat)) {
+        throw new Zip64SourceModifiedError(sourcePath, "fstat mismatch on open");
+      }
+
+      async function* readFileChunks(): AsyncIterable<Uint8Array> {
+        const buffer = Buffer.allocUnsafe(chunkBytes);
         while (true) {
-          const readResult = await sourceHandle.read(buffer, 0, buffer.length, null);
+          const readResult = await sourceHandle.read(
+            buffer,
+            0,
+            buffer.length,
+            null,
+          );
           if (readResult.bytesRead <= 0) {
             break;
           }
           // 必须复制切片，避免下游异步管道（如 Deflate）消费时被下一轮读取覆盖。
           yield Uint8Array.from(buffer.subarray(0, readResult.bytesRead));
         }
-      } finally {
-        await sourceHandle.close();
       }
-    }
 
-    const summary = await this.addStream(archivePath, readFileChunks(), {
-      ...options,
-      modifiedAt,
-      expectedSizeBytes: expectedSize,
-    });
+      const summary = await this.addStream(archivePath, readFileChunks(), {
+        ...options,
+        modifiedAt,
+        expectedSizeBytes: expectedSize,
+      });
 
-    if (options.verifySourceUnchanged !== false) {
-      const after = await fs.promises.lstat(sourcePath);
-      if (
-        after.isSymbolicLink() ||
-        !after.isFile() ||
-        BigInt(after.size) !== summary.uncompressedSize ||
-        after.size !== before.size ||
-        after.mtimeMs !== before.mtimeMs
-      ) {
-        throw new Error(`ZIP64 source file changed while archiving: ${sourcePath}`);
+      if (options.verifySourceUnchanged !== false) {
+        const afterFstat = await sourceHandle.stat();
+        if (
+          !afterFstat.isFile() ||
+          BigInt(afterFstat.size) !== summary.uncompressedSize ||
+          !isSourceStatMatching(afterFstat, baselineStat)
+        ) {
+          throw new Zip64SourceModifiedError(
+            sourcePath,
+            "fstat mismatch after read",
+          );
+        }
+
+        let afterLstat: fs.Stats;
+        try {
+          afterLstat = await fs.promises.lstat(sourcePath);
+        } catch (error) {
+          if (isNotFoundError(error)) {
+            throw new Zip64SourceModifiedError(
+              sourcePath,
+              "deleted during read",
+            );
+          }
+          throw error;
+        }
+
+        if (
+          afterLstat.isSymbolicLink() ||
+          !afterLstat.isFile() ||
+          !isSourceStatMatching(afterLstat, baselineStat)
+        ) {
+          throw new Zip64SourceModifiedError(
+            sourcePath,
+            "path replaced during read",
+          );
+        }
       }
-    }
 
-    return summary;
+      return summary;
+    } finally {
+      await sourceHandle.close();
+    }
   }
 
   /**

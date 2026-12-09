@@ -38,8 +38,8 @@
 - 替换活动 `data/` 前，`upgrade-backup-restore.ts` 按序校验：备份标识与权威标记合法、非外部根目录、无符号链接逃逸、数据库清单摘要一致、Prompt 引用的全部图片/视频文件在快照内存在。
 - 任一校验失败立即中止，活动库与既有备份零改动；替换中途故障则自动回滚至保险快照。
 - 导出完整 ZIP 后重绑数据库连接，防止继续编辑 Prompt 触发 `Database already closed`；若导入失败且自动安全快照也未能恢复，前端提示核对数据并提供数据设置入口。
-- **ZIP64 大媒体库直写与轻量保底契约**：工作区全量备份采用标准 ZIP64 异步流式读写（支持 >4 GiB 归档体积、>4 GiB 单文件偏移与 >65,535 条目，同时 100% 兼容 `v0.6.4` 及更早经典 ZIP）；已压缩媒体格式走 Store（0 级）单遍直读源盘写入目标 `.zip.tmp`（临时目录仅暂存净化后的 SQLite 与轻量元数据，零媒体临时拷贝），文本/DB 走 Deflate，刷盘后原子替换并在失败时自动清理 `.zip.tmp` 与暂存目录。
-- **空间预检、轻量模式与可观测性**：导出前先统计待导出体量并以 `fs.promises.statfs` 预检目标盘与缓存盘可用空间，不足时立即 fail-closed 返回 `INSUFFICIENT_DISK_SPACE` 与差值建议；支持 `includeMedia: false`（跳过 `data/assets/{images,videos,objects}` 与 `data/generations/assets`）导出与恢复且不误报缺图；导出阶段与字节进度通过 `data:workspaceSnapshot:progress` 推送至渲染进程，同时向 `<userData>/logs/workspace-snapshot.jsonl` 写入脱敏后的起止、预检与失败日志。
+- **ZIP64 大媒体库直写与轻量保底契约**：工作区全量备份采用标准 ZIP64 异步流式读写（支持 >4 GiB 归档体积、>4 GiB 单文件偏移与 >65,535 条目，同时 100% 兼容 `v0.6.4` 及更早经典 ZIP 与正好 65,535 项经典归档）；已压缩媒体格式走 Store（0 级）单遍直读源盘写入目标 `.zip.tmp`（临时目录仅暂存净化后的 SQLite、快照头与外链 Skill 副本，零媒体临时拷贝），文本/DB 走 Deflate。规划期在 DB 维护锁内冻结每个直读源文件的 `size`/`mtimeMs`/`ctimeMs`/`ino`，`Zip64FileWriter.addFile` 在打开句柄后与读取结束前双重核对 `fstat`/`lstat`，检测到并发修改/替换/删除立即抛出 `SNAPSHOT_CONCURRENT_MODIFICATION` 并清理 `.zip.tmp`；导出与恢复严格共享 `PORTABLE_SNAPSHOT_MAX_ENTRIES`（含 `portable-manifest.json`）与 `PORTABLE_SNAPSHOT_MAX_MANIFEST_BYTES`（16 MiB）契约上限；Core 解包 API（`extractZip64Sync`/`extractZip64Archive`）对目标目录执行独占创建（已存在即抛 `EEXIST` 且绝不误删既有内容），读端解析中央目录前先按 `maxEntries` 提前止损、校验精确消费 `cdSize`、目录项计入边界护栏并交叉核对 LFH/CD 关键元数据。
+- **空间预检、轻量模式与可观测性**：导出前先统计待导出体量（含外链 Skill 副本估算）并以 `fs.promises.statfs` 预检目标盘与缓存盘可用空间，恢复前同步预检活动工作区盘与缓存解压盘（同盘合并、异盘分算），不足时立即 fail-closed 返回 `INSUFFICIENT_DISK_SPACE` / `Insufficient space` 与差值建议；支持 `includeMedia: false`（跳过 `data/assets/{images,videos,objects}` 与 `data/generations/assets`）导出与恢复且不误报缺图；导出阶段与字节进度通过 `data:workspaceSnapshot:progress` 推送至渲染进程，同时向 `<userData>/logs/workspace-snapshot.jsonl` 写入脱敏日志（`backup.failed` 仅持久化白名单安全字段与脱敏帧，所有结构化对象按敏感键名递归遮盖，严禁原始堆栈或凭据落盘）。
 
 ### 3.3 增量备份、目的地确认与并发保护
 

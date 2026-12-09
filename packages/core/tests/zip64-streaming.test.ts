@@ -8,16 +8,30 @@ import { unzipSync, zipSync } from "fflate";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
+  ZIP32_MAX_UINT16,
   ZIP32_MAX_UINT32_BIGINT,
+  ZIP_CENTRAL_DIR_HEADER_SIZE,
   ZIP_COMPRESSION_DEFLATE,
   ZIP_COMPRESSION_STORE,
+  ZIP_EOCD_SIZE,
+  ZIP_FLAG_UTF8,
+  ZIP_LOCAL_HEADER_SIZE,
+  ZIP_SIG_CENTRAL_DIR_HEADER,
+  ZIP_SIG_EOCD,
+  ZIP_SIG_LOCAL_FILE_HEADER,
+  ZIP_VERSION_STANDARD,
 } from "../src/zip64-constants";
 import {
   extractZip64Archive,
   extractZip64Sync,
   listZip64Entries,
 } from "../src/zip64-reader";
-import { Zip64FileWriter } from "../src/zip64-writer";
+import {
+  extractZip64SourceFileStat,
+  ZIP64_ERROR_SOURCE_MODIFIED,
+  Zip64FileWriter,
+  Zip64SourceModifiedError,
+} from "../src/zip64-writer";
 
 const DEFAULT_TEST_LIMITS = {
   maxEntries: 1000,
@@ -30,6 +44,75 @@ const SPARSE_OFFSET_OVER_4GIB = 0x100001000n;
 const LARGE_ENTRY_UNCOMPRESSED_BYTES = 4n * 1024n * 1024n * 1024n + 1024n * 1024n;
 const LARGE_ENTRY_CHUNK_BYTES = 4 * 1024 * 1024;
 const PYTHON_VERIFY_TIMEOUT_MS = 15_000;
+const CLASSIC_MAX_UINT16_ENTRIES = ZIP32_MAX_UINT16;
+const SMALL_STREAM_CHUNK_BYTES = 8;
+
+/**
+ * 构造不含 ZIP64 Locator 的经典 32 位空文件 ZIP 归档（可用于精准验证 65,535 项边界与 cdSize 消费校验）。
+ *
+ * @param archivePath - 目标归档文件路径
+ * @param actualEntryCount - 实际写入中央目录的条目数量
+ * @param eocdReportedCount - EOCD 中声明的 16 位条目数（默认等于 actualEntryCount）
+ * @param extraTrailingCdBytes - 故意附加到中央目录尾部的冗余字节数（用于验证 cdSize 精确消费）
+ * @throws {Error} 当磁盘写入失败时抛出异常
+ */
+function buildSyntheticClassicZip(
+  archivePath: string,
+  actualEntryCount: number,
+  eocdReportedCount: number = actualEntryCount,
+  extraTrailingCdBytes: number = 0,
+): void {
+  const localParts: Buffer[] = [];
+  const cdParts: Buffer[] = [];
+  let offset = 0;
+
+  for (let index = 0; index < actualEntryCount; index += 1) {
+    const nameBuffer = Buffer.from(`e${index}`, "utf8");
+    const lfh = Buffer.alloc(ZIP_LOCAL_HEADER_SIZE + nameBuffer.length);
+    lfh.writeUInt32LE(ZIP_SIG_LOCAL_FILE_HEADER, 0);
+    lfh.writeUInt16LE(ZIP_VERSION_STANDARD, 4);
+    lfh.writeUInt16LE(ZIP_FLAG_UTF8, 6);
+    lfh.writeUInt16LE(ZIP_COMPRESSION_STORE, 8);
+    lfh.writeUInt16LE(nameBuffer.length, 26);
+    nameBuffer.copy(lfh, ZIP_LOCAL_HEADER_SIZE);
+    localParts.push(lfh);
+
+    const cdh = Buffer.alloc(ZIP_CENTRAL_DIR_HEADER_SIZE + nameBuffer.length);
+    cdh.writeUInt32LE(ZIP_SIG_CENTRAL_DIR_HEADER, 0);
+    cdh.writeUInt16LE(ZIP_VERSION_STANDARD, 4);
+    cdh.writeUInt16LE(ZIP_VERSION_STANDARD, 6);
+    cdh.writeUInt16LE(ZIP_FLAG_UTF8, 8);
+    cdh.writeUInt16LE(ZIP_COMPRESSION_STORE, 10);
+    cdh.writeUInt16LE(nameBuffer.length, 28);
+    cdh.writeUInt32LE(offset, 42);
+    nameBuffer.copy(cdh, ZIP_CENTRAL_DIR_HEADER_SIZE);
+    cdParts.push(cdh);
+
+    offset += lfh.length;
+  }
+
+  const cdOffset = offset;
+  let cdSize = 0;
+  for (const part of cdParts) {
+    cdSize += part.length;
+  }
+  if (extraTrailingCdBytes > 0) {
+    cdParts.push(Buffer.alloc(extraTrailingCdBytes, 0xaa));
+    cdSize += extraTrailingCdBytes;
+  }
+
+  const eocd = Buffer.alloc(ZIP_EOCD_SIZE);
+  eocd.writeUInt32LE(ZIP_SIG_EOCD, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(eocdReportedCount, 8);
+  eocd.writeUInt16LE(eocdReportedCount, 10);
+  eocd.writeUInt32LE(cdSize, 12);
+  eocd.writeUInt32LE(cdOffset, 16);
+  eocd.writeUInt16LE(0, 20);
+
+  fs.writeFileSync(archivePath, Buffer.concat([...localParts, ...cdParts, eocd]));
+}
 
 /**
  * 检测当前测试环境是否可用 python3，用于第三方标准库 zipfile 互操作验证。
@@ -285,5 +368,237 @@ describe("ZIP64 streaming writer and reader", () => {
       extractZip64Archive(archivePath, outAsync, DEFAULT_TEST_LIMITS),
     ).rejects.toThrow(/CRC32/i);
     expect(fs.existsSync(outAsync)).toBe(false);
+  });
+
+  it("fails closed with SNAPSHOT_CONCURRENT_MODIFICATION when a planned source changes before or during streaming", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "ph-zip64-concurrent-"));
+    roots.push(root);
+
+    const filePath = path.join(root, "photo.png");
+    fs.writeFileSync(filePath, Buffer.from("initial-photo-bytes-0123456789", "utf8"));
+    const frozenStat = extractZip64SourceFileStat(fs.lstatSync(filePath));
+
+    // 1. 规划后、打开前被替换（inode 或内容变化）
+    const replacedTmp = path.join(root, "photo-new.png");
+    fs.writeFileSync(replacedTmp, Buffer.from("replaced-photo-bytes-987654321", "utf8"));
+    fs.renameSync(replacedTmp, filePath);
+
+    const writerBefore = await Zip64FileWriter.open(path.join(root, "before.zip"));
+    try {
+      await expect(
+        writerBefore.addFile("data/assets/images/photo.png", filePath, {
+          expectedSourceStat: frozenStat,
+        }),
+      ).rejects.toSatisfy((error: unknown) => {
+        expect(error).toBeInstanceOf(Zip64SourceModifiedError);
+        expect((error as Zip64SourceModifiedError).code).toBe(
+          ZIP64_ERROR_SOURCE_MODIFIED,
+        );
+        return true;
+      });
+    } finally {
+      await writerBefore.abort();
+    }
+
+    // 2. 流式读取中途被原地修改
+    const midFilePath = path.join(root, "streamed.png");
+    fs.writeFileSync(midFilePath, Buffer.from("0123456789abcdef0123456789abcdef", "utf8"));
+    const midFrozenStat = extractZip64SourceFileStat(fs.lstatSync(midFilePath));
+    let mutatedDuringRead = false;
+
+    const writerMid = await Zip64FileWriter.open(path.join(root, "mid.zip"), {
+      chunkBytes: SMALL_STREAM_CHUNK_BYTES,
+    });
+    try {
+      await expect(
+        writerMid.addFile("data/assets/images/streamed.png", midFilePath, {
+          expectedSourceStat: midFrozenStat,
+          onChunkRead: () => {
+            if (!mutatedDuringRead) {
+              mutatedDuringRead = true;
+              fs.writeFileSync(
+                midFilePath,
+                Buffer.from("MUTATED-BYTES-DIFFERENT-LENGTH!!12345", "utf8"),
+              );
+            }
+          },
+        }),
+      ).rejects.toSatisfy((error: unknown) => {
+        expect(error).toBeInstanceOf(Zip64SourceModifiedError);
+        expect((error as Zip64SourceModifiedError).code).toBe(
+          ZIP64_ERROR_SOURCE_MODIFIED,
+        );
+        return true;
+      });
+    } finally {
+      await writerMid.abort();
+    }
+
+    // 3. 规划后被删除
+    const deletedPath = path.join(root, "deleted.png");
+    fs.writeFileSync(deletedPath, Buffer.from("soon-gone", "utf8"));
+    const deletedFrozenStat = extractZip64SourceFileStat(fs.lstatSync(deletedPath));
+    fs.unlinkSync(deletedPath);
+
+    const writerDeleted = await Zip64FileWriter.open(path.join(root, "deleted.zip"));
+    try {
+      await expect(
+        writerDeleted.addFile("data/assets/images/deleted.png", deletedPath, {
+          expectedSourceStat: deletedFrozenStat,
+        }),
+      ).rejects.toSatisfy((error: unknown) => {
+        expect(error).toBeInstanceOf(Zip64SourceModifiedError);
+        expect((error as Zip64SourceModifiedError).code).toBe(
+          ZIP64_ERROR_SOURCE_MODIFIED,
+        );
+        return true;
+      });
+    } finally {
+      await writerDeleted.abort();
+    }
+  });
+
+  it("refuses extracting into an existing destination directory without deleting existing files", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "ph-zip64-eexist-"));
+    roots.push(root);
+
+    const archivePath = path.join(root, "sample.zip");
+    const writer = await Zip64FileWriter.open(archivePath);
+    await writer.addBuffer("data/file.txt", Buffer.from("hello", "utf8"));
+    await writer.finalize();
+
+    const existingDir = path.join(root, "existing-user-dir");
+    fs.mkdirSync(existingDir, { recursive: true });
+    const sentinelFile = path.join(existingDir, "precious.txt");
+    fs.writeFileSync(sentinelFile, "do-not-delete", "utf8");
+
+    expect(() =>
+      extractZip64Sync(archivePath, existingDir, DEFAULT_TEST_LIMITS),
+    ).toThrow(/EEXIST/i);
+    expect(fs.readFileSync(sentinelFile, "utf8")).toBe("do-not-delete");
+
+    await expect(
+      extractZip64Archive(archivePath, existingDir, DEFAULT_TEST_LIMITS),
+    ).rejects.toThrow(/EEXIST/i);
+    expect(fs.readFileSync(sentinelFile, "utf8")).toBe("do-not-delete");
+  });
+
+  it("accepts a classic ZIP with exactly 65535 entries and no ZIP64 locator, while rejecting mismatched cdSize", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "ph-zip64-65535-"));
+    roots.push(root);
+
+    const exactArchive = path.join(root, "classic-65535.zip");
+    buildSyntheticClassicZip(
+      exactArchive,
+      CLASSIC_MAX_UINT16_ENTRIES,
+      CLASSIC_MAX_UINT16_ENTRIES,
+    );
+
+    const listing = await listZip64Entries(exactArchive, {
+      maxEntries: CLASSIC_MAX_UINT16_ENTRIES,
+    });
+    expect(listing.usedZip64).toBe(false);
+    expect(listing.entries).toHaveLength(CLASSIC_MAX_UINT16_ENTRIES);
+    expect(listing.entries[0]?.name).toBe("e0");
+    expect(listing.entries[CLASSIC_MAX_UINT16_ENTRIES - 1]?.name).toBe(
+      `e${CLASSIC_MAX_UINT16_ENTRIES - 1}`,
+    );
+
+    // 若缺少 ZIP64 Locator 但中央目录尾部多出未声明字节（如实际 65536 项），必须被精确 cdSize 校验拦截。
+    const overflowArchive = path.join(root, "classic-65535-overflow.zip");
+    buildSyntheticClassicZip(
+      overflowArchive,
+      CLASSIC_MAX_UINT16_ENTRIES,
+      CLASSIC_MAX_UINT16_ENTRIES,
+      16,
+    );
+    await expect(
+      listZip64Entries(overflowArchive, {
+        maxEntries: CLASSIC_MAX_UINT16_ENTRIES,
+      }),
+    ).rejects.toThrow(/central directory size does not match parsed entries/i);
+  });
+
+  it("enforces maxEntries before parsing CD, counts directory entries, checks cdSize, and cross-checks LFH against CD", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "ph-zip64-strict-"));
+    roots.push(root);
+
+    // 1. maxEntries 提前止损与目录项计入边界护栏
+    const dirArchive = path.join(root, "with-dirs.zip");
+    fs.writeFileSync(
+      dirArchive,
+      zipSync({
+        "dir1/": new Uint8Array(0),
+        "dir2/": new Uint8Array(0),
+        "dir1/a.txt": Buffer.from("ok", "utf8"),
+      }),
+    );
+    await expect(
+      listZip64Entries(dirArchive, { maxEntries: 2 }),
+    ).rejects.toThrow(/exceeds maxEntries/i);
+    expect(() =>
+      extractZip64Sync(dirArchive, path.join(root, "dir-sync"), {
+        ...DEFAULT_TEST_LIMITS,
+        maxEntries: 2,
+      }),
+    ).toThrow(/exceeds maxEntries/i);
+    await expect(
+      extractZip64Archive(dirArchive, path.join(root, "dir-async"), {
+        ...DEFAULT_TEST_LIMITS,
+        maxEntries: 2,
+      }),
+    ).rejects.toThrow(/exceeds maxEntries/i);
+
+    // 2. 中央目录未精确消费 cdSize 校验
+    const trailingCdArchive = path.join(root, "trailing-cd.zip");
+    buildSyntheticClassicZip(trailingCdArchive, 2, 2, 4);
+    await expect(listZip64Entries(trailingCdArchive)).rejects.toThrow(
+      /central directory size does not match parsed entries/i,
+    );
+
+    // 3. LFH/CD 交叉校验：压缩方式、文件名、未压缩长度不一致均必须拦截
+    const baseArchive = path.join(root, "base.zip");
+    const writer = await Zip64FileWriter.open(baseArchive);
+    await writer.addBuffer("data/a.png", Buffer.from("hello", "utf8"), {
+      compressionMethod: ZIP_COMPRESSION_STORE,
+    });
+    await writer.finalize();
+    const baseBytes = fs.readFileSync(baseArchive);
+
+    // 3a. 篡改 LFH 压缩方式（偏移 8：Store 0 -> Deflate 8）
+    const badMethodArchive = path.join(root, "bad-lfh-method.zip");
+    const badMethodBytes = Buffer.from(baseBytes);
+    badMethodBytes.writeUInt16LE(ZIP_COMPRESSION_DEFLATE, 8);
+    fs.writeFileSync(badMethodArchive, badMethodBytes);
+    expect(() =>
+      extractZip64Sync(badMethodArchive, path.join(root, "m-sync"), DEFAULT_TEST_LIMITS),
+    ).toThrow(/compression method mismatch/i);
+    await expect(
+      extractZip64Archive(badMethodArchive, path.join(root, "m-async"), DEFAULT_TEST_LIMITS),
+    ).rejects.toThrow(/compression method mismatch/i);
+
+    // 3b. 篡改 LFH 文件名（偏移 30 处的 "data/a.png" -> "data/b.png"）
+    const badNameArchive = path.join(root, "bad-lfh-name.zip");
+    const badNameBytes = Buffer.from(baseBytes);
+    Buffer.from("data/b.png", "utf8").copy(badNameBytes, ZIP_LOCAL_HEADER_SIZE);
+    fs.writeFileSync(badNameArchive, badNameBytes);
+    expect(() =>
+      extractZip64Sync(badNameArchive, path.join(root, "n-sync"), DEFAULT_TEST_LIMITS),
+    ).toThrow(/file name mismatch/i);
+    await expect(
+      extractZip64Archive(badNameArchive, path.join(root, "n-async"), DEFAULT_TEST_LIMITS),
+    ).rejects.toThrow(/file name mismatch/i);
+
+    // 3c. 篡改 LFH 未压缩长度（偏移 22：5 -> 9）
+    const badSizeArchive = path.join(root, "bad-lfh-size.zip");
+    const badSizeBytes = Buffer.from(baseBytes);
+    badSizeBytes.writeUInt32LE(9, 22);
+    fs.writeFileSync(badSizeArchive, badSizeBytes);
+    expect(() =>
+      extractZip64Sync(badSizeArchive, path.join(root, "s-sync"), DEFAULT_TEST_LIMITS),
+    ).toThrow(/uncompressed size mismatch/i);
+    await expect(
+      extractZip64Archive(badSizeArchive, path.join(root, "s-async"), DEFAULT_TEST_LIMITS),
+    ).rejects.toThrow(/uncompressed size mismatch/i);
   });
 });

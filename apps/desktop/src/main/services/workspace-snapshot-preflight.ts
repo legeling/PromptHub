@@ -24,11 +24,17 @@ const BYTES_PER_KIB = 1024;
 const BYTES_PER_MIB = 1024 * 1024;
 const BYTES_PER_GIB = 1024 * 1024 * 1024;
 
+/** 恢复预检每个分区额外保留余量（64 MiB）。 */
+const RESTORE_PARTITION_HEADROOM_BYTES = 64 * 1024 * 1024;
+
 /** 磁盘空间预检失败分区类型。 */
 export type WorkspaceSnapshotSpaceTarget =
   | "destination"
   | "temporary"
   | "shared";
+
+/** 恢复预检空间不足分区类型。 */
+export type RestoreSnapshotSpaceTarget = "active" | "cache" | "shared";
 
 /** 磁盘空间预检结果明细（用于日志审计与调试）。 */
 export interface WorkspaceSnapshotSpaceCheckResult {
@@ -46,11 +52,38 @@ export interface WorkspaceSnapshotSpaceCheckOptions {
   totalPayloadBytes: number;
   totalFiles: number;
   databaseBytes: number;
+  /** 外链 Skill 在暂存目录中落盘副本的估算字节数（默认 0）。 */
+  externalSkillBytes?: number;
   includeMedia: boolean;
   /** 可注入可用空间探测函数（仅用于测试确定性拦截）。 */
   getAvailableBytes?: (existingDirectoryPath: string) => Promise<number>;
   /** 可注入设备 ID 探测函数（用于测试同盘/跨盘计算）。 */
   getFilesystemDeviceId?: (existingDirectoryPath: string) => Promise<number>;
+}
+
+/** 恢复前磁盘空间预检输入选项（同步覆盖活动工作区盘与缓存解压盘）。 */
+export interface RestoreSnapshotSpaceCheckOptions {
+  activeRoot: string;
+  cacheRoot: string;
+  activeInventoryBytes: number;
+  extractedPayloadBytes: number;
+  /** 可注入可用空间探测函数（兼容同步与异步实现）。 */
+  getAvailableBytes?: (
+    existingDirectoryPath: string,
+  ) => number | Promise<number>;
+  /** 可注入文件系统设备 ID 探测函数（用于同盘合并/异盘分算测试）。 */
+  getFilesystemDeviceId?: (
+    existingDirectoryPath: string,
+  ) => number | Promise<number>;
+}
+
+/** 恢复前磁盘空间预检结果明细。 */
+export interface RestoreSnapshotSpaceCheckResult {
+  activeRequiredBytes: number;
+  activeAvailableBytes: number;
+  cacheRequiredBytes: number;
+  cacheAvailableBytes: number;
+  sameFilesystem: boolean;
 }
 
 /**
@@ -208,9 +241,11 @@ export async function assertWorkspaceSnapshotDiskSpace(
     entryOverheadBytes +
     DESTINATION_PARTITION_HEADROOM_BYTES;
 
-  // 临时目录仅存放净化后的 SQLite 副本与极少量元数据，不再拷贝大媒体目录。
+  // 临时目录存放净化后的 SQLite 副本与外链 Skill 暂存副本（不包含工作区大媒体目录）。
+  const externalSkillBytes = Math.max(0, options.externalSkillBytes ?? 0);
   const tempRequiredBytes =
     options.databaseBytes * DATABASE_TEMP_MULTIPLIER +
+    externalSkillBytes +
     TEMP_PARTITION_HEADROOM_BYTES;
 
   if (sameFilesystem) {
@@ -247,6 +282,75 @@ export async function assertWorkspaceSnapshotDiskSpace(
     destinationAvailableBytes,
     tempRequiredBytes,
     tempAvailableBytes,
+    sameFilesystem,
+  };
+}
+
+/**
+ * 恢复便携快照归档前，同步预检活动工作区所在分区与缓存解压目录所在分区的可用空间。
+ * 两路径位于同一分区时合并累加需求（活动盘候选+恢复副本 + 缓存解压体积）；分属不同分区时分别校验，
+ * 避免解压中途或切换阶段爆盘。
+ *
+ * @param options - 活动目录、缓存目录、现状体量、预计解压体量与可选测试注入钩子
+ * @returns 恢复前双盘空间预检结果
+ * @throws {Error} 当任一分区可用空间不足时抛出包含 `Insufficient space` 的可读异常
+ */
+export async function assertRestoreSnapshotDiskSpace(
+  options: RestoreSnapshotSpaceCheckOptions,
+): Promise<RestoreSnapshotSpaceCheckResult> {
+  const activeDir = await resolveNearestExistingDirectory(
+    path.resolve(options.activeRoot),
+  );
+  const cacheDir = await resolveNearestExistingDirectory(
+    path.resolve(options.cacheRoot),
+  );
+
+  const getAvailable = options.getAvailableBytes ?? readAvailablePartitionBytes;
+  const getDeviceId = options.getFilesystemDeviceId ?? readFilesystemDeviceId;
+
+  const activeAvailableBytes = await Promise.resolve(getAvailable(activeDir));
+  const cacheAvailableBytes = await Promise.resolve(getAvailable(cacheDir));
+  const activeDev = await Promise.resolve(getDeviceId(activeDir));
+  const cacheDev = await Promise.resolve(getDeviceId(cacheDir));
+  const sameFilesystem = activeDev === cacheDev;
+
+  const extractedBytes = Math.max(0, options.extractedPayloadBytes);
+  const activeInventoryBytes = Math.max(0, options.activeInventoryBytes);
+  const cacheRequiredBytes = extractedBytes + RESTORE_PARTITION_HEADROOM_BYTES;
+  const activeRequiredBytes =
+    activeInventoryBytes + extractedBytes + RESTORE_PARTITION_HEADROOM_BYTES;
+
+  if (sameFilesystem) {
+    const combinedRequiredBytes = activeRequiredBytes + cacheRequiredBytes;
+    if (activeAvailableBytes < combinedRequiredBytes) {
+      throw new Error(
+        `Insufficient space for portable restore (shared): ` +
+          `required=${combinedRequiredBytes} (${formatHumanBytes(combinedRequiredBytes)}), ` +
+          `available=${activeAvailableBytes} (${formatHumanBytes(activeAvailableBytes)})`,
+      );
+    }
+  } else {
+    if (cacheAvailableBytes < cacheRequiredBytes) {
+      throw new Error(
+        `Insufficient space for portable restore (cache): ` +
+          `required=${cacheRequiredBytes} (${formatHumanBytes(cacheRequiredBytes)}), ` +
+          `available=${cacheAvailableBytes} (${formatHumanBytes(cacheAvailableBytes)})`,
+      );
+    }
+    if (activeAvailableBytes < activeRequiredBytes) {
+      throw new Error(
+        `Insufficient space for portable restore (active): ` +
+          `required=${activeRequiredBytes} (${formatHumanBytes(activeRequiredBytes)}), ` +
+          `available=${activeAvailableBytes} (${formatHumanBytes(activeAvailableBytes)})`,
+      );
+    }
+  }
+
+  return {
+    activeRequiredBytes,
+    activeAvailableBytes,
+    cacheRequiredBytes,
+    cacheAvailableBytes,
     sameFilesystem,
   };
 }

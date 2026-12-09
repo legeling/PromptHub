@@ -1,8 +1,22 @@
 import fs from "node:fs";
 import path from "node:path";
 
+import { DatabaseAdapter } from "@prompthub/db";
+import { createSkillPackageIgnoreMatcher } from "@prompthub/shared/utils/skill-package-policy";
+
+import {
+  PORTABLE_SNAPSHOT_MAX_BYTES,
+  PORTABLE_SNAPSHOT_MAX_DEPTH,
+  PORTABLE_SNAPSHOT_MAX_ENTRIES,
+  PORTABLE_SNAPSHOT_MAX_FILE_BYTES,
+  PORTABLE_SNAPSHOT_MAX_MANIFEST_BYTES,
+} from "./portable-snapshot";
 import { classifyStorageRoot } from "./storage-inventory";
 import { pathsOverlap } from "./workspace-snapshot-files";
+import {
+  extractZip64SourceFileStat,
+  type Zip64SourceFileStat,
+} from "./zip64-writer";
 
 /** 工作区快照数据库相对路径。 */
 export const WORKSPACE_SNAPSHOT_DATABASE_FILE = "data/prompthub.db";
@@ -42,19 +56,28 @@ const IGNORED_OS_METADATA_NAMES: ReadonlySet<string> = new Set([
   "Thumbs.db",
 ]);
 
-const MAX_DIRECT_ENTRIES = 100_000;
-const MAX_DIRECT_TOTAL_BYTES = 100 * 1024 * 1024 * 1024;
-const MAX_DIRECT_FILE_BYTES = 10 * 1024 * 1024 * 1024;
-const MAX_DIRECT_DEPTH = 32;
+/** 归档内为 `portable-manifest.json` 预留的条目数量。 */
+export const WORKSPACE_SNAPSHOT_MANIFEST_RESERVE_ENTRIES = 1;
 
-/** 全量备份固定省略说明。 */
-export const WORKSPACE_SNAPSHOT_OMISSIONS_BASE = [
-  "Device credentials, device configuration, caches, logs and recovery copies",
-] as const;
+const SKILL_IGNORE_FILE_NAME = ".prompthubignore";
 
-/** 轻量无媒体模式追加的省略说明。 */
-export const WORKSPACE_SNAPSHOT_OMISSION_MEDIA =
-  "Media assets (images, videos, generated outputs)";
+/** 工作区直写导出上限配置（默认与恢复端 `PORTABLE_SNAPSHOT_MAX_*` 完全一致）。 */
+export interface WorkspaceSnapshotDirectLimits {
+  maxEntries?: number;
+  maxBytes?: number;
+  maxFileBytes?: number;
+  maxDepth?: number;
+  maxManifestBytes?: number;
+}
+
+/** 规范化后的直写导出上限集合。 */
+export interface ResolvedWorkspaceSnapshotDirectLimits {
+  maxEntries: number;
+  maxBytes: number;
+  maxFileBytes: number;
+  maxDepth: number;
+  maxManifestBytes: number;
+}
 
 /** 单个计划直写进 ZIP64 归档的条目。 */
 export interface WorkspaceSnapshotDirectEntry {
@@ -64,6 +87,8 @@ export interface WorkspaceSnapshotDirectEntry {
   sizeBytes: number;
   isMedia: boolean;
   isStaged: boolean;
+  /** 规划期在 DB 维护锁内冻结的源文件元数据指纹（防止并发编辑造成撕裂包）。 */
+  sourceStat: Zip64SourceFileStat;
 }
 
 /** 打包前元数据预估结果（无哈希、无拷贝）。 */
@@ -74,6 +99,8 @@ export interface WorkspaceSnapshotVolumeEstimate {
   databaseBytes: number;
   mediaFileCount: number;
   mediaBytes: number;
+  externalSkillFiles: number;
+  externalSkillBytes: number;
 }
 
 /** 工作区直写 ZIP64 执行计划。 */
@@ -90,6 +117,64 @@ export interface WorkspaceSnapshotDirectPlan {
   directBytes: number;
   databaseBytes: number;
   omissions: string[];
+}
+
+/** 全量备份固定省略说明。 */
+export const WORKSPACE_SNAPSHOT_OMISSIONS_BASE = [
+  "Device credentials, device configuration, caches, logs and recovery copies",
+] as const;
+
+/** 轻量无媒体模式追加的省略说明。 */
+export const WORKSPACE_SNAPSHOT_OMISSION_MEDIA =
+  "Media assets (images, videos, generated outputs)";
+
+/**
+ * 校验单个正安全整型上限参数。
+ *
+ * @param value - 候选数值
+ * @param label - 参数名
+ * @returns 校验通过的正安全整数
+ * @throws {Error} 当数值不是正安全整数时抛出异常
+ */
+function assertPositiveLimit(value: number, label: string): number {
+  if (!Number.isSafeInteger(value) || value < 1) {
+    throw new Error(`${label} must be a positive safe integer`);
+  }
+  return value;
+}
+
+/**
+ * 合并直写导出上限配置，默认严格复用恢复端共享常量，保证绝不签发超限归档。
+ *
+ * @param overrides - 可选上限覆写（供边界测试使用）
+ * @returns 完整上限配置对象
+ * @throws {Error} 当任一上限参数不是正安全整数时抛出异常
+ */
+export function resolveWorkspaceSnapshotDirectLimits(
+  overrides: WorkspaceSnapshotDirectLimits = {},
+): ResolvedWorkspaceSnapshotDirectLimits {
+  return {
+    maxEntries: assertPositiveLimit(
+      overrides.maxEntries ?? PORTABLE_SNAPSHOT_MAX_ENTRIES,
+      "maxEntries",
+    ),
+    maxBytes: assertPositiveLimit(
+      overrides.maxBytes ?? PORTABLE_SNAPSHOT_MAX_BYTES,
+      "maxBytes",
+    ),
+    maxFileBytes: assertPositiveLimit(
+      overrides.maxFileBytes ?? PORTABLE_SNAPSHOT_MAX_FILE_BYTES,
+      "maxFileBytes",
+    ),
+    maxDepth: assertPositiveLimit(
+      overrides.maxDepth ?? PORTABLE_SNAPSHOT_MAX_DEPTH,
+      "maxDepth",
+    ),
+    maxManifestBytes: assertPositiveLimit(
+      overrides.maxManifestBytes ?? PORTABLE_SNAPSHOT_MAX_MANIFEST_BYTES,
+      "maxManifestBytes",
+    ),
+  };
 }
 
 /**
@@ -201,10 +286,13 @@ function scanDirectoryFiles(params: {
   includeMedia: boolean;
   overriddenPrefixes: readonly string[];
   skipWorkspaceExclusions: boolean;
+  limits: ResolvedWorkspaceSnapshotDirectLimits;
 }): WorkspaceSnapshotDirectEntry[] {
   const results: WorkspaceSnapshotDirectEntry[] = [];
   let totalBytes = 0;
   let visited = 0;
+  const maxPayloadEntries =
+    params.limits.maxEntries - WORKSPACE_SNAPSHOT_MANIFEST_RESERVE_ENTRIES;
 
   if (!fs.existsSync(params.startDirectory)) {
     return results;
@@ -215,7 +303,7 @@ function scanDirectoryFiles(params: {
     archivePath: string,
     depth: number,
   ): void => {
-    if (depth > MAX_DIRECT_DEPTH) {
+    if (depth > params.limits.maxDepth) {
       throw new Error(`Workspace snapshot exceeds maxDepth at ${currentPath}`);
     }
 
@@ -260,14 +348,14 @@ function scanDirectoryFiles(params: {
     }
 
     visited += 1;
-    if (visited > MAX_DIRECT_ENTRIES) {
+    if (visited > maxPayloadEntries) {
       throw new Error("Workspace snapshot exceeds maxEntries");
     }
-    if (stats.size > MAX_DIRECT_FILE_BYTES) {
+    if (stats.size > params.limits.maxFileBytes) {
       throw new Error(`Workspace snapshot file exceeds maxFileBytes: ${currentPath}`);
     }
     totalBytes += stats.size;
-    if (totalBytes > MAX_DIRECT_TOTAL_BYTES) {
+    if (totalBytes > params.limits.maxBytes) {
       throw new Error("Workspace snapshot exceeds maxBytes");
     }
 
@@ -278,6 +366,7 @@ function scanDirectoryFiles(params: {
       sizeBytes: stats.size,
       isMedia: isWorkspaceMediaRelativePath(archivePath),
       isStaged: params.isStaged,
+      sourceStat: extractZip64SourceFileStat(stats),
     });
   };
 
@@ -286,18 +375,154 @@ function scanDirectoryFiles(params: {
 }
 
 /**
- * 打包前快速统计工作区待导出文件数量、媒体体量与 SQLite 体积（仅 stat 元数据，零文件拷贝、零哈希）。
+ * 估算单个外部权威 Skill 目录落盘副本的文件数量与总字节数（严格复用 `.prompthubignore` 忽略规则）。
  *
- * @param options - 活跃根目录与 includeMedia 开关
+ * @param sourceDirectory - 外部 Skill 目录绝对路径
+ * @param maxDepth - 最大遍历目录深度
+ * @returns 估算出的文件数量与总字节数
+ * @throws {Error} 当目录包含符号链接或深度越界时抛出异常
+ */
+function estimateExternalSkillDirectory(
+  sourceDirectory: string,
+  maxDepth: number,
+): { files: number; bytes: number } {
+  const rootStat = fs.lstatSync(sourceDirectory);
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    throw new Error("Symbolic link in external Skill package");
+  }
+
+  const ignoreFilePath = path.join(sourceDirectory, SKILL_IGNORE_FILE_NAME);
+  let ignoreContent = "";
+  if (fs.existsSync(ignoreFilePath)) {
+    const ignoreStat = fs.lstatSync(ignoreFilePath);
+    if (ignoreStat.isSymbolicLink()) {
+      throw new Error("Symbolic link in Skill ignore rules");
+    }
+    ignoreContent = fs.readFileSync(ignoreFilePath, "utf8");
+  }
+  const shouldIgnore = createSkillPackageIgnoreMatcher(ignoreContent);
+
+  let files = 0;
+  let bytes = 0;
+
+  const visit = (currentPath: string, depth: number): void => {
+    if (depth > maxDepth) {
+      throw new Error(`External Skill package exceeds maxDepth at ${currentPath}`);
+    }
+    const stat = fs.lstatSync(currentPath);
+    if (stat.isSymbolicLink()) {
+      throw new Error("Symbolic link in external Skill package");
+    }
+
+    const relativePosix = path
+      .relative(sourceDirectory, currentPath)
+      .split(path.sep)
+      .join("/");
+    if (relativePosix.length > 0 && shouldIgnore(relativePosix)) {
+      return;
+    }
+
+    if (stat.isDirectory()) {
+      for (const child of fs.readdirSync(currentPath, { withFileTypes: true })) {
+        if (IGNORED_OS_METADATA_NAMES.has(child.name)) {
+          continue;
+        }
+        visit(path.join(currentPath, child.name), depth + 1);
+      }
+      return;
+    }
+
+    if (stat.isFile()) {
+      files += 1;
+      bytes += stat.size;
+    }
+  };
+
+  visit(sourceDirectory, 0);
+  return { files, bytes };
+}
+
+/**
+ * 以只读方式检查数据库中的外链 Skill 路径，估算打包时需暂存与归档的外部 Skill 文件数和体积。
+ *
+ * @param activeRoot - 活跃工作区根目录
+ * @param databasePath - 工作区 SQLite 数据库绝对路径
+ * @param maxDepth - 最大遍历深度
+ * @returns 外部 Skill 文件数与总字节数估算
+ * @throws {Error} 当外部 Skill 存在符号链接或深度越界时抛出异常
+ */
+function estimateExternalSkillPackages(
+  activeRoot: string,
+  databasePath: string,
+  maxDepth: number,
+): { files: number; bytes: number } {
+  const database = new DatabaseAdapter(databasePath, { readOnly: true });
+  let skillRows: Array<{ local_repo_path: string }> = [];
+  try {
+    const tableExists = database.get(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'skills'",
+    ) as { name?: string } | null;
+    if (!tableExists) {
+      return { files: 0, bytes: 0 };
+    }
+    skillRows = database.all(
+      "SELECT local_repo_path FROM skills WHERE local_repo_path IS NOT NULL",
+    ) as Array<{ local_repo_path: string }>;
+  } finally {
+    database.close();
+  }
+
+  let totalFiles = 0;
+  let totalBytes = 0;
+  const visitedRoots = new Set<string>();
+
+  for (const row of skillRows) {
+    if (typeof row.local_repo_path !== "string" || row.local_repo_path.length === 0) {
+      continue;
+    }
+    const resolvedSkillRoot = path.resolve(row.local_repo_path);
+    const relative = path.relative(activeRoot, resolvedSkillRoot);
+    const isInternal =
+      relative !== ".." &&
+      !relative.startsWith(`..${path.sep}`) &&
+      !path.isAbsolute(relative);
+    if (isInternal) {
+      continue;
+    }
+    if (visitedRoots.has(resolvedSkillRoot)) {
+      continue;
+    }
+    visitedRoots.add(resolvedSkillRoot);
+    if (!fs.existsSync(resolvedSkillRoot)) {
+      continue;
+    }
+
+    const estimated = estimateExternalSkillDirectory(resolvedSkillRoot, maxDepth);
+    totalFiles += estimated.files;
+    totalBytes += estimated.bytes;
+  }
+
+  return {
+    files: totalFiles,
+    bytes: totalBytes,
+  };
+}
+
+/**
+ * 打包前快速统计工作区待导出文件数量、媒体体量、外链 Skill 副本与 SQLite 体积（仅 stat 元数据，零文件拷贝、零哈希）。
+ *
+ * @param options - 活跃根目录、includeMedia 开关与可选上限配置
  * @returns 导出前体量预估，供空间预检与日志记录使用
  * @throws {Error} 当工作区根目录非法、缺少数据库或检测到符号链接时抛出异常
  */
 export function scanWorkspaceSnapshotEstimate(options: {
   activeRoot: string;
   includeMedia?: boolean;
+  limits?: WorkspaceSnapshotDirectLimits;
 }): WorkspaceSnapshotVolumeEstimate {
   const root = path.resolve(options.activeRoot);
   const includeMedia = options.includeMedia ?? true;
+  const limits = resolveWorkspaceSnapshotDirectLimits(options.limits);
   const classification = classifyStorageRoot(root);
   if (classification.kind !== "canonical" && classification.kind !== "legacy") {
     throw new Error(
@@ -320,7 +545,14 @@ export function scanWorkspaceSnapshotEstimate(options: {
     includeMedia,
     overriddenPrefixes: [],
     skipWorkspaceExclusions: false,
+    limits,
   });
+
+  const externalSkills = estimateExternalSkillPackages(
+    root,
+    databasePath,
+    limits.maxDepth,
+  );
 
   let mediaFileCount = 0;
   let mediaBytes = 0;
@@ -336,30 +568,34 @@ export function scanWorkspaceSnapshotEstimate(options: {
   // +2 为 data/prompthub.db 与 workspace-snapshot.json。
   return {
     includeMedia,
-    totalFiles: dataEntries.length + 2,
-    totalPayloadBytes: dbStat.size + otherBytes,
+    totalFiles: dataEntries.length + externalSkills.files + 2,
+    totalPayloadBytes: dbStat.size + otherBytes + externalSkills.bytes,
     databaseBytes: dbStat.size,
     mediaFileCount,
     mediaBytes,
+    externalSkillFiles: externalSkills.files,
+    externalSkillBytes: externalSkills.bytes,
   };
 }
 
 /**
  * 合并轻量暂存目录（净化 DB + 清单头 + 外部 Skill）与源工作区 `data/` 直读文件，生成零媒体拷贝的 ZIP64 直写计划。
  *
- * @param options - 源工作区、暂存目录、includeMedia 开关与被外部 Skill 覆盖的前缀列表
- * @returns 有序、无重名的直写条目计划
- * @throws {Error} 当路径重复、超出上限或存在非法文件类型时抛出异常
+ * @param options - 源工作区、暂存目录、includeMedia 开关、被外部 Skill 覆盖的前缀列表与可选上限配置
+ * @returns 有序、无重名且已冻结源文件指纹的直写条目计划
+ * @throws {Error} 当路径重复、超出导出与恢复共享上限或存在非法文件类型时抛出异常
  */
 export function buildWorkspaceSnapshotDirectPlan(options: {
   activeRoot: string;
   stagingPath: string;
   includeMedia?: boolean;
   overriddenPrefixes: readonly string[];
+  limits?: WorkspaceSnapshotDirectLimits;
 }): WorkspaceSnapshotDirectPlan {
   const sourceRoot = path.resolve(options.activeRoot);
   const stagingRoot = path.resolve(options.stagingPath);
   const includeMedia = options.includeMedia ?? true;
+  const limits = resolveWorkspaceSnapshotDirectLimits(options.limits);
 
   const stagedDataEntries = scanDirectoryFiles({
     rootPath: stagingRoot,
@@ -370,6 +606,7 @@ export function buildWorkspaceSnapshotDirectPlan(options: {
     includeMedia: true,
     overriddenPrefixes: [],
     skipWorkspaceExclusions: true,
+    limits,
   });
 
   const headerSourcePath = path.join(stagingRoot, "workspace-snapshot.json");
@@ -385,6 +622,7 @@ export function buildWorkspaceSnapshotDirectPlan(options: {
     sizeBytes: headerStat.size,
     isMedia: false,
     isStaged: true,
+    sourceStat: extractZip64SourceFileStat(headerStat),
   };
 
   const directDataEntries = scanDirectoryFiles({
@@ -396,6 +634,7 @@ export function buildWorkspaceSnapshotDirectPlan(options: {
     includeMedia,
     overriddenPrefixes: options.overriddenPrefixes,
     skipWorkspaceExclusions: false,
+    limits,
   });
 
   const combined = [...stagedDataEntries, headerEntry, ...directDataEntries];
@@ -429,10 +668,13 @@ export function buildWorkspaceSnapshotDirectPlan(options: {
     }
   }
 
-  if (combined.length > MAX_DIRECT_ENTRIES) {
-    throw new Error("Workspace snapshot exceeds maxEntries");
+  // 导出条目加上 portable-manifest.json 必须不超过恢复端共享 maxEntries 上限。
+  if (combined.length + WORKSPACE_SNAPSHOT_MANIFEST_RESERVE_ENTRIES > limits.maxEntries) {
+    throw new Error(
+      `Workspace snapshot exceeds maxEntries (${combined.length + WORKSPACE_SNAPSHOT_MANIFEST_RESERVE_ENTRIES} > ${limits.maxEntries})`,
+    );
   }
-  if (totalBytes > MAX_DIRECT_TOTAL_BYTES) {
+  if (totalBytes > limits.maxBytes) {
     throw new Error("Workspace snapshot exceeds maxBytes");
   }
 

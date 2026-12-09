@@ -5,17 +5,22 @@ import { migrateLegacyPortableSnapshot } from "@prompthub/core/legacy-portable-s
 import {
   extractZip64Archive,
   extractZip64Sync,
+  PORTABLE_SNAPSHOT_MANIFEST_FILE_NAME,
+  PORTABLE_SNAPSHOT_MAX_BYTES,
+  PORTABLE_SNAPSHOT_MAX_DEPTH,
+  PORTABLE_SNAPSHOT_MAX_ENTRIES,
+  PORTABLE_SNAPSHOT_MAX_FILE_BYTES,
   readPortableSnapshot,
   type PortableSnapshotLimits,
   type PortableSnapshotResult,
 } from "@prompthub/core";
 
-const DEFAULT_MAX_ENTRIES = 100_000;
-const DEFAULT_MAX_BYTES = 100 * 1024 * 1024 * 1024;
-const DEFAULT_MAX_FILE_BYTES = 10 * 1024 * 1024 * 1024;
-const DEFAULT_MAX_DEPTH = 32;
+const DEFAULT_MAX_ENTRIES = PORTABLE_SNAPSHOT_MAX_ENTRIES;
+const DEFAULT_MAX_BYTES = PORTABLE_SNAPSHOT_MAX_BYTES;
+const DEFAULT_MAX_FILE_BYTES = PORTABLE_SNAPSHOT_MAX_FILE_BYTES;
+const DEFAULT_MAX_DEPTH = PORTABLE_SNAPSHOT_MAX_DEPTH;
 const ZIP_OVERHEAD_BYTES = 64 * 1024 * 1024;
-const PORTABLE_MANIFEST_FILE_NAME = "portable-manifest.json";
+const PORTABLE_MANIFEST_FILE_NAME = PORTABLE_SNAPSHOT_MANIFEST_FILE_NAME;
 
 /** 解压便携快照 ZIP / ZIP64 归档的参数。 */
 export interface ExtractPortableSnapshotZipOptions {
@@ -118,6 +123,7 @@ export function extractPortableSnapshotZip(
     );
   }
 
+  let extracted = false;
   try {
     extractZip64Sync(sourcePath, destinationPath, {
       maxEntries: limits.maxEntries,
@@ -125,9 +131,12 @@ export function extractPortableSnapshotZip(
       maxFileBytes: limits.maxFileBytes,
       maxDepth: limits.maxDepth,
     });
+    extracted = true;
     return finalizeExtractedSnapshot(destinationPath, limits);
   } catch (error) {
-    fs.rmSync(destinationPath, { recursive: true, force: true });
+    if (extracted) {
+      fs.rmSync(destinationPath, { recursive: true, force: true });
+    }
     throw error;
   }
 }
@@ -152,6 +161,7 @@ export async function extractPortableSnapshotZipAsync(
     );
   }
 
+  let extracted = false;
   try {
     await extractZip64Archive(sourcePath, destinationPath, {
       maxEntries: limits.maxEntries,
@@ -159,9 +169,12 @@ export async function extractPortableSnapshotZipAsync(
       maxFileBytes: limits.maxFileBytes,
       maxDepth: limits.maxDepth,
     });
+    extracted = true;
     return finalizeExtractedSnapshot(destinationPath, limits);
   } catch (error) {
-    await fs.promises.rm(destinationPath, { recursive: true, force: true });
+    if (extracted) {
+      await fs.promises.rm(destinationPath, { recursive: true, force: true });
+    }
     throw error;
   }
 }

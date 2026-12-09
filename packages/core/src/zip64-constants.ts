@@ -45,6 +45,9 @@ export const ZIP_DEFAULT_DEFLATE_LEVEL = 1;
 /** 通用位标志：加密位（Bit 0）。 */
 export const ZIP_FLAG_ENCRYPTED = 0x0001;
 
+/** 通用位标志：数据描述符位（Bit 3，本地头中 CRC/长度允许置零）。 */
+export const ZIP_FLAG_DATA_DESCRIPTOR = 0x0008;
+
 /** 通用位标志：UTF-8 文件名编码（Bit 11）。 */
 export const ZIP_FLAG_UTF8 = 0x0800;
 
@@ -77,6 +80,9 @@ export const ZIP_EOCD_SIZE = 22;
 
 /** ZIP64 EOCD 固定字节长度（含 12 字节前缀与 44 字节记录体）。 */
 export const ZIP64_EOCD_SIZE = 56;
+
+/** ZIP64 EOCD 固定前缀长度（4 字节签名 + 8 字节记录体长度字段）。 */
+export const ZIP64_EOCD_FIXED_PREFIX_BYTES = 12n;
 
 /** ZIP64 EOCD 剩余记录体字节长度。 */
 export const ZIP64_EOCD_BODY_SIZE = 44n;
