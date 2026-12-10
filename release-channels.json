@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "repository": "legeling/PromptHub",
   "stable": {
-    "version": "0.6.5",
-    "tag": "v0.6.5",
+    "version": "0.6.6",
+    "tag": "v0.6.6",
     "published": true,
     "releasedAt": "2026-12-10"
   },

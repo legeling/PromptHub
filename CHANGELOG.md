@@ -2,9 +2,9 @@
 
 ### 后续更新 / Upcoming changes
 
-后续改动将记录于此。 / Changes after 0.6.5 will be recorded here.
+后续改动将记录于此。 / Changes after 0.6.6 will be recorded here.
 
-## [0.6.6]
+## [0.6.6] - 2026-12-10
 
 ### Features
 
