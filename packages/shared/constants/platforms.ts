@@ -137,10 +137,53 @@ export function getPlatformGlobalRuleTemplate(
     return null;
   }
 
-  return joinPlatformPath(
-    getPlatformRootTemplate(platform, osKey),
-    platform.globalRuleFile,
-  );
+  let ruleRootTemplate = getPlatformRootTemplate(platform, osKey);
+  const osRuleRoot = platform.globalRuleRootDirByOs?.[osKey];
+  if (osRuleRoot && osRuleRoot.trim().length > 0) {
+    ruleRootTemplate = osRuleRoot;
+  }
+
+  return joinPlatformPath(ruleRootTemplate, platform.globalRuleFile);
+}
+
+function detectCurrentPlatformOsKey(): SkillPlatformOsKey {
+  const runtimeGlobal = globalThis as {
+    process?: { platform?: unknown };
+  };
+  const runtimePlatform = runtimeGlobal.process?.platform;
+  if (runtimePlatform === "darwin") {
+    return "darwin";
+  }
+  if (runtimePlatform === "win32") {
+    return "win32";
+  }
+  return "linux";
+}
+
+/**
+ * 解析平台在指定操作系统上的实际 Skill 分发模式（优先 `skillDistributionModeByOs[osKey]`，
+ * 其次 `skillDistributionMode`，默认 `"default"`）。
+ *
+ * @param platform - 平台定义或含分发策略字段的对象
+ * @param osKey - 目标操作系统键（默认当前运行平台）
+ * @returns 生效的 Skill 分发模式（`"default"` 或 `"copy-only"`）
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function resolvePlatformSkillDistributionMode(
+  platform: Pick<
+    SkillPlatform,
+    "skillDistributionMode" | "skillDistributionModeByOs"
+  >,
+  osKey: SkillPlatformOsKey = detectCurrentPlatformOsKey(),
+): "default" | "copy-only" {
+  const byOs = platform.skillDistributionModeByOs?.[osKey];
+  if (byOs === "copy-only" || byOs === "default") {
+    return byOs;
+  }
+  if (platform.skillDistributionMode === "copy-only") {
+    return "copy-only";
+  }
+  return "default";
 }
 
 /**
@@ -256,6 +299,7 @@ export const DEFAULT_SKILL_PLATFORM_ORDER = [
   "devin",
   "droid",
   "alma",
+  "crush",
   "grok",
   "grok-app",
   "qwen",

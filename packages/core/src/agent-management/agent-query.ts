@@ -39,6 +39,7 @@ const COMMON_AGENT_ORDER = [
   "devin",
   "droid",
   "alma",
+  "crush",
 ] as const;
 
 const DISPLAY_NAMES: Record<AgentIdentityChoice, string> = {

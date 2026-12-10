@@ -2,6 +2,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import {
   discoverCodebuddyMcpConfigPath,
+  getDefaultPlatformGlobalRulePath,
   isPlatformRootConfigured,
   resolveEnvironmentMcpFilePath,
   resolvePlatformGlobalRuleFileName,
@@ -10,6 +11,7 @@ import {
 import {
   getPlatformById,
   getPlatformMcpRelativePath,
+  resolvePlatformSkillDistributionMode,
   SKILL_PLATFORMS,
   type SkillPlatform,
 } from "@prompthub/shared/constants/platforms";
@@ -80,6 +82,25 @@ export function enrichBuiltinPlatformPaths(
         ...platform,
         resolvedRootPath: root,
         resolvedMcpPath: environmentMcpPath,
+      };
+    }
+  }
+  if (
+    platform.globalRuleFile &&
+    platform.globalRuleRootDirByOs &&
+    !rootOverride
+  ) {
+    const splitRulePath = getDefaultPlatformGlobalRulePath(
+      platform,
+      process.platform,
+      process.env,
+      homeDir,
+    );
+    if (splitRulePath) {
+      return {
+        ...platform,
+        resolvedRootPath: root,
+        resolvedGlobalRulePath: splitRulePath,
       };
     }
   }
@@ -186,7 +207,10 @@ function isCopyOnlyProjectSkillTarget(
 ): boolean {
   if (platformId?.trim()) {
     const explicit = getPlatformById(platformId.trim());
-    if (explicit?.skillDistributionMode === "copy-only") {
+    if (
+      explicit &&
+      resolvePlatformSkillDistributionMode(explicit) === "copy-only"
+    ) {
       return true;
     }
   }
@@ -196,7 +220,7 @@ function isCopyOnlyProjectSkillTarget(
     .filter(Boolean)
     .map((segment) => segment.toLowerCase());
   for (const platform of SKILL_PLATFORMS) {
-    if (platform.skillDistributionMode !== "copy-only") {
+    if (resolvePlatformSkillDistributionMode(platform) !== "copy-only") {
       continue;
     }
     const rootSegment = path.posix

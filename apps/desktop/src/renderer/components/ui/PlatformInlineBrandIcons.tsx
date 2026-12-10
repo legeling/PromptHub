@@ -9,6 +9,7 @@ export const INLINE_BRAND_PLATFORM_IDS = [
   "devin",
   "droid",
   "alma",
+  "crush",
 ] as const;
 
 /** 支持内联品牌 SVG 的内置平台 ID 联合类型。 */
@@ -142,6 +143,24 @@ export function renderInlinePlatformBrandIcon(
         />
         <path
           d="M12 10.6L13.7 13.4L12 16.2L10.3 13.4L12 10.6Z"
+          fill="currentColor"
+        />
+      </svg>
+    );
+  }
+
+  if (platformId === "crush") {
+    return (
+      <svg {...sharedProps}>
+        <path
+          d="M16.8 7.4C15.5 5.9 13.8 5.2 11.8 5.2C8 5.2 5.2 8.1 5.2 12C5.2 15.9 8 18.8 11.8 18.8C13.8 18.8 15.5 18.1 16.8 16.6"
+          stroke="currentColor"
+          strokeWidth="1.95"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <path
+          d="M15.6 9.3L18.8 12L15.6 14.7L12.4 12L15.6 9.3Z"
           fill="currentColor"
         />
       </svg>

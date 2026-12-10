@@ -35,6 +35,10 @@ import {
   readAlmaMcpEntryExtraFields,
 } from "./mcp-alma-json";
 import {
+  isCrushMcpTarget,
+  readCrushMcpEntryExtraFields,
+} from "./mcp-crush-json";
+import {
   isDevinMcpTarget,
   readDevinMcpEntryExtraFields,
 } from "./mcp-devin-json";
@@ -54,7 +58,8 @@ function supportsEncryptedPausedTargetExtras(target: McpTargetKind): boolean {
     isGooseMcpTarget(target) ||
     isDevinMcpTarget(target) ||
     isDroidMcpTarget(target) ||
-    isAlmaMcpTarget(target)
+    isAlmaMcpTarget(target) ||
+    isCrushMcpTarget(target)
   );
 }
 
@@ -120,6 +125,11 @@ export function withdrawPausedServerFromTarget(
       );
     } else if (isAlmaMcpTarget(binding.target)) {
       pausedExtraFields = readAlmaMcpEntryExtraFields(
+        existingContent,
+        serverName,
+      );
+    } else if (isCrushMcpTarget(binding.target)) {
+      pausedExtraFields = readCrushMcpEntryExtraFields(
         existingContent,
         serverName,
       );

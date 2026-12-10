@@ -67,6 +67,10 @@ export interface SkillPlatform {
   skillsSupported?: boolean;
   /** Skill 分发策略约束：当目标运行时不跟随符号链接（如 TRAE Rust `libai_agent`）时强制使用 `"copy-only"`。 */
   skillDistributionMode?: "default" | "copy-only";
+  /** 按操作系统覆盖 Skill 分发策略（如 Crush 在 Windows 上不识别 NTFS junction，需仅在 `win32` 强制 `"copy-only"`）。 */
+  skillDistributionModeByOs?: Partial<
+    Record<SkillPlatformOsKey, "default" | "copy-only">
+  >;
   assetModel?: "directory" | "plugin-harness";
   harnessProfilesRelativePath?: string;
   mcpRelativePath?: string;
@@ -82,6 +86,12 @@ export interface SkillPlatform {
   agentsRelativePath?: string;
   commandsRelativePath?: string;
   globalRuleFile?: string;
+  /** 按操作系统覆盖全局规则所在根目录（如 Crush 在 Windows 将 `CRUSH.md` 放在 `%USERPROFILE%\.config\crush` 而非 `%LOCALAPPDATA%\crush`）。 */
+  globalRuleRootDirByOs?: Partial<Record<SkillPlatformOsKey, string>>;
+  /** 搭配 `globalRuleRootDirByOs` 使用的规则根目录环境变量名（如 Crush 在 Windows 同时支持 `$XDG_CONFIG_HOME/crush/CRUSH.md`）。 */
+  globalRuleRootEnvironmentVariable?: string;
+  /** 搭配 `globalRuleRootEnvironmentVariable` 拼接的子目录名（如 `"crush"`）。 */
+  globalRuleRootEnvironmentSubdirectory?: string;
   /** 当主 `globalRuleFile` 不存在时按顺序平滑兼容读取的同目录非软链只读回退文件名（如 Devin 的 `AGENT.md`）。 */
   globalRuleFallbackFiles?: string[];
   /** 与 `globalRuleFile` 同目录下优先级更高、会覆盖主全局规则文件的只读覆写文件名（如 `AGENTS.override.md`）。 */

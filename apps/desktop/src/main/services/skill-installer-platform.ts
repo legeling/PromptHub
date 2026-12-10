@@ -41,6 +41,10 @@ import {
   ALMA_PLATFORM_ID,
   detectAlmaInstallState,
 } from "./alma-platform-detection";
+import {
+  CRUSH_PLATFORM_ID,
+  detectCrushInstallState,
+} from "./crush-platform-detection";
 import { createSkillPlatformService } from "@prompthub/core/skills/platform-service";
 import {
   getDefaultPlatformRootDir,
@@ -1245,6 +1249,43 @@ export async function detectInstalledPlatformStates(
           readFileBuffer: options.readFileBuffer,
           parseBinaryPlist,
           resolveExecutable,
+        },
+      );
+      states[platform.id] = buildDetectionRecord(
+        platform.id,
+        state,
+        inspection.existsAsDirectory,
+      );
+      continue;
+    }
+
+    if (platform.id === CRUSH_PLATFORM_ID) {
+      let effectiveRootDir = rootDir;
+      if (
+        options.targetPlatform &&
+        options.targetPlatform !== process.platform &&
+        !getBuiltinAgentOverride(platform.id)?.rootPath
+      ) {
+        effectiveRootDir = getDefaultPlatformRootDir(
+          platform,
+          activePlatform,
+          process.env,
+          os.homedir(),
+        );
+      }
+      const inspection = await inspectAgentRootDirectory(
+        effectiveRootDir,
+        inspectOpts,
+      );
+      const state = await detectCrushInstallState(
+        platform,
+        effectiveRootDir,
+        activePlatform,
+        inspectOpts,
+        {
+          resolveExecutable,
+          customResolveExecutableInjected:
+            options.resolveExecutable !== undefined,
         },
       );
       states[platform.id] = buildDetectionRecord(

@@ -28,6 +28,7 @@ export * from "./mcp-goose-yaml";
 export * from "./mcp-devin-json";
 export * from "./mcp-droid-json";
 export * from "./mcp-alma-json";
+export * from "./mcp-crush-json";
 export * from "./mcp-address-resolver";
 export * from "./mcp-handshake";
 export * from "./mcp-pause";

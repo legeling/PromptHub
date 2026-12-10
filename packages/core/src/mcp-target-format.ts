@@ -25,6 +25,16 @@ import {
   toAlmaMcpEntryObject,
 } from "./mcp-alma-json";
 import {
+  buildCrushMcpPreview,
+  isCrushMcpTarget,
+  listMcpServerNamesInCrushJson,
+  mergeCrushMcpJson,
+  readCrushMcpEntryObject,
+  redactCrushMcpJsonContent,
+  removeCrushMcpJsonServers,
+  toCrushMcpEntryObject,
+} from "./mcp-crush-json";
+import {
   buildDevinMcpPreview,
   isDevinMcpTarget,
   listMcpServerNamesInDevinJson,
@@ -197,6 +207,9 @@ export function listTargetMcpServerNames(
   if (isAlmaMcpTarget(target)) {
     return listMcpServerNamesInAlmaJson(existingContent);
   }
+  if (isCrushMcpTarget(target)) {
+    return listMcpServerNamesInCrushJson(existingContent);
+  }
   if (isTraeMcpTarget(target)) {
     return listMcpServerNamesInTraeJsonc(existingContent);
   }
@@ -245,6 +258,9 @@ export function getTargetMcpEntryObject(
   if (isAlmaMcpTarget(target)) {
     return toAlmaMcpEntryObject(server, false);
   }
+  if (isCrushMcpTarget(target)) {
+    return toCrushMcpEntryObject(server, false);
+  }
   if (isTraeMcpTarget(target)) {
     return toTraeMcpEntryObject(server, false);
   }
@@ -286,6 +302,9 @@ export function readYamlTargetMcpEntryObject(
   if (isAlmaMcpTarget(target)) {
     return readAlmaMcpEntryObject(content, serverName);
   }
+  if (isCrushMcpTarget(target)) {
+    return readCrushMcpEntryObject(content, serverName);
+  }
   if (isTraeMcpTarget(target)) {
     return readTraeMcpEntryObject(content, serverName);
   }
@@ -324,6 +343,9 @@ export function buildTargetMcpPreview(
   }
   if (isAlmaMcpTarget(target)) {
     return buildAlmaMcpPreview(servers);
+  }
+  if (isCrushMcpTarget(target)) {
+    return buildCrushMcpPreview(servers);
   }
   if (isTraeMcpTarget(target)) {
     return buildTraeMcpPreview(servers);
@@ -380,6 +402,13 @@ export function mergeTargetMcpContent(
   }
   if (isAlmaMcpTarget(target)) {
     return mergeAlmaMcpJson(
+      existingContent,
+      servers,
+      restoredExtraFieldsByServerName,
+    );
+  }
+  if (isCrushMcpTarget(target)) {
+    return mergeCrushMcpJson(
       existingContent,
       servers,
       restoredExtraFieldsByServerName,
@@ -451,6 +480,9 @@ export function removeTargetMcpServers(
   if (isAlmaMcpTarget(target)) {
     return removeAlmaMcpJsonServers(existingContent, serverNames);
   }
+  if (isCrushMcpTarget(target)) {
+    return removeCrushMcpJsonServers(existingContent, serverNames);
+  }
   if (isTraeMcpTarget(target)) {
     return removeTraeMcpJsoncServers(existingContent, serverNames);
   }
@@ -504,6 +536,9 @@ export function redactTargetMcpContent(
   }
   if (isAlmaMcpTarget(target)) {
     return redactAlmaMcpJsonContent(content);
+  }
+  if (isCrushMcpTarget(target)) {
+    return redactCrushMcpJsonContent(content);
   }
   if (isTraeMcpTarget(target)) {
     return redactTraeMcpJsoncContent(content);

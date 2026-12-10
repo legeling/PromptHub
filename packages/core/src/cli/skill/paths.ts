@@ -6,7 +6,10 @@ import {
 import os from "os";
 import path from "path";
 
-import { SKILL_PLATFORMS } from "@prompthub/shared/constants/platforms";
+import {
+  resolvePlatformSkillDistributionMode,
+  SKILL_PLATFORMS,
+} from "@prompthub/shared/constants/platforms";
 import type {
   SkillLocalFileBufferEntry,
   SkillLocalFileEntry,
@@ -62,7 +65,10 @@ export function isCopyOnlyProjectSkillRootDir(targetRootDir: string): boolean {
   const actualSegments = normalizeLowercasePathSegments(targetRootDir);
 
   for (const platform of SKILL_PLATFORMS) {
-    if (platform.skillDistributionMode !== PLATFORM_DISTRIBUTION_COPY_ONLY) {
+    if (
+      resolvePlatformSkillDistributionMode(platform) !==
+      PLATFORM_DISTRIBUTION_COPY_ONLY
+    ) {
       continue;
     }
 

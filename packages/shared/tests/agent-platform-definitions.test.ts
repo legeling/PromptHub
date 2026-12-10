@@ -13,9 +13,11 @@ import {
 import {
   SKILL_PLATFORMS,
   getPlatformById,
+  getPlatformGlobalRuleTemplate,
   getPlatformSkillsTemplate,
   joinPlatformPath,
   normalizeLegacySkillPathToRootTemplate,
+  resolvePlatformSkillDistributionMode,
 } from "@prompthub/shared/constants/platforms";
 
 const expectedIds = [
@@ -67,6 +69,7 @@ const expectedIds = [
   "devin",
   "droid",
   "alma",
+  "crush",
 ];
 
 test("keeps every built-in identity and registration order in one definition", () => {
@@ -582,5 +585,56 @@ test("registers alma (Alma) as an independent built-in agent with honest capabil
   assert.equal(inventory.usage.status, "unsupported");
   assert.equal(inventory.appearance.status, "unsupported");
   assert.equal(inventory.launch.status, "supported");
+  assert.equal(inventory.maintenanceCli.status, "partial");
+});
+
+test("registers crush (Charmbracelet Crush) as an independent built-in agent with XDG POSIX root, Windows split CRUSH.md, and win32 copy-only skills", () => {
+  const crush = getPlatformById("crush");
+  assert.ok(crush);
+
+  assert.equal(crush.name, "Crush");
+  assert.equal(crush.rootDir.darwin, "~/.config/crush");
+  assert.equal(crush.rootDir.win32, "%LOCALAPPDATA%\\crush");
+  assert.equal(crush.rootDir.linux, "~/.config/crush");
+  assert.equal(crush.rootEnvironmentVariable, "XDG_CONFIG_HOME");
+  assert.equal(crush.rootEnvironmentSubdirectory, "crush");
+  assert.deepEqual(crush.rootEnvironmentPlatforms, ["darwin", "linux"]);
+  assert.equal(crush.skillsRelativePath, "skills");
+  assert.equal(crush.mcpRelativePath, "crush.json");
+  assert.equal(crush.globalRuleFile, "CRUSH.md");
+  assert.equal(
+    crush.globalRuleRootDirByOs?.win32,
+    "%USERPROFILE%\\.config\\crush",
+  );
+  assert.equal(crush.globalRuleRootEnvironmentVariable, "XDG_CONFIG_HOME");
+  assert.equal(crush.globalRuleRootEnvironmentSubdirectory, "crush");
+  assert.equal(
+    getPlatformGlobalRuleTemplate(crush, "darwin"),
+    "~/.config/crush/CRUSH.md",
+  );
+  assert.equal(
+    getPlatformGlobalRuleTemplate(crush, "win32"),
+    "%USERPROFILE%\\.config\\crush\\CRUSH.md",
+  );
+  assert.equal(
+    resolvePlatformSkillDistributionMode(crush, "win32"),
+    "copy-only",
+  );
+  assert.equal(
+    resolvePlatformSkillDistributionMode(crush, "darwin"),
+    "default",
+  );
+  assert.equal(resolvePlatformSkillDistributionMode(crush, "linux"), "default");
+  assert.deepEqual(crush.configFiles, ["crush.json", "CRUSH.md"]);
+  assert.deepEqual(crush.cli?.executableCandidates, ["crush"]);
+
+  const inventory = getAgentPlatformCapabilityInventory(crush);
+  assert.equal(inventory.skills.status, "partial");
+  assert.equal(inventory.mcp.status, "partial");
+  assert.equal(inventory.rules.status, "partial");
+  assert.equal(inventory.providerModel.status, "unsupported");
+  assert.equal(inventory.sessions.status, "planned");
+  assert.equal(inventory.usage.status, "unsupported");
+  assert.equal(inventory.appearance.status, "unsupported");
   assert.equal(inventory.maintenanceCli.status, "partial");
 });

@@ -22,7 +22,10 @@ import {
 } from "./platform-content";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import type { SkillPlatform } from "@prompthub/shared/constants/platforms";
+import {
+  resolvePlatformSkillDistributionMode,
+  type SkillPlatform,
+} from "@prompthub/shared/constants/platforms";
 import type {
   Skill,
   SkillPlatformInstallStatus,
@@ -722,7 +725,7 @@ export function createSkillPlatformService(
     };
 
     try {
-      if (platform.skillDistributionMode === "copy-only") {
+      if (resolvePlatformSkillDistributionMode(platform) === "copy-only") {
         return fallbackInstall("platform-requires-copy");
       }
       if (isCherryStudioPlatform(platform.id)) {

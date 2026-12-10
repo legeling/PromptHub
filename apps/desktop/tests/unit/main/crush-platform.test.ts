@@ -1,0 +1,244 @@
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const { getDatabaseMock } = vi.hoisted(() => ({
+  getDatabaseMock: vi.fn(),
+}));
+
+vi.mock("../../../src/main/database", () => ({
+  getDatabase: getDatabaseMock,
+}));
+
+import { detectInstalledPlatformStates } from "../../../src/main/services/skill-installer-platform";
+import { invalidateCustomPathsCache } from "../../../src/main/services/skill-installer-utils";
+
+const tempDirs: string[] = [];
+
+async function makeTempDir(prefix: string): Promise<string> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+describe("Wave 5 Desktop crush anti-false-positive detection", () => {
+  const originalHome = process.env.HOME;
+  const originalXdgConfigHome = process.env.XDG_CONFIG_HOME;
+  const originalXdgDataHome = process.env.XDG_DATA_HOME;
+
+  beforeEach(() => {
+    invalidateCustomPathsCache();
+    delete process.env.XDG_CONFIG_HOME;
+    delete process.env.XDG_DATA_HOME;
+    getDatabaseMock.mockReturnValue({
+      prepare: vi.fn().mockReturnValue({
+        get: vi.fn().mockReturnValue(undefined),
+        all: vi.fn().mockReturnValue([]),
+      }),
+    });
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    if (originalHome === undefined) {
+      delete process.env.HOME;
+    } else {
+      process.env.HOME = originalHome;
+    }
+    if (originalXdgConfigHome === undefined) {
+      delete process.env.XDG_CONFIG_HOME;
+    } else {
+      process.env.XDG_CONFIG_HOME = originalXdgConfigHome;
+    }
+    if (originalXdgDataHome === undefined) {
+      delete process.env.XDG_DATA_HOME;
+    } else {
+      process.env.XDG_DATA_HOME = originalXdgDataHome;
+    }
+    invalidateCustomPathsCache();
+    while (tempDirs.length > 0) {
+      const dir = tempDirs.pop();
+      if (dir) {
+        await fs.rm(dir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it("rejects empty dirs, logs/cache/.DS_Store, and symlinks while detecting crush.json, CRUSH.md, substantive skills/, and POSIX data crush.json", async () => {
+    const sandbox = await makeTempDir("crush-detect-");
+    const fakeHome = path.join(sandbox, "home");
+    const crushRoot = path.join(fakeHome, ".config", "crush");
+    const crushDataDir = path.join(fakeHome, ".local", "share", "crush");
+    await fs.mkdir(path.join(crushRoot, "skills"), { recursive: true });
+    await fs.mkdir(path.join(crushRoot, "logs"), { recursive: true });
+    await fs.mkdir(path.join(crushRoot, "cache"), { recursive: true });
+    await fs.writeFile(path.join(crushRoot, ".DS_Store"), "", "utf8");
+    await fs.mkdir(crushDataDir, { recursive: true });
+    process.env.HOME = fakeHome;
+
+    // 1. 仅空 ~/.config/crush、空 skills/、logs/cache/.DS_Store -> not-installed
+    const emptyState = await detectInstalledPlatformStates({
+      targetPlatform: "darwin",
+      resolveExecutable: async () => null,
+    });
+    expect(emptyState.crush?.installState).toBe("not-installed");
+    expect(emptyState.crush?.rootDirExists).toBe(true);
+
+    // 2. 软链 crush.json / CRUSH.md -> 拒绝误报（not-installed）
+    if (process.platform !== "win32") {
+      const outsideJson = path.join(sandbox, "outside-crush.json");
+      await fs.writeFile(outsideJson, '{"mcp":{}}\n', "utf8");
+      const linkedJson = path.join(crushRoot, "crush.json");
+      await fs.symlink(outsideJson, linkedJson);
+      const linkedJsonState = await detectInstalledPlatformStates({
+        targetPlatform: "darwin",
+        resolveExecutable: async () => null,
+      });
+      expect(linkedJsonState.crush?.installState).toBe("not-installed");
+      await fs.rm(linkedJson);
+
+      const outsideMd = path.join(sandbox, "outside-crush.md");
+      await fs.writeFile(outsideMd, "# Crush\n", "utf8");
+      const linkedMd = path.join(crushRoot, "CRUSH.md");
+      await fs.symlink(outsideMd, linkedMd);
+      const linkedMdState = await detectInstalledPlatformStates({
+        targetPlatform: "darwin",
+        resolveExecutable: async () => null,
+      });
+      expect(linkedMdState.crush?.installState).toBe("not-installed");
+      await fs.rm(linkedMd);
+    }
+
+    // 3. 非软链 crush.json -> installed
+    const configPath = path.join(crushRoot, "crush.json");
+    await fs.writeFile(configPath, '{"mcp":{}}\n', "utf8");
+    const withJsonState = await detectInstalledPlatformStates({
+      targetPlatform: "darwin",
+      resolveExecutable: async () => null,
+    });
+    expect(withJsonState.crush?.installState).toBe("installed");
+    await fs.rm(configPath);
+
+    // 4. 非软链 CRUSH.md -> installed
+    const rulePath = path.join(crushRoot, "CRUSH.md");
+    await fs.writeFile(rulePath, "# Crush Rules\n", "utf8");
+    const withRuleState = await detectInstalledPlatformStates({
+      targetPlatform: "darwin",
+      resolveExecutable: async () => null,
+    });
+    expect(withRuleState.crush?.installState).toBe("installed");
+    await fs.rm(rulePath);
+
+    // 5. 非软链实质 skills/<name>/SKILL.md -> installed
+    const realSkillDir = path.join(crushRoot, "skills", "crush-sample");
+    await fs.mkdir(realSkillDir, { recursive: true });
+    await fs.writeFile(path.join(realSkillDir, "SKILL.md"), "# Skill\n", "utf8");
+    const withSkillState = await detectInstalledPlatformStates({
+      targetPlatform: "darwin",
+      resolveExecutable: async () => null,
+    });
+    expect(withSkillState.crush?.installState).toBe("installed");
+    await fs.rm(realSkillDir, { recursive: true, force: true });
+
+    // 6. POSIX 数据目录 ~/.local/share/crush/crush.json -> installed
+    const dataFilePath = path.join(crushDataDir, "crush.json");
+    await fs.writeFile(dataFilePath, '{"models":{}}\n', "utf8");
+    const withDataState = await detectInstalledPlatformStates({
+      targetPlatform: "linux",
+      resolveExecutable: async () => null,
+    });
+    expect(withDataState.crush?.installState).toBe("installed");
+    await fs.rm(dataFilePath);
+  });
+
+  it("validates crush CLI binary strictly on disk: rejects 0644, 0-byte, and symlink binaries; accepts real 0755 executable as cli-only", async () => {
+    if (process.platform === "win32") {
+      return;
+    }
+    const sandbox = await makeTempDir("crush-cli-guard-");
+    const fakeHome = path.join(sandbox, "home");
+    const binDir = path.join(sandbox, "bin");
+    await fs.mkdir(fakeHome, { recursive: true });
+    await fs.mkdir(binDir, { recursive: true });
+    process.env.HOME = fakeHome;
+
+    const crushBinPath = path.join(binDir, "crush");
+
+    // 1. 0644 不可执行空文件 -> not-installed
+    await fs.writeFile(crushBinPath, "", { mode: 0o644 });
+    await fs.chmod(crushBinPath, 0o644);
+    const nonExecEmptyState = await detectInstalledPlatformStates({
+      targetPlatform: "linux",
+      resolveExecutable: async (candidate) => {
+        if (candidate === "crush") {
+          return crushBinPath;
+        }
+        return null;
+      },
+    });
+    expect(nonExecEmptyState.crush?.installState).toBe("not-installed");
+
+    // 2. 0644 非空但不可执行 -> not-installed
+    await fs.writeFile(crushBinPath, "#!/bin/sh\necho crush\n", { mode: 0o644 });
+    await fs.chmod(crushBinPath, 0o644);
+    const nonExecState = await detectInstalledPlatformStates({
+      targetPlatform: "linux",
+      resolveExecutable: async (candidate) => {
+        if (candidate === "crush") {
+          return crushBinPath;
+        }
+        return null;
+      },
+    });
+    expect(nonExecState.crush?.installState).toBe("not-installed");
+
+    // 3. 0755 零字节空文件 -> not-installed
+    await fs.writeFile(crushBinPath, "", { mode: 0o755 });
+    await fs.chmod(crushBinPath, 0o755);
+    const execEmptyState = await detectInstalledPlatformStates({
+      targetPlatform: "linux",
+      resolveExecutable: async (candidate) => {
+        if (candidate === "crush") {
+          return crushBinPath;
+        }
+        return null;
+      },
+    });
+    expect(execEmptyState.crush?.installState).toBe("not-installed");
+
+    // 4. 指向合法可执行文件的软链 -> not-installed
+    const realOutsideBin = path.join(sandbox, "real-crush");
+    await fs.writeFile(realOutsideBin, "#!/bin/sh\necho crush\n", {
+      mode: 0o755,
+    });
+    await fs.chmod(realOutsideBin, 0o755);
+    await fs.rm(crushBinPath);
+    await fs.symlink(realOutsideBin, crushBinPath);
+    const symlinkCliState = await detectInstalledPlatformStates({
+      targetPlatform: "linux",
+      resolveExecutable: async (candidate) => {
+        if (candidate === "crush") {
+          return crushBinPath;
+        }
+        return null;
+      },
+    });
+    expect(symlinkCliState.crush?.installState).toBe("not-installed");
+    await fs.rm(crushBinPath);
+
+    // 5. 真实非软链非空 0755 可执行文件 -> cli-only
+    await fs.writeFile(crushBinPath, "#!/bin/sh\necho crush\n", { mode: 0o755 });
+    await fs.chmod(crushBinPath, 0o755);
+    const genuineCliState = await detectInstalledPlatformStates({
+      targetPlatform: "linux",
+      resolveExecutable: async (candidate) => {
+        if (candidate === "crush") {
+          return crushBinPath;
+        }
+        return null;
+      },
+    });
+    expect(genuineCliState.crush?.installState).toBe("cli-only");
+  });
+});

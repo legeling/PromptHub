@@ -452,6 +452,45 @@ export function getDefaultPlatformGlobalRulePath(
   if (!platform.globalRuleFile) {
     return null;
   }
+  const osKey = getPlatformOsKey(targetPlatform);
+  const pathApi = getPlatformPathApi(targetPlatform);
+  const osRuleRootTemplate = platform.globalRuleRootDirByOs?.[osKey]?.trim();
+  if (!trimmedRootOverride && osRuleRootTemplate) {
+    const envVarName = platform.globalRuleRootEnvironmentVariable?.trim();
+    if (envVarName) {
+      const configured = environment[envVarName]?.trim();
+      if (configured && !configured.includes("\0")) {
+        const expanded = resolvePlatformPath(
+          configured,
+          homeDir,
+          environment,
+          targetPlatform,
+        );
+        if (pathApi.isAbsolute(expanded)) {
+          let candidateRoot = pathApi.normalize(expanded);
+          if (platform.globalRuleRootEnvironmentSubdirectory) {
+            candidateRoot = pathApi.join(
+              candidateRoot,
+              platform.globalRuleRootEnvironmentSubdirectory,
+            );
+          }
+          if (
+            !isSameFilesystemFamily(targetPlatform) ||
+            !hasUnsafeEnvironmentRootSymlink(candidateRoot)
+          ) {
+            return pathApi.join(candidateRoot, platform.globalRuleFile);
+          }
+        }
+      }
+    }
+    const expandedOsRuleRoot = resolvePlatformPath(
+      osRuleRootTemplate,
+      homeDir,
+      environment,
+      targetPlatform,
+    );
+    return pathApi.join(expandedOsRuleRoot, platform.globalRuleFile);
+  }
   if (
     platform.globalRuleSettingsContextFile ||
     (platform.globalRuleFallbackFiles &&
@@ -468,10 +507,10 @@ export function getDefaultPlatformGlobalRulePath(
     if (!fileName) {
       return null;
     }
-    return path.join(rootDir, fileName);
+    return pathApi.join(rootDir, fileName);
   }
   if (trimmedRootOverride || platform.rootEnvironmentVariable) {
-    return path.join(
+    return pathApi.join(
       getDefaultPlatformRootDir(
         platform,
         targetPlatform,
@@ -482,10 +521,7 @@ export function getDefaultPlatformGlobalRulePath(
       platform.globalRuleFile,
     );
   }
-  const template = getPlatformGlobalRuleTemplate(
-    platform,
-    getPlatformOsKey(targetPlatform),
-  );
+  const template = getPlatformGlobalRuleTemplate(platform, osKey);
   if (!template) {
     return null;
   }

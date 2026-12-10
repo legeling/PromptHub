@@ -3,7 +3,11 @@ import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 
-import { getPlatformById } from "@prompthub/shared/constants/platforms";
+import {
+  getPlatformById,
+  resolvePlatformSkillDistributionMode,
+  type SkillPlatform,
+} from "@prompthub/shared/constants/platforms";
 import type { Skill } from "@prompthub/shared/types";
 
 import { getErrorCode } from "./skill-installer-internal";
@@ -23,6 +27,7 @@ export interface ManagedSkillSymlinkPlatform {
   skillsDir: string;
   /** 目标平台的 Skill 分发约束：`"copy-only"` 平台严禁重建软链，需将既有托管软链安全转为真实目录复制。 */
   skillDistributionMode?: "default" | "copy-only";
+  skillDistributionModeByOs?: SkillPlatform["skillDistributionModeByOs"];
 }
 
 export interface ReconcileManagedSkillSymlinksOptions {
@@ -148,13 +153,17 @@ async function replaceManagedSymlink(input: {
  * @throws {never} 本函数不主动抛出异常
  */
 function isCopyOnlyPlatform(platform: ManagedSkillSymlinkPlatform): boolean {
-  if (platform.skillDistributionMode === "copy-only") {
+  if (resolvePlatformSkillDistributionMode(platform) === "copy-only") {
     return true;
   }
   if (platform.skillDistributionMode === "default") {
     return false;
   }
-  return getPlatformById(platform.id)?.skillDistributionMode === "copy-only";
+  const registered = getPlatformById(platform.id);
+  if (!registered) {
+    return false;
+  }
+  return resolvePlatformSkillDistributionMode(registered) === "copy-only";
 }
 
 /**

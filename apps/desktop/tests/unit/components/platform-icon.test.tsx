@@ -202,8 +202,15 @@ describe("PlatformIcon", () => {
     );
   });
 
-  it("renders dedicated inline brand SVGs for zed, goose, devin, droid, and alma with currentColor theme support", () => {
-    for (const platformId of ["zed", "goose", "devin", "droid", "alma"]) {
+  it("renders dedicated inline brand SVGs for zed, goose, devin, droid, alma, and crush with currentColor theme support", () => {
+    for (const platformId of [
+      "zed",
+      "goose",
+      "devin",
+      "droid",
+      "alma",
+      "crush",
+    ]) {
       const { container, unmount } = render(
         <PlatformIcon platformId={platformId} size={20} />,
       );

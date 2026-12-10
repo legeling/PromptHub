@@ -19,6 +19,7 @@ import {
   parseMcpJsonConfigContent,
 } from "@prompthub/shared/utils/mcp-config";
 import { isAlmaMcpTarget, readAllAlmaMcpEntries } from "./mcp-alma-json";
+import { isCrushMcpTarget, readAllCrushMcpEntries } from "./mcp-crush-json";
 import { isDevinMcpTarget, readAllDevinMcpEntries } from "./mcp-devin-json";
 import { isDroidMcpTarget, readAllDroidMcpEntries } from "./mcp-droid-json";
 import { isDshMcpTarget, readAllDshMcpEntries } from "./mcp-dsh-yaml";
@@ -40,11 +41,11 @@ function resolveImportedTransport(
 ): "stdio" | "streamable-http" | "sse" {
   if (
     target &&
-    isAlmaMcpTarget(target) &&
+    (isAlmaMcpTarget(target) || isCrushMcpTarget(target)) &&
     typeof url === "string" &&
     url.trim().length > 0
   ) {
-    if (record.transport === "sse") {
+    if (record.type === "sse" || record.transport === "sse") {
       return "sse";
     }
     return "streamable-http";
@@ -78,6 +79,19 @@ function isAlmaMcpConfigFilePath(filePath: string): boolean {
     return false;
   }
   return path.basename(path.dirname(resolved)).toLowerCase() === "alma";
+}
+
+/**
+ * 判断外部导入文件路径是否指向 Charmbracelet Crush `crush.json`，
+ * 确保通用 CLI/文件导入与定向 Crush 适配器保持单一语义（顶层 `mcp`、`url` 优先、`disabled_tools`/`timeout` 映射）。
+ *
+ * @param filePath - 待导入配置文件路径
+ * @returns 路径指向 `crush.json` 时返回 `true`
+ * @throws {never} 本函数不主动抛出异常
+ */
+function isCrushMcpConfigFilePath(filePath: string): boolean {
+  const resolved = path.resolve(filePath);
+  return path.basename(resolved).toLowerCase() === "crush.json";
 }
 
 function importServerEntry(
@@ -151,7 +165,7 @@ function importServerEntry(
   let effectiveArgs: string[] | undefined = args;
   if (
     target &&
-    isAlmaMcpTarget(target) &&
+    (isAlmaMcpTarget(target) || isCrushMcpTarget(target)) &&
     typeof url === "string" &&
     url.trim().length > 0
   ) {
@@ -365,6 +379,15 @@ export function readMcpImportServers(
       .map(([name, entry]) => importServerEntry(name, entry, now, "alma"))
       .filter((server): server is McpServerConfig => Boolean(server));
   }
+  if (
+    (target && isCrushMcpTarget(target)) ||
+    (!target && ext === ".json" && isCrushMcpConfigFilePath(filePath))
+  ) {
+    const crushEntries = readAllCrushMcpEntries(content);
+    return Object.entries(crushEntries)
+      .map(([name, entry]) => importServerEntry(name, entry, now, "crush"))
+      .filter((server): server is McpServerConfig => Boolean(server));
+  }
   let format: "json" | "toml" | "yaml" = "json";
   if (ext === ".toml") {
     format = "toml";
@@ -420,6 +443,7 @@ export function readMcpTargetServers(
     isDevinMcpTarget(target) ||
     isDroidMcpTarget(target) ||
     isAlmaMcpTarget(target) ||
+    isCrushMcpTarget(target) ||
     isTraeMcpTarget(target) ||
     isZedMcpTarget(target)
   ) {
@@ -436,6 +460,8 @@ export function readMcpTargetServers(
       entries = readAllDroidMcpEntries(content);
     } else if (isAlmaMcpTarget(target)) {
       entries = readAllAlmaMcpEntries(content);
+    } else if (isCrushMcpTarget(target)) {
+      entries = readAllCrushMcpEntries(content);
     } else if (isZedMcpTarget(target)) {
       entries = readAllZedMcpEntries(content);
     } else {

@@ -47,6 +47,7 @@ import { gooseAgentDefinition } from "@prompthub/shared/constants/agent-definiti
 import { devinAgentDefinition } from "@prompthub/shared/constants/agent-definitions/devin";
 import { droidAgentDefinition } from "@prompthub/shared/constants/agent-definitions/droid";
 import { almaAgentDefinition } from "@prompthub/shared/constants/agent-definitions/alma";
+import { crushAgentDefinition } from "@prompthub/shared/constants/agent-definitions/crush";
 
 export const AGENT_DEFINITIONS: AgentPlatformDefinition[] = [
   claudeAgentDefinition,
@@ -97,6 +98,7 @@ export const AGENT_DEFINITIONS: AgentPlatformDefinition[] = [
   devinAgentDefinition,
   droidAgentDefinition,
   almaAgentDefinition,
+  crushAgentDefinition,
 ];
 
 const definitionsById = new Map<string, AgentPlatformDefinition>(

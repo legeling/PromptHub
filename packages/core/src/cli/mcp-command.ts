@@ -166,8 +166,11 @@ export async function handleMcpCommand(
       readAgentManagementSettings(database).builtinAgentOverrides,
     ).find((preset) => path.resolve(preset.path) === resolvedFilePath);
     let importTarget: McpTargetKind | undefined;
-    if (matchedPreset && matchedPreset.target === "alma") {
-      importTarget = "alma";
+    if (
+      matchedPreset &&
+      (matchedPreset.target === "alma" || matchedPreset.target === "crush")
+    ) {
+      importTarget = matchedPreset.target;
     }
     const result = service.importFromFile(resolvedFilePath, importTarget);
     emitSuccess(context, { ...result, imported: result.imported.map(redactMcpServerConfig) });

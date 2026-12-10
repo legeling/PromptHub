@@ -18,6 +18,7 @@ import {
 } from "./skill-installer-remote";
 import type { MCPServerConfig } from "@prompthub/shared/types/skill";
 import {
+  getDefaultPlatformGlobalRulePath,
   hasUnsafeEnvironmentRootSymlink,
   resolvePlatformGlobalRuleFileName,
 } from "@prompthub/core";
@@ -561,6 +562,14 @@ export function getPlatformGlobalRulePath(
 
   if (!platform.globalRuleFile) {
     return null;
+  }
+
+  const hasExplicitRoot = Boolean(
+    overrides?.[platform.id]?.trim() ||
+      getBuiltinAgentOverride(platform.id)?.rootPath?.trim(),
+  );
+  if (!hasExplicitRoot && platform.globalRuleRootDirByOs) {
+    return getDefaultPlatformGlobalRulePath(platform);
   }
 
   const resolvedFileName = resolvePlatformGlobalRuleFileName(rootDir, platform);

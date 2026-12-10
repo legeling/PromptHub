@@ -43,6 +43,7 @@ const goosePlatform = requirePlatform("goose");
 const devinPlatform = requirePlatform("devin");
 const droidPlatform = requirePlatform("droid");
 const almaPlatform = requirePlatform("alma");
+const crushPlatform = requirePlatform("crush");
 
 export const RULE_FILE_GROUPS = ["workspace", "assistant", "tooling"] as const;
 
@@ -98,6 +99,7 @@ export const RULE_PLATFORM_ORDER = [
   "devin",
   "droid",
   "alma",
+  "crush",
   "amp",
   "kilo",
 ] as const;
@@ -493,6 +495,18 @@ export const KNOWN_RULE_FILE_TEMPLATES = {
     name: "USER.md",
     description:
       "Global Alma user instructions managed inside a dedicated block in ~/.config/alma/USER.md while preserving owner YAML frontmatter.",
+    group: "assistant",
+  },
+  "crush-global": {
+    id: "crush-global",
+    platformId: "crush",
+    platformName: crushPlatform.name,
+    platformIcon: crushPlatform.icon,
+    platformDescription:
+      "Global Charmbracelet Crush instructions stored in $XDG_CONFIG_HOME/crush/CRUSH.md (default ~/.config/crush/CRUSH.md on macOS/Linux and %USERPROFILE%\\.config\\crush\\CRUSH.md on Windows).",
+    name: "CRUSH.md",
+    description:
+      "Global Charmbracelet Crush rules loaded from CRUSH.md in Crush's XDG config folder.",
     group: "assistant",
   },
   "amp-global": {
