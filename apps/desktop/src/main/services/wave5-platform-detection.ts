@@ -20,6 +20,10 @@ import {
   detectMiniMaxCodeInstallState,
   MINIMAX_CODE_PLATFORM_ID,
 } from "./minimax-code-platform-detection";
+import {
+  detectVibeInstallState,
+  VIBE_PLATFORM_ID,
+} from "./vibe-platform-detection";
 
 /** Wave 5 独立平台探测统一上下文。 */
 export interface Wave5PlatformDetectContext {
@@ -76,7 +80,7 @@ function resolveWave5EffectiveRootDir(
 }
 
 /**
- * 统一调度 Wave 5 内置平台（`alma`、`crush`、`minimax-code`）的防误报分层探测；
+ * 统一调度 Wave 5 内置平台（`alma`、`crush`、`minimax-code`、`vibe`）的防误报分层探测；
  * 非 Wave 5 平台返回 `null` 交由主探测循环按既有分支处理。
  *
  * @param context - Wave 5 探测上下文
@@ -90,7 +94,8 @@ export async function detectWave5PlatformRecord(
   if (
     platform.id !== ALMA_PLATFORM_ID &&
     platform.id !== CRUSH_PLATFORM_ID &&
-    platform.id !== MINIMAX_CODE_PLATFORM_ID
+    platform.id !== MINIMAX_CODE_PLATFORM_ID &&
+    platform.id !== VIBE_PLATFORM_ID
   ) {
     return null;
   }
@@ -132,6 +137,22 @@ export async function detectWave5PlatformRecord(
     );
   } else if (platform.id === MINIMAX_CODE_PLATFORM_ID) {
     installState = await detectMiniMaxCodeInstallState(
+      platform,
+      effectiveRootDir,
+      context.activePlatform,
+      context.osKey,
+      context.inspectOpts,
+      {
+        readFile: context.readFile,
+        readFileBuffer: context.readFileBuffer,
+        parseBinaryPlist: context.parseBinaryPlist,
+        resolveExecutable: context.resolveExecutable,
+        customResolveExecutableInjected:
+          context.customResolveExecutableInjected,
+      },
+    );
+  } else if (platform.id === VIBE_PLATFORM_ID) {
+    installState = await detectVibeInstallState(
       platform,
       effectiveRootDir,
       context.activePlatform,

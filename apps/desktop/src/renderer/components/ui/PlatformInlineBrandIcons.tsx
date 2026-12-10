@@ -11,6 +11,7 @@ export const INLINE_BRAND_PLATFORM_IDS = [
   "alma",
   "crush",
   "minimax-code",
+  "vibe",
 ] as const;
 
 /** 支持内联品牌 SVG 的内置平台 ID 联合类型。 */
@@ -179,6 +180,22 @@ export function renderInlinePlatformBrandIcon(
           strokeLinejoin="round"
         />
         <circle cx="12" cy="5.2" r="1.25" fill="currentColor" />
+      </svg>
+    );
+  }
+
+  if (platformId === "vibe") {
+    return (
+      <svg {...sharedProps}>
+        <path
+          d="M5 6.5L12 18.5L19 6.5"
+          stroke="currentColor"
+          strokeWidth="2.1"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <rect x="9.2" y="5.5" width="5.6" height="2.4" rx="0.8" fill="currentColor" />
+        <rect x="10.6" y="9.5" width="2.8" height="2.4" rx="0.8" fill="currentColor" />
       </svg>
     );
   }

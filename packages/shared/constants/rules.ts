@@ -45,6 +45,7 @@ const droidPlatform = requirePlatform("droid");
 const almaPlatform = requirePlatform("alma");
 const crushPlatform = requirePlatform("crush");
 const minimaxCodePlatform = requirePlatform("minimax-code");
+const vibePlatform = requirePlatform("vibe");
 
 export const RULE_FILE_GROUPS = ["workspace", "assistant", "tooling"] as const;
 
@@ -102,6 +103,7 @@ export const RULE_PLATFORM_ORDER = [
   "alma",
   "crush",
   "minimax-code",
+  "vibe",
   "amp",
   "kilo",
 ] as const;
@@ -521,6 +523,18 @@ export const KNOWN_RULE_FILE_TEMPLATES = {
     name: "AGENTS.md",
     description:
       "Global MiniMax Code rules loaded before every conversation from AGENTS.md in MiniMax Code's data folder.",
+    group: "assistant",
+  },
+  "vibe-global": {
+    id: "vibe-global",
+    platformId: "vibe",
+    platformName: vibePlatform.name,
+    platformIcon: vibePlatform.icon,
+    platformDescription:
+      "Global Mistral Vibe instructions stored in $VIBE_HOME/AGENTS.md (default ~/.vibe/AGENTS.md on macOS/Linux and %USERPROFILE%\\.vibe\\AGENTS.md on Windows).",
+    name: "AGENTS.md",
+    description:
+      "Global Mistral Vibe instructions injected into the system prompt from AGENTS.md in Vibe's home directory.",
     group: "assistant",
   },
   "amp-global": {

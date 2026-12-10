@@ -23,6 +23,8 @@ import {
   MINIMAX_CODE_PLATFORM_ID,
   resolveMiniMaxCodeDataDir,
   resolvePlatformGlobalRuleFileName,
+  resolveVibeHomeDir,
+  VIBE_PLATFORM_ID,
 } from "@prompthub/core";
 import {
   getPlatformById,
@@ -457,6 +459,14 @@ export function getPlatformRootDir(
 
   if (platform.id === MINIMAX_CODE_PLATFORM_ID) {
     return resolveMiniMaxCodeDataDir({
+      targetPlatform: process.platform,
+      environment: options.environment ?? process.env,
+      homeDir: os.homedir(),
+    });
+  }
+
+  if (platform.id === VIBE_PLATFORM_ID) {
+    return resolveVibeHomeDir({
       targetPlatform: process.platform,
       environment: options.environment ?? process.env,
       homeDir: os.homedir(),

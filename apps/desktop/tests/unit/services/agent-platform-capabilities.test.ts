@@ -76,6 +76,7 @@ const expectedPlannedSessionAdapters = [
   "trae-cn",
   "trae-work",
   "trae-work-cn",
+  "vibe",
   "workbuddy",
   "workbuddy-ai",
   "zcode",
@@ -398,6 +399,7 @@ describe("Agent platform capability inventory", () => {
       "qoder",
       "qoder-cn",
       "qwen",
+      "vibe",
       "zed",
     ]);
     for (const platform of SKILL_PLATFORMS) {

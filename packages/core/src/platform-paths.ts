@@ -14,6 +14,12 @@ import {
   type MiniMaxDataDirResolveOptions,
 } from "./minimax-data-dir";
 import {
+  resolveValidVibeHomeEnvDirWithGuard,
+  resolveVibeHomeDirWithGuard,
+  VIBE_PLATFORM_ID,
+  type VibeHomeDirResolveOptions,
+} from "./vibe-home-dir";
+import {
   collectProtectedContextRuleFileNames,
   resolveSettingsContextRuleFileName,
 } from "./rules-context-filename";
@@ -248,6 +254,23 @@ export function resolveMiniMaxCodeDataDir(
   });
 }
 
+/**
+ * 解析 Mistral Vibe 主目录（注入 `hasUnsafeEnvironmentRootSymlink` 软链防护），
+ * 供 Core、CLI 与 Desktop 全链路共享单一路径真相来源。
+ *
+ * @param options - 可选平台、环境变量与主目录参数
+ * @returns 解析后的 Mistral Vibe 主目录路径
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function resolveVibeHomeDir(
+  options: Omit<VibeHomeDirResolveOptions, "isUnsafeSymlink"> = {},
+): string {
+  return resolveVibeHomeDirWithGuard({
+    ...options,
+    isUnsafeSymlink: hasUnsafeEnvironmentRootSymlink,
+  });
+}
+
 export function getDefaultPlatformRootDir(
   platform: SkillPlatform,
   targetPlatform: NodeJS.Platform = process.platform,
@@ -258,6 +281,13 @@ export function getDefaultPlatformRootDir(
   let configured: string | undefined = rootOverride?.trim();
   if (!configured && platform.id === MINIMAX_CODE_PLATFORM_ID) {
     return resolveMiniMaxCodeDataDir({
+      targetPlatform,
+      environment,
+      homeDir,
+    });
+  }
+  if (!configured && platform.id === VIBE_PLATFORM_ID) {
+    return resolveVibeHomeDir({
       targetPlatform,
       environment,
       homeDir,
@@ -331,6 +361,18 @@ export function isPlatformRootConfigured(
     {},
     homeDir,
   );
+  if (platform.id === VIBE_PLATFORM_ID) {
+    const validVibeEnvRoot = resolveValidVibeHomeEnvDirWithGuard({
+      targetPlatform,
+      environment,
+      homeDir,
+      isUnsafeSymlink: hasUnsafeEnvironmentRootSymlink,
+    });
+    return (
+      validVibeEnvRoot !== null ||
+      path.normalize(rootPath) !== path.normalize(declared)
+    );
+  }
   let configured: string | undefined;
   if (
     isEnvironmentRootEnabledOnPlatform(platform, targetPlatform) &&

@@ -71,6 +71,7 @@ const expectedIds = [
   "alma",
   "crush",
   "minimax-code",
+  "vibe",
 ];
 
 test("keeps every built-in identity and registration order in one definition", () => {
@@ -670,4 +671,44 @@ test("registers minimax-code (MiniMax Code) as an independent built-in agent wit
   assert.equal(inventory.appearance.status, "unsupported");
   assert.equal(inventory.launch.status, "supported");
   assert.equal(inventory.maintenanceCli.status, "partial");
+});
+
+test("registers vibe (Mistral Vibe) as an independent built-in agent with Skills + AGENTS.md Rules and honest mcpSupported: false", () => {
+  const vibe = getPlatformById("vibe");
+  assert.ok(vibe);
+
+  assert.equal(vibe.name, "Mistral Vibe");
+  assert.equal(vibe.rootDir.darwin, "~/.vibe");
+  assert.equal(vibe.rootDir.win32, "%USERPROFILE%\\.vibe");
+  assert.equal(vibe.rootDir.linux, "~/.vibe");
+  assert.equal(vibe.rootEnvironmentVariable, "VIBE_HOME");
+  assert.equal(vibe.skillsRelativePath, "skills");
+  assert.equal(vibe.skillsSupported, true);
+  assert.equal(vibe.mcpSupported, false);
+  assert.equal(vibe.mcpRelativePath, undefined);
+  assert.equal(vibe.globalRuleFile, "AGENTS.md");
+  assert.equal(vibe.projectRuleFile, "AGENTS.md");
+  assert.deepEqual(vibe.configFiles, ["config.toml", "AGENTS.md"]);
+  assert.deepEqual(vibe.launchPaths?.darwin, [
+    "/Applications/Vibe.app",
+    "~/Applications/Vibe.app",
+  ]);
+  assert.deepEqual(vibe.launchPaths?.win32, [
+    "%LOCALAPPDATA%\\Programs\\le-chat-desktop\\Vibe.exe",
+  ]);
+  assert.equal(vibe.launchPaths?.linux, undefined);
+  assert.deepEqual(vibe.cli?.executableCandidates, ["vibe"]);
+
+  const inventory = getAgentPlatformCapabilityInventory(vibe);
+  assert.equal(inventory.skills.status, "partial");
+  assert.equal(inventory.mcp.status, "unsupported");
+  assert.equal(inventory.mcp.evidence, "no-user-wide-mcp-config-file");
+  assert.equal(inventory.rules.status, "partial");
+  assert.equal(inventory.providerModel.status, "unsupported");
+  assert.equal(inventory.sessions.status, "planned");
+  assert.equal(inventory.usage.status, "unsupported");
+  assert.equal(inventory.appearance.status, "unsupported");
+  assert.equal(inventory.launch.status, "supported");
+  assert.equal(inventory.maintenanceCli.status, "partial");
+  assert.equal(inventory.maintenanceCli.evidence, "mistral-vibe-cli");
 });

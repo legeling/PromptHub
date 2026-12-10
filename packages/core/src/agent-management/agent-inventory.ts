@@ -18,8 +18,10 @@ import {
   resolveEnvironmentMcpFilePath,
   resolveMiniMaxCodeDataDir,
   resolvePlatformGlobalRuleFileName,
+  resolveVibeHomeDir,
 } from "../platform-paths";
 import { MINIMAX_CODE_PLATFORM_ID } from "../minimax-data-dir";
+import { VIBE_PLATFORM_ID } from "../vibe-home-dir";
 import type {
   AgentPlatformDetectionRecord,
   BuiltinAgentOverrideConfig,
@@ -149,6 +151,13 @@ export async function resolveAgentPlatformRoot(
   }
   if (platform.id === MINIMAX_CODE_PLATFORM_ID) {
     return resolveMiniMaxCodeDataDir({
+      targetPlatform,
+      environment,
+      homeDir: resolveInventoryHomeDir(environment, targetPlatform),
+    });
+  }
+  if (platform.id === VIBE_PLATFORM_ID) {
+    return resolveVibeHomeDir({
       targetPlatform,
       environment,
       homeDir: resolveInventoryHomeDir(environment, targetPlatform),
