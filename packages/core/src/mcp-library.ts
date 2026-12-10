@@ -51,10 +51,12 @@ import {
   installMcpTemplate,
   McpConfigError,
   normalizeMcpServerDraft,
+  parseCodexMcpTomlSection,
   parseMcpJsonConfigContent,
   redactMcpServerConfig,
 } from "@prompthub/shared/utils/mcp-config";
 import {
+  assertValidTomlMcpConfig,
   buildTargetMcpPreview,
   getTargetMcpEntryObject,
   isTomlMcpTarget,
@@ -360,6 +362,7 @@ function readTargetEntryObject(
     return yamlEntry;
   }
   if (isTomlMcpTarget(target)) {
+    assertValidTomlMcpConfig(content);
     return readCodexTomlEntryObject(content, serverName);
   }
   const raw = assertValidMcpJsonTargetConfig(
@@ -386,9 +389,9 @@ function readCodexTomlEntryObject(
 
   for (const rawLine of content.split(/\r?\n/)) {
     const line = rawLine.trim();
-    const section = parseCodexMcpSectionHeader(line);
+    const section = parseCodexMcpTomlSection(line);
     if (section) {
-      if (section.serverName === serverName && section.isRoot) {
+      if (section.serverName === serverName && section.isServerRoot) {
         found = true;
         inServerRoot = true;
         continue;
@@ -414,22 +417,10 @@ function readCodexTomlEntryObject(
     );
   }
 
-  return found ? entry : null;
-}
-
-function parseCodexMcpSectionHeader(
-  line: string,
-): { serverName: string; isRoot: boolean } | null {
-  const match = line.match(
-    /^\[mcp_servers\.("?)([^"\]]+)\1(?<child>\.[^\]]+)?\]$/,
-  );
-  if (!match) {
-    return null;
+  if (found) {
+    return entry;
   }
-  return {
-    serverName: match[2],
-    isRoot: !match.groups?.child,
-  };
+  return null;
 }
 
 function parseTomlDigestValue(value: string): unknown {

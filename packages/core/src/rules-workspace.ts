@@ -77,6 +77,29 @@ export {
 
 const MAX_ROOT_ACTIVITY_SCAN_DEPTH = 3;
 const ANTIGRAVITY_GLOBAL_RULE_ID: KnownRuleFileId = "antigravity-global";
+const STRICT_RULE_UTF8_DECODER = new TextDecoder("utf-8", {
+  fatal: true,
+  ignoreBOM: true,
+});
+
+/**
+ * 以严格 UTF-8 模式读取已有规则文件，遇 `0xFF` 等非法 UTF-8 字节序列立即 fail-closed 抛错，
+ * 杜绝静默替换为 `U+FFFD` 后覆盖原始文件。
+ *
+ * @param filePath - 规则文件绝对路径
+ * @returns 严格解码后的 UTF-8 文本内容
+ * @throws {Error} 当文件包含非法 UTF-8 字节序列或读取失败时抛出异常
+ */
+function readRuleFileStrictUtf8(filePath: string): string {
+  const rawBuffer = fs.readFileSync(filePath);
+  try {
+    return STRICT_RULE_UTF8_DECODER.decode(rawBuffer);
+  } catch {
+    throw new Error(
+      `Rule target file contains invalid UTF-8 bytes: ${filePath}`,
+    );
+  }
+}
 
 /**
  * 判断错误对象是否为文件不存在（`ENOENT`）。
@@ -175,7 +198,7 @@ function readPlainRuleTargetSafe(meta: StoredRuleMeta): string {
   if (!stat.isFile()) {
     throw new Error(`Rule target path must be a regular file: ${meta.targetPath}`);
   }
-  return fs.readFileSync(meta.targetPath, "utf8");
+  return readRuleFileStrictUtf8(meta.targetPath);
 }
 
 /**
@@ -493,7 +516,7 @@ export function createRulesWorkspaceService(
       return { exists: false, syncStatus: "target-missing" };
     }
     try {
-      const target = fs.readFileSync(meta.targetPath, "utf8");
+      const target = readRuleFileStrictUtf8(meta.targetPath);
       let syncStatus: RuleSyncStatus = "out-of-sync";
       if (target === managedContent) {
         syncStatus = "synced";
@@ -601,22 +624,33 @@ export function createRulesWorkspaceService(
       return current;
     }
     let content: string | null = null;
+    let targetInvalid = false;
     if (fs.existsSync(base.targetPath)) {
       const jsonField = getGlobalRuleJsonField(base.platformId);
       if (jsonField) {
         const readResult = readJsonFieldRuleTarget(base.targetPath, jsonField);
-        if (!readResult.invalid && readResult.content !== null) {
+        if (readResult.invalid) {
+          targetInvalid = true;
+        } else if (readResult.content !== null) {
           content = readResult.content;
         }
       } else if (isCursorMdcRuleTarget(base)) {
         const readResult = readCursorMdcRuleTarget(base.targetPath);
-        if (!readResult.invalid && readResult.content !== null) {
+        if (readResult.invalid) {
+          targetInvalid = true;
+        } else if (readResult.content !== null) {
           content = readResult.content;
         }
       } else {
         const pathSafety = inspectPlainRulePathSafety(base);
-        if (!pathSafety.unsafe && pathSafety.exists) {
-          content = fs.readFileSync(base.targetPath, "utf8");
+        if (pathSafety.unsafe) {
+          targetInvalid = true;
+        } else if (pathSafety.exists) {
+          try {
+            content = readRuleFileStrictUtf8(base.targetPath);
+          } catch {
+            targetInvalid = true;
+          }
         }
       }
     }
@@ -624,6 +658,8 @@ export function createRulesWorkspaceService(
     if (content !== null) {
       versions = [createVersion(content, "create")];
       base.syncStatus = "synced";
+    } else if (targetInvalid) {
+      base.syncStatus = "sync-error";
     } else {
       base.syncStatus = "target-missing";
     }
@@ -824,8 +860,14 @@ export function createRulesWorkspaceService(
     }
     try {
       assertPlainRuleTargetNotSymlink(meta);
+      if (fs.existsSync(meta.targetPath)) {
+        readRuleFileStrictUtf8(meta.targetPath);
+      }
       await fsp.mkdir(path.dirname(meta.targetPath), { recursive: true });
       assertPlainRuleTargetNotSymlink(meta);
+      if (fs.existsSync(meta.targetPath)) {
+        readRuleFileStrictUtf8(meta.targetPath);
+      }
       await fsp.writeFile(meta.targetPath, content, "utf8");
       return "synced";
     } catch {
@@ -895,8 +937,14 @@ export function createRulesWorkspaceService(
       return readRuleContent(ruleId);
     }
     assertPlainRuleTargetNotSymlink(meta);
+    if (fs.existsSync(meta.targetPath)) {
+      readRuleFileStrictUtf8(meta.targetPath);
+    }
     await fsp.mkdir(path.dirname(meta.targetPath), { recursive: true });
     assertPlainRuleTargetNotSymlink(meta);
+    if (fs.existsSync(meta.targetPath)) {
+      readRuleFileStrictUtf8(meta.targetPath);
+    }
     try {
       await fsp.copyFile(
         meta.managedPath,

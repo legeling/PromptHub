@@ -1,3 +1,4 @@
+import { parse as parseToml } from "smol-toml";
 import type { McpServerConfig, McpTargetKind } from "@prompthub/shared/types/mcp";
 import {
   assertValidMcpJsonTargetConfig,
@@ -5,6 +6,7 @@ import {
   getMcpTargetEntryObject,
   listMcpServerNamesInJson,
   listMcpServerNamesInToml,
+  McpConfigError,
   mergeMcpServersJson,
   mergeMcpToml,
   parseMcpJsonConfigContent,
@@ -76,6 +78,53 @@ export function isTomlMcpTarget(
 }
 
 /**
+ * 写前/读前使用标准 `smol-toml` 解析器校验已有非空 TOML 配置文件语法，
+ * 损坏 TOML 或非法 `mcp_servers` 结构一律 fail-closed 抛错拒写，且不回显可能含密钥的原文件片段。
+ *
+ * @param existingContent - 现有 TOML 配置文本
+ * @returns 无返回值
+ * @throws {McpConfigError} 当 TOML 语法损坏或 `mcp_servers` 非表映射时抛出 `INVALID_TARGET_CONFIG`
+ */
+export function assertValidTomlMcpConfig(existingContent: string): void {
+  const { body } = splitLeadingUtf8Bom(existingContent);
+  if (body.trim().length === 0) {
+    return;
+  }
+  let parsed: unknown;
+  try {
+    parsed = parseToml(body);
+  } catch (error) {
+    let firstLine = "TOML parse error";
+    if (error instanceof Error) {
+      const candidate = error.message.split(/\r?\n/)[0]?.trim();
+      if (candidate) {
+        firstLine = candidate;
+      }
+    }
+    throw new McpConfigError(
+      "INVALID_TARGET_CONFIG",
+      `目标 TOML 配置文件语法损坏，已拒绝读写以保护原文件: ${firstLine}`,
+    );
+  }
+  if (
+    parsed !== null &&
+    typeof parsed === "object" &&
+    "mcp_servers" in parsed
+  ) {
+    const servers = (parsed as Record<string, unknown>).mcp_servers;
+    if (
+      servers !== undefined &&
+      (typeof servers !== "object" || servers === null || Array.isArray(servers))
+    ) {
+      throw new McpConfigError(
+        "INVALID_TARGET_CONFIG",
+        "目标 TOML 配置文件的 mcp_servers 必须为对象表",
+      );
+    }
+  }
+}
+
+/**
  * 列出目标配置文件中已存在的 MCP 服务名称（统一分派 JSON / TOML / DSH YAML / Hermes YAML）。
  *
  * @param target - MCP 分发目标类型
@@ -103,6 +152,7 @@ export function listTargetMcpServerNames(
     return listMcpServerNamesInZedJsonc(existingContent);
   }
   if (isTomlMcpTarget(target)) {
+    assertValidTomlMcpConfig(existingContent);
     const { body } = splitLeadingUtf8Bom(existingContent);
     return listMcpServerNamesInToml(body);
   }
@@ -230,12 +280,15 @@ export function mergeTargetMcpContent(
     );
   }
   if (isTomlMcpTarget(target)) {
+    assertValidTomlMcpConfig(existingContent);
     const { bom, body } = splitLeadingUtf8Bom(existingContent);
     let base = body;
     if (forceOverwriteNames.length > 0) {
       base = removeCodexMcpTomlServers(body, forceOverwriteNames);
     }
-    return `${bom}${mergeMcpToml(base, target, servers)}`;
+    const merged = `${bom}${mergeMcpToml(base, target, servers)}`;
+    assertValidTomlMcpConfig(merged);
+    return merged;
   }
 
   const { bom, body } = splitLeadingUtf8Bom(existingContent);
@@ -277,6 +330,7 @@ export function removeTargetMcpServers(
     return removeZedMcpJsoncServers(existingContent, serverNames);
   }
   if (isTomlMcpTarget(target)) {
+    assertValidTomlMcpConfig(existingContent);
     const { bom, body } = splitLeadingUtf8Bom(existingContent);
     return `${bom}${removeCodexMcpTomlServers(body, serverNames)}`;
   }

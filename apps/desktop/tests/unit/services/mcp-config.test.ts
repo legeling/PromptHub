@@ -282,6 +282,96 @@ describe("mcp-config", () => {
     expect(redacted).not.toContain('"[REDACTED]" =');
   });
 
+  it("redacts sibling TOML and JSON credential keys while preserving env refs and multiline strings", () => {
+    const toml = [
+      "[model.custom]",
+      'api_key = "sk-sibling-123"',
+      "apiKey = 'sk-camel-456'",
+      'token = "tok-plain"',
+      'access_token = "atok-plain"',
+      'refresh_token = "rtok-plain"',
+      'client_secret = "csec-plain"',
+      'password = "pw-plain"',
+      'ref_token = "${KEEP_REF}"',
+      "max_tokens = 8192",
+      'app_models = """',
+      "[",
+      '  {"id": "a"}',
+      "",
+      "",
+      '  ,{"id": "b"}',
+      "]",
+      '"""',
+      "",
+      "[mcp_servers.demo.env] # env table comment",
+      'CUSTOM_KEY = "subtable-secret"',
+      'KEEP_ENV = "${KEEP_ENV}"',
+    ].join("\n");
+
+    const redactedToml = redactMcpConfigContent("grok-app", toml);
+    expect(redactedToml).not.toContain("sk-sibling-123");
+    expect(redactedToml).not.toContain("sk-camel-456");
+    expect(redactedToml).not.toContain("tok-plain");
+    expect(redactedToml).not.toContain("atok-plain");
+    expect(redactedToml).not.toContain("rtok-plain");
+    expect(redactedToml).not.toContain("csec-plain");
+    expect(redactedToml).not.toContain("pw-plain");
+    expect(redactedToml).not.toContain("subtable-secret");
+    expect(redactedToml).toContain('ref_token = "${KEEP_REF}"');
+    expect(redactedToml).toContain('KEEP_ENV = "${KEEP_ENV}"');
+    expect(redactedToml).toContain("max_tokens = 8192");
+    expect(redactedToml).toContain('{"id": "a"}\n\n\n  ,{"id": "b"}');
+
+    const json = JSON.stringify({
+      models: {
+        custom: {
+          api_key: "sk-json-1",
+          apiKey: "sk-json-2",
+          access_token: "atok-json",
+          refresh_token: "rtok-json",
+          client_secret: "csec-json",
+          password: "pw-json",
+          ref_key: "${JSON_REF}",
+        },
+      },
+      mcpServers: {},
+    });
+    const redactedJson = redactMcpConfigContent("claude", json);
+    expect(redactedJson).not.toContain("sk-json-1");
+    expect(redactedJson).not.toContain("sk-json-2");
+    expect(redactedJson).not.toContain("atok-json");
+    expect(redactedJson).not.toContain("rtok-json");
+    expect(redactedJson).not.toContain("csec-json");
+    expect(redactedJson).not.toContain("pw-json");
+    expect(redactedJson).toContain("${JSON_REF}");
+  });
+
+  it("handles trailing comments on TOML MCP headers and preserves multiline blank lines when removing sections", () => {
+    const content = [
+      "[model.custom]",
+      'app_models = """',
+      "line-1",
+      "",
+      "",
+      "",
+      "line-2",
+      '"""',
+      "",
+      "[mcp_servers.alpha] # trailing comment",
+      'command = "node"',
+      "",
+      '[mcp_servers."beta.srv"] # note with ]',
+      'command = "uvx"',
+      "",
+    ].join("\n");
+
+    expect(listMcpServerNamesInToml(content)).toEqual(["alpha", "beta.srv"]);
+    const removed = removeCodexMcpTomlServers(content, ["alpha"]);
+    expect(removed).not.toContain("[mcp_servers.alpha]");
+    expect(removed).toContain('[mcp_servers."beta.srv"] # note with ]');
+    expect(removed).toContain("line-1\n\n\n\nline-2");
+  });
+
   it("projects generic and VS Code MCP JSON with different root keys", () => {
     expect(buildMcpServersJson([baseServer])).toEqual({
       mcpServers: {

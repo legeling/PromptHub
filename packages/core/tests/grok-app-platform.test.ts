@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { parse as parseToml } from "smol-toml";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { closeDatabase, initDatabase } from "@prompthub/db";
@@ -355,6 +356,223 @@ describe("Wave 4 Grok App independent built-in platform (isolated from Grok Buil
       }),
     ).toThrow(/UTF-8/);
     expect(fs.readFileSync(badUtf8Path).equals(badBytes)).toBe(true);
+  });
+
+  it("hardens grok-app TOML redaction, header trailing comments, fail-closed parse validation, and byte-exact multiline app_models preservation", () => {
+    const sandbox = createTempDir("grok-app-hardening-");
+    const dataDir = path.join(sandbox, "data");
+    const grokAppRoot = path.join(sandbox, "grok-app-home");
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.mkdirSync(grokAppRoot, { recursive: true });
+    configureRuntimePaths({ userDataPath: dataDir });
+    const dbPath = getDatabasePath();
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    const masterKeyStore = createInMemoryMasterKeyStore();
+    const database = initDatabase(dbPath);
+    const service = new CoreMcpLibraryService({ database, masterKeyStore });
+
+    const grokAppConfigPath = path.join(grokAppRoot, "config.toml");
+    const appModelsBlock = [
+      'app_models = """',
+      "[",
+      '  {"id": "grok-fast"}',
+      "",
+      "",
+      "",
+      '  ,{"id": "grok-code"}',
+      "]",
+      '"""',
+    ].join("\n");
+    const initialToml = [
+      "[models]",
+      'default = "grok"',
+      "",
+      "[model.custom]",
+      'base_url = "https://custom.example.test/v1"',
+      'api_key = "sk-live-custom-model-secret-001"',
+      "access_token = 'tok-live-literal-002'",
+      'refresh_token = "rtok-live-003"',
+      'client_secret = "csec-live-004"',
+      'password = "pw-live-005"',
+      'ref_api_key = "${GROK_CUSTOM_API_KEY}"',
+      "max_tokens = 4096",
+      appModelsBlock,
+      "",
+      "[mcp_servers.commented-srv] # user trailing header comment",
+      'command = "old-bin"',
+      'args = ["--old"]',
+      "",
+      '[mcp_servers."quoted.srv"] # note with ] inside',
+      'command = "keep-quoted"',
+      "",
+    ].join("\n");
+    fs.writeFileSync(grokAppConfigPath, initialToml, "utf8");
+    const initialParsed = parseToml(initialToml) as {
+      model: { custom: { app_models: string } };
+    };
+    const originalAppModelsValue = initialParsed.model.custom.app_models;
+
+    // P1 ②: 带行尾注释的表头均被准确识别，非 force apply 拦截冲突
+    expect(listMcpServerNamesInToml(initialToml)).toEqual([
+      "commented-srv",
+      "quoted.srv",
+    ]);
+
+    const commentedServer = service.createServer({
+      name: "commented-srv",
+      transport: "stdio",
+      command: "npx",
+      args: ["-y", "@acme/commented-mcp"],
+      env: { SERVICE_TOKEN: "svc-secret-006" },
+      enabled: true,
+    });
+
+    expect(() =>
+      service.apply({
+        target: "grok-app",
+        scope: "global",
+        path: grokAppConfigPath,
+        serverIds: [commentedServer.id],
+      }),
+    ).toThrow(/同名 MCP 服务/);
+
+    // P1 ① + P1 ②: force 覆盖带行尾注释表头不产生重复表，且 apply 回执零泄露 [model.custom] 全部密钥
+    const applyResult = service.apply({
+      target: "grok-app",
+      scope: "global",
+      path: grokAppConfigPath,
+      serverIds: [commentedServer.id],
+      force: true,
+    });
+    expect(applyResult.content).not.toContain("sk-live-custom-model-secret-001");
+    expect(applyResult.content).not.toContain("tok-live-literal-002");
+    expect(applyResult.content).not.toContain("rtok-live-003");
+    expect(applyResult.content).not.toContain("csec-live-004");
+    expect(applyResult.content).not.toContain("pw-live-005");
+    expect(applyResult.content).not.toContain("svc-secret-006");
+    expect(applyResult.content).toContain('api_key = "[REDACTED]"');
+    expect(applyResult.content).toContain('ref_api_key = "${GROK_CUSTOM_API_KEY}"');
+    expect(applyResult.content).toContain("max_tokens = 4096");
+
+    const afterApplyDisk = fs.readFileSync(grokAppConfigPath, "utf8");
+    expect(afterApplyDisk).toContain('api_key = "sk-live-custom-model-secret-001"');
+    expect(afterApplyDisk.match(/\[mcp_servers\.commented-srv\]/g)).toHaveLength(1);
+    const parsedAfterApply = parseToml(afterApplyDisk) as {
+      model: { custom: { app_models: string } };
+      mcp_servers: Record<string, unknown>;
+    };
+    expect(parsedAfterApply.model.custom.app_models).toBe(originalAppModelsValue);
+    expect(Object.keys(parsedAfterApply.mcp_servers).sort()).toEqual([
+      "commented-srv",
+      "quoted.srv",
+    ]);
+
+    // P1 ② + P2 ①: 人工给表头加行尾注释后执行 pause，应正常撤回（非 skipped）且多行 app_models 100% 字节无损
+    const withTrailingHeaderComment = afterApplyDisk.replace(
+      "[mcp_servers.commented-srv]",
+      "[mcp_servers.commented-srv] # pause target note",
+    );
+    fs.writeFileSync(grokAppConfigPath, withTrailingHeaderComment, "utf8");
+
+    const pauseResult = service.setServerPaused(commentedServer.id, true);
+    expect(pauseResult.affectedTargets).toHaveLength(1);
+    expect(pauseResult.affectedTargets[0]?.action).toBe("withdrawn");
+
+    const afterPauseDisk = fs.readFileSync(grokAppConfigPath, "utf8");
+    expect(afterPauseDisk).not.toContain("[mcp_servers.commented-srv]");
+    expect(afterPauseDisk).toContain(appModelsBlock);
+    const parsedAfterPause = parseToml(afterPauseDisk) as {
+      model: { custom: { app_models: string } };
+    };
+    expect(parsedAfterPause.model.custom.app_models).toBe(originalAppModelsValue);
+    expect(listMcpServerNamesInToml(afterPauseDisk)).toEqual(["quoted.srv"]);
+
+    // P1 ③: 语法损坏 TOML 严格 fail-closed 拒写且原文件逐字节不变、报错不回显原密钥
+    const activeForBrokenCheck = service.createServer({
+      name: "broken-check-srv",
+      transport: "stdio",
+      command: "node",
+      args: ["index.js"],
+      enabled: true,
+    });
+    const brokenTomlPath = path.join(grokAppRoot, "broken-config.toml");
+    const brokenTomlBytes = Buffer.from(
+      '[model.custom\napi_key = "sk-broken-never-leak-999"\n',
+      "utf8",
+    );
+    fs.writeFileSync(brokenTomlPath, brokenTomlBytes);
+    let caughtMessage = "";
+    try {
+      service.apply({
+        target: "grok-app",
+        scope: "global",
+        path: brokenTomlPath,
+        serverIds: [activeForBrokenCheck.id],
+        force: true,
+      });
+    } catch (error) {
+      if (error instanceof Error) {
+        caughtMessage = error.message;
+      }
+    }
+    expect(caughtMessage).toMatch(/TOML|语法损坏/);
+    expect(caughtMessage).not.toContain("sk-broken-never-leak-999");
+    expect(fs.readFileSync(brokenTomlPath).equals(brokenTomlBytes)).toBe(true);
+  });
+
+  it("rejects invalid UTF-8 bytes in AGENTS.md fail-closed without overwriting original bytes", async () => {
+    const sandbox = createTempDir("grok-app-rules-utf8-");
+    const dataDir = path.join(sandbox, "data");
+    const grokAppRoot = path.join(sandbox, "grok-app-home");
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.mkdirSync(grokAppRoot, { recursive: true });
+    configureRuntimePaths({ userDataPath: dataDir });
+    const dbPath = getDatabasePath();
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    const db = initDatabase(dbPath);
+    const repo = new AgentSettingsRepository(db);
+    repo.setBuiltinOverride(
+      "grok-app",
+      { rootPath: grokAppRoot },
+      new Set(["grok-app"]),
+    );
+
+    const grokAppRulePath = path.join(grokAppRoot, "AGENTS.md");
+    const badUtf8Bytes = Buffer.from([
+      0x23, 0x20, 0x47, 0x72, 0x6f, 0x6b, 0x20, 0xff, 0xfe, 0x0a,
+    ]);
+    fs.writeFileSync(grokAppRulePath, badUtf8Bytes);
+
+    const scanned = await coreRulesWorkspaceService.scanRuleDescriptors();
+    const grokAppRule = scanned.find((entry) => entry.id === "grok-app-global");
+    expect(grokAppRule?.syncStatus).toBe("sync-error");
+
+    const saved = await coreRulesWorkspaceService.saveRuleContent(
+      "grok-app-global",
+      "# Must Not Overwrite Invalid UTF-8\n",
+    );
+    expect(saved.syncStatus).toBe("sync-error");
+    expect(fs.readFileSync(grokAppRulePath).equals(badUtf8Bytes)).toBe(true);
+
+    await expect(
+      coreRulesWorkspaceService.deployRuleContent("grok-app-global"),
+    ).rejects.toThrow(/UTF-8/i);
+    expect(fs.readFileSync(grokAppRulePath).equals(badUtf8Bytes)).toBe(true);
+
+    await expect(
+      coreRulesWorkspaceService.resolveRuleConflict(
+        "grok-app-global",
+        "use-target",
+      ),
+    ).rejects.toThrow(/UTF-8/i);
+    expect(fs.readFileSync(grokAppRulePath).equals(badUtf8Bytes)).toBe(true);
+
+    const resolvedManaged = await coreRulesWorkspaceService.resolveRuleConflict(
+      "grok-app-global",
+      "use-managed",
+    );
+    expect(resolvedManaged.syncStatus).toBe("sync-error");
+    expect(fs.readFileSync(grokAppRulePath).equals(badUtf8Bytes)).toBe(true);
   });
 
   it("isolates grok-app-global Rules and agent-home/skills from grok (~/.grok) with symlink protection and cross-directory restore", async () => {

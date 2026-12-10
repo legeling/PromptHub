@@ -12,9 +12,21 @@ import type {
   McpTransport,
 } from "../types/mcp";
 import {
+  redactMcpJsonValue,
   redactMcpReferenceMapValues,
   redactMcpTomlConfigContent,
 } from "./mcp-config-redaction";
+import {
+  listMcpServerNamesInToml,
+  mergeMcpTomlSectionBlock,
+  parseCodexMcpTomlSection,
+  removeCodexMcpTomlServers,
+} from "./mcp-toml-sections";
+export {
+  listMcpServerNamesInToml,
+  parseCodexMcpTomlSection,
+  removeCodexMcpTomlServers,
+};
 import { normalizeMcpNativeOptions } from "./mcp-native-options";
 import {
   isTomlMcpTarget,
@@ -1200,50 +1212,15 @@ export function redactMcpConfigContent(
 
   try {
     const parsed = parseMcpJsonConfigContent(content);
-    return `${JSON.stringify(redactMcpJsonValue(parsed), null, 2)}\n`;
+    const redacted = redactMcpJsonValue(
+      parsed,
+      MCP_REDACTED_VALUE,
+      (candidate) => getMcpEnvReferences(candidate).length > 0,
+    );
+    return `${JSON.stringify(redacted, null, 2)}\n`;
   } catch {
     return "[MCP content redacted]";
   }
-}
-
-function redactMcpJsonValue(value: unknown): unknown {
-  if (Array.isArray(value)) {
-    return value.map(redactMcpJsonValue);
-  }
-  if (!value || typeof value !== "object") {
-    return value;
-  }
-
-  return Object.fromEntries(
-    Object.entries(value as Record<string, unknown>).map(([key, entry]) => {
-      if (key === "clientSecret" && typeof entry === "string")
-        return [key, MCP_REDACTED_VALUE];
-      if (
-        key === "env" ||
-        key === "environment" ||
-        key === "headers" ||
-        key === "http_headers"
-      ) {
-        return [
-          key,
-          entry && typeof entry === "object" && !Array.isArray(entry)
-            ? Object.fromEntries(
-                Object.entries(entry as Record<string, unknown>).map(
-                  ([name, value]) => [
-                    name,
-                    typeof value === "string" &&
-                    getMcpEnvReferences(value).length > 0
-                      ? value
-                      : MCP_REDACTED_VALUE,
-                  ],
-                ),
-              )
-            : entry,
-        ];
-      }
-      return [key, redactMcpJsonValue(entry)];
-    }),
-  );
 }
 
 export function mergeMcpServersJson(
@@ -1289,54 +1266,6 @@ export function removeMcpServersFromJson(
 }
 
 /**
- * Remove `[mcp_servers.<name>]` sections from a Codex-style TOML config.
- * Sections end at the next top-level table header. Quoted section names are
- * supported. Unrelated content is preserved byte-for-byte.
- * 从 Codex 风格 TOML 配置中删除指定 server 的配置段，其余内容原样保留。
- */
-export function removeCodexMcpTomlServers(
-  existingContent: string,
-  serverNames: string[],
-): string {
-  const names = new Set(serverNames);
-  const lines = existingContent.split(/\r?\n/);
-  const kept: string[] = [];
-  let skipping = false;
-
-  for (const line of lines) {
-    if (line === MANAGED_BLOCK_START || line === MANAGED_BLOCK_END) {
-      if (line === MANAGED_BLOCK_END) skipping = false;
-      kept.push(line);
-      continue;
-    }
-    const section = parseCodexMcpTomlSection(line);
-    if (section) {
-      skipping = names.has(section.serverName);
-      if (skipping) {
-        continue;
-      }
-    } else if (skipping && /^\s*\[/.test(line)) {
-      // A new table header ends the skipped section.
-      skipping = false;
-    }
-    if (!skipping || /^\s*#/.test(line)) {
-      kept.push(line);
-    }
-  }
-
-  return kept
-    .join("\n")
-    .replace(
-      new RegExp(
-        `${escapeRegExp(MANAGED_BLOCK_START)}\\n\\s*${escapeRegExp(MANAGED_BLOCK_END)}\\n?`,
-        "g",
-      ),
-      "",
-    )
-    .replace(/\n{3,}/g, "\n\n");
-}
-
-/**
  * List MCP server names present in a JSON target config.
  * 列出 JSON 目标配置中已存在的 MCP 服务名称。
  */
@@ -1346,89 +1275,6 @@ export function listMcpServerNamesInJson(
 ): string[] {
   return Object.keys(getMcpJsonServerEntries(existing, target) ?? {});
 }
-
-/**
- * List MCP server names present in a Codex-style TOML config.
- * 列出 Codex 风格 TOML 配置中已存在的 MCP 服务名称。
- */
-export function listMcpServerNamesInToml(content: string): string[] {
-  const names: string[] = [];
-  for (const rawLine of content.split(/\r?\n/)) {
-    const section = parseCodexMcpTomlSection(rawLine);
-    if (section?.isServerRoot) {
-      names.push(section.serverName);
-    }
-  }
-  return names;
-}
-
-function parseCodexMcpTomlSection(
-  line: string,
-): { serverName: string; isServerRoot: boolean } | null {
-  const trimmed = line.trim();
-  const prefix = "[mcp_servers.";
-
-  if (!trimmed.startsWith(prefix) || !trimmed.endsWith("]")) {
-    return null;
-  }
-
-  const sectionPath = trimmed.slice(prefix.length, -1);
-  const serverKey = parseTomlDottedKeySegment(sectionPath);
-  if (!serverKey) {
-    return null;
-  }
-
-  const remainingPath = sectionPath.slice(serverKey.endIndex);
-  if (remainingPath.length > 0 && !remainingPath.startsWith(".")) {
-    return null;
-  }
-
-  return {
-    serverName: serverKey.value,
-    isServerRoot: remainingPath.length === 0,
-  };
-}
-
-function parseTomlDottedKeySegment(
-  value: string,
-): { value: string; endIndex: number } | null {
-  if (value.startsWith('"')) {
-    let escaped = false;
-    for (let index = 1; index < value.length; index += 1) {
-      const char = value[index];
-      if (escaped) {
-        escaped = false;
-        continue;
-      }
-      if (char === "\\") {
-        escaped = true;
-        continue;
-      }
-      if (char !== '"') {
-        continue;
-      }
-
-      const rawSegment = value.slice(0, index + 1);
-      try {
-        const parsed = JSON.parse(rawSegment) as unknown;
-        return typeof parsed === "string"
-          ? { value: parsed, endIndex: index + 1 }
-          : null;
-      } catch {
-        return null;
-      }
-    }
-    return null;
-  }
-
-  const bareMatch = value.match(/^[A-Za-z0-9_-]+/);
-  return bareMatch
-    ? { value: bareMatch[0], endIndex: bareMatch[0].length }
-    : null;
-}
-
-const MANAGED_BLOCK_START = "# >>> PromptHub MCP managed block >>>";
-const MANAGED_BLOCK_END = "# <<< PromptHub MCP managed block <<<";
 
 export function mergeCodexMcpToml(
   existingContent: string,
@@ -1442,43 +1288,11 @@ export function mergeMcpToml(
   target: TomlMcpTarget,
   servers: McpServerConfig[],
 ): string {
-  const retained: string[] = [];
-  const names = servers.map((server) => server.name);
-  const withoutManaged = existingContent
-    .replace(
-      new RegExp(
-        `\\n?${escapeRegExp(MANAGED_BLOCK_START)}[\\s\\S]*?${escapeRegExp(MANAGED_BLOCK_END)}\\n?`,
-        "g",
-      ),
-      (managed: string) => {
-        const lines = managed.split(/\r?\n/);
-        const firstServer = lines.findIndex((line) =>
-          parseCodexMcpTomlSection(line),
-        );
-        if (firstServer >= 0) {
-          const remaining = removeCodexMcpTomlServers(
-            lines
-              .slice(firstServer)
-              .filter((line) => line !== MANAGED_BLOCK_END)
-              .join("\n"),
-            names,
-          ).trim();
-          if (listMcpServerNamesInToml(remaining).length > 0)
-            retained.push(remaining);
-        }
-        return "\n";
-      },
-    )
-    .trimEnd();
-  const block = [
-    MANAGED_BLOCK_START,
-    ...retained,
-    buildMcpToml(target, servers).trim(),
-    MANAGED_BLOCK_END,
-  ]
-    .filter(Boolean)
-    .join("\n");
-  return `${withoutManaged ? `${withoutManaged}\n\n` : ""}${block}\n`;
+  return mergeMcpTomlSectionBlock(
+    existingContent,
+    servers.map((server) => server.name),
+    buildMcpToml(target, servers),
+  );
 }
 
 function stripUndefined<T extends Record<string, unknown>>(value: T): T {
@@ -1492,9 +1306,8 @@ function tomlString(value: string): string {
 }
 
 function tomlBareKey(value: string): string {
-  return /^[A-Za-z0-9_-]+$/.test(value) ? value : tomlString(value);
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (/^[A-Za-z0-9_-]+$/.test(value)) {
+    return value;
+  }
+  return tomlString(value);
 }

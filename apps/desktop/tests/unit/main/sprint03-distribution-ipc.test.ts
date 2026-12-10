@@ -1,7 +1,11 @@
 /**
  * @vitest-environment node
  */
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { closeDatabase, initDatabase } from "@prompthub/db";
 import { IPC_CHANNELS } from "@prompthub/shared/constants/ipc-channels";
 import { MCP_REDACTED_VALUE } from "@prompthub/shared/utils/mcp-config";
 
@@ -321,5 +325,86 @@ describe("Distribution IPC channels (MCP & Skill)", () => {
       platforms: Array<{ id: string }>;
     };
     expect(cleanupArg.platforms.map((entry) => entry.id)).toEqual(["claude"]);
+  });
+
+  it("MCP_APPLY 回执彻底脱敏旁项模型表 [model.custom].api_key，同时保留磁盘原配置", async () => {
+    const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "ipc-mcp-apply-"));
+    const dataDir = path.join(sandbox, "data");
+    const grokAppRoot = path.join(sandbox, "grok-app");
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.mkdirSync(grokAppRoot, { recursive: true });
+
+    try {
+      const {
+        configureRuntimePaths,
+        CoreMcpLibraryService,
+        getDatabasePath,
+        resetRuntimePaths,
+      } = await import("@prompthub/core");
+      configureRuntimePaths({ userDataPath: dataDir });
+      const dbPath = getDatabasePath();
+      fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+      const keys = new Map<string, Buffer>();
+      const database = initDatabase(dbPath);
+      const realService = new CoreMcpLibraryService({
+        database,
+        masterKeyStore: {
+          read: (id: string) => keys.get(id) ?? null,
+          write: (id: string, key: Buffer) => {
+            keys.set(id, Buffer.from(key));
+          },
+        },
+      });
+
+      const configPath = path.join(grokAppRoot, "config.toml");
+      fs.writeFileSync(
+        configPath,
+        [
+          "[models]",
+          'default = "grok"',
+          "",
+          "[model.custom]",
+          'api_key = "sk-ipc-apply-model-secret-42"',
+          'access_token = "tok-ipc-apply-secret-42"',
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+
+      const server = realService.createServer({
+        name: "ipc-grok-srv",
+        transport: "stdio",
+        command: "node",
+        args: ["server.js"],
+        enabled: true,
+      });
+
+      const { registerMcpIPC } = await import("../../../src/main/ipc/mcp.ipc");
+      registerMcpIPC(realService);
+      const handlers = collectHandlers();
+
+      const applyReceipt = (await handlers[IPC_CHANNELS.MCP_APPLY](null, {
+        target: "grok-app",
+        scope: "global",
+        path: configPath,
+        serverIds: [server.id],
+        force: true,
+      })) as { content: string };
+
+      expect(applyReceipt.content).not.toContain("sk-ipc-apply-model-secret-42");
+      expect(applyReceipt.content).not.toContain("tok-ipc-apply-secret-42");
+      expect(applyReceipt.content).toContain(`api_key = "${MCP_REDACTED_VALUE}"`);
+      expect(applyReceipt.content).toContain(
+        `access_token = "${MCP_REDACTED_VALUE}"`,
+      );
+      expect(fs.readFileSync(configPath, "utf8")).toContain(
+        'api_key = "sk-ipc-apply-model-secret-42"',
+      );
+
+      closeDatabase();
+      resetRuntimePaths();
+    } finally {
+      fs.rmSync(sandbox, { recursive: true, force: true });
+    }
   });
 });
