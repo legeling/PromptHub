@@ -33,6 +33,14 @@ const I18NEXT_PLURAL_SUFFIXES = [
 ] as const;
 
 /**
+ * 英文语言包必须保留的 i18next 单复数键，防止误删 _one 导致单数计数回退
+ */
+const REQUIRED_EN_PLURAL_KEYS = [
+  "recovery.pluginCount_one",
+  "recovery.pluginCount_other",
+] as const;
+
+/**
  * 面向用户展示 Prompt 模板变量写法的教学文案（文本中的花括号是示例语法而非 i18next 传参插值）
  */
 const PROMPT_TEMPLATE_SYNTAX_EXAMPLE_KEYS = new Set<string>([
@@ -274,6 +282,61 @@ function hasResolvedLocaleKey(
 }
 
 /**
+ * 解析原始 JSON 文本的 AST，递归检测每个对象同层是否存在重复键（防止 JSON.parse 静默覆盖）
+ */
+function findDuplicateJsonObjectKeys(
+  fileName: string,
+  rawJson: string,
+): string[] {
+  const jsonSource = ts.parseJsonText(fileName, rawJson);
+  const duplicates: string[] = [];
+
+  const visitObject = (
+    node: ts.ObjectLiteralExpression,
+    prefix: string,
+  ): void => {
+    const seenKeys = new Set<string>();
+    for (const prop of node.properties) {
+      if (!ts.isPropertyAssignment(prop)) {
+        continue;
+      }
+      let keyName = "";
+      if (ts.isStringLiteral(prop.name) || ts.isIdentifier(prop.name)) {
+        keyName = prop.name.text;
+      } else {
+        continue;
+      }
+      let nextPath = keyName;
+      if (prefix.length > 0) {
+        nextPath = `${prefix}.${keyName}`;
+      }
+      if (seenKeys.has(keyName)) {
+        const { line } = jsonSource.getLineAndCharacterOfPosition(
+          prop.name.getStart(jsonSource),
+        );
+        duplicates.push(`${fileName}:${line + 1} duplicate key "${nextPath}"`);
+      } else {
+        seenKeys.add(keyName);
+      }
+      if (ts.isObjectLiteralExpression(prop.initializer)) {
+        visitObject(prop.initializer, nextPath);
+      }
+    }
+  };
+
+  const rootStatement = jsonSource.statements[0];
+  if (
+    rootStatement &&
+    ts.isExpressionStatement(rootStatement) &&
+    ts.isObjectLiteralExpression(rootStatement.expression)
+  ) {
+    visitObject(rootStatement.expression, "");
+  }
+
+  return duplicates;
+}
+
+/**
  * 提取文案中所有去重排序后的 `{{placeholder}}` 变量名
  */
 function extractPlaceholders(text: string): string[] {
@@ -359,6 +422,34 @@ describe("i18n completeness static guard", () => {
       );
       expect(invalidValues, `${locale} empty or non-string values`).toEqual([]);
     }
+
+    const enLeaves = rawLeavesByLocale.get("en");
+    expect(enLeaves, "en").toBeDefined();
+    if (enLeaves) {
+      const missingRequiredEnPlurals: string[] = [];
+      for (const requiredKey of REQUIRED_EN_PLURAL_KEYS) {
+        if (!enLeaves.has(requiredKey)) {
+          missingRequiredEnPlurals.push(requiredKey);
+        }
+      }
+      expect(
+        missingRequiredEnPlurals,
+        "en required plural keys",
+      ).toEqual([]);
+    }
+  });
+
+  it("rejects duplicate sibling keys in all seven raw locale JSON files", () => {
+    const allDuplicates: string[] = [];
+    for (const locale of SUPPORTED_LOCALES) {
+      const fileName = `${locale}.json`;
+      const rawJson = fs.readFileSync(path.join(LOCALES_DIR, fileName), "utf8");
+      const fileDuplicates = findDuplicateJsonObjectKeys(fileName, rawJson);
+      for (const item of fileDuplicates) {
+        allDuplicates.push(item);
+      }
+    }
+    expect(allDuplicates).toEqual([]);
   });
 
   it("keeps interpolation placeholders identical across all seven locales", () => {

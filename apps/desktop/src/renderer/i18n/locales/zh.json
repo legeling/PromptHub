@@ -563,7 +563,7 @@
     "agentExtensions": {
       "documentation": "官方文档",
       "pluginHooks": "OpenCode 通过 plugins/ 中的 JavaScript/TypeScript 插件或 opencode.json 声明的包实现 Hooks。此编辑器暂不安装或执行这些插件；这里没有可套用的 Claude 式 hooks JSON。",
-      "codexHooksNotice": "这里只编辑 hooks.json。config.toml 里的内置 Hooks 与插件 Hooks 会叠加生效；修改后需在 Codex 中确认信任才会运行。",
+      "codexHooksNotice": "这里只编辑 hooks.json。config.toml 中的内联配置、插件以及独立托管来源的 Hooks 会叠加生效；修改后需在 Codex 中确认信任才会运行。",
       "title": "扩展配置",
       "empty": "此作用域下还没有子 Agent。",
       "select": "选择一个子 Agent 进行编辑，或输入文件名新建。",
@@ -2880,7 +2880,7 @@
     "backupErrorPermissionTitle": "没有目录或文件读写权限",
     "backupErrorPermissionDesc": "没有访问或写入对应目录/文件的权限（或所在位置为只读），请检查权限或更换到桌面、文稿等可写目录后重试。",
     "cacheClearFailed": "清理缓存失败",
-    "generationTransferPaused": "同步已暂停：当前尚未确认是否同步生成记录，请在设置中确认后重试。",
+    "generationTransferPaused": "当前已暂停同步生成记录（未开启同步或尚未确认），请在设置中检查后重试。",
     "cloudAccountCancelDelete": "撤销注销申请",
     "cloudAccountChangePassword": "修改密码",
     "cloudAccountCurrentPassword": "当前密码",
