@@ -293,6 +293,11 @@ describe("mcp-config", () => {
       'client_secret = "csec-plain"',
       'password = "pw-plain"',
       'ref_token = "${KEEP_REF}"',
+      'dollar_ref_api_key = "$KEEP_DOLLAR_REF"',
+      'bearer_ref_token = "Bearer ${KEEP_BEARER_REF}"',
+      'mixed_prefix_api_key = "${PREFIX}_sk_secret_123"',
+      'mixed_suffix_api_key = "sk_live_${ENV_SUFFIX}"',
+      'mixed_bearer_token = "Bearer ${TOKEN}:raw_secret"',
       "max_tokens = 8192",
       'app_models = """',
       "[",
@@ -317,7 +322,15 @@ describe("mcp-config", () => {
     expect(redactedToml).not.toContain("csec-plain");
     expect(redactedToml).not.toContain("pw-plain");
     expect(redactedToml).not.toContain("subtable-secret");
+    expect(redactedToml).not.toContain("_sk_secret_123");
+    expect(redactedToml).not.toContain("sk_live_");
+    expect(redactedToml).not.toContain(":raw_secret");
+    expect(redactedToml).toContain('mixed_prefix_api_key = "[REDACTED]"');
+    expect(redactedToml).toContain('mixed_suffix_api_key = "[REDACTED]"');
+    expect(redactedToml).toContain('mixed_bearer_token = "[REDACTED]"');
     expect(redactedToml).toContain('ref_token = "${KEEP_REF}"');
+    expect(redactedToml).toContain('dollar_ref_api_key = "$KEEP_DOLLAR_REF"');
+    expect(redactedToml).toContain('bearer_ref_token = "Bearer ${KEEP_BEARER_REF}"');
     expect(redactedToml).toContain('KEEP_ENV = "${KEEP_ENV}"');
     expect(redactedToml).toContain("max_tokens = 8192");
     expect(redactedToml).toContain('{"id": "a"}\n\n\n  ,{"id": "b"}');
@@ -332,6 +345,7 @@ describe("mcp-config", () => {
           client_secret: "csec-json",
           password: "pw-json",
           ref_key: "${JSON_REF}",
+          mixed_json_api_key: "${PREFIX}_json_secret_999",
         },
       },
       mcpServers: {},
@@ -343,6 +357,7 @@ describe("mcp-config", () => {
     expect(redactedJson).not.toContain("rtok-json");
     expect(redactedJson).not.toContain("csec-json");
     expect(redactedJson).not.toContain("pw-json");
+    expect(redactedJson).not.toContain("_json_secret_999");
     expect(redactedJson).toContain("${JSON_REF}");
   });
 

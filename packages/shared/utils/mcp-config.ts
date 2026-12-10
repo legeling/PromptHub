@@ -12,6 +12,7 @@ import type {
   McpTransport,
 } from "../types/mcp";
 import {
+  isStrictMcpEnvReference,
   redactMcpJsonValue,
   redactMcpReferenceMapValues,
   redactMcpTomlConfigContent,
@@ -277,14 +278,24 @@ function projectMcpValues(
   const references = field === "env" ? server.envRefs : server.headerRefs;
   const values: Record<string, string> = {};
   for (const [key, value] of Object.entries(literal)) {
-    values[key] = hasMcpEnvReference(value)
-      ? renderMcpReferenceTemplate(value, target)
-      : redactValues
-        ? MCP_REDACTED_VALUE
-        : value;
+    if (redactValues) {
+      if (isStrictMcpEnvReference(value)) {
+        values[key] = renderMcpReferenceTemplate(value, target);
+      } else {
+        values[key] = MCP_REDACTED_VALUE;
+      }
+    } else if (hasMcpEnvReference(value)) {
+      values[key] = renderMcpReferenceTemplate(value, target);
+    } else {
+      values[key] = value;
+    }
   }
   for (const [key, value] of Object.entries(references ?? {})) {
-    values[key] = renderMcpReferenceTemplate(value, target);
+    if (redactValues && !isStrictMcpEnvReference(value)) {
+      values[key] = MCP_REDACTED_VALUE;
+    } else {
+      values[key] = renderMcpReferenceTemplate(value, target);
+    }
   }
   return Object.keys(values).length > 0 ? values : undefined;
 }
@@ -751,12 +762,15 @@ function redactMcpValueMap(
   value: Record<string, string> | undefined,
 ): Record<string, string> | undefined {
   if (!value || Object.keys(value).length === 0) return undefined;
-  return Object.fromEntries(
-    Object.entries(value).map(([key, entryValue]) => [
-      key,
-      hasMcpEnvReference(entryValue) ? entryValue : MCP_REDACTED_VALUE,
-    ]),
-  );
+  const redacted: Record<string, string> = {};
+  for (const [key, entryValue] of Object.entries(value)) {
+    if (isStrictMcpEnvReference(entryValue)) {
+      redacted[key] = entryValue;
+    } else {
+      redacted[key] = MCP_REDACTED_VALUE;
+    }
+  }
+  return redacted;
 }
 
 function restoreMcpValueMap(
@@ -1206,7 +1220,7 @@ export function redactMcpConfigContent(
   if (isTomlMcpTarget(target)) {
     return redactMcpTomlConfigContent(content, {
       redactedValue: MCP_REDACTED_VALUE,
-      isReference: hasMcpEnvReference,
+      isReference: isStrictMcpEnvReference,
     });
   }
 
@@ -1215,7 +1229,7 @@ export function redactMcpConfigContent(
     const redacted = redactMcpJsonValue(
       parsed,
       MCP_REDACTED_VALUE,
-      (candidate) => getMcpEnvReferences(candidate).length > 0,
+      isStrictMcpEnvReference,
     );
     return `${JSON.stringify(redacted, null, 2)}\n`;
   } catch {

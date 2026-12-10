@@ -395,6 +395,8 @@ describe("Wave 4 Grok App independent built-in platform (isolated from Grok Buil
       'client_secret = "csec-live-004"',
       'password = "pw-live-005"',
       'ref_api_key = "${GROK_CUSTOM_API_KEY}"',
+      'mixed_prefix_api_key = "${PREFIX}_sk_secret_123"',
+      'mixed_suffix_token = "sk_live_${ENV_SUFFIX}"',
       "max_tokens = 4096",
       appModelsBlock,
       "",
@@ -450,7 +452,11 @@ describe("Wave 4 Grok App independent built-in platform (isolated from Grok Buil
     expect(applyResult.content).not.toContain("csec-live-004");
     expect(applyResult.content).not.toContain("pw-live-005");
     expect(applyResult.content).not.toContain("svc-secret-006");
+    expect(applyResult.content).not.toContain("_sk_secret_123");
+    expect(applyResult.content).not.toContain("sk_live_");
     expect(applyResult.content).toContain('api_key = "[REDACTED]"');
+    expect(applyResult.content).toContain('mixed_prefix_api_key = "[REDACTED]"');
+    expect(applyResult.content).toContain('mixed_suffix_token = "[REDACTED]"');
     expect(applyResult.content).toContain('ref_api_key = "${GROK_CUSTOM_API_KEY}"');
     expect(applyResult.content).toContain("max_tokens = 4096");
 

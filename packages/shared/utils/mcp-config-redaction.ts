@@ -6,6 +6,21 @@ type McpTomlRedactionOptions = {
 };
 
 const PURE_MCP_ENV_REFERENCE_PATTERN = /^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/;
+const STRICT_MCP_ENV_REFERENCE_PATTERN =
+  /^(?:Bearer\s+)?(?:\$\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*\}|\$(?:env:)?[A-Za-z_][A-Za-z0-9_]*)$/;
+
+/**
+ * 严格判断去首尾空白后的整值是否为纯环境变量占位引用（支持 `${VAR}`、`${env:VAR}`、`$VAR`、`$env:VAR`
+ * 及纯 `Bearer ${VAR}`/`Bearer $VAR`）；凡混拼任意字面量字符（如 `${PREFIX}_sk_secret`、`sk_live_${ENV}`）
+ * 或带默认值回退均返回 `false`，交由脱敏流程完整打码。
+ *
+ * @param value - 待校验配置值
+ * @returns 整值是否为纯环境变量引用
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function isStrictMcpEnvReference(value: string): boolean {
+  return STRICT_MCP_ENV_REFERENCE_PATTERN.test(value.trim());
+}
 const SECRET_MAP_KEYS = new Set([
   "env",
   "environment",
