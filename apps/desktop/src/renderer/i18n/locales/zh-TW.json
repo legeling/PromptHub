@@ -1051,7 +1051,7 @@
         "resolve": "處理 {{field}}",
         "preserveCurrent": "保留目前值",
         "useProfile": "使用供應商值",
-        "backupHint": "切換前會自動備份原設定檔，寫入後立即校驗；若校驗失敗會自動恢復原狀。",
+        "backupHint": "切換前會自動備份原有設定，寫入後立即校驗；若校驗失敗會自動恢復原狀。",
         "activate": "啟用供應商",
         "switchLabel": "啟用 {{name}}",
         "currentLabel": "目前已啟用供應商：{{name}}",

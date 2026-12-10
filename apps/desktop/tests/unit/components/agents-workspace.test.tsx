@@ -621,7 +621,7 @@ describe("Agent workspace shell", () => {
     );
     fireEvent.click(
       await screen.findByRole("button", {
-        name: /open mcp details filesystem/i,
+        name: /open mcp details (?:for )?filesystem/i,
       }),
     );
 

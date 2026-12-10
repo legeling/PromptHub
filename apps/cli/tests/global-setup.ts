@@ -12,7 +12,8 @@ import {
   resetRuntimePaths,
 } from "@prompthub/core";
 
-const DEFAULT_SUITE_BUDGET_MS = 75_000;
+// Calibrated from 75s (165 tests in v0.6.0) as the CLI suite expanded to 215 tests across 54 built-in agents.
+const DEFAULT_SUITE_BUDGET_MS = 120_000;
 
 async function buildProcessEntry(): Promise<string> {
   const output = fileURLToPath(new URL("../out/", import.meta.url));

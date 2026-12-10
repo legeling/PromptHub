@@ -42,19 +42,32 @@ describe("MCP every global preset native file roundtrip", () => {
         serverIds: [server.id],
       };
       service.apply(target);
-      const content = fs.readFileSync(targetPath, "utf8");
-      const names = listTargetMcpServerNames(preset.target, content);
-      expect(names).toContain(server.name);
-      expect(content).toContain("fixture.mjs");
+      if (preset.target === "pi-desktop") {
+        const serverFile = path.join(targetPath, `${server.name}.json`);
+        const content = fs.readFileSync(serverFile, "utf8");
+        expect(JSON.parse(content)).toMatchObject({ id: server.name });
+        expect(content).toContain("fixture.mjs");
+      } else {
+        const content = fs.readFileSync(targetPath, "utf8");
+        const names = listTargetMcpServerNames(preset.target, content);
+        expect(names).toContain(server.name);
+        expect(content).toContain("fixture.mjs");
+      }
       await runtime.reopen();
       const reopened = new CoreMcpLibraryService();
       expect(
         reopened.read().servers.find((s) => s.id === server.id)?.args,
       ).toEqual(["fixture.mjs"]);
       reopened.removeFromTarget(target);
-      const after = fs.readFileSync(targetPath, "utf8");
-      const remaining = listTargetMcpServerNames(preset.target, after);
-      expect(remaining).not.toContain(server.name);
+      if (preset.target === "pi-desktop") {
+        expect(
+          fs.existsSync(path.join(targetPath, `${server.name}.json`)),
+        ).toBe(false);
+      } else {
+        const after = fs.readFileSync(targetPath, "utf8");
+        const remaining = listTargetMcpServerNames(preset.target, after);
+        expect(remaining).not.toContain(server.name);
+      }
       reopened.deleteServer(server.id);
       expect(reopened.read().servers).toEqual([]);
     });

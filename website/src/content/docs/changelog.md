@@ -4,6 +4,40 @@
 
 后续改动将记录于此。 / Changes after 0.6.5 will be recorded here.
 
+## [0.6.6]
+
+### Features
+
+- **54 Built-In AI Assistants with 7 New Independent Adapters**: Added 7 independent built-in assistants: `Alma` (MCP, Rules, Skills, and lossless `USER.md` profile protection), `Crush` (cross-platform XDG/Windows split `CRUSH.md` Rules, `crush.json` MCP, and copy-mode Windows Skills), `MiniMax Code` (`MINIMAX_DATA_DIR` / `MAVIS_DATA_DIR` Skills and `AGENTS.md` Rules), `Mistral Vibe` (`VIBE_HOME` Skills, `AGENTS.md` Rules, and accurate `Vibe.app` / `vibe` CLI detection), `DevEco Code` (`DEVECO_CONFIG_DIR` / XDG OpenCode-compatible `deveco.json` MCP, `AGENTS.md` Rules, and Skills), `StepCode` (`STEP_CODING_AGENT_DIR` / `STEPCODE_CONFIG_DIR` `AGENTS.md` Rules with `AGENTS.override.md` notices), and `PI-Desktop` (directory-based `servers/<id>.json` MCP, `<agentsDir>/skills`, shared `~/.pi/agent/AGENTS.md` Rules, and false-positive-resistant detection).
+
+### Improvements
+
+- **Complete 7-Language Alignment and Clearer Everyday Copy**: Filled all missing translation keys across all 7 interface languages for fully symmetric localization, added an automated cross-locale completeness guard, and refined 42 high-frequency Chinese prompts and hints into clearer everyday language.
+- **Refined Assistant Icons and Workspace Polish**: Added theme-adaptive inline brand icons for newly supported assistants, improved sidebar badge layout for Skills-only assistants so names stay readable without crowding, and widened the open-source license dropdown in the community share dialog.
+
+### Fixes
+
+- **Hardened Config Parsing, Path Expansion, and Directory-Based MCP Safety**: Strengthened JSONC comment parsing, enforced strict JSON validation and duplicate server ID conflict protection for PI-Desktop `servers/*.json` targets, preserved UTF-8 BOM and managed metadata across encrypted pause/resume and import roundtrips, and fixed path expansion when home directories contain special characters.
+- **Sidebar Dialog Transitions and Folder Save Stability**: Restored smooth exit animations for lazy-loaded sidebar dialogs and fixed an asynchronous race condition when saving folder changes.
+
+---
+
+<!-- lang:zh -->
+
+### 新功能
+
+- **新增 7 款内置 AI 助手（总数达 54 个）**：新增 7 款独立内置助手：`Alma`（支持 MCP、规则、Skills 与 `USER.md` 个人资料无损保护）、`Crush`（支持跨平台 XDG 与 Windows 拆分 `CRUSH.md` 规则、`crush.json` MCP 及 Windows 副本模式 Skills）、`MiniMax Code`（支持 `MINIMAX_DATA_DIR` / `MAVIS_DATA_DIR` Skills 与 `AGENTS.md` 规则）、`Mistral Vibe`（支持 `VIBE_HOME` Skills、`AGENTS.md` 规则与 `Vibe.app` / `vibe` CLI 精准探测）、`DevEco Code`（支持 `DEVECO_CONFIG_DIR` / XDG、兼容 OpenCode 格式的 `deveco.json` MCP、`AGENTS.md` 规则与 Skills）、`StepCode`（支持 `STEP_CODING_AGENT_DIR` / `STEPCODE_CONFIG_DIR` `AGENTS.md` 规则及 `AGENTS.override.md` 覆盖提醒）和 `PI-Desktop`（支持目录型 `servers/<id>.json` MCP、`<agentsDir>/skills`、共享 `~/.pi/agent/AGENTS.md` 规则及防误报探测）。
+
+### 改进
+
+- **7 种语言完整对齐与高频文案人话化**：补齐 7 种界面语言全部缺失翻译键并实现键树完全对称，新增全仓多语言完整性自动守卫；同步优化 42 处高频中文提示与引导文案，阅读和理解更直观自然。
+- **助手专属图标与界面细节打磨**：为多款新增内置助手补齐主题自适应品牌图标，优化纯 Skills 助手侧栏标签布局以防助手名称被挤压，并拓宽社区分享弹窗中的开源协议下拉框。
+
+### 问题修复
+
+- **配置解析、路径展开与目录型 MCP 安全加固**：加固共享 JSONC 注释解析能力，对 PI-Desktop 目录型 `servers/*.json` 实施严格 JSON 校验与同 ID 冲突防误覆写保护，在加密暂停/恢复与导入部署往返中完整保留 UTF-8 BOM 及元数据，并修复用户主目录含特殊字符时的路径展开问题。
+- **侧栏弹窗动效与文件夹保存稳定性修复**：恢复侧边栏懒加载弹窗的平滑退场过渡动画，并修复文件夹异步保存时的竞态问题。
+
 ## [0.6.5] - 2026-12-10
 
 ### Features

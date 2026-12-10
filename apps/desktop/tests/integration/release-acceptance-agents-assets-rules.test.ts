@@ -80,6 +80,12 @@ describe("Rules every registered global entry", () => {
         const written = fs.readFileSync(descriptor.targetPath, "utf8");
         expect(written).toContain("alwaysApply: true");
         expect(written.endsWith(text)).toBe(true);
+      } else if (platform.id === "alma") {
+        const written = fs.readFileSync(descriptor.targetPath, "utf8");
+        expect(written).toContain("# Existing global rule");
+        expect(written).toContain("<!-- prompthub:managed-rules:start -->");
+        expect(written).toContain(text.trim());
+        expect(written).toContain("<!-- prompthub:managed-rules:end -->");
       } else {
         expect(fs.readFileSync(descriptor.targetPath, "utf8")).toBe(text);
       }

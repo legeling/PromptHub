@@ -31,7 +31,9 @@ import {
 } from "@prompthub/shared/constants/platforms";
 import {
   discoverCodebuddyMcpConfigPath,
+  getDefaultPlatformGlobalRulePath,
   resolveTraeMcpConfigPath,
+  STEPCODE_PLATFORM_ID,
 } from "@prompthub/core";
 import { isPlatformRootConfigured } from "@prompthub/core/platform-paths";
 import * as remoteInstaller from "../../../src/main/services/skill-installer-remote";
@@ -980,6 +982,25 @@ describe("SkillInstaller.getSupportedPlatforms", () => {
                 process.platform,
                 process.env,
               ),
+            };
+          }
+        }
+        if (
+          platform.globalRuleFile &&
+          (platform.globalRuleRootDirByOs ||
+            platform.id === STEPCODE_PLATFORM_ID)
+        ) {
+          const splitRulePath = getDefaultPlatformGlobalRulePath(
+            platform,
+            process.platform,
+            process.env,
+            os.homedir(),
+          );
+          if (splitRulePath) {
+            return {
+              ...platform,
+              resolvedRootPath: skillInstallerUtils.getPlatformRootDir(platform),
+              resolvedGlobalRulePath: splitRulePath,
             };
           }
         }
