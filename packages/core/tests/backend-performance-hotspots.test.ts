@@ -33,6 +33,33 @@ import { createMcpTestStorage } from "./helpers/mcp-storage";
 
 const tempRoots: string[] = [];
 const openDatabases: DatabaseAdapter[] = [];
+const PLUGIN_SANDBOX_PREFIX = "ph-perf-plugin-";
+const PLUGIN_COLLISION_GUARD_PREFIX = "ph-perf-plugin-1-collision-";
+
+/**
+ * 判断候选文件路径是否位于指定目录边界内（含目录自身），
+ * 避免因 `mkdtempSync` 随机后缀恰好拼出 `plugin-1` 导致子串匹配误报。
+ *
+ * @param candidatePath - 待检查的文件或目录路径
+ * @param targetDir - 目标目录边界路径
+ * @returns 候选路径等于或位于目标目录内时返回 `true`
+ * @throws {never} 本函数仅做路径规范化与相对路径计算，不主动抛出异常
+ */
+function isPathInsideDirectory(
+  candidatePath: string,
+  targetDir: string,
+): boolean {
+  const normalizedTarget = path.resolve(targetDir);
+  const normalizedCandidate = path.resolve(candidatePath);
+  const relativePath = path.relative(normalizedTarget, normalizedCandidate);
+  if (relativePath === "") {
+    return true;
+  }
+  if (relativePath === ".." || relativePath.startsWith(`..${path.sep}`)) {
+    return false;
+  }
+  return !path.isAbsolute(relativePath);
+}
 
 function createSandbox(prefix: string): {
   root: string;
@@ -93,7 +120,7 @@ afterEach(() => {
 describe("BACKLOG-16 backend performance hotspots", () => {
   it("P0-1 & P1-4: creates a single Plugin version and reads single-plugin history without touching unrelated plugins", () => {
     const root = fs.realpathSync(
-      fs.mkdtempSync(path.join(os.tmpdir(), "ph-perf-plugin-")),
+      fs.mkdtempSync(path.join(os.tmpdir(), PLUGIN_SANDBOX_PREFIX)),
     );
     tempRoots.push(root);
     configureRuntimePaths({ userDataPath: root });
@@ -136,7 +163,9 @@ describe("BACKLOG-16 backend performance hotspots", () => {
 
     const writtenPaths = writeFileSpy.mock.calls.map((call) => String(call[0]));
     expect(
-      writtenPaths.some((filePath) => filePath.includes("plugin-1")),
+      writtenPaths.some((filePath) =>
+        isPathInsideDirectory(filePath, untouchedDir),
+      ),
     ).toBe(false);
     expect(
       fs.statSync(path.join(untouchedDir, "current", "manifest.json")).mtimeMs,
@@ -153,9 +182,11 @@ describe("BACKLOG-16 backend performance hotspots", () => {
       ),
     ).toBe(true);
     const readPaths = readFileSpy.mock.calls.map((call) => String(call[0]));
-    expect(readPaths.some((filePath) => filePath.includes("plugin-1"))).toBe(
-      false,
-    );
+    expect(
+      readPaths.some((filePath) =>
+        isPathInsideDirectory(filePath, untouchedDir),
+      ),
+    ).toBe(false);
 
     // Rollback integrity: injected SQL failure leaves plugin_versions and disk snapshots untouched.
     database.exec(
@@ -169,6 +200,60 @@ describe("BACKLOG-16 backend performance hotspots", () => {
     expect(
       fs.existsSync(
         path.join(pluginFilesPath(root, "plugin-0"), "versions", "3"),
+      ),
+    ).toBe(false);
+  });
+
+  it("P0-1 regression: boundary path assertions stay stable even when temp root itself contains plugin-1", () => {
+    const root = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), PLUGIN_COLLISION_GUARD_PREFIX)),
+    );
+    tempRoots.push(root);
+    expect(root.includes("plugin-1")).toBe(true);
+
+    configureRuntimePaths({ userDataPath: root });
+    const database = initDatabase(getDatabasePath());
+
+    const storage = new PluginLibraryStorage();
+    const seeded = [makePluginFixture(root, 0), makePluginFixture(root, 1)];
+    const owner = new PluginStorage(database, root);
+    owner.writeLibraryDelta(seeded);
+    storage.createPluginVersion("plugin-0", "seed-0");
+    storage.createPluginVersion("plugin-1", "seed-1");
+
+    const untouchedDir = pluginFilesPath(root, "plugin-1");
+    const siblingPrefixDir = pluginFilesPath(root, "plugin-10");
+    expect(
+      isPathInsideDirectory(
+        path.join(untouchedDir, "current", "manifest.json"),
+        untouchedDir,
+      ),
+    ).toBe(true);
+    expect(
+      isPathInsideDirectory(
+        path.join(siblingPrefixDir, "current", "manifest.json"),
+        untouchedDir,
+      ),
+    ).toBe(false);
+
+    const writeFileSpy = vi.spyOn(fs, "writeFileSync");
+    const readFileSpy = vi.spyOn(fs, "readFileSync");
+
+    const created = storage.createPluginVersion("plugin-0", "incremental");
+    expect(created.version).toBe(2);
+    expect(storage.getPluginVersions("plugin-0")).toHaveLength(2);
+
+    const writtenPaths = writeFileSpy.mock.calls.map((call) => String(call[0]));
+    const readPaths = readFileSpy.mock.calls.map((call) => String(call[0]));
+    expect(writtenPaths.length).toBeGreaterThan(0);
+    expect(
+      writtenPaths.some((filePath) =>
+        isPathInsideDirectory(filePath, untouchedDir),
+      ),
+    ).toBe(false);
+    expect(
+      readPaths.some((filePath) =>
+        isPathInsideDirectory(filePath, untouchedDir),
       ),
     ).toBe(false);
   });

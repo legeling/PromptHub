@@ -18,6 +18,7 @@ import type {
   McpServerDraft,
 } from "@prompthub/shared/types/mcp";
 import { McpServerForm } from "./McpServerForm";
+import { formatMcpImportErrorMessage } from "./mcp-address-utils";
 import { textAreaClass, textInputClass } from "./mcp-form-utils";
 
 type CreateMode = "choose" | "source" | "manual" | "raw";
@@ -142,11 +143,7 @@ export function McpCreateModal({
           : t("mcp.sourceImportEmpty", "No MCP servers were imported."),
       );
     } catch (sourceError) {
-      setError(
-        sourceError instanceof Error
-          ? sourceError.message
-          : String(sourceError),
-      );
+      setError(formatMcpImportErrorMessage(sourceError, t));
     } finally {
       setIsLoading(false);
     }

@@ -19,6 +19,12 @@ import {
   normalizeMcpServerDraft,
   parseMcpJsonConfigContent,
 } from "@prompthub/shared/utils/mcp-config";
+import {
+  detectLikelyMcpImportFormat,
+  formatMcpImportParseErrorText,
+  MCP_IMPORT_ERROR_CODES,
+  type McpImportParseErrorCode,
+} from "@prompthub/shared/utils/mcp-import-errors";
 import { isAlmaMcpTarget, readAllAlmaMcpEntries } from "./mcp-alma-json";
 import {
   isCrushMcpTarget,
@@ -296,16 +302,60 @@ export function parseTomlInlineTable(
   return entries.length > 0 ? Object.fromEntries(entries) : undefined;
 }
 
+/**
+ * 构造带有结构化错误码和跨进程 `[<CODE>]` 标签的 `McpConfigError`。
+ *
+ * @param code - 结构化解析错误码
+ * @returns 可跨 Electron IPC 还原错误码的 `McpConfigError` 实例
+ * @throws {never} 本函数仅构造错误对象，不主动抛出异常
+ */
+function createMcpImportParseError(
+  code: McpImportParseErrorCode,
+): McpConfigError {
+  return new McpConfigError(code, formatMcpImportParseErrorText(code));
+}
+
+/**
+ * 从已解析的 Codex TOML 文档中提取 `mcp_servers` 条目列表。
+ *
+ * @param parsedToml - `smol-toml` 解析后的根对象
+ * @param now - 导入时间戳（毫秒）
+ * @returns 归一化后的 MCP 服务列表
+ * @throws {Error} 当单条服务元数据非法（如 `env_http_headers` 非表或变量名非法）时抛出异常
+ */
+function extractCodexTomlServers(
+  parsedToml: Record<string, unknown>,
+  now: number,
+): McpServerConfig[] {
+  const entries = parsedToml.mcp_servers;
+  if (!entries || typeof entries !== "object" || Array.isArray(entries)) {
+    return [];
+  }
+  return Object.entries(entries)
+    .map(([name, entry]) => importServerEntry(name, entry, now, "codex"))
+    .filter((server): server is McpServerConfig => server !== null);
+}
+
+/**
+ * 解析显式 TOML 配置文本并提取 Codex `mcp_servers` 条目；
+ * 捕获 `smol-toml` 底层语法异常并转换为结构化 `MCP_IMPORT_INVALID_TOML` 错误。
+ *
+ * @param content - 原始 TOML 配置文本
+ * @param now - 导入时间戳（毫秒）
+ * @returns 归一化后的 MCP 服务列表
+ * @throws {McpConfigError} 当 TOML 语法损坏时抛出 `MCP_IMPORT_INVALID_TOML`
+ */
 function parseCodexTomlServers(
   content: string,
   now: number,
 ): McpServerConfig[] {
-  const entries = parseToml(content).mcp_servers;
-  if (!entries || typeof entries !== "object" || Array.isArray(entries))
-    return [];
-  return Object.entries(entries)
-    .map(([name, entry]) => importServerEntry(name, entry, now, "codex"))
-    .filter((server): server is McpServerConfig => server !== null);
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = parseToml(content) as Record<string, unknown>;
+  } catch {
+    throw createMcpImportParseError(MCP_IMPORT_ERROR_CODES.INVALID_TOML);
+  }
+  return extractCodexTomlServers(parsed, now);
 }
 
 function codexHeaderReferences(
@@ -376,16 +426,20 @@ function isCrushJsonImportDocument(
   return hasCrushSignal;
 }
 
-function parseJsonImportServers(
-  content: string,
+/**
+ * 从已解析的 JSON 根对象提取受支持的 MCP 服务定义（含标准 `mcpServers`、Crush、PI-Desktop 等格式）。
+ *
+ * @param parsed - 已通过 JSON/JSONC 语法解析的值
+ * @param now - 导入时间戳（毫秒）
+ * @returns 归一化后的 MCP 服务列表
+ * @throws {McpConfigError} 当根节点或 `mcpServers` 非对象映射时抛出 `MCP_IMPORT_INVALID_JSON`
+ */
+function extractJsonImportServers(
+  parsed: unknown,
   now: number,
 ): McpServerConfig[] {
-  const parsed: unknown = parseMcpJsonConfigContent(content);
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new McpConfigError(
-      "INVALID_TARGET_CONFIG",
-      "MCP JSON 配置文件根节点必须为 JSON 对象",
-    );
+    throw createMcpImportParseError(MCP_IMPORT_ERROR_CODES.INVALID_JSON);
   }
   const raw = parsed as Record<string, unknown>;
   if (
@@ -394,10 +448,7 @@ function parseJsonImportServers(
       typeof raw.mcpServers !== "object" ||
       Array.isArray(raw.mcpServers))
   ) {
-    throw new McpConfigError(
-      "INVALID_TARGET_CONFIG",
-      "MCP JSON 配置文件的 mcpServers 必须为对象映射",
-    );
+    throw createMcpImportParseError(MCP_IMPORT_ERROR_CODES.INVALID_JSON);
   }
   const asObjectRecord = (
     value: unknown,
@@ -445,6 +496,63 @@ function parseJsonImportServers(
     .filter((server): server is McpServerConfig => Boolean(server));
 }
 
+/**
+ * 解析显式 JSON/JSONC 配置文本并提取 MCP 服务列表；
+ * 语法损坏时抛出结构化 `MCP_IMPORT_INVALID_JSON` 错误。
+ *
+ * @param content - 原始 JSON/JSONC 配置文本
+ * @param now - 导入时间戳（毫秒）
+ * @returns 归一化后的 MCP 服务列表
+ * @throws {McpConfigError} 当 JSON/JSONC 语法或根结构非法时抛出 `MCP_IMPORT_INVALID_JSON`
+ */
+function parseJsonImportServers(
+  content: string,
+  now: number,
+): McpServerConfig[] {
+  let parsed: unknown;
+  try {
+    parsed = parseMcpJsonConfigContent(content);
+  } catch {
+    throw createMcpImportParseError(MCP_IMPORT_ERROR_CODES.INVALID_JSON);
+  }
+  return extractJsonImportServers(parsed, now);
+}
+
+/**
+ * 判断异常是否属于底层 YAML 目标解析器的语法或根结构错误，
+ * 用于在自动探测模式下与业务字段校验错误区分。
+ *
+ * @param error - 捕获到的异常对象
+ * @returns 属于 `INVALID_TARGET_CONFIG` 类错误时返回 `true`
+ * @throws {never} 本函数不主动抛出异常
+ */
+function isYamlTargetSyntaxError(error: unknown): boolean {
+  return (
+    error instanceof McpConfigError && error.code === "INVALID_TARGET_CONFIG"
+  );
+}
+
+/**
+ * 根据推测的配置格式抛出对应的结构化 MCP 导入解析错误。
+ *
+ * @param content - 原始粘贴文本
+ * @returns 永不返回，始终抛出结构化 `McpConfigError`
+ * @throws {McpConfigError} 按语法特征抛出 `INVALID_JSON`、`INVALID_TOML`、`INVALID_YAML` 或 `UNRECOGNIZED_FORMAT`
+ */
+function throwClassifiedImportParseError(content: string): never {
+  const likelyFormat = detectLikelyMcpImportFormat(content);
+  if (likelyFormat === "json") {
+    throw createMcpImportParseError(MCP_IMPORT_ERROR_CODES.INVALID_JSON);
+  }
+  if (likelyFormat === "toml") {
+    throw createMcpImportParseError(MCP_IMPORT_ERROR_CODES.INVALID_TOML);
+  }
+  if (likelyFormat === "yaml") {
+    throw createMcpImportParseError(MCP_IMPORT_ERROR_CODES.INVALID_YAML);
+  }
+  throw createMcpImportParseError(MCP_IMPORT_ERROR_CODES.UNRECOGNIZED_FORMAT);
+}
+
 function parseYamlImportServers(
   content: string,
   now: number,
@@ -464,29 +572,93 @@ function parseYamlImportServers(
   return [];
 }
 
+/**
+ * 从配置文本读取可导入的 MCP 服务列表，支持显式指定格式或粘贴导入自动识别（JSON/JSONC、Codex TOML、Goose/Hermes YAML）。
+ *
+ * 语法解析与字段校验分层执行：已合法解析的 JSON/TOML/YAML 中若含非法服务字段会直接抛出语义错误；
+ * 若所有格式均无法解析，则依据输入语法特征返回对应的结构化错误码，避免坏 JSON 落入 TOML/YAML 兜底后暴露误导性报错。
+ *
+ * @param content - 原始配置文本
+ * @param now - 导入时间戳（毫秒）
+ * @param format - 可选显式格式（按文件后缀导入时传入）
+ * @returns 解析出的 MCP 服务列表
+ * @throws {McpConfigError} 当文本语法无效、格式无法识别或服务字段非法时抛出异常
+ */
 export function readImportServersFromContent(
   content: string,
   now: number,
   format?: "json" | "toml" | "yaml",
 ): McpServerConfig[] {
   const trimmed = content.trim();
-  if (!trimmed) return [];
-  if (format === "toml") return parseCodexTomlServers(trimmed, now);
-  if (format === "yaml") return parseYamlImportServers(trimmed, now);
-  if (format === "json") return parseJsonImportServers(trimmed, now);
-  try {
-    return parseJsonImportServers(trimmed, now);
-  } catch {
-    try {
-      const servers = parseCodexTomlServers(trimmed, now);
-      if (servers.length > 0) return servers;
-    } catch {
-      // Fall through to YAML auto-detection for Goose/Hermes configs.
-    }
-    const yamlServers = parseYamlImportServers(trimmed, now);
-    if (yamlServers.length > 0) return yamlServers;
-    throw new Error("Invalid MCP config content");
+  if (!trimmed) {
+    return [];
   }
+  if (format === "toml") {
+    return parseCodexTomlServers(trimmed, now);
+  }
+  if (format === "yaml") {
+    try {
+      return parseYamlImportServers(trimmed, now);
+    } catch (yamlError) {
+      if (isYamlTargetSyntaxError(yamlError)) {
+        throw createMcpImportParseError(MCP_IMPORT_ERROR_CODES.INVALID_YAML);
+      }
+      throw yamlError;
+    }
+  }
+  if (format === "json") {
+    return parseJsonImportServers(trimmed, now);
+  }
+
+  let jsonParsed = false;
+  let jsonValue: unknown;
+  try {
+    jsonValue = parseMcpJsonConfigContent(trimmed);
+    jsonParsed = true;
+  } catch {
+    jsonParsed = false;
+  }
+  if (jsonParsed) {
+    if (jsonValue !== null && typeof jsonValue === "object") {
+      return extractJsonImportServers(jsonValue, now);
+    }
+    throw createMcpImportParseError(MCP_IMPORT_ERROR_CODES.UNRECOGNIZED_FORMAT);
+  }
+
+  let tomlParsed = false;
+  let tomlValue: Record<string, unknown> = {};
+  try {
+    tomlValue = parseToml(trimmed) as Record<string, unknown>;
+    tomlParsed = true;
+  } catch {
+    tomlParsed = false;
+  }
+  if (tomlParsed) {
+    const tomlServers = extractCodexTomlServers(tomlValue, now);
+    if (tomlServers.length > 0) {
+      return tomlServers;
+    }
+    return [];
+  }
+
+  let yamlParsed = false;
+  try {
+    const yamlServers = parseYamlImportServers(trimmed, now);
+    if (yamlServers.length > 0) {
+      return yamlServers;
+    }
+    yamlParsed = true;
+  } catch (yamlError) {
+    if (!isYamlTargetSyntaxError(yamlError)) {
+      throw yamlError;
+    }
+  }
+
+  if (yamlParsed && detectLikelyMcpImportFormat(trimmed) === "yaml") {
+    return [];
+  }
+
+  throwClassifiedImportParseError(trimmed);
 }
 
 export function readMcpImportServers(

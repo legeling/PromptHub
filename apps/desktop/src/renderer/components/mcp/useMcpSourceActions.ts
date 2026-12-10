@@ -6,6 +6,7 @@ import type {
   McpServerDraft,
 } from "@prompthub/shared/types/mcp";
 import type { CustomStoreSourceType } from "../../services/custom-store-source";
+import { formatMcpImportErrorMessage } from "./mcp-address-utils";
 import type { McpErrorReporter } from "./mcp-manager-action-utils";
 import type { McpManagerBindings } from "./useMcpManagerBindings";
 import type { McpLibraryModel } from "./useMcpLibraryModel";
@@ -204,7 +205,7 @@ function createDropImport(options: McpSourceActionOptions) {
       showDroppedMcpImportResult(result, options.bindings);
     } catch (error) {
       options.bindings.showToast(
-        error instanceof Error ? error.message : String(error),
+        formatMcpImportErrorMessage(error, options.bindings.t),
         "error",
       );
     }

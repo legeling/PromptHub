@@ -1,3 +1,4 @@
+import type { TFunction } from "i18next";
 import type {
   McpAddressSourceKind,
   McpHandshakeProbeResult,
@@ -6,6 +7,10 @@ import type {
   McpServerConfig,
   McpTargetBinding,
 } from "@prompthub/shared/types/mcp";
+import {
+  MCP_IMPORT_ERROR_CODES,
+  parseMcpImportParseErrorCode,
+} from "@prompthub/shared/utils/mcp-import-errors";
 import type { McpTargetPreset } from "@prompthub/core";
 
 /** 地址栏贴址解析防抖时长（毫秒）。 */
@@ -130,6 +135,57 @@ export function sanitizeMcpUiError(error: unknown): string {
   }
 
   return firstLine;
+}
+
+/**
+ * 将 MCP 粘贴配置或配置文件导入失败的异常转换为本地化且面向用户的错误提示。
+ *
+ * 优先识别主进程透传的结构化 `[MCP_IMPORT_*]` 错误码并映射到 7 语文案，避免直接暴露底层
+ * `smol-toml`、`JSON.parse` 或 Electron IPC 技术前缀；未命中结构化码时回退至清理后的单行错误摘要。
+ *
+ * @param {unknown} error 捕获到的异常对象或错误字符串
+ * @param {TFunction} t 当前界面语言的 i18next 翻译函数
+ * @returns {string} 可直接展示给用户的清晰错误提示
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function formatMcpImportErrorMessage(
+  error: unknown,
+  t: TFunction,
+): string {
+  const code = parseMcpImportParseErrorCode(error);
+  if (code === MCP_IMPORT_ERROR_CODES.INVALID_JSON) {
+    return t(
+      "mcp.importErrorInvalidJson",
+      "Invalid JSON format. Check brackets, quotes, and commas, then try again.",
+    );
+  }
+  if (code === MCP_IMPORT_ERROR_CODES.INVALID_TOML) {
+    return t(
+      "mcp.importErrorInvalidToml",
+      "Invalid TOML format. Check section headers, quotes, and key-value syntax, then try again.",
+    );
+  }
+  if (code === MCP_IMPORT_ERROR_CODES.INVALID_YAML) {
+    return t(
+      "mcp.importErrorInvalidYaml",
+      "Invalid YAML format. Check indentation, colons, and brackets, then try again.",
+    );
+  }
+  if (code === MCP_IMPORT_ERROR_CODES.UNRECOGNIZED_FORMAT) {
+    return t(
+      "mcp.importErrorUnrecognizedFormat",
+      "Unrecognized MCP config format. Paste valid MCP JSON/JSONC or Codex TOML.",
+    );
+  }
+
+  const sanitized = sanitizeMcpUiError(error);
+  if (sanitized.length > 0) {
+    return sanitized;
+  }
+  if (error instanceof Error) {
+    return error.message;
+  }
+  return String(error);
 }
 
 /**

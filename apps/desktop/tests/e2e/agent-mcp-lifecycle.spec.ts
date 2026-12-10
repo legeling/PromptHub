@@ -452,8 +452,30 @@ test("rejects malformed config and keeps HTTP credentials outside renderer and c
     const initialMcpEntries = fs.readdirSync(mcpRoot).sort();
     await configInput.fill("{not-json");
     await createDialog.getByRole("button", { name: "Import config" }).click();
-    await expect(createDialog.getByText(/Invalid TOML document/)).toBeVisible();
+    await expect(
+      createDialog.getByText(
+        "Invalid JSON format. Check brackets, quotes, and commas, then try again.",
+      ),
+    ).toBeVisible();
+    await expect(
+      createDialog.getByText(/Invalid TOML document/i),
+    ).toHaveCount(0);
     await expect(createDialog).toBeVisible();
+    expect(
+      (await page.evaluate(() => window.api.mcp.getLibrary())).servers,
+    ).toEqual([]);
+    expect(fs.readdirSync(mcpRoot).sort()).toEqual(initialMcpEntries);
+
+    await configInput.fill('[mcp_servers.broken]\ncommand = "npx');
+    await createDialog.getByRole("button", { name: "Import config" }).click();
+    await expect(
+      createDialog.getByText(
+        "Invalid TOML format. Check section headers, quotes, and key-value syntax, then try again.",
+      ),
+    ).toBeVisible();
+    await expect(
+      createDialog.getByText(/Invalid TOML document/i),
+    ).toHaveCount(0);
     expect(
       (await page.evaluate(() => window.api.mcp.getLibrary())).servers,
     ).toEqual([]);
