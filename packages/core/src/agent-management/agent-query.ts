@@ -121,13 +121,15 @@ function normalizeConfigRelativePath(value: string): string {
 /**
  * 解析 Agent 展示与 CLI `agent get` 使用的配置文件绝对路径列表：
  * 当未配置用户自定义 `configRelativePaths` 覆盖项，且当前生效的 `resolvedMcpPath`
- * 与平台默认 `mcpRelativePath` 不同（如外部 `CLINE_MCP_SETTINGS_PATH` 生效）时，
- * 将对应条目同步映射为真实生效的 `resolvedMcpPath`，保证 `agent get` 与 MCP 解析完全一致。
+ * 或 `resolvedRulePath` 与平台默认相对路径不同（如外部 `CLINE_MCP_SETTINGS_PATH` 或
+ * Windows 上 Crush 的拆分全局规则根 `CRUSH.md`）时，将对应条目同步映射为真实生效路径，
+ * 保证 `agent get`、MCP 与 Rules 解析保持单一真相来源。
  *
  * @param platform - 平台定义对象
  * @param root - 平台根目录
  * @param override - 内置 Agent 覆盖配置
  * @param resolvedMcpPath - 当前生效的 MCP 配置文件路径
+ * @param resolvedRulePath - 当前生效的全局规则文件路径
  * @param configRelativePaths - 声明的相对配置文件路径列表
  * @returns 生效的配置文件路径列表
  * @throws {never} 本函数不主动抛出异常
@@ -137,20 +139,34 @@ function resolveAgentConfigFiles(
   root: string,
   override: BuiltinAgentOverrideConfig,
   resolvedMcpPath: string | undefined,
+  resolvedRulePath: string | undefined,
   configRelativePaths: string[],
 ): string[] {
   let defaultMcpRelative = "";
   if (!override.configRelativePaths && platform.mcpRelativePath?.trim()) {
     defaultMcpRelative = normalizeConfigRelativePath(platform.mcpRelativePath);
   }
+  let defaultRuleRelative = "";
+  if (!override.configRelativePaths && platform.globalRuleFile?.trim()) {
+    defaultRuleRelative = normalizeConfigRelativePath(platform.globalRuleFile);
+  }
   const results: string[] = [];
   for (const relativePath of configRelativePaths) {
+    const normalizedRelative = normalizeConfigRelativePath(relativePath);
     if (
       defaultMcpRelative &&
       resolvedMcpPath &&
-      normalizeConfigRelativePath(relativePath) === defaultMcpRelative
+      normalizedRelative === defaultMcpRelative
     ) {
       results.push(resolvedMcpPath);
+      continue;
+    }
+    if (
+      defaultRuleRelative &&
+      resolvedRulePath &&
+      normalizedRelative === defaultRuleRelative
+    ) {
+      results.push(resolvedRulePath);
       continue;
     }
     const joined = joinPath(root, relativePath);
@@ -198,12 +214,14 @@ function resolveAgentMcpPath(
 
 /**
  * 解析 Agent 概览展示的全局规则文件路径，优先遵循用户覆盖项，其次采用主进程/CLI
- * 下发的 `resolvedGlobalRulePath`（如 Qoder/Qoder CN 读取 `settings.json` `context.fileName` 的结果），
+ * 下发的 `resolvedGlobalRulePath`（如 Qoder/Qoder CN 读取 `settings.json` `context.fileName` 或
+ * Windows 上 Crush 的拆分全局规则根），再次回退至平台声明的 `globalRuleRootDirByOs[osKey]`，
  * 最后回退到基于根目录拼接的默认 `globalRuleFile`。
  *
  * @param platform - 平台定义对象
  * @param root - 平台根目录
  * @param override - 内置 Agent 覆盖配置
+ * @param osKey - 目标操作系统键
  * @returns 解析后的全局规则文件路径或 `undefined`
  * @throws {Error} 本函数不主动抛出异常
  */
@@ -211,6 +229,7 @@ function resolveAgentGlobalRulePath(
   platform: SkillPlatform,
   root: string,
   override: BuiltinAgentOverrideConfig,
+  osKey: SkillPlatformOsKey,
 ): string | undefined {
   if (override.rulesRelativePath?.trim()) {
     return joinPath(root, override.rulesRelativePath);
@@ -222,6 +241,10 @@ function resolveAgentGlobalRulePath(
     (!overrideRoot || overrideRoot === platform.resolvedRootPath?.trim())
   ) {
     return resolvedRule;
+  }
+  const splitRuleRoot = platform.globalRuleRootDirByOs?.[osKey]?.trim();
+  if (!overrideRoot && splitRuleRoot && platform.globalRuleFile) {
+    return joinPath(splitRuleRoot, platform.globalRuleFile);
   }
   return joinPath(root, platform.globalRuleFile);
 }
@@ -449,11 +472,18 @@ export function buildManagedAgents({
           override,
           osKey,
         );
+        const resolvedRulePath = resolveAgentGlobalRulePath(
+          platform,
+          root,
+          override,
+          osKey,
+        );
         const resolvedConfigFiles = resolveAgentConfigFiles(
           platform,
           root,
           override,
           resolvedMcpPath,
+          resolvedRulePath,
           configRelativePaths,
         );
 
@@ -489,7 +519,7 @@ export function buildManagedAgents({
               root,
               override.pluginsRelativePath || platform.pluginsRelativePath,
             ),
-            rules: resolveAgentGlobalRulePath(platform, root, override),
+            rules: resolvedRulePath,
             projectRules: platform.projectRuleFile,
             projectRuleKind: platform.projectRuleKind,
             configFiles: resolvedConfigFiles,

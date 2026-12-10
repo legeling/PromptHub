@@ -19,7 +19,11 @@ import {
   parseMcpJsonConfigContent,
 } from "@prompthub/shared/utils/mcp-config";
 import { isAlmaMcpTarget, readAllAlmaMcpEntries } from "./mcp-alma-json";
-import { isCrushMcpTarget, readAllCrushMcpEntries } from "./mcp-crush-json";
+import {
+  isCrushMcpTarget,
+  normalizeCrushMcpEntriesMap,
+  readAllCrushMcpEntries,
+} from "./mcp-crush-json";
 import { isDevinMcpTarget, readAllDevinMcpEntries } from "./mcp-devin-json";
 import { isDroidMcpTarget, readAllDroidMcpEntries } from "./mcp-droid-json";
 import { isDshMcpTarget, readAllDshMcpEntries } from "./mcp-dsh-yaml";
@@ -277,6 +281,59 @@ function codexHeaderReferences(
   );
 }
 
+const CRUSH_SCHEMA_PATTERN =
+  /(?:(?:^|[\\/])crush(?:\.schema)?\.json|charm\.land\/crush)(?:$|[?#/])/i;
+
+/**
+ * 判断无路径 JSON 导入文档是否属于 Charmbracelet Crush 原生格式：
+ * 1. 顶层 `$schema` 指向 Crush Schema（如 `https://charm.land/crush.json`）；
+ * 2. 或顶层 `"mcp"` 映射中存在 Crush 原生传输/字段信号（`type: "http" | "sse" | "stdio"`、
+ *    `timeout`、`disabled_tools`、`disabled`）且不含 OpenCode/Kilo 独有信号
+ *    （`type: "local" | "remote"`、数组型 `command`、`environment`）。
+ *
+ * @param raw - 已解析的顶层 JSON 对象
+ * @param mcp - 顶层 `mcp` 映射对象
+ * @returns 识别为 Crush JSON 文档时返回 `true`
+ * @throws {never} 本函数不主动抛出异常
+ */
+function isCrushJsonImportDocument(
+  raw: Record<string, unknown>,
+  mcp: Record<string, unknown>,
+): boolean {
+  if (
+    typeof raw.$schema === "string" &&
+    CRUSH_SCHEMA_PATTERN.test(raw.$schema.trim())
+  ) {
+    return true;
+  }
+  let hasCrushSignal = false;
+  for (const value of Object.values(mcp)) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+      continue;
+    }
+    const entry = value as Record<string, unknown>;
+    if (
+      entry.type === "local" ||
+      entry.type === "remote" ||
+      Array.isArray(entry.command) ||
+      entry.environment !== undefined
+    ) {
+      return false;
+    }
+    if (
+      entry.type === "http" ||
+      entry.type === "sse" ||
+      entry.type === "stdio" ||
+      typeof entry.timeout === "number" ||
+      Array.isArray(entry.disabled_tools) ||
+      typeof entry.disabled === "boolean"
+    ) {
+      hasCrushSignal = true;
+    }
+  }
+  return hasCrushSignal;
+}
+
 function parseJsonImportServers(
   content: string,
   now: number,
@@ -302,18 +359,32 @@ function parseJsonImportServers(
   }
   const asObjectRecord = (
     value: unknown,
-  ): Record<string, unknown> | undefined =>
-    value && typeof value === "object" && !Array.isArray(value)
-      ? (value as Record<string, unknown>)
-      : undefined;
+  ): Record<string, unknown> | undefined => {
+    if (value && typeof value === "object" && !Array.isArray(value)) {
+      return value as Record<string, unknown>;
+    }
+    return undefined;
+  };
+  const mcpServers = asObjectRecord(raw.mcpServers);
+  const contextServers = asObjectRecord(raw.context_servers);
+  const servers = asObjectRecord(raw.servers);
   const mcp = asObjectRecord(raw.mcp);
+  const mcpNestedServers = asObjectRecord(mcp?.servers);
+  if (
+    !mcpServers &&
+    !contextServers &&
+    !servers &&
+    !mcpNestedServers &&
+    mcp &&
+    isCrushJsonImportDocument(raw, mcp)
+  ) {
+    const crushEntries = normalizeCrushMcpEntriesMap(mcp);
+    return Object.entries(crushEntries)
+      .map(([name, entry]) => importServerEntry(name, entry, now, "crush"))
+      .filter((server): server is McpServerConfig => Boolean(server));
+  }
   const source =
-    asObjectRecord(raw.mcpServers) ??
-    asObjectRecord(raw.context_servers) ??
-    asObjectRecord(raw.servers) ??
-    asObjectRecord(mcp?.servers) ??
-    mcp ??
-    {};
+    mcpServers ?? contextServers ?? servers ?? mcpNestedServers ?? mcp ?? {};
   return Object.entries(source)
     .map(([name, entry]) => importServerEntry(name, entry, now))
     .filter((server): server is McpServerConfig => Boolean(server));

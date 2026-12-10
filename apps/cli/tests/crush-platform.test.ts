@@ -261,5 +261,49 @@ it("applies Crush url-over-command precedence when CLI imports from a custom con
     expect(serverGet.json.transport).toBe("sse");
     expect(serverGet.json.url).toBe("https://custom.crush.test/sse");
     expect(serverGet.json.command).toBeUndefined();
+
+    // 任意非 crush.json 命名的 Crush JSON 文件导入也保持 url 优先、timeout 与 disabled_tools 一致
+    const renamedCrushExport = path.join(root, "exported-snippet.json");
+    fs.writeFileSync(
+      renamedCrushExport,
+      `${JSON.stringify(
+        {
+          $schema: "https://charm.land/crush.json",
+          mcp: {
+            renamed_crush_http: {
+              type: "http",
+              url: "https://renamed.crush.test/mcp",
+              command: "npx",
+              args: ["-y", "@legacy/should-not-win"],
+              timeout: 30,
+              disabled_tools: ["dangerous_op"],
+            },
+          },
+        },
+        null,
+        2,
+      )}\n`,
+      "utf8",
+    );
+    const renamedImport = await execCli([
+      ...prefix,
+      "mcp",
+      "import",
+      renamedCrushExport,
+    ]);
+    expect(renamedImport.exitCode, renamedImport.joinedStderr).toBe(0);
+
+    const renamedGet = await execCli([
+      ...prefix,
+      "mcp",
+      "get",
+      "renamed_crush_http",
+    ]);
+    expect(renamedGet.exitCode, renamedGet.joinedStderr).toBe(0);
+    expect(renamedGet.json.transport).toBe("streamable-http");
+    expect(renamedGet.json.url).toBe("https://renamed.crush.test/mcp");
+    expect(renamedGet.json.command).toBeUndefined();
+    expect(renamedGet.json.startupTimeoutSec).toBe(30);
+    expect(renamedGet.json.disabledTools).toEqual(["dangerous_op"]);
   });
 });

@@ -12,6 +12,7 @@ import {
   resolveTraeMcpConfigPath,
 } from "../mcp-trae-jsonc";
 import {
+  getDefaultPlatformGlobalRulePath,
   hasUnsafeEnvironmentRootSymlink,
   isPlatformRootConfigured,
   resolveEnvironmentMcpFilePath,
@@ -49,12 +50,39 @@ function osKey(platform: NodeJS.Platform): SkillPlatformOsKey {
 
 const HOME_PREFIX_PATTERN = /^~(?=$|[\\/])/;
 
+/**
+ * 按目标平台解析用户主目录：`win32` 优先读取 `USERPROFILE` 再回退 `HOME` 与 `os.homedir()`，
+ * POSIX 平台优先读取 `HOME` 再回退 `USERPROFILE` 与 `os.homedir()`。
+ *
+ * @param environment - 环境变量映射
+ * @param targetPlatform - 目标操作系统平台
+ * @returns 用户主目录路径
+ * @throws {never} 本函数不主动抛出异常
+ */
+function resolveInventoryHomeDir(
+  environment: NodeJS.ProcessEnv,
+  targetPlatform: NodeJS.Platform,
+): string {
+  if (targetPlatform === "win32") {
+    return (
+      environment.USERPROFILE?.trim() ||
+      environment.HOME?.trim() ||
+      os.homedir()
+    );
+  }
+  return (
+    environment.HOME?.trim() ||
+    environment.USERPROFILE?.trim() ||
+    os.homedir()
+  );
+}
+
 function expandRootTemplate(
   template: string,
   environment: NodeJS.ProcessEnv,
   targetPlatform: NodeJS.Platform = process.platform,
 ): string {
-  const home = environment.HOME || environment.USERPROFILE || os.homedir();
+  const home = resolveInventoryHomeDir(environment, targetPlatform);
   const expandedHome = template.replace(HOME_PREFIX_PATTERN, home);
   if (targetPlatform !== "win32") {
     return expandedHome;
@@ -218,8 +246,7 @@ export async function buildCliManagedAgentInventory(
       const root = await resolveAgentPlatformRoot(platform, override, options);
       const targetPlatform = options.platform ?? process.platform;
       const environment = options.environment ?? process.env;
-      const homeDir =
-        environment.HOME || environment.USERPROFILE || os.homedir();
+      const homeDir = resolveInventoryHomeDir(environment, targetPlatform);
       const rootConfigured = isPlatformRootConfigured(platform, root, {
         rootOverride: override?.rootPath,
         environment,
@@ -257,16 +284,31 @@ export async function buildCliManagedAgentInventory(
         }
       }
       let resolvedGlobalRulePath: string | undefined;
-      if (
-        !override?.rulesRelativePath?.trim() &&
-        platform.globalRuleFile &&
-        (platform.globalRuleSettingsContextFile ||
+      if (!override?.rulesRelativePath?.trim() && platform.globalRuleFile) {
+        if (
+          !override?.rootPath?.trim() &&
+          platform.globalRuleRootDirByOs?.[platformOsKey]?.trim()
+        ) {
+          const splitRulePath = getDefaultPlatformGlobalRulePath(
+            platform,
+            targetPlatform,
+            environment,
+            homeDir,
+            override?.rootPath,
+            override?.rulesRelativePath,
+          );
+          if (splitRulePath) {
+            resolvedGlobalRulePath = splitRulePath;
+          }
+        } else if (
+          platform.globalRuleSettingsContextFile ||
           (platform.globalRuleFallbackFiles &&
-            platform.globalRuleFallbackFiles.length > 0))
-      ) {
-        const ruleFileName = resolvePlatformGlobalRuleFileName(root, platform);
-        if (ruleFileName) {
-          resolvedGlobalRulePath = path.join(root, ruleFileName);
+            platform.globalRuleFallbackFiles.length > 0)
+        ) {
+          const ruleFileName = resolvePlatformGlobalRuleFileName(root, platform);
+          if (ruleFileName) {
+            resolvedGlobalRulePath = path.join(root, ruleFileName);
+          }
         }
       }
       return {

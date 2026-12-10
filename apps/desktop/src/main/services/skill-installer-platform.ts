@@ -1260,17 +1260,22 @@ export async function detectInstalledPlatformStates(
     }
 
     if (platform.id === CRUSH_PLATFORM_ID) {
+      const crushRootOverride = getBuiltinAgentOverride(platform.id)?.rootPath;
       let effectiveRootDir = rootDir;
       if (
         options.targetPlatform &&
         options.targetPlatform !== process.platform &&
-        !getBuiltinAgentOverride(platform.id)?.rootPath
+        !crushRootOverride
       ) {
+        let crushHomeDir = os.homedir();
+        if (activePlatform === "win32" && process.env.USERPROFILE?.trim()) {
+          crushHomeDir = process.env.USERPROFILE.trim();
+        }
         effectiveRootDir = getDefaultPlatformRootDir(
           platform,
           activePlatform,
           process.env,
-          os.homedir(),
+          crushHomeDir,
         );
       }
       const inspection = await inspectAgentRootDirectory(
@@ -1287,6 +1292,7 @@ export async function detectInstalledPlatformStates(
           customResolveExecutableInjected:
             options.resolveExecutable !== undefined,
         },
+        crushRootOverride,
       );
       states[platform.id] = buildDetectionRecord(
         platform.id,

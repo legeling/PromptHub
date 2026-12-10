@@ -226,24 +226,19 @@ export function listMcpServerNamesInCrushJson(content: string): string[] {
 }
 
 /**
- * 读取 Crush `crush.json` 中全部 `"mcp"` 条目并规范化为通用导入器形状：
+ * 将已解析的 Crush 顶层 `"mcp"` 映射对象规范化为通用导入器条目映射：
  * - 支持 `type: "stdio" | "http" | "sse"`，当同时存在 `url` 与 `command` 时按 `url` 优先识别为远程服务（对齐 Magpie `fmtCrush`）；
  * - 将 Crush 原生 `disabled_tools` 映射为 `disabledTools`、`timeout`（秒）映射为 `startupTimeoutSec`、`disabled` 交由导入器映射为 `enabled`；
  * - 过滤非受管布尔或非规范 `oauth` 避免拖垮同文件其余服务导入。
  *
- * @param content - `crush.json` 文本
+ * @param servers - Crush 配置顶层 `mcp` 映射对象
  * @returns `serverName -> normalizedEntry` 映射
- * @throws {McpConfigError} 当 JSON 语法损坏或 `mcp` 非对象映射时抛出异常
+ * @throws {never} 本函数不主动抛出异常
  */
-export function readAllCrushMcpEntries(
-  content: string,
+export function normalizeCrushMcpEntriesMap(
+  servers: Record<string, unknown>,
 ): Record<string, Record<string, unknown>> {
-  const parsed = parseCrushJsonObject(content);
-  const servers = parsed[CRUSH_MCP_ROOT_KEY];
   const result: Record<string, Record<string, unknown>> = {};
-  if (!isPlainObject(servers)) {
-    return result;
-  }
   for (const [name, value] of Object.entries(servers)) {
     if (name.trim().length === 0 || !isPlainObject(value)) {
       continue;
@@ -288,6 +283,24 @@ export function readAllCrushMcpEntries(
     result[name] = normalized;
   }
   return result;
+}
+
+/**
+ * 读取 Crush `crush.json` 中全部 `"mcp"` 条目并规范化为通用导入器形状。
+ *
+ * @param content - `crush.json` 文本
+ * @returns `serverName -> normalizedEntry` 映射
+ * @throws {McpConfigError} 当 JSON 语法损坏或 `mcp` 非对象映射时抛出异常
+ */
+export function readAllCrushMcpEntries(
+  content: string,
+): Record<string, Record<string, unknown>> {
+  const parsed = parseCrushJsonObject(content);
+  const servers = parsed[CRUSH_MCP_ROOT_KEY];
+  if (!isPlainObject(servers)) {
+    return {};
+  }
+  return normalizeCrushMcpEntriesMap(servers);
 }
 
 /**

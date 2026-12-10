@@ -14,7 +14,9 @@ import {
 } from "@prompthub/shared/constants/rules";
 import {
   AgentSettingsRepository,
+  buildCliManagedAgentInventory,
   buildCrushMcpPreview,
+  buildManagedAgents,
   configureRuntimePaths,
   CoreMcpLibraryService,
   coreRulesWorkspaceService,
@@ -693,5 +695,303 @@ describe("Wave 5 Charmbracelet Crush independent built-in platform", () => {
     expect(
       fs.existsSync(path.join(claudeSkillsDir, "keep-claude", "SKILL.md")),
     ).toBe(true);
+  });
+
+  it("unifies pathless pasted JSON import with CLI file import for Crush without breaking OpenCode top-level mcp", () => {
+    const sandbox = createTempDir("crush-paste-import-");
+    const dataDir = path.join(sandbox, "user-data");
+    const deployPath = path.join(sandbox, "empty-target", "crush.json");
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.mkdirSync(path.dirname(deployPath), { recursive: true });
+
+    configureRuntimePaths({ userDataPath: dataDir });
+    const dbPath = getDatabasePath();
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    const database = initDatabase(dbPath);
+    const service = new CoreMcpLibraryService({
+      database,
+      masterKeyStore: createInMemoryMasterKeyStore(),
+    });
+
+    // 1. 带 Crush $schema 且同时含 url 与 command 的无路径粘贴配置
+    const schemaCrushPaste = JSON.stringify(
+      {
+        $schema: "https://charm.land/crush.json",
+        mcp: {
+          crush_dual_schema: {
+            type: "http",
+            url: "https://schema.crush.test/mcp",
+            command: "npx",
+            args: ["-y", "@legacy/should-drop"],
+            headers: { "X-Api": "${CRUSH_API_KEY}" },
+            timeout: 30,
+            disabled_tools: ["drop_table", "delete_file"],
+          },
+          crush_sse_enabled: {
+            type: "sse",
+            url: "https://schema.crush.test/sse-live",
+            command: "node",
+          },
+          crush_sse_disabled: {
+            type: "sse",
+            url: "https://schema.crush.test/sse",
+            command: "node",
+            disabled: true,
+          },
+        },
+      },
+      null,
+      2,
+    );
+    const schemaResult = service.createFromSource({
+      kind: "config",
+      input: schemaCrushPaste,
+    });
+    expect(schemaResult.detectedKind).toBe("config-content");
+    expect(schemaResult.imported.map((item) => item.name).sort()).toEqual([
+      "crush_dual_schema",
+      "crush_sse_disabled",
+      "crush_sse_enabled",
+    ]);
+
+    const dualSchemaServer = schemaResult.imported.find(
+      (item) => item.name === "crush_dual_schema",
+    );
+    expect(dualSchemaServer).toMatchObject({
+      transport: "streamable-http",
+      url: "https://schema.crush.test/mcp",
+      startupTimeoutSec: 30,
+      disabledTools: ["drop_table", "delete_file"],
+      enabled: true,
+    });
+    expect(dualSchemaServer?.command).toBeUndefined();
+    expect(dualSchemaServer?.args).toBeUndefined();
+
+    const sseEnabledServer = schemaResult.imported.find(
+      (item) => item.name === "crush_sse_enabled",
+    );
+    expect(sseEnabledServer).toMatchObject({
+      transport: "sse",
+      url: "https://schema.crush.test/sse-live",
+      enabled: true,
+    });
+    expect(sseEnabledServer?.command).toBeUndefined();
+
+    const sseDisabledServer = schemaResult.imported.find(
+      (item) => item.name === "crush_sse_disabled",
+    );
+    expect(sseDisabledServer).toMatchObject({
+      transport: "sse",
+      url: "https://schema.crush.test/sse",
+      enabled: false,
+    });
+    expect(sseDisabledServer?.command).toBeUndefined();
+
+    // 部署到空 Crush 目标文件验证往返不丢失 url / timeout / disabled_tools 且不泄漏旧 command/args
+    service.apply({
+      target: "crush",
+      scope: "global",
+      path: deployPath,
+      serverIds: [
+        dualSchemaServer!.id,
+        sseEnabledServer!.id,
+        sseDisabledServer!.id,
+      ],
+      force: true,
+    });
+    const deployed = JSON.parse(fs.readFileSync(deployPath, "utf8")) as {
+      mcp: Record<string, Record<string, unknown>>;
+    };
+    expect(deployed.mcp.crush_dual_schema).toEqual({
+      type: "http",
+      url: "https://schema.crush.test/mcp",
+      headers: { "X-Api": "${CRUSH_API_KEY}" },
+      timeout: 30,
+      disabled_tools: ["drop_table", "delete_file"],
+    });
+    expect(deployed.mcp.crush_sse_enabled).toEqual({
+      type: "sse",
+      url: "https://schema.crush.test/sse-live",
+    });
+    expect(deployed.mcp.crush_sse_disabled).toBeUndefined();
+
+    // 2. 无 $schema 但具备 Crush 原生 type: "http" / timeout / disabled_tools 信号的粘贴配置
+    const schemalessCrushPaste = JSON.stringify({
+      mcp: {
+        crush_dual_no_schema: {
+          type: "http",
+          url: "https://noschema.crush.test/mcp",
+          command: "npx",
+          args: ["-y", "@legacy/ignored"],
+          timeout: 45,
+          disabled_tools: ["rm_rf"],
+        },
+      },
+    });
+    const schemalessResult = service.createFromSource({
+      kind: "config",
+      input: schemalessCrushPaste,
+    });
+    expect(schemalessResult.imported).toHaveLength(1);
+    expect(schemalessResult.imported[0]).toMatchObject({
+      name: "crush_dual_no_schema",
+      transport: "streamable-http",
+      url: "https://noschema.crush.test/mcp",
+      startupTimeoutSec: 45,
+      disabledTools: ["rm_rf"],
+    });
+    expect(schemalessResult.imported[0]?.command).toBeUndefined();
+    expect(schemalessResult.imported[0]?.args).toBeUndefined();
+
+    // 3. OpenCode 顶层 mcp 粘贴导入（local 数组 command + environment / remote）不受 Crush 识别影响
+    const openCodePaste = JSON.stringify({
+      $schema: "https://opencode.ai/config.json",
+      mcp: {
+        opencode_local: {
+          type: "local",
+          command: ["npx", "-y", "@mcp/opencode-local"],
+          environment: { OPENCODE_ENV: "ok" },
+          enabled: true,
+        },
+        opencode_remote: {
+          type: "remote",
+          url: "https://opencode.test/mcp",
+          headers: { Authorization: "Bearer oc_token" },
+          enabled: true,
+        },
+      },
+    });
+    const openCodeResult = service.createFromSource({
+      kind: "config",
+      input: openCodePaste,
+    });
+    const openCodeLocal = openCodeResult.imported.find(
+      (item) => item.name === "opencode_local",
+    );
+    expect(openCodeLocal).toMatchObject({
+      transport: "stdio",
+      command: "npx",
+      args: ["-y", "@mcp/opencode-local"],
+      env: { OPENCODE_ENV: "ok" },
+      enabled: true,
+    });
+    const openCodeRemote = openCodeResult.imported.find(
+      (item) => item.name === "opencode_remote",
+    );
+    expect(openCodeRemote).toMatchObject({
+      transport: "streamable-http",
+      url: "https://opencode.test/mcp",
+      enabled: true,
+    });
+  });
+
+  it("aligns CLI agent inventory and agent query rules/configFiles with split Windows CRUSH.md root with and without XDG_CONFIG_HOME", async () => {
+    const crush = getPlatformById("crush")!;
+    const baseSettings = {
+      customAgents: [],
+      builtinAgentOverrides: {},
+      disabledPlatformIds: [],
+      pinnedPlatformIds: [],
+      agentIdentityPreferences: { codex: { name: "codex" as const, icon: "codex" as const } },
+    };
+
+    // 1. win32 无 XDG_CONFIG_HOME：root 在 %LOCALAPPDATA%\crush，rules 与 configFiles 均指向 %USERPROFILE%\.config\crush\CRUSH.md
+    const winDefaultEnv: NodeJS.ProcessEnv = {
+      USERPROFILE: "C:\\Users\\demo",
+      LOCALAPPDATA: "C:\\Local",
+    };
+    const expectedDefaultRule = getDefaultPlatformGlobalRulePath(
+      crush,
+      "win32",
+      winDefaultEnv,
+      "C:\\Users\\demo",
+    );
+    expect(expectedDefaultRule).toBe("C:\\Users\\demo\\.config\\crush\\CRUSH.md");
+
+    const winDefaultInventory = await buildCliManagedAgentInventory(
+      [crush],
+      baseSettings,
+      {
+        platform: "win32",
+        environment: winDefaultEnv,
+        pathExists: async () => false,
+      },
+    );
+    expect(winDefaultInventory).toHaveLength(1);
+    expect(winDefaultInventory[0]?.paths.root).toBe("C:\\Local\\crush");
+    expect(winDefaultInventory[0]?.paths.mcp).toBe("C:\\Local\\crush\\crush.json");
+    expect(winDefaultInventory[0]?.paths.rules).toBe(expectedDefaultRule);
+    expect(winDefaultInventory[0]?.paths.configFiles).toEqual([
+      "C:\\Local\\crush\\crush.json",
+      expectedDefaultRule,
+    ]);
+
+    // 2. win32 设置 XDG_CONFIG_HOME：rules 与 configFiles 均指向 D:\xdg\crush\CRUSH.md
+    const winXdgEnv: NodeJS.ProcessEnv = {
+      USERPROFILE: "C:\\Users\\demo",
+      LOCALAPPDATA: "C:\\Local",
+      XDG_CONFIG_HOME: "D:\\xdg",
+    };
+    const expectedXdgRule = getDefaultPlatformGlobalRulePath(
+      crush,
+      "win32",
+      winXdgEnv,
+      "C:\\Users\\demo",
+    );
+    expect(expectedXdgRule).toBe("D:\\xdg\\crush\\CRUSH.md");
+
+    const winXdgInventory = await buildCliManagedAgentInventory(
+      [crush],
+      baseSettings,
+      {
+        platform: "win32",
+        environment: winXdgEnv,
+        pathExists: async () => false,
+      },
+    );
+    expect(winXdgInventory[0]?.paths.root).toBe("C:\\Local\\crush");
+    expect(winXdgInventory[0]?.paths.rules).toBe(expectedXdgRule);
+    expect(winXdgInventory[0]?.paths.configFiles).toEqual([
+      "C:\\Local\\crush\\crush.json",
+      expectedXdgRule,
+    ]);
+
+    // 3. 显式配置自定义 rootPath 时，rules 与 configFiles 跟随自定义根目录
+    const customRootInventory = await buildCliManagedAgentInventory(
+      [crush],
+      {
+        ...baseSettings,
+        builtinAgentOverrides: {
+          crush: { rootPath: "E:\\custom-crush" },
+        },
+      },
+      {
+        platform: "win32",
+        environment: winXdgEnv,
+        pathExists: async () => false,
+      },
+    );
+    expect(customRootInventory[0]?.paths.root).toBe("E:\\custom-crush");
+    expect(customRootInventory[0]?.paths.rules).toBe("E:\\custom-crush\\CRUSH.md");
+    expect(customRootInventory[0]?.paths.configFiles).toEqual([
+      "E:\\custom-crush\\crush.json",
+      "E:\\custom-crush\\CRUSH.md",
+    ]);
+
+    // 4. 直接调用 buildManagedAgents（无预填 resolvedGlobalRulePath）在 win32 下也尊重 globalRuleRootDirByOs
+    const directWinAgents = buildManagedAgents({
+      platforms: [crush],
+      detectedPlatformIds: [],
+      pinnedPlatformIds: [],
+      builtinOverrides: {},
+      osKey: "win32",
+    });
+    expect(directWinAgents[0]?.paths.rules).toBe(
+      "%USERPROFILE%\\.config\\crush\\CRUSH.md",
+    );
+    expect(directWinAgents[0]?.paths.configFiles).toEqual([
+      "%LOCALAPPDATA%\\crush\\crush.json",
+      "%USERPROFILE%\\.config\\crush\\CRUSH.md",
+    ]);
   });
 });
