@@ -47,6 +47,7 @@ const crushPlatform = requirePlatform("crush");
 const minimaxCodePlatform = requirePlatform("minimax-code");
 const vibePlatform = requirePlatform("vibe");
 const devecoPlatform = requirePlatform("deveco");
+const stepcodePlatform = requirePlatform("stepcode");
 
 export const RULE_FILE_GROUPS = ["workspace", "assistant", "tooling"] as const;
 
@@ -106,6 +107,7 @@ export const RULE_PLATFORM_ORDER = [
   "minimax-code",
   "vibe",
   "deveco",
+  "stepcode",
   "amp",
   "kilo",
 ] as const;
@@ -549,6 +551,18 @@ export const KNOWN_RULE_FILE_TEMPLATES = {
     name: "AGENTS.md",
     description:
       "Global DevEco Code rules loaded from AGENTS.md in DevEco Code's configuration directory.",
+    group: "assistant",
+  },
+  "stepcode-global": {
+    id: "stepcode-global",
+    platformId: "stepcode",
+    platformName: stepcodePlatform.name,
+    platformIcon: stepcodePlatform.icon,
+    platformDescription:
+      "Global StepCode instructions stored in <agentDir>/AGENTS.md ($STEP_CODING_AGENT_DIR, or <configDir>/agent under $STEPCODE_CONFIG_DIR / ~/.stepcode).",
+    name: "AGENTS.md",
+    description:
+      "Global StepCode rules loaded from AGENTS.md in StepCode's agent directory (overridden when AGENTS.override.md is present).",
     group: "assistant",
   },
   "amp-global": {

@@ -19,10 +19,12 @@ import {
   resolveEnvironmentMcpFilePath,
   resolveMiniMaxCodeDataDir,
   resolvePlatformGlobalRuleFileName,
+  resolveStepCodeConfigDir,
   resolveVibeHomeDir,
 } from "../platform-paths";
 import { DEVECO_PLATFORM_ID } from "../deveco-config-dir";
 import { MINIMAX_CODE_PLATFORM_ID } from "../minimax-data-dir";
+import { STEPCODE_PLATFORM_ID } from "../stepcode-paths";
 import { VIBE_PLATFORM_ID } from "../vibe-home-dir";
 import type {
   AgentPlatformDetectionRecord,
@@ -172,6 +174,13 @@ export async function resolveAgentPlatformRoot(
       homeDir: resolveInventoryHomeDir(environment, targetPlatform),
     });
   }
+  if (platform.id === STEPCODE_PLATFORM_ID) {
+    return resolveStepCodeConfigDir({
+      targetPlatform,
+      environment,
+      homeDir: resolveInventoryHomeDir(environment, targetPlatform),
+    });
+  }
 
   const platformKey = osKey(targetPlatform);
   const primary = path.normalize(
@@ -314,7 +323,8 @@ export async function buildCliManagedAgentInventory(
       if (!override?.rulesRelativePath?.trim() && platform.globalRuleFile) {
         if (
           !override?.rootPath?.trim() &&
-          platform.globalRuleRootDirByOs?.[platformOsKey]?.trim()
+          (platform.globalRuleRootDirByOs?.[platformOsKey]?.trim() ||
+            platform.id === STEPCODE_PLATFORM_ID)
         ) {
           const splitRulePath = getDefaultPlatformGlobalRulePath(
             platform,

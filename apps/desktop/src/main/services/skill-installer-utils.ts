@@ -25,7 +25,9 @@ import {
   resolveDevecoConfigDir,
   resolveMiniMaxCodeDataDir,
   resolvePlatformGlobalRuleFileName,
+  resolveStepCodeConfigDir,
   resolveVibeHomeDir,
+  STEPCODE_PLATFORM_ID,
   VIBE_PLATFORM_ID,
 } from "@prompthub/core";
 import {
@@ -483,6 +485,14 @@ export function getPlatformRootDir(
     });
   }
 
+  if (platform.id === STEPCODE_PLATFORM_ID) {
+    return resolveStepCodeConfigDir({
+      targetPlatform: process.platform,
+      environment: options.environment ?? process.env,
+      homeDir: os.homedir(),
+    });
+  }
+
   let osKey: "darwin" | "win32" | "linux" = "linux";
   if (process.platform === "darwin" || process.platform === "win32") {
     osKey = process.platform;
@@ -598,7 +608,10 @@ export function getPlatformGlobalRulePath(
     overrides?.[platform.id]?.trim() ||
       getBuiltinAgentOverride(platform.id)?.rootPath?.trim(),
   );
-  if (!hasExplicitRoot && platform.globalRuleRootDirByOs) {
+  if (
+    !hasExplicitRoot &&
+    (platform.globalRuleRootDirByOs || platform.id === STEPCODE_PLATFORM_ID)
+  ) {
     return getDefaultPlatformGlobalRulePath(platform);
   }
 

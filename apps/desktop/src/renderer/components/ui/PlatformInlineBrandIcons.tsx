@@ -13,6 +13,7 @@ export const INLINE_BRAND_PLATFORM_IDS = [
   "minimax-code",
   "vibe",
   "deveco",
+  "stepcode",
 ] as const;
 
 /** 支持内联品牌 SVG 的内置平台 ID 联合类型。 */
@@ -214,6 +215,29 @@ export function renderInlinePlatformBrandIcon(
           d="M9.4 8.6H12.2C14.1 8.6 15.5 10 15.5 12C15.5 14 14.1 15.4 12.2 15.4H9.4V8.6Z"
           stroke="currentColor"
           strokeWidth="1.8"
+          strokeLinejoin="round"
+        />
+      </svg>
+    );
+  }
+
+  if (platformId === "stepcode") {
+    return (
+      <svg {...sharedProps}>
+        <rect
+          x="3.5"
+          y="3.5"
+          width="17"
+          height="17"
+          rx="3.8"
+          stroke="currentColor"
+          strokeWidth="1.8"
+        />
+        <path
+          d="M7 15.5H10.5V12H13.8V8.5H17"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
           strokeLinejoin="round"
         />
       </svg>

@@ -12,6 +12,7 @@ export * from "./platform-paths";
 export * from "./minimax-data-dir";
 export * from "./vibe-home-dir";
 export * from "./deveco-config-dir";
+export * from "./stepcode-paths";
 export * from "./rules-workspace";
 export * from "./rules-workspace-default";
 export * from "./rules-cursor-mdc";

@@ -73,6 +73,7 @@ const expectedPlannedSessionAdapters = [
   "qclaw",
   "qoderwork",
   "qwen-work",
+  "stepcode",
   "trae",
   "trae-cn",
   "trae-work",
@@ -401,6 +402,7 @@ describe("Agent platform capability inventory", () => {
       "qoder",
       "qoder-cn",
       "qwen",
+      "stepcode",
       "vibe",
       "zed",
     ]);

@@ -73,6 +73,7 @@ const expectedIds = [
   "minimax-code",
   "vibe",
   "deveco",
+  "stepcode",
 ];
 
 test("keeps every built-in identity and registration order in one definition", () => {
@@ -746,4 +747,40 @@ test("registers deveco (DevEco Code) as an independent built-in agent with Skill
   assert.equal(inventory.appearance.status, "unsupported");
   assert.equal(inventory.maintenanceCli.status, "partial");
   assert.equal(inventory.maintenanceCli.evidence, "deveco-code-cli");
+});
+
+test("registers stepcode (StepCode) as an independent built-in agent with <agentDir>/AGENTS.md Rules, AGENTS.override.md hint, and honest skillsSupported=false / mcpSupported=false", () => {
+  const stepcode = getPlatformById("stepcode");
+  assert.ok(stepcode);
+  assert.equal(stepcode.id, "stepcode");
+  assert.equal(stepcode.name, "StepCode");
+  assert.equal(stepcode.rootDir.darwin, "~/.stepcode");
+  assert.equal(stepcode.rootDir.win32, "%USERPROFILE%\\.stepcode");
+  assert.equal(stepcode.rootDir.linux, "~/.stepcode");
+  assert.equal(stepcode.rootEnvironmentVariable, "STEPCODE_CONFIG_DIR");
+  assert.equal(stepcode.skillsRelativePath, "");
+  assert.equal(stepcode.skillsSupported, false);
+  assert.equal(stepcode.mcpSupported, false);
+  assert.equal(stepcode.mcpRelativePath, undefined);
+  assert.equal(stepcode.globalRuleFile, "agent/AGENTS.md");
+  assert.equal(stepcode.globalRuleOverrideFile, "AGENTS.override.md");
+  assert.equal(stepcode.projectRuleFile, "AGENTS.md");
+  assert.deepEqual(stepcode.configFiles, [
+    "config.toml",
+    "models.json",
+    "agent/AGENTS.md",
+  ]);
+  assert.deepEqual(stepcode.cli?.executableCandidates, ["step"]);
+
+  const inventory = getAgentPlatformCapabilityInventory(stepcode);
+  assert.equal(inventory.skills.status, "unsupported");
+  assert.equal(inventory.mcp.status, "unsupported");
+  assert.equal(inventory.rules.status, "partial");
+  assert.equal(inventory.configFiles.status, "partial");
+  assert.equal(inventory.providerModel.status, "unsupported");
+  assert.equal(inventory.sessions.status, "planned");
+  assert.equal(inventory.usage.status, "unsupported");
+  assert.equal(inventory.appearance.status, "unsupported");
+  assert.equal(inventory.maintenanceCli.status, "partial");
+  assert.equal(inventory.maintenanceCli.evidence, "stepcode-cli");
 });

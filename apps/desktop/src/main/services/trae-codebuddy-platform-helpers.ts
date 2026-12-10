@@ -7,6 +7,7 @@ import {
   resolveEnvironmentMcpFilePath,
   resolvePlatformGlobalRuleFileName,
   resolveTraeMcpConfigPath,
+  STEPCODE_PLATFORM_ID,
 } from "@prompthub/core";
 import {
   getPlatformById,
@@ -87,7 +88,7 @@ export function enrichBuiltinPlatformPaths(
   }
   if (
     platform.globalRuleFile &&
-    platform.globalRuleRootDirByOs &&
+    (platform.globalRuleRootDirByOs || platform.id === STEPCODE_PLATFORM_ID) &&
     !rootOverride
   ) {
     const splitRulePath = getDefaultPlatformGlobalRulePath(

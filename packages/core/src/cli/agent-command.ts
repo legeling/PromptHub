@@ -554,6 +554,17 @@ async function handleConfigure(
   );
   if (
     !agent.isCustom &&
+    builtinPlatform?.skillsSupported === false &&
+    updates.skillsRelativePath !== undefined
+  ) {
+    throw new CliError(
+      "UNSUPPORTED_AGENT_OPTION",
+      `${builtinPlatform.name} 不支持用户级本地 Skills 目录，禁止设置 --skills-path`,
+      EXIT_CODES.USAGE,
+    );
+  }
+  if (
+    !agent.isCustom &&
     builtinPlatform?.mcpSupported === false &&
     updates.mcpRelativePath !== undefined
   ) {

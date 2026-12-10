@@ -263,6 +263,15 @@ export class AgentSettingsRepository {
     }
     const builtinPlatform = getPlatformById(agentId);
     if (
+      builtinPlatform?.skillsSupported === false &&
+      override.skillsRelativePath?.trim()
+    ) {
+      throw new AgentSettingsError(
+        "INVALID_AGENT",
+        `${builtinPlatform.name} 不支持用户级本地 Skills 目录，禁止设置 skillsRelativePath`,
+      );
+    }
+    if (
       builtinPlatform?.mcpSupported === false &&
       override.mcpRelativePath?.trim()
     ) {

@@ -26,6 +26,14 @@ import {
   type DevecoConfigDirResolveOptions,
 } from "./deveco-config-dir";
 import {
+  resolveStepCodePathsWithGuard,
+  resolveValidStepCodeEnvPathsWithGuard,
+  STEPCODE_GLOBAL_RULE_FILE_NAME,
+  STEPCODE_PLATFORM_ID,
+  type StepCodePathsResolveOptions,
+  type StepCodeResolvedPaths,
+} from "./stepcode-paths";
+import {
   collectProtectedContextRuleFileNames,
   resolveSettingsContextRuleFileName,
 } from "./rules-context-filename";
@@ -295,6 +303,50 @@ export function resolveDevecoConfigDir(
   });
 }
 
+/**
+ * 解析 StepCode 配置根目录与 Rules 所在 `agentDir`（注入 `hasUnsafeEnvironmentRootSymlink` 软链防护），
+ * 按 `$STEP_CODING_AGENT_DIR` → `$STEPCODE_CONFIG_DIR` → `~/.stepcode` 解析，
+ * 供 Core、CLI 与 Desktop 全链路共享单一路径真相来源。
+ *
+ * @param options - 可选平台、环境变量与主目录参数
+ * @returns 解析后的 StepCode `configDir`、`agentDir` 与来源标识
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function resolveStepCodePaths(
+  options: Omit<StepCodePathsResolveOptions, "isUnsafeSymlink"> = {},
+): StepCodeResolvedPaths {
+  return resolveStepCodePathsWithGuard({
+    ...options,
+    isUnsafeSymlink: hasUnsafeEnvironmentRootSymlink,
+  });
+}
+
+/**
+ * 解析 StepCode 配置根目录绝对路径（注入软链防护）。
+ *
+ * @param options - 可选平台、环境变量与主目录参数
+ * @returns StepCode 配置根目录绝对路径
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function resolveStepCodeConfigDir(
+  options: Omit<StepCodePathsResolveOptions, "isUnsafeSymlink"> = {},
+): string {
+  return resolveStepCodePaths(options).configDir;
+}
+
+/**
+ * 解析 StepCode 全局 Rules 所在 `agentDir` 绝对路径（注入软链防护）。
+ *
+ * @param options - 可选平台、环境变量与主目录参数
+ * @returns StepCode `agentDir` 绝对路径
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function resolveStepCodeAgentDir(
+  options: Omit<StepCodePathsResolveOptions, "isUnsafeSymlink"> = {},
+): string {
+  return resolveStepCodePaths(options).agentDir;
+}
+
 export function getDefaultPlatformRootDir(
   platform: SkillPlatform,
   targetPlatform: NodeJS.Platform = process.platform,
@@ -319,6 +371,13 @@ export function getDefaultPlatformRootDir(
   }
   if (!configured && platform.id === DEVECO_PLATFORM_ID) {
     return resolveDevecoConfigDir({
+      targetPlatform,
+      environment,
+      homeDir,
+    });
+  }
+  if (!configured && platform.id === STEPCODE_PLATFORM_ID) {
+    return resolveStepCodeConfigDir({
       targetPlatform,
       environment,
       homeDir,
@@ -413,6 +472,18 @@ export function isPlatformRootConfigured(
     });
     return (
       validDevecoEnvRoot !== null ||
+      path.normalize(rootPath) !== path.normalize(declared)
+    );
+  }
+  if (platform.id === STEPCODE_PLATFORM_ID) {
+    const validStepCodeEnv = resolveValidStepCodeEnvPathsWithGuard({
+      targetPlatform,
+      environment,
+      homeDir,
+      isUnsafeSymlink: hasUnsafeEnvironmentRootSymlink,
+    });
+    return (
+      validStepCodeEnv !== null ||
       path.normalize(rootPath) !== path.normalize(declared)
     );
   }
@@ -568,6 +639,14 @@ export function getDefaultPlatformGlobalRulePath(
   }
   const osKey = getPlatformOsKey(targetPlatform);
   const pathApi = getPlatformPathApi(targetPlatform);
+  if (!trimmedRootOverride && platform.id === STEPCODE_PLATFORM_ID) {
+    const stepCodeAgentDir = resolveStepCodeAgentDir({
+      targetPlatform,
+      environment,
+      homeDir,
+    });
+    return pathApi.join(stepCodeAgentDir, STEPCODE_GLOBAL_RULE_FILE_NAME);
+  }
   const osRuleRootTemplate = platform.globalRuleRootDirByOs?.[osKey]?.trim();
   if (!trimmedRootOverride && osRuleRootTemplate) {
     const envVarName = platform.globalRuleRootEnvironmentVariable?.trim();
