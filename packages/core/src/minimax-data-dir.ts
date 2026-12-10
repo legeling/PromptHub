@@ -12,7 +12,8 @@ const MINIMAX_DESKTOP_STORES: ReadonlyArray<readonly [string, string]> = [
 ];
 const MINIMAX_FOLDER_NAME = ".minimax";
 const MAX_DESKTOP_STORE_BYTES = 1_048_576;
-const HOME_PREFIX_PATTERN = /^~(?=$|[\\/])/;
+const POSIX_HOME_PREFIX_PATTERN = /^~(?=$|\/)/;
+const WINDOWS_HOME_PREFIX_PATTERN = /^~(?=$|[\\/])/;
 const UTF8_STRICT_DECODER = new TextDecoder("utf-8", { fatal: true });
 
 /** MiniMax Code 数据目录解析可选依赖。 */
@@ -21,6 +22,7 @@ export interface MiniMaxDataDirResolveOptions {
   environment?: NodeJS.ProcessEnv;
   homeDir?: string;
   isUnsafeSymlink?: (candidatePath: string) => boolean;
+  isNonDirectoryPath?: (candidatePath: string) => boolean;
   readDesktopStoreFile?: (storePath: string) => string | null;
 }
 
@@ -53,7 +55,9 @@ function isSameFilesystemFamily(targetPlatform: NodeJS.Platform): boolean {
 }
 
 /**
- * 展开环境变量值中的 `~` 及 Windows `%USERPROFILE%`/`%APPDATA%`/`%LOCALAPPDATA%` 占位符。
+ * 展开环境变量值中的 `~` 及 Windows `%USERPROFILE%`/`%APPDATA%`/`%LOCALAPPDATA%` 占位符：
+ * - POSIX（`darwin`/`linux`）严格仅匹配 `~` 或 `~/...`，拒绝将 `~\relative` 误展开为绝对路径；
+ * - Windows（`win32`）允许 `~`、`~/...` 与 `~\...`。
  *
  * @param rawValue - 原始路径字符串
  * @param homeDir - 用户主目录
@@ -68,7 +72,11 @@ function expandMiniMaxPathTemplate(
   environment: NodeJS.ProcessEnv,
   targetPlatform: NodeJS.Platform,
 ): string {
-  const expandedHome = rawValue.replace(HOME_PREFIX_PATTERN, homeDir);
+  let homePrefixPattern = POSIX_HOME_PREFIX_PATTERN;
+  if (targetPlatform === "win32") {
+    homePrefixPattern = WINDOWS_HOME_PREFIX_PATTERN;
+  }
+  const expandedHome = rawValue.replace(homePrefixPattern, homeDir);
   if (targetPlatform !== "win32") {
     return expandedHome;
   }
@@ -82,6 +90,26 @@ function expandMiniMaxPathTemplate(
     .replace(/%USERPROFILE%/gi, homeDir)
     .replace(/%APPDATA%/gi, appData)
     .replace(/%LOCALAPPDATA%/gi, localAppData);
+}
+
+/**
+ * 检查候选数据目录在磁盘上是否已存在但并非目录（如普通文件、软链或设备节点）。
+ * 尚不存在的目录返回 `false`（允许按需首次创建）；读取元数据失败时 fail-closed 返回 `true`。
+ *
+ * @param candidatePath - 候选数据目录绝对路径
+ * @returns 已存在且非目录时返回 `true`
+ * @throws {never} 本函数不主动抛出异常
+ */
+function isExistingNonDirectoryPath(candidatePath: string): boolean {
+  try {
+    const stat = fs.lstatSync(candidatePath, { throwIfNoEntry: false });
+    if (!stat) {
+      return false;
+    }
+    return !stat.isDirectory();
+  } catch {
+    return true;
+  }
 }
 
 /**
@@ -180,6 +208,7 @@ function resolveMiniMaxDesktopMovedDir(
   environment: NodeJS.ProcessEnv,
   homeDir: string,
   isUnsafeSymlink?: (candidatePath: string) => boolean,
+  isNonDirectoryPath?: (candidatePath: string) => boolean,
   readDesktopStoreFile?: (storePath: string) => string | null,
 ): string | null {
   if (targetPlatform !== "darwin" && targetPlatform !== "win32") {
@@ -190,6 +219,7 @@ function resolveMiniMaxDesktopMovedDir(
     return null;
   }
   const pathApi = getMiniMaxPathApi(targetPlatform);
+  const checkNonDirectory = isNonDirectoryPath ?? isExistingNonDirectoryPath;
   let userDataBase: string;
   if (targetPlatform === "darwin") {
     userDataBase = pathApi.join(homeDir, "Library", "Application Support");
@@ -221,6 +251,12 @@ function resolveMiniMaxDesktopMovedDir(
     if (sameFamily && isUnsafeSymlink && isUnsafeSymlink(movedDir)) {
       continue;
     }
+    if (
+      (isNonDirectoryPath && isNonDirectoryPath(movedDir)) ||
+      (sameFamily && !isNonDirectoryPath && checkNonDirectory(movedDir))
+    ) {
+      continue;
+    }
     return movedDir;
   }
   return null;
@@ -228,12 +264,12 @@ function resolveMiniMaxDesktopMovedDir(
 
 /**
  * 解析 MiniMax Code 的权威数据目录路径（对齐 Magpie `appdir.MiniMaxDirIn`）：
- * 1. `$MINIMAX_DATA_DIR`（仅合法绝对路径且通过祖先/末级软链校验，相对路径/空字节/软链一律忽略）；
+ * 1. `$MINIMAX_DATA_DIR`（仅合法绝对路径、无不安全软链且不指向已存在的非目录文件）；
  * 2. `$MAVIS_DATA_DIR`（同上安全校验）；
  * 3. MiniMax Code Desktop 在 Electron userData 记录的迁移目录（CN 优先于 Global）；
  * 4. 默认 `~/.minimax`（Windows `%USERPROFILE%\.minimax`）。
  *
- * @param options - 平台、环境变量、主目录与软链校验依赖
+ * @param options - 平台、环境变量、主目录与软链/文件类型校验依赖
  * @returns 解析后的 MiniMax Code 数据根目录绝对路径
  * @throws {never} 本函数不主动抛出异常
  */
@@ -268,6 +304,14 @@ export function resolveMiniMaxCodeDataDirWithGuard(
     ) {
       continue;
     }
+    if (
+      (options.isNonDirectoryPath && options.isNonDirectoryPath(candidate)) ||
+      (sameFamily &&
+        !options.isNonDirectoryPath &&
+        isExistingNonDirectoryPath(candidate))
+    ) {
+      continue;
+    }
     return candidate;
   }
 
@@ -276,6 +320,7 @@ export function resolveMiniMaxCodeDataDirWithGuard(
     environment,
     homeDir,
     options.isUnsafeSymlink,
+    options.isNonDirectoryPath,
     options.readDesktopStoreFile,
   );
   if (desktopMoved) {

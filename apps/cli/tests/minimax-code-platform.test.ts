@@ -176,5 +176,69 @@ it("honors absolute $MINIMAX_DATA_DIR and ignores relative $MINIMAX_DATA_DIR in 
     ]);
     expect(fallbackAgentGet.exitCode, fallbackAgentGet.joinedStderr).toBe(0);
     expect(fallbackAgentGet.json.paths.root).toBe(path.join(home, ".minimax"));
+
+    // 1. POSIX 下 ~\relative 绝不被误展开，自动回退至有效 MAVIS_DATA_DIR
+    const validMavisDir = path.join(root, "mavis-valid-dir");
+    fs.mkdirSync(validMavisDir, { recursive: true });
+    vi.stubEnv("MINIMAX_DATA_DIR", "~\\relative-escaped");
+    vi.stubEnv("MAVIS_DATA_DIR", validMavisDir);
+    const backslashFallback = await execCli([
+      ...prefix,
+      "agent",
+      "get",
+      "minimax-code",
+    ]);
+    expect(backslashFallback.exitCode, backslashFallback.joinedStderr).toBe(0);
+    expect(backslashFallback.json.paths.root).toBe(validMavisDir);
+
+    // 2. MINIMAX_DATA_DIR 指向已存在的普通文件时回退至有效 MAVIS_DATA_DIR，rules save 正常落盘
+    const blockingFile = path.join(root, "minimax-plain-file");
+    fs.writeFileSync(blockingFile, "not a directory\n", "utf8");
+    vi.stubEnv("MINIMAX_DATA_DIR", blockingFile);
+    vi.stubEnv("MAVIS_DATA_DIR", validMavisDir);
+    const fileFallback = await execCli([
+      ...prefix,
+      "agent",
+      "get",
+      "minimax-code",
+    ]);
+    expect(fileFallback.exitCode, fileFallback.joinedStderr).toBe(0);
+    expect(fileFallback.json.paths.root).toBe(validMavisDir);
+
+    const ruleSaveFallback = await execCli([
+      ...prefix,
+      "rules",
+      "save",
+      "minimax-code-global",
+      "--content",
+      "# Saved via MAVIS fallback\n",
+    ]);
+    expect(ruleSaveFallback.exitCode, ruleSaveFallback.joinedStderr).toBe(0);
+    expect(
+      fs.readFileSync(path.join(validMavisDir, "AGENTS.md"), "utf8"),
+    ).toBe("# Saved via MAVIS fallback\n");
+
+    // 3. 对 mcpSupported: false 的 minimax-code 拒绝 --mcp-path 配置且不污染 agent get
+    const rejectMcpConfigure = await execCli([
+      ...prefix,
+      "agent",
+      "configure",
+      "minimax-code",
+      "--mcp-path",
+      "custom.json",
+    ]);
+    expect(rejectMcpConfigure.exitCode).toBe(2);
+    expect(rejectMcpConfigure.joinedStderr).toContain(
+      "UNSUPPORTED_AGENT_OPTION",
+    );
+
+    const afterRejectGet = await execCli([
+      ...prefix,
+      "agent",
+      "get",
+      "minimax-code",
+    ]);
+    expect(afterRejectGet.exitCode, afterRejectGet.joinedStderr).toBe(0);
+    expect(afterRejectGet.json.paths.mcp).toBeUndefined();
   });
 });

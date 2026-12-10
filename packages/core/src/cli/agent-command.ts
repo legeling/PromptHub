@@ -548,7 +548,22 @@ async function handleConfigure(
       EXIT_CODES.USAGE,
     );
   }
-  const builtinIds = new Set(getBuiltinPlatforms(context).map(({ id }) => id));
+  const builtinPlatforms = getBuiltinPlatforms(context);
+  const builtinPlatform = builtinPlatforms.find(
+    (platform) => platform.id === agent.id,
+  );
+  if (
+    !agent.isCustom &&
+    builtinPlatform?.mcpSupported === false &&
+    updates.mcpRelativePath !== undefined
+  ) {
+    throw new CliError(
+      "UNSUPPORTED_AGENT_OPTION",
+      `${builtinPlatform.name} 不支持用户级全局 MCP 配置文件，禁止设置 --mcp-path`,
+      EXIT_CODES.USAGE,
+    );
+  }
+  const builtinIds = new Set(builtinPlatforms.map(({ id }) => id));
   const next = agent.isCustom
     ? repository.updateCustomAgent(agent.id, updates, builtinIds)
     : repository.setBuiltinOverride(

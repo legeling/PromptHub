@@ -1,3 +1,4 @@
+import { getPlatformById } from "@prompthub/shared/constants/platforms";
 import type {
   AgentIdentityPreference,
   AgentIdentityPreferences,
@@ -258,6 +259,16 @@ export class AgentSettingsRepository {
       throw new AgentSettingsError(
         "INVALID_AGENT",
         `内置 Agent 不存在: ${agentId}`,
+      );
+    }
+    const builtinPlatform = getPlatformById(agentId);
+    if (
+      builtinPlatform?.mcpSupported === false &&
+      override.mcpRelativePath?.trim()
+    ) {
+      throw new AgentSettingsError(
+        "INVALID_AGENT",
+        `${builtinPlatform.name} 不支持用户级全局 MCP 配置文件，禁止设置 mcpRelativePath`,
       );
     }
     const settings = this.read();

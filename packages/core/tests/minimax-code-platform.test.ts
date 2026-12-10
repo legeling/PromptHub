@@ -397,5 +397,140 @@ describe("Wave 5 MiniMax Code independent built-in platform", () => {
     expect(directSummary[0]?.paths.rules).toBe(
       "%USERPROFILE%\\.minimax\\AGENTS.md",
     );
+
+    // 即使 override 中强制携带 mcpRelativePath，对 mcpSupported: false 平台也绝不输出伪造 mcp 路径
+    const summaryWithStaleOverride = buildManagedAgents({
+      platforms: [minimax],
+      detectedPlatformIds: ["minimax-code"],
+      pinnedPlatformIds: [],
+      builtinOverrides: {
+        "minimax-code": { mcpRelativePath: "custom.json" },
+      },
+      osKey: "darwin",
+    });
+    expect(summaryWithStaleOverride[0]?.paths.mcp).toBeUndefined();
+
+    const inventoryWithStaleOverride = await buildCliManagedAgentInventory(
+      [minimax],
+      {
+        ...baseSettings,
+        builtinAgentOverrides: {
+          "minimax-code": { mcpRelativePath: "custom.json" },
+        },
+      },
+      {
+        platform: "darwin",
+        environment: { MINIMAX_DATA_DIR: envDir, HOME: path.join(sandbox, "home") },
+        pathExists: async (candidate) => candidate === envDir,
+      },
+    );
+    expect(inventoryWithStaleOverride[0]?.paths.mcp).toBeUndefined();
+
+    // Repository 层直接拦截对 mcpSupported: false 平台写入 mcpRelativePath
+    const dataDir = path.join(sandbox, "repo-data");
+    fs.mkdirSync(dataDir, { recursive: true });
+    configureRuntimePaths({ userDataPath: dataDir });
+    const dbPath = getDatabasePath();
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    const database = initDatabase(dbPath);
+    const settingsRepo = new AgentSettingsRepository(database);
+    expect(() =>
+      settingsRepo.setBuiltinOverride(
+        "minimax-code",
+        { mcpRelativePath: "custom.json" },
+        new Set(["minimax-code"]),
+      ),
+    ).toThrow(/MCP/i);
+  });
+
+  it("rejects POSIX ~\\ backslash-tilde prefix and existing regular-file env candidates with fallback to MAVIS_DATA_DIR or default", () => {
+    const minimax = getPlatformById("minimax-code")!;
+    const sandbox = createTempDir("minimax-guards-");
+    const fakeHome = path.join(sandbox, "home");
+    const validMavisDir = path.join(sandbox, "valid-mavis");
+    const blockingFile = path.join(sandbox, "not-a-directory");
+    fs.mkdirSync(fakeHome, { recursive: true });
+    fs.mkdirSync(validMavisDir, { recursive: true });
+    fs.writeFileSync(blockingFile, "plain file\n", "utf8");
+
+    // 1. POSIX 下 ~\relative 绝不被当作 ~ 展开，安全回退到 MAVIS_DATA_DIR 或默认 ~/.minimax
+    expect(
+      getDefaultPlatformRootDir(
+        minimax,
+        "darwin",
+        { MINIMAX_DATA_DIR: "~\\relative", MAVIS_DATA_DIR: validMavisDir },
+        fakeHome,
+      ),
+    ).toBe(validMavisDir);
+    expect(
+      getDefaultPlatformRootDir(
+        minimax,
+        "linux",
+        { MINIMAX_DATA_DIR: "~\\relative" },
+        fakeHome,
+      ),
+    ).toBe(path.join(fakeHome, ".minimax"));
+
+    // POSIX 下 ~/sub 仍合法展开，win32 下 ~\sub 也合法展开
+    expect(
+      getDefaultPlatformRootDir(
+        minimax,
+        "darwin",
+        { MINIMAX_DATA_DIR: "~/custom-minimax" },
+        fakeHome,
+      ),
+    ).toBe(path.join(fakeHome, "custom-minimax"));
+    expect(
+      getDefaultPlatformRootDir(
+        minimax,
+        "win32",
+        { MINIMAX_DATA_DIR: "~\\custom-minimax" },
+        "C:\\Users\\demo",
+      ),
+    ).toBe("C:\\Users\\demo\\custom-minimax");
+
+    // 2. MINIMAX_DATA_DIR 指向已存在普通文件时拒绝并回退至 MAVIS_DATA_DIR；均指向文件则回退默认目录
+    expect(
+      getDefaultPlatformRootDir(
+        minimax,
+        "darwin",
+        { MINIMAX_DATA_DIR: blockingFile, MAVIS_DATA_DIR: validMavisDir },
+        fakeHome,
+      ),
+    ).toBe(validMavisDir);
+    expect(
+      getDefaultPlatformRootDir(
+        minimax,
+        "darwin",
+        { MINIMAX_DATA_DIR: blockingFile, MAVIS_DATA_DIR: blockingFile },
+        fakeHome,
+      ),
+    ).toBe(path.join(fakeHome, ".minimax"));
+
+    // 3. 注入 isNonDirectoryPath 可纯单测拦截非目录候选（含 Windows 跨平台与桌面迁移目录）
+    expect(
+      resolveMiniMaxCodeDataDirWithGuard({
+        targetPlatform: "win32",
+        environment: {
+          MINIMAX_DATA_DIR: "D:\\file-not-dir",
+          MAVIS_DATA_DIR: "D:\\real-mavis-dir",
+        },
+        homeDir: "C:\\Users\\demo",
+        isNonDirectoryPath: (candidate) => candidate === "D:\\file-not-dir",
+      }),
+    ).toBe("D:\\real-mavis-dir");
+    expect(
+      resolveMiniMaxCodeDataDirWithGuard({
+        targetPlatform: "win32",
+        environment: { APPDATA: "C:\\Users\\demo\\AppData\\Roaming" },
+        homeDir: "C:\\Users\\demo",
+        isNonDirectoryPath: (candidate) =>
+          candidate === "D:\\BlockedParent\\.minimax",
+        readDesktopStoreFile: () =>
+          JSON.stringify({
+            config: { localRuntimeDataParentDir: "D:\\BlockedParent" },
+          }),
+      }),
+    ).toBe("C:\\Users\\demo\\.minimax");
   });
 });

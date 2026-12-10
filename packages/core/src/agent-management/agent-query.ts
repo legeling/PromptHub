@@ -196,6 +196,9 @@ function resolveAgentMcpPath(
   override: BuiltinAgentOverrideConfig,
   osKey: SkillPlatformOsKey,
 ): string | undefined {
+  if (platform.mcpSupported === false) {
+    return undefined;
+  }
   if (override.mcpRelativePath?.trim()) {
     return joinPath(root, override.mcpRelativePath);
   }

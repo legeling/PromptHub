@@ -264,7 +264,7 @@ export async function buildCliManagedAgentInventory(
       });
       const platformOsKey = osKey(targetPlatform);
       let resolvedMcpPath: string | undefined;
-      if (!override?.mcpRelativePath?.trim()) {
+      if (platform.mcpSupported !== false && !override?.mcpRelativePath?.trim()) {
         const environmentMcpPath = resolveEnvironmentMcpFilePath(
           platform,
           environment,
@@ -360,9 +360,12 @@ export async function buildCliManagedAgentInventory(
       .filter((entry) => !entry.isCustom)
       .map((entry) => {
         const userOverride = settings.builtinAgentOverrides[entry.id];
-        let mcpRelativePath = userOverride?.mcpRelativePath;
-        if (!mcpRelativePath && !entry.resolvedMcpPath) {
-          mcpRelativePath = entry.mcpRelativePath;
+        let mcpRelativePath: string | undefined;
+        if (entry.mcpSupported !== false) {
+          mcpRelativePath = userOverride?.mcpRelativePath;
+          if (!mcpRelativePath && !entry.resolvedMcpPath) {
+            mcpRelativePath = entry.mcpRelativePath;
+          }
         }
         return [
           entry.id,
