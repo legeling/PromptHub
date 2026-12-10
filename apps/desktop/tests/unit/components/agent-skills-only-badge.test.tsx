@@ -369,14 +369,70 @@ describe("skills-only lightweight agent detection and badges", () => {
     const badge = screen.getByTestId("agent-sidebar-skills-only-doubao");
     const nameRow = screen.getByTestId("agent-sidebar-name-doubao");
     const metaRow = screen.getByTestId("agent-sidebar-meta-doubao");
+    const statusRow = screen.getByTestId("agent-sidebar-status-doubao");
 
     expect(badge).toHaveTextContent("仅支持 Skills");
+    expect(badge).toHaveAttribute("title", "仅支持 Skills");
+    expect(badge).toHaveClass("min-w-0", "truncate");
+    expect(badge).not.toHaveClass("shrink-0");
+    expect(statusRow).toHaveTextContent("已安装");
+    expect(statusRow).toHaveClass("shrink-0", "whitespace-nowrap");
     expect(nameRow).toHaveTextContent("Doubao Work");
     expect(nameRow).not.toContainElement(badge);
+    expect(metaRow).toContainElement(statusRow);
     expect(metaRow).toContainElement(badge);
     expect(
       screen.queryByTestId("agent-sidebar-skills-only-qclaw"),
     ).not.toBeInTheDocument();
+  });
+
+  it("keeps AutoClaw installed status non-shrinking while allowing the Skills-only pill to truncate in narrow sidebars", async () => {
+    const autoClawAgent = buildAgent({
+      id: "autoclaw",
+      name: "AutoClaw",
+      paths: {
+        root: "~/.autoclaw",
+        skills: "~/.autoclaw/skills",
+        configFiles: [],
+        configFileRelativePaths: [],
+      },
+    });
+
+    useAgentStore.setState({
+      agents: [autoClawAgent],
+      selectedAgentId: autoClawAgent.id,
+      searchQuery: "",
+      isLoading: false,
+      ensureLoaded: vi.fn().mockResolvedValue(undefined),
+      refresh: vi.fn().mockResolvedValue(undefined),
+    });
+
+    const zhRender = await renderWithI18n(<AgentsSidebarPanel />, {
+      language: "zh",
+    });
+
+    const zhStatus = screen.getByTestId("agent-sidebar-status-autoclaw");
+    const zhBadge = screen.getByTestId("agent-sidebar-skills-only-autoclaw");
+    expect(screen.getByTestId("agent-sidebar-name-autoclaw")).toHaveTextContent(
+      "AutoClaw",
+    );
+    expect(zhStatus).toHaveTextContent("已安装");
+    expect(zhStatus).toHaveClass("shrink-0", "whitespace-nowrap");
+    expect(zhBadge).toHaveTextContent("仅支持 Skills");
+    expect(zhBadge).toHaveClass("min-w-0", "truncate");
+    expect(zhBadge).not.toHaveClass("shrink-0");
+
+    zhRender.unmount();
+
+    await renderWithI18n(<AgentsSidebarPanel />, { language: "en" });
+
+    const enStatus = screen.getByTestId("agent-sidebar-status-autoclaw");
+    const enBadge = screen.getByTestId("agent-sidebar-skills-only-autoclaw");
+    expect(enStatus).toHaveTextContent("Installed");
+    expect(enStatus).toHaveClass("shrink-0", "whitespace-nowrap");
+    expect(enBadge).toHaveTextContent("Skills only");
+    expect(enBadge).toHaveClass("min-w-0", "truncate");
+    expect(enBadge).not.toHaveClass("shrink-0");
   });
 
   it("renders the Skills-only expectation banner in AgentOverviewPanel and hides it when other capabilities exist", async () => {

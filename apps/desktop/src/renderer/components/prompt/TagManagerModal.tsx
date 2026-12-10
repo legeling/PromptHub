@@ -1,5 +1,5 @@
 import { requestConfirmation } from "../ui/confirmation";
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import {
   EditIcon,
@@ -76,6 +76,29 @@ export function TagManagerModal({
   const [processingTag, setProcessingTag] = useState<string | null>(null);
 
   const isSkillManager = resourceType === "skill";
+  const mountedRef = useRef(true);
+  // 每次打开、关闭或切换 resourceType 作用域时递增会话代次，阻止过期异步回调污染当前界面状态。
+  const sessionIdRef = useRef(0);
+
+  /**
+   * 校验指定会话代次是否仍属于当前已挂载的活动弹窗会话。
+   *
+   * @param sessionId - 发起异步操作时记录的会话代次
+   * @returns 当前会话是否仍然有效
+   * @throws {never} 本函数不主动抛出异常
+   */
+  const isCurrentSession = useCallback((sessionId: number): boolean => {
+    return mountedRef.current && sessionIdRef.current === sessionId;
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      sessionIdRef.current += 1;
+    };
+  }, []);
+
   const skillTags = useMemo(() => getExistingSkillTags(skills), [skills]);
   const tags = useMemo(
     () =>
@@ -85,70 +108,99 @@ export function TagManagerModal({
     [isSkillManager, skillTags, prompts, promptTagCatalog, promptTags],
   );
 
-  const loadPromptTags = useCallback(async () => {
-    try {
-      setLoading(true);
-      const allTags = await window.api.prompt.getAllTags();
-      setPromptTags(allTags);
-    } catch (error) {
-      console.error("Failed to load tags:", error);
-      showToast(t("common.error", "Error"), "error");
-    } finally {
-      setLoading(false);
-    }
-  }, [showToast, t]);
+  /**
+   * 拉取全部 Prompt 标签，并在会话失效时丢弃过期响应与错误提示。
+   *
+   * @param requestSessionId - 发起拉取时对应的弹窗会话代次
+   * @returns 异步加载完成 Promise
+   * @throws {never} 异常已在内部记录并在当前会话有效时以提示展示
+   */
+  const loadPromptTags = useCallback(
+    async (requestSessionId: number): Promise<void> => {
+      if (!isCurrentSession(requestSessionId)) {
+        return;
+      }
+
+      try {
+        setLoading(true);
+        const allTags = await window.api.prompt.getAllTags();
+        if (!isCurrentSession(requestSessionId)) {
+          return;
+        }
+        setPromptTags(allTags);
+      } catch (error) {
+        console.error("Failed to load tags:", error);
+        if (isCurrentSession(requestSessionId)) {
+          showToast(t("common.error", "Error"), "error");
+        }
+      } finally {
+        if (isCurrentSession(requestSessionId)) {
+          setLoading(false);
+        }
+      }
+    },
+    [isCurrentSession, showToast, t],
+  );
 
   useEffect(() => {
+    sessionIdRef.current += 1;
+    const activeSessionId = sessionIdRef.current;
+
+    setLoading(false);
+    setSearch("");
+    setNewTagValue("");
+    setEditValue("");
+    setEditingTag(null);
+    setProcessingTag(null);
+    setDraggedTag(null);
+    setDropTarget(null);
+
     if (isSkillManager) {
       setSortMode("usage-desc");
     } else {
       setSortMode("manual");
     }
-  }, [isSkillManager]);
 
-  useEffect(() => {
-    if (isOpen) {
-      if (!isSkillManager) {
-        void loadPromptTags();
-      }
-    } else {
-      setSearch("");
-      setNewTagValue("");
-      setEditValue("");
-      setEditingTag(null);
-      setProcessingTag(null);
-      setDraggedTag(null);
-      setDropTarget(null);
+    if (isOpen && !isSkillManager) {
+      void loadPromptTags(activeSessionId);
     }
   }, [isOpen, isSkillManager, loadPromptTags]);
 
-  const handleRename = async (oldTag: string) => {
+  /**
+   * 重命名当前作用域下的标签，并校验异步回包是否仍属于同一弹窗会话。
+   *
+   * @param oldTag - 待重命名的原标签名
+   * @returns 异步重命名完成 Promise
+   * @throws {never} 异常已在内部记录并在当前会话有效时提示
+   */
+  const handleRename = async (oldTag: string): Promise<void> => {
     const newTag = editValue.trim();
     if (!newTag || newTag === oldTag) {
       setEditingTag(null);
       return;
     }
-    if (tags.includes(newTag)) {
-      // If target exists, just confirm as it will merge
-    }
+
+    const requestSessionId = sessionIdRef.current;
+    const targetSkillScope = isSkillManager;
 
     try {
       setProcessingTag(oldTag);
 
-      if (isSkillManager) {
+      if (targetSkillScope) {
         const matchedSkills = skills.filter((skill) =>
           getUserSkillTags(skill).includes(oldTag),
         );
 
         const results = await Promise.allSettled(
           matchedSkills.map(async (skill) => {
-            const nextTags = Array.from(
-              new Set(
-                (skill.tags || []).map((tag) =>
-                  tag === oldTag ? newTag : tag,
-                ),
-              ),
-            );
+            const existingTags = skill.tags || [];
+            const mappedTags = existingTags.map((tag) => {
+              if (tag === oldTag) {
+                return newTag;
+              }
+              return tag;
+            });
+            const nextTags = Array.from(new Set(mappedTags));
             await updateSkill(skill.id, { tags: nextTags });
           }),
         );
@@ -160,38 +212,55 @@ export function TagManagerModal({
         await window.api.prompt.renameTag(oldTag, newTag);
         renamePromptTagCatalogEntry(oldTag, newTag);
         await fetchPrompts();
-        await loadPromptTags();
         scheduleAllSaveSync("tag renamed");
+        if (isCurrentSession(requestSessionId)) {
+          await loadPromptTags(requestSessionId);
+        }
       }
 
-      showToast(t("common.success", "Success"), "success");
+      if (isCurrentSession(requestSessionId)) {
+        showToast(t("common.success", "Success"), "success");
+      }
     } catch (error) {
       console.error("Failed to rename tag:", error);
-      showToast(t("common.error", "Error"), "error");
+      if (isCurrentSession(requestSessionId)) {
+        showToast(t("common.error", "Error"), "error");
+      }
     } finally {
-      setProcessingTag(null);
-      setEditingTag(null);
+      if (isCurrentSession(requestSessionId)) {
+        setProcessingTag(null);
+        setEditingTag(null);
+      }
     }
   };
 
-  const handleDelete = async (tag: string) => {
-    if (
-      !(await requestConfirmation({
-        message: t(
-          "common.confirmDelete",
-          "Are you sure you want to delete this?",
-        ),
-        variant: "destructive",
-        confirmText: t("common.delete"),
-      }))
-    ) {
+  /**
+   * 确认并删除指定标签；若确认期间或删除期间切换作用域/关闭弹窗，则不污染新会话。
+   *
+   * @param tag - 待删除的标签名
+   * @returns 异步删除完成 Promise
+   * @throws {never} 异常已在内部记录并在当前会话有效时提示
+   */
+  const handleDelete = async (tag: string): Promise<void> => {
+    const requestSessionId = sessionIdRef.current;
+    const targetSkillScope = isSkillManager;
+
+    const confirmed = await requestConfirmation({
+      message: t(
+        "common.confirmDelete",
+        "Are you sure you want to delete this?",
+      ),
+      variant: "destructive",
+      confirmText: t("common.delete"),
+    });
+    if (!confirmed || !isCurrentSession(requestSessionId)) {
       return;
     }
 
     try {
       setProcessingTag(tag);
 
-      if (isSkillManager) {
+      if (targetSkillScope) {
         const matchedSkills = skills.filter((skill) =>
           getUserSkillTags(skill).includes(tag),
         );
@@ -209,28 +278,38 @@ export function TagManagerModal({
       } else {
         const deleteResult = await window.api.prompt.deleteTag(tag);
         if (!deleteResult.deleted && deleteResult.referenced > 0) {
-          showToast(
-            t("prompt.deleteBlockedByTagReference", {
-              count: deleteResult.referenced,
-              defaultValue:
-                "This tag is still used by {{count}} prompt(s) and cannot be deleted while in use.",
-            }),
-            "error",
-          );
+          if (isCurrentSession(requestSessionId)) {
+            showToast(
+              t("prompt.deleteBlockedByTagReference", {
+                count: deleteResult.referenced,
+                defaultValue:
+                  "This tag is still used by {{count}} prompt(s) and cannot be deleted while in use.",
+              }),
+              "error",
+            );
+          }
           return;
         }
         deletePromptTagCatalogEntry(tag);
         await fetchPrompts();
-        await loadPromptTags();
         scheduleAllSaveSync("tag deleted");
+        if (isCurrentSession(requestSessionId)) {
+          await loadPromptTags(requestSessionId);
+        }
       }
 
-      showToast(t("common.success", "Success"), "success");
+      if (isCurrentSession(requestSessionId)) {
+        showToast(t("common.success", "Success"), "success");
+      }
     } catch (error) {
       console.error("Failed to delete tag:", error);
-      showToast(t("common.error", "Error"), "error");
+      if (isCurrentSession(requestSessionId)) {
+        showToast(t("common.error", "Error"), "error");
+      }
     } finally {
-      setProcessingTag(null);
+      if (isCurrentSession(requestSessionId)) {
+        setProcessingTag(null);
+      }
     }
   };
 
@@ -268,36 +347,47 @@ export function TagManagerModal({
     return matched;
   }, [tags, search, sortMode, usageCounts]);
 
-  const moveTag = async (source: string, target: string) => {
+  const moveTag = async (source: string, target: string): Promise<void> => {
     if (
       isSkillManager ||
       sortMode !== "manual" ||
       processingTag !== null ||
       editingTag !== null
-    )
+    ) {
       return;
+    }
     const from = tags.indexOf(source);
     const to = tags.indexOf(target);
-    if (from < 0 || to < 0 || from === to) return;
+    if (from < 0 || to < 0 || from === to) {
+      return;
+    }
     const reordered = [...tags];
     reordered.splice(from, 1);
     reordered.splice(to, 0, source);
+    const requestSessionId = sessionIdRef.current;
+
     setProcessingTag(source);
     try {
       await reorderPromptTagCatalog(reordered);
     } catch (error) {
       console.error("Failed to save tag order:", error);
-      showToast(t("common.error"), "error");
+      if (isCurrentSession(requestSessionId)) {
+        showToast(t("common.error"), "error");
+      }
     } finally {
-      setProcessingTag(null);
+      if (isCurrentSession(requestSessionId)) {
+        setProcessingTag(null);
+      }
     }
   };
 
-  const handleCreateTag = async () => {
+  const handleCreateTag = async (): Promise<void> => {
     const nextTag = newTagValue.trim();
     if (!nextTag || tags.includes(nextTag)) {
       return;
     }
+
+    const requestSessionId = sessionIdRef.current;
 
     try {
       setProcessingTag(nextTag);
@@ -306,13 +396,19 @@ export function TagManagerModal({
       }
 
       await addPromptTagCatalogEntry(nextTag, tags);
-      setNewTagValue("");
-      showToast(t("common.success", "Success"), "success");
+      if (isCurrentSession(requestSessionId)) {
+        setNewTagValue("");
+        showToast(t("common.success", "Success"), "success");
+      }
     } catch (error) {
       console.error("Failed to create tag:", error);
-      showToast(t("common.error", "Error"), "error");
+      if (isCurrentSession(requestSessionId)) {
+        showToast(t("common.error", "Error"), "error");
+      }
     } finally {
-      setProcessingTag(null);
+      if (isCurrentSession(requestSessionId)) {
+        setProcessingTag(null);
+      }
     }
   };
 

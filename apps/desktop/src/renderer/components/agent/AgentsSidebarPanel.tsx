@@ -122,12 +122,19 @@ export function AgentsSidebarPanel() {
               const selected = selectedAgentId === agent.id;
               const displayState = resolveAgentInstallDisplayState(agent);
               const skillsOnly = isSkillsOnlyAgent(agent);
+              const skillsOnlyLabel = t("agents.skillsOnlyBadge", "Skills only");
               let statusLabel = t(`agents.${displayState}`, displayState);
+              let statusContainerClassName =
+                "inline-flex max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap";
+              let statusTextClassName = "whitespace-nowrap";
               if (displayState === "cli-only") {
                 statusLabel = t(
                   "agents.cliOnly",
                   "CLI installed · Not initialized",
                 );
+                statusContainerClassName =
+                  "inline-flex min-w-0 items-center gap-1.5";
+                statusTextClassName = "min-w-0 truncate";
               }
               return (
                 <div
@@ -157,7 +164,7 @@ export function AgentsSidebarPanel() {
                         if (!(await confirmLeaveDirtySkillEditor())) return;
                         selectAgent(agent.id);
                       }}
-                      className="flex h-full w-full items-center gap-3 px-3 py-2.5 pr-14 text-left"
+                      className="flex h-full w-full items-center gap-3 px-3 py-2.5 pr-10 text-left"
                     >
                       <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-md bg-muted/60">
                         <PlatformIcon
@@ -177,18 +184,25 @@ export function AgentsSidebarPanel() {
                           className="mt-1 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
                         >
                           <span
-                            aria-hidden="true"
-                            className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusClass(displayState)}`}
-                          />
-                          <span className="min-w-0 truncate">
-                            {statusLabel}
+                            data-testid={`agent-sidebar-status-${agent.id}`}
+                            title={statusLabel}
+                            className={statusContainerClassName}
+                          >
+                            <span
+                              aria-hidden="true"
+                              className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusClass(displayState)}`}
+                            />
+                            <span className={statusTextClassName}>
+                              {statusLabel}
+                            </span>
                           </span>
                           {skillsOnly && (
                             <span
                               data-testid={`agent-sidebar-skills-only-${agent.id}`}
-                              className="shrink-0 whitespace-nowrap rounded-full border border-border bg-muted px-1.5 py-0.5 text-[10px] font-medium leading-none text-foreground/80"
+                              title={skillsOnlyLabel}
+                              className="min-w-0 max-w-full truncate rounded-full border border-border bg-muted px-1.5 py-0.5 text-[10px] font-medium leading-none text-foreground/80"
                             >
-                              {t("agents.skillsOnlyBadge", "Skills only")}
+                              {skillsOnlyLabel}
                             </span>
                           )}
                         </span>

@@ -1,12 +1,39 @@
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TagManagerModal } from "../../../src/renderer/components/prompt/TagManagerModal";
+import * as confirmationModule from "../../../src/renderer/components/ui/confirmation";
 import { useSettingsStore } from "../../../src/renderer/stores/settings.store";
 import { useSkillStore } from "../../../src/renderer/stores/skill.store";
 import { usePromptStore } from "../../../src/renderer/stores/prompt.store";
 import { renderWithI18n } from "../../helpers/i18n";
 import { installWindowMocks } from "../../helpers/window";
+
+interface Deferred<T> {
+  promise: Promise<T>;
+  resolve: (value: T | PromiseLike<T>) => void;
+  reject: (reason?: unknown) => void;
+}
+
+/**
+ * 创建可手动控制 resolve/reject 时机的延迟 Promise，用于稳定复现慢请求竞态。
+ *
+ * @returns 可控延迟 Promise 对象
+ * @throws {never} 本函数不主动抛出异常
+ */
+function createDeferred<T>(): Deferred<T> {
+  let resolveFn: (value: T | PromiseLike<T>) => void = () => {};
+  let rejectFn: (reason?: unknown) => void = () => {};
+  const promise = new Promise<T>((resolve, reject) => {
+    resolveFn = resolve;
+    rejectFn = reject;
+  });
+  return {
+    promise,
+    resolve: resolveFn,
+    reject: rejectFn,
+  };
+}
 
 const showToastMock = vi.fn();
 
@@ -26,6 +53,10 @@ describe("TagManagerModal", () => {
       filterTags: [],
       prompts: [],
     } as Partial<ReturnType<typeof usePromptStore.getState>>);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   it("loads prompt tags when opened in prompt mode", async () => {
@@ -415,5 +446,276 @@ describe("TagManagerModal", () => {
       ]),
     );
     expect(screen.queryByTitle("hidden")).not.toBeInTheDocument();
+  });
+
+  it("resets search, draft input, and inline editing state when switching resourceType scope", async () => {
+    installWindowMocks({
+      api: {
+        prompt: {
+          getAllTags: vi.fn().mockResolvedValue(["alpha", "beta"]),
+        },
+      },
+    });
+    useSkillStore.setState({
+      skills: [
+        {
+          id: "skill-scope-1",
+          name: "scope-skill",
+          protocol_type: "skill",
+          tags: ["git"],
+          original_tags: [],
+          is_favorite: false,
+          created_at: 1,
+          updated_at: 1,
+        },
+      ],
+    } as Partial<ReturnType<typeof useSkillStore.getState>>);
+
+    const view = await renderWithI18n(
+      <TagManagerModal isOpen onClose={vi.fn()} resourceType="prompt" />,
+      { language: "en" },
+    );
+
+    await screen.findByTitle("alpha");
+    fireEvent.change(screen.getByRole("textbox", { name: "Filter by tag" }), {
+      target: { value: "alp" },
+    });
+    fireEvent.change(
+      screen.getByRole("textbox", { name: "Enter new tag and press Enter" }),
+      { target: { value: "draft-tag" } },
+    );
+    fireEvent.click(screen.getByLabelText("Edit alpha"));
+    const editInput = screen.getByRole("textbox", { name: "Edit alpha" });
+    fireEvent.change(editInput, { target: { value: "alpha-renamed" } });
+
+    view.rerender(
+      <TagManagerModal isOpen onClose={vi.fn()} resourceType="skill" />,
+    );
+
+    expect(screen.getByRole("textbox", { name: "Filter by tag" })).toHaveValue(
+      "",
+    );
+    expect(
+      screen.queryByRole("textbox", { name: "Edit alpha" }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText("git")).toBeInTheDocument();
+
+    view.rerender(
+      <TagManagerModal isOpen onClose={vi.fn()} resourceType="prompt" />,
+    );
+
+    await screen.findByTitle("alpha");
+    expect(
+      screen.getByRole("textbox", { name: "Enter new tag and press Enter" }),
+    ).toHaveValue("");
+  });
+
+  it("ignores stale slow rename resolution and rejection after close and reopen", async () => {
+    const firstRename = createDeferred<void>();
+    const secondRename = createDeferred<void>();
+    const renameTagMock = vi
+      .fn()
+      .mockReturnValueOnce(firstRename.promise)
+      .mockReturnValueOnce(secondRename.promise);
+
+    installWindowMocks({
+      api: {
+        prompt: {
+          getAllTags: vi.fn().mockResolvedValue(["alpha", "beta"]),
+          renameTag: renameTagMock,
+        },
+      },
+    });
+    usePromptStore.setState({
+      prompts: [],
+      filterTags: [],
+      fetchPrompts: vi.fn().mockResolvedValue(undefined),
+    } as Partial<ReturnType<typeof usePromptStore.getState>>);
+
+    const view = await renderWithI18n(
+      <TagManagerModal isOpen onClose={vi.fn()} resourceType="prompt" />,
+      { language: "en" },
+    );
+
+    await screen.findByTitle("alpha");
+    fireEvent.click(screen.getByLabelText("Edit alpha"));
+    fireEvent.change(screen.getByRole("textbox", { name: "Edit alpha" }), {
+      target: { value: "alpha-v2" },
+    });
+    fireEvent.click(screen.getByLabelText("Save alpha"));
+
+    // Close and reopen into a fresh session while the first slow rename is still pending.
+    view.rerender(
+      <TagManagerModal isOpen={false} onClose={vi.fn()} resourceType="prompt" />,
+    );
+    view.rerender(
+      <TagManagerModal isOpen onClose={vi.fn()} resourceType="prompt" />,
+    );
+
+    await screen.findByTitle("beta");
+    fireEvent.click(screen.getByLabelText("Edit beta"));
+    const freshEditInput = screen.getByRole("textbox", { name: "Edit beta" });
+    fireEvent.change(freshEditInput, { target: { value: "beta-draft" } });
+
+    await act(async () => {
+      firstRename.resolve(undefined);
+      await Promise.resolve();
+    });
+
+    // Stale resolve must not wipe the active session's inline edit or fire stale toasts.
+    expect(screen.getByRole("textbox", { name: "Edit beta" })).toHaveValue(
+      "beta-draft",
+    );
+    expect(showToastMock).not.toHaveBeenCalled();
+
+    // Also verify a stale rejection after scope switch does not emit an error toast.
+    fireEvent.click(screen.getByLabelText("Save beta"));
+    view.rerender(
+      <TagManagerModal isOpen onClose={vi.fn()} resourceType="skill" />,
+    );
+
+    const consoleErrorSpy = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => {});
+    await act(async () => {
+      secondRename.reject(new Error("stale rename failure"));
+      await Promise.resolve();
+    });
+    consoleErrorSpy.mockRestore();
+
+    expect(showToastMock).not.toHaveBeenCalled();
+  });
+
+  it("aborts pending delete confirmation and ignores stale delete failure after scope switch", async () => {
+    const confirmDeferred = createDeferred<boolean>();
+    const deleteDeferred = createDeferred<{
+      deleted: boolean;
+      referenced: number;
+    }>();
+    const deleteTagMock = vi.fn().mockReturnValue(deleteDeferred.promise);
+    const confirmSpy = vi
+      .spyOn(confirmationModule, "requestConfirmation")
+      .mockReturnValueOnce(confirmDeferred.promise)
+      .mockResolvedValueOnce(true);
+
+    installWindowMocks({
+      api: {
+        prompt: {
+          getAllTags: vi.fn().mockResolvedValue(["alpha"]),
+          deleteTag: deleteTagMock,
+        },
+      },
+    });
+    useSkillStore.setState({
+      skills: [],
+    } as Partial<ReturnType<typeof useSkillStore.getState>>);
+
+    const view = await renderWithI18n(
+      <TagManagerModal isOpen onClose={vi.fn()} resourceType="prompt" />,
+      { language: "en" },
+    );
+
+    await screen.findByTitle("alpha");
+    fireEvent.click(screen.getByLabelText("Delete alpha"));
+
+    // Switch scope before confirmation resolves; stale approval must not trigger deleteTag.
+    view.rerender(
+      <TagManagerModal isOpen onClose={vi.fn()} resourceType="skill" />,
+    );
+    await act(async () => {
+      confirmDeferred.resolve(true);
+      await Promise.resolve();
+    });
+    expect(deleteTagMock).not.toHaveBeenCalled();
+
+    // Switch back to prompt scope, start a slow delete, then close before it rejects.
+    view.rerender(
+      <TagManagerModal isOpen onClose={vi.fn()} resourceType="prompt" />,
+    );
+    await screen.findByTitle("alpha");
+    fireEvent.click(screen.getByLabelText("Delete alpha"));
+    await waitFor(() => {
+      expect(deleteTagMock).toHaveBeenCalledWith("alpha");
+    });
+
+    view.rerender(
+      <TagManagerModal isOpen={false} onClose={vi.fn()} resourceType="prompt" />,
+    );
+
+    const consoleErrorSpy = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => {});
+    await act(async () => {
+      deleteDeferred.reject(new Error("stale delete failure"));
+      await Promise.resolve();
+    });
+    consoleErrorSpy.mockRestore();
+
+    expect(confirmSpy).toHaveBeenCalledTimes(2);
+    expect(showToastMock).not.toHaveBeenCalled();
+  });
+
+  it("ignores stale slow tag creation callbacks after reopen", async () => {
+    const pendingCreate = createDeferred<void>();
+    const originalAddPromptTagCatalogEntry =
+      useSettingsStore.getState().addPromptTagCatalogEntry;
+    const addPromptTagCatalogEntryMock = vi
+      .fn()
+      .mockReturnValue(pendingCreate.promise);
+
+    installWindowMocks({
+      api: {
+        prompt: {
+          getAllTags: vi.fn().mockResolvedValue(["alpha"]),
+        },
+      },
+    });
+    useSettingsStore.setState({
+      promptTagCatalog: [],
+      addPromptTagCatalogEntry: addPromptTagCatalogEntryMock,
+    } as Partial<ReturnType<typeof useSettingsStore.getState>>);
+
+    try {
+      const view = await renderWithI18n(
+        <TagManagerModal isOpen onClose={vi.fn()} resourceType="prompt" />,
+        { language: "en" },
+      );
+
+      await screen.findByTitle("alpha");
+      const firstInput = screen.getByRole("textbox", {
+        name: "Enter new tag and press Enter",
+      });
+      fireEvent.change(firstInput, { target: { value: "slow-tag" } });
+      fireEvent.click(screen.getByRole("button", { name: "Add" }));
+
+      view.rerender(
+        <TagManagerModal
+          isOpen={false}
+          onClose={vi.fn()}
+          resourceType="prompt"
+        />,
+      );
+      view.rerender(
+        <TagManagerModal isOpen onClose={vi.fn()} resourceType="prompt" />,
+      );
+
+      await screen.findByTitle("alpha");
+      const nextInput = screen.getByRole("textbox", {
+        name: "Enter new tag and press Enter",
+      });
+      fireEvent.change(nextInput, { target: { value: "fresh-draft" } });
+
+      await act(async () => {
+        pendingCreate.resolve(undefined);
+        await Promise.resolve();
+      });
+
+      expect(nextInput).toHaveValue("fresh-draft");
+      expect(showToastMock).not.toHaveBeenCalled();
+    } finally {
+      useSettingsStore.setState({
+        addPromptTagCatalogEntry: originalAddPromptTagCatalogEntry,
+      } as Partial<ReturnType<typeof useSettingsStore.getState>>);
+    }
   });
 });
