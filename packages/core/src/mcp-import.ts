@@ -36,7 +36,19 @@ function resolveImportedTransport(
   record: Record<string, unknown>,
   command: string | undefined,
   target?: McpTargetKind,
+  url?: string,
 ): "stdio" | "streamable-http" | "sse" {
+  if (
+    target &&
+    isAlmaMcpTarget(target) &&
+    typeof url === "string" &&
+    url.trim().length > 0
+  ) {
+    if (record.transport === "sse") {
+      return "sse";
+    }
+    return "streamable-http";
+  }
   if (command) {
     return "stdio";
   }
@@ -50,6 +62,22 @@ function resolveImportedTransport(
     return "sse";
   }
   return "streamable-http";
+}
+
+/**
+ * 判断外部导入文件路径是否指向 Alma `mcp.json`（如 `~/.config/alma/mcp.json` 或自定义 `alma/mcp.json`），
+ * 确保通用 CLI/文件导入与定向 Alma 适配器保持一致的 `url` 优先于 `command` 语义。
+ *
+ * @param filePath - 待导入配置文件路径
+ * @returns 路径指向 Alma `mcp.json` 时返回 `true`
+ * @throws {never} 本函数不主动抛出异常
+ */
+function isAlmaMcpConfigFilePath(filePath: string): boolean {
+  const resolved = path.resolve(filePath);
+  if (path.basename(resolved).toLowerCase() !== "mcp.json") {
+    return false;
+  }
+  return path.basename(path.dirname(resolved)).toLowerCase() === "alma";
 }
 
 function importServerEntry(
@@ -113,6 +141,24 @@ function importServerEntry(
     nativeOptionsInput.envVars = record.env_vars;
   }
 
+  const resolvedTransport = resolveImportedTransport(
+    record,
+    command,
+    target,
+    url,
+  );
+  let effectiveCommand: string | undefined = command;
+  let effectiveArgs: string[] | undefined = args;
+  if (
+    target &&
+    isAlmaMcpTarget(target) &&
+    typeof url === "string" &&
+    url.trim().length > 0
+  ) {
+    effectiveCommand = undefined;
+    effectiveArgs = undefined;
+  }
+
   return normalizeMcpServerDraft(
     {
       name,
@@ -120,9 +166,9 @@ function importServerEntry(
       displayName: name,
       description:
         typeof record.description === "string" ? record.description : undefined,
-      transport: resolveImportedTransport(record, command, target),
-      command,
-      args,
+      transport: resolvedTransport,
+      command: effectiveCommand,
+      args: effectiveArgs,
       cwd: typeof record.cwd === "string" ? record.cwd : undefined,
       env:
         envRecord && typeof envRecord === "object" && !Array.isArray(envRecord)
@@ -306,9 +352,19 @@ export function readImportServersFromContent(
 export function readMcpImportServers(
   filePath: string,
   now: number,
+  target?: McpTargetKind,
 ): McpServerConfig[] {
   const content = readMcpTargetFileStrictUtf8(filePath);
   const ext = path.extname(filePath).toLowerCase();
+  if (
+    (target && isAlmaMcpTarget(target)) ||
+    (!target && ext === ".json" && isAlmaMcpConfigFilePath(filePath))
+  ) {
+    const almaEntries = readAllAlmaMcpEntries(content);
+    return Object.entries(almaEntries)
+      .map(([name, entry]) => importServerEntry(name, entry, now, "alma"))
+      .filter((server): server is McpServerConfig => Boolean(server));
+  }
   let format: "json" | "toml" | "yaml" = "json";
   if (ext === ".toml") {
     format = "toml";

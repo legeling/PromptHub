@@ -1320,10 +1320,10 @@ export class CoreMcpLibraryService {
     });
   }
 
-  importFromFile(filePath: string): McpImportResult {
+  importFromFile(filePath: string, target?: McpTargetKind): McpImportResult {
     const library = this.readForTransport();
     const now = nowMs();
-    const sourceServers = readMcpImportServers(filePath, now);
+    const sourceServers = readMcpImportServers(filePath, now, target);
     const result = mergeMcpImportedServers(library, sourceServers);
     if (result.imported.length > 0) {
       this.write(result.library);

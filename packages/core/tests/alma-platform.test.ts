@@ -25,6 +25,7 @@ import {
   readAlmaProfileRuleTarget,
   redactAlmaMcpJsonContent,
   resetRuntimePaths,
+  writeAlmaProfileRuleTarget,
 } from "../src";
 import { readMcpImportServers, readMcpTargetServers } from "../src/mcp-import";
 import { createSkillPlatformService } from "../src/skills/platform-service";
@@ -657,5 +658,245 @@ describe("Wave 5 Alma independent built-in platform", () => {
     expect(
       fs.existsSync(path.join(claudeSkillsDir, "keep-claude", "SKILL.md")),
     ).toBe(true);
+  });
+
+  it("preserves BOM, mixed LF/CRLF, and no-trailing-newline user profile byte-for-byte across save, update, and clear", async () => {
+    const sandbox = createTempDir("alma-byte-exact-");
+    const almaRoot = path.join(sandbox, ".config", "alma");
+    fs.mkdirSync(almaRoot, { recursive: true });
+
+    // 样本 1：带 UTF-8 BOM + 混合 CRLF/LF 用户区（原文件 86 字节级混合换行）
+    const mixedUserMdPath = path.join(almaRoot, "USER.md");
+    const mixedOriginalText =
+      '\uFEFF---\r\nname: "Mixed"\ntelegram_id: "1001"\r\n---\n# Profile\r\nLine LF\nLine CRLF\r\n';
+    const mixedOriginalBytes = Buffer.from(mixedOriginalText, "utf8");
+    fs.writeFileSync(mixedUserMdPath, mixedOriginalBytes);
+
+    await writeAlmaProfileRuleTarget(mixedUserMdPath, "First managed rule");
+    const afterFirstWriteBytes = fs.readFileSync(mixedUserMdPath);
+    expect(
+      afterFirstWriteBytes
+        .subarray(0, mixedOriginalBytes.length)
+        .equals(mixedOriginalBytes),
+    ).toBe(true);
+
+    await writeAlmaProfileRuleTarget(mixedUserMdPath, "Updated managed rule");
+    const afterSecondWriteBytes = fs.readFileSync(mixedUserMdPath);
+    expect(
+      afterSecondWriteBytes
+        .subarray(0, mixedOriginalBytes.length)
+        .equals(mixedOriginalBytes),
+    ).toBe(true);
+
+    await writeAlmaProfileRuleTarget(mixedUserMdPath, "");
+    const afterMixedClearBytes = fs.readFileSync(mixedUserMdPath);
+    expect(afterMixedClearBytes.equals(mixedOriginalBytes)).toBe(true);
+
+    // 样本 2：无末尾换行用户区，写入、更新并清空后与原文件逐字节一致
+    const noEolOriginalText =
+      '---\nname: "NoEol"\ntelegram_id: "1002"\n---\n# Profile\nNo trailing newline';
+    const noEolOriginalBytes = Buffer.from(noEolOriginalText, "utf8");
+    fs.writeFileSync(mixedUserMdPath, noEolOriginalBytes);
+
+    await writeAlmaProfileRuleTarget(mixedUserMdPath, "Managed rule A");
+    const afterNoEolWrite = fs.readFileSync(mixedUserMdPath, "utf8");
+    expect(afterNoEolWrite.startsWith(`${noEolOriginalText}\n`)).toBe(true);
+    expect(readAlmaProfileRuleTarget(mixedUserMdPath).content).toBe(
+      "Managed rule A",
+    );
+
+    await writeAlmaProfileRuleTarget(mixedUserMdPath, "Managed rule B");
+    expect(readAlmaProfileRuleTarget(mixedUserMdPath).content).toBe(
+      "Managed rule B",
+    );
+
+    await writeAlmaProfileRuleTarget(mixedUserMdPath, "");
+    const afterNoEolClearBytes = fs.readFileSync(mixedUserMdPath);
+    expect(afterNoEolClearBytes.equals(noEolOriginalBytes)).toBe(true);
+  });
+
+  it("blocks concurrent external USER.md modifications fail-closed without clobbering newer Profile and serializes in-process writes", async () => {
+    const sandbox = createTempDir("alma-concurrency-");
+    const almaRoot = path.join(sandbox, ".config", "alma");
+    fs.mkdirSync(almaRoot, { recursive: true });
+    const userMdPath = path.join(almaRoot, "USER.md");
+
+    // 1. 已有文件在写入提交前被外部更新 -> fail-closed 拒写，保留新版 Profile 且无临时文件残留
+    const initialProfile =
+      '---\nname: "Owner"\ntelegram_id: "OLD_111"\n---\n# Profile\n';
+    const newerExternalProfile =
+      '---\nname: "Owner"\ntelegram_id: "NEW_999"\n---\n# Updated Externally\n';
+    fs.writeFileSync(userMdPath, initialProfile, "utf8");
+
+    await expect(
+      writeAlmaProfileRuleTarget(userMdPath, "PromptHub rule", {
+        onBeforeCommit: () => {
+          fs.writeFileSync(userMdPath, newerExternalProfile, "utf8");
+        },
+      }),
+    ).rejects.toThrow(/modified concurrently/iu);
+
+    expect(fs.readFileSync(userMdPath, "utf8")).toBe(newerExternalProfile);
+    const leftoversAfterModify = fs
+      .readdirSync(almaRoot)
+      .filter((entry) => entry.endsWith(".tmp"));
+    expect(leftoversAfterModify).toEqual([]);
+
+    // 2. 目标文件原本不存在，但提交前被外部抢先创建 -> fail-closed 拒写，保留外部新建文件
+    const freshUserMdPath = path.join(almaRoot, "USER-fresh.md");
+    const externallyCreated =
+      '---\nname: "RaceWinner"\ndiscord_id: "777"\n---\n';
+    await expect(
+      writeAlmaProfileRuleTarget(freshUserMdPath, "PromptHub rule", {
+        onBeforeCommit: () => {
+          fs.writeFileSync(freshUserMdPath, externallyCreated, "utf8");
+        },
+      }),
+    ).rejects.toThrow(/modified concurrently/iu);
+
+    expect(fs.readFileSync(freshUserMdPath, "utf8")).toBe(externallyCreated);
+    const leftoversAfterCreate = fs
+      .readdirSync(almaRoot)
+      .filter((entry) => entry.endsWith(".tmp"));
+    expect(leftoversAfterCreate).toEqual([]);
+
+    // 3. 同进程并发写入同一 USER.md 通过路径互斥锁串行完成，不损坏 frontmatter
+    await Promise.all([
+      writeAlmaProfileRuleTarget(userMdPath, "First serialized rule"),
+      writeAlmaProfileRuleTarget(userMdPath, "Second serialized rule"),
+    ]);
+    const finalText = fs.readFileSync(userMdPath, "utf8");
+    expect(finalText).toContain('telegram_id: "NEW_999"');
+    expect(readAlmaProfileRuleTarget(userMdPath).content).toBe(
+      "Second serialized rule",
+    );
+  });
+
+  it("aligns generic Alma mcp.json import url-over-command precedence and cleans stale type keys on transport switch", () => {
+    const sandbox = createTempDir("alma-mcp-parity-");
+    const dataDir = path.join(sandbox, "user-data");
+    const almaRoot = path.join(sandbox, ".config", "alma");
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.mkdirSync(almaRoot, { recursive: true });
+
+    const almaMcpPath = path.join(almaRoot, "mcp.json");
+    fs.writeFileSync(
+      almaMcpPath,
+      `${JSON.stringify(
+        {
+          mcpServers: {
+            dual_http: {
+              url: "https://dual.alma.test/mcp",
+              command: "npx",
+              args: ["-y", "@legacy/ignored"],
+            },
+            dual_sse: {
+              url: "https://dual.alma.test/sse",
+              transport: "sse",
+              command: "node",
+            },
+            legacy_typed_server: {
+              type: "sse",
+              url: "https://old.alma.test/sse",
+              disabled: false,
+            },
+          },
+        },
+        null,
+        2,
+      )}\n`,
+      "utf8",
+    );
+
+    // P1 ③: 通用文件导入 readMcpImportServers 与定向 readMcpTargetServers 对 Alma mcp.json 均严格按 url 优先于 command 解析
+    const genericImported = readMcpImportServers(almaMcpPath, Date.now());
+    const targetImported = readMcpTargetServers(
+      almaMcpPath,
+      "alma",
+      Date.now(),
+    );
+    expect(
+      genericImported.find((item) => item.name === "dual_http")?.transport,
+    ).toBe("streamable-http");
+    expect(
+      genericImported.find((item) => item.name === "dual_http")?.command,
+    ).toBeUndefined();
+    expect(
+      genericImported.find((item) => item.name === "dual_sse")?.transport,
+    ).toBe("sse");
+    expect(
+      targetImported.find((item) => item.name === "dual_http")?.transport,
+    ).toBe("streamable-http");
+
+    // P2 ①: 旧条目含 type: "sse" 切换为 stdio 后彻底清理过期 type，保留非传输扩展字段 disabled，且外部注入 type 时 sync-check 能检出漂移
+    configureRuntimePaths({ userDataPath: dataDir });
+    const dbPath = getDatabasePath();
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    const database = initDatabase(dbPath);
+    const service = new CoreMcpLibraryService({
+      database,
+      masterKeyStore: createInMemoryMasterKeyStore(),
+    });
+
+    const importedViaService = service.importFromFile(almaMcpPath);
+    expect(
+      importedViaService.imported.find((item) => item.name === "dual_http")
+        ?.transport,
+    ).toBe("streamable-http");
+
+    const switchedServer = service.createServer({
+      name: "legacy_typed_server_reborn",
+      displayName: "Switched Server",
+      transport: "stdio",
+      command: "uvx",
+      args: ["mcp-server-git"],
+      enabled: true,
+    });
+    // 将已导入的 legacy_typed_server 更新为 stdio 并回写到同一 Alma mcp.json
+    const legacyRecord = importedViaService.imported.find(
+      (item) => item.name === "legacy_typed_server",
+    );
+    expect(legacyRecord).toBeDefined();
+    service.updateServer(legacyRecord!.id, {
+      transport: "stdio",
+      command: "npx",
+      args: ["-y", "@mcp/switched"],
+      url: undefined,
+    });
+
+    service.apply({
+      target: "alma",
+      scope: "global",
+      path: almaMcpPath,
+      serverIds: [legacyRecord!.id, switchedServer.id],
+      force: true,
+    });
+
+    const afterSwitch = JSON.parse(fs.readFileSync(almaMcpPath, "utf8")) as {
+      mcpServers: Record<string, Record<string, unknown>>;
+    };
+    expect(afterSwitch.mcpServers.legacy_typed_server).toEqual({
+      command: "npx",
+      args: ["-y", "@mcp/switched"],
+      disabled: false,
+    });
+    expect(afterSwitch.mcpServers.legacy_typed_server.type).toBeUndefined();
+    expect(
+      afterSwitch.mcpServers.legacy_typed_server.transport,
+    ).toBeUndefined();
+    expect(afterSwitch.mcpServers.legacy_typed_server.url).toBeUndefined();
+
+    const syncedChecks = service.checkServerTargetSync(legacyRecord!.id);
+    expect(syncedChecks[0]?.status).toBe("synced");
+
+    // 外部再次往 stdio 条目注入冲突键 type: "sse" -> sync-check 必须识别为 external-modified 而非 synced
+    afterSwitch.mcpServers.legacy_typed_server.type = "sse";
+    fs.writeFileSync(
+      almaMcpPath,
+      `${JSON.stringify(afterSwitch, null, 2)}\n`,
+      "utf8",
+    );
+    const driftedChecks = service.checkServerTargetSync(legacyRecord!.id);
+    expect(driftedChecks[0]?.status).toBe("external-modified");
   });
 });

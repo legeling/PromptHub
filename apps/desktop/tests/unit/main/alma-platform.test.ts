@@ -11,6 +11,8 @@ vi.mock("../../../src/main/database", () => ({
   getDatabase: getDatabaseMock,
 }));
 
+import { getPlatformById } from "@prompthub/shared/constants/platforms";
+import { detectAlmaInstallState } from "../../../src/main/services/alma-platform-detection";
 import { detectInstalledPlatformStates } from "../../../src/main/services/skill-installer-platform";
 import { invalidateCustomPathsCache } from "../../../src/main/services/skill-installer-utils";
 
@@ -226,5 +228,155 @@ describe("Wave 5 Desktop alma anti-false-positive detection (app bundle, config/
       resolveExecutable: async () => null,
     });
     expect(linuxBinaryState.alma?.installState).toBe("installed");
+  });
+
+  it("rejects symlinked macOS Alma.app bundles and non-executable or empty Linux launch binaries on real filesystem", async () => {
+    if (process.platform === "win32") {
+      return;
+    }
+    const sandbox = await makeTempDir("alma-launch-guard-");
+    const fakeHome = path.join(sandbox, "home");
+    const userAppsDir = path.join(fakeHome, "Applications");
+    const realOutsideApp = path.join(sandbox, "RealAlma.app");
+    const realOutsidePlistDir = path.join(realOutsideApp, "Contents");
+    await fs.mkdir(userAppsDir, { recursive: true });
+    await fs.mkdir(realOutsidePlistDir, { recursive: true });
+    await fs.writeFile(
+      path.join(realOutsidePlistDir, "Info.plist"),
+      "<plist><dict><key>CFBundleIdentifier</key><string>com.yetone.alma</string></dict></plist>",
+      "utf8",
+    );
+    process.env.HOME = fakeHome;
+
+    // P2 ②: macOS ~/Applications/Alma.app 为软链时拒判 installed
+    const symlinkAppPath = path.join(userAppsDir, "Alma.app");
+    await fs.symlink(realOutsideApp, symlinkAppPath);
+    const symlinkMacState = await detectInstalledPlatformStates({
+      targetPlatform: "darwin",
+      resolveExecutable: async () => null,
+    });
+    expect(symlinkMacState.alma?.installState).toBe("not-installed");
+    await fs.rm(symlinkAppPath);
+
+    // 真实非软链 ~/Applications/Alma.app + 合法 Info.plist -> installed
+    const realAppPath = path.join(userAppsDir, "Alma.app");
+    const realPlistDir = path.join(realAppPath, "Contents");
+    await fs.mkdir(realPlistDir, { recursive: true });
+    await fs.writeFile(
+      path.join(realPlistDir, "Info.plist"),
+      "<plist><dict><key>CFBundleIdentifier</key><string>com.yetone.alma</string></dict></plist>",
+      "utf8",
+    );
+    const genuineDiskMacState = await detectInstalledPlatformStates({
+      targetPlatform: "darwin",
+      resolveExecutable: async () => null,
+    });
+    expect(genuineDiskMacState.alma?.installState).toBe("installed");
+
+    // P2 ③: Linux launchPaths 拒绝 0644 空文件、0644 不可执行文件、0755 空文件与软链，仅放行非软链非空可执行文件
+    const almaDef = getPlatformById("alma")!;
+    const linuxLaunchPath = path.join(sandbox, "opt", "alma", "alma");
+    await fs.mkdir(path.dirname(linuxLaunchPath), { recursive: true });
+    const customLinuxAlma = {
+      ...almaDef,
+      launchPaths: {
+        ...almaDef.launchPaths,
+        linux: [linuxLaunchPath],
+      },
+    };
+    const diskInspect = {
+      pathExists: async (candidate: string) => {
+        try {
+          await fs.access(candidate);
+          return true;
+        } catch {
+          return false;
+        }
+      },
+      customPathExistsInjected: false,
+    };
+    const emptyProbe = {
+      parseBinaryPlist: async () => null,
+      resolveExecutable: async () => null,
+    };
+    const absentRoot = path.join(fakeHome, ".config", "alma");
+
+    // 1. 0644 空文件 -> not-installed
+    await fs.writeFile(linuxLaunchPath, "", { mode: 0o644 });
+    await fs.chmod(linuxLaunchPath, 0o644);
+    expect(
+      await detectAlmaInstallState(
+        customLinuxAlma,
+        absentRoot,
+        "linux",
+        "linux",
+        diskInspect,
+        emptyProbe,
+      ),
+    ).toBe("not-installed");
+
+    // 2. 0644 非空但不可执行文件 -> not-installed
+    await fs.writeFile(linuxLaunchPath, "#!/bin/sh\necho alma\n", {
+      mode: 0o644,
+    });
+    await fs.chmod(linuxLaunchPath, 0o644);
+    expect(
+      await detectAlmaInstallState(
+        customLinuxAlma,
+        absentRoot,
+        "linux",
+        "linux",
+        diskInspect,
+        emptyProbe,
+      ),
+    ).toBe("not-installed");
+
+    // 3. 0755 零字节空文件 -> not-installed
+    await fs.writeFile(linuxLaunchPath, "", { mode: 0o755 });
+    await fs.chmod(linuxLaunchPath, 0o755);
+    expect(
+      await detectAlmaInstallState(
+        customLinuxAlma,
+        absentRoot,
+        "linux",
+        "linux",
+        diskInspect,
+        emptyProbe,
+      ),
+    ).toBe("not-installed");
+
+    // 4. 指向合法可执行文件的软链 -> not-installed
+    const realBinary = path.join(sandbox, "real-alma-bin");
+    await fs.writeFile(realBinary, "#!/bin/sh\necho alma\n", { mode: 0o755 });
+    await fs.chmod(realBinary, 0o755);
+    await fs.rm(linuxLaunchPath);
+    await fs.symlink(realBinary, linuxLaunchPath);
+    expect(
+      await detectAlmaInstallState(
+        customLinuxAlma,
+        absentRoot,
+        "linux",
+        "linux",
+        diskInspect,
+        emptyProbe,
+      ),
+    ).toBe("not-installed");
+    await fs.rm(linuxLaunchPath);
+
+    // 5. 真实非软链非空 0755 可执行文件 -> installed
+    await fs.writeFile(linuxLaunchPath, "#!/bin/sh\necho alma\n", {
+      mode: 0o755,
+    });
+    await fs.chmod(linuxLaunchPath, 0o755);
+    expect(
+      await detectAlmaInstallState(
+        customLinuxAlma,
+        absentRoot,
+        "linux",
+        "linux",
+        diskInspect,
+        emptyProbe,
+      ),
+    ).toBe("installed");
   });
 });

@@ -8,12 +8,16 @@ import { hasUnsafeEnvironmentRootSymlink } from "./platform-paths";
 const ALMA_PLATFORM_ID = "alma";
 const LF_LINE_ENDING = "\n";
 const CRLF_LINE_ENDING = "\r\n";
+const CR_CHAR = "\r";
 const UTF8_BOM = "\uFEFF";
 const PRIVATE_FILE_MODE = 0o600;
+const PERMISSION_BITS_MASK = 0o777;
 const STRICT_UTF8_DECODER = new TextDecoder("utf-8", {
   fatal: true,
   ignoreBOM: true,
 });
+
+const almaProfileWriteLocks = new Map<string, Promise<void>>();
 
 /** PromptHub 在 Alma `USER.md` 末尾维护的受管规则开始标记。 */
 export const ALMA_MANAGED_RULE_BLOCK_START =
@@ -31,12 +35,31 @@ export interface AlmaProfileRuleReadResult {
   hasManagedBlock: boolean;
 }
 
+/** Alma `USER.md` 写入控制选项（用于并发冲突测试注入同步点）。 */
+export interface AlmaProfileWriteOptions {
+  onBeforeCommit?: () => Promise<void> | void;
+}
+
 interface ParsedManagedBlockSpan {
   kind: "none" | "valid" | "invalid";
   startOffset: number;
   endOffset: number;
   managedContent: string;
+  markerLineEnding: string | null;
 }
+
+type AlmaFileSnapshot =
+  | {
+      exists: false;
+    }
+  | {
+      exists: true;
+      sha256: string;
+      size: number;
+      ino: number;
+      mode: number;
+      rawText: string;
+    };
 
 /**
  * 判断错误对象是否为文件系统缺失错误（`ENOENT`）。
@@ -55,53 +78,14 @@ function isNotFoundError(error: unknown): boolean {
 }
 
 /**
- * 提取文本前导 UTF-8 BOM 与行尾风格（LF 或 CRLF），用于写回时保持用户原有 BOM 偏移与行尾风格。
+ * 计算原始字节缓冲区的 SHA-256 十六进制摘要，用于并发写入前检测磁盘内容漂移。
  *
- * @param value - 原始文本
- * @returns 是否含前导 BOM、剥离 BOM 后的 LF 正文与原始行尾
+ * @param bytes - 文件原始字节
+ * @returns SHA-256 十六进制字符串
  * @throws {never} 本函数不主动抛出异常
  */
-function extractBomAndNormalizeLf(value: string): {
-  hasBom: boolean;
-  normalized: string;
-  lineEnding: string;
-} {
-  let hasBom = false;
-  let withoutBom = value;
-  if (withoutBom.startsWith(UTF8_BOM)) {
-    hasBom = true;
-    withoutBom = withoutBom.slice(UTF8_BOM.length);
-  }
-  let lineEnding = LF_LINE_ENDING;
-  if (withoutBom.includes(CRLF_LINE_ENDING)) {
-    lineEnding = CRLF_LINE_ENDING;
-  }
-  const normalized = withoutBom.replace(/\r\n/gu, LF_LINE_ENDING);
-  return { hasBom, normalized, lineEnding };
-}
-
-/**
- * 将 LF 规范化文本还原为原始行尾与前导 BOM。
- *
- * @param normalizedText - 已规范化为 LF 且无 BOM 的文本
- * @param hasBom - 是否恢复前导 UTF-8 BOM
- * @param lineEnding - 目标行尾（LF 或 CRLF）
- * @returns 最终落盘文本
- * @throws {never} 本函数不主动抛出异常
- */
-function applyBomAndLineEnding(
-  normalizedText: string,
-  hasBom: boolean,
-  lineEnding: string,
-): string {
-  let formatted = normalizedText;
-  if (lineEnding === CRLF_LINE_ENDING) {
-    formatted = formatted.replace(/\n/gu, CRLF_LINE_ENDING);
-  }
-  if (hasBom) {
-    return `${UTF8_BOM}${formatted}`;
-  }
-  return formatted;
+function computeSha256Hex(bytes: Buffer): string {
+  return crypto.createHash("sha256").update(bytes).digest("hex");
 }
 
 /**
@@ -112,8 +96,12 @@ function applyBomAndLineEnding(
  * @throws {never} 本函数不主动抛出异常
  */
 export function normalizeAlmaManagedRuleBody(content: string): string {
-  const { normalized } = extractBomAndNormalizeLf(content);
-  return normalized.replace(/\n+$/u, "");
+  let withoutBom = content;
+  if (withoutBom.startsWith(UTF8_BOM)) {
+    withoutBom = withoutBom.slice(UTF8_BOM.length);
+  }
+  const normalizedLf = withoutBom.replace(/\r\n/gu, LF_LINE_ENDING);
+  return normalizedLf.replace(/\n+$/u, "");
 }
 
 /**
@@ -131,62 +119,218 @@ export function isAlmaProfileRuleTarget(meta: {
 }
 
 /**
- * 在 LF 规范化文本中定位唯一合法的 PromptHub 受管规则块边界；
- * 若开始/结束标记缺失任一侧、顺序颠倒、未独占整行或重复出现，一律 fail-closed 返回 `invalid`。
+ * 检测用于新建/更新 PromptHub 受管规则块的行尾风格（仅作用于受管块及紧邻的 1 个分隔换行，
+ * 绝不改写未触碰的用户 Profile 前缀或后缀的原始换行符）。
  *
- * @param normalized - 已规范化为 LF 的文件内容
- * @returns 受管块解析结果
+ * @param rawText - 磁盘原始文件内容
+ * @param markerLineEnding - 现有受管块标记行使用的行尾风格（如存在）
+ * @returns 受管块行尾风格（LF 或 CRLF）
  * @throws {never} 本函数不主动抛出异常
  */
-function locateManagedBlockSpan(normalized: string): ParsedManagedBlockSpan {
-  const startMatches: Array<{ start: number; afterLine: number }> = [];
-  const endMatches: Array<{ start: number; afterLine: number }> = [];
-  const lines = normalized.split(LF_LINE_ENDING);
+function detectManagedBlockLineEnding(
+  rawText: string,
+  markerLineEnding: string | null,
+): string {
+  if (
+    markerLineEnding === CRLF_LINE_ENDING ||
+    markerLineEnding === LF_LINE_ENDING
+  ) {
+    return markerLineEnding;
+  }
+  if (rawText.includes(CRLF_LINE_ENDING)) {
+    return CRLF_LINE_ENDING;
+  }
+  return LF_LINE_ENDING;
+}
+
+/**
+ * 使用指定行尾风格渲染 PromptHub 受管规则块。
+ *
+ * @param normalizedManaged - 已规范化为 LF 的受管规则正文
+ * @param lineEnding - 受管块行尾风格
+ * @returns 渲染后的受管规则块文本
+ * @throws {never} 本函数不主动抛出异常
+ */
+function renderManagedBlock(
+  normalizedManaged: string,
+  lineEnding: string,
+): string {
+  let formattedBody = normalizedManaged;
+  if (lineEnding === CRLF_LINE_ENDING) {
+    formattedBody = normalizedManaged.replace(/\n/gu, CRLF_LINE_ENDING);
+  }
+  return `${ALMA_MANAGED_RULE_BLOCK_START}${lineEnding}${formattedBody}${lineEnding}${ALMA_MANAGED_RULE_BLOCK_END}${lineEnding}`;
+}
+
+/**
+ * 精确剥离字符串末尾单个换行符（优先匹配 CRLF，再匹配 LF），绝不触碰更早的字节。
+ *
+ * @param value - 原始字符串
+ * @returns 剥离单个末尾换行后的字符串
+ * @throws {never} 本函数不主动抛出异常
+ */
+function stripOneTrailingLineBreak(value: string): string {
+  if (value.endsWith(CRLF_LINE_ENDING)) {
+    return value.slice(0, value.length - CRLF_LINE_ENDING.length);
+  }
+  if (value.endsWith(LF_LINE_ENDING)) {
+    return value.slice(0, value.length - LF_LINE_ENDING.length);
+  }
+  return value;
+}
+
+/**
+ * 判断字符串末尾是否连续存在两个换行符（兼容 LF/CRLF 任意混合）。
+ *
+ * @param value - 原始字符串
+ * @returns 末尾至少有两个连续换行时返回 `true`
+ * @throws {never} 本函数不主动抛出异常
+ */
+function hasTwoTrailingLineBreaks(value: string): boolean {
+  const afterFirst = stripOneTrailingLineBreak(value);
+  if (afterFirst.length === value.length) {
+    return false;
+  }
+  const afterSecond = stripOneTrailingLineBreak(afterFirst);
+  return afterSecond.length < afterFirst.length;
+}
+
+/**
+ * 直接在原始字符串切片上定位唯一合法的 PromptHub 受管规则块边界，
+ * 不对全文做换行或 BOM 改写，从而完整保留混合 LF/CRLF 与前导 UTF-8 BOM 的精确偏移；
+ * 若开始/结束标记缺失任一侧、顺序颠倒、未独占整行或重复出现，一律 fail-closed 返回 `invalid`。
+ *
+ * @param rawText - 原始文件内容（未做换行标准化，可含前导 UTF-8 BOM）
+ * @returns 受管块在原始字符串中的精确偏移与解析结果
+ * @throws {never} 本函数不主动抛出异常
+ */
+function locateManagedBlockSpan(rawText: string): ParsedManagedBlockSpan {
+  const startMatches: Array<{
+    start: number;
+    afterLine: number;
+    lineBreak: string;
+  }> = [];
+  const endMatches: Array<{
+    start: number;
+    afterLine: number;
+    lineBreak: string;
+  }> = [];
+
   let cursor = 0;
+  let lineIndex = 0;
+  const totalLength = rawText.length;
 
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index];
-    const lineEnd = cursor + line.length;
-    let afterLine = lineEnd;
-    if (index < lines.length - 1) {
-      afterLine = lineEnd + LF_LINE_ENDING.length;
+  while (cursor <= totalLength) {
+    if (cursor === totalLength && lineIndex > 0) {
+      break;
     }
 
-    if (line === ALMA_MANAGED_RULE_BLOCK_START) {
-      startMatches.push({ start: cursor, afterLine });
-    } else if (line.includes(ALMA_MANAGED_RULE_BLOCK_START)) {
-      return { kind: "invalid", startOffset: -1, endOffset: -1, managedContent: "" };
+    const lfIndex = rawText.indexOf(LF_LINE_ENDING, cursor);
+    let contentEnd: number;
+    let afterLine: number;
+    let lineBreak: string;
+
+    if (lfIndex === -1) {
+      contentEnd = totalLength;
+      afterLine = totalLength;
+      lineBreak = "";
+    } else if (lfIndex > cursor && rawText[lfIndex - 1] === CR_CHAR) {
+      contentEnd = lfIndex - 1;
+      afterLine = lfIndex + LF_LINE_ENDING.length;
+      lineBreak = CRLF_LINE_ENDING;
+    } else {
+      contentEnd = lfIndex;
+      afterLine = lfIndex + LF_LINE_ENDING.length;
+      lineBreak = LF_LINE_ENDING;
     }
 
-    if (line === ALMA_MANAGED_RULE_BLOCK_END) {
-      endMatches.push({ start: cursor, afterLine });
-    } else if (line.includes(ALMA_MANAGED_RULE_BLOCK_END)) {
-      return { kind: "invalid", startOffset: -1, endOffset: -1, managedContent: "" };
+    let markerLineStart = cursor;
+    let comparableLine = rawText.slice(cursor, contentEnd);
+    if (lineIndex === 0 && comparableLine.startsWith(UTF8_BOM)) {
+      markerLineStart = cursor + UTF8_BOM.length;
+      comparableLine = comparableLine.slice(UTF8_BOM.length);
     }
 
+    if (comparableLine === ALMA_MANAGED_RULE_BLOCK_START) {
+      startMatches.push({ start: markerLineStart, afterLine, lineBreak });
+    } else if (comparableLine.includes(ALMA_MANAGED_RULE_BLOCK_START)) {
+      return {
+        kind: "invalid",
+        startOffset: -1,
+        endOffset: -1,
+        managedContent: "",
+        markerLineEnding: null,
+      };
+    }
+
+    if (comparableLine === ALMA_MANAGED_RULE_BLOCK_END) {
+      endMatches.push({ start: markerLineStart, afterLine, lineBreak });
+    } else if (comparableLine.includes(ALMA_MANAGED_RULE_BLOCK_END)) {
+      return {
+        kind: "invalid",
+        startOffset: -1,
+        endOffset: -1,
+        managedContent: "",
+        markerLineEnding: null,
+      };
+    }
+
+    lineIndex += 1;
+    if (lfIndex === -1) {
+      break;
+    }
     cursor = afterLine;
   }
 
   if (startMatches.length === 0 && endMatches.length === 0) {
-    return { kind: "none", startOffset: -1, endOffset: -1, managedContent: "" };
+    return {
+      kind: "none",
+      startOffset: -1,
+      endOffset: -1,
+      managedContent: "",
+      markerLineEnding: null,
+    };
   }
   if (startMatches.length !== 1 || endMatches.length !== 1) {
-    return { kind: "invalid", startOffset: -1, endOffset: -1, managedContent: "" };
+    return {
+      kind: "invalid",
+      startOffset: -1,
+      endOffset: -1,
+      managedContent: "",
+      markerLineEnding: null,
+    };
   }
 
   const startMarker = startMatches[0];
   const endMarker = endMatches[0];
   if (startMarker.afterLine > endMarker.start) {
-    return { kind: "invalid", startOffset: -1, endOffset: -1, managedContent: "" };
+    return {
+      kind: "invalid",
+      startOffset: -1,
+      endOffset: -1,
+      managedContent: "",
+      markerLineEnding: null,
+    };
   }
 
-  const rawInner = normalized.slice(startMarker.afterLine, endMarker.start);
-  const managedContent = rawInner.replace(/\n$/u, "");
+  const rawInner = rawText.slice(startMarker.afterLine, endMarker.start);
+  const managedContent = rawInner
+    .replace(/\r\n/gu, LF_LINE_ENDING)
+    .replace(/\n$/u, "");
+  let markerLineEnding: string | null = null;
+  if (
+    startMarker.lineBreak === CRLF_LINE_ENDING ||
+    startMarker.lineBreak === LF_LINE_ENDING
+  ) {
+    markerLineEnding = startMarker.lineBreak;
+  }
+
   return {
     kind: "valid",
     startOffset: startMarker.start,
     endOffset: endMarker.afterLine,
     managedContent,
+    markerLineEnding,
   };
 }
 
@@ -302,8 +446,7 @@ export function readAlmaProfileRuleTarget(
     };
   }
 
-  const { normalized } = extractBomAndNormalizeLf(rawText);
-  const span = locateManagedBlockSpan(normalized);
+  const span = locateManagedBlockSpan(rawText);
   if (span.kind === "invalid") {
     return {
       exists: true,
@@ -354,9 +497,10 @@ export function areAlmaProfileContentsSynced(
 
 /**
  * 将 PromptHub 托管正文无损合入 Alma `USER.md`：
- * - 文件顶部 YAML frontmatter 与用户自写 Profile 段落保持逐字节不动；
- * - 已有受管块时仅原地替换块内文本；若托管正文清空则干净移除受管块并还原用户原文件；
- * - 无受管块且托管正文非空时，在原文件末尾追加受管块（保留原 BOM 与行尾风格）。
+ * - 严格在原始字符串切片上操作，绝不改写未触碰的用户 Profile 前缀/后缀的 BOM 与任意混合 LF/CRLF 换行；
+ * - 已有受管块时仅原地替换受管块；托管正文清空时精确剥离受管块与紧邻的单个分隔换行，
+ *   确保「带 BOM + 混合 LF/CRLF」与「无尾换行」等原文件在写入并清空后逐字节一致；
+ * - 无受管块且托管正文非空时，在非空原文件末尾前插 1 个受管块 EOL 并追加受管块。
  *
  * @param existingRawContent - 磁盘现有 `USER.md` 原文（不存在时传 `null`）
  * @param managedContent - PromptHub 托管规则正文
@@ -378,125 +522,250 @@ export function mergeAlmaProfileRuleContent(
   }
 
   const hasManagedText = normalizedManaged.trim().length > 0;
-  const renderedBlock = `${ALMA_MANAGED_RULE_BLOCK_START}\n${normalizedManaged}\n${ALMA_MANAGED_RULE_BLOCK_END}\n`;
 
   if (existingRawContent === null) {
     if (!hasManagedText) {
       return "";
     }
-    return renderedBlock;
+    return renderManagedBlock(normalizedManaged, LF_LINE_ENDING);
   }
 
-  const { hasBom, normalized, lineEnding } =
-    extractBomAndNormalizeLf(existingRawContent);
-  const span = locateManagedBlockSpan(normalized);
+  const span = locateManagedBlockSpan(existingRawContent);
   if (span.kind === "invalid") {
     throw new Error(
       "Alma USER.md contains malformed PromptHub managed block markers; refusing to modify file",
     );
   }
 
+  const blockLineEnding = detectManagedBlockLineEnding(
+    existingRawContent,
+    span.markerLineEnding,
+  );
+
   if (span.kind === "valid") {
-    const before = normalized.slice(0, span.startOffset);
-    const after = normalized.slice(span.endOffset);
+    const before = existingRawContent.slice(0, span.startOffset);
+    const after = existingRawContent.slice(span.endOffset);
     if (!hasManagedText) {
       let cleanedBefore = before;
-      if (after.length === 0 && cleanedBefore.endsWith("\n\n")) {
-        cleanedBefore = cleanedBefore.slice(0, -1);
+      if (after.length === 0) {
+        cleanedBefore = stripOneTrailingLineBreak(before);
+      } else if (hasTwoTrailingLineBreaks(before)) {
+        cleanedBefore = stripOneTrailingLineBreak(before);
       }
-      const restored = `${cleanedBefore}${after}`;
-      return applyBomAndLineEnding(restored, hasBom, lineEnding);
+      return `${cleanedBefore}${after}`;
     }
-    const nextNormalized = `${before}${renderedBlock}${after}`;
-    return applyBomAndLineEnding(nextNormalized, hasBom, lineEnding);
+    const renderedBlock = renderManagedBlock(
+      normalizedManaged,
+      blockLineEnding,
+    );
+    return `${before}${renderedBlock}${after}`;
   }
 
   if (!hasManagedText) {
     return existingRawContent;
   }
 
-  if (normalized.length === 0) {
-    return applyBomAndLineEnding(renderedBlock, hasBom, lineEnding);
+  const renderedBlock = renderManagedBlock(normalizedManaged, blockLineEnding);
+  if (existingRawContent.length === 0 || existingRawContent === UTF8_BOM) {
+    return `${existingRawContent}${renderedBlock}`;
   }
 
-  let prefix = normalized;
-  if (!prefix.endsWith(LF_LINE_ENDING)) {
-    prefix = `${prefix}${LF_LINE_ENDING}`;
+  return `${existingRawContent}${blockLineEnding}${renderedBlock}`;
+}
+
+/**
+ * 同步采集 Alma `USER.md` 的读取前快照（存在性、权限位、inode、长度、SHA-256 与严格 UTF-8 原文），
+ * 用于提交前 TOCTOU 并发漂移校验。
+ *
+ * @param resolvedPath - 目标 `USER.md` 绝对路径
+ * @returns 文件只读快照
+ * @throws {Error} 遇软链、只读文件或非法 UTF-8 字节时抛出 fail-closed 异常
+ */
+function captureAlmaFileSnapshot(resolvedPath: string): AlmaFileSnapshot {
+  const exists = assertAlmaProfilePathNotSymlink(resolvedPath);
+  if (!exists) {
+    return { exists: false };
   }
-  const combined = `${prefix}${LF_LINE_ENDING}${renderedBlock}`;
-  return applyBomAndLineEnding(combined, hasBom, lineEnding);
+  const stat = fs.lstatSync(resolvedPath);
+  const mode = stat.mode & PERMISSION_BITS_MASK;
+  try {
+    fs.accessSync(resolvedPath, fs.constants.W_OK);
+  } catch {
+    throw new Error(
+      `Refusing to overwrite read-only Alma USER.md: ${resolvedPath}`,
+    );
+  }
+  let rawBytes: Buffer;
+  let rawText: string;
+  try {
+    rawBytes = fs.readFileSync(resolvedPath);
+    rawText = STRICT_UTF8_DECODER.decode(rawBytes);
+  } catch {
+    throw new Error(
+      `Alma USER.md contains invalid UTF-8 bytes or cannot be read: ${resolvedPath}`,
+    );
+  }
+  return {
+    exists: true,
+    sha256: computeSha256Hex(rawBytes),
+    size: stat.size,
+    ino: stat.ino,
+    mode,
+    rawText,
+  };
+}
+
+/**
+ * 在同步原子替换前校验磁盘上的 Alma `USER.md` 未发生并发修改（存在性、inode、字节长度与 SHA-256 一致），
+ * 若发生外部并发改写则 fail-closed 拒写，绝不静默覆写用户新改动的 Profile。
+ *
+ * @param resolvedPath - 目标 `USER.md` 绝对路径
+ * @param expected - 写入前采集的基线快照
+ * @returns 校验通过时正常返回
+ * @throws {Error} 检测到并发修改、权限收紧或软链替换时抛出异常
+ */
+function assertAlmaFileSnapshotUnchanged(
+  resolvedPath: string,
+  expected: AlmaFileSnapshot,
+): void {
+  const currentExists = assertAlmaProfilePathNotSymlink(resolvedPath);
+  if (!expected.exists) {
+    if (currentExists) {
+      throw new Error(
+        `Alma USER.md was modified concurrently during save; refusing to overwrite newer content: ${resolvedPath}`,
+      );
+    }
+    return;
+  }
+  if (!currentExists) {
+    throw new Error(
+      `Alma USER.md was modified concurrently during save; refusing to overwrite newer content: ${resolvedPath}`,
+    );
+  }
+  try {
+    fs.accessSync(resolvedPath, fs.constants.W_OK);
+  } catch {
+    throw new Error(
+      `Refusing to overwrite read-only Alma USER.md: ${resolvedPath}`,
+    );
+  }
+  const currentStat = fs.lstatSync(resolvedPath);
+  if (
+    currentStat.ino !== expected.ino ||
+    currentStat.size !== expected.size
+  ) {
+    throw new Error(
+      `Alma USER.md was modified concurrently during save; refusing to overwrite newer content: ${resolvedPath}`,
+    );
+  }
+  const currentBytes = fs.readFileSync(resolvedPath);
+  if (computeSha256Hex(currentBytes) !== expected.sha256) {
+    throw new Error(
+      `Alma USER.md was modified concurrently during save; refusing to overwrite newer content: ${resolvedPath}`,
+    );
+  }
+}
+
+/**
+ * 按目标路径串行化进程内对 Alma `USER.md` 的异步写入，防止同进程并发保存相互竞态。
+ *
+ * @param lockKey - 规范化后的目标文件绝对路径
+ * @param task - 需在互斥锁内执行的异步写入函数
+ * @returns 任务返回值
+ * @throws {Error} 透传任务内部抛出的异常
+ */
+async function withAlmaProfileWriteLock<T>(
+  lockKey: string,
+  task: () => Promise<T>,
+): Promise<T> {
+  const previous = almaProfileWriteLocks.get(lockKey);
+  let releaseCurrent: (() => void) | undefined;
+  const current = new Promise<void>((resolve) => {
+    releaseCurrent = resolve;
+  });
+  let chained: Promise<void>;
+  if (previous) {
+    chained = previous.then(() => current);
+  } else {
+    chained = current;
+  }
+  almaProfileWriteLocks.set(lockKey, chained);
+
+  if (previous) {
+    await previous;
+  }
+  try {
+    return await task();
+  } finally {
+    if (releaseCurrent) {
+      releaseCurrent();
+    }
+    if (almaProfileWriteLocks.get(lockKey) === chained) {
+      almaProfileWriteLocks.delete(lockKey);
+    }
+  }
 }
 
 /**
  * 受保护地原子写入 Alma `USER.md`：
- * 1. 写入前后严格校验目标与全部祖先目录无符号链接；
- * 2. 若目标文件已存在，校验其可写权限（拒绝绕过 `0444` 只读位）、严格 UTF-8 与受管块完整性；
- * 3. 无损保留文件头部 YAML frontmatter 与用户 Profile 段落，仅更新受管块并通过临时文件原子替换。
+ * 1. 通过同路径互斥锁串行化进程内并发写入；
+ * 2. 写入前采集严格 UTF-8 原文、权限位、inode 与 SHA-256 指纹，拒绝软链、只读 `0444` 与残缺标记；
+ * 3. 在同步临界区内（校验与 `renameSync` 之间零 `await` 间隙）复验软链与 SHA-256 快照未漂移，
+ *    遇外部并发改写 fail-closed 拒写并清理临时文件，绝不静默丢弃用户新修改的 Profile。
  *
  * @param targetPath - `USER.md` 目标绝对路径
  * @param managedContent - PromptHub 托管正文
+ * @param options - 可选写入钩子（供并发测试注入确定性改写点）
  * @returns 写入完成 Promise
- * @throws {Error} 遇软链、只读文件、非法 UTF-8、残缺标记或落盘失败时抛出异常
+ * @throws {Error} 遇软链、只读文件、非法 UTF-8、残缺标记、并发修改或落盘失败时抛出异常
  */
 export async function writeAlmaProfileRuleTarget(
   targetPath: string,
   managedContent: string,
+  options?: AlmaProfileWriteOptions,
 ): Promise<void> {
-  const exists = assertAlmaProfilePathNotSymlink(targetPath);
-  let existingRaw: string | null = null;
-  let existingMode: number | null = null;
+  const resolvedPath = path.resolve(targetPath);
+  await withAlmaProfileWriteLock(resolvedPath, async () => {
+    const snapshot = captureAlmaFileSnapshot(resolvedPath);
+    let existingRaw: string | null = null;
+    let writeMode = PRIVATE_FILE_MODE;
+    if (snapshot.exists) {
+      existingRaw = snapshot.rawText;
+      writeMode = snapshot.mode;
+    }
 
-  if (exists) {
-    const stat = fs.lstatSync(targetPath);
-    existingMode = stat.mode & 0o777;
+    const finalContent = mergeAlmaProfileRuleContent(
+      existingRaw,
+      managedContent,
+    );
+
+    await fsp.mkdir(path.dirname(resolvedPath), { recursive: true });
+    assertAlmaProfilePathNotSymlink(resolvedPath);
+
+    const tempPath = `${resolvedPath}.${process.pid}.${crypto.randomUUID()}.tmp`;
     try {
-      fs.accessSync(targetPath, fs.constants.W_OK);
-    } catch {
-      throw new Error(
-        `Refusing to overwrite read-only Alma USER.md: ${targetPath}`,
-      );
+      await fsp.writeFile(tempPath, finalContent, {
+        encoding: "utf8",
+        flag: "wx",
+        mode: writeMode,
+      });
+      if (options?.onBeforeCommit) {
+        await options.onBeforeCommit();
+      }
+      assertAlmaFileSnapshotUnchanged(resolvedPath, snapshot);
+      fs.renameSync(tempPath, resolvedPath);
+      if (snapshot.exists) {
+        fs.chmodSync(resolvedPath, snapshot.mode);
+      }
+    } catch (error) {
+      try {
+        await fsp.unlink(tempPath);
+      } catch {
+        // Ignore cleanup error when temporary file was already removed.
+      }
+      throw error;
     }
-    let rawBytes: Buffer;
-    try {
-      rawBytes = fs.readFileSync(targetPath);
-      existingRaw = STRICT_UTF8_DECODER.decode(rawBytes);
-    } catch {
-      throw new Error(
-        `Alma USER.md contains invalid UTF-8 bytes or cannot be read: ${targetPath}`,
-      );
-    }
-  }
-
-  const finalContent = mergeAlmaProfileRuleContent(existingRaw, managedContent);
-
-  await fsp.mkdir(path.dirname(targetPath), { recursive: true });
-  assertAlmaProfilePathNotSymlink(targetPath);
-
-  let writeMode = PRIVATE_FILE_MODE;
-  if (existingMode !== null) {
-    writeMode = existingMode;
-  }
-
-  const tempPath = `${targetPath}.${process.pid}.${crypto.randomUUID()}.tmp`;
-  try {
-    await fsp.writeFile(tempPath, finalContent, {
-      encoding: "utf8",
-      flag: "wx",
-      mode: writeMode,
-    });
-    assertAlmaProfilePathNotSymlink(targetPath);
-    await fsp.rename(tempPath, targetPath);
-    if (existingMode !== null) {
-      await fsp.chmod(targetPath, existingMode);
-    }
-  } catch (error) {
-    try {
-      await fsp.unlink(tempPath);
-    } catch {
-      // Ignore cleanup error when temporary file was already removed.
-    }
-    throw error;
-  }
+  });
 }
 
 /**
@@ -506,12 +775,14 @@ export async function writeAlmaProfileRuleTarget(
  *
  * @param targetPath - `USER.md` 目标绝对路径
  * @param managedContent - PromptHub 托管正文
+ * @param options - 可选写入钩子
  * @returns 部署完成 Promise
- * @throws {Error} 遇软链、只读文件、非法 UTF-8 或残缺标记时抛出异常
+ * @throws {Error} 遇软链、只读文件、非法 UTF-8、残缺标记或并发修改时抛出异常
  */
 export async function deployAlmaProfileRuleTarget(
   targetPath: string,
   managedContent: string,
+  options?: AlmaProfileWriteOptions,
 ): Promise<void> {
-  await writeAlmaProfileRuleTarget(targetPath, managedContent);
+  await writeAlmaProfileRuleTarget(targetPath, managedContent, options);
 }

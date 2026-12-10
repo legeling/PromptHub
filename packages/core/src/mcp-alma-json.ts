@@ -15,6 +15,7 @@ import {
 const ALMA_MCP_ROOT_KEY = "mcpServers";
 const ALMA_TRANSPORT_SSE = "sse";
 const ALMA_OWNED_KEYS = [
+  "type",
   "transport",
   "url",
   "headers",
@@ -251,8 +252,9 @@ export function readAllAlmaMcpEntries(
 
 /**
  * 读取 Alma `mcp.json` 中指定服务的受管传输字段投影，供同步基线摘要比对；
- * 仅提取 `fmtAlma` 受管键（`transport`/`url`/`headers`/`command`/`args`/`env`），
- * 忽略 `disabled`/`timeout`/`oauth` 等非受管用户扩展键，与 `toAlmaMcpEntryObject` 保持对称。
+ * 仅提取 `fmtAlma` 受管传输键（`type`/`transport`/`url`/`headers`/`command`/`args`/`env`），
+ * 忽略 `disabled`/`timeout`/`oauth` 等非受管用户扩展键，与 `toAlmaMcpEntryObject` 保持对称，
+ * 同时确保外部篡改或残留的旧 `type` 字段能被 `sync-check` 及时检出并在覆盖时清理。
  *
  * @param content - `mcp.json` 文本
  * @param serverName - 服务名

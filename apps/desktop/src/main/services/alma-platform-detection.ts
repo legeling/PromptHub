@@ -1,3 +1,4 @@
+import { constants as fsConstants } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -17,6 +18,8 @@ export const ALMA_PLATFORM_ID = "alma";
 
 const ALMA_CONFIG_FILES = ["mcp.json", "USER.md"] as const;
 const ALMA_DATA_DB_FILE = "chat_threads.db";
+const ALMA_MAC_INFO_PLIST_RELATIVE = path.join("Contents", "Info.plist");
+const POSIX_EXECUTABLE_MODE_MASK = 0o111;
 const ALMA_MAC_DATA_RELATIVE = path.join("Library", "Application Support", "alma");
 const ALMA_LINUX_DEFAULT_DATA_RELATIVE = path.join(".local", "share", "alma");
 const ALMA_LINUX_DEFAULT_CONFIG_RELATIVE = path.join(".config", "alma");
@@ -63,6 +66,84 @@ async function isSubstantiveRegularFile(
   try {
     const stat = await fs.lstat(resolved);
     return !stat.isSymbolicLink() && stat.isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 核验 macOS `.app` 应用包路径在真实文件系统上为非符号链接目录，且其 `Contents/Info.plist`
+ * 同样为非符号链接常规文件，防止软链伪造 `.app` 触发 `installed` 误报。
+ *
+ * @param appPath - macOS `.app` 路径
+ * @param inspectOpts - 路径探测依赖
+ * @returns 满足真实 `.app` 目录证据时返回 `true`
+ * @throws {never} 本函数不主动抛出异常
+ */
+async function isSubstantiveMacAppBundle(
+  appPath: string,
+  inspectOpts: AlmaDetectInspectOptions,
+): Promise<boolean> {
+  if (inspectOpts.customPathExistsInjected) {
+    return true;
+  }
+  const resolved = path.resolve(appPath);
+  if (hasUnsafeEnvironmentRootSymlink(resolved)) {
+    return false;
+  }
+  try {
+    const appStat = await fs.lstat(resolved);
+    if (appStat.isSymbolicLink() || !appStat.isDirectory()) {
+      return false;
+    }
+    const plistPath = path.join(resolved, ALMA_MAC_INFO_PLIST_RELATIVE);
+    if (hasUnsafeEnvironmentRootSymlink(plistPath)) {
+      return false;
+    }
+    const plistStat = await fs.lstat(plistPath);
+    return !plistStat.isSymbolicLink() && plistStat.isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 核验启动路径指向的二进制文件为非符号链接、非空常规文件；
+ * 在 Linux/macOS 上同时校验文件具备可执行权限位与 `X_OK` 访问权限，防止 `0644` 不可执行空文件误判为 `installed`。
+ *
+ * @param candidatePath - 启动可执行文件绝对路径
+ * @param activePlatform - 目标操作系统平台
+ * @param inspectOpts - 路径探测依赖
+ * @returns 满足实质可执行文件证据时返回 `true`
+ * @throws {never} 本函数不主动抛出异常
+ */
+async function isSubstantiveExecutableFile(
+  candidatePath: string,
+  activePlatform: NodeJS.Platform,
+  inspectOpts: AlmaDetectInspectOptions,
+): Promise<boolean> {
+  if (inspectOpts.customPathExistsInjected) {
+    return inspectOpts.pathExists(candidatePath);
+  }
+  const resolved = path.resolve(candidatePath);
+  if (hasUnsafeEnvironmentRootSymlink(resolved)) {
+    return false;
+  }
+  if (!(await inspectOpts.pathExists(resolved))) {
+    return false;
+  }
+  try {
+    const stat = await fs.lstat(resolved);
+    if (stat.isSymbolicLink() || !stat.isFile() || stat.size === 0) {
+      return false;
+    }
+    if (activePlatform !== "win32") {
+      if ((stat.mode & POSIX_EXECUTABLE_MODE_MASK) === 0) {
+        return false;
+      }
+      await fs.access(resolved, fsConstants.X_OK);
+    }
+    return true;
   } catch {
     return false;
   }
@@ -147,6 +228,9 @@ export async function detectAlmaInstallState(
       candidate.replace(/^~(?=$|[\\/])/, homeDir),
     );
     for (const appPath of appPaths) {
+      if (!(await isSubstantiveMacAppBundle(appPath, inspectOpts))) {
+        continue;
+      }
       const bundleId = await readMacBundleIdentifier(
         appPath,
         inspectOpts.pathExists,
@@ -169,7 +253,13 @@ export async function detectAlmaInstallState(
         .replace(/^~(?=$|[\\/])/, homeDir)
         .replace(/%LOCALAPPDATA%/gi, localAppData)
         .replace(/%USERPROFILE%/gi, homeDir);
-      if (await isSubstantiveRegularFile(expanded, inspectOpts)) {
+      if (
+        await isSubstantiveExecutableFile(
+          expanded,
+          activePlatform,
+          inspectOpts,
+        )
+      ) {
         return "installed";
       }
     }

@@ -2,7 +2,9 @@ import path from "path";
 import { redactMcpServerConfig } from "@prompthub/shared/utils/mcp-config";
 import { handleMcpVersionCommand } from "./mcp-version-command";
 
-import { CoreMcpLibraryService } from "../mcp-library";
+import type { McpTargetKind } from "@prompthub/shared/types/mcp";
+
+import { CoreMcpLibraryService, getMcpTargetPresets } from "../mcp-library";
 import {
   CliError,
   EXIT_CODES,
@@ -156,7 +158,18 @@ export async function handleMcpCommand(
   if (action === "import") {
     const filePath = requirePositional(args, 1, "mcp config file");
     ensureNoUnknownOptions(args.slice(2));
-    const result = service.importFromFile(path.resolve(filePath));
+    const resolvedFilePath = path.resolve(filePath);
+    const matchedPreset = getMcpTargetPresets(
+      undefined,
+      undefined,
+      undefined,
+      readAgentManagementSettings(database).builtinAgentOverrides,
+    ).find((preset) => path.resolve(preset.path) === resolvedFilePath);
+    let importTarget: McpTargetKind | undefined;
+    if (matchedPreset && matchedPreset.target === "alma") {
+      importTarget = "alma";
+    }
+    const result = service.importFromFile(resolvedFilePath, importTarget);
     emitSuccess(context, { ...result, imported: result.imported.map(redactMcpServerConfig) });
     return;
   }
