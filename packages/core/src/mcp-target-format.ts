@@ -15,6 +15,16 @@ import {
   removeMcpServersFromJson,
 } from "@prompthub/shared/utils/mcp-config";
 import {
+  buildDevinMcpPreview,
+  isDevinMcpTarget,
+  listMcpServerNamesInDevinJson,
+  mergeDevinMcpJson,
+  readDevinMcpEntryObject,
+  redactDevinMcpJsonContent,
+  removeDevinMcpJsonServers,
+  toDevinMcpEntryObject,
+} from "./mcp-devin-json";
+import {
   buildDshMcpPreview,
   isDshMcpTarget,
   listMcpServerNamesInDshYaml,
@@ -158,6 +168,9 @@ export function listTargetMcpServerNames(
   if (isGooseMcpTarget(target)) {
     return listMcpServerNamesInGooseYaml(existingContent);
   }
+  if (isDevinMcpTarget(target)) {
+    return listMcpServerNamesInDevinJson(existingContent);
+  }
   if (isTraeMcpTarget(target)) {
     return listMcpServerNamesInTraeJsonc(existingContent);
   }
@@ -197,6 +210,9 @@ export function getTargetMcpEntryObject(
   if (isGooseMcpTarget(target)) {
     return toGooseMcpEntryObject(server, false, false);
   }
+  if (isDevinMcpTarget(target)) {
+    return toDevinMcpEntryObject(server, false);
+  }
   if (isTraeMcpTarget(target)) {
     return toTraeMcpEntryObject(server, false);
   }
@@ -229,6 +245,9 @@ export function readYamlTargetMcpEntryObject(
   if (isGooseMcpTarget(target)) {
     return readGooseMcpEntryObject(content, serverName);
   }
+  if (isDevinMcpTarget(target)) {
+    return readDevinMcpEntryObject(content, serverName);
+  }
   if (isTraeMcpTarget(target)) {
     return readTraeMcpEntryObject(content, serverName);
   }
@@ -258,6 +277,9 @@ export function buildTargetMcpPreview(
   }
   if (isGooseMcpTarget(target)) {
     return buildGooseMcpPreview(servers);
+  }
+  if (isDevinMcpTarget(target)) {
+    return buildDevinMcpPreview(servers);
   }
   if (isTraeMcpTarget(target)) {
     return buildTraeMcpPreview(servers);
@@ -293,6 +315,13 @@ export function mergeTargetMcpContent(
   }
   if (isGooseMcpTarget(target)) {
     return mergeGooseMcpYaml(
+      existingContent,
+      servers,
+      restoredExtraFieldsByServerName,
+    );
+  }
+  if (isDevinMcpTarget(target)) {
+    return mergeDevinMcpJson(
       existingContent,
       servers,
       restoredExtraFieldsByServerName,
@@ -355,6 +384,9 @@ export function removeTargetMcpServers(
   if (isGooseMcpTarget(target)) {
     return removeGooseMcpYamlServers(existingContent, serverNames);
   }
+  if (isDevinMcpTarget(target)) {
+    return removeDevinMcpJsonServers(existingContent, serverNames);
+  }
   if (isTraeMcpTarget(target)) {
     return removeTraeMcpJsoncServers(existingContent, serverNames);
   }
@@ -399,6 +431,9 @@ export function redactTargetMcpContent(
   }
   if (isGooseMcpTarget(target)) {
     return redactGooseMcpYamlContent(content);
+  }
+  if (isDevinMcpTarget(target)) {
+    return redactDevinMcpJsonContent(content);
   }
   if (isTraeMcpTarget(target)) {
     return redactTraeMcpJsoncContent(content);

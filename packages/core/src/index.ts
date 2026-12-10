@@ -23,6 +23,8 @@ export * from "./mcp-dsh-yaml";
 export * from "./mcp-hermes-yaml";
 export * from "./mcp-trae-jsonc";
 export * from "./mcp-zed-jsonc";
+export * from "./mcp-goose-yaml";
+export * from "./mcp-devin-json";
 export * from "./mcp-address-resolver";
 export * from "./mcp-handshake";
 export * from "./mcp-pause";

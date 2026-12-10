@@ -64,6 +64,7 @@ const expectedIds = [
   "workbuddy-ai",
   "zed",
   "goose",
+  "devin",
 ];
 
 test("keeps every built-in identity and registration order in one definition", () => {
@@ -497,4 +498,33 @@ test("registers goose (Block Goose) as an independent built-in agent with honest
   assert.equal(inventory.usage.status, "unsupported");
   assert.equal(inventory.appearance.status, "unsupported");
   assert.equal(inventory.launch.status, "supported");
+});
+
+test("registers devin (Devin CLI) as an independent built-in agent with honest capabilities and XDG Linux root", () => {
+  const devin = getPlatformById("devin");
+  assert.ok(devin);
+
+  assert.equal(devin.name, "Devin");
+  assert.equal(devin.rootDir.darwin, "~/.config/devin");
+  assert.equal(devin.rootDir.win32, "%APPDATA%\\devin");
+  assert.equal(devin.rootDir.linux, "~/.config/devin");
+  assert.equal(devin.rootEnvironmentVariable, "XDG_CONFIG_HOME");
+  assert.equal(devin.rootEnvironmentSubdirectory, "devin");
+  assert.deepEqual(devin.rootEnvironmentPlatforms, ["linux"]);
+  assert.equal(devin.skillsRelativePath, "skills");
+  assert.equal(devin.mcpRelativePath, "mcp_config.json");
+  assert.equal(devin.globalRuleFile, "AGENTS.md");
+  assert.deepEqual(devin.globalRuleFallbackFiles, ["AGENT.md"]);
+  assert.deepEqual(devin.configFiles, ["config.json", "mcp_config.json"]);
+  assert.deepEqual(devin.cli?.executableCandidates, ["devin"]);
+
+  const inventory = getAgentPlatformCapabilityInventory(devin);
+  assert.equal(inventory.skills.status, "partial");
+  assert.equal(inventory.mcp.status, "partial");
+  assert.equal(inventory.rules.status, "partial");
+  assert.equal(inventory.providerModel.status, "unsupported");
+  assert.equal(inventory.sessions.status, "planned");
+  assert.equal(inventory.usage.status, "unsupported");
+  assert.equal(inventory.appearance.status, "unsupported");
+  assert.equal(inventory.maintenanceCli.status, "partial");
 });

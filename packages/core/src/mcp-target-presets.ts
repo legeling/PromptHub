@@ -33,6 +33,7 @@ const PRIMARY_TARGET_IDS = [
   "deepseek-harness",
   "hermes",
   "goose",
+  "devin",
   "copilot",
   "grok",
   "grok-app",

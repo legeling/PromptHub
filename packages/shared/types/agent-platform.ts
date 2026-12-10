@@ -82,6 +82,8 @@ export interface SkillPlatform {
   agentsRelativePath?: string;
   commandsRelativePath?: string;
   globalRuleFile?: string;
+  /** 当主 `globalRuleFile` 不存在时按顺序平滑兼容读取的同目录非软链只读回退文件名（如 Devin 的 `AGENT.md`）。 */
+  globalRuleFallbackFiles?: string[];
   /** 与 `globalRuleFile` 同目录下优先级更高、会覆盖主全局规则文件的只读覆写文件名（如 `AGENTS.override.md`）。 */
   globalRuleOverrideFile?: string;
   /** 相对于 `rootDir` 的 JSON 设置文件路径，当平台支持通过该文件中的 `context.fileName` 自定义全局规则文件名时声明（如 `settings.json`）。 */

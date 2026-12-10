@@ -18,6 +18,7 @@ import {
   normalizeMcpServerDraft,
   parseMcpJsonConfigContent,
 } from "@prompthub/shared/utils/mcp-config";
+import { isDevinMcpTarget, readAllDevinMcpEntries } from "./mcp-devin-json";
 import { isDshMcpTarget, readAllDshMcpEntries } from "./mcp-dsh-yaml";
 import { isGooseMcpTarget, readAllGooseMcpEntries } from "./mcp-goose-yaml";
 import { isHermesMcpTarget, readAllHermesMcpEntries } from "./mcp-hermes-yaml";
@@ -28,6 +29,26 @@ import {
   readAllZedMcpEntries,
 } from "./mcp-zed-jsonc";
 import { readMcpTargetFileStrictUtf8 } from "./mcp-target-projection";
+
+function resolveImportedTransport(
+  record: Record<string, unknown>,
+  command: string | undefined,
+  target?: McpTargetKind,
+): "stdio" | "streamable-http" | "sse" {
+  if (command) {
+    return "stdio";
+  }
+  if (target === "openclaw") {
+    if (record.transport === "streamable-http") {
+      return "streamable-http";
+    }
+    return "sse";
+  }
+  if (record.type === "sse" || record.transport === "sse") {
+    return "sse";
+  }
+  return "streamable-http";
+}
 
 function importServerEntry(
   name: string,
@@ -89,15 +110,7 @@ function importServerEntry(
       displayName: name,
       description:
         typeof record.description === "string" ? record.description : undefined,
-      transport: command
-        ? "stdio"
-        : target === "openclaw"
-          ? record.transport === "streamable-http"
-            ? "streamable-http"
-            : "sse"
-          : record.type === "sse"
-            ? "sse"
-            : "streamable-http",
+      transport: resolveImportedTransport(record, command, target),
       command,
       args,
       cwd: typeof record.cwd === "string" ? record.cwd : undefined,
@@ -338,6 +351,7 @@ export function readMcpTargetServers(
     isDshMcpTarget(target) ||
     isHermesMcpTarget(target) ||
     isGooseMcpTarget(target) ||
+    isDevinMcpTarget(target) ||
     isTraeMcpTarget(target) ||
     isZedMcpTarget(target)
   ) {
@@ -348,6 +362,8 @@ export function readMcpTargetServers(
       entries = readAllHermesMcpEntries(content);
     } else if (isGooseMcpTarget(target)) {
       entries = readAllGooseMcpEntries(content);
+    } else if (isDevinMcpTarget(target)) {
+      entries = readAllDevinMcpEntries(content);
     } else if (isZedMcpTarget(target)) {
       entries = readAllZedMcpEntries(content);
     } else {

@@ -18,9 +18,8 @@ import {
 } from "./skill-installer-remote";
 import type { MCPServerConfig } from "@prompthub/shared/types/skill";
 import {
-  collectProtectedContextRuleFileNames,
   hasUnsafeEnvironmentRootSymlink,
-  resolveSettingsContextRuleFileName,
+  resolvePlatformGlobalRuleFileName,
 } from "@prompthub/core";
 import {
   getPlatformById,
@@ -564,17 +563,12 @@ export function getPlatformGlobalRulePath(
     return null;
   }
 
-  if (platform.globalRuleSettingsContextFile) {
-    const resolvedFileName = resolveSettingsContextRuleFileName(
-      rootDir,
-      platform.globalRuleSettingsContextFile,
-      platform.globalRuleFile,
-      collectProtectedContextRuleFileNames(platform),
-    );
-    return joinRootRelativePath(rootDir, resolvedFileName);
+  const resolvedFileName = resolvePlatformGlobalRuleFileName(rootDir, platform);
+  if (!resolvedFileName) {
+    return null;
   }
 
-  return joinRootRelativePath(rootDir, platform.globalRuleFile);
+  return joinRootRelativePath(rootDir, resolvedFileName);
 }
 
 export function getPlatformPluginDir(

@@ -40,6 +40,7 @@ const cursorPlatform = requirePlatform("cursor");
 const qoderPlatform = requirePlatform("qoder");
 const qoderCnPlatform = requirePlatform("qoder-cn");
 const goosePlatform = requirePlatform("goose");
+const devinPlatform = requirePlatform("devin");
 
 export const RULE_FILE_GROUPS = ["workspace", "assistant", "tooling"] as const;
 
@@ -92,6 +93,7 @@ export const RULE_PLATFORM_ORDER = [
   "qoder",
   "qoder-cn",
   "goose",
+  "devin",
   "amp",
   "kilo",
 ] as const;
@@ -451,6 +453,18 @@ export const KNOWN_RULE_FILE_TEMPLATES = {
     name: "AGENTS.md",
     description:
       "Global Qoder CN instructions loaded before every session from AGENTS.md (or the safe filename configured in settings.json context.fileName).",
+    group: "assistant",
+  },
+  "devin-global": {
+    id: "devin-global",
+    platformId: "devin",
+    platformName: devinPlatform.name,
+    platformIcon: devinPlatform.icon,
+    platformDescription:
+      "Global Devin CLI instructions stored in ~/.config/devin/AGENTS.md (%APPDATA%\\devin on Windows, $XDG_CONFIG_HOME/devin on Linux; also compatible with existing AGENT.md).",
+    name: "AGENTS.md",
+    description:
+      "Global Devin CLI rules loaded before every session from AGENTS.md (or existing non-symlink AGENT.md).",
     group: "assistant",
   },
   "amp-global": {

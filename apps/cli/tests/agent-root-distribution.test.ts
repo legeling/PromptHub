@@ -945,3 +945,192 @@ it("handles goose (Block Goose) end-to-end across CLI agent, YAML extensions MCP
     ).toBe(false);
   });
 });
+
+it("handles devin (Devin CLI) end-to-end across CLI agent, JSON mcp_config.json MCP, AGENTS.md/AGENT.md Rules, and Skills", async () => {
+  const root = makeTempRoot(roots);
+  await withTempHome(root, async (home) => {
+    const prefix = withDataDir(root);
+    const devinRoot = path.join(home, "custom-devin-config");
+    fs.mkdirSync(devinRoot, { recursive: true });
+
+    const devinConfigPath = path.join(devinRoot, "config.json");
+    const devinMcpPath = path.join(devinRoot, "mcp_config.json");
+    const devinSingularRulePath = path.join(devinRoot, "AGENT.md");
+    fs.writeFileSync(
+      devinConfigPath,
+      '{"agent":{"model":"swe-2"}}\n',
+      "utf8",
+    );
+    fs.writeFileSync(
+      devinMcpPath,
+      `${JSON.stringify(
+        {
+          profile: "cli-test",
+          mcpServers: {
+            existing_sse: {
+              url: "https://sse.example.test/devin",
+              transport: "sse",
+            },
+          },
+        },
+        null,
+        2,
+      )}\n`,
+      "utf8",
+    );
+    fs.writeFileSync(devinSingularRulePath, "# Existing AGENT.md\n", "utf8");
+
+    expect(
+      (
+        await execCli([
+          ...prefix,
+          "agent",
+          "configure",
+          "devin",
+          "--root",
+          devinRoot,
+        ])
+      ).exitCode,
+    ).toBe(0);
+
+    // 1. agent get 在仅有 AGENT.md 时自动解析指向 AGENT.md
+    const agentGet = await execCli([...prefix, "agent", "get", "devin"]);
+    expect(agentGet.exitCode, agentGet.joinedStderr).toBe(0);
+    expect(agentGet.json.id).toBe("devin");
+    expect(agentGet.json.paths.root).toBe(devinRoot);
+    expect(agentGet.json.paths.mcp).toBe(devinMcpPath);
+    expect(agentGet.json.paths.rules).toBe(devinSingularRulePath);
+    expect(agentGet.json.paths.skills).toBe(path.join(devinRoot, "skills"));
+
+    // 2. agent config list / read
+    const configList = await execCli([
+      ...prefix,
+      "agent",
+      "config",
+      "list",
+      "devin",
+    ]);
+    expect(configList.exitCode, configList.joinedStderr).toBe(0);
+
+    const configRead = await execCli([
+      ...prefix,
+      "agent",
+      "config",
+      "read",
+      "devin",
+      "config.json",
+    ]);
+    expect(configRead.exitCode, configRead.joinedStderr).toBe(0);
+    expect(configRead.json.content).toContain('"model":"swe-2"');
+
+    // 3. 通用 CLI mcp import 准确识别 Devin SSE 条目
+    const imported = await execCli([
+      ...prefix,
+      "mcp",
+      "import",
+      devinMcpPath,
+    ]);
+    expect(imported.exitCode, imported.joinedStderr).toBe(0);
+    const importedGet = await execCli([
+      ...prefix,
+      "mcp",
+      "get",
+      "existing_sse",
+    ]);
+    expect(importedGet.exitCode, importedGet.joinedStderr).toBe(0);
+    expect(importedGet.json.transport).toBe("sse");
+
+    // 4. mcp apply 到 Devin mcp_config.json 写入 transport: "stdio" 并保留顶层 profile 与同级服务
+    expect(
+      (
+        await execCli([
+          ...prefix,
+          "mcp",
+          "create",
+          "--name",
+          "devin-cli-mcp",
+          "--command",
+          "node",
+        ])
+      ).exitCode,
+    ).toBe(0);
+    expect(
+      (
+        await execCli([
+          ...prefix,
+          "mcp",
+          "apply",
+          "--preset",
+          "devin",
+          "--servers",
+          "devin-cli-mcp",
+        ])
+      ).exitCode,
+    ).toBe(0);
+    const updatedMcp = JSON.parse(fs.readFileSync(devinMcpPath, "utf8")) as {
+      profile: string;
+      mcpServers: Record<string, Record<string, unknown>>;
+    };
+    expect(updatedMcp.profile).toBe("cli-test");
+    expect(updatedMcp.mcpServers.existing_sse).toMatchObject({
+      transport: "sse",
+    });
+    expect(updatedMcp.mcpServers["devin-cli-mcp"]).toMatchObject({
+      command: "node",
+      transport: "stdio",
+    });
+
+    // 5. rules save 写回已存在的 AGENT.md
+    const rulesSave = await execCli([
+      ...prefix,
+      "rules",
+      "save",
+      "devin-global",
+      "--content",
+      "# Updated Devin Rule via CLI\n",
+    ]);
+    expect(rulesSave.exitCode, rulesSave.joinedStderr).toBe(0);
+    expect(fs.readFileSync(devinSingularRulePath, "utf8")).toBe(
+      "# Updated Devin Rule via CLI\n",
+    );
+
+    // 6. Skills 分发与卸载
+    const skillSource = path.join(root, "devin-cli-skill");
+    fs.mkdirSync(skillSource, { recursive: true });
+    fs.writeFileSync(
+      path.join(skillSource, "SKILL.md"),
+      "---\nname: devin-cli-skill\ndescription: Devin CLI Skill\n---\n# Hi\n",
+      "utf8",
+    );
+    expect(
+      (await execCli([...prefix, "skill", "import", skillSource])).exitCode,
+    ).toBe(0);
+    const distributed = await execCli([
+      ...prefix,
+      "skill",
+      "distribute",
+      "devin-cli-skill",
+      "--platform",
+      "devin",
+    ]);
+    expect(distributed.exitCode, distributed.joinedStderr).toBe(0);
+    expect(
+      fs.existsSync(
+        path.join(devinRoot, "skills", "devin-cli-skill", "SKILL.md"),
+      ),
+    ).toBe(true);
+
+    const undistributed = await execCli([
+      ...prefix,
+      "skill",
+      "undistribute",
+      "devin-cli-skill",
+      "--platform",
+      "devin",
+    ]);
+    expect(undistributed.exitCode, undistributed.joinedStderr).toBe(0);
+    expect(
+      fs.existsSync(path.join(devinRoot, "skills", "devin-cli-skill")),
+    ).toBe(false);
+  });
+});

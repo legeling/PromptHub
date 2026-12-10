@@ -15,11 +15,8 @@ import {
   hasUnsafeEnvironmentRootSymlink,
   isPlatformRootConfigured,
   resolveEnvironmentMcpFilePath,
+  resolvePlatformGlobalRuleFileName,
 } from "../platform-paths";
-import {
-  collectProtectedContextRuleFileNames,
-  resolveSettingsContextRuleFileName,
-} from "../rules-context-filename";
 import type {
   AgentPlatformDetectionRecord,
   BuiltinAgentOverrideConfig,
@@ -262,16 +259,15 @@ export async function buildCliManagedAgentInventory(
       let resolvedGlobalRulePath: string | undefined;
       if (
         !override?.rulesRelativePath?.trim() &&
-        platform.globalRuleSettingsContextFile &&
-        platform.globalRuleFile
+        platform.globalRuleFile &&
+        (platform.globalRuleSettingsContextFile ||
+          (platform.globalRuleFallbackFiles &&
+            platform.globalRuleFallbackFiles.length > 0))
       ) {
-        const ruleFileName = resolveSettingsContextRuleFileName(
-          root,
-          platform.globalRuleSettingsContextFile,
-          platform.globalRuleFile,
-          collectProtectedContextRuleFileNames(platform),
-        );
-        resolvedGlobalRulePath = path.join(root, ruleFileName);
+        const ruleFileName = resolvePlatformGlobalRuleFileName(root, platform);
+        if (ruleFileName) {
+          resolvedGlobalRulePath = path.join(root, ruleFileName);
+        }
       }
       return {
         ...platform,

@@ -345,9 +345,80 @@ export function isPlatformRootConfigured(
 }
 
 /**
+ * 解析平台全局规则文件名：
+ * - 若声明 `globalRuleSettingsContextFile`（如 Qoder/Qoder CN 的 `settings.json`），安全读取 `context.fileName`；
+ * - 若声明 `globalRuleFallbackFiles`（如 Devin 的 `["AGENT.md"]`）且主 `globalRuleFile` 不存在，
+ *   在根目录及祖先无符号链接的前提下，优先平滑回退至真实存在的非软链常规文件；
+ * - 其余情况（含首次新建、空目录或软链回退候选）一律返回默认 `globalRuleFile`。
+ *
+ * @param rootDir - 解析后的平台根目录绝对路径
+ * @param platform - 平台定义
+ * @returns 生效的全局规则文件名或 `null`
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function resolvePlatformGlobalRuleFileName(
+  rootDir: string,
+  platform: SkillPlatform,
+): string | null {
+  if (!platform.globalRuleFile) {
+    return null;
+  }
+  if (platform.globalRuleSettingsContextFile) {
+    return resolveSettingsContextRuleFileName(
+      rootDir,
+      platform.globalRuleSettingsContextFile,
+      platform.globalRuleFile,
+      collectProtectedContextRuleFileNames(platform),
+    );
+  }
+  const fallbacks = platform.globalRuleFallbackFiles;
+  if (!fallbacks || fallbacks.length === 0) {
+    return platform.globalRuleFile;
+  }
+  const resolvedRoot = path.resolve(rootDir);
+  if (hasUnsafeEnvironmentRootSymlink(resolvedRoot)) {
+    return platform.globalRuleFile;
+  }
+  const primaryPath = path.join(resolvedRoot, platform.globalRuleFile);
+  let primaryExists = false;
+  try {
+    primaryExists =
+      fs.lstatSync(primaryPath, { throwIfNoEntry: false }) !== undefined;
+  } catch {
+    primaryExists = true;
+  }
+  if (primaryExists) {
+    return platform.globalRuleFile;
+  }
+  for (const fallbackName of fallbacks) {
+    const trimmed = fallbackName.trim();
+    if (
+      !trimmed ||
+      trimmed === "." ||
+      trimmed === ".." ||
+      trimmed.includes("/") ||
+      trimmed.includes("\\") ||
+      trimmed.includes("\0")
+    ) {
+      continue;
+    }
+    const candidatePath = path.join(resolvedRoot, trimmed);
+    try {
+      const stat = fs.lstatSync(candidatePath, { throwIfNoEntry: false });
+      if (stat && !stat.isSymbolicLink() && stat.isFile()) {
+        return trimmed;
+      }
+    } catch {
+      // Ignore unreadable fallback candidate and keep default globalRuleFile.
+    }
+  }
+  return platform.globalRuleFile;
+}
+
+/**
  * 解析平台默认全局规则文件绝对路径：优先遵循显式 Agent 自定义根目录与规则相对路径覆盖项；
- * 若平台声明了 `globalRuleSettingsContextFile`（如 Qoder/Qoder CN 的 `settings.json`），
- * 会安全读取其中的 `context.fileName` 并在缺失、损坏、无权或非法时回退默认 `globalRuleFile`。
+ * 若平台声明了 `globalRuleSettingsContextFile`（如 Qoder/Qoder CN 的 `settings.json`）或
+ * `globalRuleFallbackFiles`（如 Devin 的 `AGENT.md`），统一经 `resolvePlatformGlobalRuleFileName` 安全解析。
  *
  * @param platform - 平台定义
  * @param targetPlatform - 目标操作系统平台
@@ -381,7 +452,11 @@ export function getDefaultPlatformGlobalRulePath(
   if (!platform.globalRuleFile) {
     return null;
   }
-  if (platform.globalRuleSettingsContextFile) {
+  if (
+    platform.globalRuleSettingsContextFile ||
+    (platform.globalRuleFallbackFiles &&
+      platform.globalRuleFallbackFiles.length > 0)
+  ) {
     const rootDir = getDefaultPlatformRootDir(
       platform,
       targetPlatform,
@@ -389,12 +464,10 @@ export function getDefaultPlatformGlobalRulePath(
       homeDir,
       trimmedRootOverride,
     );
-    const fileName = resolveSettingsContextRuleFileName(
-      rootDir,
-      platform.globalRuleSettingsContextFile,
-      platform.globalRuleFile,
-      collectProtectedContextRuleFileNames(platform),
-    );
+    const fileName = resolvePlatformGlobalRuleFileName(rootDir, platform);
+    if (!fileName) {
+      return null;
+    }
     return path.join(rootDir, fileName);
   }
   if (trimmedRootOverride || platform.rootEnvironmentVariable) {

@@ -31,13 +31,21 @@ import {
   readMcpTargetFileStrictUtf8,
 } from "./mcp-target-projection";
 import {
+  isDevinMcpTarget,
+  readDevinMcpEntryExtraFields,
+} from "./mcp-devin-json";
+import {
   isGooseMcpTarget,
   readGooseMcpEntryExtraFields,
 } from "./mcp-goose-yaml";
 import { isZedMcpTarget, readZedMcpEntryExtraFields } from "./mcp-zed-jsonc";
 
 function supportsEncryptedPausedTargetExtras(target: McpTargetKind): boolean {
-  return isZedMcpTarget(target) || isGooseMcpTarget(target);
+  return (
+    isZedMcpTarget(target) ||
+    isGooseMcpTarget(target) ||
+    isDevinMcpTarget(target)
+  );
 }
 
 /**
@@ -87,6 +95,11 @@ export function withdrawPausedServerFromTarget(
       pausedExtraFields = readZedMcpEntryExtraFields(existingContent, serverName);
     } else if (isGooseMcpTarget(binding.target)) {
       pausedExtraFields = readGooseMcpEntryExtraFields(
+        existingContent,
+        serverName,
+      );
+    } else if (isDevinMcpTarget(binding.target)) {
+      pausedExtraFields = readDevinMcpEntryExtraFields(
         existingContent,
         serverName,
       );

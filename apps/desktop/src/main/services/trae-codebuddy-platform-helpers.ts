@@ -1,11 +1,10 @@
 import * as os from "node:os";
 import * as path from "node:path";
 import {
-  collectProtectedContextRuleFileNames,
   discoverCodebuddyMcpConfigPath,
   isPlatformRootConfigured,
   resolveEnvironmentMcpFilePath,
-  resolveSettingsContextRuleFileName,
+  resolvePlatformGlobalRuleFileName,
   resolveTraeMcpConfigPath,
 } from "@prompthub/core";
 import {
@@ -84,18 +83,20 @@ export function enrichBuiltinPlatformPaths(
       };
     }
   }
-  if (platform.globalRuleSettingsContextFile && platform.globalRuleFile) {
-    const ruleFileName = resolveSettingsContextRuleFileName(
-      root,
-      platform.globalRuleSettingsContextFile,
-      platform.globalRuleFile,
-      collectProtectedContextRuleFileNames(platform),
-    );
-    return {
-      ...platform,
-      resolvedRootPath: root,
-      resolvedGlobalRulePath: path.join(root, ruleFileName),
-    };
+  if (
+    platform.globalRuleFile &&
+    (platform.globalRuleSettingsContextFile ||
+      (platform.globalRuleFallbackFiles &&
+        platform.globalRuleFallbackFiles.length > 0))
+  ) {
+    const ruleFileName = resolvePlatformGlobalRuleFileName(root, platform);
+    if (ruleFileName) {
+      return {
+        ...platform,
+        resolvedRootPath: root,
+        resolvedGlobalRulePath: path.join(root, ruleFileName),
+      };
+    }
   }
   return platform;
 }

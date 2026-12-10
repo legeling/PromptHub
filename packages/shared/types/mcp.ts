@@ -34,6 +34,7 @@ export const MCP_TARGET_KINDS = [
   "deepseek-harness",
   "hermes",
   "goose",
+  "devin",
   "trae",
   "trae-cn",
   "zed",

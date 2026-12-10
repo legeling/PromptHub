@@ -36,6 +36,7 @@ const COMMON_AGENT_ORDER = [
   "openclaw",
   "grok-app",
   "goose",
+  "devin",
 ] as const;
 
 const DISPLAY_NAMES: Record<AgentIdentityChoice, string> = {
