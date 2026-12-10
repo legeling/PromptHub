@@ -40,6 +40,7 @@ import {
   isSkillSourceDangling,
 } from "./distribution-self-heal";
 import { SkillPlatformError } from "./platform-error";
+import { hasUnsafeEnvironmentRootSymlink } from "../platform-paths";
 import {
   fileExists,
   getErrorCode,
@@ -246,12 +247,44 @@ export function createSkillPlatformService(
     return null;
   }
 
+  async function assertPlatformSkillsParentSafeForRemoval(
+    skillsDir: string,
+  ): Promise<boolean> {
+    const resolvedSkillsDir = path.resolve(skillsDir);
+    if (hasUnsafeEnvironmentRootSymlink(resolvedSkillsDir)) {
+      throw new SkillPlatformError(
+        "path-unavailable",
+        `Refusing to remove skill under symlinked parent directory: ${resolvedSkillsDir}`,
+      );
+    }
+    let parentStat: Awaited<ReturnType<typeof fs.lstat>>;
+    try {
+      parentStat = await fs.lstat(resolvedSkillsDir);
+    } catch (error: unknown) {
+      if (getErrorCode(error) === "ENOENT") {
+        return false;
+      }
+      throw error;
+    }
+    if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) {
+      throw new SkillPlatformError(
+        "path-unavailable",
+        `Refusing to remove skill under non-directory or symlink parent: ${resolvedSkillsDir}`,
+      );
+    }
+    return true;
+  }
+
   async function removePlatformSkillDir(
     platform: SkillPlatform,
     platformSkillName: string,
   ): Promise<void> {
     validateSkillName(platformSkillName);
     const skillsDir = getPlatformSkillsDir(platform);
+    const parentExists = await assertPlatformSkillsParentSafeForRemoval(skillsDir);
+    if (!parentExists) {
+      return;
+    }
     const skillDir = path.join(skillsDir, platformSkillName);
     await fs.rm(skillDir, { recursive: true, force: true });
   }

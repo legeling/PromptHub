@@ -17,6 +17,7 @@ import {
   redactMcpReferenceMapValues,
   redactMcpTomlConfigContent,
 } from "./mcp-config-redaction";
+export { isStrictMcpEnvReference };
 import {
   listMcpServerNamesInToml,
   mergeMcpTomlSectionBlock,
@@ -226,7 +227,7 @@ function splitMcpValueMaps(
   const literal: Record<string, string> = {};
 
   for (const [key, value] of Object.entries(literalSource)) {
-    if (hasMcpEnvReference(value)) {
+    if (isStrictMcpEnvReference(value)) {
       Object.defineProperty(references, key, {
         value: normalizeMcpReferenceTemplate(value),
         enumerable: true,
@@ -253,13 +254,27 @@ function splitMcpValueMaps(
   for (const [key, value] of Object.entries(
     parseMcpReferenceMap(referenceValue) ?? {},
   )) {
-    delete literal[key];
-    Object.defineProperty(references, key, {
-      value,
-      enumerable: true,
-      writable: true,
-      configurable: true,
-    });
+    if (isStrictMcpEnvReference(value)) {
+      delete literal[key];
+      Object.defineProperty(references, key, {
+        value,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    } else {
+      delete references[key];
+      let secretValue = value;
+      if (value === MCP_REDACTED_VALUE) {
+        secretValue = "";
+      }
+      Object.defineProperty(literal, key, {
+        value: secretValue,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
   }
 
   return {

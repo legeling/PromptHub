@@ -2,6 +2,7 @@ import {
   isMap,
   isPair,
   isScalar,
+  isSeq,
   parseDocument,
   type Document,
   type YAMLMap,
@@ -32,7 +33,6 @@ const GOOSE_OWNED_TRANSPORT_KEYS = [
   "envs",
   "uri",
   "headers",
-  "env_keys",
 ] as const;
 const GOOSE_OWNED_TRANSPORT_KEY_SET: ReadonlySet<string> = new Set(
   GOOSE_OWNED_TRANSPORT_KEYS,
@@ -152,22 +152,28 @@ function collectGooseHeaderEnvKeys(
  * 将标准化 `McpServerConfig` 映射为 Block Goose `config.yaml` 的 `extensions.<name>` 对象：
  * - `stdio`：`enabled` / `name` / `type: "stdio"` / `cmd` / `args` / 可选 `envs` / 可选 `env_keys`；
  * - `streamable-http`：`enabled` / `name` / `type: "streamable_http"` / `uri` / 可选 `headers` / 可选 `env_keys`；
- * - `sse`：`enabled` / `name` / `type: "sse"` / `uri` / 可选 `headers` / 可选 `env_keys`；
- * - 可按需附带默认 `timeout: 300`（写入新条目与预览开启，摘要比对关闭以容忍用户自定义超时）。
+ * - 对齐上游 Block Goose v1.35.0，应用与预览阶段拒绝旧式 `sse` 传输协议（抛出 `UNSUPPORTED_TRANSPORT`）；
+ * - `includeManagedExtras` 控制是否附带默认 `timeout: 300` 与 `env_keys`（写盘与预览开启，摘要比对关闭以容忍用户自定义 `timeout` / `env_keys`）。
  *
  * @param server - 标准化 MCP 服务配置
  * @param redactValues - 是否对明文与混拼字面量凭据脱敏
- * @param includeDefaultTimeout - 是否写入默认 `timeout: 300`
+ * @param includeManagedExtras - 是否附带默认 `timeout: 300` 与推导出的 `env_keys`
  * @returns Goose `extensions` 条目对象
- * @throws {McpConfigError} 当服务名为空时抛出 `INVALID_SERVER`
+ * @throws {McpConfigError} 当服务名为空时抛出 `INVALID_SERVER`；当传输协议为 `sse` 时抛出 `UNSUPPORTED_TRANSPORT`
  */
 export function toGooseMcpEntryObject(
   server: McpServerConfig,
   redactValues = false,
-  includeDefaultTimeout = true,
+  includeManagedExtras = true,
 ): Record<string, unknown> {
   if (typeof server.name !== "string" || server.name.trim().length === 0) {
     throw new McpConfigError("INVALID_SERVER", "Goose MCP 服务名称不能为空");
+  }
+  if (server.transport === "sse") {
+    throw new McpConfigError(
+      "UNSUPPORTED_TRANSPORT",
+      `Goose 暂不支持 sse 传输协议（请改用 stdio 或 streamable-http）: ${server.name}`,
+    );
   }
 
   const entry: Record<string, unknown> = {
@@ -199,15 +205,11 @@ export function toGooseMcpEntryObject(
     if (Object.keys(plainEnvs).length > 0) {
       entry.envs = plainEnvs;
     }
-    if (passEnvKeys.length > 0) {
+    if (includeManagedExtras && passEnvKeys.length > 0) {
       entry.env_keys = passEnvKeys.sort();
     }
   } else {
-    let gooseType = "streamable_http";
-    if (server.transport === "sse") {
-      gooseType = "sse";
-    }
-    entry.type = gooseType;
+    entry.type = "streamable_http";
     if (server.url) {
       entry.uri = server.url;
     }
@@ -223,12 +225,12 @@ export function toGooseMcpEntryObject(
     if (Object.keys(projectedHeaders).length > 0) {
       entry.headers = projectedHeaders;
     }
-    if (headerEnvKeys.length > 0) {
+    if (includeManagedExtras && headerEnvKeys.length > 0) {
       entry.env_keys = headerEnvKeys;
     }
   }
 
-  if (includeDefaultTimeout) {
+  if (includeManagedExtras) {
     entry.timeout = GOOSE_DEFAULT_TIMEOUT_SECONDS;
   }
 
@@ -487,17 +489,52 @@ export function readGooseMcpEntryExtraFields(
 }
 
 /**
+ * 合并 Goose 既有条目的用户 `env_keys`、暂停恢复快照中的 `env_keys` 与当前服务推导的 `env_keys`，
+ * 保持用户顺序去重且不丢失手工维护条目。
+ *
+ * @param existingValue - 既有 YAML 条目中的 `env_keys`
+ * @param restoredValue - 暂停恢复扩展字段中的 `env_keys`
+ * @param desiredValue - 当前服务推导出的 `env_keys`
+ * @returns 去重后的 `env_keys` 数组；三者均无有效条目时返回 `null`
+ * @throws {never} 本函数不主动抛出异常
+ */
+function mergeGooseEnvKeys(
+  existingValue: unknown,
+  restoredValue: unknown,
+  desiredValue: unknown,
+): string[] | null {
+  const merged: string[] = [];
+  const seen = new Set<string>();
+  const sources: unknown[] = [existingValue, restoredValue, desiredValue];
+  for (const source of sources) {
+    if (!Array.isArray(source)) {
+      continue;
+    }
+    for (const item of source) {
+      if (typeof item === "string" && item.length > 0 && !seen.has(item)) {
+        seen.add(item);
+        merged.push(item);
+      }
+    }
+  }
+  if (merged.length === 0) {
+    return null;
+  }
+  return merged;
+}
+
+/**
  * 在 YAML AST `YAMLMap` 上按字段级无损合并单条 Goose MCP 扩展：
- * - 保留条目既有注释与非传输用户字段（如自定义 `timeout`、`description`、`available_tools`、`oauth`）；
+ * - 保留条目既有注释与非传输用户字段（如自定义 `timeout`、`env_keys`、`description`、`available_tools`、`oauth`）；
  * - 若条目原本是 Goose `builtin` 等非 MCP 扩展，直接 fail-closed 抛错拒绝覆盖；
- * - 支持合入暂停恢复解密出的非传输扩展字段。
+ * - 支持合入暂停恢复解密出的非传输扩展字段（含用户 `env_keys`）。
  *
  * @param doc - YAML 文档实例
  * @param extensionsNode - `extensions` 映射节点
  * @param server - 待写入 MCP 服务
  * @param restoredExtraFields - 可选暂停恢复的非传输扩展字段
  * @returns 无返回值
- * @throws {McpConfigError} 当目标名称与 Goose 内置非 MCP 扩展冲突时抛出 `INVALID_TARGET_CONFIG`
+ * @throws {McpConfigError} 当目标名称与 Goose 内置非 MCP 扩展冲突或传输为不支持的 `sse` 时抛出异常
  */
 function upsertGooseExtensionNode(
   doc: Document,
@@ -505,6 +542,7 @@ function upsertGooseExtensionNode(
   server: McpServerConfig,
   restoredExtraFields?: Record<string, unknown>,
 ): void {
+  const desired = toGooseMcpEntryObject(server, false, true);
   const existingNode = extensionsNode.get(server.name, true);
   let targetMap: YAMLMap;
 
@@ -533,17 +571,7 @@ function upsertGooseExtensionNode(
     extensionsNode.set(server.name, targetMap);
   }
 
-  const desired = toGooseMcpEntryObject(server, false, false);
-  const managedEnvKeys = Object.prototype.hasOwnProperty.call(
-    desired,
-    "env_keys",
-  );
-
   for (const key of GOOSE_OWNED_TRANSPORT_KEYS) {
-    if (key === "env_keys" && !managedEnvKeys) {
-      // 若当前服务无占位引用，保留用户手动在 Goose 中维护的 env_keys。
-      continue;
-    }
     if (Object.prototype.hasOwnProperty.call(desired, key)) {
       targetMap.set(key, doc.createNode(desired[key]));
     } else {
@@ -551,9 +579,29 @@ function upsertGooseExtensionNode(
     }
   }
 
+  const existingEnvKeysNode = targetMap.get("env_keys", true);
+  let existingEnvKeys: unknown;
+  if (isSeq(existingEnvKeysNode)) {
+    existingEnvKeys = existingEnvKeysNode.toJSON();
+  }
+  const mergedEnvKeys = mergeGooseEnvKeys(
+    existingEnvKeys,
+    restoredExtraFields?.env_keys,
+    desired.env_keys,
+  );
+  if (mergedEnvKeys !== null) {
+    const unchangedExisting =
+      Array.isArray(existingEnvKeys) &&
+      existingEnvKeys.length === mergedEnvKeys.length &&
+      existingEnvKeys.every((item, index) => item === mergedEnvKeys[index]);
+    if (!unchangedExisting) {
+      targetMap.set("env_keys", doc.createNode(mergedEnvKeys));
+    }
+  }
+
   if (restoredExtraFields) {
     for (const [extraKey, extraValue] of Object.entries(restoredExtraFields)) {
-      if (GOOSE_OWNED_TRANSPORT_KEY_SET.has(extraKey)) {
+      if (GOOSE_OWNED_TRANSPORT_KEY_SET.has(extraKey) || extraKey === "env_keys") {
         continue;
       }
       if (!targetMap.has(extraKey)) {

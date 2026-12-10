@@ -9,6 +9,7 @@ import type {
 } from "@prompthub/shared/types/mcp";
 import { isMcpTargetKind, MCP_TARGET_KINDS } from "@prompthub/shared/types/mcp";
 import { normalizeMcpNativeOptions } from "@prompthub/shared/utils/mcp-native-options";
+import { isStrictMcpEnvReference } from "@prompthub/shared/utils/mcp-config";
 import type { McpSecretReferences } from "@prompthub/shared/types/mcp-storage";
 
 import {
@@ -341,9 +342,47 @@ function extractSecrets(
   const portable = structuredClone(server);
   const references: McpResourceSecretReferences = { env: {}, headers: {} };
   const secrets: ExtractedMcpSecret[] = [];
-  for (const field of ["env", "headers"] as const) {
+  const secretFields: ReadonlyArray<
+    readonly ["env" | "headers", "envRefs" | "headerRefs"]
+  > = [
+    ["env", "envRefs"],
+    ["headers", "headerRefs"],
+  ];
+  for (const [field, refField] of secretFields) {
     const placeholders: Record<string, string> = {};
     for (const [key, value] of Object.entries(server[field] ?? {})) {
+      if (value.length === 0) {
+        Object.defineProperty(placeholders, key, {
+          value,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+        continue;
+      }
+      const ref = secretRef(server.id, version, field, key);
+      Object.defineProperty(references[field], key, {
+        value: ref,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+      secrets.push({ ref, field, key, value, version });
+    }
+    const keptRefs: Record<string, string> = {};
+    for (const [key, value] of Object.entries(server[refField] ?? {})) {
+      if (isStrictMcpEnvReference(value)) {
+        Object.defineProperty(keptRefs, key, {
+          value,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+        continue;
+      }
+      if (Object.prototype.hasOwnProperty.call(references[field], key)) {
+        continue;
+      }
       if (value.length === 0) {
         Object.defineProperty(placeholders, key, {
           value,
@@ -366,6 +405,11 @@ function extractSecrets(
       portable[field] = placeholders;
     } else {
       delete portable[field];
+    }
+    if (Object.keys(keptRefs).length > 0) {
+      portable[refField] = keptRefs;
+    } else {
+      delete portable[refField];
     }
   }
   const clientSecret = server.oauth?.clientSecret;

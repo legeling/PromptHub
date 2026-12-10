@@ -162,6 +162,10 @@ describe("Wave 4 Block Goose independent built-in platform", () => {
       "    api_key: sk-goose-provider-secret-001",
       '    mixed_api_key: "${PREFIX}_goose_secret_002"',
       '    pure_api_key: "${SAFE_GOOSE_REF}"',
+      "    access_token: 987654321",
+      "    numeric_secret: 123456",
+      "    flag_secret: true",
+      "    port: 8080",
       "    model: gpt-5",
       "extensions:",
       "  # Keep builtin developer extension untouched",
@@ -182,11 +186,34 @@ describe("Wave 4 Block Goose independent built-in platform", () => {
       "    cmd: uvx",
       "    args:",
       "      - mcp-server-fetch",
+      "    envs:",
+      "      NUMERIC_ENV_PIN: 555666",
+      "      BOOL_ENV_SECRET: true",
+      "    env_keys:",
+      "      - USER_MANUAL_ENV_KEY",
       "    timeout: 600",
       '    description: "User custom note"',
       "    oauth:",
       "      client_id: goose-client-id",
       "      client_secret: GOOSE_PAUSE_SECRET_SENTINEL_777",
+      "  user_only_envkeys_mcp:",
+      "    enabled: true",
+      "    name: user_only_envkeys_mcp",
+      "    type: stdio",
+      "    cmd: node",
+      "    args:",
+      "      - server.js",
+      "    env_keys:",
+      "      - ONLY_USER_KEY_A",
+      "      - ONLY_USER_KEY_B",
+      "    timeout: 450",
+      "  legacy_sse_import:",
+      "    enabled: true",
+      "    name: legacy_sse_import",
+      "    type: sse",
+      "    uri: https://legacy-sse.example.test/events",
+      "    headers:",
+      "      X-Numeric-Pin: 444333",
       "",
     ].join("\n");
     fs.writeFileSync(configPath, initialYaml, { encoding: "utf8", mode: 0o644 });
@@ -194,12 +221,35 @@ describe("Wave 4 Block Goose independent built-in platform", () => {
       fs.chmodSync(configPath, 0o644);
     }
 
-    // 1. 仅识别 MCP 扩展，自动跳过 developer / memory 等 builtin 扩展
-    expect(listMcpServerNamesInGooseYaml(initialYaml)).toEqual(["existing_mcp"]);
+    // 1. 仅识别 MCP 扩展，自动跳过 developer / memory 等 builtin 扩展（导入兼容旧式 sse）
+    expect(listMcpServerNamesInGooseYaml(initialYaml).sort()).toEqual([
+      "existing_mcp",
+      "legacy_sse_import",
+      "user_only_envkeys_mcp",
+    ]);
 
-    // 2. 通用 .yaml 文件导入与定向导入均跳过 builtin 扩展
+    // 1b. YAML 未加引号数字/布尔敏感值脱敏（providers 旁项 + envs + headers），同时保留普通 port / timeout 与纯引用
+    const redactedInitial = redactGooseMcpYamlContent(initialYaml);
+    expect(redactedInitial).not.toContain("987654321");
+    expect(redactedInitial).not.toContain("123456");
+    expect(redactedInitial).not.toContain("flag_secret: true");
+    expect(redactedInitial).not.toContain("555666");
+    expect(redactedInitial).not.toContain("BOOL_ENV_SECRET: true");
+    expect(redactedInitial).not.toContain("444333");
+    expect(redactedInitial).toContain("port: 8080");
+    expect(redactedInitial).toContain("timeout: 600");
+    expect(redactedInitial).toContain("${SAFE_GOOSE_REF}");
+
+    // 2. 通用 .yaml 文件导入与定向导入均跳过 builtin 扩展，且兼容读取旧式 sse 条目
     const autoImported = readMcpImportServers(configPath, Date.now());
-    expect(autoImported.map((item) => item.name)).toEqual(["existing_mcp"]);
+    expect(autoImported.map((item) => item.name).sort()).toEqual([
+      "existing_mcp",
+      "legacy_sse_import",
+      "user_only_envkeys_mcp",
+    ]);
+    expect(
+      autoImported.find((item) => item.name === "legacy_sse_import")?.transport,
+    ).toBe("sse");
 
     const stdioServer = service.createServer({
       name: "existing_mcp",
@@ -212,7 +262,15 @@ describe("Wave 4 Block Goose independent built-in platform", () => {
       },
       envRefs: {
         PASS_KEY: "${PASS_KEY}",
+        MIXED_REF_DIRECT: "${PREFIX}_direct_ref_secret_006",
       },
+      enabled: true,
+    });
+    const userOnlyEnvKeysServer = service.createServer({
+      name: "user_only_envkeys_mcp",
+      transport: "stdio",
+      command: "node",
+      args: ["server.js"],
       enabled: true,
     });
     const httpServer = service.createServer({
@@ -221,9 +279,11 @@ describe("Wave 4 Block Goose independent built-in platform", () => {
       url: "https://mcp.example.test/goose",
       headers: {
         Authorization: "Bearer goose-http-secret-005",
+        "X-Mixed-Auth": "Bearer ${TOKEN}:raw_header_secret_007",
       },
       headerRefs: {
         "X-Api-Key": "${REMOTE_API_KEY}",
+        "X-Mixed-Ref": "Bearer ${ALT_TOKEN}:raw_ref_header_008",
       },
       enabled: true,
     });
@@ -234,18 +294,68 @@ describe("Wave 4 Block Goose independent built-in platform", () => {
       enabled: true,
     });
 
-    // 3. 预览严格对齐 Goose schema 且脱敏明文与混拼字面量
-    const preview = buildGooseMcpPreview([stdioServer, httpServer, sseServer]);
+    // 2b. P1 ②：混拼凭据（无论传入 env/headers 还是 envRefs/headerRefs）必须拆密进 mcp_secrets，mcp_servers 表零明文
+    const serverRows = database
+      .prepare("SELECT config_json, source_json, notes FROM mcp_servers")
+      .all() as Array<{
+      config_json: string;
+      source_json: string;
+      notes: string | null;
+    }>;
+    const allStoredServerJson = serverRows
+      .map((row) => `${row.config_json}\n${row.source_json}\n${row.notes ?? ""}`)
+      .join("\n");
+    expect(allStoredServerJson).not.toContain("_stdio_mixed_004");
+    expect(allStoredServerJson).not.toContain("_direct_ref_secret_006");
+    expect(allStoredServerJson).not.toContain("raw_header_secret_007");
+    expect(allStoredServerJson).not.toContain("raw_ref_header_008");
+    expect(allStoredServerJson).toContain("${PASS_KEY}");
+    expect(allStoredServerJson).toContain("${REMOTE_API_KEY}");
+    const decryptedStdio = service
+      .read()
+      .servers.find((item) => item.id === stdioServer.id);
+    expect(decryptedStdio?.env?.MIXED_SECRET).toBe("${PREFIX}_stdio_mixed_004");
+    expect(decryptedStdio?.env?.MIXED_REF_DIRECT).toBe(
+      "${PREFIX}_direct_ref_secret_006",
+    );
+    const decryptedHttp = service
+      .read()
+      .servers.find((item) => item.id === httpServer.id);
+    expect(decryptedHttp?.headers?.["X-Mixed-Auth"]).toBe(
+      "Bearer ${TOKEN}:raw_header_secret_007",
+    );
+    expect(decryptedHttp?.headers?.["X-Mixed-Ref"]).toBe(
+      "Bearer ${ALT_TOKEN}:raw_ref_header_008",
+    );
+
+    // 3. 预览严格对齐 Goose schema 且脱敏明文与混拼字面量；旧式 sse 直接拒绝
+    const preview = buildGooseMcpPreview([stdioServer, httpServer]);
     expect(preview).toContain("extensions:");
     expect(preview).toContain("type: stdio");
     expect(preview).toContain("cmd: npx");
     expect(preview).toContain("type: streamable_http");
     expect(preview).toContain("uri: https://mcp.example.test/goose");
-    expect(preview).toContain("type: sse");
     expect(preview).toContain("REMOTE_API_KEY");
     expect(preview).not.toContain("goose-stdio-secret-003");
     expect(preview).not.toContain("_stdio_mixed_004");
+    expect(preview).not.toContain("_direct_ref_secret_006");
     expect(preview).not.toContain("goose-http-secret-005");
+    expect(preview).not.toContain("raw_header_secret_007");
+    expect(preview).not.toContain("raw_ref_header_008");
+
+    // 3b. P1 ④：对齐上游 Block Goose v1.35.0，预览与应用均明确拒绝旧式 sse 传输，原文件逐字节不变
+    expect(() => buildGooseMcpPreview([sseServer])).toThrow(/不支持 sse/);
+    const snapshotBeforeSse = fs.readFileSync(configPath);
+    expect(() =>
+      service.apply({
+        target: "goose",
+        scope: "global",
+        path: configPath,
+        serverIds: [sseServer.id],
+        force: true,
+      }),
+    ).toThrow(/不支持 sse/);
+    expect(fs.readFileSync(configPath).equals(snapshotBeforeSse)).toBe(true);
 
     // 4. 禁止覆盖内置非 MCP 扩展（如 developer）
     const conflictingBuiltin = service.createServer({
@@ -264,16 +374,20 @@ describe("Wave 4 Block Goose independent built-in platform", () => {
       }),
     ).toThrow(/内置扩展/);
 
-    // 5. apply 回执脱敏旁项 providers.api_key / mixed_key / oauth.client_secret，同时保留纯引用与磁盘原值
+    // 5. apply 回执脱敏旁项 providers.api_key / mixed_key / 数字布尔密钥 / oauth.client_secret，同时保留纯引用与磁盘原值
     const applyReceipt = service.apply({
       target: "goose",
       scope: "global",
       path: configPath,
-      serverIds: [stdioServer.id, httpServer.id, sseServer.id],
+      serverIds: [stdioServer.id, userOnlyEnvKeysServer.id, httpServer.id],
       force: true,
     });
     expect(applyReceipt.content).not.toContain("sk-goose-provider-secret-001");
     expect(applyReceipt.content).not.toContain("_goose_secret_002");
+    expect(applyReceipt.content).not.toContain("987654321");
+    expect(applyReceipt.content).not.toContain("123456");
+    expect(applyReceipt.content).not.toContain("flag_secret: true");
+    expect(applyReceipt.content).not.toContain("444333");
     expect(applyReceipt.content).not.toContain("goose-stdio-secret-003");
     expect(applyReceipt.content).not.toContain("_stdio_mixed_004");
     expect(applyReceipt.content).not.toContain("goose-http-secret-005");
@@ -300,14 +414,14 @@ describe("Wave 4 Block Goose independent built-in platform", () => {
       enabled: true,
       type: "builtin",
     });
-    // 既有 MCP 条目上的用户字段（timeout: 600、description、oauth）无损保留
+    // 既有 MCP 条目上的用户字段（用户 env_keys、timeout: 600、description、oauth）无损保留并与托管 env_keys 合并
     expect(parsedAfterApply.extensions.existing_mcp).toMatchObject({
       enabled: true,
       name: "existing_mcp",
       type: "stdio",
       cmd: "npx",
       args: ["-y", "@acme/goose-mcp"],
-      env_keys: ["PASS_KEY"],
+      env_keys: ["USER_MANUAL_ENV_KEY", "PASS_KEY"],
       timeout: 600,
       description: "User custom note",
       oauth: {
@@ -315,33 +429,56 @@ describe("Wave 4 Block Goose independent built-in platform", () => {
         client_secret: "GOOSE_PAUSE_SECRET_SENTINEL_777",
       },
     });
+    expect(parsedAfterApply.extensions.user_only_envkeys_mcp).toMatchObject({
+      enabled: true,
+      name: "user_only_envkeys_mcp",
+      type: "stdio",
+      cmd: "node",
+      args: ["server.js"],
+      env_keys: ["ONLY_USER_KEY_A", "ONLY_USER_KEY_B"],
+      timeout: 450,
+    });
     expect(parsedAfterApply.extensions["goose-remote"]).toMatchObject({
       type: "streamable_http",
       uri: "https://mcp.example.test/goose",
-      env_keys: ["REMOTE_API_KEY"],
+      env_keys: ["ALT_TOKEN", "REMOTE_API_KEY", "TOKEN"],
       timeout: 300,
     });
-    expect(parsedAfterApply.extensions["goose-sse"]).toMatchObject({
-      type: "sse",
-      uri: "https://sse.example.test/events",
-    });
+
+    // 5b. P1 ③：apply 后立即执行 sync-check，带已有用户 env_keys 的条目必须全部为 synced（绝不误报 external-modified）
+    for (const serverId of [
+      stdioServer.id,
+      userOnlyEnvKeysServer.id,
+      httpServer.id,
+    ]) {
+      const checks = service.checkServerTargetSync(serverId);
+      expect(checks).toHaveLength(1);
+      expect(checks[0]?.status).toBe("synced");
+    }
 
     // 6. 精确导入回读（含 env_keys -> envRefs 还原，且跳过 builtin）
     const readBack = readMcpTargetServers(configPath, "goose", Date.now());
     expect(readBack.map((entry) => entry.name).sort()).toEqual([
       "existing_mcp",
       "goose-remote",
-      "goose-sse",
+      "legacy_sse_import",
+      "user_only_envkeys_mcp",
     ]);
     const existingReadBack = readBack.find((entry) => entry.name === "existing_mcp");
-    expect(existingReadBack?.envRefs).toMatchObject({ PASS_KEY: "${PASS_KEY}" });
+    expect(existingReadBack?.envRefs).toMatchObject({
+      USER_MANUAL_ENV_KEY: "${USER_MANUAL_ENV_KEY}",
+      PASS_KEY: "${PASS_KEY}",
+    });
 
-    // 7. pause -> 重开 SQLite -> resume：加密保存 oauth.client_secret / timeout / description，SQLite 绑定与脱敏传输零明文泄露
+    // 7. pause -> 重开 SQLite -> resume -> 第二轮 pause -> resume：
+    // 加密保存 oauth.client_secret / timeout / description / 用户 env_keys，SQLite 绑定与脱敏传输零明文泄露
     const paused = service.setServerPaused(stdioServer.id, true);
     expect(paused.affectedTargets[0]?.action).toBe("withdrawn");
+    const pausedUserOnly = service.setServerPaused(userOnlyEnvKeysServer.id, true);
+    expect(pausedUserOnly.affectedTargets[0]?.action).toBe("withdrawn");
     expect(
       listMcpServerNamesInGooseYaml(fs.readFileSync(configPath, "utf8")).sort(),
-    ).toEqual(["goose-remote", "goose-sse"]);
+    ).toEqual(["goose-remote", "legacy_sse_import"]);
     // 暂停期间 SQLite 绑定与脱敏传输载荷均零明文 client_secret
     const transportDuringPause = JSON.stringify(service.readForTransport());
     expect(transportDuringPause).not.toContain("GOOSE_PAUSE_SECRET_SENTINEL_777");
@@ -354,16 +491,22 @@ describe("Wave 4 Block Goose independent built-in platform", () => {
       );
     }
 
-    // 跨 SQLite 重开恢复
+    // 跨 SQLite 重开恢复（第 1 轮）
     closeDatabase();
     database = initDatabase(dbPath);
     service = new CoreMcpLibraryService({ database, masterKeyStore });
     const resumed = service.setServerPaused(stdioServer.id, false);
     expect(resumed.affectedTargets[0]?.action).toBe("restored");
-    const parsedAfterResume = parseYaml(fs.readFileSync(configPath, "utf8")) as {
+    const resumedUserOnly = service.setServerPaused(
+      userOnlyEnvKeysServer.id,
+      false,
+    );
+    expect(resumedUserOnly.affectedTargets[0]?.action).toBe("restored");
+    const parsedAfterResume1 = parseYaml(fs.readFileSync(configPath, "utf8")) as {
       extensions: Record<string, Record<string, unknown>>;
     };
-    expect(parsedAfterResume.extensions.existing_mcp).toMatchObject({
+    expect(parsedAfterResume1.extensions.existing_mcp).toMatchObject({
+      env_keys: ["USER_MANUAL_ENV_KEY", "PASS_KEY"],
       timeout: 600,
       description: "User custom note",
       oauth: {
@@ -371,6 +514,37 @@ describe("Wave 4 Block Goose independent built-in platform", () => {
         client_secret: "GOOSE_PAUSE_SECRET_SENTINEL_777",
       },
     });
+    expect(parsedAfterResume1.extensions.user_only_envkeys_mcp).toMatchObject({
+      env_keys: ["ONLY_USER_KEY_A", "ONLY_USER_KEY_B"],
+      timeout: 450,
+    });
+
+    // 第 2 轮 pause -> resume，再次验证 env_keys 与其他非传输扩展字段 100% 无损保留且 sync-check 仍为 synced
+    expect(
+      service.setServerPaused(userOnlyEnvKeysServer.id, true).affectedTargets[0]
+        ?.action,
+    ).toBe("withdrawn");
+    expect(
+      service.setServerPaused(userOnlyEnvKeysServer.id, false)
+        .affectedTargets[0]?.action,
+    ).toBe("restored");
+    const parsedAfterResume2 = parseYaml(fs.readFileSync(configPath, "utf8")) as {
+      extensions: Record<string, Record<string, unknown>>;
+    };
+    expect(parsedAfterResume2.extensions.user_only_envkeys_mcp).toMatchObject({
+      env_keys: ["ONLY_USER_KEY_A", "ONLY_USER_KEY_B"],
+      timeout: 450,
+    });
+    for (const serverId of [
+      stdioServer.id,
+      userOnlyEnvKeysServer.id,
+      httpServer.id,
+    ]) {
+      const checks = service.checkServerTargetSync(serverId);
+      expect(checks).toHaveLength(1);
+      expect(checks[0]?.status).toBe("synced");
+    }
+
     // 恢复后加密凭据已消费清理
     const remainingPausedSecrets = database
       .prepare("SELECT ref FROM mcp_secrets WHERE ref LIKE 'mcp.paused-target-extras.%'")
@@ -382,12 +556,13 @@ describe("Wave 4 Block Goose independent built-in platform", () => {
       target: "goose",
       scope: "global",
       path: configPath,
-      serverIds: [sseServer.id],
+      serverIds: [userOnlyEnvKeysServer.id],
     });
     const afterRemoveYaml = fs.readFileSync(configPath, "utf8");
     expect(listMcpServerNamesInGooseYaml(afterRemoveYaml).sort()).toEqual([
       "existing_mcp",
       "goose-remote",
+      "legacy_sse_import",
     ]);
     expect(afterRemoveYaml).toContain("display_name: Developer");
 
@@ -429,7 +604,7 @@ describe("Wave 4 Block Goose independent built-in platform", () => {
             target: "goose",
             scope: "global",
             path: configPath,
-            serverIds: [sseServer.id],
+            serverIds: [userOnlyEnvKeysServer.id],
             force: true,
           }),
         ).toThrow(/EACCES|permission/i);
@@ -614,5 +789,59 @@ describe("Wave 4 Block Goose independent built-in platform", () => {
     expect(
       fs.existsSync(path.join(gooseRoot, "skills", "goose-skill")),
     ).toBe(false);
+
+    // P1 ⑤：skills/ 父目录或祖先为符号链接时，按名卸载必须拦截，严防越界删掉共享 ~/.agents/skills
+    if (process.platform !== "win32") {
+      const sharedAgentsSkillsDir = path.join(sandbox, "shared-agents-skills");
+      const sharedSkillDir = path.join(sharedAgentsSkillsDir, "shared-skill");
+      fs.mkdirSync(sharedSkillDir, { recursive: true });
+      const sharedSkillMdPath = path.join(sharedSkillDir, "SKILL.md");
+      fs.writeFileSync(sharedSkillMdPath, "# Shared Skill\n", "utf8");
+
+      const symlinkSkillsRoot = path.join(sandbox, "goose-symlink-skills-root");
+      fs.mkdirSync(symlinkSkillsRoot, { recursive: true });
+      fs.symlinkSync(
+        sharedAgentsSkillsDir,
+        path.join(symlinkSkillsRoot, "skills"),
+      );
+      const symlinkSkillsService = createSkillPlatformService({
+        getSupportedPlatforms: () => [goose],
+        getPlatformRootDir: () => symlinkSkillsRoot,
+        getPlatformSkillsDir: (platform) =>
+          path.join(symlinkSkillsRoot, platform.skillsRelativePath),
+        saveContentToLocalRepo: async () => skillSource,
+        getSkillsDirAccessor: () => managedRepoRoot,
+        initSkillsDir: async () => undefined,
+      });
+      await expect(
+        symlinkSkillsService.uninstallSkillMd("shared-skill", "goose"),
+      ).rejects.toThrow(/symlink/i);
+      expect(fs.existsSync(sharedSkillMdPath)).toBe(true);
+
+      const realAncestorTarget = path.join(sandbox, "real-goose-ancestor");
+      const ancestorTargetSkillDir = path.join(
+        realAncestorTarget,
+        "skills",
+        "ancestor-skill",
+      );
+      fs.mkdirSync(ancestorTargetSkillDir, { recursive: true });
+      const ancestorSkillMdPath = path.join(ancestorTargetSkillDir, "SKILL.md");
+      fs.writeFileSync(ancestorSkillMdPath, "# Ancestor Skill\n", "utf8");
+      const linkedAncestorRoot = path.join(sandbox, "linked-goose-ancestor");
+      fs.symlinkSync(realAncestorTarget, linkedAncestorRoot);
+      const linkedAncestorService = createSkillPlatformService({
+        getSupportedPlatforms: () => [goose],
+        getPlatformRootDir: () => linkedAncestorRoot,
+        getPlatformSkillsDir: (platform) =>
+          path.join(linkedAncestorRoot, platform.skillsRelativePath),
+        saveContentToLocalRepo: async () => skillSource,
+        getSkillsDirAccessor: () => managedRepoRoot,
+        initSkillsDir: async () => undefined,
+      });
+      await expect(
+        linkedAncestorService.uninstallSkillMd("ancestor-skill", "goose"),
+      ).rejects.toThrow(/symlink/i);
+      expect(fs.existsSync(ancestorSkillMdPath)).toBe(true);
+    }
   });
 });

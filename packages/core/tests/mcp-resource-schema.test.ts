@@ -198,6 +198,62 @@ describe("MCP canonical resource schema", () => {
     ).toMatchObject({ env: configured.env, headers: configured.headers });
   });
 
+  it("extracts mixed envRefs/headerRefs containing literal suffixes into encrypted secrets while preserving pure references", () => {
+    const base = root();
+    const bundlePath = path.join(base, "server-mixed-refs");
+    const configured: McpServerConfig = {
+      ...server(),
+      env: undefined,
+      headers: undefined,
+      envRefs: {
+        HOME: "${HOME}",
+        MIXED_ENV: "${PREFIX}_sk_secret_mixed",
+      },
+      headerRefs: {
+        Authorization: "Bearer ${TOKEN}",
+        "X-Mixed": "Bearer ${TOKEN}:raw_tail_secret",
+      },
+    };
+
+    const result = materializeMcpServerResourceBundle({
+      bundlePath,
+      server: configured,
+    });
+
+    const storedText = fs.readFileSync(
+      path.join(bundlePath, "server.json"),
+      "utf8",
+    );
+    expect(storedText).not.toContain("_sk_secret_mixed");
+    expect(storedText).not.toContain("raw_tail_secret");
+    expect(storedText).toContain("${HOME}");
+    expect(storedText).toContain("Bearer ${TOKEN}");
+
+    expect(
+      result.extractedSecrets.map(({ field, key, value }) => [field, key, value]),
+    ).toEqual([
+      ["env", "MIXED_ENV", "${PREFIX}_sk_secret_mixed"],
+      ["headers", "X-Mixed", "Bearer ${TOKEN}:raw_tail_secret"],
+    ]);
+
+    const restored = readMcpServerResourceBundle(bundlePath);
+    expect(restored.server.envRefs).toEqual({ HOME: "${HOME}" });
+    expect(restored.server.headerRefs).toEqual({
+      Authorization: "Bearer ${TOKEN}",
+    });
+    const secretMap = new Map(
+      result.extractedSecrets.map(({ ref, value }) => [ref, value]),
+    );
+    const hydrated = hydrateMcpServerResourceSecretsSync(
+      restored,
+      (ref) => secretMap.get(ref) ?? null,
+    );
+    expect(hydrated.env).toEqual({ MIXED_ENV: "${PREFIX}_sk_secret_mixed" });
+    expect(hydrated.headers).toEqual({
+      "X-Mixed": "Bearer ${TOKEN}:raw_tail_secret",
+    });
+  });
+
   it("keeps device target bindings outside server bundles", () => {
     const document = createMcpBindingConfigDocument({
       deviceId: "device-1",

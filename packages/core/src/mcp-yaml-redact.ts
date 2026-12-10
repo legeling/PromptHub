@@ -84,8 +84,28 @@ export function redactSecretStringValue(
 }
 
 /**
+ * 判断 YAML 标量节点的反序列化值是否需要脱敏：
+ * - `null` / `undefined` 保持空值语义不误打码；
+ * - 字符串仅放行纯 `${VAR}` 占位引用；
+ * - 未加引号的数字、布尔、BigInt 等非字符串敏感标量一律打码，防止回执与预览泄露。
+ *
+ * @param rawValue - YAML 标量节点值
+ * @returns 是否应替换为脱敏占位串
+ * @throws {never} 本函数不主动抛出异常
+ */
+function shouldRedactYamlScalarValue(rawValue: unknown): boolean {
+  if (rawValue === null || rawValue === undefined) {
+    return false;
+  }
+  if (typeof rawValue === "string") {
+    return !isPureMcpEnvReference(rawValue);
+  }
+  return true;
+}
+
+/**
  * 递归脱敏 YAML AST 中的全部凭据字段：
- * 1) 任意 `env` / `headers` 映射中的所有非纯 `${VAR}` 字符串值；
+ * 1) 任意 `env` / `envs` / `headers` 映射中的所有非纯 `${VAR}` 标量值（含数字、布尔等未加引号标量）；
  * 2) 整份文档任意层级的常见凭据键（`api_key`、`token`、`secret`、`password` 等）。
  *
  * @param node - YAML AST 节点
@@ -115,8 +135,7 @@ export function redactYamlSensitiveNodes(node: unknown): void {
         if (
           isPair(entry) &&
           isScalar(entry.value) &&
-          typeof entry.value.value === "string" &&
-          !isPureMcpEnvReference(entry.value.value)
+          shouldRedactYamlScalarValue(entry.value.value)
         ) {
           entry.value.value = MCP_REDACTED_VALUE;
         }
@@ -126,8 +145,7 @@ export function redactYamlSensitiveNodes(node: unknown): void {
     if (
       isSensitiveYamlCredentialKey(keyName) &&
       isScalar(pair.value) &&
-      typeof pair.value.value === "string" &&
-      !isPureMcpEnvReference(pair.value.value)
+      shouldRedactYamlScalarValue(pair.value.value)
     ) {
       pair.value.value = MCP_REDACTED_VALUE;
       continue;

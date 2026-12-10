@@ -73,7 +73,7 @@ describe("mcp-config", () => {
     ).toThrow(/command/);
   });
 
-  it("normalizes legacy environment reference syntax into additive reference maps", () => {
+  it("normalizes strict pure environment references into reference maps and keeps mixed or default-value literals in secret maps", () => {
     const normalized = normalizeMcpServerDraft({
       name: "remote",
       transport: "streamable-http",
@@ -82,16 +82,24 @@ describe("mcp-config", () => {
         API_TOKEN: "${env:API_TOKEN}",
         HOME_DIR: "$HOME_DIR",
         PI_TOKEN: "$env:PI_TOKEN",
+        MIXED_SECRET: "${PREFIX}_sk_secret",
         LITERAL: "keep-me",
       },
       headers: {
         Authorization: "Bearer ${TOKEN}",
+        "X-Mixed": "Bearer ${TOKEN}:raw_secret",
         "X-Trace": "${TRACE_ID:-local}",
       },
     });
 
-    expect(normalized.env).toEqual({ LITERAL: "keep-me" });
-    expect(normalized.headers).toBeUndefined();
+    expect(normalized.env).toEqual({
+      MIXED_SECRET: "${PREFIX}_sk_secret",
+      LITERAL: "keep-me",
+    });
+    expect(normalized.headers).toEqual({
+      "X-Mixed": "Bearer ${TOKEN}:raw_secret",
+      "X-Trace": "${TRACE_ID:-local}",
+    });
     expect(normalized.envRefs).toEqual({
       API_TOKEN: "${API_TOKEN}",
       HOME_DIR: "${HOME_DIR}",
@@ -99,7 +107,6 @@ describe("mcp-config", () => {
     });
     expect(normalized.headerRefs).toEqual({
       Authorization: "Bearer ${TOKEN}",
-      "X-Trace": "${TRACE_ID:-local}",
     });
   });
 
