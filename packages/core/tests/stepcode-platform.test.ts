@@ -183,9 +183,11 @@ describe("Wave 5 StepCode independent built-in platform", () => {
       source: "step-coding-agent-dir",
     });
 
-    // 5. 非法 $STEP_CODING_AGENT_DIR（相对路径、POSIX ~\、普通文件、NUL）安全跳过回退至 $STEPCODE_CONFIG_DIR
+    // 5. 非法 $STEP_CODING_AGENT_DIR（相对路径、~/../ 穿越、POSIX ~\、普通文件、NUL）安全跳过回退至 $STEPCODE_CONFIG_DIR
     for (const invalidAgentDir of [
       "relative/agent",
+      "~/../sibling",
+      "~/a/../../sibling",
       "~\\relative\\agent",
       regularFile,
       `${customAgentDir}\0bad`,
@@ -202,10 +204,30 @@ describe("Wave 5 StepCode independent built-in platform", () => {
       ).toBe(path.join(fakeHome, ".fallback-stepcode"));
     }
 
-    // 6. 非法 $STEPCODE_CONFIG_DIR（.. 穿越、.、POSIX ~\、普通文件、NUL）安全回退默认且不误标 configured
+    // 5b. $STEP_CODING_AGENT_DIR 为 ~/../sibling 时单独校验回退默认且 isPlatformRootConfigured 为 false
+    for (const tildeEscape of ["~/../sibling", "~/nested/../../sibling"]) {
+      const env = { STEP_CODING_AGENT_DIR: tildeEscape };
+      const resolvedRoot = resolveStepCodeConfigDir({
+        targetPlatform: "darwin",
+        environment: env,
+        homeDir: fakeHome,
+      });
+      expect(resolvedRoot).toBe(path.join(fakeHome, ".stepcode"));
+      expect(
+        isPlatformRootConfigured(stepcode!, resolvedRoot, {
+          targetPlatform: "darwin",
+          environment: env,
+          homeDir: fakeHome,
+        }),
+      ).toBe(false);
+    }
+
+    // 6. 非法 $STEPCODE_CONFIG_DIR（.. 穿越、~/../ 穿越、.、POSIX ~\、普通文件、NUL）安全回退默认且不误标 configured
     for (const invalidConfigDir of [
       "../escape",
       "nested/../../escape",
+      "~/../sibling",
+      "~/a/../../sibling",
       ".",
       "~\\relative-stepcode",
       regularFile,
@@ -227,8 +249,13 @@ describe("Wave 5 StepCode independent built-in platform", () => {
       ).toBe(false);
     }
 
-    // 7. Windows 拒绝无盘符驱动器相对路径（\foo、/foo、C:foo）
-    for (const badWinPath of ["\\currentdrive", "/posix-on-win", "C:relative"]) {
+    // 7. Windows 拒绝无盘符驱动器相对路径（\foo、/foo、C:foo）与 ~\..\sibling 波浪号穿越
+    for (const badWinPath of [
+      "\\currentdrive",
+      "/posix-on-win",
+      "C:relative",
+      "~\\..\\sibling",
+    ]) {
       const env = {
         STEP_CODING_AGENT_DIR: badWinPath,
         STEPCODE_CONFIG_DIR: badWinPath,

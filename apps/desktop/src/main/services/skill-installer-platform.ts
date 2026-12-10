@@ -1,6 +1,7 @@
 import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
+import { STEPCODE_PLATFORM_ID } from "@prompthub/core/stepcode-paths";
 import {
   SKILL_PLATFORMS,
   type SkillPlatform,
@@ -250,7 +251,9 @@ export function getSupportedPlatforms(): SkillPlatform[] {
       platform.id === "codebuddy" ||
       platform.id === "trae" ||
       platform.id === "trae-cn" ||
-      Boolean(platform.mcpPathEnvironmentVariable);
+      platform.id === STEPCODE_PLATFORM_ID ||
+      Boolean(platform.mcpPathEnvironmentVariable) ||
+      Boolean(platform.globalRuleRootDirByOs);
     if (!needsEnrichment) {
       return basePlatform;
     }

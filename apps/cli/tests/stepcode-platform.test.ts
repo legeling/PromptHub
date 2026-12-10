@@ -211,11 +211,16 @@ it("resolves $STEP_CODING_AGENT_DIR > $STEPCODE_CONFIG_DIR > ~/.stepcode in CLI 
       path.join(relConfigDir, "agent", "AGENTS.md"),
     );
 
-    // 3. $STEPCODE_CONFIG_DIR 含 .. 路径穿越或指向普通文件时安全回退默认 ~/.stepcode
+    // 3. $STEP_CODING_AGENT_DIR / $STEPCODE_CONFIG_DIR 含 .. 或 ~/../ 路径穿越或指向普通文件时安全回退默认 ~/.stepcode
     const regularFile = path.join(root, "stepcode-plain-file");
     fs.writeFileSync(regularFile, "plain\n", "utf8");
-    for (const invalidConfig of ["../escape", regularFile, "~\\bad-step"]) {
-      vi.stubEnv("STEP_CODING_AGENT_DIR", "relative/agent");
+    for (const invalidConfig of [
+      "../escape",
+      "~/../sibling",
+      regularFile,
+      "~\\bad-step",
+    ]) {
+      vi.stubEnv("STEP_CODING_AGENT_DIR", "~/../sibling");
       vi.stubEnv("STEPCODE_CONFIG_DIR", invalidConfig);
       const fallback = await execCli([...prefix, "agent", "get", "stepcode"]);
       expect(fallback.exitCode, fallback.joinedStderr).toBe(0);

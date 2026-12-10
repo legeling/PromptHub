@@ -193,6 +193,55 @@ function areStepCodeDirsSafe(
 }
 
 /**
+ * 检测原始路径值中是否包含 `..` 路径穿越段（同时兼容 `/` 与 `\` 分隔符）。
+ *
+ * @param rawValue - 原始或展开前路径字符串
+ * @returns 含 `..` 路径段时返回 `true`
+ * @throws {never} 本函数不主动抛出异常
+ */
+function containsDotDotSegment(rawValue: string): boolean {
+  const segments = rawValue.split(/[\\/]/);
+  for (const segment of segments) {
+    if (segment === "..") {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 拦截以 `~` 开头但通过 `..` 逃逸 `homeDir` 的波浪号路径穿越（如 `~/../sibling`、`~\..\sibling`）。
+ *
+ * @param rawValue - 展开前的原始环境变量值
+ * @param normalizedExpanded - 展开并规范化后的绝对路径
+ * @param homeDir - 用户主目录
+ * @param targetPlatform - 目标操作系统平台
+ * @returns 属于不安全的波浪号穿越路径时返回 `true`
+ * @throws {never} 本函数不主动抛出异常
+ */
+function isUnsafeTildeTraversal(
+  rawValue: string,
+  normalizedExpanded: string,
+  homeDir: string,
+  targetPlatform: NodeJS.Platform,
+): boolean {
+  if (!rawValue.startsWith("~")) {
+    return false;
+  }
+  if (containsDotDotSegment(rawValue)) {
+    return true;
+  }
+  const pathApi = getStepCodePathApi(targetPlatform);
+  const normalizedHome = pathApi.normalize(homeDir);
+  const relativeToHome = pathApi.relative(normalizedHome, normalizedExpanded);
+  return (
+    relativeToHome === ".." ||
+    relativeToHome.startsWith(`..${pathApi.sep}`) ||
+    pathApi.isAbsolute(relativeToHome)
+  );
+}
+
+/**
  * 将 `$STEPCODE_CONFIG_DIR` 的相对目录名安全解析于用户主目录下（对齐 Magpie `at.join(custom)`）：
  * - 拒绝任何 `..` 路径穿越段、`.` 或空相对路径；
  * - 拒绝未展开的 `~` 前缀（例如 POSIX 下的 `~\relative`）；
@@ -222,11 +271,8 @@ function resolveSafeRelativeStepCodeConfigDir(
       return null;
     }
   }
-  const segments = expandedValue.split(/[\\/]/);
-  for (const segment of segments) {
-    if (segment === "..") {
-      return null;
-    }
+  if (containsDotDotSegment(expandedValue)) {
+    return null;
   }
   const pathApi = getStepCodePathApi(targetPlatform);
   const normalizedHome = pathApi.normalize(homeDir);
@@ -277,6 +323,9 @@ function resolveFromStepCodingAgentDir(
     return null;
   }
   const agentDir = pathApi.normalize(expanded);
+  if (isUnsafeTildeTraversal(raw, agentDir, homeDir, targetPlatform)) {
+    return null;
+  }
   const configDir = pathApi.dirname(agentDir);
   if (!areStepCodeDirsSafe(configDir, agentDir, options, sameFamily)) {
     return null;
@@ -320,7 +369,13 @@ function resolveFromStepCodeConfigDir(
   );
   let configDir: string | null = null;
   if (isStrictAbsoluteStepCodePath(expanded, targetPlatform)) {
-    configDir = pathApi.normalize(expanded);
+    const normalizedConfigDir = pathApi.normalize(expanded);
+    if (
+      isUnsafeTildeTraversal(raw, normalizedConfigDir, homeDir, targetPlatform)
+    ) {
+      return null;
+    }
+    configDir = normalizedConfigDir;
   } else {
     configDir = resolveSafeRelativeStepCodeConfigDir(
       expanded,

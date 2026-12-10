@@ -1,5 +1,9 @@
 import path from "node:path";
-import { isPlatformRootConfigured } from "@prompthub/core/platform-paths";
+import {
+  getDefaultPlatformGlobalRulePath,
+  isPlatformRootConfigured,
+} from "@prompthub/core/platform-paths";
+import { STEPCODE_PLATFORM_ID } from "@prompthub/core/stepcode-paths";
 import { getPlatformById } from "@prompthub/shared/constants/platforms";
 import { isAgentDepthCapabilityAvailable } from "@prompthub/shared/constants/agent-platform-capabilities";
 import { getAgentDefinitionById } from "@prompthub/shared/constants/agent-definitions";
@@ -75,6 +79,7 @@ export function getAgentConfigContext(agentId: unknown): AgentConfigContext {
     rootPath,
     relativePaths,
   };
+  const externalFileOverrides: Record<string, string> = {};
   if (
     !override?.configRelativePaths?.length &&
     !override?.mcpRelativePath?.trim() &&
@@ -91,10 +96,40 @@ export function getAgentConfigContext(agentId: unknown): AgentConfigContext {
       relativePaths.includes(normalizedMcpRelative) &&
       resolvedMcp !== path.resolve(rootPath, normalizedMcpRelative)
     ) {
-      context.externalFileOverrides = {
-        [normalizedMcpRelative]: resolvedMcp,
-      };
+      externalFileOverrides[normalizedMcpRelative] = resolvedMcp;
     }
+  }
+  if (
+    !override?.configRelativePaths?.length &&
+    !override?.rulesRelativePath?.trim() &&
+    platform.globalRuleFile?.trim()
+  ) {
+    let resolvedRuleCandidate = platform.resolvedGlobalRulePath?.trim();
+    if (
+      !resolvedRuleCandidate &&
+      !override?.rootPath?.trim() &&
+      (platform.id === STEPCODE_PLATFORM_ID ||
+        Boolean(platform.globalRuleRootDirByOs))
+    ) {
+      resolvedRuleCandidate =
+        getDefaultPlatformGlobalRulePath(platform)?.trim();
+    }
+    if (resolvedRuleCandidate && path.isAbsolute(resolvedRuleCandidate)) {
+      const normalizedRuleRelative = normalizeDeclaredPath(
+        platform.globalRuleFile,
+      );
+      const resolvedRule = path.resolve(resolvedRuleCandidate);
+      if (
+        normalizedRuleRelative &&
+        relativePaths.includes(normalizedRuleRelative) &&
+        resolvedRule !== path.resolve(rootPath, normalizedRuleRelative)
+      ) {
+        externalFileOverrides[normalizedRuleRelative] = resolvedRule;
+      }
+    }
+  }
+  if (Object.keys(externalFileOverrides).length > 0) {
+    context.externalFileOverrides = externalFileOverrides;
   }
 
   return context;

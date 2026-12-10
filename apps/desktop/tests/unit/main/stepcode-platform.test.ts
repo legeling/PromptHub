@@ -11,8 +11,16 @@ vi.mock("../../../src/main/database", () => ({
   getDatabase: getDatabaseMock,
 }));
 
+import {
+  buildManagedAgents,
+  createAgentUserConfigFileService,
+} from "@prompthub/core";
 import { getPlatformById } from "@prompthub/shared/constants/platforms";
-import { detectInstalledPlatformStates } from "../../../src/main/services/skill-installer-platform";
+import { getAgentConfigContext } from "../../../src/main/services/agent-platform-context";
+import {
+  detectInstalledPlatformStates,
+  getSupportedPlatforms,
+} from "../../../src/main/services/skill-installer-platform";
 import {
   getPlatformGlobalRulePath,
   getPlatformRootDir,
@@ -289,5 +297,107 @@ describe("Wave 5 Desktop stepcode (StepCode) anti-false-positive detection and p
     expect(enriched.resolvedGlobalRulePath).toBe(
       path.join(customAgentDir, "AGENTS.md"),
     );
+  });
+
+  it("isolates custom $STEP_CODING_AGENT_DIR (profile-blue) from sibling agent/AGENTS.md across desktop overview (buildManagedAgents) and config list/read/write IPC", async () => {
+    const sandbox = await makeTempDir("stepcode-split-isolation-");
+    const fakeHome = path.join(sandbox, "home");
+    const profileBlueDir = path.join(sandbox, "profile-blue");
+    const siblingAgentDir = path.join(sandbox, "agent");
+    await fs.mkdir(fakeHome, { recursive: true });
+    await fs.mkdir(profileBlueDir, { recursive: true });
+    await fs.mkdir(siblingAgentDir, { recursive: true });
+
+    const profileBlueRulePath = path.join(profileBlueDir, "AGENTS.md");
+    const siblingRulePath = path.join(siblingAgentDir, "AGENTS.md");
+    await fs.writeFile(
+      profileBlueRulePath,
+      "# Profile Blue Original\n",
+      "utf8",
+    );
+    await fs.writeFile(siblingRulePath, "# Sibling Untouched\n", "utf8");
+    await fs.writeFile(
+      path.join(sandbox, "config.toml"),
+      'defaultProvider = "stepfun"\n',
+      "utf8",
+    );
+
+    process.env.HOME = fakeHome;
+    process.env.STEP_CODING_AGENT_DIR = profileBlueDir;
+    vi.spyOn(os, "homedir").mockReturnValue(fakeHome);
+
+    // 1. 桌面 getSupportedPlatforms + buildManagedAgents（概览与配置路径）必须命中 profile-blue/AGENTS.md
+    const supported = getSupportedPlatforms();
+    const enrichedStepCode = supported.find((item) => item.id === "stepcode");
+    expect(enrichedStepCode?.resolvedRootPath).toBe(sandbox);
+    expect(enrichedStepCode?.resolvedGlobalRulePath).toBe(profileBlueRulePath);
+
+    let osKey: "darwin" | "win32" | "linux" = "linux";
+    if (process.platform === "darwin" || process.platform === "win32") {
+      osKey = process.platform;
+    }
+    const managedAgents = buildManagedAgents({
+      platforms: supported,
+      detectedPlatformIds: ["stepcode"],
+      pinnedPlatformIds: [],
+      builtinOverrides: {},
+      osKey,
+    });
+    const managedStepCode = managedAgents.find(
+      (item) => item.id === "stepcode",
+    );
+    expect(managedStepCode?.paths.root).toBe(sandbox);
+    expect(managedStepCode?.paths.rules).toBe(profileBlueRulePath);
+    expect(managedStepCode?.paths.configFiles).toEqual([
+      path.join(sandbox, "config.toml"),
+      path.join(sandbox, "models.json"),
+      profileBlueRulePath,
+    ]);
+
+    // 2. 桌面配置上下文（getAgentConfigContext）与配置读写服务必须仅命中 profile-blue/AGENTS.md 且旁侧 agent/AGENTS.md 原样无损
+    const configContext = getAgentConfigContext("stepcode");
+    expect(configContext.rootPath).toBe(sandbox);
+    expect(configContext.externalFileOverrides).toEqual({
+      "agent/AGENTS.md": profileBlueRulePath,
+    });
+
+    const backups: Array<{ sourcePath: string; content: string | null }> = [];
+    const configFileService = createAgentUserConfigFileService({
+      createBackup: async (input) => {
+        backups.push({
+          sourcePath: input.sourcePath,
+          content: input.content,
+        });
+      },
+    });
+
+    const listed = await configFileService.list(configContext);
+    expect(listed.some((entry) => entry.path === "agent/AGENTS.md")).toBe(true);
+
+    const readBefore = await configFileService.read(
+      configContext,
+      "agent/AGENTS.md",
+    );
+    expect(readBefore?.content).toBe("# Profile Blue Original\n");
+
+    const written = await configFileService.write(
+      configContext,
+      "agent/AGENTS.md",
+      "# Profile Blue Edited via Desktop IPC\n",
+      readBefore?.revision,
+    );
+    expect(written.content).toBe("# Profile Blue Edited via Desktop IPC\n");
+    expect(await fs.readFile(profileBlueRulePath, "utf8")).toBe(
+      "# Profile Blue Edited via Desktop IPC\n",
+    );
+    expect(await fs.readFile(siblingRulePath, "utf8")).toBe(
+      "# Sibling Untouched\n",
+    );
+    expect(backups).toEqual([
+      {
+        sourcePath: profileBlueRulePath,
+        content: "# Profile Blue Original\n",
+      },
+    ]);
   });
 });
