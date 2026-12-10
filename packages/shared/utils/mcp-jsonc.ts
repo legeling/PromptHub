@@ -99,13 +99,19 @@ function stripJsonComments(content: string): string {
 
     if (char === "/" && next === "*") {
       index += 2;
-      while (
-        index < content.length &&
-        !(content[index] === "*" && content[index + 1] === "/")
-      ) {
+      let closed = false;
+      while (index < content.length) {
+        if (content[index] === "*" && content[index + 1] === "/") {
+          closed = true;
+          index += 1;
+          break;
+        }
         index += 1;
       }
-      index += 1;
+      if (!closed) {
+        throw new SyntaxError("JSONC 块注释未闭合");
+      }
+      output += " ";
       continue;
     }
 

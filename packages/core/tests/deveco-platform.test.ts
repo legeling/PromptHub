@@ -577,6 +577,96 @@ describe("Wave 5 DevEco Code independent built-in platform", () => {
     expect(String(caught)).not.toContain(brokenSecret);
     expect(fs.readFileSync(guardPath, "utf8")).toBe(brokenContent);
 
+    // 1b. 未闭合块注释与注释分隔非法 token（1/*c*/2）必须 fail-closed 拒写并保留原文
+    for (const invalidJsonc of [
+      '{"mcp": {"keep": {"type": "remote", "url": "https://keep.example/mcp"}}} /* unclosed',
+      '{"retry": 1/*c*/2, "mcp": {}}',
+    ]) {
+      fs.writeFileSync(guardPath, invalidJsonc, "utf8");
+      expect(() =>
+        service.apply({
+          target: "deveco",
+          scope: "global",
+          path: guardPath,
+          serverIds: [sampleServer.id],
+          force: true,
+        }),
+      ).toThrow();
+      expect(fs.readFileSync(guardPath, "utf8")).toBe(invalidJsonc);
+    }
+
+    // 1c. 旧 remote 条目残留 transport: "sse" 在改为 streamable-http 后必须清除且重导保持 streamable-http
+    const transitionPath = path.join(devecoRoot, "deveco-transition.json");
+    fs.writeFileSync(
+      transitionPath,
+      `${JSON.stringify(
+        {
+          model: "huawei/ark-coder",
+          mcp: {
+            remote_upgrade: {
+              type: "remote",
+              transport: "sse",
+              url: "https://legacy-sse.deveco.example/sse",
+              timeout: 25000,
+            },
+          },
+        },
+        null,
+        2,
+      )}\n`,
+      "utf8",
+    );
+    const httpTransitionServer = service.createServer({
+      name: "remote_upgrade",
+      displayName: "Remote Upgrade",
+      transport: "streamable-http",
+      url: "https://upgraded.deveco.example/mcp",
+      enabled: true,
+    });
+    service.apply({
+      target: "deveco",
+      scope: "global",
+      path: transitionPath,
+      serverIds: [httpTransitionServer.id],
+      force: true,
+    });
+    const afterTransition = JSON.parse(
+      fs.readFileSync(transitionPath, "utf8"),
+    ) as {
+      model: string;
+      mcp: Record<string, Record<string, unknown>>;
+    };
+    expect(afterTransition.model).toBe("huawei/ark-coder");
+    expect(afterTransition.mcp.remote_upgrade).toMatchObject({
+      type: "remote",
+      url: "https://upgraded.deveco.example/mcp",
+      enabled: true,
+      timeout: 25000,
+    });
+    expect(
+      Object.prototype.hasOwnProperty.call(
+        afterTransition.mcp.remote_upgrade,
+        "transport",
+      ),
+    ).toBe(false);
+    const reimportedFromTarget = readMcpTargetServers(
+      transitionPath,
+      "deveco",
+      Date.now(),
+    );
+    const reimportedFromFile = readMcpImportServers(transitionPath, Date.now());
+    for (const list of [reimportedFromTarget, reimportedFromFile]) {
+      const upgraded = list.find((item) => item.name === "remote_upgrade");
+      expect(upgraded).toMatchObject({
+        transport: "streamable-http",
+        url: "https://upgraded.deveco.example/mcp",
+      });
+    }
+    const transitionSync = service
+      .checkServerTargetSync(httpTransitionServer.id)
+      .find((item) => item.path === transitionPath);
+    expect(transitionSync?.status).toBe("synced");
+
     // 2. 非法 UTF-8 fail-closed
     const invalidBytes = Buffer.from([0xff, 0xfe, 0x7b, 0x7d]);
     fs.writeFileSync(guardPath, invalidBytes);

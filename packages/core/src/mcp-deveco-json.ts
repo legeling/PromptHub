@@ -17,6 +17,7 @@ import {
 const DEVECO_MCP_ROOT_KEY = "mcp";
 const DEVECO_OWNED_KEYS = [
   "type",
+  "transport",
   "command",
   "environment",
   "url",
@@ -181,7 +182,7 @@ export function readAllDevecoMcpEntries(
 
 /**
  * 读取 DevEco Code 配置中指定服务的受管字段投影，供同步基线摘要比对；
- * 仅提取 OpenCode/DevEco 受管键（`type`/`command`/`environment`/`url`/`headers`/`enabled`），
+ * 仅提取 OpenCode/DevEco 受管键（`type`/`transport`/`command`/`environment`/`url`/`headers`/`enabled`），
  * 忽略其他非受管用户扩展键，与 `toDevecoMcpEntryObject` 保持对称。
  *
  * @param content - 配置文件文本
