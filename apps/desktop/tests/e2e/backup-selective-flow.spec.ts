@@ -154,9 +154,15 @@ for (const history of [false, true]) {
       await launched.page
         .getByRole("button", { name: "Export Data", exact: true })
         .click();
-      await expect(
-        launched.page.getByText("Export failed", { exact: true }),
-      ).toBeVisible();
+      const exportErrorToast = launched.page.getByText(
+        /^Backup export failed:/,
+      );
+      const exportErrorAlert = launched.page.getByTestId(
+        "backup-export-error-selective",
+      );
+      await expect(exportErrorToast).toBeVisible();
+      await expect(exportErrorAlert).toBeVisible();
+      await expect(exportErrorAlert).toContainText("Backup export failed");
       await expect(
         launched.page.getByText("Data exported successfully", { exact: true }),
       ).toHaveCount(0);
@@ -164,9 +170,7 @@ for (const history of [false, true]) {
       expect(await readBackupDomains(launched.page)).toEqual(before);
       await expectBackupFiles(launched.page, profile);
       // Toasts dismiss themselves; clicking an exiting toast races its removal.
-      await expect(
-        launched.page.getByText("Export failed", { exact: true }),
-      ).toBeHidden();
+      await expect(exportErrorToast).toBeHidden();
 
       await chooseDestination(app, archive);
       await launched.page
@@ -175,6 +179,7 @@ for (const history of [false, true]) {
       await expect(
         launched.page.getByText("Data exported successfully", { exact: true }),
       ).toBeVisible();
+      await expect(exportErrorAlert).toHaveCount(0);
       expect(fs.statSync(archive).size).toBeGreaterThan(0);
       expect(await readBackupDomains(launched.page)).toEqual(before);
       await captureAppPage(

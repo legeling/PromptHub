@@ -98,9 +98,12 @@ test("installs multiple library Skills on cold empty Agent entry and preserves i
   );
   const profile = path.join(root, "profile");
   const home = path.join(root, "home");
-  const target = path.join(home, ".claude", "skills");
+  const claudeRoot = path.join(home, ".claude");
+  const target = path.join(claudeRoot, "skills");
   const emptyBin = path.join(root, "empty-bin");
   fs.mkdirSync(target, { recursive: true });
+  // Populate a substantive Claude Code config file so leftover-directory filtering detects an installed agent with zero skills.
+  fs.writeFileSync(path.join(claudeRoot, "settings.json"), "{}\n");
   fs.mkdirSync(emptyBin);
   const options = {
     userDataDir: profile,
@@ -122,6 +125,9 @@ test("installs multiple library Skills on cold empty Agent entry and preserves i
     await page
       .getByRole("button", { name: "Agent Skills", exact: true })
       .click();
+    await expect(
+      page.getByRole("button", { name: /Claude Code/ }),
+    ).toBeVisible();
     await expect(
       page.getByText("No Skills in this agent", { exact: true }),
     ).toBeVisible();

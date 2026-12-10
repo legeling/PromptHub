@@ -9,6 +9,11 @@ import { getMcpTargetPresets } from "@prompthub/core/mcp-target-presets";
 import { createAgentUsageService } from "../../../src/main/services/agent-usage-service";
 
 const home = "/fixture/home";
+const hostPlatform = process.platform;
+const POSIX_CONTRACT_PLATFORMS: readonly NodeJS.Platform[] = [
+  "darwin",
+  "linux",
+];
 
 it.each(
   AGENT_DEFINITIONS.map(({ platform }) => [platform.id, platform] as const),
@@ -21,19 +26,21 @@ it.each(
       [platform.rootEnvironmentVariable || "UNUSED"]: "/fixture/environment",
     };
     expect(
-      getDefaultPlatformRootDir(platform, "darwin", environment, home, root),
+      getDefaultPlatformRootDir(platform, hostPlatform, environment, home, root),
     ).toBe(root);
     expect(
       await resolveAgentPlatformRoot(
         platform,
         { rootPath: root },
-        { environment },
+        { environment, platform: hostPlatform },
       ),
     ).toBe(root);
-    const preset = getMcpTargetPresets(home, "darwin", environment, {
+    const preset = getMcpTargetPresets(home, hostPlatform, environment, {
       [id]: { rootPath: root, mcpRelativePath: "selected-mcp.json" },
     }).find((p) => p.id === id);
-    if (preset) expect(preset.path).toBe(path.join(root, "selected-mcp.json"));
+    if (preset) {
+      expect(preset.path).toBe(path.join(root, "selected-mcp.json"));
+    }
   },
 );
 
@@ -52,14 +59,33 @@ it.each(
       environment,
     });
     expect(
-      getDefaultPlatformRootDir(platform, "darwin", environment, home),
+      getDefaultPlatformRootDir(platform, hostPlatform, environment, home),
     ).toBe(root);
-    const preset = getMcpTargetPresets(home, "darwin", environment).find(
+    const preset = getMcpTargetPresets(home, hostPlatform, environment).find(
       (p) => p.id === id,
     );
     const relativePath = getPlatformMcpRelativePath(platform, true);
-    if (preset && relativePath)
+    if (preset && relativePath) {
       expect(preset.path).toBe(path.join(root, relativePath));
+    }
+
+    for (const targetPlatform of POSIX_CONTRACT_PLATFORMS) {
+      const targetRoot = await resolveAgentPlatformRoot(platform, undefined, {
+        environment,
+        platform: targetPlatform,
+      });
+      expect(
+        getDefaultPlatformRootDir(platform, targetPlatform, environment, home),
+      ).toBe(targetRoot);
+      const targetPreset = getMcpTargetPresets(
+        home,
+        targetPlatform,
+        environment,
+      ).find((p) => p.id === id);
+      if (targetPreset && relativePath) {
+        expect(targetPreset.path).toBe(path.join(targetRoot, relativePath));
+      }
+    }
   },
 );
 
@@ -69,14 +95,17 @@ it("preserves Qwen's declared relative environment-root contract", async () => {
   )!.platform;
   const environment = { HOME: home, QWEN_HOME: "relative-qwen" };
   const expected = path.resolve("relative-qwen");
-  expect(getDefaultPlatformRootDir(platform, "darwin", environment, home)).toBe(
-    expected,
-  );
   expect(
-    await resolveAgentPlatformRoot(platform, undefined, { environment }),
+    getDefaultPlatformRootDir(platform, hostPlatform, environment, home),
   ).toBe(expected);
   expect(
-    getMcpTargetPresets(home, "darwin", environment).find(
+    await resolveAgentPlatformRoot(platform, undefined, {
+      environment,
+      platform: hostPlatform,
+    }),
+  ).toBe(expected);
+  expect(
+    getMcpTargetPresets(home, hostPlatform, environment).find(
       (p) => p.id === "qwen",
     )?.path,
   ).toBe(path.join(expected, "settings.json"));

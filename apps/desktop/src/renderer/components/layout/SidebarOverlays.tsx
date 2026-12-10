@@ -1,6 +1,6 @@
+import { lazy, Suspense } from "react";
 import { ColumnResizer } from "../ui/ColumnResizer";
-import { FolderModal, PrivateFolderUnlockModal } from "../folder";
-import { TagManagerModal } from "../prompt/TagManagerModal";
+import { PrivateFolderUnlockModal } from "../folder";
 import {
   SIDEBAR_PANEL_WIDTH_DEFAULT,
   SIDEBAR_PANEL_WIDTH_MAX,
@@ -8,6 +8,26 @@ import {
 } from "../../stores/ui.store";
 import type { SidebarController } from "./sidebar-view-types";
 
+// 仅在用户主动打开侧边栏管理弹窗时按需加载，避免首屏 AppWorkspaceShell 打包大容量图标与表单逻辑。
+const FolderModal = lazy(() =>
+  import("../folder/FolderModal").then((module) => ({
+    default: module.FolderModal,
+  })),
+);
+
+const TagManagerModal = lazy(() =>
+  import("../prompt/TagManagerModal").then((module) => ({
+    default: module.TagManagerModal,
+  })),
+);
+
+/**
+ * 渲染侧边栏按需弹出的标签管理、文件夹编辑、私密目录解锁弹窗及面板拖拽缩放条。
+ *
+ * @param props - 包含侧边栏控制器实例的属性对象
+ * @returns 侧边栏浮层与缩放句柄节点
+ * @throws {never} 本组件不主动抛出异常
+ */
 export function SidebarOverlays({
   controller,
 }: {
@@ -15,45 +35,98 @@ export function SidebarOverlays({
 }) {
   return (
     <>
-      <TagManagerModal
-        isOpen={controller.tagManagerScope !== null}
-        onClose={() => controller.setTagManagerScope(null)}
-        resourceType={controller.tagManagerScope ?? "prompt"}
-      />
-      <FolderModal
-        isOpen={controller.isFolderModalOpen}
-        onClose={() => {
-          controller.setIsFolderModalOpen(false);
-          controller.setEditingFolder(null);
-        }}
-        folder={controller.editingFolder}
-      />
+      <SidebarTagManagerDialog controller={controller} />
+      <SidebarFolderDialog controller={controller} />
       <SidebarUnlockDialog controller={controller} />
       <SidebarPanelResizer controller={controller} />
     </>
   );
 }
 
+/**
+ * 按需渲染标签管理弹窗，关闭状态下不触发懒加载块下载。
+ *
+ * @param props - 侧边栏控制器
+ * @returns 打开状态下的标签管理弹窗或 null
+ * @throws {never} 本组件不主动抛出异常
+ */
+function SidebarTagManagerDialog({
+  controller,
+}: {
+  controller: SidebarController;
+}) {
+  if (controller.tagManagerScope === null) {
+    return null;
+  }
+  return (
+    <Suspense fallback={null}>
+      <TagManagerModal
+        isOpen
+        onClose={() => controller.setTagManagerScope(null)}
+        resourceType={controller.tagManagerScope}
+      />
+    </Suspense>
+  );
+}
+
+/**
+ * 按需渲染文件夹新建/编辑弹窗，避免首屏加载全量图标选择面板。
+ *
+ * @param props - 侧边栏控制器
+ * @returns 打开状态下的文件夹弹窗或 null
+ * @throws {never} 本组件不主动抛出异常
+ */
+function SidebarFolderDialog({
+  controller,
+}: {
+  controller: SidebarController;
+}) {
+  if (!controller.isFolderModalOpen) {
+    return null;
+  }
+  return (
+    <Suspense fallback={null}>
+      <FolderModal
+        isOpen
+        onClose={() => {
+          controller.setIsFolderModalOpen(false);
+          controller.setEditingFolder(null);
+        }}
+        folder={controller.editingFolder}
+      />
+    </Suspense>
+  );
+}
+
+/**
+ * 按需渲染私密文件夹密码解锁弹窗。
+ *
+ * @param props - 侧边栏控制器
+ * @returns 打开状态下的解锁弹窗或 null
+ * @throws {never} 本组件不主动抛出异常
+ */
 function SidebarUnlockDialog({
   controller,
 }: {
   controller: SidebarController;
 }) {
-  if (!controller.isPasswordModalOpen || !controller.passwordFolder)
+  if (!controller.isPasswordModalOpen || !controller.passwordFolder) {
     return null;
+  }
+  const passwordFolder = controller.passwordFolder;
   const close = () => {
     controller.setIsPasswordModalOpen(false);
     controller.setPasswordFolder(null);
   };
   const unlock = () => {
-    controller.unlockFolder(controller.passwordFolder!.id);
-    controller.openPromptFolder(controller.passwordFolder!.id);
+    controller.unlockFolder(passwordFolder.id);
+    controller.openPromptFolder(passwordFolder.id);
     close();
   };
   return (
     <PrivateFolderUnlockModal
-      isOpen={controller.isPasswordModalOpen}
-      folderName={controller.passwordFolder.name}
+      isOpen
+      folderName={passwordFolder.name}
       onClose={close}
       onSuccess={unlock}
     />
@@ -65,7 +138,9 @@ function SidebarPanelResizer({
 }: {
   controller: SidebarController;
 }) {
-  if (controller.layout !== "panel" || controller.isCollapsed) return null;
+  if (controller.layout !== "panel" || controller.isCollapsed) {
+    return null;
+  }
   return (
     <div className="absolute inset-y-0 right-0 z-10 flex">
       <ColumnResizer
