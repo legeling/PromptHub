@@ -446,10 +446,37 @@ test("rejects malformed config and keeps HTTP credentials outside renderer and c
 
     await sendAppCommand(activeApp, { type: "asset:create", asset: "mcp" });
     const createDialog = page.getByRole("dialog", { name: "New MCP" });
+    const mcpRoot = path.join(userDataDir, "data", "mcp");
+
+    // Regression: pasting a fake Authorization header into Add from source -> Path must never echo credentials.
+    const fakePathSecret = "sk-e2e-path-fake-credential-999";
+    await createDialog.getByRole("button", { name: /Add from source/ }).click();
+    await createDialog.locator("select").selectOption("path");
+    await createDialog
+      .getByLabel("Command, URL, or path")
+      .fill(`Authorization: Bearer ${fakePathSecret}`);
+    const initialMcpEntries = fs
+      .readdirSync(mcpRoot)
+      .filter((entry) => entry !== "market-sources.json")
+      .sort();
+    await createDialog.getByRole("button", { name: "Add source" }).click();
+    await expect(
+      createDialog.getByText("MCP source path does not exist"),
+    ).toBeVisible();
+    await expect(page.locator("body")).not.toContainText(fakePathSecret);
+    expect(
+      (await page.evaluate(() => window.api.mcp.getLibrary())).servers,
+    ).toEqual([]);
+    expect(
+      fs
+        .readdirSync(mcpRoot)
+        .filter((entry) => entry !== "market-sources.json")
+        .sort(),
+    ).toEqual(initialMcpEntries);
+
+    await createDialog.getByRole("button", { name: "Back" }).click();
     await createDialog.getByRole("button", { name: /Paste config/ }).click();
     const configInput = createDialog.getByLabel("MCP config JSON or TOML");
-    const mcpRoot = path.join(userDataDir, "data", "mcp");
-    const initialMcpEntries = fs.readdirSync(mcpRoot).sort();
     await configInput.fill("{not-json");
     await createDialog.getByRole("button", { name: "Import config" }).click();
     await expect(
@@ -464,7 +491,12 @@ test("rejects malformed config and keeps HTTP credentials outside renderer and c
     expect(
       (await page.evaluate(() => window.api.mcp.getLibrary())).servers,
     ).toEqual([]);
-    expect(fs.readdirSync(mcpRoot).sort()).toEqual(initialMcpEntries);
+    expect(
+      fs
+        .readdirSync(mcpRoot)
+        .filter((entry) => entry !== "market-sources.json")
+        .sort(),
+    ).toEqual(initialMcpEntries);
 
     await configInput.fill('[mcp_servers.broken]\ncommand = "npx');
     await createDialog.getByRole("button", { name: "Import config" }).click();
@@ -479,7 +511,12 @@ test("rejects malformed config and keeps HTTP credentials outside renderer and c
     expect(
       (await page.evaluate(() => window.api.mcp.getLibrary())).servers,
     ).toEqual([]);
-    expect(fs.readdirSync(mcpRoot).sort()).toEqual(initialMcpEntries);
+    expect(
+      fs
+        .readdirSync(mcpRoot)
+        .filter((entry) => entry !== "market-sources.json")
+        .sort(),
+    ).toEqual(initialMcpEntries);
 
     await configInput.fill(validConfig);
     await createDialog.getByRole("button", { name: "Import config" }).click();

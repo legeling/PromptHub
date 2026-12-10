@@ -4351,6 +4351,7 @@
     "importErrorInvalidToml": "Ungültiges TOML-Format. Prüfe Abschnittsüberschriften, Anführungszeichen und Schlüssel-Wert-Syntax und versuche es erneut.",
     "importErrorInvalidYaml": "Ungültiges YAML-Format. Prüfe Einrückung, Doppelpunkte und Klammern und versuche es erneut.",
     "importErrorUnrecognizedFormat": "Unbekanntes MCP-Konfigurationsformat. Füge gültiges MCP-JSON/JSONC, Codex-TOML oder Goose/Hermes-YAML ein.",
+    "importErrorGeneric": "Diese MCP-Quelle konnte nicht importiert werden. Prüfe die Eingabe und versuche es erneut.",
     "sourceSkipped": "Bereits vorhanden: {{names}}",
     "sourceImportEmpty": "Es wurden keine MCP-Server importiert.",
     "sourceImported": "{{count}} MCP-Quelle(n) hinzugefügt",

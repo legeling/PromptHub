@@ -40,10 +40,49 @@ const ELECTRON_IPC_ERROR_PREFIX =
   /^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i;
 
 const SENSITIVE_VALUE_INLINE_PATTERN =
-  /\b(?:bearer\s+\S+|(?:api[_-]?key|token|secret|password|passwd|authorization|cookie)\s*[:=]\s*\S+)/gi;
+  /\b(?:(?:proxy-)?authorization\s*[:=]\s*(?:(?:bearer|basic|token|digest|apikey|api-key)\s+)?\S+|(?:bearer|basic)\s+\S+|(?:x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|token|secret|password|passwd|set-cookie|cookie)\s*[:=]\s*\S+)/gi;
 
 const LOCAL_FILE_PATH_PATTERN =
   /(?:[A-Za-z]:\\[^\s'"]+|(?:\/(?:Users|home|var|tmp|etc|opt|private)\/[^\s'"]+)|~\/[^\s'"]+)/g;
+
+/**
+ * 已知不含用户原始输入或凭据片段的静态 MCP 导入/来源校验错误白名单。
+ * 仅当去前缀后的单行错误精确命中本集合时才直接展示，其余未知异常统一走本地化安全兜底，
+ * 避免任何未预料的错误拼接把用户误填的密钥明文回显到界面。
+ */
+const KNOWN_STATIC_MCP_IMPORT_ERRORS: ReadonlySet<string> = new Set([
+  "MCP source is empty",
+  "MCP source command is empty",
+  "MCP source path does not exist",
+  "No package.json, pyproject.toml, or Dockerfile found",
+  "Invalid MCP source URL",
+  "Invalid URL",
+  "Codex env_http_headers must be a table",
+  "Codex env_http_headers values must be valid environment variable names",
+  "Codex env_http_headers entries require a single environment variable reference",
+  "Invalid PI-Desktop MCP server JSON file",
+  "Invalid MCP target import request",
+  "Invalid MCP TOML value",
+  "环境变量引用不能为空",
+  "环境变量名无效，仅支持字母、数字和下划线且不能以数字开头",
+  "环境变量引用无效，请使用合法变量名或 ${VAR} 占位格式",
+  "stdio MCP 服务必须填写 command",
+  "远程 MCP 服务必须填写 url",
+  "MCP native options must be an object",
+  "MCP authProviderType must be a string",
+  "MCP bearerTokenEnvVar must be a string",
+  "MCP headersHelper must be a string",
+  "MCP httpHeadersHelper must be a string",
+  "MCP disabledTools must be a string array",
+  "MCP enabledTools must be a string array",
+  "MCP envVars must be a string array",
+  "MCP startupTimeoutSec must be a nonnegative number",
+  "MCP toolTimeoutSec must be a nonnegative number",
+  "MCP required must be a boolean",
+  "MCP oauth must be an object",
+  "MCP oauth.clientId must be a string",
+  "MCP oauth.clientSecret must be a string",
+]);
 
 /**
  * 识别输入文本是否为支持的 GitHub / PyPI / npm MCP 地址，并返回对应来源类型。
@@ -138,10 +177,11 @@ export function sanitizeMcpUiError(error: unknown): string {
 }
 
 /**
- * 将 MCP 粘贴配置或配置文件导入失败的异常转换为本地化且面向用户的错误提示。
+ * 将 MCP 粘贴配置或来源导入失败的异常转换为本地化且受控的安全错误提示。
  *
- * 优先识别主进程透传的结构化 `[MCP_IMPORT_*]` 错误码并映射到 7 语文案，避免直接暴露底层
- * `smol-toml`、`JSON.parse` 或 Electron IPC 技术前缀；未命中结构化码时回退至清理后的单行错误摘要。
+ * 优先识别主进程透传的结构化 `[MCP_IMPORT_*]` 错误码并映射到 7 语文案；
+ * 其次仅放行精确命中 `KNOWN_STATIC_MCP_IMPORT_ERRORS` 白名单的静态报错；
+ * 其余未知异常统一回退至本地化通用提示，绝不原样回显未知异常中的用户输入或凭据。
  *
  * @param {unknown} error 捕获到的异常对象或错误字符串
  * @param {TFunction} t 当前界面语言的 i18next 翻译函数
@@ -179,14 +219,12 @@ export function formatMcpImportErrorMessage(
   }
 
   const sanitized = sanitizeMcpUiError(error);
-  if (sanitized.length > 0) {
-    return sanitized
-      .replace(SENSITIVE_VALUE_INLINE_PATTERN, "[redacted]")
-      .replace(LOCAL_FILE_PATH_PATTERN, "[path]");
+  if (sanitized.length > 0 && KNOWN_STATIC_MCP_IMPORT_ERRORS.has(sanitized)) {
+    return sanitized;
   }
   return t(
-    "mcp.importErrorUnrecognizedFormat",
-    "Unrecognized MCP config format. Paste valid MCP JSON/JSONC, Codex TOML, or Goose/Hermes YAML.",
+    "mcp.importErrorGeneric",
+    "Could not import this MCP source. Check the input and try again.",
   );
 }
 

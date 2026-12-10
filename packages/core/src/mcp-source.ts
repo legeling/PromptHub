@@ -297,7 +297,12 @@ function inferUrl(input: string): McpSourceInference {
     };
   }
 
-  const url = new URL(input);
+  let url: URL;
+  try {
+    url = new URL(input);
+  } catch {
+    throw new Error("Invalid MCP source URL");
+  }
   return {
     detectedKind: "remote-url",
     drafts: [
@@ -356,7 +361,7 @@ export function inferMcpSource(
       }
     }
     if (kind === "path") {
-      throw new Error(`MCP source path does not exist: ${trimmed}`);
+      throw new Error("MCP source path does not exist");
     }
   }
 

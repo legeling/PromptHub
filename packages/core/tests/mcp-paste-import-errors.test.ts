@@ -7,6 +7,7 @@ import { McpConfigError } from "@prompthub/shared/utils/mcp-config";
 import { MCP_IMPORT_ERROR_CODES } from "@prompthub/shared/utils/mcp-import-errors";
 import { CoreMcpLibraryService } from "../src/mcp-library";
 import { readImportServersFromContent } from "../src/mcp-import";
+import { inferMcpSource } from "../src/mcp-source";
 import { configureRuntimePaths, resetRuntimePaths } from "../src/runtime-paths";
 import {
   writeCanonicalStorageAuthority,
@@ -126,6 +127,23 @@ describe("MCP paste import parse errors and zero dirty writes", () => {
     );
     expect((envHeaderError as Error).message).not.toContain(testSecretKey);
     expect((envHeaderError as Error).message).not.toContain(testSecretValue);
+
+    // Security regression: inferMcpSource path/url errors must never echo raw user input or credentials.
+    const fakeHeaderInput = "Authorization: Bearer fake-path-secret-token-777";
+    const pathError = captureThrownError(() =>
+      inferMcpSource(fakeHeaderInput, "path"),
+    );
+    expect(pathError).toBeInstanceOf(Error);
+    expect((pathError as Error).message).toBe("MCP source path does not exist");
+    expect((pathError as Error).message).not.toContain("fake-path-secret-token-777");
+    expect((pathError as Error).message).not.toContain("Authorization");
+
+    const badUrlError = captureThrownError(() =>
+      inferMcpSource("not-a-url Authorization: Bearer fake-url-secret-666", "url"),
+    );
+    expect(badUrlError).toBeInstanceOf(Error);
+    expect((badUrlError as Error).message).toBe("Invalid MCP source URL");
+    expect((badUrlError as Error).message).not.toContain("fake-url-secret-666");
 
     const unrecognizedInputs = [
       "hello world",
