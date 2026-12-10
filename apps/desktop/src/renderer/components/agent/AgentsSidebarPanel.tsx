@@ -172,7 +172,7 @@ export function AgentsSidebarPanel() {
                         if (!(await confirmLeaveDirtySkillEditor())) return;
                         selectAgent(agent.id);
                       }}
-                      className="flex h-full w-full items-center gap-3 px-3 py-2.5 pr-10 text-left"
+                      className="flex h-full w-full items-center gap-2.5 py-2.5 pl-2.5 pr-10 text-left"
                     >
                       <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-md bg-muted/60">
                         <PlatformIcon
@@ -190,7 +190,7 @@ export function AgentsSidebarPanel() {
                         <span
                           data-testid={`agent-sidebar-meta-${agent.id}`}
                           title={metaTooltip}
-                          className="mt-1 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
+                          className="mt-1 flex min-w-0 items-center gap-1 text-xs text-muted-foreground"
                         >
                           <span
                             data-testid={`agent-sidebar-status-${agent.id}`}

@@ -553,22 +553,29 @@ describe("TagManagerModal", () => {
     );
 
     await screen.findByTitle("beta");
-    fireEvent.click(screen.getByLabelText("Edit beta"));
-    const freshEditInput = screen.getByRole("textbox", { name: "Edit beta" });
-    fireEvent.change(freshEditInput, { target: { value: "beta-draft" } });
+    // While the previous session's rename is still in flight, write controls stay disabled across reopen.
+    expect(screen.getByLabelText("Edit beta")).toBeDisabled();
+    expect(screen.getByLabelText("Delete beta")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Add" })).toBeDisabled();
+    expect(
+      screen.getByRole("textbox", { name: "Enter new tag and press Enter" }),
+    ).toBeDisabled();
 
     await act(async () => {
       firstRename.resolve(undefined);
       await Promise.resolve();
     });
 
-    // Stale resolve must not wipe the active session's inline edit or fire stale toasts.
-    expect(screen.getByRole("textbox", { name: "Edit beta" })).toHaveValue(
-      "beta-draft",
-    );
+    // Once the stale rename settles, controls re-enable cleanly and no stale toast fires.
+    await waitFor(() => {
+      expect(screen.getByLabelText("Edit beta")).toBeEnabled();
+    });
     expect(showToastMock).not.toHaveBeenCalled();
 
-    // Also verify a stale rejection after scope switch does not emit an error toast.
+    // Start a fresh rename in the new session, switch scope, and verify stale rejection emits no toast.
+    fireEvent.click(screen.getByLabelText("Edit beta"));
+    const freshEditInput = screen.getByRole("textbox", { name: "Edit beta" });
+    fireEvent.change(freshEditInput, { target: { value: "beta-draft" } });
     fireEvent.click(screen.getByLabelText("Save beta"));
     view.rerender(
       <TagManagerModal isOpen onClose={vi.fn()} resourceType="skill" />,
@@ -834,11 +841,8 @@ describe("TagManagerModal", () => {
     );
 
     await screen.findByTitle("alpha");
-    fireEvent.click(screen.getByLabelText("Edit beta"));
-    const reopenedEditInput = screen.getByRole("textbox", {
-      name: "Edit beta",
-    });
-    fireEvent.change(reopenedEditInput, { target: { value: "beta-draft" } });
+    expect(screen.getByLabelText("Edit beta")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Add" })).toBeDisabled();
 
     await act(async () => {
       renameDeferred.resolve(undefined);
@@ -846,14 +850,84 @@ describe("TagManagerModal", () => {
     });
 
     // Once the slow rename commits, the reopened modal must silently resync from DB:
-    // only "alpha-renamed" exists, "alpha" is gone, and the active draft/toast stay clean.
+    // only "alpha-renamed" exists, "alpha" is gone, controls unlock, and no stale toast fires.
     await waitFor(() => {
       expect(screen.getByTitle("alpha-renamed")).toBeInTheDocument();
       expect(screen.queryByTitle("alpha")).not.toBeInTheDocument();
+      expect(screen.getByLabelText("Edit beta")).toBeEnabled();
     });
-    expect(screen.getByRole("textbox", { name: "Edit beta" })).toHaveValue(
-      "beta-draft",
+    expect(showToastMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps Add button and write actions disabled across close and reopen until an in-flight mutation settles", async () => {
+    const deleteDeferred = createDeferred<{
+      deleted: boolean;
+      referenced: number;
+    }>();
+    vi.spyOn(confirmationModule, "requestConfirmation").mockResolvedValue(true);
+
+    installWindowMocks({
+      api: {
+        prompt: {
+          getAllTags: vi.fn().mockResolvedValue(["alpha", "beta"]),
+          deleteTag: vi.fn().mockReturnValue(deleteDeferred.promise),
+        },
+        settings: {
+          set: vi.fn().mockResolvedValue(undefined),
+          get: vi.fn().mockResolvedValue({}),
+        },
+      },
+    });
+    usePromptStore.setState({
+      prompts: [],
+      filterTags: [],
+      fetchPrompts: vi.fn().mockResolvedValue(undefined),
+    } as Partial<ReturnType<typeof usePromptStore.getState>>);
+
+    const view = await renderWithI18n(
+      <TagManagerModal isOpen onClose={vi.fn()} resourceType="prompt" />,
+      { language: "en" },
     );
+
+    await screen.findByTitle("alpha");
+    fireEvent.click(screen.getByLabelText("Delete alpha"));
+    await waitFor(() => {
+      expect(screen.getByLabelText("Delete beta")).toBeDisabled();
+    });
+
+    // Close and reopen while the delete write is still in flight.
+    view.rerender(
+      <TagManagerModal isOpen={false} onClose={vi.fn()} resourceType="prompt" />,
+    );
+    view.rerender(
+      <TagManagerModal isOpen onClose={vi.fn()} resourceType="prompt" />,
+    );
+
+    await screen.findByTitle("beta");
+    const newTagInput = screen.getByRole("textbox", {
+      name: "Enter new tag and press Enter",
+    });
+    const addButton = screen.getByRole("button", { name: "Add" });
+    expect(newTagInput).toBeDisabled();
+    expect(addButton).toBeDisabled();
+    expect(screen.getByLabelText("Edit beta")).toBeDisabled();
+    expect(screen.getByLabelText("Delete beta")).toBeDisabled();
+
+    // Even if a draft is already present, Add remains disabled until the in-flight mutation finishes.
+    fireEvent.change(newTagInput, { target: { value: "gamma" } });
+    expect(addButton).toBeDisabled();
+
+    await act(async () => {
+      deleteDeferred.resolve({ deleted: true, referenced: 0 });
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(newTagInput).toBeEnabled();
+      expect(addButton).toBeEnabled();
+      expect(screen.getByLabelText("Edit beta")).toBeEnabled();
+      expect(screen.getByLabelText("Delete beta")).toBeEnabled();
+    });
     expect(showToastMock).not.toHaveBeenCalled();
   });
 });

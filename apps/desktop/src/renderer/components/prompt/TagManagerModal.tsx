@@ -74,8 +74,11 @@ export function TagManagerModal({
   const [editingTag, setEditingTag] = useState<string | null>(null);
   const [editValue, setEditValue] = useState("");
   const [processingTag, setProcessingTag] = useState<string | null>(null);
+  // 与 mutatingRef 同步的响应式写锁，跨关窗/重开保持真实在途状态，避免按钮可点却被静默忽略。
+  const [isMutationInFlight, setIsMutationInFlight] = useState(false);
 
   const isSkillManager = resourceType === "skill";
+  const isBusy = processingTag !== null || isMutationInFlight;
   const mountedRef = useRef(true);
   const isOpenRef = useRef(isOpen);
   const isSkillManagerRef = useRef(isSkillManager);
@@ -86,6 +89,28 @@ export function TagManagerModal({
 
   isOpenRef.current = isOpen;
   isSkillManagerRef.current = isSkillManager;
+
+  /**
+   * 获取同步写锁并同步刷新界面禁用态。
+   *
+   * @throws {never} 本函数不主动抛出异常
+   */
+  const beginMutation = (): void => {
+    mutatingRef.current = true;
+    setIsMutationInFlight(true);
+  };
+
+  /**
+   * 释放同步写锁并在组件仍挂载时解除界面禁用态。
+   *
+   * @throws {never} 本函数不主动抛出异常
+   */
+  const endMutation = (): void => {
+    mutatingRef.current = false;
+    if (mountedRef.current) {
+      setIsMutationInFlight(false);
+    }
+  };
 
   /**
    * 校验指定会话代次是否仍属于当前已挂载的活动弹窗会话。
@@ -213,7 +238,7 @@ export function TagManagerModal({
    * @throws {never} 异常已在内部记录并在当前会话有效时提示
    */
   const handleRename = async (oldTag: string): Promise<void> => {
-    if (mutatingRef.current || processingTag !== null) {
+    if (mutatingRef.current || isBusy) {
       return;
     }
 
@@ -225,7 +250,7 @@ export function TagManagerModal({
 
     const requestSessionId = sessionIdRef.current;
     const targetSkillScope = isSkillManager;
-    mutatingRef.current = true;
+    beginMutation();
 
     try {
       setProcessingTag(oldTag);
@@ -269,7 +294,7 @@ export function TagManagerModal({
         showToast(t("common.error", "Error"), "error");
       }
     } finally {
-      mutatingRef.current = false;
+      endMutation();
       if (isCurrentSession(requestSessionId)) {
         setProcessingTag(null);
         setEditingTag(null);
@@ -285,7 +310,7 @@ export function TagManagerModal({
    * @throws {never} 异常已在内部记录并在当前会话有效时提示
    */
   const handleDelete = async (tag: string): Promise<void> => {
-    if (mutatingRef.current || processingTag !== null) {
+    if (mutatingRef.current || isBusy) {
       return;
     }
 
@@ -308,7 +333,7 @@ export function TagManagerModal({
       return;
     }
 
-    mutatingRef.current = true;
+    beginMutation();
 
     try {
       setProcessingTag(tag);
@@ -358,7 +383,7 @@ export function TagManagerModal({
         showToast(t("common.error", "Error"), "error");
       }
     } finally {
-      mutatingRef.current = false;
+      endMutation();
       if (isCurrentSession(requestSessionId)) {
         setProcessingTag(null);
       }
@@ -404,7 +429,7 @@ export function TagManagerModal({
       isSkillManager ||
       sortMode !== "manual" ||
       mutatingRef.current ||
-      processingTag !== null ||
+      isBusy ||
       editingTag !== null
     ) {
       return;
@@ -419,7 +444,7 @@ export function TagManagerModal({
     reordered.splice(to, 0, source);
     const requestSessionId = sessionIdRef.current;
 
-    mutatingRef.current = true;
+    beginMutation();
     setProcessingTag(source);
     try {
       await reorderPromptTagCatalog(reordered);
@@ -429,7 +454,7 @@ export function TagManagerModal({
         showToast(t("common.error"), "error");
       }
     } finally {
-      mutatingRef.current = false;
+      endMutation();
       if (isCurrentSession(requestSessionId)) {
         setProcessingTag(null);
       }
@@ -437,7 +462,7 @@ export function TagManagerModal({
   };
 
   const handleCreateTag = async (): Promise<void> => {
-    if (mutatingRef.current || processingTag !== null) {
+    if (mutatingRef.current || isBusy) {
       return;
     }
 
@@ -447,7 +472,7 @@ export function TagManagerModal({
     }
 
     const requestSessionId = sessionIdRef.current;
-    mutatingRef.current = true;
+    beginMutation();
 
     try {
       setProcessingTag(nextTag);
@@ -466,7 +491,7 @@ export function TagManagerModal({
         showToast(t("common.error", "Error"), "error");
       }
     } finally {
-      mutatingRef.current = false;
+      endMutation();
       if (isCurrentSession(requestSessionId)) {
         setProcessingTag(null);
       }
@@ -562,12 +587,12 @@ export function TagManagerModal({
                   onKeyDown={(e) => {
                     if (e.key === "Enter") {
                       e.preventDefault();
-                      if (!mutatingRef.current && processingTag === null) {
+                      if (!mutatingRef.current && !isBusy) {
                         void handleCreateTag();
                       }
                     }
                   }}
-                  disabled={processingTag !== null}
+                  disabled={isBusy}
                   placeholder={t("prompt.enterTagHint")}
                   className="w-full"
                 />
@@ -578,7 +603,7 @@ export function TagManagerModal({
                 disabled={
                   !newTagValue.trim() ||
                   tags.includes(newTagValue.trim()) ||
-                  processingTag !== null
+                  isBusy
                 }
                 className="shrink-0"
               >
@@ -623,10 +648,10 @@ export function TagManagerModal({
                     aria-label={t("prompt.reorderTag", { tag })}
                     title={t("prompt.tagReorderHint")}
                     disabled={sortMode !== "manual" || editingTag !== null}
-                    aria-disabled={processingTag !== null}
+                    aria-disabled={isBusy}
                     draggable={
                       sortMode === "manual" &&
-                      processingTag === null &&
+                      !isBusy &&
                       editingTag === null
                     }
                     onDragStart={(event) => {
@@ -662,7 +687,7 @@ export function TagManagerModal({
                         onChange={(e) => setEditValue(e.target.value)}
                         onKeyDown={(e) => {
                           if (e.key === "Enter") {
-                            if (!mutatingRef.current && processingTag === null) {
+                            if (!mutatingRef.current && !isBusy) {
                               void handleRename(tag);
                             }
                           }
@@ -671,7 +696,7 @@ export function TagManagerModal({
                           }
                         }}
                         className="h-8"
-                        disabled={processingTag !== null}
+                        disabled={isBusy}
                       />
                     </div>
                     <Button
@@ -679,7 +704,7 @@ export function TagManagerModal({
                       size="sm"
                       className="h-9 w-9 shrink-0 rounded-lg px-0 text-green-600 hover:bg-green-100 hover:text-green-700 dark:hover:bg-green-900/30"
                       onClick={() => handleRename(tag)}
-                      disabled={processingTag === tag}
+                      disabled={isBusy}
                       aria-label={`${t("common.save", "Save")} ${tag}`}
                     >
                       {processingTag === tag ? (
@@ -726,7 +751,7 @@ export function TagManagerModal({
                             setFilterTags([tag]);
                             onClose();
                           }}
-                          disabled={processingTag !== null}
+                          disabled={isBusy}
                           title={
                             filterTags.includes(tag)
                               ? t("prompt.tagFilterActive")
@@ -749,7 +774,7 @@ export function TagManagerModal({
                           setEditingTag(tag);
                           setEditValue(tag);
                         }}
-                        disabled={processingTag !== null}
+                        disabled={isBusy}
                         aria-label={`${t("common.edit", "Edit")} ${tag}`}
                       >
                         <EditIcon className="h-[18px] w-[18px]" />
@@ -759,7 +784,7 @@ export function TagManagerModal({
                         size="sm"
                         className="h-9 w-9 rounded-lg px-0 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                         onClick={() => handleDelete(tag)}
-                        disabled={processingTag !== null}
+                        disabled={isBusy}
                         aria-label={`${t("common.delete", "Delete")} ${tag}`}
                       >
                         {processingTag === tag ? (

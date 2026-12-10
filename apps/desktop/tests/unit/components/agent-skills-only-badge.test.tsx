@@ -415,13 +415,16 @@ describe("skills-only lightweight agent detection and badges", () => {
     });
 
     const zhContainer = screen.getByTestId("agents-sidebar-container");
+    const zhButton = screen.getByRole("button", { name: "AutoClaw" });
     const zhMeta = screen.getByTestId("agent-sidebar-meta-autoclaw");
     const zhStatus = screen.getByTestId("agent-sidebar-status-autoclaw");
     const zhBadge = screen.getByTestId("agent-sidebar-skills-only-autoclaw");
     expect(zhContainer.className).toMatch(/sidebarContainer/);
+    expect(zhButton).toHaveClass("gap-2.5", "pl-2.5", "pr-10");
     expect(screen.getByTestId("agent-sidebar-name-autoclaw")).toHaveTextContent(
       "AutoClaw",
     );
+    expect(zhMeta).toHaveClass("gap-1");
     expect(zhMeta).toHaveAttribute("title", "已安装 · 仅支持 Skills");
     expect(zhStatus).toHaveTextContent("已安装");
     expect(zhStatus).toHaveAttribute("title", "已安装 · 仅支持 Skills");
