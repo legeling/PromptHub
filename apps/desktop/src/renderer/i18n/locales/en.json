@@ -338,7 +338,8 @@
       "reasonSameFolder": "Same folder",
       "reasonSimilarTitle": "Similar title",
       "addSuggestion": "Link {{title}}",
-      "mentionHint": "Link a prompt"
+      "mentionHint": "Link a prompt",
+      "moveFailed": "Failed to move prompt"
     },
     "graph": {
       "title": "Relationship Graph",
@@ -346,7 +347,11 @@
       "relationCount": "{{count}} relationships",
       "empty": "No prompts to map yet",
       "openPrompt": "Open graph prompt {{title}}",
-      "groupedUnder": "Grouped under"
+      "groupedUnder": "Grouped under",
+      "fitView": "Fit graph to screen",
+      "resetView": "Reset graph view",
+      "zoomIn": "Zoom in graph",
+      "zoomOut": "Zoom out graph"
     },
     "tagsOptional": "Tags (Optional)",
     "selectExistingTags": "Select existing tags:",
@@ -2873,7 +2878,56 @@
     },
     "desktopModuleMcpDesc": "MCP servers, market templates and agent targets",
     "backupErrorPermissionTitle": "File or folder permission denied",
-    "backupErrorPermissionDesc": "PromptHub does not have permission to read or write this file or folder (or the location is read-only). Check permissions or choose a writable folder such as Desktop or Documents and try again."
+    "backupErrorPermissionDesc": "PromptHub does not have permission to read or write this file or folder (or the location is read-only). Check permissions or choose a writable folder such as Desktop or Documents and try again.",
+    "cacheClearFailed": "Failed to clear cache",
+    "generationTransferPaused": "Sync paused: confirm whether to sync generation history in Settings before retrying.",
+    "cloudAccountCancelDelete": "Cancel deletion",
+    "cloudAccountChangePassword": "Change password",
+    "cloudAccountCurrentPassword": "Current password",
+    "cloudAccountCurrentSession": "This device",
+    "cloudAccountDangerZone": "Account lifecycle",
+    "cloudAccountData": "Your data",
+    "cloudAccountDeleteCancelFailed": "Could not cancel account deletion.",
+    "cloudAccountDeleteCancelled": "Account deletion request cancelled.",
+    "cloudAccountDeleteConfirm": "Request account deletion? You can cancel during the grace period.",
+    "cloudAccountDeleteDesc": "Deletion is delayed so you can cancel it during the grace period.",
+    "cloudAccountDeleteFailed": "Could not request account deletion.",
+    "cloudAccountDeleteRequested": "Account deletion request recorded.",
+    "cloudAccountEmailStatus": "Email and password",
+    "cloudAccountEntitlements": "Plan and entitlements",
+    "cloudAccountExportFailed": "Could not request export.",
+    "cloudAccountExportOpenFailed": "Could not open export.",
+    "cloudAccountExportRequested": "Export request recorded: {{status}}.",
+    "cloudAccountName": "Display name",
+    "cloudAccountNewPassword": "New password",
+    "cloudAccountNoNotifications": "No security notifications.",
+    "cloudAccountNoSessions": "No session details available.",
+    "cloudAccountNotifications": "Security notifications",
+    "cloudAccountOfficialAi": "Official AI",
+    "cloudAccountOpenExport": "Open latest export",
+    "cloudAccountPasswordFailed": "Password update failed.",
+    "cloudAccountPasswordInvalid": "Enter both passwords with at least 8 characters.",
+    "cloudAccountPasswordSaved": "Password updated.",
+    "cloudAccountPlan": "Plan",
+    "cloudAccountProfile": "Profile",
+    "cloudAccountProfileFailed": "Profile update failed.",
+    "cloudAccountProfileSaved": "Profile updated.",
+    "cloudAccountRequestDelete": "Request deletion",
+    "cloudAccountRequestExport": "Request export",
+    "cloudAccountRevoke": "Revoke",
+    "cloudAccountRevokeOthers": "Sign out other sessions",
+    "cloudAccountSaveProfile": "Save profile",
+    "cloudAccountSessionFailed": "Could not revoke session.",
+    "cloudAccountSessionRevoked": "Session revoked.",
+    "cloudAccountSessions": "Sessions",
+    "cloudAccountSessionsRevoked": "{{count}} other sessions revoked.",
+    "cloudAccountStorage": "Cloud storage",
+    "cloudAccountSyncDevices": "Sync devices",
+    "cloudAccountUnread": "unread",
+    "cloudAccountVerificationFailed": "Could not send verification email.",
+    "cloudAccountVerificationSent": "Verification email sent.",
+    "cloudAccountVerified": "Verified",
+    "cloudAccountVerify": "Send verification"
   },
   "import": {
     "clipboardTitle": "Import Prompt from Clipboard",
@@ -3002,7 +3056,12 @@
     "disable": "Disable",
     "continueEditing": "Continue editing",
     "description": "Description",
-    "tags": "Tags"
+    "tags": "Tags",
+    "copied": "Copied",
+    "copyFailed": "Copy failed",
+    "current": "Current",
+    "unknown": "Unknown",
+    "version": "Version"
   },
   "skill": {
     "managePlatforms": "Manage platform installations",
@@ -3954,7 +4013,11 @@
       "cleanupFailed": "Could not clean up broken links. Check permissions and try again.",
       "cleanedToast": "Cleaned broken links on {{count}} target(s)",
       "projectDistributionDisabled": "Source folder was removed. Project distribution is paused until broken links are cleaned."
-    }
+    },
+    "copy": "Copy",
+    "deleteStoreSourceMessage": "Delete custom store \"{{name}}\"? Installed items will stay in your library, but this source and its cached entries will be removed.",
+    "deleteStoreSourceTitle": "Delete custom store",
+    "noDescription": "No description provided"
   },
   "error": {
     "sha512Desc": "SHA512 checksum mismatch.\nThis is usually caused by CDN cache inconsistencies or network issues.\nThe file may have been downloaded successfully. You can try to install it manually."
@@ -4571,7 +4634,17 @@
     "envRefs": "Environment references",
     "headersDirect": "Header values",
     "headerRefs": "Header references",
-    "remoteEndpoint": "Remote endpoint"
+    "remoteEndpoint": "Remote endpoint",
+    "assetLoadFailed": "MCP targets could not be loaded.",
+    "configFile": "Config file",
+    "confirmTargetOverwrite": "{{message}}\n\nOverwrite the existing target MCP entry?",
+    "defaultDescription": "MCP server configuration",
+    "emptyLibraryHint": "Create or import MCP servers, then distribute them to your AI assistants.",
+    "installExplanation": "PromptHub imports this server into My MCP, then writes its configuration to your selected AI assistants.",
+    "loading": "Loading MCP...",
+    "noFilteredAgentMcp": "No matching MCP servers",
+    "noVisibleAgentTargets": "No enabled MCP targets are available. Enable the assistant in Settings first.",
+    "openAgentEntryDetails": "Open MCP details for {{name}}"
   },
   "plugin": {
     "marketplaceFilePlaceholder": "Marketplace JSON file (Claude: .claude-plugin/marketplace.json; default: .agents/plugins/marketplace.json)",
@@ -4624,7 +4697,6 @@
     },
     "inventoryChip": "{{count}} {{label}}",
     "inventoryEmpty": "No child assets detected.",
-    "marketInventoryDeferred": "",
     "noDescription": "No description provided",
     "overview": "Overview",
     "userNotes": "Personal Notes",
@@ -5010,7 +5082,18 @@
     "nativeVerificationFailed": "Codex did not confirm the requested state. Refresh and inspect the plugin before retrying.",
     "openInMyPlugins": "Open in My Plugins",
     "description": "Description",
-    "version": "Version"
+    "version": "Version",
+    "assetLoadFailed": "Plugins could not be loaded.",
+    "customSource": "Custom source",
+    "distributePlugin": "Distribute plugin",
+    "distributeSuccess": "Plugin distributed",
+    "distributedToAgent": "Distributed to assistant",
+    "importSuccess": "Plugin imported",
+    "notInstalled": "Not installed",
+    "removeFromAgentSuccess": "Plugin removed from assistant",
+    "removing": "Removing...",
+    "targetPluginSourceUnavailable": "This plugin does not provide a local source path.",
+    "updatingFromSource": "Updating..."
   },
   "generation": {
     "deleteBatch": "Delete batch",
@@ -5498,5 +5581,18 @@
       "restartFailed": "Could not restart automatically. Close and reopen PromptHub manually."
     },
     "repairedNeedsFullRestartNote": "Your repair changes were safely saved, but this session could not reload automatically. Click below for a full restart to open your repaired data."
+  },
+  "cloudStore": {
+    "favorite": "Favorite",
+    "interactionFailed": "Could not update this Store action",
+    "like": "Like",
+    "loginRequired": "Sign in to interact with the Store",
+    "report": "Report",
+    "reportDetails": "Additional details",
+    "reportDetailsPlaceholder": "Optional details",
+    "reportFailed": "Could not submit the report",
+    "reportReason": "Report reason",
+    "reportSubmitted": "Report submitted",
+    "submitReport": "Submit"
   }
 }

@@ -429,7 +429,7 @@ function ProjectRulesWorkspace({ agent }: { agent: ManagedAgentSummary }) {
   if (projects.length === 0) {
     return (
       <div className="flex min-h-48 flex-1 items-center justify-center px-6 text-sm text-muted-foreground">
-        {t("skills.noProjects", "No projects yet")}
+        {t("skill.noProjects", "No projects yet")}
       </div>
     );
   }

@@ -41,7 +41,7 @@
     "test": "vitest",
     "test:unit": "vitest run --project unit",
     "test:integration": "vitest run --project integration --minWorkers=1 --maxWorkers=1",
-    "test:i18n": "vitest run tests/unit/services/skill-locale-regression.test.ts tests/unit/components/skill-detail-utils.test.ts tests/unit/components/renderer-i18n-smoke.test.tsx tests/unit/services/i18n-init.test.ts tests/unit/stores/settings-language.test.ts",
+    "test:i18n": "vitest run tests/unit/services/skill-locale-regression.test.ts tests/unit/services/i18n-completeness.test.ts tests/unit/components/skill-detail-utils.test.ts tests/unit/components/renderer-i18n-smoke.test.tsx tests/unit/services/i18n-init.test.ts tests/unit/stores/settings-language.test.ts",
     "test:run": "pnpm test:integration && pnpm typecheck:tests && pnpm test:unit",
     "test:coverage": "vitest --coverage",
     "test:perf": "pnpm perf:budget",
