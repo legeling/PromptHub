@@ -20,6 +20,12 @@ import {
   type VibeHomeDirResolveOptions,
 } from "./vibe-home-dir";
 import {
+  DEVECO_PLATFORM_ID,
+  resolveDevecoConfigDirWithGuard,
+  resolveValidDevecoEnvDirWithGuard,
+  type DevecoConfigDirResolveOptions,
+} from "./deveco-config-dir";
+import {
   collectProtectedContextRuleFileNames,
   resolveSettingsContextRuleFileName,
 } from "./rules-context-filename";
@@ -271,6 +277,24 @@ export function resolveVibeHomeDir(
   });
 }
 
+/**
+ * 解析 DevEco Code 配置根目录（注入 `hasUnsafeEnvironmentRootSymlink` 软链防护），
+ * 按 `$DEVECO_CONFIG_DIR` → `$XDG_CONFIG_HOME/deveco` → `~/.config/deveco` 解析，
+ * 供 Core、CLI 与 Desktop 全链路共享单一路径真相来源。
+ *
+ * @param options - 可选平台、环境变量与主目录参数
+ * @returns 解析后的 DevEco Code 配置根目录路径
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function resolveDevecoConfigDir(
+  options: Omit<DevecoConfigDirResolveOptions, "isUnsafeSymlink"> = {},
+): string {
+  return resolveDevecoConfigDirWithGuard({
+    ...options,
+    isUnsafeSymlink: hasUnsafeEnvironmentRootSymlink,
+  });
+}
+
 export function getDefaultPlatformRootDir(
   platform: SkillPlatform,
   targetPlatform: NodeJS.Platform = process.platform,
@@ -288,6 +312,13 @@ export function getDefaultPlatformRootDir(
   }
   if (!configured && platform.id === VIBE_PLATFORM_ID) {
     return resolveVibeHomeDir({
+      targetPlatform,
+      environment,
+      homeDir,
+    });
+  }
+  if (!configured && platform.id === DEVECO_PLATFORM_ID) {
+    return resolveDevecoConfigDir({
       targetPlatform,
       environment,
       homeDir,
@@ -370,6 +401,18 @@ export function isPlatformRootConfigured(
     });
     return (
       validVibeEnvRoot !== null ||
+      path.normalize(rootPath) !== path.normalize(declared)
+    );
+  }
+  if (platform.id === DEVECO_PLATFORM_ID) {
+    const validDevecoEnvRoot = resolveValidDevecoEnvDirWithGuard({
+      targetPlatform,
+      environment,
+      homeDir,
+      isUnsafeSymlink: hasUnsafeEnvironmentRootSymlink,
+    });
+    return (
+      validDevecoEnvRoot !== null ||
       path.normalize(rootPath) !== path.normalize(declared)
     );
   }

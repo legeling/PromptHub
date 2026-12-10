@@ -12,6 +12,7 @@ export const INLINE_BRAND_PLATFORM_IDS = [
   "crush",
   "minimax-code",
   "vibe",
+  "deveco",
 ] as const;
 
 /** 支持内联品牌 SVG 的内置平台 ID 联合类型。 */
@@ -196,6 +197,25 @@ export function renderInlinePlatformBrandIcon(
         />
         <rect x="9.2" y="5.5" width="5.6" height="2.4" rx="0.8" fill="currentColor" />
         <rect x="10.6" y="9.5" width="2.8" height="2.4" rx="0.8" fill="currentColor" />
+      </svg>
+    );
+  }
+
+  if (platformId === "deveco") {
+    return (
+      <svg {...sharedProps}>
+        <path
+          d="M12 3.2L19.4 7.5V16.5L12 20.8L4.6 16.5V7.5L12 3.2Z"
+          stroke="currentColor"
+          strokeWidth="1.8"
+          strokeLinejoin="round"
+        />
+        <path
+          d="M9.4 8.6H12.2C14.1 8.6 15.5 10 15.5 12C15.5 14 14.1 15.4 12.2 15.4H9.4V8.6Z"
+          stroke="currentColor"
+          strokeWidth="1.8"
+          strokeLinejoin="round"
+        />
       </svg>
     );
   }

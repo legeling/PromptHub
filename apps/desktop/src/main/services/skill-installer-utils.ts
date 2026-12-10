@@ -18,9 +18,11 @@ import {
 } from "./skill-installer-remote";
 import type { MCPServerConfig } from "@prompthub/shared/types/skill";
 import {
+  DEVECO_PLATFORM_ID,
   getDefaultPlatformGlobalRulePath,
   hasUnsafeEnvironmentRootSymlink,
   MINIMAX_CODE_PLATFORM_ID,
+  resolveDevecoConfigDir,
   resolveMiniMaxCodeDataDir,
   resolvePlatformGlobalRuleFileName,
   resolveVibeHomeDir,
@@ -467,6 +469,14 @@ export function getPlatformRootDir(
 
   if (platform.id === VIBE_PLATFORM_ID) {
     return resolveVibeHomeDir({
+      targetPlatform: process.platform,
+      environment: options.environment ?? process.env,
+      homeDir: os.homedir(),
+    });
+  }
+
+  if (platform.id === DEVECO_PLATFORM_ID) {
+    return resolveDevecoConfigDir({
       targetPlatform: process.platform,
       environment: options.environment ?? process.env,
       homeDir: os.homedir(),

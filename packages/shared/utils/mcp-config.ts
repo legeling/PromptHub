@@ -328,7 +328,7 @@ export function getMcpServersJsonKey(
   if (target === "amp") {
     return "amp.mcpServers";
   }
-  if (target === "opencode" || target === "kilo") {
+  if (target === "opencode" || target === "kilo" || target === "deveco") {
     return "mcp";
   }
   if (target === "zcode" || target === "openclaw") {
@@ -1058,7 +1058,7 @@ export function getMcpTargetEntryObject(
       type: server.transport,
     };
   }
-  if (target === "opencode" || target === "kilo") {
+  if (target === "opencode" || target === "kilo" || target === "deveco") {
     return toOpenCodeMcpEntry(server, target, options);
   }
   if (target === "openclaw") {

@@ -42,6 +42,7 @@ const COMMON_AGENT_ORDER = [
   "crush",
   "minimax-code",
   "vibe",
+  "deveco",
 ] as const;
 
 const DISPLAY_NAMES: Record<AgentIdentityChoice, string> = {

@@ -35,6 +35,16 @@ import {
   toCrushMcpEntryObject,
 } from "./mcp-crush-json";
 import {
+  buildDevecoMcpPreview,
+  isDevecoMcpTarget,
+  listMcpServerNamesInDevecoJson,
+  mergeDevecoMcpJson,
+  readDevecoMcpEntryObject,
+  redactDevecoMcpJsonContent,
+  removeDevecoMcpJsonServers,
+  toDevecoMcpEntryObject,
+} from "./mcp-deveco-json";
+import {
   buildDevinMcpPreview,
   isDevinMcpTarget,
   listMcpServerNamesInDevinJson,
@@ -210,6 +220,9 @@ export function listTargetMcpServerNames(
   if (isCrushMcpTarget(target)) {
     return listMcpServerNamesInCrushJson(existingContent);
   }
+  if (isDevecoMcpTarget(target)) {
+    return listMcpServerNamesInDevecoJson(existingContent);
+  }
   if (isTraeMcpTarget(target)) {
     return listMcpServerNamesInTraeJsonc(existingContent);
   }
@@ -261,6 +274,9 @@ export function getTargetMcpEntryObject(
   if (isCrushMcpTarget(target)) {
     return toCrushMcpEntryObject(server, false);
   }
+  if (isDevecoMcpTarget(target)) {
+    return toDevecoMcpEntryObject(server, false);
+  }
   if (isTraeMcpTarget(target)) {
     return toTraeMcpEntryObject(server, false);
   }
@@ -305,6 +321,9 @@ export function readYamlTargetMcpEntryObject(
   if (isCrushMcpTarget(target)) {
     return readCrushMcpEntryObject(content, serverName);
   }
+  if (isDevecoMcpTarget(target)) {
+    return readDevecoMcpEntryObject(content, serverName);
+  }
   if (isTraeMcpTarget(target)) {
     return readTraeMcpEntryObject(content, serverName);
   }
@@ -346,6 +365,9 @@ export function buildTargetMcpPreview(
   }
   if (isCrushMcpTarget(target)) {
     return buildCrushMcpPreview(servers);
+  }
+  if (isDevecoMcpTarget(target)) {
+    return buildDevecoMcpPreview(servers);
   }
   if (isTraeMcpTarget(target)) {
     return buildTraeMcpPreview(servers);
@@ -409,6 +431,13 @@ export function mergeTargetMcpContent(
   }
   if (isCrushMcpTarget(target)) {
     return mergeCrushMcpJson(
+      existingContent,
+      servers,
+      restoredExtraFieldsByServerName,
+    );
+  }
+  if (isDevecoMcpTarget(target)) {
+    return mergeDevecoMcpJson(
       existingContent,
       servers,
       restoredExtraFieldsByServerName,
@@ -483,6 +512,9 @@ export function removeTargetMcpServers(
   if (isCrushMcpTarget(target)) {
     return removeCrushMcpJsonServers(existingContent, serverNames);
   }
+  if (isDevecoMcpTarget(target)) {
+    return removeDevecoMcpJsonServers(existingContent, serverNames);
+  }
   if (isTraeMcpTarget(target)) {
     return removeTraeMcpJsoncServers(existingContent, serverNames);
   }
@@ -539,6 +571,9 @@ export function redactTargetMcpContent(
   }
   if (isCrushMcpTarget(target)) {
     return redactCrushMcpJsonContent(content);
+  }
+  if (isDevecoMcpTarget(target)) {
+    return redactDevecoMcpJsonContent(content);
   }
   if (isTraeMcpTarget(target)) {
     return redactTraeMcpJsoncContent(content);

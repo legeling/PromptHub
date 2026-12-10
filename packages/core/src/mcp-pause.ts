@@ -39,6 +39,10 @@ import {
   readCrushMcpEntryExtraFields,
 } from "./mcp-crush-json";
 import {
+  isDevecoMcpTarget,
+  readDevecoMcpEntryExtraFields,
+} from "./mcp-deveco-json";
+import {
   isDevinMcpTarget,
   readDevinMcpEntryExtraFields,
 } from "./mcp-devin-json";
@@ -59,7 +63,8 @@ function supportsEncryptedPausedTargetExtras(target: McpTargetKind): boolean {
     isDevinMcpTarget(target) ||
     isDroidMcpTarget(target) ||
     isAlmaMcpTarget(target) ||
-    isCrushMcpTarget(target)
+    isCrushMcpTarget(target) ||
+    isDevecoMcpTarget(target)
   );
 }
 
@@ -130,6 +135,11 @@ export function withdrawPausedServerFromTarget(
       );
     } else if (isCrushMcpTarget(binding.target)) {
       pausedExtraFields = readCrushMcpEntryExtraFields(
+        existingContent,
+        serverName,
+      );
+    } else if (isDevecoMcpTarget(binding.target)) {
+      pausedExtraFields = readDevecoMcpEntryExtraFields(
         existingContent,
         serverName,
       );

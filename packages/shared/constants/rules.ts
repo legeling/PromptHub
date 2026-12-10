@@ -46,6 +46,7 @@ const almaPlatform = requirePlatform("alma");
 const crushPlatform = requirePlatform("crush");
 const minimaxCodePlatform = requirePlatform("minimax-code");
 const vibePlatform = requirePlatform("vibe");
+const devecoPlatform = requirePlatform("deveco");
 
 export const RULE_FILE_GROUPS = ["workspace", "assistant", "tooling"] as const;
 
@@ -104,6 +105,7 @@ export const RULE_PLATFORM_ORDER = [
   "crush",
   "minimax-code",
   "vibe",
+  "deveco",
   "amp",
   "kilo",
 ] as const;
@@ -535,6 +537,18 @@ export const KNOWN_RULE_FILE_TEMPLATES = {
     name: "AGENTS.md",
     description:
       "Global Mistral Vibe instructions injected into the system prompt from AGENTS.md in Vibe's home directory.",
+    group: "assistant",
+  },
+  "deveco-global": {
+    id: "deveco-global",
+    platformId: "deveco",
+    platformName: devecoPlatform.name,
+    platformIcon: devecoPlatform.icon,
+    platformDescription:
+      "Global DevEco Code instructions stored in <devecoDir>/AGENTS.md ($DEVECO_CONFIG_DIR, $XDG_CONFIG_HOME/deveco, or ~/.config/deveco).",
+    name: "AGENTS.md",
+    description:
+      "Global DevEco Code rules loaded from AGENTS.md in DevEco Code's configuration directory.",
     group: "assistant",
   },
   "amp-global": {

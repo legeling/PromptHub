@@ -181,6 +181,7 @@ const FALLBACK_ICONS: Record<string, React.ReactNode> = {
   crush: <TerminalIcon />,
   "minimax-code": <TerminalIcon />,
   vibe: <TerminalIcon />,
+  deveco: <TerminalIcon />,
   "cherry-studio": <BotIcon />,
   "roo-code": <BotIcon />,
 };

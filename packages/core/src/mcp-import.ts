@@ -24,6 +24,10 @@ import {
   normalizeCrushMcpEntriesMap,
   readAllCrushMcpEntries,
 } from "./mcp-crush-json";
+import {
+  isDevecoMcpTarget,
+  readAllDevecoMcpEntries,
+} from "./mcp-deveco-json";
 import { isDevinMcpTarget, readAllDevinMcpEntries } from "./mcp-devin-json";
 import { isDroidMcpTarget, readAllDroidMcpEntries } from "./mcp-droid-json";
 import { isDshMcpTarget, readAllDshMcpEntries } from "./mcp-dsh-yaml";
@@ -50,6 +54,16 @@ function resolveImportedTransport(
     url.trim().length > 0
   ) {
     if (record.type === "sse" || record.transport === "sse") {
+      return "sse";
+    }
+    return "streamable-http";
+  }
+  if (
+    record.type === "remote" &&
+    typeof url === "string" &&
+    url.trim().length > 0
+  ) {
+    if (record.transport === "sse") {
       return "sse";
     }
     return "streamable-http";
@@ -168,8 +182,8 @@ function importServerEntry(
   let effectiveCommand: string | undefined = command;
   let effectiveArgs: string[] | undefined = args;
   if (
-    target &&
-    (isAlmaMcpTarget(target) || isCrushMcpTarget(target)) &&
+    ((target && (isAlmaMcpTarget(target) || isCrushMcpTarget(target))) ||
+      record.type === "remote") &&
     typeof url === "string" &&
     url.trim().length > 0
   ) {
@@ -459,6 +473,12 @@ export function readMcpImportServers(
       .map(([name, entry]) => importServerEntry(name, entry, now, "crush"))
       .filter((server): server is McpServerConfig => Boolean(server));
   }
+  if (target && isDevecoMcpTarget(target)) {
+    const devecoEntries = readAllDevecoMcpEntries(content);
+    return Object.entries(devecoEntries)
+      .map(([name, entry]) => importServerEntry(name, entry, now, "deveco"))
+      .filter((server): server is McpServerConfig => Boolean(server));
+  }
   let format: "json" | "toml" | "yaml" = "json";
   if (ext === ".toml") {
     format = "toml";
@@ -515,6 +535,7 @@ export function readMcpTargetServers(
     isDroidMcpTarget(target) ||
     isAlmaMcpTarget(target) ||
     isCrushMcpTarget(target) ||
+    isDevecoMcpTarget(target) ||
     isTraeMcpTarget(target) ||
     isZedMcpTarget(target)
   ) {
@@ -533,6 +554,8 @@ export function readMcpTargetServers(
       entries = readAllAlmaMcpEntries(content);
     } else if (isCrushMcpTarget(target)) {
       entries = readAllCrushMcpEntries(content);
+    } else if (isDevecoMcpTarget(target)) {
+      entries = readAllDevecoMcpEntries(content);
     } else if (isZedMcpTarget(target)) {
       entries = readAllZedMcpEntries(content);
     } else {

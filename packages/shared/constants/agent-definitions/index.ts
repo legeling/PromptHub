@@ -50,6 +50,7 @@ import { almaAgentDefinition } from "@prompthub/shared/constants/agent-definitio
 import { crushAgentDefinition } from "@prompthub/shared/constants/agent-definitions/crush";
 import { minimaxCodeAgentDefinition } from "@prompthub/shared/constants/agent-definitions/minimax-code";
 import { vibeAgentDefinition } from "@prompthub/shared/constants/agent-definitions/vibe";
+import { devecoAgentDefinition } from "@prompthub/shared/constants/agent-definitions/deveco";
 
 export const AGENT_DEFINITIONS: AgentPlatformDefinition[] = [
   claudeAgentDefinition,
@@ -103,6 +104,7 @@ export const AGENT_DEFINITIONS: AgentPlatformDefinition[] = [
   crushAgentDefinition,
   minimaxCodeAgentDefinition,
   vibeAgentDefinition,
+  devecoAgentDefinition,
 ];
 
 const definitionsById = new Map<string, AgentPlatformDefinition>(

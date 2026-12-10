@@ -72,6 +72,7 @@ const expectedIds = [
   "crush",
   "minimax-code",
   "vibe",
+  "deveco",
 ];
 
 test("keeps every built-in identity and registration order in one definition", () => {
@@ -711,4 +712,38 @@ test("registers vibe (Mistral Vibe) as an independent built-in agent with Skills
   assert.equal(inventory.launch.status, "supported");
   assert.equal(inventory.maintenanceCli.status, "partial");
   assert.equal(inventory.maintenanceCli.evidence, "mistral-vibe-cli");
+});
+
+test("registers deveco (DevEco Code) as an independent built-in agent with Skills + AGENTS.md Rules + OpenCode-compatible deveco.json MCP", () => {
+  const deveco = getPlatformById("deveco");
+  assert.ok(deveco);
+
+  assert.equal(deveco.name, "DevEco Code");
+  assert.equal(deveco.rootDir.darwin, "~/.config/deveco");
+  assert.equal(deveco.rootDir.win32, "%USERPROFILE%\\.config\\deveco");
+  assert.equal(deveco.rootDir.linux, "~/.config/deveco");
+  assert.equal(deveco.rootEnvironmentVariable, "DEVECO_CONFIG_DIR");
+  assert.equal(deveco.skillsRelativePath, "skills");
+  assert.equal(deveco.skillsSupported, true);
+  assert.equal(deveco.mcpRelativePath, "deveco.json");
+  assert.equal(deveco.globalRuleFile, "AGENTS.md");
+  assert.equal(deveco.projectRuleFile, "AGENTS.md");
+  assert.deepEqual(deveco.configFiles, [
+    "deveco.jsonc",
+    "deveco.json",
+    "config.json",
+    "AGENTS.md",
+  ]);
+  assert.deepEqual(deveco.cli?.executableCandidates, ["deveco"]);
+
+  const inventory = getAgentPlatformCapabilityInventory(deveco);
+  assert.equal(inventory.skills.status, "partial");
+  assert.equal(inventory.mcp.status, "partial");
+  assert.equal(inventory.rules.status, "partial");
+  assert.equal(inventory.providerModel.status, "unsupported");
+  assert.equal(inventory.sessions.status, "planned");
+  assert.equal(inventory.usage.status, "unsupported");
+  assert.equal(inventory.appearance.status, "unsupported");
+  assert.equal(inventory.maintenanceCli.status, "partial");
+  assert.equal(inventory.maintenanceCli.evidence, "deveco-code-cli");
 });

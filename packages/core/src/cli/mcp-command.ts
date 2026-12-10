@@ -168,7 +168,9 @@ export async function handleMcpCommand(
     let importTarget: McpTargetKind | undefined;
     if (
       matchedPreset &&
-      (matchedPreset.target === "alma" || matchedPreset.target === "crush")
+      (matchedPreset.target === "alma" ||
+        matchedPreset.target === "crush" ||
+        matchedPreset.target === "deveco")
     ) {
       importTarget = matchedPreset.target;
     }

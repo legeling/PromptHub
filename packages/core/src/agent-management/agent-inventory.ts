@@ -15,11 +15,13 @@ import {
   getDefaultPlatformGlobalRulePath,
   hasUnsafeEnvironmentRootSymlink,
   isPlatformRootConfigured,
+  resolveDevecoConfigDir,
   resolveEnvironmentMcpFilePath,
   resolveMiniMaxCodeDataDir,
   resolvePlatformGlobalRuleFileName,
   resolveVibeHomeDir,
 } from "../platform-paths";
+import { DEVECO_PLATFORM_ID } from "../deveco-config-dir";
 import { MINIMAX_CODE_PLATFORM_ID } from "../minimax-data-dir";
 import { VIBE_PLATFORM_ID } from "../vibe-home-dir";
 import type {
@@ -158,6 +160,13 @@ export async function resolveAgentPlatformRoot(
   }
   if (platform.id === VIBE_PLATFORM_ID) {
     return resolveVibeHomeDir({
+      targetPlatform,
+      environment,
+      homeDir: resolveInventoryHomeDir(environment, targetPlatform),
+    });
+  }
+  if (platform.id === DEVECO_PLATFORM_ID) {
+    return resolveDevecoConfigDir({
       targetPlatform,
       environment,
       homeDir: resolveInventoryHomeDir(environment, targetPlatform),
