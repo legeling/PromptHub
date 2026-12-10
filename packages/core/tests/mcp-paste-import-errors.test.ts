@@ -89,13 +89,43 @@ describe("MCP paste import parse errors and zero dirty writes", () => {
       expect(mcpError.message).not.toMatch(/Invalid TOML document/i);
     }
 
-    const badYamlError = captureThrownError(() =>
-      readImportServersFromContent("extensions:\n  goose_srv:\n    cmd: [", now),
+    const badYamlInputs = [
+      "extensions:\n  goose_srv:\n    cmd: [",
+      [
+        "extensions:",
+        "  goose_srv:",
+        "    description: |",
+        "      RETRIES=3",
+        "    cmd: [unclosed",
+      ].join("\n"),
+    ];
+    for (const input of badYamlInputs) {
+      const badYamlError = captureThrownError(() =>
+        readImportServersFromContent(input, now),
+      );
+      expect(badYamlError).toBeInstanceOf(McpConfigError);
+      expect((badYamlError as McpConfigError).code).toBe(
+        MCP_IMPORT_ERROR_CODES.INVALID_YAML,
+      );
+    }
+
+    // Security regression: swapped credential in Codex env_http_headers key/value must never echo raw secret text.
+    const testSecretKey = "sk-test-secret-credential-key-999";
+    const testSecretValue = "Bearer sk-test-secret-value-888";
+    const swappedEnvHeaderToml = [
+      "[mcp_servers.secure]",
+      'url = "https://mcp.example.invalid/api"',
+      `env_http_headers = { "${testSecretKey}" = "${testSecretValue}" }`,
+    ].join("\n");
+    const envHeaderError = captureThrownError(() =>
+      readImportServersFromContent(swappedEnvHeaderToml, now),
     );
-    expect(badYamlError).toBeInstanceOf(McpConfigError);
-    expect((badYamlError as McpConfigError).code).toBe(
-      MCP_IMPORT_ERROR_CODES.INVALID_YAML,
+    expect(envHeaderError).toBeInstanceOf(McpConfigError);
+    expect((envHeaderError as McpConfigError).code).toBe(
+      "INVALID_ENV_REFERENCE",
     );
+    expect((envHeaderError as Error).message).not.toContain(testSecretKey);
+    expect((envHeaderError as Error).message).not.toContain(testSecretValue);
 
     const unrecognizedInputs = [
       "hello world",

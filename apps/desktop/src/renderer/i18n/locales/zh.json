@@ -4350,7 +4350,7 @@
     "importErrorInvalidJson": "JSON 格式有误，请检查大括号、引号和逗号后重试。",
     "importErrorInvalidToml": "TOML 格式有误，请检查分段标题、引号和键值写法后重试。",
     "importErrorInvalidYaml": "YAML 格式有误，请检查缩进、冒号和括号后重试。",
-    "importErrorUnrecognizedFormat": "无法识别该 MCP 配置格式，请粘贴有效的 MCP JSON/JSONC 或 Codex TOML 配置。",
+    "importErrorUnrecognizedFormat": "无法识别该 MCP 配置格式，请粘贴有效的 MCP JSON/JSONC、Codex TOML 或 Goose/Hermes YAML 配置。",
     "sourceSkipped": "已存在：{{names}}",
     "sourceImportEmpty": "没有导入任何 MCP 服务。",
     "sourceImported": "已添加 {{count}} 个 MCP 来源",

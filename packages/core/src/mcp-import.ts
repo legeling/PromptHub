@@ -358,16 +358,36 @@ function parseCodexTomlServers(
   return extractCodexTomlServers(parsed, now);
 }
 
+const CODEX_ENV_VAR_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * 校验并转换 Codex `env_http_headers` 映射表为统一 `${VAR}` 请求头引用格式。
+ * 报错文案严格静态化，绝不回显用户原始键名或值，避免反填凭据时在界面泄露密钥。
+ *
+ * @param value - 原始 `env_http_headers` 字段值
+ * @returns 归一化后的请求头引用映射，未配置时返回 `undefined`
+ * @throws {McpConfigError} 当字段非对象表或值非合法环境变量名时抛出 `INVALID_ENV_REFERENCE`
+ */
 function codexHeaderReferences(
   value: unknown,
 ): Record<string, string> | undefined {
-  if (value === undefined) return undefined;
-  if (!value || typeof value !== "object" || Array.isArray(value))
-    throw new Error("Codex env_http_headers must be a table");
+  if (value === undefined) {
+    return undefined;
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new McpConfigError(
+      "INVALID_ENV_REFERENCE",
+      "Codex env_http_headers must be a table",
+    );
+  }
   return Object.fromEntries(
     Object.entries(value).map(([key, name]) => {
-      if (typeof name !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name))
-        throw new Error(`Invalid Codex header environment variable: ${key}`);
+      if (typeof name !== "string" || !CODEX_ENV_VAR_NAME_PATTERN.test(name)) {
+        throw new McpConfigError(
+          "INVALID_ENV_REFERENCE",
+          "Codex env_http_headers values must be valid environment variable names",
+        );
+      }
       return [key, `\${${name}}`];
     }),
   );

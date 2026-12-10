@@ -4350,7 +4350,7 @@
     "importErrorInvalidJson": "Ungültiges JSON-Format. Prüfe geschweifte Klammern, Anführungszeichen und Kommas und versuche es erneut.",
     "importErrorInvalidToml": "Ungültiges TOML-Format. Prüfe Abschnittsüberschriften, Anführungszeichen und Schlüssel-Wert-Syntax und versuche es erneut.",
     "importErrorInvalidYaml": "Ungültiges YAML-Format. Prüfe Einrückung, Doppelpunkte und Klammern und versuche es erneut.",
-    "importErrorUnrecognizedFormat": "Unbekanntes MCP-Konfigurationsformat. Füge gültiges MCP-JSON/JSONC oder Codex-TOML ein.",
+    "importErrorUnrecognizedFormat": "Unbekanntes MCP-Konfigurationsformat. Füge gültiges MCP-JSON/JSONC, Codex-TOML oder Goose/Hermes-YAML ein.",
     "sourceSkipped": "Bereits vorhanden: {{names}}",
     "sourceImportEmpty": "Es wurden keine MCP-Server importiert.",
     "sourceImported": "{{count}} MCP-Quelle(n) hinzugefügt",

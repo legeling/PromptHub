@@ -4352,7 +4352,7 @@
     "importErrorInvalidJson": "Invalid JSON format. Check brackets, quotes, and commas, then try again.",
     "importErrorInvalidToml": "Invalid TOML format. Check section headers, quotes, and key-value syntax, then try again.",
     "importErrorInvalidYaml": "Invalid YAML format. Check indentation, colons, and brackets, then try again.",
-    "importErrorUnrecognizedFormat": "Unrecognized MCP config format. Paste valid MCP JSON/JSONC or Codex TOML.",
+    "importErrorUnrecognizedFormat": "Unrecognized MCP config format. Paste valid MCP JSON/JSONC, Codex TOML, or Goose/Hermes YAML.",
     "sourceSkipped": "Already exists: {{names}}",
     "sourceImportEmpty": "No MCP servers were imported.",
     "sourceImported": "{{count}} MCP source(s) added",

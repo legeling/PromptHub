@@ -30,7 +30,7 @@ const FALLBACK_ERROR_MESSAGES: Record<McpImportParseErrorCode, string> = {
   [MCP_IMPORT_ERROR_CODES.INVALID_YAML]:
     "Invalid YAML format. Check indentation, colons, and brackets, then try again.",
   [MCP_IMPORT_ERROR_CODES.UNRECOGNIZED_FORMAT]:
-    "Unrecognized MCP config format. Paste valid MCP JSON/JSONC or Codex TOML.",
+    "Unrecognized MCP config format. Paste valid MCP JSON/JSONC, Codex TOML, or Goose/Hermes YAML.",
 };
 
 const TOML_MCP_HEADER_START_PATTERN = /^[ \t]*\[{1,2}\s*mcp_servers\b/i;
@@ -167,23 +167,59 @@ function skipLeadingJsoncTrivia(text: string): {
 }
 
 /**
- * 检查非注释文本行中是否存在 TOML 分段标题或键值赋值语法信号。
+ * 检查非注释文本行中是否存在明确的 Codex `[mcp_servers...]` TOML 分段头。
  *
  * @param lines - 按行拆分后的配置文本
- * @returns 含 TOML 语法信号时返回 `true`
+ * @returns 命中 Codex TOML 分段头时返回 `true`
  * @throws {never} 本函数不主动抛出异常
  */
-function hasTomlSyntaxSignal(lines: string[]): boolean {
+function hasTomlMcpHeaderSignal(lines: string[]): boolean {
   for (const rawLine of lines) {
     const trimmedLine = rawLine.trim();
     if (trimmedLine.length === 0 || trimmedLine.startsWith("#")) {
       continue;
     }
-    if (
-      TOML_MCP_HEADER_START_PATTERN.test(trimmedLine) ||
-      TOML_SECTION_HEADER_PATTERN.test(trimmedLine) ||
-      TOML_ASSIGNMENT_LINE_PATTERN.test(trimmedLine)
-    ) {
+    if (TOML_MCP_HEADER_START_PATTERN.test(trimmedLine)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 检查非注释文本行中是否存在 TOML 分段标题语法信号（如 `[section]`、`[[items]]`）。
+ *
+ * @param lines - 按行拆分后的配置文本
+ * @returns 含 TOML 分段标题时返回 `true`
+ * @throws {never} 本函数不主动抛出异常
+ */
+function hasTomlSectionHeaderSignal(lines: string[]): boolean {
+  for (const rawLine of lines) {
+    const trimmedLine = rawLine.trim();
+    if (trimmedLine.length === 0 || trimmedLine.startsWith("#")) {
+      continue;
+    }
+    if (TOML_SECTION_HEADER_PATTERN.test(trimmedLine)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 检查非注释文本行中是否存在通用 TOML `key = value` 赋值语法信号。
+ *
+ * @param lines - 按行拆分后的配置文本
+ * @returns 含 TOML 键值赋值行时返回 `true`
+ * @throws {never} 本函数不主动抛出异常
+ */
+function hasTomlAssignmentSignal(lines: string[]): boolean {
+  for (const rawLine of lines) {
+    const trimmedLine = rawLine.trim();
+    if (trimmedLine.length === 0 || trimmedLine.startsWith("#")) {
+      continue;
+    }
+    if (TOML_ASSIGNMENT_LINE_PATTERN.test(trimmedLine)) {
       return true;
     }
   }
@@ -212,7 +248,9 @@ function hasYamlMcpRootSignal(lines: string[]): boolean {
 
 /**
  * 当粘贴内容无法通过 JSON/JSONC、Codex TOML 与 YAML MCP 解析时，
- * 按语法特征判断用户最可能意图的格式，避免把坏 JSON 误报为 TOML 或 YAML 报错。
+ * 按语法特征判断用户最可能意图的格式，避免把坏 JSON 误报为 TOML 或 YAML 报错；
+ * 明确的 YAML 顶层根键（`extensions:` / `mcp_servers:`）优先于通用 `K=V` TOML 启发式，
+ * 防止 Goose/Hermes YAML 多行说明内含 `RETRIES=3` 时被误判为 TOML。
  *
  * @param content - 用户粘贴的原始配置文本
  * @returns 推断出的格式类别：`json`、`toml`、`yaml` 或 `unknown`
@@ -241,10 +279,12 @@ export function detectLikelyMcpImportFormat(
   }
 
   const lines = trimmed.split(/\r?\n/);
-  const hasTomlSignal = hasTomlSyntaxSignal(lines);
+  const hasTomlMcpHeader = hasTomlMcpHeaderSignal(lines);
+  const hasTomlSectionHeader = hasTomlSectionHeaderSignal(lines);
+  const hasTomlAssignment = hasTomlAssignmentSignal(lines);
 
   if (leading.startsWith("[")) {
-    if (hasTomlSignal) {
+    if (hasTomlMcpHeader || hasTomlSectionHeader || hasTomlAssignment) {
       return "toml";
     }
     const afterBracket = leading.slice(1).trimStart();
@@ -259,12 +299,16 @@ export function detectLikelyMcpImportFormat(
     return "toml";
   }
 
-  if (hasTomlSignal) {
+  if (hasTomlMcpHeader) {
     return "toml";
   }
 
   if (hasYamlMcpRootSignal(lines)) {
     return "yaml";
+  }
+
+  if (hasTomlSectionHeader || hasTomlAssignment) {
+    return "toml";
   }
 
   if (JSON_KEY_COLON_PATTERN.test(leading)) {

@@ -174,18 +174,20 @@ export function formatMcpImportErrorMessage(
   if (code === MCP_IMPORT_ERROR_CODES.UNRECOGNIZED_FORMAT) {
     return t(
       "mcp.importErrorUnrecognizedFormat",
-      "Unrecognized MCP config format. Paste valid MCP JSON/JSONC or Codex TOML.",
+      "Unrecognized MCP config format. Paste valid MCP JSON/JSONC, Codex TOML, or Goose/Hermes YAML.",
     );
   }
 
   const sanitized = sanitizeMcpUiError(error);
   if (sanitized.length > 0) {
-    return sanitized;
+    return sanitized
+      .replace(SENSITIVE_VALUE_INLINE_PATTERN, "[redacted]")
+      .replace(LOCAL_FILE_PATH_PATTERN, "[path]");
   }
-  if (error instanceof Error) {
-    return error.message;
-  }
-  return String(error);
+  return t(
+    "mcp.importErrorUnrecognizedFormat",
+    "Unrecognized MCP config format. Paste valid MCP JSON/JSONC, Codex TOML, or Goose/Hermes YAML.",
+  );
 }
 
 /**

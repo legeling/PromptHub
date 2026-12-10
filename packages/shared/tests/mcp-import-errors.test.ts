@@ -45,6 +45,30 @@ test("detects malformed YAML MCP inputs and separates plain unrecognized text", 
     "yaml",
   );
   assert.equal(
+    detectLikelyMcpImportFormat(
+      [
+        "extensions:",
+        "  demo:",
+        "    description: |",
+        "      RETRIES=3",
+        "    cmd: [unclosed",
+      ].join("\n"),
+    ),
+    "yaml",
+  );
+  assert.equal(
+    detectLikelyMcpImportFormat(
+      [
+        "mcp_servers:",
+        "  demo:",
+        "    description: |",
+        "      API_MODE=strict",
+        "    args: [unclosed",
+      ].join("\n"),
+    ),
+    "yaml",
+  );
+  assert.equal(
     detectLikelyMcpImportFormat("mcp_servers:\n  demo:\n    command: ["),
     "yaml",
   );

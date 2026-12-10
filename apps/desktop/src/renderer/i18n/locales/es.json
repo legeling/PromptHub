@@ -4350,7 +4350,7 @@
     "importErrorInvalidJson": "Formato JSON no válido. Comprueba las llaves, comillas y comas e inténtalo de nuevo.",
     "importErrorInvalidToml": "Formato TOML no válido. Comprueba los encabezados de sección, comillas y pares clave-valor e inténtalo de nuevo.",
     "importErrorInvalidYaml": "Formato YAML no válido. Comprueba la sangría, los dos puntos y los corchetes e inténtalo de nuevo.",
-    "importErrorUnrecognizedFormat": "Formato de configuración MCP no reconocido. Pega un MCP JSON/JSONC o Codex TOML válido.",
+    "importErrorUnrecognizedFormat": "Formato de configuración MCP no reconocido. Pega un MCP JSON/JSONC, Codex TOML o Goose/Hermes YAML válido.",
     "sourceSkipped": "Ya existe: {{names}}",
     "sourceImportEmpty": "No se importó ningún servidor MCP.",
     "sourceImported": "{{count}} origen(es) MCP agregado(s)",

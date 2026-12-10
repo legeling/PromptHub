@@ -102,4 +102,44 @@ describe("MCP paste import localized error handling", () => {
     ).toBeInTheDocument();
     expect(screen.queryByText(/Invalid TOML document/i)).not.toBeInTheDocument();
   });
+
+  it("never echoes credentials from swapped Codex env_http_headers validation errors in UI or formatter", async () => {
+    const testSecret = "sk-test-secret-credential-key-999";
+    const coreValidationError = new Error(
+      "Error invoking remote method 'mcp:server:createFromSource': Error: Codex env_http_headers values must be valid environment variable names",
+    );
+    const onCreateFromSource = vi.fn().mockRejectedValue(coreValidationError);
+
+    await renderWithI18n(
+      <McpCreateModal
+        onClose={vi.fn()}
+        onManualSave={vi.fn().mockResolvedValue(undefined)}
+        onCreateFromSource={onCreateFromSource}
+      />,
+      { language: "zh" },
+    );
+
+    fireEvent.click(screen.getByText(zh.mcp.pasteConfig));
+    fireEvent.change(screen.getByLabelText(zh.mcp.rawConfigInput), {
+      target: {
+        value: `[mcp_servers.secure]\nurl = "https://mcp.example.invalid"\nenv_http_headers = { "${testSecret}" = "not valid env" }`,
+      },
+    });
+    fireEvent.click(screen.getByRole("button", { name: zh.mcp.importConfig }));
+
+    const renderedError = await screen.findByText(
+      /Codex env_http_headers values must be valid environment variable names/,
+    );
+    expect(renderedError).toBeInTheDocument();
+    expect(renderedError.textContent).not.toContain(testSecret);
+
+    const instance = await createTestI18n("en");
+    const t = instance.getFixedT("en");
+    const fallbackRedacted = formatMcpImportErrorMessage(
+      new Error(`Rejected token=raw-secret-123 from /Users/demo/secret.toml`),
+      t,
+    );
+    expect(fallbackRedacted).not.toContain("raw-secret-123");
+    expect(fallbackRedacted).not.toContain("/Users/demo/secret.toml");
+  });
 });

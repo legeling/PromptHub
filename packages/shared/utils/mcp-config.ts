@@ -148,7 +148,7 @@ export function normalizeMcpReferenceTemplate(value: string): string {
       if (!MCP_ENV_NAME_PATTERN.test(name)) {
         throw new McpConfigError(
           "INVALID_ENV_REFERENCE",
-          `环境变量名无效: ${name}`,
+          "环境变量名无效，仅支持字母、数字和下划线且不能以数字开头",
         );
       }
       return defaultValue === undefined
@@ -161,7 +161,7 @@ export function normalizeMcpReferenceTemplate(value: string): string {
     if (!MCP_ENV_NAME_PATTERN.test(trimmed)) {
       throw new McpConfigError(
         "INVALID_ENV_REFERENCE",
-        `环境变量引用无效: ${trimmed}`,
+        "环境变量引用无效，请使用合法变量名或 ${VAR} 占位格式",
       );
     }
     return `\${${trimmed}}`;
@@ -934,11 +934,12 @@ function codexHeaderEnvironment(
   return Object.fromEntries(
     Object.entries(references).map(([key, value]) => {
       const match = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/.exec(value);
-      if (!match)
+      if (!match) {
         throw new McpConfigError(
           "UNSUPPORTED_ENV_REFERENCE",
-          `Codex header ${key} requires a single environment variable`,
+          "Codex env_http_headers entries require a single environment variable reference",
         );
+      }
       return [key, match[1]];
     }),
   );
