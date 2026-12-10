@@ -360,9 +360,14 @@ describe("skills-only lightweight agent detection and badges", () => {
 
     await renderWithI18n(<AgentsSidebarPanel />, { language: "zh" });
 
-    expect(
-      screen.getByTestId("agent-sidebar-skills-only-doubao"),
-    ).toHaveTextContent("仅支持 Skills");
+    const badge = screen.getByTestId("agent-sidebar-skills-only-doubao");
+    const nameRow = screen.getByTestId("agent-sidebar-name-doubao");
+    const metaRow = screen.getByTestId("agent-sidebar-meta-doubao");
+
+    expect(badge).toHaveTextContent("仅支持 Skills");
+    expect(nameRow).toHaveTextContent("Doubao Work");
+    expect(nameRow).not.toContainElement(badge);
+    expect(metaRow).toContainElement(badge);
     expect(
       screen.queryByTestId("agent-sidebar-skills-only-qclaw"),
     ).not.toBeInTheDocument();

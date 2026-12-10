@@ -1,4 +1,4 @@
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { ColumnResizer } from "../ui/ColumnResizer";
 import { PrivateFolderUnlockModal } from "../folder";
 import {
@@ -44,10 +44,11 @@ export function SidebarOverlays({
 }
 
 /**
- * 按需渲染标签管理弹窗，关闭状态下不触发懒加载块下载。
+ * 按需渲染标签管理弹窗：首次打开前不触发懒加载块下载；挂载后保留 `isOpen` 透传，
+ * 确保关闭时完整播放 `Modal` 的 200ms 退场动画，同时保持首屏 `AppWorkspaceShell` 零回涨。
  *
  * @param props - 侧边栏控制器
- * @returns 打开状态下的标签管理弹窗或 null
+ * @returns 首次打开后的标签管理弹窗或 null
  * @throws {never} 本组件不主动抛出异常
  */
 function SidebarTagManagerDialog({
@@ -55,25 +56,44 @@ function SidebarTagManagerDialog({
 }: {
   controller: SidebarController;
 }) {
-  if (controller.tagManagerScope === null) {
+  const isOpen = controller.tagManagerScope !== null;
+  const [hasOpened, setHasOpened] = useState(isOpen);
+  const [lastScope, setLastScope] = useState<"prompt" | "skill">(
+    controller.tagManagerScope ?? "prompt",
+  );
+
+  useEffect(() => {
+    if (controller.tagManagerScope !== null) {
+      setHasOpened(true);
+      setLastScope(controller.tagManagerScope);
+    }
+  }, [controller.tagManagerScope]);
+
+  if (!isOpen && !hasOpened) {
     return null;
   }
+
+  const resourceType = controller.tagManagerScope ?? lastScope;
+
   return (
     <Suspense fallback={null}>
       <TagManagerModal
-        isOpen
-        onClose={() => controller.setTagManagerScope(null)}
-        resourceType={controller.tagManagerScope}
+        isOpen={isOpen}
+        onClose={() => {
+          controller.setTagManagerScope(null);
+        }}
+        resourceType={resourceType}
       />
     </Suspense>
   );
 }
 
 /**
- * 按需渲染文件夹新建/编辑弹窗，避免首屏加载全量图标选择面板。
+ * 按需渲染文件夹新建/编辑弹窗：首次打开前避免首屏加载全量图标面板，
+ * 挂载后保持 `isOpen` 透传以保留干净的关闭切换生命周期。
  *
  * @param props - 侧边栏控制器
- * @returns 打开状态下的文件夹弹窗或 null
+ * @returns 首次打开后的文件夹弹窗或 null
  * @throws {never} 本组件不主动抛出异常
  */
 function SidebarFolderDialog({
@@ -81,13 +101,23 @@ function SidebarFolderDialog({
 }: {
   controller: SidebarController;
 }) {
-  if (!controller.isFolderModalOpen) {
+  const isOpen = controller.isFolderModalOpen;
+  const [hasOpened, setHasOpened] = useState(isOpen);
+
+  useEffect(() => {
+    if (isOpen) {
+      setHasOpened(true);
+    }
+  }, [isOpen]);
+
+  if (!isOpen && !hasOpened) {
     return null;
   }
+
   return (
     <Suspense fallback={null}>
       <FolderModal
-        isOpen
+        isOpen={isOpen}
         onClose={() => {
           controller.setIsFolderModalOpen(false);
           controller.setEditingFolder(null);

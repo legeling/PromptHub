@@ -59,6 +59,7 @@ import chatgptDarkIcon from "../../assets/platforms/chatgpt-dark.png";
 import deepseekHarnessLightIcon from "../../assets/platforms/deepseek-harness-light.svg";
 import deepseekHarnessDarkIcon from "../../assets/platforms/deepseek-harness-dark.svg";
 import doubaoIcon from "../../assets/providers/doubao.svg";
+import { renderInlinePlatformBrandIcon } from "./PlatformInlineBrandIcons";
 
 type PlatformIconSource = string | { light: string; dark: string };
 const GROK_ICON: PlatformIconSource = {
@@ -201,7 +202,20 @@ export function PlatformIcon({
   const [imageError, setImageError] = useState(false);
 
   const iconSrc = PLATFORM_ICONS[platformId];
+  const inlineBrandIcon = renderInlinePlatformBrandIcon(platformId, size);
   const fallbackIcon = FALLBACK_ICONS[platformId] || <LayoutGridIcon />;
+
+  if (inlineBrandIcon) {
+    return (
+      <span
+        {...spanProps}
+        className={`inline-flex items-center justify-center ${className}`}
+        style={{ ...style, width: size, height: size }}
+      >
+        {inlineBrandIcon}
+      </span>
+    );
+  }
 
   // If no bundled asset or image failed to load, use fallback
   // 如果没有内置资源或图片加载失败，使用 fallback

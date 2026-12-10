@@ -166,25 +166,31 @@ export function AgentsSidebarPanel() {
                         />
                       </span>
                       <span className="min-w-0 flex-1">
-                        <span className="flex min-w-0 items-center gap-1.5">
-                          <span className="min-w-0 truncate text-sm font-semibold text-foreground">
-                            {agent.name}
-                          </span>
-                          {skillsOnly && (
-                            <span
-                              data-testid={`agent-sidebar-skills-only-${agent.id}`}
-                              className="shrink-0 rounded-full border border-border bg-muted px-1.5 py-0.5 text-[10px] font-medium leading-none text-foreground/80"
-                            >
-                              {t("agents.skillsOnlyBadge", "Skills only")}
-                            </span>
-                          )}
+                        <span
+                          data-testid={`agent-sidebar-name-${agent.id}`}
+                          className="block min-w-0 truncate text-sm font-semibold text-foreground"
+                        >
+                          {agent.name}
                         </span>
-                        <span className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
+                        <span
+                          data-testid={`agent-sidebar-meta-${agent.id}`}
+                          className="mt-1 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
+                        >
                           <span
                             aria-hidden="true"
                             className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusClass(displayState)}`}
                           />
-                          <span className="truncate">{statusLabel}</span>
+                          <span className="min-w-0 truncate">
+                            {statusLabel}
+                          </span>
+                          {skillsOnly && (
+                            <span
+                              data-testid={`agent-sidebar-skills-only-${agent.id}`}
+                              className="shrink-0 whitespace-nowrap rounded-full border border-border bg-muted px-1.5 py-0.5 text-[10px] font-medium leading-none text-foreground/80"
+                            >
+                              {t("agents.skillsOnlyBadge", "Skills only")}
+                            </span>
+                          )}
                         </span>
                         <span className="mt-1 block truncate font-mono text-[11px] text-muted-foreground/75">
                           {agent.paths.root}

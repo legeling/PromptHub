@@ -154,7 +154,9 @@ export function CommunitySharePublishForm({
               </label>
               <select
                 id={licenseSelectId}
+                data-testid="community-share-license-select"
                 value={license}
+                title={formatShareLicenseLabel(license)}
                 onChange={(event) => {
                   onLicenseChange(event.target.value as CommunityShareLicense);
                 }}

@@ -1,6 +1,7 @@
 import { act, fireEvent, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { Folder } from "@prompthub/shared/types";
 import { FolderModal } from "../../../src/renderer/components/folder/FolderModal";
 import { useFolderStore } from "../../../src/renderer/stores/folder.store";
 import { usePromptStore } from "../../../src/renderer/stores/prompt.store";
@@ -142,5 +143,61 @@ describe("FolderModal", () => {
     fireEvent.click(closeButton);
 
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores stale slow-save completion after the modal is closed and reopened for a new draft", async () => {
+    let resolveSlowSave!: (folder: Folder) => void;
+    const createFolderMock = vi.fn(
+      () =>
+        new Promise<Folder>((resolve) => {
+          resolveSlowSave = resolve;
+        }),
+    );
+    useFolderStore.setState({
+      folders: [],
+      createFolder: createFolderMock,
+      updateFolder: vi.fn().mockResolvedValue(undefined),
+      deleteFolder: vi.fn().mockResolvedValue(undefined),
+    } as Partial<ReturnType<typeof useFolderStore.getState>>);
+
+    const onClose = vi.fn();
+    const view = await renderWithI18n(
+      <FolderModal isOpen={true} onClose={onClose} />,
+      { language: "en", settleAsyncEffects: true },
+    );
+
+    const nameInput = screen.getByPlaceholderText("Enter folder name");
+    fireEvent.change(nameInput, { target: { value: "Slow Folder" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(createFolderMock).toHaveBeenCalledTimes(1);
+
+    // 用户在慢保存返回前关闭弹窗，并重新打开一个新的文件夹草稿。
+    await act(async () => {
+      view.rerender(<FolderModal isOpen={false} onClose={onClose} />);
+    });
+    await act(async () => {
+      view.rerender(<FolderModal isOpen={true} onClose={onClose} />);
+    });
+
+    const freshInput = screen.getByPlaceholderText("Enter folder name");
+    fireEvent.change(freshInput, { target: { value: "Fresh Draft" } });
+
+    await act(async () => {
+      resolveSlowSave({
+        id: "folder-slow-1",
+        name: "Slow Folder",
+        icon: "📁",
+        order: 0,
+        createdAt: "2026-12-10T00:00:00.000Z",
+        updatedAt: "2026-12-10T00:00:00.000Z",
+      });
+      await Promise.resolve();
+    });
+
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByPlaceholderText("Enter folder name")).toHaveValue(
+      "Fresh Draft",
+    );
+    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
   });
 });

@@ -99,14 +99,26 @@ export function TagManagerModal({
   }, [showToast, t]);
 
   useEffect(() => {
+    if (isSkillManager) {
+      setSortMode("usage-desc");
+    } else {
+      setSortMode("manual");
+    }
+  }, [isSkillManager]);
+
+  useEffect(() => {
     if (isOpen) {
       if (!isSkillManager) {
         void loadPromptTags();
       }
     } else {
       setSearch("");
+      setNewTagValue("");
+      setEditValue("");
       setEditingTag(null);
       setProcessingTag(null);
+      setDraggedTag(null);
+      setDropTarget(null);
     }
   }, [isOpen, isSkillManager, loadPromptTags]);
 

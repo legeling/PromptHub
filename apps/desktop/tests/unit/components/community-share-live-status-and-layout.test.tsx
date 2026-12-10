@@ -289,5 +289,13 @@ describe("Community share live pending-changes status and sticky modal layout", 
     expect(
       stickyFooter.contains(screen.getByTestId("community-share-publish-button")),
     ).toBe(true);
+
+    const licenseSelect = screen.getByTestId("community-share-license-select");
+    expect(licenseSelect).toHaveAttribute("title", "MIT");
+    const optionTexts = Array.from(licenseSelect.querySelectorAll("option")).map(
+      (option) => option.textContent,
+    );
+    expect(optionTexts).toContain("CC-BY-4.0 (Attribution)");
+    expect(optionTexts).toContain("CC0-1.0 (Public Domain)");
   });
 });

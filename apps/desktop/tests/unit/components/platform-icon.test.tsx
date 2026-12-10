@@ -202,24 +202,19 @@ describe("PlatformIcon", () => {
     );
   });
 
-  it("renders a dedicated fallback icon for independent goose platform", () => {
-    const { container } = render(<PlatformIcon platformId="goose" size={20} />);
-    expect(container.querySelector("svg")).not.toBeNull();
-  });
+  it("renders dedicated inline brand SVGs for zed, goose, devin, droid, and alma with currentColor theme support", () => {
+    for (const platformId of ["zed", "goose", "devin", "droid", "alma"]) {
+      const { container, unmount } = render(
+        <PlatformIcon platformId={platformId} size={20} />,
+      );
+      const svg = screen.getByRole("img", { name: `${platformId} icon` });
 
-  it("renders a dedicated fallback icon for independent devin platform", () => {
-    const { container } = render(<PlatformIcon platformId="devin" size={20} />);
-    expect(container.querySelector("svg")).not.toBeNull();
-  });
-
-  it("renders a dedicated fallback icon for independent droid platform", () => {
-    const { container } = render(<PlatformIcon platformId="droid" size={20} />);
-    expect(container.querySelector("svg")).not.toBeNull();
-  });
-
-  it("renders a dedicated fallback icon for independent alma platform", () => {
-    const { container } = render(<PlatformIcon platformId="alma" size={20} />);
-    expect(container.querySelector("svg")).not.toBeNull();
+      expect(svg.tagName.toLowerCase()).toBe("svg");
+      expect(svg).toHaveAttribute("data-platform-brand-svg", platformId);
+      expect(svg.getAttribute("class") ?? "").not.toContain("lucide");
+      expect(container.innerHTML).toContain("currentColor");
+      unmount();
+    }
   });
 
   it("keeps bundled platform PNG assets as real PNG files", () => {

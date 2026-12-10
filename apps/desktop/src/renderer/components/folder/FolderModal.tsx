@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { XIcon, FolderIcon, TrashIcon, LockIcon, AlertTriangleIcon, ChevronRightIcon, Folder as FolderIconLucide, FolderOpen, BookOpen, Code, Database, FileText, Image, Music, Video, Archive, Package, Briefcase, GraduationCap, Palette, Rocket, Heart, Star, Zap, Coffee, Home, Settings, BookMarked, Bug, Calendar, Camera, CheckCircle, Circle, Cloud, Cpu, CreditCard, Crown, Flame, Gamepad2, Gift, Globe, Hammer, Headphones, Inbox, Key, Layers, Lightbulb, Mail, Map, MessageSquare, Monitor, Moon, Newspaper, PenTool, Phone, Pizza, Plane, Play, Search, Shield, ShoppingCart, Smartphone, Sparkles, Sun, Tag, Target, Terminal, Trash2, Trophy, Truck, Tv, Upload, Users, Wallet, Watch, Wrench } from 'lucide-react';
 import { useFolderStore, buildFolderTree, FolderTreeNode, canSetParent, canCreateInParent, getFolderPath, MAX_FOLDER_DEPTH } from '../../stores/folder.store';
@@ -94,28 +94,64 @@ export function FolderModal({ isOpen, onClose, folder }: FolderModalProps) {
   const updatePrompt = usePromptStore((state) => state.updatePrompt);
   const deletePrompt = usePromptStore((state) => state.deletePrompt);
 
-  const isEditMode = !!folder;
+  const isEditMode = Boolean(folder);
+  const mountedRef = useRef(true);
+  // 每次打开/关闭/切换目标文件夹都会递增代际，阻止旧慢请求回调误关闭或污染新草稿会话。
+  const sessionIdRef = useRef(0);
 
-  const saveFolder = async () => {
-    if (isEditMode && folder) {
-      await updateFolder(folder.id, {
-        name: name.trim(),
-        icon,
-        isPrivate,
-        parentId,
-      });
-    } else {
-      await createFolder({
-        name: name.trim(),
-        icon,
-        isPrivate,
-        parentId,
-      });
-    }
-    onClose();
+  const isCurrentSession = (sessionId: number): boolean => {
+    return mountedRef.current && sessionIdRef.current === sessionId;
   };
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      sessionIdRef.current += 1;
+    };
+  }, []);
+
+  const saveFolder = async (requestSessionId: number) => {
+    const targetFolder = folder;
+    const trimmedName = name.trim();
+    const payload = {
+      name: trimmedName,
+      icon,
+      isPrivate,
+      parentId,
+    };
+
+    if (isEditMode && targetFolder) {
+      await updateFolder(targetFolder.id, payload);
+    } else {
+      await createFolder(payload);
+    }
+
+    if (isCurrentSession(requestSessionId)) {
+      onClose();
+    }
+  };
+
+  useEffect(() => {
+    sessionIdRef.current += 1;
+    const activeSessionId = sessionIdRef.current;
+
+    setIsSubmitting(false);
+    setUnlocking(false);
+    setDeleting(false);
+    setShowUnlockModal(false);
+    setUnlockPassword('');
+    setShowDeleteConfirm(false);
+    setDeletePassword('');
+    setShowDeleteOptions(false);
+    setDeleteMode('folder-only');
+    setShowDuplicateConfirm(false);
+    setShowParentSelect(false);
+
+    if (!isOpen) {
+      return;
+    }
+
     if (folder) {
       setName(folder.name);
       setIcon(folder.icon || '📁');
@@ -127,7 +163,14 @@ export function FolderModal({ isOpen, onClose, folder }: FolderModalProps) {
       setIsPrivate(false);
       setParentId(undefined);
     }
-    window.api?.security?.status?.().then((s) => setSecurityStatus(s)).catch(() => {});
+
+    window.api?.security?.status?.()
+      .then((status) => {
+        if (isCurrentSession(activeSessionId)) {
+          setSecurityStatus(status);
+        }
+      })
+      .catch(() => {});
   }, [folder, isOpen]);
 
   // Build folder tree for parent selection
@@ -168,16 +211,18 @@ export function FolderModal({ isOpen, onClose, folder }: FolderModalProps) {
 
   if (!isOpen) return null;
 
-  const handleSubmit = async (e: React.FormEvent, skipDuplicateCheck = false) => {
-    e.preventDefault();
-    if (!name.trim()) return;
+  const submitFolder = async (skipDuplicateCheck: boolean) => {
+    if (!name.trim() || isSubmitting) {
+      return;
+    }
 
     // Check for duplicate folder name (only when creating or renaming)
     // 检查文件夹名称是否重复（仅在创建或重命名时）
     if (!skipDuplicateCheck) {
       const trimmedName = name.trim();
-      const isDuplicate = folders.some(f =>
-        f.name === trimmedName && (!isEditMode || f.id !== folder?.id)
+      const isDuplicate = folders.some(
+        (item) =>
+          item.name === trimmedName && (!isEditMode || item.id !== folder?.id),
       );
 
       if (isDuplicate) {
@@ -186,27 +231,40 @@ export function FolderModal({ isOpen, onClose, folder }: FolderModalProps) {
       }
     }
 
-    const isChangingPrivateState = isEditMode
-      ? folder?.isPrivate !== isPrivate
-      : isPrivate;
-    if (isChangingPrivateState && securityStatus.configured && !securityStatus.unlocked) {
+    let isChangingPrivateState = isPrivate;
+    if (isEditMode) {
+      isChangingPrivateState = folder?.isPrivate !== isPrivate;
+    }
+    if (
+      isChangingPrivateState &&
+      securityStatus.configured &&
+      !securityStatus.unlocked
+    ) {
       setShowUnlockModal(true);
       return;
     }
 
+    const requestSessionId = sessionIdRef.current;
     setIsSubmitting(true);
     try {
-      await saveFolder();
+      await saveFolder(requestSessionId);
     } catch (error) {
       console.error('Failed to save folder:', error);
     } finally {
-      setIsSubmitting(false);
+      if (isCurrentSession(requestSessionId)) {
+        setIsSubmitting(false);
+      }
     }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitFolder(false);
   };
 
   const handleDuplicateConfirm = () => {
     setShowDuplicateConfirm(false);
-    handleSubmit({ preventDefault: () => {} } as any, true);
+    void submitFolder(true);
   };
 
   const handleUnlock = async () => {
@@ -214,9 +272,14 @@ export function FolderModal({ isOpen, onClose, folder }: FolderModalProps) {
       showToast(t('folder.masterPasswordRequired'), 'error');
       return;
     }
+
+    const requestSessionId = sessionIdRef.current;
     setUnlocking(true);
     try {
       const result = await window.api.security.unlock(unlockPassword);
+      if (!isCurrentSession(requestSessionId)) {
+        return;
+      }
       if (result.success) {
         showToast(t('folder.unlockSuccess'), 'success');
         setSecurityStatus({ ...securityStatus, unlocked: true });
@@ -225,27 +288,35 @@ export function FolderModal({ isOpen, onClose, folder }: FolderModalProps) {
         // 解锁后继续保存
         setIsSubmitting(true);
         try {
-          await saveFolder();
+          await saveFolder(requestSessionId);
         } catch (error) {
           console.error('Failed to save folder:', error);
         } finally {
-          setIsSubmitting(false);
+          if (isCurrentSession(requestSessionId)) {
+            setIsSubmitting(false);
+          }
         }
       } else {
         showToast(t('folder.wrongPassword'), 'error');
       }
     } catch (error) {
-      showToast(t('folder.unlockFailed'), 'error');
+      if (isCurrentSession(requestSessionId)) {
+        showToast(t('folder.unlockFailed'), 'error');
+      }
     } finally {
-      setUnlocking(false);
+      if (isCurrentSession(requestSessionId)) {
+        setUnlocking(false);
+      }
     }
   };
 
   const handleDelete = async () => {
-    if (!folder) return;
+    if (!folder) {
+      return;
+    }
 
     // 检查文件夹内是否有 prompt
-    const count = prompts.filter(p => p.folderId === folder.id).length;
+    const count = prompts.filter((p) => p.folderId === folder.id).length;
     setPromptsInFolder(count);
 
     if (count > 0) {
@@ -256,20 +327,27 @@ export function FolderModal({ isOpen, onClose, folder }: FolderModalProps) {
       if (folder.isPrivate && securityStatus.configured) {
         setShowDeleteConfirm(true);
       } else {
+        const requestSessionId = sessionIdRef.current;
         try {
           await deleteFolder(folder.id);
-          showToast(t('folder.folderDeleted'), 'success');
-          onClose();
+          if (isCurrentSession(requestSessionId)) {
+            showToast(t('folder.folderDeleted'), 'success');
+            onClose();
+          }
         } catch (error) {
           console.error('Failed to delete folder:', error);
-          showToast(t('folder.deleteFailed'), 'error');
+          if (isCurrentSession(requestSessionId)) {
+            showToast(t('folder.deleteFailed'), 'error');
+          }
         }
       }
     }
   };
 
   const handleDeleteWithOptions = async () => {
-    if (!folder) return;
+    if (!folder) {
+      return;
+    }
 
     // 私密文件夹需要验证主密码
     if (folder.isPrivate && securityStatus.configured) {
@@ -278,58 +356,91 @@ export function FolderModal({ isOpen, onClose, folder }: FolderModalProps) {
       return;
     }
 
-    await executeDelete();
+    await executeDelete(sessionIdRef.current);
   };
 
-  const executeDelete = async () => {
-    if (!folder) return;
+  const executeDelete = async (requestSessionId: number) => {
+    if (!folder) {
+      return;
+    }
 
+    const targetFolderId = folder.id;
     try {
       if (deleteMode === 'all-content') {
         // 删除文件夹及所有内部 prompt
-        const folderPrompts = prompts.filter(p => p.folderId === folder.id);
+        const folderPrompts = prompts.filter(
+          (p) => p.folderId === targetFolderId,
+        );
         for (const prompt of folderPrompts) {
           await deletePrompt(prompt.id);
         }
-        await deleteFolder(folder.id);
-        showToast(t('folder.deletedWithPrompts', { count: folderPrompts.length }), 'success');
+        await deleteFolder(targetFolderId);
+        if (isCurrentSession(requestSessionId)) {
+          showToast(
+            t('folder.deletedWithPrompts', { count: folderPrompts.length }),
+            'success',
+          );
+        }
       } else {
         // 仅删除文件夹，保留 prompt 并解除关联
-        const folderPrompts = prompts.filter(p => p.folderId === folder.id);
+        const folderPrompts = prompts.filter(
+          (p) => p.folderId === targetFolderId,
+        );
         for (const prompt of folderPrompts) {
           await updatePrompt(prompt.id, { folderId: undefined });
         }
-        await deleteFolder(folder.id);
-        showToast(t('folder.deletedMovedPrompts', { count: folderPrompts.length }), 'success');
+        await deleteFolder(targetFolderId);
+        if (isCurrentSession(requestSessionId)) {
+          showToast(
+            t('folder.deletedMovedPrompts', { count: folderPrompts.length }),
+            'success',
+          );
+        }
       }
-      setShowDeleteOptions(false);
-      setShowDeleteConfirm(false);
-      onClose();
+      if (isCurrentSession(requestSessionId)) {
+        setShowDeleteOptions(false);
+        setShowDeleteConfirm(false);
+        onClose();
+      }
     } catch (error) {
       console.error('Failed to delete folder:', error);
-      showToast(t('folder.deleteFailed'), 'error');
+      if (isCurrentSession(requestSessionId)) {
+        showToast(t('folder.deleteFailed'), 'error');
+      }
     }
   };
 
   const handleDeleteConfirm = async () => {
-    if (!folder) return;
+    if (!folder) {
+      return;
+    }
     if (!deletePassword.trim()) {
       showToast(t('folder.masterPasswordRequired'), 'error');
       return;
     }
+    const requestSessionId = sessionIdRef.current;
     setDeleting(true);
     try {
       const result = await window.api.security.unlock(deletePassword);
+      if (!isCurrentSession(requestSessionId)) {
+        return;
+      }
       if (result.success) {
-        await executeDelete();
-        setDeletePassword('');
+        await executeDelete(requestSessionId);
+        if (isCurrentSession(requestSessionId)) {
+          setDeletePassword('');
+        }
       } else {
         showToast(t('folder.wrongPasswordCannotDelete'), 'error');
       }
     } catch (error) {
-      showToast(t('folder.deleteFailed'), 'error');
+      if (isCurrentSession(requestSessionId)) {
+        showToast(t('folder.deleteFailed'), 'error');
+      }
     } finally {
-      setDeleting(false);
+      if (isCurrentSession(requestSessionId)) {
+        setDeleting(false);
+      }
     }
   };
 
