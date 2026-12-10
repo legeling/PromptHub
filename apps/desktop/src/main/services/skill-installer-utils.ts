@@ -329,10 +329,10 @@ export function resolvePlatformPath(template: string): string {
   const localAppData =
     process.env.LOCALAPPDATA || path.win32.join(home, "AppData", "Local");
   return template
-    .replace(/^~/, home)
-    .replace(/%USERPROFILE%/gi, home)
-    .replace(/%APPDATA%/gi, appData)
-    .replace(/%LOCALAPPDATA%/gi, localAppData);
+    .replace(/^~/, () => home)
+    .replace(/%USERPROFILE%/gi, () => home)
+    .replace(/%APPDATA%/gi, () => appData)
+    .replace(/%LOCALAPPDATA%/gi, () => localAppData);
 }
 
 let builtinAgentOverridesCache: Record<
@@ -618,8 +618,9 @@ export function getPlatformGlobalRulePath(
     overrides?.[platform.id]?.trim() ||
       getBuiltinAgentOverride(platform.id)?.rootPath?.trim(),
   );
+  const keepIndependentRuleRoot = platform.id === PI_DESKTOP_PLATFORM_ID;
   if (
-    !hasExplicitRoot &&
+    (!hasExplicitRoot || keepIndependentRuleRoot) &&
     (platform.globalRuleRootDirByOs || platform.id === STEPCODE_PLATFORM_ID)
   ) {
     return getDefaultPlatformGlobalRulePath(platform);

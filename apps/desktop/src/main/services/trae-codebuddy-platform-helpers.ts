@@ -88,8 +88,9 @@ export function enrichBuiltinPlatformPaths(
   }
   if (
     platform.globalRuleFile &&
-    (platform.globalRuleRootDirByOs || platform.id === STEPCODE_PLATFORM_ID) &&
-    !rootOverride
+    ((platform.globalRuleRootDirByOs &&
+      (!rootOverride || platform.id === "pi-desktop")) ||
+      (platform.id === STEPCODE_PLATFORM_ID && !rootOverride))
   ) {
     const splitRulePath = getDefaultPlatformGlobalRulePath(
       platform,

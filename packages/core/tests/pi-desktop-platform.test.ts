@@ -537,8 +537,15 @@ describe("Wave 5 PI-Desktop independent built-in platform", () => {
 
       const resumed = service.setServerPaused(stdioServer.id, false);
       expect(resumed.affectedTargets[0]?.action).toBe("restored");
+      const restoredRaw = fs.readFileSync(managedFilePath, "utf8");
+      const restoredBytes = fs.readFileSync(managedFilePath);
+      expect(restoredRaw.startsWith("\uFEFF")).toBe(true);
+      expect(restoredBytes[0]).toBe(0xef);
+      expect(restoredBytes[1]).toBe(0xbb);
+      expect(restoredBytes[2]).toBe(0xbf);
+      expect(restoredRaw).not.toContain("__prompthub_pi_desktop_has_bom__");
       const restoredJson = JSON.parse(
-        fs.readFileSync(managedFilePath, "utf8"),
+        restoredRaw.slice(1),
       ) as Record<string, unknown>;
       expect(restoredJson).toMatchObject({
         id: "fs_server",
@@ -575,6 +582,7 @@ describe("Wave 5 PI-Desktop independent built-in platform", () => {
       {
         id: "alpha_http",
         label: "Alpha HTTP",
+        description: "Alpha docs server",
         transport: "http",
         url: "https://alpha.pidesktop.example/mcp",
         headers: { "X-Key": "${ALPHA_KEY}" },
@@ -611,10 +619,40 @@ describe("Wave 5 PI-Desktop independent built-in platform", () => {
       const alpha = list.find((item) => item.name === "alpha_http");
       expect(alpha).toMatchObject({
         name: "alpha_http",
+        description: "Alpha docs server",
+        toolTimeoutSec: 90,
         transport: "streamable-http",
         url: "https://alpha.pidesktop.example/mcp",
       });
     }
+
+    // 1b. 空目标往返部署完整保留 timeoutSeconds 与 description
+    const pastedAlpha = fromPaste.imported.find(
+      (item) => item.name === "alpha_http",
+    );
+    expect(pastedAlpha).toBeDefined();
+    const emptyTargetDir = path.join(sandbox, "empty-servers");
+    const previewRoundtrip = service.preview("pi-desktop", [pastedAlpha!.id]);
+    expect(previewRoundtrip).toContain('"description": "Alpha docs server"');
+    expect(previewRoundtrip).toContain('"timeoutSeconds": 90');
+    service.apply({
+      target: "pi-desktop",
+      scope: "global",
+      path: emptyTargetDir,
+      serverIds: [pastedAlpha!.id],
+      force: true,
+    });
+    expect(
+      JSON.parse(
+        fs.readFileSync(path.join(emptyTargetDir, "alpha_http.json"), "utf8"),
+      ),
+    ).toMatchObject({
+      id: "alpha_http",
+      description: "Alpha docs server",
+      timeoutSeconds: 90,
+      transport: "http",
+      url: "https://alpha.pidesktop.example/mcp",
+    });
 
     const status = service.getTargetStatus([
       {
@@ -813,5 +851,167 @@ describe("Wave 5 PI-Desktop independent built-in platform", () => {
         process.env.PI_DESKTOP_AGENTS_DIR = originalPiDesktopAgentsDir;
       }
     }
+  });
+
+  it("preserves literal $& in HOME, keeps shared ~/.pi/agent/AGENTS.md on root-only override, fails closed on duplicate embedded IDs and trailing-comma JSON", async () => {
+    const sandbox = createTempDir("pi-desktop-audit-");
+    const piDesktop = getPlatformById("pi-desktop")!;
+
+    // P1 ①: HOME 含 $& 时不误展开为 ~
+    const dollarHome = path.join(sandbox, "home$&");
+    expect(
+      getDefaultPlatformGlobalRulePath(
+        piDesktop,
+        "darwin",
+        { HOME: dollarHome },
+        dollarHome,
+      ),
+    ).toBe(path.join(dollarHome, ".pi", "agent", "AGENTS.md"));
+    expect(
+      getDefaultPlatformGlobalRulePath(
+        piDesktop,
+        "win32",
+        { USERPROFILE: "C:\\Users\\dev$&" },
+        "C:\\Users\\dev$&",
+      ),
+    ).toBe("C:\\Users\\dev$&\\.pi\\agent\\AGENTS.md");
+
+    // P1 ②: 仅覆盖 rootPath（未设置 rulesRelativePath）时仍保持共享 ~/.pi/agent/AGENTS.md
+    const customRoot = path.join(sandbox, "custom-root");
+    expect(
+      getDefaultPlatformGlobalRulePath(
+        piDesktop,
+        "darwin",
+        { HOME: dollarHome },
+        dollarHome,
+        customRoot,
+      ),
+    ).toBe(path.join(dollarHome, ".pi", "agent", "AGENTS.md"));
+    expect(
+      getDefaultPlatformGlobalRulePath(
+        piDesktop,
+        "darwin",
+        { HOME: dollarHome },
+        dollarHome,
+        customRoot,
+        "CUSTOM_RULES.md",
+      ),
+    ).toBe(path.join(customRoot, "CUSTOM_RULES.md"));
+
+    const inventory = await buildCliManagedAgentInventory(
+      [piDesktop],
+      {
+        disabledPlatformIds: [],
+        builtinAgentOverrides: {
+          "pi-desktop": {
+            rootPath: customRoot,
+          },
+        },
+        customAgents: [],
+        agentIdentityPreferences: {},
+      },
+      {
+        platform: "darwin",
+        environment: { HOME: dollarHome },
+        pathExists: async () => false,
+      },
+    );
+    expect(inventory[0]?.paths.root).toBe(customRoot);
+    expect(inventory[0]?.paths.rules).toBe(
+      path.join(dollarHome, ".pi", "agent", "AGENTS.md"),
+    );
+
+    // P1 ③: servers/ 同时存在 a-backup.json 与 zeta.json 声明同一 id "zeta" 时严格 fail-closed 保护两文件
+    const dataDir = path.join(sandbox, "user-data");
+    const serversDir = path.join(sandbox, "servers");
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.mkdirSync(serversDir, { recursive: true });
+    configureRuntimePaths({ userDataPath: dataDir });
+    const dbPath = getDatabasePath();
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    const database = initDatabase(dbPath);
+    const service = new CoreMcpLibraryService({
+      database,
+      masterKeyStore: createInMemoryMasterKeyStore(),
+    });
+    const zeta = service.createServer({
+      name: "zeta",
+      displayName: "Zeta",
+      transport: "stdio",
+      command: "npx",
+      args: ["-y", "@mcp/zeta"],
+      enabled: true,
+    });
+    service.apply({
+      target: "pi-desktop",
+      scope: "global",
+      path: serversDir,
+      serverIds: [zeta.id],
+      force: true,
+    });
+    const zetaPath = path.join(serversDir, "zeta.json");
+    const backupPath = path.join(serversDir, "a-backup.json");
+    const backupOriginal = `${JSON.stringify(
+      {
+        id: "zeta",
+        label: "User Backup Zeta",
+        transport: "stdio",
+        command: "node",
+        args: ["backup.js"],
+      },
+      null,
+      2,
+    )}\n`;
+    fs.writeFileSync(backupPath, backupOriginal, "utf8");
+    const zetaOriginal = fs.readFileSync(zetaPath, "utf8");
+
+    expect(() =>
+      service.apply({
+        target: "pi-desktop",
+        scope: "global",
+        path: serversDir,
+        serverIds: [zeta.id],
+        force: true,
+      }),
+    ).toThrow(/a-backup\.json.*zeta\.json|多个声明同一服务 ID/);
+    expect(fs.readFileSync(backupPath, "utf8")).toBe(backupOriginal);
+    expect(fs.readFileSync(zetaPath, "utf8")).toBe(zetaOriginal);
+
+    expect(service.checkServerTargetSync(zeta.id)[0]?.status).toBe(
+      "parse-error",
+    );
+    expect(() =>
+      service.removeFromTarget({
+        target: "pi-desktop",
+        scope: "global",
+        path: serversDir,
+        serverIds: [zeta.id],
+      }),
+    ).toThrow(/a-backup\.json.*zeta\.json|多个声明同一服务 ID/);
+    expect(fs.readFileSync(backupPath, "utf8")).toBe(backupOriginal);
+    expect(fs.readFileSync(zetaPath, "utf8")).toBe(zetaOriginal);
+
+    const pausedConflict = service.setServerPaused(zeta.id, true);
+    expect(pausedConflict.affectedTargets[0]?.action).toBe("failed");
+    expect(fs.readFileSync(backupPath, "utf8")).toBe(backupOriginal);
+    expect(fs.readFileSync(zetaPath, "utf8")).toBe(zetaOriginal);
+    service.setServerPaused(zeta.id, false);
+    fs.rmSync(backupPath, { force: true });
+
+    // P1 ④: 含尾逗号的严格坏 JSON 必须 fail-closed 拒写且原文件字节零改动
+    const trailingPath = path.join(serversDir, "trailing.json");
+    const trailingBytes =
+      '{\n  "id": "trailing",\n  "label": "Trailing",\n  "transport": "stdio",\n  "command": "npx",\n}\n';
+    fs.writeFileSync(trailingPath, trailingBytes, "utf8");
+    expect(() =>
+      service.apply({
+        target: "pi-desktop",
+        scope: "global",
+        path: serversDir,
+        serverIds: [zeta.id],
+        force: true,
+      }),
+    ).toThrow(/JSON 语法损坏/);
+    expect(fs.readFileSync(trailingPath, "utf8")).toBe(trailingBytes);
   });
 });

@@ -103,6 +103,12 @@ export function withdrawPausedServerFromTarget(
   try {
     if (isPiDesktopMcpTarget(binding.target)) {
       const scan = scanPiDesktopMcpDirectory(binding.path);
+      if (scan.duplicateIds.has(serverName)) {
+        const dupFiles = scan.duplicateIds.get(serverName) ?? [];
+        throw new Error(
+          `PI-Desktop servers 目录存在多个声明同一服务 ID "${serverName}" 的配置文件（${dupFiles.join(", ")}），已拒绝暂停撤回以避免误删备份文件`,
+        );
+      }
       if (!scan.exists || !scan.byId.has(serverName)) {
         return {
           bindingId: binding.id,

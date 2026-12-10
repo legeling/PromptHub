@@ -255,5 +255,117 @@ it("resolves $PI_DESKTOP_AGENTS_DIR > ~/.agents in CLI and rejects ~/../ travers
       expect(fallback.exitCode, fallback.joinedStderr).toBe(0);
       expect(fallback.json.paths.root).toBe(path.join(home, ".agents"));
     }
+
+    // P1 ②: agent configure pi-desktop --root <dir>（不设 --rules-path）保持 ~/.pi/agent/AGENTS.md 不劫持
+    vi.stubEnv("PI_DESKTOP_AGENTS_DIR", "");
+    const configuredRoot = path.join(root, "configured-pi-agents");
+    fs.mkdirSync(configuredRoot, { recursive: true });
+    const configRes = await execCli([
+      ...prefix,
+      "agent",
+      "configure",
+      "pi-desktop",
+      "--root",
+      configuredRoot,
+    ]);
+    expect(configRes.exitCode, configRes.joinedStderr).toBe(0);
+    expect(configRes.json.paths.root).toBe(configuredRoot);
+    expect(configRes.json.paths.rules).toBe(
+      path.join(home, ".pi", "agent", "AGENTS.md"),
+    );
+
+    const sharedPiRulePath = path.join(home, ".pi", "agent", "AGENTS.md");
+    fs.mkdirSync(path.dirname(sharedPiRulePath), { recursive: true });
+    const saveAfterRootOverride = await execCli([
+      ...prefix,
+      "rules",
+      "save",
+      "pi-desktop-global",
+      "--content",
+      "# Root Override Keeps Shared Pi Rules\n",
+    ]);
+    expect(
+      saveAfterRootOverride.exitCode,
+      saveAfterRootOverride.joinedStderr,
+    ).toBe(0);
+    expect(fs.readFileSync(sharedPiRulePath, "utf8")).toBe(
+      "# Root Override Keeps Shared Pi Rules\n",
+    );
+    expect(fs.existsSync(path.join(configuredRoot, "AGENTS.md"))).toBe(false);
+
+    // P2 ①: CLI 导入含 description + timeoutSeconds 的 PI-Desktop JSON 并部署到空目录无损保留
+    const importSourceFile = path.join(root, "docs_meta.json");
+    fs.writeFileSync(
+      importSourceFile,
+      JSON.stringify({
+        id: "docs_meta",
+        label: "Docs Meta",
+        description: "PI-Desktop Docs Metadata",
+        transport: "http",
+        url: "https://docs.pidesktop.test/mcp",
+        timeoutSeconds: 45,
+      }),
+      "utf8",
+    );
+    const importRes = await execCli([
+      ...prefix,
+      "mcp",
+      "import",
+      importSourceFile,
+    ]);
+    expect(importRes.exitCode, importRes.joinedStderr).toBe(0);
+    const applyRes = await execCli([
+      ...prefix,
+      "mcp",
+      "apply",
+      "--preset",
+      "pi-desktop",
+      "--servers",
+      "docs_meta",
+    ]);
+    expect(applyRes.exitCode, applyRes.joinedStderr).toBe(0);
+    expect(
+      JSON.parse(
+        fs.readFileSync(
+          path.join(configuredRoot, "servers", "docs_meta.json"),
+          "utf8",
+        ),
+      ),
+    ).toMatchObject({
+      id: "docs_meta",
+      description: "PI-Desktop Docs Metadata",
+      timeoutSeconds: 45,
+      transport: "http",
+      url: "https://docs.pidesktop.test/mcp",
+    });
   });
+});
+
+it("preserves literal $& in HOME across CLI agent get and rules save for pi-desktop", async () => {
+  const root = makeTempRoot(roots);
+  const dollarHome = path.join(root, "home$&");
+  fs.mkdirSync(path.join(dollarHome, ".pi", "agent"), { recursive: true });
+  vi.stubEnv("HOME", dollarHome);
+  vi.stubEnv("USERPROFILE", dollarHome);
+  vi.stubEnv("PI_DESKTOP_AGENTS_DIR", "");
+  const prefix = withDataDir(root);
+  const expectedRulePath = path.join(dollarHome, ".pi", "agent", "AGENTS.md");
+
+  const getRes = await execCli([...prefix, "agent", "get", "pi-desktop"]);
+  expect(getRes.exitCode, getRes.joinedStderr).toBe(0);
+  expect(getRes.json.paths.rules).toBe(expectedRulePath);
+
+  const saveRes = await execCli([
+    ...prefix,
+    "rules",
+    "save",
+    "pi-desktop-global",
+    "--content",
+    "# Dollar Home Rule\n",
+  ]);
+  expect(saveRes.exitCode, saveRes.joinedStderr).toBe(0);
+  expect(fs.readFileSync(expectedRulePath, "utf8")).toBe(
+    "# Dollar Home Rule\n",
+  );
+  expect(fs.existsSync(path.join(root, "home~"))).toBe(false);
 });

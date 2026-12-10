@@ -93,7 +93,7 @@ function expandRootTemplate(
   targetPlatform: NodeJS.Platform = process.platform,
 ): string {
   const home = resolveInventoryHomeDir(environment, targetPlatform);
-  const expandedHome = template.replace(HOME_PREFIX_PATTERN, home);
+  const expandedHome = template.replace(HOME_PREFIX_PATTERN, () => home);
   if (targetPlatform !== "win32") {
     return expandedHome;
   }
@@ -103,9 +103,9 @@ function expandRootTemplate(
     environment.LOCALAPPDATA?.trim() ||
     path.win32.join(home, "AppData", "Local");
   return expandedHome
-    .replace(/%USERPROFILE%/gi, home)
-    .replace(/%APPDATA%/gi, appData)
-    .replace(/%LOCALAPPDATA%/gi, localAppData);
+    .replace(/%USERPROFILE%/gi, () => home)
+    .replace(/%APPDATA%/gi, () => appData)
+    .replace(/%LOCALAPPDATA%/gi, () => localAppData);
 }
 
 function normalizeEnvironmentRoot(
@@ -330,8 +330,10 @@ export async function buildCliManagedAgentInventory(
       }
       let resolvedGlobalRulePath: string | undefined;
       if (!override?.rulesRelativePath?.trim() && platform.globalRuleFile) {
+        const allowSplitRuleRoot =
+          !override?.rootPath?.trim() || platform.id === PI_DESKTOP_PLATFORM_ID;
         if (
-          !override?.rootPath?.trim() &&
+          allowSplitRuleRoot &&
           (platform.globalRuleRootDirByOs?.[platformOsKey]?.trim() ||
             platform.id === STEPCODE_PLATFORM_ID)
         ) {

@@ -107,9 +107,10 @@ export function getAgentConfigContext(agentId: unknown): AgentConfigContext {
     let resolvedRuleCandidate = platform.resolvedGlobalRulePath?.trim();
     if (
       !resolvedRuleCandidate &&
-      !override?.rootPath?.trim() &&
-      (platform.id === STEPCODE_PLATFORM_ID ||
-        Boolean(platform.globalRuleRootDirByOs))
+      (platform.id === "pi-desktop" ||
+        (!override?.rootPath?.trim() &&
+          (platform.id === STEPCODE_PLATFORM_ID ||
+            Boolean(platform.globalRuleRootDirByOs))))
     ) {
       resolvedRuleCandidate =
         getDefaultPlatformGlobalRulePath(platform)?.trim();

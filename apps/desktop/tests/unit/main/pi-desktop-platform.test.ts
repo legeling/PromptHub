@@ -175,21 +175,48 @@ describe("Wave 5 Desktop pi-desktop (PI-Desktop) anti-false-positive detection a
     expect(dbState["pi-desktop"]?.installState).toBe("installed");
     await fs.unlink(sqlitePath);
 
-    // 4. 损坏的 servers/*.json 拒绝，合法的 servers/<id>.json 判 installed
-    const badServerJson = path.join(serversDir, "broken.json");
+    // 4. 损坏的 servers/*.json 拒绝；无端点 transport: "unknown"/缺失 command/url 拒绝；
+    //    坏 a.json 不应截断后续合法 z.json 探测
+    const badServerJson = path.join(serversDir, "a-broken.json");
     await fs.writeFile(badServerJson, '{"broken":', "utf8");
+    const trailingCommaJson = path.join(serversDir, "b-trailing.json");
+    await fs.writeFile(
+      trailingCommaJson,
+      '{"id":"b_trailing","label":"B","transport":"stdio","command":"npx",}',
+      "utf8",
+    );
+    const unknownTransportJson = path.join(serversDir, "c-unknown.json");
+    await fs.writeFile(
+      unknownTransportJson,
+      JSON.stringify({
+        id: "c_unknown",
+        label: "Unknown",
+        transport: "unknown",
+      }),
+      "utf8",
+    );
+    const missingEndpointJson = path.join(serversDir, "d-no-cmd.json");
+    await fs.writeFile(
+      missingEndpointJson,
+      JSON.stringify({
+        id: "d_nocmd",
+        label: "Missing Command",
+        transport: "stdio",
+      }),
+      "utf8",
+    );
     const badJsonState = await detectInstalledPlatformStates({
       resolveExecutable: async () => null,
     });
     expect(badJsonState["pi-desktop"]?.installState).toBe("not-installed");
-    await fs.unlink(badServerJson);
 
-    const validServerJson = path.join(serversDir, "fs.json");
+    // 保留坏 a-broken.json 与无端点伪造文件，同时添加合法 z-valid.json -> 必须仍判 installed
+    const validServerJson = path.join(serversDir, "z-valid.json");
     await fs.writeFile(
       validServerJson,
       JSON.stringify({
-        id: "fs",
-        label: "FS",
+        id: "z_valid",
+        label: "Z Valid",
         transport: "stdio",
         command: "npx",
       }),
@@ -199,6 +226,10 @@ describe("Wave 5 Desktop pi-desktop (PI-Desktop) anti-false-positive detection a
       resolveExecutable: async () => null,
     });
     expect(validServerState["pi-desktop"]?.installState).toBe("installed");
+    await fs.unlink(badServerJson);
+    await fs.unlink(trailingCommaJson);
+    await fs.unlink(unknownTransportJson);
+    await fs.unlink(missingEndpointJson);
   });
 
   it("detects Windows PI-Desktop.exe via simulated win32 paths without false positives on ~/.agents alone", async () => {
@@ -286,5 +317,60 @@ describe("Wave 5 Desktop pi-desktop (PI-Desktop) anti-false-positive detection a
     expect(await fs.readFile(decoyAgentsRulePath, "utf8")).toBe(
       "# Decoy Untouched\n",
     );
+
+    // P1 ① + P1 ②: HOME 含 $& 且存在 rootPath 覆盖（无 rulesRelativePath）时，
+    // 桌面概览、getPlatformGlobalRulePath 与配置读写 IPC 仍精准命中 <home$&>/.pi/agent/AGENTS.md
+    const dollarHome = path.join(sandbox, "home$&");
+    const dollarPiRuleDir = path.join(dollarHome, ".pi", "agent");
+    const overrideRoot = path.join(sandbox, "override-root-agents");
+    await fs.mkdir(dollarPiRuleDir, { recursive: true });
+    await fs.mkdir(overrideRoot, { recursive: true });
+    const dollarRulePath = path.join(dollarPiRuleDir, "AGENTS.md");
+    const overrideDecoyRulePath = path.join(overrideRoot, "AGENTS.md");
+    await fs.writeFile(dollarRulePath, "# Dollar Home Original\n", "utf8");
+    await fs.writeFile(overrideDecoyRulePath, "# Override Decoy\n", "utf8");
+
+    process.env.HOME = dollarHome;
+    delete process.env.PI_DESKTOP_AGENTS_DIR;
+    vi.spyOn(os, "homedir").mockReturnValue(dollarHome);
+
+    expect(
+      getPlatformGlobalRulePath(piDesktop, { "pi-desktop": overrideRoot }),
+    ).toBe(dollarRulePath);
+
+    const dollarManaged = buildManagedAgents({
+      platforms: getSupportedPlatforms(),
+      detectedPlatformIds: ["pi-desktop"],
+      pinnedPlatformIds: [],
+      builtinOverrides: {
+        "pi-desktop": {
+          rootPath: overrideRoot,
+        },
+      },
+      osKey,
+    }).find((item) => item.id === "pi-desktop");
+    expect(dollarManaged?.paths.root).toBe(overrideRoot);
+    expect(dollarManaged?.paths.rules).toBe(dollarRulePath);
+    expect(dollarManaged?.paths.configFiles).toEqual([dollarRulePath]);
+
+    const dollarContext = getAgentConfigContext("pi-desktop");
+    expect(dollarContext.externalFileOverrides).toEqual({
+      "AGENTS.md": dollarRulePath,
+    });
+    const dollarRead = await configService.read(dollarContext, "AGENTS.md");
+    expect(dollarRead?.content).toBe("# Dollar Home Original\n");
+    await configService.write(
+      dollarContext,
+      "AGENTS.md",
+      "# Dollar Home Updated\n",
+      dollarRead?.revision,
+    );
+    expect(await fs.readFile(dollarRulePath, "utf8")).toBe(
+      "# Dollar Home Updated\n",
+    );
+    expect(await fs.readFile(overrideDecoyRulePath, "utf8")).toBe(
+      "# Override Decoy\n",
+    );
+    await expect(fs.access(path.join(sandbox, "home~"))).rejects.toThrow();
   });
 });

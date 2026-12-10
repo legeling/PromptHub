@@ -7,7 +7,6 @@ import {
   isStrictMcpEnvReference,
   MCP_REDACTED_VALUE,
   McpConfigError,
-  parseMcpJsonConfigContent,
 } from "@prompthub/shared/utils/mcp-config";
 import { redactMcpJsonValue } from "@prompthub/shared/utils/mcp-config-redaction";
 
@@ -36,6 +35,7 @@ const PI_DESKTOP_OWNED_KEYS = [
 const PI_DESKTOP_OWNED_KEY_SET: ReadonlySet<string> = new Set(
   PI_DESKTOP_OWNED_KEYS,
 );
+const PI_DESKTOP_PAUSED_BOM_KEY = "__prompthub_pi_desktop_has_bom__";
 
 /** PI-Desktop 目录扫描得到的单个服务文件记录。 */
 export interface PiDesktopScannedServerFile {
@@ -50,6 +50,7 @@ export interface PiDesktopScannedServerFile {
 export interface PiDesktopDirectoryScanResult {
   exists: boolean;
   byId: Map<string, PiDesktopScannedServerFile>;
+  duplicateIds: Map<string, string[]>;
   filesByLowerName: Map<string, { filePath: string; id: string | null }>;
 }
 
@@ -148,6 +149,17 @@ export function isValidPiDesktopMcpSchemaObject(
     typeof value.label !== "string" ||
     typeof value.transport !== "string"
   ) {
+    return false;
+  }
+  if (value.transport === "stdio") {
+    if (typeof value.command !== "string" || value.command.trim().length === 0) {
+      return false;
+    }
+  } else if (value.transport === "http") {
+    if (typeof value.url !== "string" || value.url.trim().length === 0) {
+      return false;
+    }
+  } else {
     return false;
   }
   for (const key of ["description", "command", "url"] as const) {
@@ -367,6 +379,39 @@ export function redactPiDesktopMcpEntryObject(
   return redacted;
 }
 
+function resolvePiDesktopTimeoutSeconds(
+  server: McpServerConfig,
+): number | undefined {
+  if (
+    typeof server.toolTimeoutSec === "number" &&
+    Number.isFinite(server.toolTimeoutSec) &&
+    server.toolTimeoutSec >= 0
+  ) {
+    return Math.round(server.toolTimeoutSec);
+  }
+  if (
+    typeof server.startupTimeoutSec === "number" &&
+    Number.isFinite(server.startupTimeoutSec) &&
+    server.startupTimeoutSec >= 0
+  ) {
+    return Math.round(server.startupTimeoutSec);
+  }
+  return undefined;
+}
+
+function assertNoDuplicatePiDesktopServerId(
+  scan: PiDesktopDirectoryScanResult,
+  serverName: string,
+): void {
+  const duplicateFiles = scan.duplicateIds.get(serverName);
+  if (duplicateFiles && duplicateFiles.length > 1) {
+    throw new McpConfigError(
+      "INVALID_TARGET_CONFIG",
+      `PI-Desktop servers 目录存在多个声明同一服务 ID "${serverName}" 的配置文件（${duplicateFiles.join(", ")}），已拒绝修改以避免覆写备份文件`,
+    );
+  }
+}
+
 /**
  * 构建 PI-Desktop 目录型 MCP 的脱敏预览文本（零明文泄露）。
  *
@@ -379,11 +424,20 @@ export function buildPiDesktopMcpPreview(servers: McpServerConfig[]): string {
   for (const server of servers) {
     const owned = toPiDesktopMcpEntryObject(server, true);
     const label = server.displayName?.trim() || server.name;
-    files[`${server.name}.json`] = {
+    const previewEntry: Record<string, unknown> = {
       id: server.name,
       label,
       ...owned,
     };
+    const trimmedDescription = server.description?.trim();
+    if (trimmedDescription) {
+      previewEntry.description = trimmedDescription;
+    }
+    const mappedTimeout = resolvePiDesktopTimeoutSeconds(server);
+    if (mappedTimeout !== undefined) {
+      previewEntry.timeoutSeconds = mappedTimeout;
+    }
+    files[`${server.name}.json`] = previewEntry;
   }
   return `${JSON.stringify({ servers: files }, null, 2)}\n`;
 }
@@ -391,8 +445,8 @@ export function buildPiDesktopMcpPreview(servers: McpServerConfig[]): string {
 /**
  * 校验并严格扫描 PI-Desktop `<agentsDir>/servers` 目录：
  * - 拒绝目录自身或祖先软链、非目录普通文件；
- * - 按文件名顺序扫描全部 `.json` 文件，遇到软链 `.json`、非法 UTF-8 或损坏 JSON 一律 fail-closed 抛错且不回显原文；
- * - 按服务文件内 `id` 索引（同 ID 首次出现生效，与 PI-Desktop `scan_level` 一致）。
+ * - 按文件名顺序扫描全部 `.json` 文件，仅允许标准严格 JSON（拒绝尾逗号与注释），遇到软链 `.json`、非法 UTF-8 或损坏 JSON 一律 fail-closed 抛错且不回显原文；
+ * - 记录全部重复声明同一内嵌 `id` 的文件名冲突，并对同 `id` 优先以权威 `<id>.json` 为准，防止改写旁侧备份文件。
  *
  * @param dirPath - `<agentsDir>/servers` 目录绝对路径
  * @returns 扫描结果
@@ -408,6 +462,7 @@ export function scanPiDesktopMcpDirectory(
     return {
       exists: false,
       byId: new Map(),
+      duplicateIds: new Map(),
       filesByLowerName: new Map(),
     };
   }
@@ -422,6 +477,8 @@ export function scanPiDesktopMcpDirectory(
     left.localeCompare(right),
   );
   const byId = new Map<string, PiDesktopScannedServerFile>();
+  const recordsById = new Map<string, PiDesktopScannedServerFile[]>();
+  const duplicateIds = new Map<string, string[]>();
   const filesByLowerName = new Map<
     string,
     { filePath: string; id: string | null }
@@ -447,7 +504,7 @@ export function scanPiDesktopMcpDirectory(
     const { bom, body } = splitLeadingUtf8Bom(rawContent);
     let parsed: unknown;
     try {
-      parsed = parseMcpJsonConfigContent(body);
+      parsed = JSON.parse(body);
     } catch {
       throw new McpConfigError(
         "INVALID_TARGET_CONFIG",
@@ -467,22 +524,50 @@ export function scanPiDesktopMcpDirectory(
       isValidPiDesktopServerId(parsed.id as string)
     ) {
       validId = parsed.id as string;
-      if (!byId.has(validId)) {
-        byId.set(validId, {
-          id: validId,
-          filePath,
-          bom,
-          rawContent,
-          entry: parsed,
-        });
+      const scannedRecord: PiDesktopScannedServerFile = {
+        id: validId,
+        filePath,
+        bom,
+        rawContent,
+        entry: parsed,
+      };
+      const existingList = recordsById.get(validId);
+      if (existingList) {
+        existingList.push(scannedRecord);
+      } else {
+        recordsById.set(validId, [scannedRecord]);
       }
     }
     filesByLowerName.set(name.toLowerCase(), { filePath, id: validId });
   }
 
+  for (const [id, records] of recordsById.entries()) {
+    if (records.length > 1) {
+      duplicateIds.set(
+        id,
+        records.map((record) => path.basename(record.filePath)),
+      );
+    }
+    const exactFileName = `${id}.json`;
+    const lowerFileName = exactFileName.toLowerCase();
+    let canonicalRecord = records[0];
+    for (const candidate of records) {
+      const baseName = path.basename(candidate.filePath);
+      if (baseName === exactFileName) {
+        canonicalRecord = candidate;
+        break;
+      }
+      if (baseName.toLowerCase() === lowerFileName) {
+        canonicalRecord = candidate;
+      }
+    }
+    byId.set(id, canonicalRecord);
+  }
+
   return {
     exists: true,
     byId,
+    duplicateIds,
     filesByLowerName,
   };
 }
@@ -519,6 +604,7 @@ export function readPiDesktopMcpEntryObjectFromDir(
   serverName: string,
 ): Record<string, unknown> | null {
   const scan = scanPiDesktopMcpDirectory(dirPath);
+  assertNoDuplicatePiDesktopServerId(scan, serverName);
   const record = scan.byId.get(serverName);
   if (!record) {
     return null;
@@ -552,10 +638,14 @@ export function readPiDesktopMcpEntryExtraFieldsFromScan(
   const extras: Record<string, unknown> = {};
   let count = 0;
   for (const [key, value] of Object.entries(record.entry)) {
-    if (PI_DESKTOP_OWNED_KEY_SET.has(key)) {
+    if (PI_DESKTOP_OWNED_KEY_SET.has(key) || key === PI_DESKTOP_PAUSED_BOM_KEY) {
       continue;
     }
     extras[key] = structuredClone(value);
+    count += 1;
+  }
+  if (record.bom.length > 0) {
+    extras[PI_DESKTOP_PAUSED_BOM_KEY] = true;
     count += 1;
   }
   if (count === 0) {
@@ -704,9 +794,23 @@ function buildMergedPiDesktopServerContent(
     nextEntry[key] = value;
   }
 
+  const trimmedDescription = server.description?.trim();
+  if (trimmedDescription) {
+    nextEntry.description = trimmedDescription;
+  }
+  const mappedTimeout = resolvePiDesktopTimeoutSeconds(server);
+  if (mappedTimeout !== undefined) {
+    nextEntry.timeoutSeconds = mappedTimeout;
+  }
+
   if (existing) {
     for (const [key, value] of Object.entries(existing.entry)) {
-      if (PI_DESKTOP_OWNED_KEY_SET.has(key) || key === "label") {
+      if (
+        PI_DESKTOP_OWNED_KEY_SET.has(key) ||
+        key === "label" ||
+        key === PI_DESKTOP_PAUSED_BOM_KEY ||
+        Object.prototype.hasOwnProperty.call(nextEntry, key)
+      ) {
         continue;
       }
       nextEntry[key] = structuredClone(value);
@@ -715,16 +819,27 @@ function buildMergedPiDesktopServerContent(
 
   if (restoredExtras) {
     for (const [key, value] of Object.entries(restoredExtras)) {
-      if (PI_DESKTOP_OWNED_KEY_SET.has(key) || key === "label") {
+      if (
+        PI_DESKTOP_OWNED_KEY_SET.has(key) ||
+        key === "label" ||
+        key === PI_DESKTOP_PAUSED_BOM_KEY ||
+        Object.prototype.hasOwnProperty.call(nextEntry, key)
+      ) {
         continue;
       }
-      if (!Object.prototype.hasOwnProperty.call(nextEntry, key)) {
-        nextEntry[key] = structuredClone(value);
-      }
+      nextEntry[key] = structuredClone(value);
     }
   }
 
-  const bom = existing?.bom ?? "";
+  let bom = "";
+  if (existing) {
+    bom = existing.bom;
+  } else if (
+    restoredExtras &&
+    restoredExtras[PI_DESKTOP_PAUSED_BOM_KEY] === true
+  ) {
+    bom = "\uFEFF";
+  }
   return {
     content: `${bom}${JSON.stringify(nextEntry, null, 2)}\n`,
     entry: nextEntry,
@@ -769,6 +884,7 @@ export function applyPiDesktopMcpServersToDir(params: {
   const externalConflicts: string[] = [];
   const overwrittenServerNames: string[] = [];
   for (const server of servers) {
+    assertNoDuplicatePiDesktopServerId(scan, server.name);
     if (scan.byId.has(server.name)) {
       overwrittenServerNames.push(server.name);
       if (!managedServerIds.has(server.id)) {
@@ -928,6 +1044,7 @@ export function removePiDesktopMcpServersFromDir(params: {
   >();
   const targetsToRemove: PiDesktopScannedServerFile[] = [];
   for (const name of serverNames) {
+    assertNoDuplicatePiDesktopServerId(scan, name);
     const found = scan.byId.get(name);
     if (!found) {
       continue;

@@ -139,7 +139,7 @@ function resolvePlatformPath(
   environment: NodeJS.ProcessEnv = process.env,
   targetPlatform: NodeJS.Platform = process.platform,
 ): string {
-  const expandedHome = template.replace(HOME_PREFIX_PATTERN, home);
+  const expandedHome = template.replace(HOME_PREFIX_PATTERN, () => home);
   if (targetPlatform !== "win32") {
     return expandedHome;
   }
@@ -149,9 +149,9 @@ function resolvePlatformPath(
     environment.LOCALAPPDATA?.trim() ||
     path.win32.join(home, "AppData", "Local");
   return expandedHome
-    .replace(/%USERPROFILE%/gi, home)
-    .replace(/%APPDATA%/gi, appData)
-    .replace(/%LOCALAPPDATA%/gi, localAppData);
+    .replace(/%USERPROFILE%/gi, () => home)
+    .replace(/%APPDATA%/gi, () => appData)
+    .replace(/%LOCALAPPDATA%/gi, () => localAppData);
 }
 
 /**
@@ -707,7 +707,8 @@ export function getDefaultPlatformGlobalRulePath(
     return pathApi.join(stepCodeAgentDir, STEPCODE_GLOBAL_RULE_FILE_NAME);
   }
   const osRuleRootTemplate = platform.globalRuleRootDirByOs?.[osKey]?.trim();
-  if (!trimmedRootOverride && osRuleRootTemplate) {
+  const keepIndependentGlobalRuleRoot = platform.id === PI_DESKTOP_PLATFORM_ID;
+  if ((!trimmedRootOverride || keepIndependentGlobalRuleRoot) && osRuleRootTemplate) {
     const envVarName = platform.globalRuleRootEnvironmentVariable?.trim();
     if (envVarName) {
       const configured = environment[envVarName]?.trim();

@@ -18,7 +18,6 @@ import {
 } from "@prompthub/core/platform-paths";
 import type { SkillPlatform } from "@prompthub/shared/constants/platforms";
 import type { AgentPlatformDetectionRecord } from "@prompthub/shared/types";
-import { parseMcpJsonConfigContent } from "@prompthub/shared/utils/mcp-config";
 
 import {
   readMacBundleIdentifier,
@@ -256,22 +255,26 @@ async function hasSubstantivePiDesktopServersDir(
         continue;
       }
       const filePath = path.join(resolvedDir, entry.name);
-      const stat = await fs.lstat(filePath);
-      if (stat.isSymbolicLink() || !stat.isFile() || stat.size === 0) {
+      try {
+        const stat = await fs.lstat(filePath);
+        if (stat.isSymbolicLink() || !stat.isFile() || stat.size === 0) {
+          continue;
+        }
+        const rawBytes = await fs.readFile(filePath);
+        const text = STRICT_UTF8_DECODER.decode(rawBytes);
+        let body = text;
+        if (text.startsWith("\uFEFF")) {
+          body = text.slice(1);
+        }
+        const parsed: unknown = JSON.parse(body);
+        if (
+          isValidPiDesktopMcpSchemaObject(parsed) &&
+          isValidPiDesktopServerId(parsed.id as string)
+        ) {
+          return true;
+        }
+      } catch {
         continue;
-      }
-      const rawBytes = await fs.readFile(filePath);
-      const text = STRICT_UTF8_DECODER.decode(rawBytes);
-      let body = text;
-      if (text.startsWith("\uFEFF")) {
-        body = text.slice(1);
-      }
-      const parsed: unknown = parseMcpJsonConfigContent(body);
-      if (
-        isValidPiDesktopMcpSchemaObject(parsed) &&
-        isValidPiDesktopServerId(parsed.id as string)
-      ) {
-        return true;
       }
     }
   } catch {

@@ -192,6 +192,14 @@ function importServerEntry(
     nativeOptionsInput.toolTimeoutSec = record.tool_timeout_sec;
     nativeOptionsInput.envVars = record.env_vars;
   }
+  if (
+    target === "pi-desktop" &&
+    typeof record.timeoutSeconds === "number" &&
+    Number.isInteger(record.timeoutSeconds) &&
+    record.timeoutSeconds >= 0
+  ) {
+    nativeOptionsInput.toolTimeoutSec = record.timeoutSeconds;
+  }
 
   const resolvedTransport = resolveImportedTransport(
     record,
@@ -494,12 +502,34 @@ export function readMcpImportServers(
     isDirectory = false;
   }
   if ((target && isPiDesktopMcpTarget(target)) || isDirectory) {
-    const piDesktopEntries = readAllPiDesktopMcpEntriesFromDir(filePath);
-    return Object.entries(piDesktopEntries)
-      .map(([name, entry]) =>
-        importServerEntry(name, entry, now, "pi-desktop"),
-      )
-      .filter((server): server is McpServerConfig => Boolean(server));
+    if (isDirectory) {
+      const piDesktopEntries = readAllPiDesktopMcpEntriesFromDir(filePath);
+      return Object.entries(piDesktopEntries)
+        .map(([name, entry]) =>
+          importServerEntry(name, entry, now, "pi-desktop"),
+        )
+        .filter((server): server is McpServerConfig => Boolean(server));
+    }
+    const rawContent = readMcpTargetFileStrictUtf8(filePath);
+    let body = rawContent;
+    if (rawContent.startsWith("\uFEFF")) {
+      body = rawContent.slice(1);
+    }
+    const parsed: unknown = JSON.parse(body);
+    const single = matchSinglePiDesktopServerJson(parsed);
+    if (!single) {
+      throw new Error("Invalid PI-Desktop MCP server JSON file");
+    }
+    const imported = importServerEntry(
+      single.id,
+      single.entry,
+      now,
+      "pi-desktop",
+    );
+    if (imported) {
+      return [imported];
+    }
+    return [];
   }
   const content = readMcpTargetFileStrictUtf8(filePath);
   const ext = path.extname(filePath).toLowerCase();

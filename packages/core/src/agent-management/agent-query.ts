@@ -243,15 +243,22 @@ function resolveAgentGlobalRulePath(
     return joinPath(root, override.rulesRelativePath);
   }
   const overrideRoot = override.rootPath?.trim();
+  const hasIndependentRuleRoot = platform.id === "pi-desktop";
   const resolvedRule = platform.resolvedGlobalRulePath?.trim();
   if (
     resolvedRule &&
-    (!overrideRoot || overrideRoot === platform.resolvedRootPath?.trim())
+    (!overrideRoot ||
+      overrideRoot === platform.resolvedRootPath?.trim() ||
+      hasIndependentRuleRoot)
   ) {
     return resolvedRule;
   }
   const splitRuleRoot = platform.globalRuleRootDirByOs?.[osKey]?.trim();
-  if (!overrideRoot && splitRuleRoot && platform.globalRuleFile) {
+  if (
+    (!overrideRoot || hasIndependentRuleRoot) &&
+    splitRuleRoot &&
+    platform.globalRuleFile
+  ) {
     return joinPath(splitRuleRoot, platform.globalRuleFile);
   }
   return joinPath(root, platform.globalRuleFile);
