@@ -14,6 +14,7 @@ export const INLINE_BRAND_PLATFORM_IDS = [
   "vibe",
   "deveco",
   "stepcode",
+  "pi-desktop",
 ] as const;
 
 /** 支持内联品牌 SVG 的内置平台 ID 联合类型。 */
@@ -237,6 +238,35 @@ export function renderInlinePlatformBrandIcon(
           d="M7 15.5H10.5V12H13.8V8.5H17"
           stroke="currentColor"
           strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+    );
+  }
+
+  if (platformId === "pi-desktop") {
+    return (
+      <svg {...sharedProps}>
+        <rect
+          x="3"
+          y="4"
+          width="18"
+          height="13.5"
+          rx="2.6"
+          stroke="currentColor"
+          strokeWidth="1.8"
+        />
+        <path
+          d="M8.5 20H15.5"
+          stroke="currentColor"
+          strokeWidth="1.8"
+          strokeLinecap="round"
+        />
+        <path
+          d="M8 8.2H16M10.2 8.2V14.2M13.8 8.2V13.2C13.8 13.8 14.3 14.2 15 14.2"
+          stroke="currentColor"
+          strokeWidth="1.75"
           strokeLinecap="round"
           strokeLinejoin="round"
         />

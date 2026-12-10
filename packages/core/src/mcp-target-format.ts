@@ -35,6 +35,11 @@ import {
   toCrushMcpEntryObject,
 } from "./mcp-crush-json";
 import {
+  buildPiDesktopMcpPreview,
+  isPiDesktopMcpTarget,
+  toPiDesktopMcpEntryObject,
+} from "./mcp-pi-desktop-dir";
+import {
   buildDevecoMcpPreview,
   isDevecoMcpTarget,
   listMcpServerNamesInDevecoJson,
@@ -277,6 +282,9 @@ export function getTargetMcpEntryObject(
   if (isDevecoMcpTarget(target)) {
     return toDevecoMcpEntryObject(server, false);
   }
+  if (isPiDesktopMcpTarget(target)) {
+    return toPiDesktopMcpEntryObject(server, false);
+  }
   if (isTraeMcpTarget(target)) {
     return toTraeMcpEntryObject(server, false);
   }
@@ -368,6 +376,9 @@ export function buildTargetMcpPreview(
   }
   if (isDevecoMcpTarget(target)) {
     return buildDevecoMcpPreview(servers);
+  }
+  if (isPiDesktopMcpTarget(target)) {
+    return buildPiDesktopMcpPreview(servers);
   }
   if (isTraeMcpTarget(target)) {
     return buildTraeMcpPreview(servers);

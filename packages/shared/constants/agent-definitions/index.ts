@@ -52,6 +52,7 @@ import { minimaxCodeAgentDefinition } from "@prompthub/shared/constants/agent-de
 import { vibeAgentDefinition } from "@prompthub/shared/constants/agent-definitions/vibe";
 import { devecoAgentDefinition } from "@prompthub/shared/constants/agent-definitions/deveco";
 import { stepcodeAgentDefinition } from "@prompthub/shared/constants/agent-definitions/stepcode";
+import { piDesktopAgentDefinition } from "@prompthub/shared/constants/agent-definitions/pi-desktop";
 
 export const AGENT_DEFINITIONS: AgentPlatformDefinition[] = [
   claudeAgentDefinition,
@@ -107,6 +108,7 @@ export const AGENT_DEFINITIONS: AgentPlatformDefinition[] = [
   vibeAgentDefinition,
   devecoAgentDefinition,
   stepcodeAgentDefinition,
+  piDesktopAgentDefinition,
 ];
 
 const definitionsById = new Map<string, AgentPlatformDefinition>(

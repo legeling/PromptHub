@@ -32,6 +32,10 @@ import {
   detectStepCodeInstallState,
   STEPCODE_PLATFORM_ID,
 } from "./stepcode-platform-detection";
+import {
+  detectPiDesktopInstallState,
+  PI_DESKTOP_PLATFORM_ID,
+} from "./pi-desktop-platform-detection";
 
 /** Wave 5 独立平台探测统一上下文。 */
 export interface Wave5PlatformDetectContext {
@@ -88,7 +92,7 @@ function resolveWave5EffectiveRootDir(
 }
 
 /**
- * 统一调度 Wave 5 内置平台（`alma`、`crush`、`minimax-code`、`vibe`、`deveco`、`stepcode`）的防误报分层探测；
+ * 统一调度 Wave 5 内置平台（`alma`、`crush`、`minimax-code`、`vibe`、`deveco`、`stepcode`、`pi-desktop`）的防误报分层探测；
  * 非 Wave 5 平台返回 `null` 交由主探测循环按既有分支处理。
  *
  * @param context - Wave 5 探测上下文
@@ -105,7 +109,8 @@ export async function detectWave5PlatformRecord(
     platform.id !== MINIMAX_CODE_PLATFORM_ID &&
     platform.id !== VIBE_PLATFORM_ID &&
     platform.id !== DEVECO_PLATFORM_ID &&
-    platform.id !== STEPCODE_PLATFORM_ID
+    platform.id !== STEPCODE_PLATFORM_ID &&
+    platform.id !== PI_DESKTOP_PLATFORM_ID
   ) {
     return null;
   }
@@ -202,6 +207,19 @@ export async function detectWave5PlatformRecord(
           context.customResolveExecutableInjected,
       },
       context.rootOverride,
+    );
+  } else if (platform.id === PI_DESKTOP_PLATFORM_ID) {
+    installState = await detectPiDesktopInstallState(
+      platform,
+      effectiveRootDir,
+      context.activePlatform,
+      context.osKey,
+      context.inspectOpts,
+      {
+        readFile: context.readFile,
+        readFileBuffer: context.readFileBuffer,
+        parseBinaryPlist: context.parseBinaryPlist,
+      },
     );
   }
 

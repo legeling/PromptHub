@@ -39,6 +39,7 @@ export const MCP_TARGET_KINDS = [
   "alma",
   "crush",
   "deveco",
+  "pi-desktop",
   "trae",
   "trae-cn",
   "zed",

@@ -43,6 +43,8 @@ const COMMON_AGENT_ORDER = [
   "minimax-code",
   "vibe",
   "deveco",
+  "stepcode",
+  "pi-desktop",
 ] as const;
 
 const DISPLAY_NAMES: Record<AgentIdentityChoice, string> = {

@@ -73,7 +73,12 @@ it("uses persisted absolute roots and MCP subpaths across the writable preset ma
       expect(applied.exitCode, `${preset.id}: ${applied.joinedStderr}`).toBe(0);
       const target = path.join(chosen, relativeFile);
       expect(applied.json.path).toBe(target);
-      expect(fs.readFileSync(target, "utf8")).toContain("docs");
+      if (preset.target === "pi-desktop") {
+        const serverFile = path.join(target, "docs.json");
+        expect(fs.readFileSync(serverFile, "utf8")).toContain("docs");
+      } else {
+        expect(fs.readFileSync(target, "utf8")).toContain("docs");
+      }
       expect(
         (
           await execCli([
@@ -87,9 +92,14 @@ it("uses persisted absolute roots and MCP subpaths across the writable preset ma
           ])
         ).exitCode,
       ).toBe(0);
-      expect(fs.readFileSync(target, "utf8")).not.toContain("docs");
-      if (fs.existsSync(preset.path))
-        expect(fs.readFileSync(preset.path, "utf8")).not.toContain("docs");
+      if (preset.target === "pi-desktop") {
+        expect(fs.existsSync(path.join(target, "docs.json"))).toBe(false);
+        expect(fs.existsSync(path.join(preset.path, "docs.json"))).toBe(false);
+      } else {
+        expect(fs.readFileSync(target, "utf8")).not.toContain("docs");
+        if (fs.existsSync(preset.path))
+          expect(fs.readFileSync(preset.path, "utf8")).not.toContain("docs");
+      }
     }
   });
 });

@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "path";
 import { parse as parseToml } from "smol-toml";
 import { normalizeMcpNativeOptions } from "@prompthub/shared/utils/mcp-native-options";
@@ -28,6 +29,11 @@ import {
   isDevecoMcpTarget,
   readAllDevecoMcpEntries,
 } from "./mcp-deveco-json";
+import {
+  isPiDesktopMcpTarget,
+  matchSinglePiDesktopServerJson,
+  readAllPiDesktopMcpEntriesFromDir,
+} from "./mcp-pi-desktop-dir";
 import { isDevinMcpTarget, readAllDevinMcpEntries } from "./mcp-devin-json";
 import { isDroidMcpTarget, readAllDroidMcpEntries } from "./mcp-droid-json";
 import { isDshMcpTarget, readAllDshMcpEntries } from "./mcp-dsh-yaml";
@@ -47,6 +53,12 @@ function resolveImportedTransport(
   target?: McpTargetKind,
   url?: string,
 ): "stdio" | "streamable-http" | "sse" {
+  if (target && isPiDesktopMcpTarget(target)) {
+    if (record.transport === "http") {
+      return "streamable-http";
+    }
+    return "stdio";
+  }
   if (
     target &&
     (isAlmaMcpTarget(target) || isCrushMcpTarget(target)) &&
@@ -123,6 +135,14 @@ function importServerEntry(
   const record = normalizeZedLegacyEntryRecord(
     entry as Record<string, unknown>,
   );
+  if (
+    target &&
+    isPiDesktopMcpTarget(target) &&
+    record.transport !== "stdio" &&
+    record.transport !== "http"
+  ) {
+    return null;
+  }
   if (
     target &&
     (isTraeMcpTarget(target) || isZedMcpTarget(target)) &&
@@ -397,6 +417,19 @@ function parseJsonImportServers(
       .map(([name, entry]) => importServerEntry(name, entry, now, "crush"))
       .filter((server): server is McpServerConfig => Boolean(server));
   }
+  const singlePiDesktop = matchSinglePiDesktopServerJson(raw);
+  if (singlePiDesktop) {
+    const imported = importServerEntry(
+      singlePiDesktop.id,
+      singlePiDesktop.entry,
+      now,
+      "pi-desktop",
+    );
+    if (imported) {
+      return [imported];
+    }
+    return [];
+  }
   const source =
     mcpServers ?? contextServers ?? servers ?? mcpNestedServers ?? mcp ?? {};
   return Object.entries(source)
@@ -453,6 +486,21 @@ export function readMcpImportServers(
   now: number,
   target?: McpTargetKind,
 ): McpServerConfig[] {
+  let isDirectory = false;
+  try {
+    const stat = fs.lstatSync(filePath);
+    isDirectory = !stat.isSymbolicLink() && stat.isDirectory();
+  } catch {
+    isDirectory = false;
+  }
+  if ((target && isPiDesktopMcpTarget(target)) || isDirectory) {
+    const piDesktopEntries = readAllPiDesktopMcpEntriesFromDir(filePath);
+    return Object.entries(piDesktopEntries)
+      .map(([name, entry]) =>
+        importServerEntry(name, entry, now, "pi-desktop"),
+      )
+      .filter((server): server is McpServerConfig => Boolean(server));
+  }
   const content = readMcpTargetFileStrictUtf8(filePath);
   const ext = path.extname(filePath).toLowerCase();
   if (
@@ -518,6 +566,16 @@ export function readMcpTargetServers(
   target: McpTargetKind,
   now: number,
 ): McpServerConfig[] {
+  if (isPiDesktopMcpTarget(target)) {
+    const entries = readAllPiDesktopMcpEntriesFromDir(filePath);
+    return Object.entries(entries)
+      .map(([name, entry]) => importServerEntry(name, entry, now, target))
+      .filter((server): server is McpServerConfig => Boolean(server))
+      .map((server) => ({
+        ...server,
+        source: { type: "import", id: target, label: filePath },
+      }));
+  }
   const content = readMcpTargetFileStrictUtf8(filePath);
   if (
     target === "codex" ||

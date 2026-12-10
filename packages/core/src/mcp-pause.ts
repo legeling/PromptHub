@@ -43,6 +43,12 @@ import {
   readDevecoMcpEntryExtraFields,
 } from "./mcp-deveco-json";
 import {
+  isPiDesktopMcpTarget,
+  readPiDesktopMcpEntryExtraFieldsFromScan,
+  removePiDesktopMcpServersFromDir,
+  scanPiDesktopMcpDirectory,
+} from "./mcp-pi-desktop-dir";
+import {
   isDevinMcpTarget,
   readDevinMcpEntryExtraFields,
 } from "./mcp-devin-json";
@@ -64,7 +70,8 @@ function supportsEncryptedPausedTargetExtras(target: McpTargetKind): boolean {
     isDroidMcpTarget(target) ||
     isAlmaMcpTarget(target) ||
     isCrushMcpTarget(target) ||
-    isDevecoMcpTarget(target)
+    isDevecoMcpTarget(target) ||
+    isPiDesktopMcpTarget(target)
   );
 }
 
@@ -94,6 +101,38 @@ export function withdrawPausedServerFromTarget(
   }
 
   try {
+    if (isPiDesktopMcpTarget(binding.target)) {
+      const scan = scanPiDesktopMcpDirectory(binding.path);
+      if (!scan.exists || !scan.byId.has(serverName)) {
+        return {
+          bindingId: binding.id,
+          target: binding.target,
+          path: binding.path,
+          action: "skipped",
+          reason: "目标配置目录当前未包含该 MCP 条目",
+        };
+      }
+      const pausedExtraFields = readPiDesktopMcpEntryExtraFieldsFromScan(
+        scan,
+        serverName,
+      );
+      removePiDesktopMcpServersFromDir({
+        dirPath: binding.path,
+        serverNames: [serverName],
+        persist: () => {
+          if (onPersistPausedExtraFields !== undefined) {
+            onPersistPausedExtraFields(pausedExtraFields);
+          }
+        },
+      });
+      return {
+        bindingId: binding.id,
+        target: binding.target,
+        path: binding.path,
+        action: "withdrawn",
+      };
+    }
+
     const existingContent = readMcpTargetFileStrictUtf8(binding.path);
     const existingNames = listTargetMcpServerNames(
       binding.target,

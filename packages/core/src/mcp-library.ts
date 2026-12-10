@@ -104,6 +104,8 @@ import {
   commitMcpTargetProjection,
   readMcpTargetFileStrictUtf8,
 } from "./mcp-target-projection";
+import { isPiDesktopMcpTarget, readPiDesktopMcpEntryObjectFromDir } from "./mcp-pi-desktop-dir";
+import { runPiDesktopLibraryApply, runPiDesktopLibraryRemove, runPiDesktopLibraryRemoveNames } from "./mcp-pi-desktop-ops";
 import { createMcpHealthResult } from "./mcp-health";
 import {
   probeMcpHandshake,
@@ -356,6 +358,7 @@ function readTargetEntryObject(
   target: McpTargetKind,
   serverName: string,
 ): Record<string, unknown> | null {
+  if (isPiDesktopMcpTarget(target)) return readPiDesktopMcpEntryObjectFromDir(filePath, serverName);
   const content = readTargetConfigStrictUtf8(filePath);
   const yamlEntry = readYamlTargetMcpEntryObject(target, content, serverName);
   if (yamlEntry !== undefined) {
@@ -810,6 +813,10 @@ export class CoreMcpLibraryService {
       );
     }
     assertTargetConfigPathSafe(target.path);
+    if (isPiDesktopMcpTarget(target.target)) {
+      const now = nowMs();
+      return runPiDesktopLibraryApply({ library, target, servers, canonicalOptions: this.canonicalOptions, bindingId: createBindingId(target), appliedEntryDigests: buildEntryDigests(target.target, servers, now), now, writeLibrary: (next) => this.write(next), createError: (code, msg) => new CoreMcpError(code, msg) });
+    }
     const targetExisted = fs.existsSync(target.path);
     let existingContent = "";
     if (targetExisted) {
@@ -929,6 +936,7 @@ export class CoreMcpLibraryService {
     const library = this.readForTransport();
     const servers = selectServers(library, target.serverIds);
     assertTargetConfigPathSafe(target.path);
+    if (isPiDesktopMcpTarget(target.target)) return runPiDesktopLibraryRemove({ library, target, servers, now: nowMs(), writeLibrary: (next) => this.write(next), createError: (code, msg) => new CoreMcpError(code, msg) });
     if (!fs.existsSync(target.path)) {
       throw new CoreMcpError(
         "TARGET_NOT_FOUND",
@@ -990,6 +998,7 @@ export class CoreMcpLibraryService {
       throw new CoreMcpError("NO_SERVER_NAMES", "没有可移除的 MCP 服务名称");
     }
     assertTargetConfigPathSafe(target.path);
+    if (isPiDesktopMcpTarget(target.target)) return runPiDesktopLibraryRemoveNames({ library: this.readForTransport(), target, now: nowMs(), writeLibrary: (next) => this.write(next), createError: (code, msg) => new CoreMcpError(code, msg) });
     if (!fs.existsSync(target.path)) {
       throw new CoreMcpError(
         "TARGET_NOT_FOUND",

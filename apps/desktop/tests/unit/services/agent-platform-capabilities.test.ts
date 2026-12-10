@@ -70,6 +70,7 @@ const expectedPlannedSessionAdapters = [
   "goose",
   "grok-app",
   "minimax-code",
+  "pi-desktop",
   "qclaw",
   "qoderwork",
   "qwen-work",

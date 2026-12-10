@@ -19,11 +19,13 @@ import {
   resolveEnvironmentMcpFilePath,
   resolveMiniMaxCodeDataDir,
   resolvePlatformGlobalRuleFileName,
+  resolvePiDesktopAgentsDir,
   resolveStepCodeConfigDir,
   resolveVibeHomeDir,
 } from "../platform-paths";
 import { DEVECO_PLATFORM_ID } from "../deveco-config-dir";
 import { MINIMAX_CODE_PLATFORM_ID } from "../minimax-data-dir";
+import { PI_DESKTOP_PLATFORM_ID } from "../pi-desktop-paths";
 import { STEPCODE_PLATFORM_ID } from "../stepcode-paths";
 import { VIBE_PLATFORM_ID } from "../vibe-home-dir";
 import type {
@@ -176,6 +178,13 @@ export async function resolveAgentPlatformRoot(
   }
   if (platform.id === STEPCODE_PLATFORM_ID) {
     return resolveStepCodeConfigDir({
+      targetPlatform,
+      environment,
+      homeDir: resolveInventoryHomeDir(environment, targetPlatform),
+    });
+  }
+  if (platform.id === PI_DESKTOP_PLATFORM_ID) {
+    return resolvePiDesktopAgentsDir({
       targetPlatform,
       environment,
       homeDir: resolveInventoryHomeDir(environment, targetPlatform),

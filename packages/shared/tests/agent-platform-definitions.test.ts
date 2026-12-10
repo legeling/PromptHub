@@ -74,6 +74,7 @@ const expectedIds = [
   "vibe",
   "deveco",
   "stepcode",
+  "pi-desktop",
 ];
 
 test("keeps every built-in identity and registration order in one definition", () => {
@@ -783,4 +784,46 @@ test("registers stepcode (StepCode) as an independent built-in agent with <agent
   assert.equal(inventory.appearance.status, "unsupported");
   assert.equal(inventory.maintenanceCli.status, "partial");
   assert.equal(inventory.maintenanceCli.evidence, "stepcode-cli");
+});
+
+test("registers pi-desktop (PI-Desktop) as an independent built-in agent with ~/.agents root, directory-based servers/ MCP, <agentsDir>/skills, and shared ~/.pi/agent/AGENTS.md Rules", () => {
+  const piDesktop = getPlatformById("pi-desktop");
+  assert.ok(piDesktop);
+  assert.equal(piDesktop.id, "pi-desktop");
+  assert.equal(piDesktop.name, "PI-Desktop");
+  assert.equal(piDesktop.rootDir.darwin, "~/.agents");
+  assert.equal(piDesktop.rootDir.win32, "%USERPROFILE%\\.agents");
+  assert.equal(piDesktop.rootDir.linux, "~/.agents");
+  assert.equal(piDesktop.rootEnvironmentVariable, "PI_DESKTOP_AGENTS_DIR");
+  assert.equal(piDesktop.skillsRelativePath, "skills");
+  assert.equal(piDesktop.skillsSupported, true);
+  assert.equal(piDesktop.mcpRelativePath, "servers");
+  assert.equal(piDesktop.globalRuleFile, "AGENTS.md");
+  assert.deepEqual(piDesktop.globalRuleRootDirByOs, {
+    darwin: "~/.pi/agent",
+    win32: "%USERPROFILE%\\.pi\\agent",
+    linux: "~/.pi/agent",
+  });
+  assert.equal(piDesktop.projectRuleFile, "AGENTS.md");
+  assert.deepEqual(piDesktop.configFiles, ["AGENTS.md"]);
+  assert.equal(piDesktop.macBundleId, "net.aiuo.pi-desktop");
+  assert.deepEqual(piDesktop.launchPaths?.darwin, [
+    "/Applications/PI-Desktop.app",
+    "~/Applications/PI-Desktop.app",
+  ]);
+  assert.deepEqual(piDesktop.launchPaths?.win32, [
+    "%LOCALAPPDATA%\\Programs\\PI-Desktop\\PI-Desktop.exe",
+    "%LOCALAPPDATA%\\Programs\\pi-desktop\\PI-Desktop.exe",
+  ]);
+
+  const inventory = getAgentPlatformCapabilityInventory(piDesktop);
+  assert.equal(inventory.skills.status, "partial");
+  assert.equal(inventory.mcp.status, "partial");
+  assert.equal(inventory.rules.status, "partial");
+  assert.equal(inventory.configFiles.status, "partial");
+  assert.equal(inventory.providerModel.status, "unsupported");
+  assert.equal(inventory.sessions.status, "planned");
+  assert.equal(inventory.usage.status, "unsupported");
+  assert.equal(inventory.appearance.status, "unsupported");
+  assert.equal(inventory.launch.status, "supported");
 });

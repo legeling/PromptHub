@@ -183,6 +183,7 @@ const FALLBACK_ICONS: Record<string, React.ReactNode> = {
   vibe: <TerminalIcon />,
   deveco: <TerminalIcon />,
   stepcode: <TerminalIcon />,
+  "pi-desktop": <TerminalIcon />,
   "cherry-studio": <BotIcon />,
   "roo-code": <BotIcon />,
 };

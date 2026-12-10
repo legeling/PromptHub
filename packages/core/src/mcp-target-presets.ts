@@ -38,6 +38,7 @@ const PRIMARY_TARGET_IDS = [
   "alma",
   "crush",
   "deveco",
+  "pi-desktop",
   "copilot",
   "grok",
   "grok-app",

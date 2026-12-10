@@ -22,8 +22,10 @@ import {
   getDefaultPlatformGlobalRulePath,
   hasUnsafeEnvironmentRootSymlink,
   MINIMAX_CODE_PLATFORM_ID,
+  PI_DESKTOP_PLATFORM_ID,
   resolveDevecoConfigDir,
   resolveMiniMaxCodeDataDir,
+  resolvePiDesktopAgentsDir,
   resolvePlatformGlobalRuleFileName,
   resolveStepCodeConfigDir,
   resolveVibeHomeDir,
@@ -487,6 +489,14 @@ export function getPlatformRootDir(
 
   if (platform.id === STEPCODE_PLATFORM_ID) {
     return resolveStepCodeConfigDir({
+      targetPlatform: process.platform,
+      environment: options.environment ?? process.env,
+      homeDir: os.homedir(),
+    });
+  }
+
+  if (platform.id === PI_DESKTOP_PLATFORM_ID) {
+    return resolvePiDesktopAgentsDir({
       targetPlatform: process.platform,
       environment: options.environment ?? process.env,
       homeDir: os.homedir(),

@@ -301,6 +301,7 @@ export const DEFAULT_SKILL_PLATFORM_ORDER = [
   "alma",
   "crush",
   "deveco",
+  "pi-desktop",
   "grok",
   "grok-app",
   "qwen",

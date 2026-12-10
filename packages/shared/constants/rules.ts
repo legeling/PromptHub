@@ -48,6 +48,7 @@ const minimaxCodePlatform = requirePlatform("minimax-code");
 const vibePlatform = requirePlatform("vibe");
 const devecoPlatform = requirePlatform("deveco");
 const stepcodePlatform = requirePlatform("stepcode");
+const piDesktopPlatform = requirePlatform("pi-desktop");
 
 export const RULE_FILE_GROUPS = ["workspace", "assistant", "tooling"] as const;
 
@@ -108,6 +109,7 @@ export const RULE_PLATFORM_ORDER = [
   "vibe",
   "deveco",
   "stepcode",
+  "pi-desktop",
   "amp",
   "kilo",
 ] as const;
@@ -563,6 +565,18 @@ export const KNOWN_RULE_FILE_TEMPLATES = {
     name: "AGENTS.md",
     description:
       "Global StepCode rules loaded from AGENTS.md in StepCode's agent directory (overridden when AGENTS.override.md is present).",
+    group: "assistant",
+  },
+  "pi-desktop-global": {
+    id: "pi-desktop-global",
+    platformId: "pi-desktop",
+    platformName: piDesktopPlatform.name,
+    platformIcon: piDesktopPlatform.icon,
+    platformDescription:
+      "Global PI-Desktop instructions stored in ~/.pi/agent/AGENTS.md (shared with Pi; creating AGENTS.md takes precedence over an existing ~/.pi/agent/CLAUDE.md in Pi).",
+    name: "AGENTS.md",
+    description:
+      "Global PI-Desktop rules loaded from ~/.pi/agent/AGENTS.md before project instructions.",
     group: "assistant",
   },
   "amp-global": {

@@ -34,6 +34,13 @@ import {
   type StepCodeResolvedPaths,
 } from "./stepcode-paths";
 import {
+  PI_DESKTOP_PLATFORM_ID,
+  resolvePiDesktopAgentsDirWithGuard,
+  resolvePiDesktopDataDirWithGuard,
+  resolveValidPiDesktopAgentsEnvDirWithGuard,
+  type PiDesktopPathsResolveOptions,
+} from "./pi-desktop-paths";
+import {
   collectProtectedContextRuleFileNames,
   resolveSettingsContextRuleFileName,
 } from "./rules-context-filename";
@@ -347,6 +354,39 @@ export function resolveStepCodeAgentDir(
   return resolveStepCodePaths(options).agentDir;
 }
 
+/**
+ * 解析 PI-Desktop Agents 根目录绝对路径（注入 `hasUnsafeEnvironmentRootSymlink` 软链防护），
+ * 按 `$PI_DESKTOP_AGENTS_DIR` → `~/.agents`（Win `%USERPROFILE%\.agents`）解析。
+ *
+ * @param options - 可选平台、环境变量与主目录参数
+ * @returns PI-Desktop Agents 根目录绝对路径
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function resolvePiDesktopAgentsDir(
+  options: Omit<PiDesktopPathsResolveOptions, "isUnsafeSymlink"> = {},
+): string {
+  return resolvePiDesktopAgentsDirWithGuard({
+    ...options,
+    isUnsafeSymlink: hasUnsafeEnvironmentRootSymlink,
+  });
+}
+
+/**
+ * 解析 PI-Desktop 专属数据目录（存放 `pi.sqlite`，注入软链防护）。
+ *
+ * @param options - 可选平台、环境变量与主目录参数
+ * @returns PI-Desktop 数据目录绝对路径；配置异常时返回 `null`
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function resolvePiDesktopDataDir(
+  options: Omit<PiDesktopPathsResolveOptions, "isUnsafeSymlink"> = {},
+): string | null {
+  return resolvePiDesktopDataDirWithGuard({
+    ...options,
+    isUnsafeSymlink: hasUnsafeEnvironmentRootSymlink,
+  });
+}
+
 export function getDefaultPlatformRootDir(
   platform: SkillPlatform,
   targetPlatform: NodeJS.Platform = process.platform,
@@ -378,6 +418,13 @@ export function getDefaultPlatformRootDir(
   }
   if (!configured && platform.id === STEPCODE_PLATFORM_ID) {
     return resolveStepCodeConfigDir({
+      targetPlatform,
+      environment,
+      homeDir,
+    });
+  }
+  if (!configured && platform.id === PI_DESKTOP_PLATFORM_ID) {
+    return resolvePiDesktopAgentsDir({
       targetPlatform,
       environment,
       homeDir,
@@ -484,6 +531,18 @@ export function isPlatformRootConfigured(
     });
     return (
       validStepCodeEnv !== null ||
+      path.normalize(rootPath) !== path.normalize(declared)
+    );
+  }
+  if (platform.id === PI_DESKTOP_PLATFORM_ID) {
+    const validPiDesktopEnv = resolveValidPiDesktopAgentsEnvDirWithGuard({
+      targetPlatform,
+      environment,
+      homeDir,
+      isUnsafeSymlink: hasUnsafeEnvironmentRootSymlink,
+    });
+    return (
+      validPiDesktopEnv !== null ||
       path.normalize(rootPath) !== path.normalize(declared)
     );
   }
