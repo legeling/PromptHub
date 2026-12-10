@@ -35,6 +35,7 @@ const PRIMARY_TARGET_IDS = [
   "goose",
   "devin",
   "droid",
+  "alma",
   "copilot",
   "grok",
   "grok-app",

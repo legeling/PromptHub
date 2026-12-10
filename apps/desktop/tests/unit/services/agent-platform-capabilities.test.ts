@@ -55,6 +55,7 @@ const expectedPartialSessionReaders = [
 ];
 
 const expectedPlannedSessionAdapters = [
+  "alma",
   "amp",
   "antigravity",
   "autoclaw",
@@ -376,6 +377,7 @@ describe("Agent platform capability inventory", () => {
       .sort();
 
     expect(diagnosticIds).toEqual([
+      "alma",
       "antigravity-cli",
       "claude",
       "codebuddy",

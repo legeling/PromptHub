@@ -31,6 +31,10 @@ import {
   readMcpTargetFileStrictUtf8,
 } from "./mcp-target-projection";
 import {
+  isAlmaMcpTarget,
+  readAlmaMcpEntryExtraFields,
+} from "./mcp-alma-json";
+import {
   isDevinMcpTarget,
   readDevinMcpEntryExtraFields,
 } from "./mcp-devin-json";
@@ -49,7 +53,8 @@ function supportsEncryptedPausedTargetExtras(target: McpTargetKind): boolean {
     isZedMcpTarget(target) ||
     isGooseMcpTarget(target) ||
     isDevinMcpTarget(target) ||
-    isDroidMcpTarget(target)
+    isDroidMcpTarget(target) ||
+    isAlmaMcpTarget(target)
   );
 }
 
@@ -110,6 +115,11 @@ export function withdrawPausedServerFromTarget(
       );
     } else if (isDroidMcpTarget(binding.target)) {
       pausedExtraFields = readDroidMcpEntryExtraFields(
+        existingContent,
+        serverName,
+      );
+    } else if (isAlmaMcpTarget(binding.target)) {
+      pausedExtraFields = readAlmaMcpEntryExtraFields(
         existingContent,
         serverName,
       );

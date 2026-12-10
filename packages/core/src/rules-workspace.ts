@@ -49,6 +49,13 @@ import {
   writeCursorMdcRuleTarget,
 } from "./rules-cursor-mdc";
 import {
+  areAlmaProfileContentsSynced,
+  deployAlmaProfileRuleTarget,
+  isAlmaProfileRuleTarget,
+  readAlmaProfileRuleTarget,
+  writeAlmaProfileRuleTarget,
+} from "./rules-alma-profile";
+import {
   RULE_VERSION_LIMIT,
   SAFE_PROJECT_ID_PATTERN,
   assertSafeProjectId,
@@ -454,6 +461,24 @@ export function createRulesWorkspaceService(
     if (!meta.targetPath) {
       return { exists: false, syncStatus: "target-missing" };
     }
+    if (isAlmaProfileRuleTarget(meta)) {
+      const readResult = readAlmaProfileRuleTarget(meta.targetPath);
+      if (!readResult.exists) {
+        return { exists: false, syncStatus: "target-missing" };
+      }
+      if (readResult.invalid || readResult.content === null) {
+        return { exists: true, syncStatus: "sync-error" };
+      }
+      let syncStatus: RuleSyncStatus = "out-of-sync";
+      if (areAlmaProfileContentsSynced(managedContent, readResult)) {
+        syncStatus = "synced";
+      }
+      return {
+        exists: true,
+        syncStatus,
+        targetContent: readResult.content,
+      };
+    }
     if (isCursorMdcRuleTarget(meta)) {
       const readResult = readCursorMdcRuleTarget(meta.targetPath);
       if (!readResult.exists) {
@@ -618,6 +643,13 @@ export function createRulesWorkspaceService(
         if (readResult.invalid) {
           targetInvalid = true;
         } else if (readResult.content !== null) {
+          content = readResult.content;
+        }
+      } else if (isAlmaProfileRuleTarget(base)) {
+        const readResult = readAlmaProfileRuleTarget(base.targetPath);
+        if (readResult.invalid) {
+          targetInvalid = true;
+        } else if (readResult.hasManagedBlock && readResult.content !== null) {
           content = readResult.content;
         }
       } else if (isCursorMdcRuleTarget(base)) {
@@ -798,6 +830,11 @@ export function createRulesWorkspaceService(
           if (!readResult.invalid && readResult.content !== null) {
             targetContent = readResult.content;
           }
+        } else if (isAlmaProfileRuleTarget(meta)) {
+          const readResult = readAlmaProfileRuleTarget(meta.targetPath);
+          if (!readResult.invalid && readResult.content !== null) {
+            targetContent = readResult.content;
+          }
         } else if (isCursorMdcRuleTarget(meta)) {
           const readResult = readCursorMdcRuleTarget(meta.targetPath);
           if (!readResult.invalid && readResult.content !== null) {
@@ -831,6 +868,14 @@ export function createRulesWorkspaceService(
     if (jsonField && meta.scope === "global") {
       try {
         await writeJsonFieldRuleTarget(meta.targetPath, jsonField, content);
+        return "synced";
+      } catch {
+        return "sync-error";
+      }
+    }
+    if (isAlmaProfileRuleTarget(meta)) {
+      try {
+        await writeAlmaProfileRuleTarget(meta.targetPath, content);
         return "synced";
       } catch {
         return "sync-error";
@@ -901,6 +946,10 @@ export function createRulesWorkspaceService(
       throw new Error(
         "Rule deployment requires a saved rule and a target path",
       );
+    }
+    if (isAlmaProfileRuleTarget(meta)) {
+      await deployAlmaProfileRuleTarget(meta.targetPath, readManaged(meta));
+      return readRuleContent(ruleId);
     }
     // Cursor `.mdc` 必须先做 `.cursor/`、`rules/` 与目标文件软链校验，通过后再创建父目录，严禁先通过软链在远端建目录。
     if (isCursorMdcRuleTarget(meta)) {
@@ -978,6 +1027,19 @@ export function createRulesWorkspaceService(
       if (readResult.invalid || readResult.content === null) {
         throw new Error(
           `Cannot read JSON rule field "${jsonField}" from ${meta.targetPath}`,
+        );
+      }
+      content = readResult.content;
+    } else if (isAlmaProfileRuleTarget(meta)) {
+      const readResult = readAlmaProfileRuleTarget(meta.targetPath);
+      if (!readResult.exists) {
+        throw new Error(
+          `Cannot resolve rule conflict because target file is missing: ${meta.targetPath}`,
+        );
+      }
+      if (readResult.invalid || readResult.content === null) {
+        throw new Error(
+          `Cannot read unsafe or invalid Alma USER.md file: ${meta.targetPath}`,
         );
       }
       content = readResult.content;

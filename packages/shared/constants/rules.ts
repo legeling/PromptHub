@@ -42,6 +42,7 @@ const qoderCnPlatform = requirePlatform("qoder-cn");
 const goosePlatform = requirePlatform("goose");
 const devinPlatform = requirePlatform("devin");
 const droidPlatform = requirePlatform("droid");
+const almaPlatform = requirePlatform("alma");
 
 export const RULE_FILE_GROUPS = ["workspace", "assistant", "tooling"] as const;
 
@@ -96,6 +97,7 @@ export const RULE_PLATFORM_ORDER = [
   "goose",
   "devin",
   "droid",
+  "alma",
   "amp",
   "kilo",
 ] as const;
@@ -479,6 +481,18 @@ export const KNOWN_RULE_FILE_TEMPLATES = {
     name: "AGENTS.md",
     description:
       "Global Factory Droid rules loaded from ~/.factory/AGENTS.md before project overrides.",
+    group: "assistant",
+  },
+  "alma-global": {
+    id: "alma-global",
+    platformId: "alma",
+    platformName: almaPlatform.name,
+    platformIcon: almaPlatform.icon,
+    platformDescription:
+      "Profile-safe Alma instructions appended to ~/.config/alma/USER.md without touching YAML frontmatter or user profile lines.",
+    name: "USER.md",
+    description:
+      "Global Alma user instructions managed inside a dedicated block in ~/.config/alma/USER.md while preserving owner YAML frontmatter.",
     group: "assistant",
   },
   "amp-global": {

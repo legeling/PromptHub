@@ -15,6 +15,16 @@ import {
   removeMcpServersFromJson,
 } from "@prompthub/shared/utils/mcp-config";
 import {
+  buildAlmaMcpPreview,
+  isAlmaMcpTarget,
+  listMcpServerNamesInAlmaJson,
+  mergeAlmaMcpJson,
+  readAlmaMcpEntryObject,
+  redactAlmaMcpJsonContent,
+  removeAlmaMcpJsonServers,
+  toAlmaMcpEntryObject,
+} from "./mcp-alma-json";
+import {
   buildDevinMcpPreview,
   isDevinMcpTarget,
   listMcpServerNamesInDevinJson,
@@ -184,6 +194,9 @@ export function listTargetMcpServerNames(
   if (isDroidMcpTarget(target)) {
     return listMcpServerNamesInDroidJson(existingContent);
   }
+  if (isAlmaMcpTarget(target)) {
+    return listMcpServerNamesInAlmaJson(existingContent);
+  }
   if (isTraeMcpTarget(target)) {
     return listMcpServerNamesInTraeJsonc(existingContent);
   }
@@ -229,6 +242,9 @@ export function getTargetMcpEntryObject(
   if (isDroidMcpTarget(target)) {
     return toDroidMcpEntryObject(server, false);
   }
+  if (isAlmaMcpTarget(target)) {
+    return toAlmaMcpEntryObject(server, false);
+  }
   if (isTraeMcpTarget(target)) {
     return toTraeMcpEntryObject(server, false);
   }
@@ -267,6 +283,9 @@ export function readYamlTargetMcpEntryObject(
   if (isDroidMcpTarget(target)) {
     return readDroidMcpEntryObject(content, serverName);
   }
+  if (isAlmaMcpTarget(target)) {
+    return readAlmaMcpEntryObject(content, serverName);
+  }
   if (isTraeMcpTarget(target)) {
     return readTraeMcpEntryObject(content, serverName);
   }
@@ -302,6 +321,9 @@ export function buildTargetMcpPreview(
   }
   if (isDroidMcpTarget(target)) {
     return buildDroidMcpPreview(servers);
+  }
+  if (isAlmaMcpTarget(target)) {
+    return buildAlmaMcpPreview(servers);
   }
   if (isTraeMcpTarget(target)) {
     return buildTraeMcpPreview(servers);
@@ -351,6 +373,13 @@ export function mergeTargetMcpContent(
   }
   if (isDroidMcpTarget(target)) {
     return mergeDroidMcpJson(
+      existingContent,
+      servers,
+      restoredExtraFieldsByServerName,
+    );
+  }
+  if (isAlmaMcpTarget(target)) {
+    return mergeAlmaMcpJson(
       existingContent,
       servers,
       restoredExtraFieldsByServerName,
@@ -419,6 +448,9 @@ export function removeTargetMcpServers(
   if (isDroidMcpTarget(target)) {
     return removeDroidMcpJsonServers(existingContent, serverNames);
   }
+  if (isAlmaMcpTarget(target)) {
+    return removeAlmaMcpJsonServers(existingContent, serverNames);
+  }
   if (isTraeMcpTarget(target)) {
     return removeTraeMcpJsoncServers(existingContent, serverNames);
   }
@@ -469,6 +501,9 @@ export function redactTargetMcpContent(
   }
   if (isDroidMcpTarget(target)) {
     return redactDroidMcpJsonContent(content);
+  }
+  if (isAlmaMcpTarget(target)) {
+    return redactAlmaMcpJsonContent(content);
   }
   if (isTraeMcpTarget(target)) {
     return redactTraeMcpJsoncContent(content);

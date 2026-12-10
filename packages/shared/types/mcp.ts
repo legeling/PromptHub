@@ -36,6 +36,7 @@ export const MCP_TARGET_KINDS = [
   "goose",
   "devin",
   "droid",
+  "alma",
   "trae",
   "trae-cn",
   "zed",

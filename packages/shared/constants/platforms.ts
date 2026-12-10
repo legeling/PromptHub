@@ -255,6 +255,7 @@ export const DEFAULT_SKILL_PLATFORM_ORDER = [
   "goose",
   "devin",
   "droid",
+  "alma",
   "grok",
   "grok-app",
   "qwen",

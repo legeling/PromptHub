@@ -66,6 +66,7 @@ const expectedIds = [
   "goose",
   "devin",
   "droid",
+  "alma",
 ];
 
 test("keeps every built-in identity and registration order in one definition", () => {
@@ -554,5 +555,32 @@ test("registers droid (Factory Droid) as an independent built-in agent with hone
   assert.equal(inventory.sessions.status, "planned");
   assert.equal(inventory.usage.status, "unsupported");
   assert.equal(inventory.appearance.status, "unsupported");
+  assert.equal(inventory.maintenanceCli.status, "partial");
+});
+
+test("registers alma (Alma) as an independent built-in agent with honest capabilities and cross-platform ~/.config/alma root", () => {
+  const alma = getPlatformById("alma");
+  assert.ok(alma);
+
+  assert.equal(alma.name, "Alma");
+  assert.equal(alma.rootDir.darwin, "~/.config/alma");
+  assert.equal(alma.rootDir.win32, "%USERPROFILE%\\.config\\alma");
+  assert.equal(alma.rootDir.linux, "~/.config/alma");
+  assert.equal(alma.skillsRelativePath, "skills");
+  assert.equal(alma.mcpRelativePath, "mcp.json");
+  assert.equal(alma.globalRuleFile, "USER.md");
+  assert.deepEqual(alma.configFiles, ["mcp.json", "USER.md"]);
+  assert.equal(alma.macBundleId, "com.yetone.alma");
+  assert.deepEqual(alma.cli?.executableCandidates, ["alma-server"]);
+
+  const inventory = getAgentPlatformCapabilityInventory(alma);
+  assert.equal(inventory.skills.status, "partial");
+  assert.equal(inventory.mcp.status, "partial");
+  assert.equal(inventory.rules.status, "partial");
+  assert.equal(inventory.providerModel.status, "unsupported");
+  assert.equal(inventory.sessions.status, "planned");
+  assert.equal(inventory.usage.status, "unsupported");
+  assert.equal(inventory.appearance.status, "unsupported");
+  assert.equal(inventory.launch.status, "supported");
   assert.equal(inventory.maintenanceCli.status, "partial");
 });
