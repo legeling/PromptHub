@@ -322,6 +322,8 @@ describe("Wave 5 PI-Desktop independent built-in platform", () => {
     const stdioServer = service.createServer({
       name: "fs_server",
       displayName: "FS Server",
+      description: "Local workspace tools",
+      toolTimeoutSec: 180,
       transport: "stdio",
       command: "npx",
       args: ["-y", "@modelcontextprotocol/server-filesystem"],
@@ -479,10 +481,40 @@ describe("Wave 5 PI-Desktop independent built-in platform", () => {
     });
     expect(fs.readFileSync(siblingFilePath, "utf8")).toBe(siblingOriginal);
 
-    // 4. sync-check 准确区分 synced 与 external-modified
+    // 4. sync-check 准确区分 synced 与 external-modified（含外部单改 timeoutSeconds 或 description）
     expect(
       service.checkServerTargetSync(stdioServer.id)[0]?.status,
     ).toBe("synced");
+    const syncedFsObj = JSON.parse(
+      fs.readFileSync(managedFilePath, "utf8").slice(1),
+    ) as Record<string, unknown>;
+    fs.writeFileSync(
+      managedFilePath,
+      `\uFEFF${JSON.stringify({ ...syncedFsObj, timeoutSeconds: 240 }, null, 2)}\n`,
+      "utf8",
+    );
+    expect(
+      service.checkServerTargetSync(stdioServer.id)[0]?.status,
+    ).toBe("external-modified");
+    fs.writeFileSync(
+      managedFilePath,
+      `\uFEFF${JSON.stringify({ ...syncedFsObj, description: "Externally edited description" }, null, 2)}\n`,
+      "utf8",
+    );
+    expect(
+      service.checkServerTargetSync(stdioServer.id)[0]?.status,
+    ).toBe("external-modified");
+    service.apply({
+      target: "pi-desktop",
+      scope: "global",
+      path: serversDir,
+      serverIds: [stdioServer.id],
+      force: true,
+    });
+    expect(
+      service.checkServerTargetSync(stdioServer.id)[0]?.status,
+    ).toBe("synced");
+
     fs.writeFileSync(
       httpFilePath,
       JSON.stringify({

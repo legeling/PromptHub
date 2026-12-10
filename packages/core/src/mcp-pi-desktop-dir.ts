@@ -31,6 +31,8 @@ const PI_DESKTOP_OWNED_KEYS = [
   "command",
   "args",
   "env",
+  "description",
+  "timeoutSeconds",
 ] as const;
 const PI_DESKTOP_OWNED_KEY_SET: ReadonlySet<string> = new Set(
   PI_DESKTOP_OWNED_KEYS,
@@ -317,6 +319,14 @@ export function toPiDesktopMcpEntryObject(
     if (projectedEnv) {
       entry.env = projectedEnv;
     }
+    const trimmedDescription = server.description?.trim();
+    if (trimmedDescription) {
+      entry.description = trimmedDescription;
+    }
+    const mappedTimeout = resolvePiDesktopTimeoutSeconds(server);
+    if (mappedTimeout !== undefined) {
+      entry.timeoutSeconds = mappedTimeout;
+    }
     return entry;
   }
 
@@ -342,6 +352,14 @@ export function toPiDesktopMcpEntryObject(
   );
   if (projectedHeaders) {
     entry.headers = projectedHeaders;
+  }
+  const trimmedDescription = server.description?.trim();
+  if (trimmedDescription) {
+    entry.description = trimmedDescription;
+  }
+  const mappedTimeout = resolvePiDesktopTimeoutSeconds(server);
+  if (mappedTimeout !== undefined) {
+    entry.timeoutSeconds = mappedTimeout;
   }
   return entry;
 }
@@ -424,20 +442,11 @@ export function buildPiDesktopMcpPreview(servers: McpServerConfig[]): string {
   for (const server of servers) {
     const owned = toPiDesktopMcpEntryObject(server, true);
     const label = server.displayName?.trim() || server.name;
-    const previewEntry: Record<string, unknown> = {
+    files[`${server.name}.json`] = {
       id: server.name,
       label,
       ...owned,
     };
-    const trimmedDescription = server.description?.trim();
-    if (trimmedDescription) {
-      previewEntry.description = trimmedDescription;
-    }
-    const mappedTimeout = resolvePiDesktopTimeoutSeconds(server);
-    if (mappedTimeout !== undefined) {
-      previewEntry.timeoutSeconds = mappedTimeout;
-    }
-    files[`${server.name}.json`] = previewEntry;
   }
   return `${JSON.stringify({ servers: files }, null, 2)}\n`;
 }
@@ -792,15 +801,6 @@ function buildMergedPiDesktopServerContent(
       continue;
     }
     nextEntry[key] = value;
-  }
-
-  const trimmedDescription = server.description?.trim();
-  if (trimmedDescription) {
-    nextEntry.description = trimmedDescription;
-  }
-  const mappedTimeout = resolvePiDesktopTimeoutSeconds(server);
-  if (mappedTimeout !== undefined) {
-    nextEntry.timeoutSeconds = mappedTimeout;
   }
 
   if (existing) {
