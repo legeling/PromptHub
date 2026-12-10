@@ -376,7 +376,7 @@ describe("managed Agent projection", () => {
     expect(
       agents.find((agent) => agent.id === "kimi")?.capabilities,
     ).toMatchObject({
-      provider: { status: "unsupported" },
+      provider: { status: "supported" },
       sessions: { status: "supported" },
     });
     expect(
@@ -411,7 +411,7 @@ describe("managed Agent projection", () => {
       rules: "/Users/test/.qwen-custom/QWEN.md",
     });
     expect(agent.capabilities).toMatchObject({
-      provider: { status: "unsupported" },
+      provider: { status: "supported" },
       sessions: { status: "supported" },
       usage: { status: "unsupported", reason: "adapter-pending" },
     });

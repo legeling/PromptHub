@@ -45,9 +45,12 @@ describe("Skill platform path read cost", () => {
   it("reuses the saved override snapshot throughout a 117-skill status traversal", () => {
     const prepare = vi.spyOn(database, "prepare");
     const fixtureSkillCount = 117;
+    const skillsPlatforms = SKILL_PLATFORMS.filter(
+      (platform) => platform.skillsSupported !== false,
+    );
     const startedAt = performance.now();
     for (let index = 0; index < fixtureSkillCount; index++) {
-      for (const platform of SKILL_PLATFORMS) {
+      for (const platform of skillsPlatforms) {
         const resolved = getPlatformSkillsDir(platform);
         expect(path.isAbsolute(resolved)).toBe(true);
         if (platform.id === "claude")
@@ -60,7 +63,7 @@ describe("Skill platform path read cost", () => {
     console.info(
       JSON.stringify({
         scenario: "117-skill-platform-path-traversal",
-        platformCount: SKILL_PLATFORMS.length,
+        platformCount: skillsPlatforms.length,
         settingReadCount: settingReads.length,
         durationMs: performance.now() - startedAt,
       }),

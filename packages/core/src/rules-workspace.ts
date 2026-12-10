@@ -118,22 +118,23 @@ function isNotFoundFsError(error: unknown): boolean {
 }
 
 /**
- * 校验单个路径节点不存在或不是符号链接且节点类型符合预期（fail-closed）。
+ * 校验单个路径节点不存在或不是符号链接且节点类型符合预期（fail-closed），并返回节点是否存在。
  *
  * @param candidatePath - 待校验绝对路径
  * @param expectedKind - 期望节点类型（`"file"` 或 `"directory"`）
+ * @returns 节点存在且安全时返回 `true`，节点不存在（`ENOENT`）时返回 `false`
  * @throws {Error} 节点为符号链接或类型不符时抛出异常
  */
 function assertRuleNodeNotSymlink(
   candidatePath: string,
   expectedKind: "file" | "directory",
-): void {
+): boolean {
   let stat: fs.Stats;
   try {
     stat = fs.lstatSync(candidatePath);
   } catch (error) {
     if (isNotFoundFsError(error)) {
-      return;
+      return false;
     }
     throw error;
   }
@@ -151,27 +152,29 @@ function assertRuleNodeNotSymlink(
       `Rule parent path must be a regular directory: ${candidatePath}`,
     );
   }
+  return true;
 }
 
 /**
  * 校验非 Cursor 规则目标文件及其全部已存在祖先目录均无符号链接，防止通过任意高层或直接父目录软链越界读写。
  *
  * @param meta - 规则元数据
+ * @returns 目标常规文件存在时返回 `true`，不存在（`ENOENT`）时返回 `false`
  * @throws {Error} 当目标文件或其任意祖先目录为符号链接或非常规类型时抛出异常
  */
-function assertPlainRuleTargetNotSymlink(meta: StoredRuleMeta): void {
+function assertPlainRuleTargetNotSymlink(meta: StoredRuleMeta): boolean {
   const resolved = path.resolve(meta.targetPath);
-  if (hasUnsafeEnvironmentRootSymlink(resolved)) {
+  const parentDir = path.dirname(resolved);
+  if (hasUnsafeEnvironmentRootSymlink(parentDir)) {
     throw new Error(
       `Refusing to access rule path through a symbolic link: ${resolved}`,
     );
   }
-  const parentDir = path.dirname(resolved);
   if (meta.id === ANTIGRAVITY_GLOBAL_RULE_ID) {
     assertRuleNodeNotSymlink(path.dirname(parentDir), "directory");
   }
   assertRuleNodeNotSymlink(parentDir, "directory");
-  assertRuleNodeNotSymlink(resolved, "file");
+  return assertRuleNodeNotSymlink(resolved, "file");
 }
 
 /**
@@ -183,26 +186,17 @@ function assertPlainRuleTargetNotSymlink(meta: StoredRuleMeta): void {
  * @throws {Error} 当目标文件或其归属目录为符号链接、非常规节点或文件缺失时抛出异常
  */
 function readPlainRuleTargetSafe(meta: StoredRuleMeta): string {
-  assertPlainRuleTargetNotSymlink(meta);
-  let stat: fs.Stats;
-  try {
-    stat = fs.lstatSync(meta.targetPath);
-  } catch (error) {
-    if (isNotFoundFsError(error)) {
-      throw new Error(
-        `Cannot resolve rule conflict because target file is missing: ${meta.targetPath}`,
-      );
-    }
-    throw error;
-  }
-  if (!stat.isFile()) {
-    throw new Error(`Rule target path must be a regular file: ${meta.targetPath}`);
+  const exists = assertPlainRuleTargetNotSymlink(meta);
+  if (!exists) {
+    throw new Error(
+      `Cannot resolve rule conflict because target file is missing: ${meta.targetPath}`,
+    );
   }
   return readRuleFileStrictUtf8(meta.targetPath);
 }
 
 /**
- * 检查普通规则目标文件是否存在（使用 `lstatSync` 以识别悬空软链），并判断是否可安全读写。
+ * 检查普通规则目标文件是否存在（使用单次 `lstatSync` 识别悬空软链与非常规节点），并判断是否可安全读写。
  *
  * @param meta - 规则元数据
  * @returns 包含是否存在与路径安全校验结果的状态
@@ -213,17 +207,9 @@ function inspectPlainRulePathSafety(meta: StoredRuleMeta): {
   unsafe: boolean;
 } {
   try {
-    assertPlainRuleTargetNotSymlink(meta);
+    const exists = assertPlainRuleTargetNotSymlink(meta);
+    return { exists, unsafe: false };
   } catch {
-    return { exists: true, unsafe: true };
-  }
-  try {
-    fs.lstatSync(meta.targetPath);
-    return { exists: true, unsafe: false };
-  } catch (error) {
-    if (isNotFoundFsError(error)) {
-      return { exists: false, unsafe: false };
-    }
     return { exists: true, unsafe: true };
   }
 }

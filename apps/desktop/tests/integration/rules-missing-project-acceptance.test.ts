@@ -161,7 +161,7 @@ describe("#193 missing project Rules through real preload/IPC and storage", () =
         path.join(path.dirname(rule.managedPath || ""), "_rule.json"),
       ),
     );
-    const access = vi.spyOn(fs, "existsSync");
+    const access = vi.spyOn(fs, "lstatSync");
     const rename = vi.spyOn(fsp, "rename");
     const upsert = vi.spyOn(RuleDB.prototype, "upsert");
     const versions = vi.spyOn(RuleDB.prototype, "replaceVersions");

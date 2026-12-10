@@ -682,6 +682,12 @@ describe("skill-installer-platform symlink install", () => {
 
   it("uninstalls the shared logical platform directory and clears activation", async () => {
     internalMocks.fileExists.mockResolvedValue(true);
+    fsMocks.lstat.mockImplementation(async (targetPath: string) => {
+      if (targetPath === fixturePath("/platform/skills")) {
+        return { isSymbolicLink: () => false, isDirectory: () => true };
+      }
+      throw Object.assign(new Error("missing"), { code: "ENOENT" });
+    });
     fsMocks.readFile = vi.fn(async () =>
       JSON.stringify({
         writer: {
@@ -744,6 +750,12 @@ describe("skill-installer-platform symlink install", () => {
 
   it("removes the platform target for copy or symlink installs without deleting the PromptHub source", async () => {
     internalMocks.fileExists.mockResolvedValue(true);
+    fsMocks.lstat.mockImplementation(async (targetPath: string) => {
+      if (targetPath === fixturePath("/platform/skills")) {
+        return { isSymbolicLink: () => false, isDirectory: () => true };
+      }
+      throw Object.assign(new Error("missing"), { code: "ENOENT" });
+    });
     fsMocks.readFile = vi.fn(async () =>
       JSON.stringify({
         writer: {

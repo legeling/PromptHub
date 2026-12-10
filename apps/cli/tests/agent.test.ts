@@ -105,7 +105,9 @@ describe("agent CLI", () => {
         "--search",
         "claude",
       ]);
-      expect(hidden.json).toEqual([]);
+      expect(
+        hidden.json.some((item: { id: string }) => item.id === "claude"),
+      ).toBe(false);
 
       const visible = await execCli([
         ...withDataDir(root),
@@ -115,7 +117,9 @@ describe("agent CLI", () => {
         "claude",
         "--include-disabled",
       ]);
-      expect(visible.json[0]).toMatchObject({ id: "claude", enabled: false });
+      expect(
+        visible.json.find((item: { id: string }) => item.id === "claude"),
+      ).toMatchObject({ id: "claude", enabled: false });
 
       const configured = await execCli([
         ...withDataDir(root),

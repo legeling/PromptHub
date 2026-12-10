@@ -1,11 +1,13 @@
-import type { SkillTestRuntime } from "./helpers/skill-runtime";
+import {
+  createSkillTestRuntime,
+  type SkillTestRuntime,
+} from "./helpers/skill-runtime";
 import fs from "node:fs";
 import path from "node:path";
 import { beforeEach, afterEach, it, expect, describe } from "vitest";
 import { getDatabase, RuleDB } from "../../src/main/database";
 import { KNOWN_RULE_FILE_TEMPLATES } from "@prompthub/shared/constants/rules";
 import { getPlatformById } from "@prompthub/shared/constants/platforms";
-import { createSkillTestRuntime } from "./helpers/skill-runtime";
 import { registerRulesIPC } from "../../src/main/ipc/rules.ipc";
 import { rulesApi } from "../../src/preload/api/rules";
 import { detectInstalledPlatforms } from "../../src/main/services/skill-installer-platform";

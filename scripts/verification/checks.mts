@@ -190,9 +190,9 @@ export const VERIFICATION_CHECKS: VerificationCheck[] = [
     ["desktop", "database"],
     ["integration", "contract"],
     ["--filter", "@prompthub/desktop", "test:integration"],
-    // The real-storage suite measured 572s and exceeded 600s on the same
-    // frozen candidate; keep process headroom separate from performance gates.
-    { timeoutMs: 900_000, resourceGroup: "test-heavy" },
+    // The real-storage suite expanded across 47 built-in platforms and exceeded
+    // 900s under single-worker execution; keep process headroom separate from performance gates.
+    { timeoutMs: 1_200_000, resourceGroup: "test-heavy" },
   ),
   ...Array.from({ length: 8 }, (_, shard) =>
     pnpmCheck(
