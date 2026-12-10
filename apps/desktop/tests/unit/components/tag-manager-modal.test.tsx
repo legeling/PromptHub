@@ -718,4 +718,142 @@ describe("TagManagerModal", () => {
       } as Partial<ReturnType<typeof useSettingsStore.getState>>);
     }
   });
+
+  it("blocks concurrent Enter tag creation while a previous creation write is still pending", async () => {
+    const firstCreate = createDeferred<void>();
+    const settingsSetMock = vi
+      .fn()
+      .mockReturnValueOnce(firstCreate.promise)
+      .mockResolvedValue(undefined);
+
+    installWindowMocks({
+      api: {
+        prompt: {
+          getAllTags: vi.fn().mockResolvedValue(["alpha"]),
+        },
+        settings: {
+          set: settingsSetMock,
+          get: vi.fn().mockResolvedValue({}),
+        },
+      },
+    });
+
+    await renderWithI18n(
+      <TagManagerModal isOpen onClose={vi.fn()} resourceType="prompt" />,
+      { language: "en" },
+    );
+
+    await screen.findByTitle("alpha");
+    const input = screen.getByRole("textbox", {
+      name: "Enter new tag and press Enter",
+    });
+
+    fireEvent.change(input, { target: { value: "tag-one" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    await waitFor(() => {
+      expect(settingsSetMock).toHaveBeenCalledTimes(1);
+    });
+    expect(input).toBeDisabled();
+
+    // Even if another change + Enter event fires before the first write resolves,
+    // the synchronous mutex must prevent a second concurrent overwrite write.
+    fireEvent.change(input, { target: { value: "tag-two" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(settingsSetMock).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      firstCreate.resolve(undefined);
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(useSettingsStore.getState().promptTagCatalog).toEqual([
+        "alpha",
+        "tag-one",
+      ]);
+      expect(input).toBeEnabled();
+    });
+  });
+
+  it("silently resyncs reopened prompt tags after a stale slow rename commits so old and new names never coexist", async () => {
+    let dbTags = ["alpha", "beta"];
+    const renameDeferred = createDeferred<void>();
+    const getAllTagsMock = vi.fn(async () => [...dbTags]);
+    const renameTagMock = vi.fn(async (oldTag: string, newTag: string) => {
+      await renameDeferred.promise;
+      dbTags = dbTags.map((item) => {
+        if (item === oldTag) {
+          return newTag;
+        }
+        return item;
+      });
+    });
+
+    useSettingsStore.setState({
+      promptTagCatalog: ["alpha", "beta"],
+    } as Partial<ReturnType<typeof useSettingsStore.getState>>);
+    usePromptStore.setState({
+      prompts: [],
+      filterTags: [],
+      fetchPrompts: vi.fn().mockResolvedValue(undefined),
+    } as Partial<ReturnType<typeof usePromptStore.getState>>);
+
+    installWindowMocks({
+      api: {
+        prompt: {
+          getAllTags: getAllTagsMock,
+          renameTag: renameTagMock,
+        },
+        settings: {
+          set: vi.fn().mockResolvedValue(undefined),
+          get: vi.fn().mockResolvedValue({}),
+        },
+      },
+    });
+
+    const view = await renderWithI18n(
+      <TagManagerModal isOpen onClose={vi.fn()} resourceType="prompt" />,
+      { language: "en" },
+    );
+
+    await screen.findByTitle("alpha");
+    fireEvent.click(screen.getByLabelText("Edit alpha"));
+    fireEvent.change(screen.getByRole("textbox", { name: "Edit alpha" }), {
+      target: { value: "alpha-renamed" },
+    });
+    fireEvent.click(screen.getByLabelText("Save alpha"));
+
+    // Close and immediately reopen while renameTag has not committed yet.
+    // The reopened session initially loads the pre-rename DB snapshot ["alpha", "beta"].
+    view.rerender(
+      <TagManagerModal isOpen={false} onClose={vi.fn()} resourceType="prompt" />,
+    );
+    view.rerender(
+      <TagManagerModal isOpen onClose={vi.fn()} resourceType="prompt" />,
+    );
+
+    await screen.findByTitle("alpha");
+    fireEvent.click(screen.getByLabelText("Edit beta"));
+    const reopenedEditInput = screen.getByRole("textbox", {
+      name: "Edit beta",
+    });
+    fireEvent.change(reopenedEditInput, { target: { value: "beta-draft" } });
+
+    await act(async () => {
+      renameDeferred.resolve(undefined);
+      await Promise.resolve();
+    });
+
+    // Once the slow rename commits, the reopened modal must silently resync from DB:
+    // only "alpha-renamed" exists, "alpha" is gone, and the active draft/toast stay clean.
+    await waitFor(() => {
+      expect(screen.getByTitle("alpha-renamed")).toBeInTheDocument();
+      expect(screen.queryByTitle("alpha")).not.toBeInTheDocument();
+    });
+    expect(screen.getByRole("textbox", { name: "Edit beta" })).toHaveValue(
+      "beta-draft",
+    );
+    expect(showToastMock).not.toHaveBeenCalled();
+  });
 });

@@ -18,6 +18,7 @@ import {
   type AgentDisplayInstallState,
 } from "./agent-install-display";
 import { isSkillsOnlyAgent } from "./agent-workspace-tabs";
+import styles from "./AgentsSidebarPanel.module.css";
 
 const AGENT_ROW_HEIGHT = 80;
 
@@ -64,7 +65,10 @@ export function AgentsSidebarPanel() {
   const virtualRows = rowVirtualizer.getVirtualItems();
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col bg-sidebar-background/35">
+    <div
+      data-testid="agents-sidebar-container"
+      className={`flex min-h-0 flex-1 flex-col bg-sidebar-background/35 ${styles.sidebarContainer}`}
+    >
       <div className="border-b border-border/70 px-4 pb-4 pt-5">
         <div className="mb-4 flex items-center justify-between gap-3">
           <div>
@@ -136,6 +140,10 @@ export function AgentsSidebarPanel() {
                   "inline-flex min-w-0 items-center gap-1.5";
                 statusTextClassName = "min-w-0 truncate";
               }
+              let metaTooltip = statusLabel;
+              if (skillsOnly) {
+                metaTooltip = `${statusLabel} · ${skillsOnlyLabel}`;
+              }
               return (
                 <div
                   key={agent.id}
@@ -181,11 +189,12 @@ export function AgentsSidebarPanel() {
                         </span>
                         <span
                           data-testid={`agent-sidebar-meta-${agent.id}`}
+                          title={metaTooltip}
                           className="mt-1 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
                         >
                           <span
                             data-testid={`agent-sidebar-status-${agent.id}`}
-                            title={statusLabel}
+                            title={metaTooltip}
                             className={statusContainerClassName}
                           >
                             <span
@@ -200,7 +209,7 @@ export function AgentsSidebarPanel() {
                             <span
                               data-testid={`agent-sidebar-skills-only-${agent.id}`}
                               title={skillsOnlyLabel}
-                              className="min-w-0 max-w-full truncate rounded-full border border-border bg-muted px-1.5 py-0.5 text-[10px] font-medium leading-none text-foreground/80"
+                              className={`${styles.skillsOnlyBadge} min-w-0 max-w-full truncate rounded-full border border-border bg-muted px-1.5 py-0.5 text-[10px] font-medium leading-none text-foreground/80`}
                             >
                               {skillsOnlyLabel}
                             </span>

@@ -77,8 +77,15 @@ export function TagManagerModal({
 
   const isSkillManager = resourceType === "skill";
   const mountedRef = useRef(true);
+  const isOpenRef = useRef(isOpen);
+  const isSkillManagerRef = useRef(isSkillManager);
+  // 同步互斥锁：阻止按钮或 Enter 键在写请求挂起期间并发触发整份目录覆盖。
+  const mutatingRef = useRef(false);
   // 每次打开、关闭或切换 resourceType 作用域时递增会话代次，阻止过期异步回调污染当前界面状态。
   const sessionIdRef = useRef(0);
+
+  isOpenRef.current = isOpen;
+  isSkillManagerRef.current = isSkillManager;
 
   /**
    * 校验指定会话代次是否仍属于当前已挂载的活动弹窗会话。
@@ -112,17 +119,25 @@ export function TagManagerModal({
    * 拉取全部 Prompt 标签，并在会话失效时丢弃过期响应与错误提示。
    *
    * @param requestSessionId - 发起拉取时对应的弹窗会话代次
+   * @param options - 可选静默刷新参数（用于后台写完成后同步新会话，不闪烁加载态也不弹过期报错）
    * @returns 异步加载完成 Promise
-   * @throws {never} 异常已在内部记录并在当前会话有效时以提示展示
+   * @throws {never} 异常已在内部记录并在当前会话有效且非静默时以提示展示
    */
   const loadPromptTags = useCallback(
-    async (requestSessionId: number): Promise<void> => {
+    async (
+      requestSessionId: number,
+      options?: { silent?: boolean },
+    ): Promise<void> => {
       if (!isCurrentSession(requestSessionId)) {
         return;
       }
 
+      const isSilent = Boolean(options?.silent);
+
       try {
-        setLoading(true);
+        if (!isSilent) {
+          setLoading(true);
+        }
         const allTags = await window.api.prompt.getAllTags();
         if (!isCurrentSession(requestSessionId)) {
           return;
@@ -130,16 +145,40 @@ export function TagManagerModal({
         setPromptTags(allTags);
       } catch (error) {
         console.error("Failed to load tags:", error);
-        if (isCurrentSession(requestSessionId)) {
+        if (!isSilent && isCurrentSession(requestSessionId)) {
           showToast(t("common.error", "Error"), "error");
         }
       } finally {
-        if (isCurrentSession(requestSessionId)) {
+        if (!isSilent && isCurrentSession(requestSessionId)) {
           setLoading(false);
         }
       }
     },
     [isCurrentSession, showToast, t],
+  );
+
+  /**
+   * 在 Prompt 标签主进程写入完成后，按当前弹窗会话状态刷新标签列表，避免关窗再开后旧新名称并存。
+   *
+   * @param requestSessionId - 发起写入时记录的会话代次
+   * @returns 异步刷新完成 Promise
+   * @throws {never} 异常由 loadPromptTags 内部兜底处理
+   */
+  const syncPromptTagsAfterMutation = useCallback(
+    async (requestSessionId: number): Promise<void> => {
+      if (isCurrentSession(requestSessionId)) {
+        await loadPromptTags(requestSessionId);
+        return;
+      }
+      if (
+        mountedRef.current &&
+        isOpenRef.current &&
+        !isSkillManagerRef.current
+      ) {
+        await loadPromptTags(sessionIdRef.current, { silent: true });
+      }
+    },
+    [isCurrentSession, loadPromptTags],
   );
 
   useEffect(() => {
@@ -174,6 +213,10 @@ export function TagManagerModal({
    * @throws {never} 异常已在内部记录并在当前会话有效时提示
    */
   const handleRename = async (oldTag: string): Promise<void> => {
+    if (mutatingRef.current || processingTag !== null) {
+      return;
+    }
+
     const newTag = editValue.trim();
     if (!newTag || newTag === oldTag) {
       setEditingTag(null);
@@ -182,6 +225,7 @@ export function TagManagerModal({
 
     const requestSessionId = sessionIdRef.current;
     const targetSkillScope = isSkillManager;
+    mutatingRef.current = true;
 
     try {
       setProcessingTag(oldTag);
@@ -213,9 +257,7 @@ export function TagManagerModal({
         renamePromptTagCatalogEntry(oldTag, newTag);
         await fetchPrompts();
         scheduleAllSaveSync("tag renamed");
-        if (isCurrentSession(requestSessionId)) {
-          await loadPromptTags(requestSessionId);
-        }
+        await syncPromptTagsAfterMutation(requestSessionId);
       }
 
       if (isCurrentSession(requestSessionId)) {
@@ -227,6 +269,7 @@ export function TagManagerModal({
         showToast(t("common.error", "Error"), "error");
       }
     } finally {
+      mutatingRef.current = false;
       if (isCurrentSession(requestSessionId)) {
         setProcessingTag(null);
         setEditingTag(null);
@@ -242,6 +285,10 @@ export function TagManagerModal({
    * @throws {never} 异常已在内部记录并在当前会话有效时提示
    */
   const handleDelete = async (tag: string): Promise<void> => {
+    if (mutatingRef.current || processingTag !== null) {
+      return;
+    }
+
     const requestSessionId = sessionIdRef.current;
     const targetSkillScope = isSkillManager;
 
@@ -253,9 +300,15 @@ export function TagManagerModal({
       variant: "destructive",
       confirmText: t("common.delete"),
     });
-    if (!confirmed || !isCurrentSession(requestSessionId)) {
+    if (
+      !confirmed ||
+      !isCurrentSession(requestSessionId) ||
+      mutatingRef.current
+    ) {
       return;
     }
+
+    mutatingRef.current = true;
 
     try {
       setProcessingTag(tag);
@@ -293,9 +346,7 @@ export function TagManagerModal({
         deletePromptTagCatalogEntry(tag);
         await fetchPrompts();
         scheduleAllSaveSync("tag deleted");
-        if (isCurrentSession(requestSessionId)) {
-          await loadPromptTags(requestSessionId);
-        }
+        await syncPromptTagsAfterMutation(requestSessionId);
       }
 
       if (isCurrentSession(requestSessionId)) {
@@ -307,6 +358,7 @@ export function TagManagerModal({
         showToast(t("common.error", "Error"), "error");
       }
     } finally {
+      mutatingRef.current = false;
       if (isCurrentSession(requestSessionId)) {
         setProcessingTag(null);
       }
@@ -351,6 +403,7 @@ export function TagManagerModal({
     if (
       isSkillManager ||
       sortMode !== "manual" ||
+      mutatingRef.current ||
       processingTag !== null ||
       editingTag !== null
     ) {
@@ -366,6 +419,7 @@ export function TagManagerModal({
     reordered.splice(to, 0, source);
     const requestSessionId = sessionIdRef.current;
 
+    mutatingRef.current = true;
     setProcessingTag(source);
     try {
       await reorderPromptTagCatalog(reordered);
@@ -375,6 +429,7 @@ export function TagManagerModal({
         showToast(t("common.error"), "error");
       }
     } finally {
+      mutatingRef.current = false;
       if (isCurrentSession(requestSessionId)) {
         setProcessingTag(null);
       }
@@ -382,12 +437,17 @@ export function TagManagerModal({
   };
 
   const handleCreateTag = async (): Promise<void> => {
+    if (mutatingRef.current || processingTag !== null) {
+      return;
+    }
+
     const nextTag = newTagValue.trim();
     if (!nextTag || tags.includes(nextTag)) {
       return;
     }
 
     const requestSessionId = sessionIdRef.current;
+    mutatingRef.current = true;
 
     try {
       setProcessingTag(nextTag);
@@ -406,6 +466,7 @@ export function TagManagerModal({
         showToast(t("common.error", "Error"), "error");
       }
     } finally {
+      mutatingRef.current = false;
       if (isCurrentSession(requestSessionId)) {
         setProcessingTag(null);
       }
@@ -501,9 +562,12 @@ export function TagManagerModal({
                   onKeyDown={(e) => {
                     if (e.key === "Enter") {
                       e.preventDefault();
-                      void handleCreateTag();
+                      if (!mutatingRef.current && processingTag === null) {
+                        void handleCreateTag();
+                      }
                     }
                   }}
+                  disabled={processingTag !== null}
                   placeholder={t("prompt.enterTagHint")}
                   className="w-full"
                 />
@@ -597,11 +661,17 @@ export function TagManagerModal({
                         value={editValue}
                         onChange={(e) => setEditValue(e.target.value)}
                         onKeyDown={(e) => {
-                          if (e.key === "Enter") handleRename(tag);
-                          if (e.key === "Escape") setEditingTag(null);
+                          if (e.key === "Enter") {
+                            if (!mutatingRef.current && processingTag === null) {
+                              void handleRename(tag);
+                            }
+                          }
+                          if (e.key === "Escape") {
+                            setEditingTag(null);
+                          }
                         }}
                         className="h-8"
-                        disabled={processingTag === tag}
+                        disabled={processingTag !== null}
                       />
                     </div>
                     <Button

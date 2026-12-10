@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import path from "node:path";
+
 import { screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AGENT_DEFINITIONS } from "@prompthub/shared/constants/agent-definitions";
@@ -411,14 +414,20 @@ describe("skills-only lightweight agent detection and badges", () => {
       language: "zh",
     });
 
+    const zhContainer = screen.getByTestId("agents-sidebar-container");
+    const zhMeta = screen.getByTestId("agent-sidebar-meta-autoclaw");
     const zhStatus = screen.getByTestId("agent-sidebar-status-autoclaw");
     const zhBadge = screen.getByTestId("agent-sidebar-skills-only-autoclaw");
+    expect(zhContainer.className).toMatch(/sidebarContainer/);
     expect(screen.getByTestId("agent-sidebar-name-autoclaw")).toHaveTextContent(
       "AutoClaw",
     );
+    expect(zhMeta).toHaveAttribute("title", "已安装 · 仅支持 Skills");
     expect(zhStatus).toHaveTextContent("已安装");
+    expect(zhStatus).toHaveAttribute("title", "已安装 · 仅支持 Skills");
     expect(zhStatus).toHaveClass("shrink-0", "whitespace-nowrap");
     expect(zhBadge).toHaveTextContent("仅支持 Skills");
+    expect(zhBadge.className).toMatch(/skillsOnlyBadge/);
     expect(zhBadge).toHaveClass("min-w-0", "truncate");
     expect(zhBadge).not.toHaveClass("shrink-0");
 
@@ -426,13 +435,35 @@ describe("skills-only lightweight agent detection and badges", () => {
 
     await renderWithI18n(<AgentsSidebarPanel />, { language: "en" });
 
+    const enMeta = screen.getByTestId("agent-sidebar-meta-autoclaw");
     const enStatus = screen.getByTestId("agent-sidebar-status-autoclaw");
     const enBadge = screen.getByTestId("agent-sidebar-skills-only-autoclaw");
+    expect(enMeta).toHaveAttribute("title", "Installed · Skills only");
     expect(enStatus).toHaveTextContent("Installed");
     expect(enStatus).toHaveClass("shrink-0", "whitespace-nowrap");
     expect(enBadge).toHaveTextContent("Skills only");
+    expect(enBadge.className).toMatch(/skillsOnlyBadge/);
     expect(enBadge).toHaveClass("min-w-0", "truncate");
     expect(enBadge).not.toHaveClass("shrink-0");
+
+    const cssPath = path.resolve(
+      process.cwd(),
+      "src/renderer/components/agent/AgentsSidebarPanel.module.css",
+    );
+    const cssSource = fs.readFileSync(cssPath, "utf8");
+    expect(cssSource).toContain("container-type: inline-size");
+    expect(cssSource).toContain("container-name: agent-sidebar");
+    const thresholdMatch = cssSource.match(
+      /@container\s+agent-sidebar\s*\(\s*max-width:\s*(\d+)px\s*\)/,
+    );
+    expect(thresholdMatch).not.toBeNull();
+    const hideThresholdPx = Number(thresholdMatch?.[1] ?? 0);
+    // 必须覆盖 220px 最小栏宽（隐藏防空框），同时在 288px 默认栏宽下保持可见。
+    expect(hideThresholdPx).toBeGreaterThanOrEqual(220);
+    expect(hideThresholdPx).toBeLessThan(288);
+    expect(cssSource).toMatch(
+      /@container\s+agent-sidebar[\s\S]*?\.skillsOnlyBadge[\s\S]*?display:\s*none/,
+    );
   });
 
   it("renders the Skills-only expectation banner in AgentOverviewPanel and hides it when other capabilities exist", async () => {

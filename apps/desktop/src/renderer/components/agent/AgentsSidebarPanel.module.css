@@ -1,0 +1,15 @@
+.sidebarContainer {
+  container-type: inline-size;
+  container-name: agent-sidebar;
+}
+
+.skillsOnlyBadge {
+  display: inline-block;
+}
+
+/* 侧栏缩至极窄（<= 268px，覆盖 220px 最小栏宽）时隐藏次要能力胶囊，避免被压成无文字的空圆角框。 */
+@container agent-sidebar (max-width: 268px) {
+  .skillsOnlyBadge {
+    display: none;
+  }
+}
