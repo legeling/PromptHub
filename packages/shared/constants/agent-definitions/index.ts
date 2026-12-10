@@ -48,6 +48,7 @@ import { devinAgentDefinition } from "@prompthub/shared/constants/agent-definiti
 import { droidAgentDefinition } from "@prompthub/shared/constants/agent-definitions/droid";
 import { almaAgentDefinition } from "@prompthub/shared/constants/agent-definitions/alma";
 import { crushAgentDefinition } from "@prompthub/shared/constants/agent-definitions/crush";
+import { minimaxCodeAgentDefinition } from "@prompthub/shared/constants/agent-definitions/minimax-code";
 
 export const AGENT_DEFINITIONS: AgentPlatformDefinition[] = [
   claudeAgentDefinition,
@@ -99,6 +100,7 @@ export const AGENT_DEFINITIONS: AgentPlatformDefinition[] = [
   droidAgentDefinition,
   almaAgentDefinition,
   crushAgentDefinition,
+  minimaxCodeAgentDefinition,
 ];
 
 const definitionsById = new Map<string, AgentPlatformDefinition>(

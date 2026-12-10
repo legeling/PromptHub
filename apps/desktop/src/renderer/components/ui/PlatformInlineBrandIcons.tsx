@@ -10,6 +10,7 @@ export const INLINE_BRAND_PLATFORM_IDS = [
   "droid",
   "alma",
   "crush",
+  "minimax-code",
 ] as const;
 
 /** 支持内联品牌 SVG 的内置平台 ID 联合类型。 */
@@ -163,6 +164,21 @@ export function renderInlinePlatformBrandIcon(
           d="M15.6 9.3L18.8 12L15.6 14.7L12.4 12L15.6 9.3Z"
           fill="currentColor"
         />
+      </svg>
+    );
+  }
+
+  if (platformId === "minimax-code") {
+    return (
+      <svg {...sharedProps}>
+        <path
+          d="M4.5 17.8V7.2L9.2 13.2L12 9.4L14.8 13.2L19.5 7.2V17.8"
+          stroke="currentColor"
+          strokeWidth="1.9"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <circle cx="12" cy="5.2" r="1.25" fill="currentColor" />
       </svg>
     );
   }

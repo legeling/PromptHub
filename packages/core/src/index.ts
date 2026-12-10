@@ -9,6 +9,7 @@ export * from "./skills/package-operation";
 export * from "./skills/skill-frontmatter";
 export * from "./skill-distribution-targets";
 export * from "./platform-paths";
+export * from "./minimax-data-dir";
 export * from "./rules-workspace";
 export * from "./rules-workspace-default";
 export * from "./rules-cursor-mdc";

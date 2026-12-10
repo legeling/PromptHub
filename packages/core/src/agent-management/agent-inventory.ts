@@ -16,8 +16,10 @@ import {
   hasUnsafeEnvironmentRootSymlink,
   isPlatformRootConfigured,
   resolveEnvironmentMcpFilePath,
+  resolveMiniMaxCodeDataDir,
   resolvePlatformGlobalRuleFileName,
 } from "../platform-paths";
+import { MINIMAX_CODE_PLATFORM_ID } from "../minimax-data-dir";
 import type {
   AgentPlatformDetectionRecord,
   BuiltinAgentOverrideConfig,
@@ -144,6 +146,13 @@ export async function resolveAgentPlatformRoot(
     return path.normalize(
       expandRootTemplate(override.rootPath.trim(), environment, targetPlatform),
     );
+  }
+  if (platform.id === MINIMAX_CODE_PLATFORM_ID) {
+    return resolveMiniMaxCodeDataDir({
+      targetPlatform,
+      environment,
+      homeDir: resolveInventoryHomeDir(environment, targetPlatform),
+    });
   }
 
   const platformKey = osKey(targetPlatform);

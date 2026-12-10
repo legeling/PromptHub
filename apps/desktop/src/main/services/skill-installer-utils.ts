@@ -20,6 +20,8 @@ import type { MCPServerConfig } from "@prompthub/shared/types/skill";
 import {
   getDefaultPlatformGlobalRulePath,
   hasUnsafeEnvironmentRootSymlink,
+  MINIMAX_CODE_PLATFORM_ID,
+  resolveMiniMaxCodeDataDir,
   resolvePlatformGlobalRuleFileName,
 } from "@prompthub/core";
 import {
@@ -451,6 +453,14 @@ export function getPlatformRootDir(
 
   if (typeof overridePath === "string" && overridePath.trim()) {
     return resolvePlatformPath(overridePath.trim());
+  }
+
+  if (platform.id === MINIMAX_CODE_PLATFORM_ID) {
+    return resolveMiniMaxCodeDataDir({
+      targetPlatform: process.platform,
+      environment: options.environment ?? process.env,
+      homeDir: os.homedir(),
+    });
   }
 
   let osKey: "darwin" | "win32" | "linux" = "linux";

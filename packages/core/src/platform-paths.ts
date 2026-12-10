@@ -9,6 +9,11 @@ import {
   type SkillPlatformOsKey,
 } from "@prompthub/shared/constants/platforms";
 import {
+  MINIMAX_CODE_PLATFORM_ID,
+  resolveMiniMaxCodeDataDirWithGuard,
+  type MiniMaxDataDirResolveOptions,
+} from "./minimax-data-dir";
+import {
   collectProtectedContextRuleFileNames,
   resolveSettingsContextRuleFileName,
 } from "./rules-context-filename";
@@ -226,6 +231,23 @@ function isEnvironmentRootEnabledOnPlatform(
   );
 }
 
+/**
+ * 解析 MiniMax Code 数据根目录（注入 `hasUnsafeEnvironmentRootSymlink` 软链防护），
+ * 供 Core、CLI 与 Desktop 全链路共享单一路径真相来源。
+ *
+ * @param options - 可选平台、环境变量与主目录参数
+ * @returns 解析后的 MiniMax Code 数据根目录路径
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function resolveMiniMaxCodeDataDir(
+  options: Omit<MiniMaxDataDirResolveOptions, "isUnsafeSymlink"> = {},
+): string {
+  return resolveMiniMaxCodeDataDirWithGuard({
+    ...options,
+    isUnsafeSymlink: hasUnsafeEnvironmentRootSymlink,
+  });
+}
+
 export function getDefaultPlatformRootDir(
   platform: SkillPlatform,
   targetPlatform: NodeJS.Platform = process.platform,
@@ -234,6 +256,13 @@ export function getDefaultPlatformRootDir(
   rootOverride?: string,
 ): string {
   let configured: string | undefined = rootOverride?.trim();
+  if (!configured && platform.id === MINIMAX_CODE_PLATFORM_ID) {
+    return resolveMiniMaxCodeDataDir({
+      targetPlatform,
+      environment,
+      homeDir,
+    });
+  }
   let fromEnvironment = false;
   if (
     !configured &&

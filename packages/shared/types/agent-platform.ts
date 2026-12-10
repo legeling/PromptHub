@@ -74,6 +74,8 @@ export interface SkillPlatform {
   assetModel?: "directory" | "plugin-harness";
   harnessProfilesRelativePath?: string;
   mcpRelativePath?: string;
+  /** 是否存在用户级全局 MCP 配置文件；未声明默认随 `mcpRelativePath` 推导，无全局 MCP 文件的平台（如 MiniMax Code）显式声明为 `false`。 */
+  mcpSupported?: boolean;
   /** 指向外部 MCP 配置文件绝对路径的环境变量名（如 Cline 的 `CLINE_MCP_SETTINGS_PATH`）。 */
   mcpPathEnvironmentVariable?: string;
   /** 按操作系统区分的 MCP 相对路径（当用户级 MCP 位于各系统应用配置目录而非 `rootDir` 内时使用）。 */

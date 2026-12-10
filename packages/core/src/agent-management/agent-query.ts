@@ -40,6 +40,7 @@ const COMMON_AGENT_ORDER = [
   "droid",
   "alma",
   "crush",
+  "minimax-code",
 ] as const;
 
 const DISPLAY_NAMES: Record<AgentIdentityChoice, string> = {

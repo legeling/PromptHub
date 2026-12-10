@@ -44,6 +44,7 @@ const devinPlatform = requirePlatform("devin");
 const droidPlatform = requirePlatform("droid");
 const almaPlatform = requirePlatform("alma");
 const crushPlatform = requirePlatform("crush");
+const minimaxCodePlatform = requirePlatform("minimax-code");
 
 export const RULE_FILE_GROUPS = ["workspace", "assistant", "tooling"] as const;
 
@@ -100,6 +101,7 @@ export const RULE_PLATFORM_ORDER = [
   "droid",
   "alma",
   "crush",
+  "minimax-code",
   "amp",
   "kilo",
 ] as const;
@@ -507,6 +509,18 @@ export const KNOWN_RULE_FILE_TEMPLATES = {
     name: "CRUSH.md",
     description:
       "Global Charmbracelet Crush rules loaded from CRUSH.md in Crush's XDG config folder.",
+    group: "assistant",
+  },
+  "minimax-code-global": {
+    id: "minimax-code-global",
+    platformId: "minimax-code",
+    platformName: minimaxCodePlatform.name,
+    platformIcon: minimaxCodePlatform.icon,
+    platformDescription:
+      "Global MiniMax Code instructions stored in <dataDir>/AGENTS.md ($MINIMAX_DATA_DIR, $MAVIS_DATA_DIR, MiniMax Code Desktop's moved data folder, or ~/.minimax).",
+    name: "AGENTS.md",
+    description:
+      "Global MiniMax Code rules loaded before every conversation from AGENTS.md in MiniMax Code's data folder.",
     group: "assistant",
   },
   "amp-global": {

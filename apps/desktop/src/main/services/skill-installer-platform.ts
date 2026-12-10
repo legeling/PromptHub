@@ -37,14 +37,7 @@ import {
 } from "./skill-installer-utils";
 import { createNativeCommandRunner } from "./native-command";
 import { discoverClaudeDesktopAccountRoots } from "./claude-desktop-skill-platform";
-import {
-  ALMA_PLATFORM_ID,
-  detectAlmaInstallState,
-} from "./alma-platform-detection";
-import {
-  CRUSH_PLATFORM_ID,
-  detectCrushInstallState,
-} from "./crush-platform-detection";
+import { detectWave5PlatformRecord } from "./wave5-platform-detection";
 import { createSkillPlatformService } from "@prompthub/core/skills/platform-service";
 import {
   getDefaultPlatformRootDir,
@@ -1220,85 +1213,22 @@ export async function detectInstalledPlatformStates(
       continue;
     }
 
-    if (platform.id === ALMA_PLATFORM_ID) {
-      let effectiveRootDir = rootDir;
-      if (
-        options.targetPlatform &&
-        options.targetPlatform !== process.platform &&
-        !getBuiltinAgentOverride(platform.id)?.rootPath
-      ) {
-        effectiveRootDir = getDefaultPlatformRootDir(
-          platform,
-          activePlatform,
-          process.env,
-          os.homedir(),
-        );
-      }
-      const inspection = await inspectAgentRootDirectory(
-        effectiveRootDir,
-        inspectOpts,
-      );
-      const state = await detectAlmaInstallState(
-        platform,
-        effectiveRootDir,
-        activePlatform,
-        osKey,
-        inspectOpts,
-        {
-          readFile: options.readFile,
-          readFileBuffer: options.readFileBuffer,
-          parseBinaryPlist,
-          resolveExecutable,
-        },
-      );
-      states[platform.id] = buildDetectionRecord(
-        platform.id,
-        state,
-        inspection.existsAsDirectory,
-      );
-      continue;
-    }
-
-    if (platform.id === CRUSH_PLATFORM_ID) {
-      const crushRootOverride = getBuiltinAgentOverride(platform.id)?.rootPath;
-      let effectiveRootDir = rootDir;
-      if (
-        options.targetPlatform &&
-        options.targetPlatform !== process.platform &&
-        !crushRootOverride
-      ) {
-        let crushHomeDir = os.homedir();
-        if (activePlatform === "win32" && process.env.USERPROFILE?.trim()) {
-          crushHomeDir = process.env.USERPROFILE.trim();
-        }
-        effectiveRootDir = getDefaultPlatformRootDir(
-          platform,
-          activePlatform,
-          process.env,
-          crushHomeDir,
-        );
-      }
-      const inspection = await inspectAgentRootDirectory(
-        effectiveRootDir,
-        inspectOpts,
-      );
-      const state = await detectCrushInstallState(
-        platform,
-        effectiveRootDir,
-        activePlatform,
-        inspectOpts,
-        {
-          resolveExecutable,
-          customResolveExecutableInjected:
-            options.resolveExecutable !== undefined,
-        },
-        crushRootOverride,
-      );
-      states[platform.id] = buildDetectionRecord(
-        platform.id,
-        state,
-        inspection.existsAsDirectory,
-      );
+    const wave5Record = await detectWave5PlatformRecord({
+      platform,
+      rootDir,
+      rootOverride: getBuiltinAgentOverride(platform.id)?.rootPath,
+      activePlatform,
+      targetPlatform: options.targetPlatform,
+      osKey,
+      inspectOpts,
+      readFile: options.readFile,
+      readFileBuffer: options.readFileBuffer,
+      parseBinaryPlist,
+      resolveExecutable,
+      customResolveExecutableInjected: options.resolveExecutable !== undefined,
+    });
+    if (wave5Record) {
+      states[platform.id] = wave5Record;
       continue;
     }
 
