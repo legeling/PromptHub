@@ -212,6 +212,11 @@ describe("PlatformIcon", () => {
     expect(container.querySelector("svg")).not.toBeNull();
   });
 
+  it("renders a dedicated fallback icon for independent droid platform", () => {
+    const { container } = render(<PlatformIcon platformId="droid" size={20} />);
+    expect(container.querySelector("svg")).not.toBeNull();
+  });
+
   it("keeps bundled platform PNG assets as real PNG files", () => {
     const invalidPngFiles = readdirSync(platformAssetsDir)
       .filter((fileName) => fileName.endsWith(".png"))

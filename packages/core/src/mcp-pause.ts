@@ -35,6 +35,10 @@ import {
   readDevinMcpEntryExtraFields,
 } from "./mcp-devin-json";
 import {
+  isDroidMcpTarget,
+  readDroidMcpEntryExtraFields,
+} from "./mcp-droid-json";
+import {
   isGooseMcpTarget,
   readGooseMcpEntryExtraFields,
 } from "./mcp-goose-yaml";
@@ -44,7 +48,8 @@ function supportsEncryptedPausedTargetExtras(target: McpTargetKind): boolean {
   return (
     isZedMcpTarget(target) ||
     isGooseMcpTarget(target) ||
-    isDevinMcpTarget(target)
+    isDevinMcpTarget(target) ||
+    isDroidMcpTarget(target)
   );
 }
 
@@ -100,6 +105,11 @@ export function withdrawPausedServerFromTarget(
       );
     } else if (isDevinMcpTarget(binding.target)) {
       pausedExtraFields = readDevinMcpEntryExtraFields(
+        existingContent,
+        serverName,
+      );
+    } else if (isDroidMcpTarget(binding.target)) {
+      pausedExtraFields = readDroidMcpEntryExtraFields(
         existingContent,
         serverName,
       );

@@ -319,6 +319,86 @@ const DEVIN_CONFIG_FILES = [
   "AGENTS.md",
   "AGENT.md",
 ] as const;
+const DROID_PLATFORM_ID = "droid";
+const DROID_CONFIG_FILES = ["settings.json", "mcp.json", "AGENTS.md"] as const;
+
+/**
+ * 精准探测 Factory Droid CLI 安装状态，防止空配置目录与符号链接误报：
+ * 1. 若解析后的配置根目录（含经软链校验的 `$FACTORY_HOME_OVERRIDE/.factory`）及祖先无符号链接，
+ *    且存在非软链常规文件 `settings.json` / `mcp.json` / `AGENTS.md`，
+ *    或存在非软链 `skills/` 目录且含至少一个实质 `SKILL.md` 子目录，判定为 `installed`；
+ * 2. 若以上均不满足但 `droid` CLI 可解析，判定为 `cli-only`；
+ * 3. 空目录、空 `skills/` 与符号链接均返回 `not-installed`。
+ *
+ * @param platform - Droid 平台定义
+ * @param rootDir - 解析后的配置根目录
+ * @param inspectOpts - 路径与目录探测依赖
+ * @param probeOpts - CLI 可执行文件解析依赖
+ * @returns 分层安装态（`installed` / `cli-only` / `not-installed`）
+ * @throws {never} 本函数不主动抛出异常
+ */
+async function detectDroidInstallState(
+  platform: SkillPlatform,
+  rootDir: string,
+  inspectOpts: {
+    pathExists: (candidate: string) => Promise<boolean>;
+    customPathExistsInjected: boolean;
+    listDirectoryEntries?: (
+      candidate: string,
+    ) => Promise<AgentDirectoryEntry[] | null>;
+  },
+  probeOpts: {
+    resolveExecutable: (candidate: string) => Promise<string | null>;
+  },
+): Promise<AgentPlatformDetectionRecord["installState"]> {
+  const resolvedRoot = path.resolve(rootDir);
+  const rootSafe =
+    inspectOpts.customPathExistsInjected ||
+    !hasUnsafeEnvironmentRootSymlink(resolvedRoot);
+  if (rootSafe) {
+    for (const fileName of DROID_CONFIG_FILES) {
+      const candidatePath = path.join(resolvedRoot, fileName);
+      if (await inspectOpts.pathExists(candidatePath)) {
+        if (inspectOpts.customPathExistsInjected) {
+          return "installed";
+        }
+        try {
+          const stat = await fs.lstat(candidatePath);
+          if (!stat.isSymbolicLink() && stat.isFile()) {
+            return "installed";
+          }
+        } catch {
+          // Ignore unreadable config file.
+        }
+      }
+    }
+
+    const skillsDir = path.join(resolvedRoot, platform.skillsRelativePath);
+    let skillsDirSafe = inspectOpts.customPathExistsInjected;
+    if (!skillsDirSafe) {
+      try {
+        const skillsStat = await fs.lstat(skillsDir);
+        skillsDirSafe = !skillsStat.isSymbolicLink() && skillsStat.isDirectory();
+      } catch {
+        skillsDirSafe = false;
+      }
+    }
+    if (
+      skillsDirSafe &&
+      (await hasSubstantiveLegacySkillsDirectory(skillsDir, inspectOpts))
+    ) {
+      return "installed";
+    }
+  }
+
+  for (const candidate of platform.cli?.executableCandidates ?? []) {
+    if (await probeOpts.resolveExecutable(candidate)) {
+      return "cli-only";
+    }
+  }
+
+  return "not-installed";
+}
 
 /**
  * 精准探测 Devin CLI 安装状态，防止空配置目录与符号链接误报：
@@ -1087,6 +1167,38 @@ export async function detectInstalledPlatformStates(
         inspectOpts,
       );
       const state = await detectDevinInstallState(
+        platform,
+        effectiveRootDir,
+        inspectOpts,
+        { resolveExecutable },
+      );
+      states[platform.id] = buildDetectionRecord(
+        platform.id,
+        state,
+        inspection.existsAsDirectory,
+      );
+      continue;
+    }
+
+    if (platform.id === DROID_PLATFORM_ID) {
+      let effectiveRootDir = rootDir;
+      if (
+        options.targetPlatform &&
+        options.targetPlatform !== process.platform &&
+        !getBuiltinAgentOverride(platform.id)?.rootPath
+      ) {
+        effectiveRootDir = getDefaultPlatformRootDir(
+          platform,
+          activePlatform,
+          process.env,
+          os.homedir(),
+        );
+      }
+      const inspection = await inspectAgentRootDirectory(
+        effectiveRootDir,
+        inspectOpts,
+      );
+      const state = await detectDroidInstallState(
         platform,
         effectiveRootDir,
         inspectOpts,

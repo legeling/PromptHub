@@ -65,6 +65,7 @@ const expectedIds = [
   "zed",
   "goose",
   "devin",
+  "droid",
 ];
 
 test("keeps every built-in identity and registration order in one definition", () => {
@@ -519,6 +520,33 @@ test("registers devin (Devin CLI) as an independent built-in agent with honest c
   assert.deepEqual(devin.cli?.executableCandidates, ["devin"]);
 
   const inventory = getAgentPlatformCapabilityInventory(devin);
+  assert.equal(inventory.skills.status, "partial");
+  assert.equal(inventory.mcp.status, "partial");
+  assert.equal(inventory.rules.status, "partial");
+  assert.equal(inventory.providerModel.status, "unsupported");
+  assert.equal(inventory.sessions.status, "planned");
+  assert.equal(inventory.usage.status, "unsupported");
+  assert.equal(inventory.appearance.status, "unsupported");
+  assert.equal(inventory.maintenanceCli.status, "partial");
+});
+
+test("registers droid (Factory Droid) as an independent built-in agent with honest capabilities and FACTORY_HOME_OVERRIDE root", () => {
+  const droid = getPlatformById("droid");
+  assert.ok(droid);
+
+  assert.equal(droid.name, "Droid");
+  assert.equal(droid.rootDir.darwin, "~/.factory");
+  assert.equal(droid.rootDir.win32, "%USERPROFILE%\\.factory");
+  assert.equal(droid.rootDir.linux, "~/.factory");
+  assert.equal(droid.rootEnvironmentVariable, "FACTORY_HOME_OVERRIDE");
+  assert.equal(droid.rootEnvironmentSubdirectory, ".factory");
+  assert.equal(droid.skillsRelativePath, "skills");
+  assert.equal(droid.mcpRelativePath, "mcp.json");
+  assert.equal(droid.globalRuleFile, "AGENTS.md");
+  assert.deepEqual(droid.configFiles, ["settings.json", "mcp.json"]);
+  assert.deepEqual(droid.cli?.executableCandidates, ["droid"]);
+
+  const inventory = getAgentPlatformCapabilityInventory(droid);
   assert.equal(inventory.skills.status, "partial");
   assert.equal(inventory.mcp.status, "partial");
   assert.equal(inventory.rules.status, "partial");

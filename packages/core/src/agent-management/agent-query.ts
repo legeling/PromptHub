@@ -37,6 +37,7 @@ const COMMON_AGENT_ORDER = [
   "grok-app",
   "goose",
   "devin",
+  "droid",
 ] as const;
 
 const DISPLAY_NAMES: Record<AgentIdentityChoice, string> = {

@@ -45,6 +45,7 @@ import { workbuddyAiAgentDefinition } from "@prompthub/shared/constants/agent-de
 import { zedAgentDefinition } from "@prompthub/shared/constants/agent-definitions/zed";
 import { gooseAgentDefinition } from "@prompthub/shared/constants/agent-definitions/goose";
 import { devinAgentDefinition } from "@prompthub/shared/constants/agent-definitions/devin";
+import { droidAgentDefinition } from "@prompthub/shared/constants/agent-definitions/droid";
 
 export const AGENT_DEFINITIONS: AgentPlatformDefinition[] = [
   claudeAgentDefinition,
@@ -93,6 +94,7 @@ export const AGENT_DEFINITIONS: AgentPlatformDefinition[] = [
   zedAgentDefinition,
   gooseAgentDefinition,
   devinAgentDefinition,
+  droidAgentDefinition,
 ];
 
 const definitionsById = new Map<string, AgentPlatformDefinition>(

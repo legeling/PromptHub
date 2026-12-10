@@ -1134,3 +1134,190 @@ it("handles devin (Devin CLI) end-to-end across CLI agent, JSON mcp_config.json 
     ).toBe(false);
   });
 });
+
+it("handles droid (Factory Droid) end-to-end across CLI agent, JSON mcp.json MCP, AGENTS.md Rules, and Skills", async () => {
+  const root = makeTempRoot(roots);
+  await withTempHome(root, async (home) => {
+    const prefix = withDataDir(root);
+    const droidRoot = path.join(home, "custom-factory-root");
+    fs.mkdirSync(droidRoot, { recursive: true });
+
+    const droidSettingsPath = path.join(droidRoot, "settings.json");
+    const droidMcpPath = path.join(droidRoot, "mcp.json");
+    const droidRulePath = path.join(droidRoot, "AGENTS.md");
+    fs.writeFileSync(
+      droidSettingsPath,
+      '{"sessionDefaultSettings":{"model":"claude-sonnet-4-6"}}\n',
+      "utf8",
+    );
+    fs.writeFileSync(
+      droidMcpPath,
+      `${JSON.stringify(
+        {
+          workspaceProfile: "cli-factory",
+          mcpServers: {
+            existing_droid_http: {
+              type: "http",
+              url: "https://mcp.example.test/factory",
+            },
+          },
+        },
+        null,
+        2,
+      )}\n`,
+      "utf8",
+    );
+    fs.writeFileSync(droidRulePath, "# Initial Droid AGENTS.md\n", "utf8");
+
+    expect(
+      (
+        await execCli([
+          ...prefix,
+          "agent",
+          "configure",
+          "droid",
+          "--root",
+          droidRoot,
+        ])
+      ).exitCode,
+    ).toBe(0);
+
+    const agentGet = await execCli([...prefix, "agent", "get", "droid"]);
+    expect(agentGet.exitCode, agentGet.joinedStderr).toBe(0);
+    expect(agentGet.json.id).toBe("droid");
+    expect(agentGet.json.paths.root).toBe(droidRoot);
+    expect(agentGet.json.paths.mcp).toBe(droidMcpPath);
+    expect(agentGet.json.paths.rules).toBe(droidRulePath);
+    expect(agentGet.json.paths.skills).toBe(path.join(droidRoot, "skills"));
+
+    const configList = await execCli([
+      ...prefix,
+      "agent",
+      "config",
+      "list",
+      "droid",
+    ]);
+    expect(configList.exitCode, configList.joinedStderr).toBe(0);
+
+    const configRead = await execCli([
+      ...prefix,
+      "agent",
+      "config",
+      "read",
+      "droid",
+      "settings.json",
+    ]);
+    expect(configRead.exitCode, configRead.joinedStderr).toBe(0);
+    expect(configRead.json.content).toContain("claude-sonnet-4-6");
+
+    // 通用 CLI mcp import 准确识别 Droid HTTP 条目
+    const imported = await execCli([
+      ...prefix,
+      "mcp",
+      "import",
+      droidMcpPath,
+    ]);
+    expect(imported.exitCode, imported.joinedStderr).toBe(0);
+    const importedGet = await execCli([
+      ...prefix,
+      "mcp",
+      "get",
+      "existing_droid_http",
+    ]);
+    expect(importedGet.exitCode, importedGet.joinedStderr).toBe(0);
+    expect(importedGet.json.transport).toBe("streamable-http");
+
+    // mcp apply 到 Droid mcp.json 写入 type: "stdio" 并保留顶层字段与同级服务
+    expect(
+      (
+        await execCli([
+          ...prefix,
+          "mcp",
+          "create",
+          "--name",
+          "droid-cli-mcp",
+          "--command",
+          "node",
+        ])
+      ).exitCode,
+    ).toBe(0);
+    expect(
+      (
+        await execCli([
+          ...prefix,
+          "mcp",
+          "apply",
+          "--preset",
+          "droid",
+          "--servers",
+          "droid-cli-mcp",
+        ])
+      ).exitCode,
+    ).toBe(0);
+    const updatedMcp = JSON.parse(fs.readFileSync(droidMcpPath, "utf8")) as {
+      workspaceProfile: string;
+      mcpServers: Record<string, Record<string, unknown>>;
+    };
+    expect(updatedMcp.workspaceProfile).toBe("cli-factory");
+    expect(updatedMcp.mcpServers.existing_droid_http).toMatchObject({
+      type: "http",
+    });
+    expect(updatedMcp.mcpServers["droid-cli-mcp"]).toMatchObject({
+      type: "stdio",
+      command: "node",
+    });
+
+    // rules save 写入 droid-global (AGENTS.md)
+    const rulesSave = await execCli([
+      ...prefix,
+      "rules",
+      "save",
+      "droid-global",
+      "--content",
+      "# Updated Droid Rule via CLI\n",
+    ]);
+    expect(rulesSave.exitCode, rulesSave.joinedStderr).toBe(0);
+    expect(fs.readFileSync(droidRulePath, "utf8")).toBe(
+      "# Updated Droid Rule via CLI\n",
+    );
+
+    // Skills 分发与卸载
+    const skillSource = path.join(root, "droid-cli-skill");
+    fs.mkdirSync(skillSource, { recursive: true });
+    fs.writeFileSync(
+      path.join(skillSource, "SKILL.md"),
+      "---\nname: droid-cli-skill\ndescription: Droid CLI Skill\n---\n# Hi\n",
+      "utf8",
+    );
+    expect(
+      (await execCli([...prefix, "skill", "import", skillSource])).exitCode,
+    ).toBe(0);
+    const distributed = await execCli([
+      ...prefix,
+      "skill",
+      "distribute",
+      "droid-cli-skill",
+      "--platform",
+      "droid",
+    ]);
+    expect(distributed.exitCode, distributed.joinedStderr).toBe(0);
+    expect(
+      fs.existsSync(
+        path.join(droidRoot, "skills", "droid-cli-skill", "SKILL.md"),
+      ),
+    ).toBe(true);
+
+    const undistributed = await execCli([
+      ...prefix,
+      "skill",
+      "undistribute",
+      "droid-cli-skill",
+      "--platform",
+      "droid",
+    ]);
+    expect(undistributed.exitCode, undistributed.joinedStderr).toBe(0);
+    expect(
+      fs.existsSync(path.join(droidRoot, "skills", "droid-cli-skill")),
+    ).toBe(false);
+  });
+});

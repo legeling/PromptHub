@@ -41,6 +41,7 @@ const qoderPlatform = requirePlatform("qoder");
 const qoderCnPlatform = requirePlatform("qoder-cn");
 const goosePlatform = requirePlatform("goose");
 const devinPlatform = requirePlatform("devin");
+const droidPlatform = requirePlatform("droid");
 
 export const RULE_FILE_GROUPS = ["workspace", "assistant", "tooling"] as const;
 
@@ -94,6 +95,7 @@ export const RULE_PLATFORM_ORDER = [
   "qoder-cn",
   "goose",
   "devin",
+  "droid",
   "amp",
   "kilo",
 ] as const;
@@ -465,6 +467,18 @@ export const KNOWN_RULE_FILE_TEMPLATES = {
     name: "AGENTS.md",
     description:
       "Global Devin CLI rules loaded before every session from AGENTS.md (or existing non-symlink AGENT.md).",
+    group: "assistant",
+  },
+  "droid-global": {
+    id: "droid-global",
+    platformId: "droid",
+    platformName: droidPlatform.name,
+    platformIcon: droidPlatform.icon,
+    platformDescription:
+      "Global Factory Droid CLI instructions stored in ~/.factory/AGENTS.md (or $FACTORY_HOME_OVERRIDE/.factory/AGENTS.md).",
+    name: "AGENTS.md",
+    description:
+      "Global Factory Droid rules loaded from ~/.factory/AGENTS.md before project overrides.",
     group: "assistant",
   },
   "amp-global": {

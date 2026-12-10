@@ -25,6 +25,16 @@ import {
   toDevinMcpEntryObject,
 } from "./mcp-devin-json";
 import {
+  buildDroidMcpPreview,
+  isDroidMcpTarget,
+  listMcpServerNamesInDroidJson,
+  mergeDroidMcpJson,
+  readDroidMcpEntryObject,
+  redactDroidMcpJsonContent,
+  removeDroidMcpJsonServers,
+  toDroidMcpEntryObject,
+} from "./mcp-droid-json";
+import {
   buildDshMcpPreview,
   isDshMcpTarget,
   listMcpServerNamesInDshYaml,
@@ -171,6 +181,9 @@ export function listTargetMcpServerNames(
   if (isDevinMcpTarget(target)) {
     return listMcpServerNamesInDevinJson(existingContent);
   }
+  if (isDroidMcpTarget(target)) {
+    return listMcpServerNamesInDroidJson(existingContent);
+  }
   if (isTraeMcpTarget(target)) {
     return listMcpServerNamesInTraeJsonc(existingContent);
   }
@@ -213,6 +226,9 @@ export function getTargetMcpEntryObject(
   if (isDevinMcpTarget(target)) {
     return toDevinMcpEntryObject(server, false);
   }
+  if (isDroidMcpTarget(target)) {
+    return toDroidMcpEntryObject(server, false);
+  }
   if (isTraeMcpTarget(target)) {
     return toTraeMcpEntryObject(server, false);
   }
@@ -248,6 +264,9 @@ export function readYamlTargetMcpEntryObject(
   if (isDevinMcpTarget(target)) {
     return readDevinMcpEntryObject(content, serverName);
   }
+  if (isDroidMcpTarget(target)) {
+    return readDroidMcpEntryObject(content, serverName);
+  }
   if (isTraeMcpTarget(target)) {
     return readTraeMcpEntryObject(content, serverName);
   }
@@ -280,6 +299,9 @@ export function buildTargetMcpPreview(
   }
   if (isDevinMcpTarget(target)) {
     return buildDevinMcpPreview(servers);
+  }
+  if (isDroidMcpTarget(target)) {
+    return buildDroidMcpPreview(servers);
   }
   if (isTraeMcpTarget(target)) {
     return buildTraeMcpPreview(servers);
@@ -322,6 +344,13 @@ export function mergeTargetMcpContent(
   }
   if (isDevinMcpTarget(target)) {
     return mergeDevinMcpJson(
+      existingContent,
+      servers,
+      restoredExtraFieldsByServerName,
+    );
+  }
+  if (isDroidMcpTarget(target)) {
+    return mergeDroidMcpJson(
       existingContent,
       servers,
       restoredExtraFieldsByServerName,
@@ -387,6 +416,9 @@ export function removeTargetMcpServers(
   if (isDevinMcpTarget(target)) {
     return removeDevinMcpJsonServers(existingContent, serverNames);
   }
+  if (isDroidMcpTarget(target)) {
+    return removeDroidMcpJsonServers(existingContent, serverNames);
+  }
   if (isTraeMcpTarget(target)) {
     return removeTraeMcpJsoncServers(existingContent, serverNames);
   }
@@ -434,6 +466,9 @@ export function redactTargetMcpContent(
   }
   if (isDevinMcpTarget(target)) {
     return redactDevinMcpJsonContent(content);
+  }
+  if (isDroidMcpTarget(target)) {
+    return redactDroidMcpJsonContent(content);
   }
   if (isTraeMcpTarget(target)) {
     return redactTraeMcpJsoncContent(content);

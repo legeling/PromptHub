@@ -19,6 +19,7 @@ import {
   parseMcpJsonConfigContent,
 } from "@prompthub/shared/utils/mcp-config";
 import { isDevinMcpTarget, readAllDevinMcpEntries } from "./mcp-devin-json";
+import { isDroidMcpTarget, readAllDroidMcpEntries } from "./mcp-droid-json";
 import { isDshMcpTarget, readAllDshMcpEntries } from "./mcp-dsh-yaml";
 import { isGooseMcpTarget, readAllGooseMcpEntries } from "./mcp-goose-yaml";
 import { isHermesMcpTarget, readAllHermesMcpEntries } from "./mcp-hermes-yaml";
@@ -352,6 +353,7 @@ export function readMcpTargetServers(
     isHermesMcpTarget(target) ||
     isGooseMcpTarget(target) ||
     isDevinMcpTarget(target) ||
+    isDroidMcpTarget(target) ||
     isTraeMcpTarget(target) ||
     isZedMcpTarget(target)
   ) {
@@ -364,6 +366,8 @@ export function readMcpTargetServers(
       entries = readAllGooseMcpEntries(content);
     } else if (isDevinMcpTarget(target)) {
       entries = readAllDevinMcpEntries(content);
+    } else if (isDroidMcpTarget(target)) {
+      entries = readAllDroidMcpEntries(content);
     } else if (isZedMcpTarget(target)) {
       entries = readAllZedMcpEntries(content);
     } else {
