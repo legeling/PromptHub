@@ -680,4 +680,279 @@ describe("Wave 4 Factory Droid independent built-in platform", () => {
       expect(fs.existsSync(protectedFile)).toBe(true);
     }
   });
+
+  it("handles Factory boolean oauth: false across mcp import, getTargetStatus, in-place update, and pause/resume without breaking sibling servers", () => {
+    const sandbox = createTempDir("droid-oauth-bool-");
+    const dataDir = path.join(sandbox, "data");
+    const droidRoot = path.join(sandbox, "factory-home");
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.mkdirSync(droidRoot, { recursive: true });
+    configureRuntimePaths({ userDataPath: dataDir });
+    const dbPath = getDatabasePath();
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    const masterKeyStore = createInMemoryMasterKeyStore();
+    let database = initDatabase(dbPath);
+    let service = new CoreMcpLibraryService({ database, masterKeyStore });
+
+    const configPath = path.join(droidRoot, "mcp.json");
+    fs.writeFileSync(
+      configPath,
+      `${JSON.stringify(
+        {
+          mcpServers: {
+            no_oauth_http: {
+              type: "http",
+              url: "https://no-oauth.example.test/mcp",
+              oauth: false,
+            },
+            sibling_stdio: {
+              type: "stdio",
+              command: "npx",
+              args: ["-y", "@acme/sibling-mcp"],
+            },
+          },
+        },
+        null,
+        2,
+      )}\n`,
+      "utf8",
+    );
+
+    // 1. 通用 mcp import 与定向 readMcpTargetServers 均返回全部 2 个服务
+    const genericImported = readMcpImportServers(configPath, Date.now());
+    expect(genericImported.map((item) => item.name).sort()).toEqual([
+      "no_oauth_http",
+      "sibling_stdio",
+    ]);
+    const targetedImported = readMcpTargetServers(
+      configPath,
+      "droid",
+      Date.now(),
+    );
+    expect(targetedImported.map((item) => item.name).sort()).toEqual([
+      "no_oauth_http",
+      "sibling_stdio",
+    ]);
+
+    // 2. getTargetStatus 不报错且完整返回 2 个服务
+    const statuses = service.getTargetStatus([
+      {
+        id: "droid",
+        target: "droid",
+        scope: "global",
+        label: "Droid",
+        path: configPath,
+        platformId: "droid",
+      },
+    ]);
+    expect(statuses).toHaveLength(1);
+    expect(statuses[0]?.error).toBeUndefined();
+    expect(statuses[0]?.exists).toBe(true);
+    expect([...(statuses[0]?.serverNames ?? [])].sort()).toEqual([
+      "no_oauth_http",
+      "sibling_stdio",
+    ]);
+    expect(statuses[0]?.servers).toHaveLength(2);
+
+    // 3. 通过 importFromFile 入库后原地更新，保留 oauth: false 且 sync-check 为 synced
+    const importResult = service.importFromFile(configPath);
+    expect(importResult.imported.map((item) => item.name).sort()).toEqual([
+      "no_oauth_http",
+      "sibling_stdio",
+    ]);
+    const noOAuthServer = importResult.imported.find(
+      (item) => item.name === "no_oauth_http",
+    );
+    expect(noOAuthServer).toBeDefined();
+    expect(noOAuthServer?.oauth).toBeUndefined();
+
+    service.updateServer(noOAuthServer!.id, {
+      headers: { "X-Custom-Trace": "trace-123" },
+    });
+    service.apply({
+      target: "droid",
+      scope: "global",
+      path: configPath,
+      serverIds: [noOAuthServer!.id],
+      force: true,
+    });
+    const afterUpdate = JSON.parse(fs.readFileSync(configPath, "utf8")) as {
+      mcpServers: Record<string, Record<string, unknown>>;
+    };
+    expect(afterUpdate.mcpServers.no_oauth_http).toMatchObject({
+      type: "http",
+      url: "https://no-oauth.example.test/mcp",
+      headers: { "X-Custom-Trace": "trace-123" },
+      oauth: false,
+    });
+    expect(afterUpdate.mcpServers.sibling_stdio).toEqual({
+      type: "stdio",
+      command: "npx",
+      args: ["-y", "@acme/sibling-mcp"],
+    });
+    expect(service.checkServerTargetSync(noOAuthServer!.id)[0]?.status).toBe(
+      "synced",
+    );
+
+    // 4. pause -> 重开数据库 -> resume 无损保留 oauth: false 且 sync-check 仍为 synced
+    expect(
+      service.setServerPaused(noOAuthServer!.id, true).affectedTargets[0]
+        ?.action,
+    ).toBe("withdrawn");
+    closeDatabase();
+    database = initDatabase(dbPath);
+    service = new CoreMcpLibraryService({ database, masterKeyStore });
+    expect(
+      service.setServerPaused(noOAuthServer!.id, false).affectedTargets[0]
+        ?.action,
+    ).toBe("restored");
+    const afterResume = JSON.parse(fs.readFileSync(configPath, "utf8")) as {
+      mcpServers: Record<string, Record<string, unknown>>;
+    };
+    expect(afterResume.mcpServers.no_oauth_http).toMatchObject({
+      type: "http",
+      url: "https://no-oauth.example.test/mcp",
+      headers: { "X-Custom-Trace": "trace-123" },
+      oauth: false,
+    });
+    expect(service.checkServerTargetSync(noOAuthServer!.id)[0]?.status).toBe(
+      "synced",
+    );
+  });
+
+  it("writes and syncs managed enabledTools, disabledTools, toolTimeoutSec, and oauth object to empty Droid targets while redacting clientSecret", () => {
+    const sandbox = createTempDir("droid-native-options-");
+    const dataDir = path.join(sandbox, "data");
+    const sourceDir = path.join(sandbox, "source-factory");
+    const emptyTargetDir = path.join(sandbox, "empty-factory");
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.mkdirSync(sourceDir, { recursive: true });
+    fs.mkdirSync(emptyTargetDir, { recursive: true });
+    configureRuntimePaths({ userDataPath: dataDir });
+    const dbPath = getDatabasePath();
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    const masterKeyStore = createInMemoryMasterKeyStore();
+    const database = initDatabase(dbPath);
+    const service = new CoreMcpLibraryService({ database, masterKeyStore });
+
+    const sourceConfigPath = path.join(sourceDir, "mcp.json");
+    fs.writeFileSync(
+      sourceConfigPath,
+      `${JSON.stringify(
+        {
+          mcpServers: {
+            factory_oauth_http: {
+              type: "http",
+              url: "https://api.example.test/mcp",
+              headers: {
+                Authorization: "Bearer factory-header-secret-777",
+              },
+              enabledTools: ["search_docs", "read_issue"],
+              disabledTools: ["delete_issue"],
+              toolTimeoutSec: 45,
+              oauth: {
+                clientId: "factory-client-id-001",
+                clientSecret: "FACTORY_OAUTH_SECRET_999",
+              },
+            },
+          },
+        },
+        null,
+        2,
+      )}\n`,
+      "utf8",
+    );
+
+    const imported = service.importFromFile(sourceConfigPath);
+    expect(imported.imported).toHaveLength(1);
+    const server = imported.imported[0]!;
+    expect(server.enabledTools).toEqual(["search_docs", "read_issue"]);
+    expect(server.disabledTools).toEqual(["delete_issue"]);
+    expect(server.toolTimeoutSec).toBe(45);
+    expect(server.oauth).toEqual({
+      clientId: "factory-client-id-001",
+      clientSecret: "FACTORY_OAUTH_SECRET_999",
+    });
+
+    // SQLite mcp_servers 与脱敏 IPC/transport 输出零 clientSecret 明文
+    expect(JSON.stringify(service.readForTransport())).not.toContain(
+      "FACTORY_OAUTH_SECRET_999",
+    );
+    const serverRows = database.prepare("SELECT * FROM mcp_servers").all();
+    expect(JSON.stringify(serverRows)).not.toContain(
+      "FACTORY_OAUTH_SECRET_999",
+    );
+    expect(JSON.stringify(serverRows)).not.toContain(
+      "factory-header-secret-777",
+    );
+
+    // 脱敏预览保留 enabledTools/disabledTools/toolTimeoutSec/clientId，但绝不泄露 clientSecret 明文
+    const preview = buildDroidMcpPreview([server]);
+    expect(preview).not.toContain("FACTORY_OAUTH_SECRET_999");
+    expect(preview).not.toContain("factory-header-secret-777");
+    const parsedPreview = JSON.parse(preview) as {
+      mcpServers: Record<string, Record<string, unknown>>;
+    };
+    expect(parsedPreview.mcpServers.factory_oauth_http).toEqual({
+      type: "http",
+      url: "https://api.example.test/mcp",
+      headers: {
+        Authorization: "[REDACTED]",
+      },
+      enabledTools: ["search_docs", "read_issue"],
+      disabledTools: ["delete_issue"],
+      toolTimeoutSec: 45,
+      oauth: {
+        clientId: "factory-client-id-001",
+        clientSecret: "[REDACTED]",
+      },
+    });
+
+    // 部署到空目标 mcp.json：完整写出全部受管字段、回执脱敏、sync-check 为 synced
+    const emptyTargetPath = path.join(emptyTargetDir, "mcp.json");
+    const applyReceipt = service.apply({
+      target: "droid",
+      scope: "global",
+      path: emptyTargetPath,
+      serverIds: [server.id],
+    });
+    expect(applyReceipt.content).not.toContain("FACTORY_OAUTH_SECRET_999");
+    expect(applyReceipt.content).not.toContain("factory-header-secret-777");
+    expect(applyReceipt.content).toContain("factory-client-id-001");
+
+    const writtenDisk = JSON.parse(
+      fs.readFileSync(emptyTargetPath, "utf8"),
+    ) as {
+      mcpServers: Record<string, Record<string, unknown>>;
+    };
+    expect(writtenDisk.mcpServers.factory_oauth_http).toEqual({
+      type: "http",
+      url: "https://api.example.test/mcp",
+      headers: {
+        Authorization: "Bearer factory-header-secret-777",
+      },
+      enabledTools: ["search_docs", "read_issue"],
+      disabledTools: ["delete_issue"],
+      toolTimeoutSec: 45,
+      oauth: {
+        clientId: "factory-client-id-001",
+        clientSecret: "FACTORY_OAUTH_SECRET_999",
+      },
+    });
+    expect(service.checkServerTargetSync(server.id)[0]?.status).toBe("synced");
+
+    // 外部篡改受管 enabledTools / oauth.clientId 时 sync-check 准确识别 external-modified
+    writtenDisk.mcpServers.factory_oauth_http.disabledTools = [
+      "delete_issue",
+      "drop_table",
+    ];
+    fs.writeFileSync(
+      emptyTargetPath,
+      `${JSON.stringify(writtenDisk, null, 2)}\n`,
+      "utf8",
+    );
+    expect(service.checkServerTargetSync(server.id)[0]?.status).toBe(
+      "external-modified",
+    );
+  });
 });

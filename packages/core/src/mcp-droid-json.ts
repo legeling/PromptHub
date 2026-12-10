@@ -13,7 +13,7 @@ import {
 } from "./mcp-trae-redact";
 
 const DROID_MCP_ROOT_KEY = "mcpServers";
-const DROID_OWNED_TRANSPORT_KEYS = [
+const DROID_OWNED_SIMPLE_KEYS = [
   "type",
   "transport",
   "url",
@@ -21,9 +21,16 @@ const DROID_OWNED_TRANSPORT_KEYS = [
   "command",
   "args",
   "env",
+  "enabledTools",
+  "disabledTools",
+  "toolTimeoutSec",
 ] as const;
-const DROID_OWNED_TRANSPORT_KEY_SET: ReadonlySet<string> = new Set(
-  DROID_OWNED_TRANSPORT_KEYS,
+const DROID_OWNED_SIMPLE_KEY_SET: ReadonlySet<string> = new Set(
+  DROID_OWNED_SIMPLE_KEYS,
+);
+const DROID_MANAGED_OAUTH_KEYS = ["clientId", "clientSecret"] as const;
+const DROID_MANAGED_OAUTH_KEY_SET: ReadonlySet<string> = new Set(
+  DROID_MANAGED_OAUTH_KEYS,
 );
 
 /**
@@ -122,14 +129,107 @@ function buildDroidStringMap(
 }
 
 /**
+ * 构建 Factory Droid 受管 `oauth` 对象；脱敏模式下仅放行 `isStrictMcpEnvReference` 纯引用，
+ * 其余 `clientSecret` 明文与混拼字面量一律打码为 `[REDACTED]`。
+ *
+ * @param oauth - 标准化 MCP OAuth 对象
+ * @param redactValues - 是否开启脱敏
+ * @returns 规范化后的 `oauth` 对象或 `undefined`
+ * @throws {never} 本函数不主动抛出异常
+ */
+function buildDroidOAuthObject(
+  oauth: McpServerConfig["oauth"],
+  redactValues: boolean,
+): Record<string, string> | undefined {
+  if (!oauth) {
+    return undefined;
+  }
+  const output: Record<string, string> = {};
+  if (oauth.clientId !== undefined) {
+    output.clientId = oauth.clientId;
+  }
+  if (oauth.clientSecret !== undefined) {
+    if (redactValues && !isStrictMcpEnvReference(oauth.clientSecret)) {
+      output.clientSecret = MCP_REDACTED_VALUE;
+    } else {
+      output.clientSecret = oauth.clientSecret;
+    }
+  }
+  return output;
+}
+
+/**
+ * 从磁盘条目的 `oauth` 字段提取受管标准键（`clientId`/`clientSecret` 或空对象 `{}`）；
+ * 布尔开关（如 Factory 原生 `oauth: false`）及纯非规范用户对象（如 `{ client_id, client_secret }`）返回 `undefined`。
+ *
+ * @param value - 磁盘条目中的原始 `oauth` 值
+ * @returns 受管 OAuth 投影或 `undefined`
+ * @throws {never} 本函数不主动抛出异常
+ */
+function projectDroidManagedOAuth(
+  value: unknown,
+): Record<string, string> | undefined {
+  if (!isPlainObject(value)) {
+    return undefined;
+  }
+  const projected: Record<string, string> = {};
+  let hasManagedKey = false;
+  for (const key of DROID_MANAGED_OAUTH_KEYS) {
+    const field = value[key];
+    if (typeof field === "string") {
+      projected[key] = field;
+      hasManagedKey = true;
+    }
+  }
+  if (hasManagedKey) {
+    return projected;
+  }
+  if (Object.keys(value).length === 0) {
+    return {};
+  }
+  return undefined;
+}
+
+/**
+ * 从磁盘条目的 `oauth` 字段提取非受管扩展部分：
+ * - 布尔开关（如 `oauth: false`）完整保留原值；
+ * - 对象映射保留除 `clientId`/`clientSecret` 之外的用户扩展键（如 `client_id`/`client_secret`/`scope`）。
+ *
+ * @param value - 磁盘条目中的原始 `oauth` 值
+ * @returns 非受管扩展值或 `undefined`
+ * @throws {never} 本函数不主动抛出异常
+ */
+function extractDroidExtraOAuth(value: unknown): unknown {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (!isPlainObject(value)) {
+    return structuredClone(value);
+  }
+  const extras: Record<string, unknown> = {};
+  let count = 0;
+  for (const [key, entryValue] of Object.entries(value)) {
+    if (DROID_MANAGED_OAUTH_KEY_SET.has(key)) {
+      continue;
+    }
+    extras[key] = structuredClone(entryValue);
+    count += 1;
+  }
+  if (count === 0) {
+    return undefined;
+  }
+  return extras;
+}
+
+/**
  * 将标准化 `McpServerConfig` 映射为 Factory Droid `mcp.json` 原生条目形状
  * （对齐 `docs.factory.ai/cli/configuration/mcp` 与 Claude `fmtClaude` 规范）：
- * - `stdio`：`{ type: "stdio", command, args, env? }`；
- * - `streamable-http`：`{ type: "http", url, headers? }`；
- * - `sse`：`{ type: "sse", url, headers? }`。
+ * - `stdio`：`{ type: "stdio", command, args, env?, enabledTools?, disabledTools?, toolTimeoutSec?, oauth? }`；
+ * - `streamable-http`：`{ type: "http", url, headers?, enabledTools?, disabledTools?, toolTimeoutSec?, oauth? }`；
+ * - `sse`：`{ type: "sse", url, headers?, enabledTools?, disabledTools?, toolTimeoutSec?, oauth? }`。
  *
  * @param server - 标准化 MCP 服务配置
- * @param redactValues - 是否对明文凭据、混拼字面量、URL 凭据与敏感 args 脱敏
+ * @param redactValues - 是否对明文凭据、混拼字面量、URL 凭据、敏感 args 与 `oauth.clientSecret` 脱敏
  * @returns Droid `mcpServers` 条目对象
  * @throws {McpConfigError} 当服务名为空时抛出 `INVALID_SERVER`
  */
@@ -157,28 +257,41 @@ export function toDroidMcpEntryObject(
     if (Object.keys(envMap).length > 0) {
       entry.env = envMap;
     }
-    return entry;
-  }
-
-  if (server.transport === "sse") {
-    entry.type = "sse";
   } else {
-    entry.type = "http";
-  }
-  if (server.url) {
-    if (redactValues) {
-      entry.url = redactSensitiveTraeUrl(server.url);
+    if (server.transport === "sse") {
+      entry.type = "sse";
     } else {
-      entry.url = server.url;
+      entry.type = "http";
+    }
+    if (server.url) {
+      if (redactValues) {
+        entry.url = redactSensitiveTraeUrl(server.url);
+      } else {
+        entry.url = server.url;
+      }
+    }
+    const headersMap = buildDroidStringMap(
+      server.headers,
+      server.headerRefs,
+      redactValues,
+    );
+    if (Object.keys(headersMap).length > 0) {
+      entry.headers = headersMap;
     }
   }
-  const headersMap = buildDroidStringMap(
-    server.headers,
-    server.headerRefs,
-    redactValues,
-  );
-  if (Object.keys(headersMap).length > 0) {
-    entry.headers = headersMap;
+
+  if (server.enabledTools !== undefined) {
+    entry.enabledTools = [...server.enabledTools];
+  }
+  if (server.disabledTools !== undefined) {
+    entry.disabledTools = [...server.disabledTools];
+  }
+  if (server.toolTimeoutSec !== undefined) {
+    entry.toolTimeoutSec = server.toolTimeoutSec;
+  }
+  const oauthObject = buildDroidOAuthObject(server.oauth, redactValues);
+  if (oauthObject !== undefined) {
+    entry.oauth = oauthObject;
   }
   return entry;
 }
@@ -227,6 +340,16 @@ export function readAllDroidMcpEntries(
       continue;
     }
     const normalized: Record<string, unknown> = { ...value };
+    if (typeof normalized.oauth === "boolean") {
+      delete normalized.oauth;
+    } else if (
+      isPlainObject(normalized.oauth) &&
+      Object.keys(normalized.oauth).length > 0 &&
+      !Object.prototype.hasOwnProperty.call(normalized.oauth, "clientId") &&
+      !Object.prototype.hasOwnProperty.call(normalized.oauth, "clientSecret")
+    ) {
+      delete normalized.oauth;
+    }
     if (typeof value.url === "string" && value.url.trim().length > 0) {
       delete normalized.command;
       delete normalized.args;
@@ -242,13 +365,13 @@ export function readAllDroidMcpEntries(
 }
 
 /**
- * 读取 Factory Droid `mcp.json` 中指定服务的受管传输字段投影，供同步基线摘要比对；
- * 仅提取受管传输键（不含 `disabled`/`timeout`/`oauth` 等非传输用户扩展键），
- * 与 `toDroidMcpEntryObject` 保持字段对称。
+ * 读取 Factory Droid `mcp.json` 中指定服务的受管字段投影，供同步基线摘要比对；
+ * 仅提取受管传输与原生选项键（`enabledTools`/`disabledTools`/`toolTimeoutSec` 及受管 `oauth`），
+ * 忽略 `disabled`/`timeout`/`oauth: false` 等非受管用户扩展键，与 `toDroidMcpEntryObject` 保持字段对称。
  *
  * @param content - `mcp.json` 文本
  * @param serverName - 服务名
- * @returns 受管传输字段投影对象或 `null`
+ * @returns 受管字段投影对象或 `null`
  * @throws {McpConfigError} 当 JSON 语法损坏或 `mcpServers` 非对象映射时抛出异常
  */
 export function readDroidMcpEntryObject(
@@ -265,22 +388,26 @@ export function readDroidMcpEntryObject(
     return null;
   }
   const projected: Record<string, unknown> = {};
-  for (const key of DROID_OWNED_TRANSPORT_KEYS) {
+  for (const key of DROID_OWNED_SIMPLE_KEYS) {
     if (Object.prototype.hasOwnProperty.call(entry, key)) {
       projected[key] = structuredClone(entry[key]);
     }
+  }
+  const managedOAuth = projectDroidManagedOAuth(entry.oauth);
+  if (managedOAuth !== undefined) {
+    projected.oauth = managedOAuth;
   }
   return projected;
 }
 
 /**
- * 提取 Factory Droid `mcp.json` 中指定条目上除受管传输键之外的全部非传输用户扩展字段
- * （如 `disabled`、`timeout`、`oauth`、`description` 等），
+ * 提取 Factory Droid `mcp.json` 中指定条目上除受管字段之外的全部非受管用户扩展字段
+ * （如 `disabled`、`timeout`、`oauth: false`、非规范 `oauth` 键、`description` 等），
  * 供暂停撤回时写入本地加密凭据库 `mcp_secrets`，并在恢复时无损合回。
  *
  * @param content - `mcp.json` 文本
  * @param serverName - 服务名
- * @returns 非传输扩展字段深拷贝映射；无扩展字段或条目不存在时返回 `null`
+ * @returns 非受管扩展字段深拷贝映射；无扩展字段或条目不存在时返回 `null`
  * @throws {McpConfigError} 当 JSON 语法损坏或 `mcpServers` 非对象映射时抛出异常
  */
 export function readDroidMcpEntryExtraFields(
@@ -299,7 +426,15 @@ export function readDroidMcpEntryExtraFields(
   const extras: Record<string, unknown> = {};
   let count = 0;
   for (const [key, value] of Object.entries(entry)) {
-    if (DROID_OWNED_TRANSPORT_KEY_SET.has(key)) {
+    if (DROID_OWNED_SIMPLE_KEY_SET.has(key)) {
+      continue;
+    }
+    if (key === "oauth") {
+      const extraOAuth = extractDroidExtraOAuth(value);
+      if (extraOAuth !== undefined) {
+        extras.oauth = extraOAuth;
+        count += 1;
+      }
       continue;
     }
     extras[key] = structuredClone(value);
@@ -351,16 +486,40 @@ export function mergeDroidMcpJson(
         );
       }
       for (const [key, value] of Object.entries(existingRaw)) {
-        if (!DROID_OWNED_TRANSPORT_KEY_SET.has(key)) {
-          nextEntry[key] = structuredClone(value);
+        if (DROID_OWNED_SIMPLE_KEY_SET.has(key)) {
+          continue;
         }
+        if (key === "oauth") {
+          const extraOAuth = extractDroidExtraOAuth(value);
+          if (extraOAuth !== undefined) {
+            nextEntry.oauth = extraOAuth;
+          }
+          continue;
+        }
+        nextEntry[key] = structuredClone(value);
       }
     }
 
     const restoredExtras = restoredExtraFieldsByServerName?.get(server.name);
     if (restoredExtras) {
       for (const [extraKey, extraValue] of Object.entries(restoredExtras)) {
-        if (DROID_OWNED_TRANSPORT_KEY_SET.has(extraKey)) {
+        if (DROID_OWNED_SIMPLE_KEY_SET.has(extraKey)) {
+          continue;
+        }
+        if (extraKey === "oauth") {
+          if (!Object.prototype.hasOwnProperty.call(nextEntry, "oauth")) {
+            nextEntry.oauth = structuredClone(extraValue);
+          } else if (isPlainObject(nextEntry.oauth) && isPlainObject(extraValue)) {
+            const currentOAuth = nextEntry.oauth;
+            for (const [oauthKey, oauthValue] of Object.entries(extraValue)) {
+              if (
+                !DROID_MANAGED_OAUTH_KEY_SET.has(oauthKey) &&
+                !Object.prototype.hasOwnProperty.call(currentOAuth, oauthKey)
+              ) {
+                currentOAuth[oauthKey] = structuredClone(oauthValue);
+              }
+            }
+          }
           continue;
         }
         if (!Object.prototype.hasOwnProperty.call(nextEntry, extraKey)) {
@@ -370,6 +529,17 @@ export function mergeDroidMcpJson(
     }
 
     for (const [key, value] of Object.entries(desired)) {
+      if (key === "oauth" && isPlainObject(value)) {
+        if (isPlainObject(nextEntry.oauth)) {
+          nextEntry.oauth = {
+            ...nextEntry.oauth,
+            ...structuredClone(value),
+          };
+        } else {
+          nextEntry.oauth = structuredClone(value);
+        }
+        continue;
+      }
       nextEntry[key] = value;
     }
     targetServers[server.name] = nextEntry;

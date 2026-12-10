@@ -91,23 +91,31 @@ function importServerEntry(
   const envRecord = record.env ?? record.environment;
   const headersRecord = record.headers ?? record.http_headers;
 
+  const nativeOptionsInput: Record<string, unknown> = {
+    ...record,
+  };
+  // Factory Droid 等目标支持 `oauth: false` 布尔开关，避免直接喂给仅接受对象映射的 normalizeMcpNativeOptions 拖垮整份配置读取。
+  if (typeof nativeOptionsInput.oauth === "boolean") {
+    delete nativeOptionsInput.oauth;
+  }
+  // Copilot's native tool selection maps to the canonical allowlist.
+  if (record.tools !== undefined) {
+    nativeOptionsInput.enabledTools = record.tools;
+  }
+  if (target === "codex") {
+    nativeOptionsInput.bearerTokenEnvVar = record.bearer_token_env_var;
+    nativeOptionsInput.enabledTools = record.enabled_tools;
+    nativeOptionsInput.disabledTools = record.disabled_tools;
+    nativeOptionsInput.httpHeadersHelper = record.http_headers_helper;
+    nativeOptionsInput.startupTimeoutSec = record.startup_timeout_sec;
+    nativeOptionsInput.toolTimeoutSec = record.tool_timeout_sec;
+    nativeOptionsInput.envVars = record.env_vars;
+  }
+
   return normalizeMcpServerDraft(
     {
       name,
-      ...normalizeMcpNativeOptions({
-        ...record,
-        // Copilot's native tool selection maps to the canonical allowlist.
-        ...(record.tools !== undefined && { enabledTools: record.tools }),
-        ...(target === "codex" && {
-          bearerTokenEnvVar: record.bearer_token_env_var,
-          enabledTools: record.enabled_tools,
-          disabledTools: record.disabled_tools,
-          httpHeadersHelper: record.http_headers_helper,
-          startupTimeoutSec: record.startup_timeout_sec,
-          toolTimeoutSec: record.tool_timeout_sec,
-          envVars: record.env_vars,
-        }),
-      }),
+      ...normalizeMcpNativeOptions(nativeOptionsInput),
       displayName: name,
       description:
         typeof record.description === "string" ? record.description : undefined,
