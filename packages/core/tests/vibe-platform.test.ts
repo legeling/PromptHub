@@ -210,6 +210,70 @@ describe("Wave 5 Mistral Vibe independent built-in platform", () => {
     ).toBe("D:\\vibe-home\\AGENTS.md");
   });
 
+  it("preserves literal $&/$1 characters during tilde and Windows env expansion and rejects Windows drive-relative \\path", () => {
+    const vibe = getPlatformById("vibe");
+    expect(vibe).toBeDefined();
+
+    // 1. POSIX HOME 含 $& / $1 时，展开 ~/runtime 必须原样保留字面量，不得将 $& 解析为 ~
+    expect(
+      resolveVibeHomeDirWithGuard({
+        targetPlatform: "darwin",
+        environment: { VIBE_HOME: "~/runtime" },
+        homeDir: "/tmp/user$&-$1",
+        isNonDirectoryPath: () => false,
+      }),
+    ).toBe("/tmp/user$&-$1/runtime");
+
+    // 2. Windows USERPROFILE / LOCALAPPDATA / APPDATA 含 $& 时同样原样保留
+    expect(
+      resolveVibeHomeDirWithGuard({
+        targetPlatform: "win32",
+        environment: {
+          VIBE_HOME: "%LOCALAPPDATA%\\vibe-runtime",
+          LOCALAPPDATA: "C:\\Users\\a$&b\\AppData\\Local",
+        },
+        homeDir: "C:\\Users\\a$&b",
+        isNonDirectoryPath: () => false,
+      }),
+    ).toBe("C:\\Users\\a$&b\\AppData\\Local\\vibe-runtime");
+    expect(
+      resolveVibeHomeDirWithGuard({
+        targetPlatform: "win32",
+        environment: { VIBE_HOME: "~\\runtime" },
+        homeDir: "C:\\Users\\a$&b",
+        isNonDirectoryPath: () => false,
+      }),
+    ).toBe("C:\\Users\\a$&b\\runtime");
+
+    // 3. Windows 拒绝无盘符驱动器相对路径（如 \currentdrive 或 /foo），允许带盘符绝对路径与 UNC 路径
+    for (const driveRelative of ["\\currentdrive", "/unix-style", "C:no-slash"]) {
+      expect(
+        getDefaultPlatformRootDir(
+          vibe!,
+          "win32",
+          { VIBE_HOME: driveRelative },
+          "C:\\Users\\demo",
+        ),
+      ).toBe("C:\\Users\\demo\\.vibe");
+      expect(
+        isPlatformRootConfigured(vibe!, "C:\\Users\\demo\\.vibe", {
+          environment: { VIBE_HOME: driveRelative },
+          homeDir: "C:\\Users\\demo",
+          targetPlatform: "win32",
+        }),
+      ).toBe(false);
+    }
+
+    expect(
+      resolveVibeHomeDirWithGuard({
+        targetPlatform: "win32",
+        environment: { VIBE_HOME: "\\\\fileserver\\share\\vibe" },
+        homeDir: "C:\\Users\\demo",
+        isNonDirectoryPath: () => false,
+      }),
+    ).toBe("\\\\fileserver\\share\\vibe");
+  });
+
   it("keeps vibe honestly excluded from MCP presets/targets and blocks mcpRelativePath overrides", async () => {
     const vibe = getPlatformById("vibe");
     expect(vibe).toBeDefined();

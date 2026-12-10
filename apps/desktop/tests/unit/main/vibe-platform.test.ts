@@ -397,5 +397,47 @@ describe("Wave 5 Desktop vibe (Mistral Vibe) anti-false-positive detection", () 
       });
       expect(symlinkCliState.vibe?.installState).toBe("cli-only");
     }
+
+    // 7. 路径段边界区分：放行含 avibe 子串的普通词目录（如 lavibelle/bin/vibe），拦截 avibe-cli / @avibe 边界段
+    const neutralWordDir = path.join(sandbox, "lavibelle", "bin");
+    const avibeDashedDir = path.join(sandbox, "avibe-cli", "bin");
+    const avibeScopedDir = path.join(sandbox, "@avibe", "cli", "bin");
+    await fs.mkdir(neutralWordDir, { recursive: true });
+    await fs.mkdir(avibeDashedDir, { recursive: true });
+    await fs.mkdir(avibeScopedDir, { recursive: true });
+
+    const lavibelleVibe = path.join(neutralWordDir, "vibe");
+    const avibeDashedVibe = path.join(avibeDashedDir, "vibe");
+    const avibeScopedVibe = path.join(avibeScopedDir, "vibe");
+    await fs.writeFile(lavibelleVibe, "#!/bin/sh\necho mistral-vibe\n", "utf8");
+    await fs.writeFile(avibeDashedVibe, "#!/bin/sh\necho avibe\n", "utf8");
+    await fs.writeFile(avibeScopedVibe, "#!/bin/sh\necho avibe\n", "utf8");
+    await fs.chmod(lavibelleVibe, 0o755);
+    await fs.chmod(avibeDashedVibe, 0o755);
+    await fs.chmod(avibeScopedVibe, 0o755);
+
+    const lavibelleState = await detectInstalledPlatformStates({
+      targetPlatform: "linux",
+      resolveExecutable: async (candidate) => {
+        if (candidate === "vibe") {
+          return lavibelleVibe;
+        }
+        return null;
+      },
+    });
+    expect(lavibelleState.vibe?.installState).toBe("cli-only");
+
+    for (const blockedAvibe of [avibeDashedVibe, avibeScopedVibe]) {
+      const blockedState = await detectInstalledPlatformStates({
+        targetPlatform: "linux",
+        resolveExecutable: async (candidate) => {
+          if (candidate === "vibe") {
+            return blockedAvibe;
+          }
+          return null;
+        },
+      });
+      expect(blockedState.vibe?.installState).toBe("not-installed");
+    }
   });
 });

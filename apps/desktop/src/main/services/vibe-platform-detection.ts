@@ -22,6 +22,7 @@ const VIBE_MAC_BUNDLE_IDS: ReadonlySet<string> = new Set([
 ]);
 const MAC_INFO_PLIST_RELATIVE = path.join("Contents", "Info.plist");
 const POSIX_EXECUTABLE_MODE_MASK = 0o111;
+const AVIBE_SEGMENT_BOUNDARY_PATTERN = /(?:^|[^a-z0-9])avibe(?:$|[^a-z0-9])/;
 
 /** Mistral Vibe 探测所需的目录与文件检查依赖。 */
 export interface VibeDetectInspectOptions {
@@ -59,11 +60,12 @@ function isNotFoundError(error: unknown): boolean {
 
 /**
  * 判断候选 `vibe` 可执行文件路径或其符号链接目标是否属于同名工具 `avibe`
- *（对齐 Magpie `vibeNotAvibe` 实证：位于 `avibe` 路径下的 `vibe` 命令并非 Mistral Vibe）。
+ *（对齐 Magpie `vibeNotAvibe` 实证，按路径段词边界匹配 `avibe`、`avibe-*`、`@avibe` 等形态，
+ * 避免裸子串误杀 `lavibelle/bin/vibe` 等无关目录名）。
  *
  * @param candidatePath - 原始可执行文件路径
  * @param resolvedRealPath - 可选的符号链接真实目标路径
- * @returns 命中 `avibe` 路径特征时返回 `true`
+ * @returns 命中 `avibe` 路径段边界特征时返回 `true`
  * @throws {never} 本函数不主动抛出异常
  */
 export function isAvibeBinaryPath(
@@ -75,9 +77,14 @@ export function isAvibeBinaryPath(
     candidates.push(resolvedRealPath);
   }
   for (const candidate of candidates) {
-    const slashLower = candidate.replace(/\\/g, "/").toLowerCase();
-    if (slashLower.includes("avibe")) {
-      return true;
+    const segments = candidate.replace(/\\/g, "/").toLowerCase().split("/");
+    for (const segment of segments) {
+      if (
+        segment.length > 0 &&
+        AVIBE_SEGMENT_BOUNDARY_PATTERN.test(segment)
+      ) {
+        return true;
+      }
     }
   }
   return false;
@@ -114,7 +121,7 @@ function expandLaunchPath(
   homeDir: string,
   activePlatform: NodeJS.Platform,
 ): string {
-  const expandedHome = template.replace(/^~(?=$|[\\/])/, homeDir);
+  const expandedHome = template.replace(/^~(?=$|[\\/])/, () => homeDir);
   if (activePlatform !== "win32") {
     return expandedHome;
   }
@@ -124,9 +131,9 @@ function expandLaunchPath(
     process.env.LOCALAPPDATA?.trim() ||
     path.win32.join(homeDir, "AppData", "Local");
   return expandedHome
-    .replace(/%USERPROFILE%/gi, homeDir)
-    .replace(/%APPDATA%/gi, appData)
-    .replace(/%LOCALAPPDATA%/gi, localAppData);
+    .replace(/%USERPROFILE%/gi, () => homeDir)
+    .replace(/%APPDATA%/gi, () => appData)
+    .replace(/%LOCALAPPDATA%/gi, () => localAppData);
 }
 
 /**

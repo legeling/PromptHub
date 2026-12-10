@@ -9,6 +9,8 @@ const VIBE_HOME_ENV_VARIABLE = "VIBE_HOME";
 const VIBE_FOLDER_NAME = ".vibe";
 const POSIX_HOME_PREFIX_PATTERN = /^~(?=$|\/)/;
 const WINDOWS_HOME_PREFIX_PATTERN = /^~(?=$|[\\/])/;
+const WINDOWS_DRIVE_ABSOLUTE_PATTERN = /^[A-Za-z]:[\\/]/;
+const WINDOWS_UNC_ABSOLUTE_PATTERN = /^\\\\[^\\/]+[\\/][^\\/]+/;
 
 /** Mistral Vibe 主目录解析可选依赖。 */
 export interface VibeHomeDirResolveOptions {
@@ -69,7 +71,7 @@ function expandVibePathTemplate(
   if (targetPlatform === "win32") {
     homePrefixPattern = WINDOWS_HOME_PREFIX_PATTERN;
   }
-  const expandedHome = rawValue.replace(homePrefixPattern, homeDir);
+  const expandedHome = rawValue.replace(homePrefixPattern, () => homeDir);
   if (targetPlatform !== "win32") {
     return expandedHome;
   }
@@ -80,9 +82,33 @@ function expandVibePathTemplate(
     environment.LOCALAPPDATA?.trim() ||
     path.win32.join(homeDir, "AppData", "Local");
   return expandedHome
-    .replace(/%USERPROFILE%/gi, homeDir)
-    .replace(/%APPDATA%/gi, appData)
-    .replace(/%LOCALAPPDATA%/gi, localAppData);
+    .replace(/%USERPROFILE%/gi, () => homeDir)
+    .replace(/%APPDATA%/gi, () => appData)
+    .replace(/%LOCALAPPDATA%/gi, () => localAppData);
+}
+
+/**
+ * 严格判定展开后的路径是否为目标平台的绝对路径：
+ * - `win32` 拒绝无盘符驱动器相对路径（如 `\currentdrive` 或 `/foo`），仅接受带盘符绝对路径（`C:\...` / `C:/...`）
+ *   或合法 UNC 路径（`\\server\share...`）；
+ * - POSIX 平台采用 `path.posix.isAbsolute`。
+ *
+ * @param candidatePath - 展开后的候选路径
+ * @param targetPlatform - 目标操作系统平台
+ * @returns 属于严格绝对路径时返回 `true`
+ * @throws {never} 本函数不主动抛出异常
+ */
+function isStrictAbsoluteVibePath(
+  candidatePath: string,
+  targetPlatform: NodeJS.Platform,
+): boolean {
+  if (targetPlatform === "win32") {
+    return (
+      WINDOWS_DRIVE_ABSOLUTE_PATTERN.test(candidatePath) ||
+      WINDOWS_UNC_ABSOLUTE_PATTERN.test(candidatePath)
+    );
+  }
+  return path.posix.isAbsolute(candidatePath);
 }
 
 /**
@@ -132,7 +158,7 @@ export function resolveValidVibeHomeEnvDirWithGuard(
     environment,
     targetPlatform,
   );
-  if (!pathApi.isAbsolute(expanded)) {
+  if (!isStrictAbsoluteVibePath(expanded, targetPlatform)) {
     return null;
   }
   const candidate = pathApi.normalize(expanded);
