@@ -107,7 +107,10 @@ export function redactYamlSensitiveNodes(node: unknown): void {
       continue;
     }
     const keyName = String(pair.key.value);
-    if ((keyName === "env" || keyName === "headers") && isMap(pair.value)) {
+    if (
+      (keyName === "env" || keyName === "envs" || keyName === "headers") &&
+      isMap(pair.value)
+    ) {
       for (const entry of pair.value.items) {
         if (
           isPair(entry) &&

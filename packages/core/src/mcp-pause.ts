@@ -30,7 +30,15 @@ import {
   commitMcpTargetProjection,
   readMcpTargetFileStrictUtf8,
 } from "./mcp-target-projection";
+import {
+  isGooseMcpTarget,
+  readGooseMcpEntryExtraFields,
+} from "./mcp-goose-yaml";
 import { isZedMcpTarget, readZedMcpEntryExtraFields } from "./mcp-zed-jsonc";
+
+function supportsEncryptedPausedTargetExtras(target: McpTargetKind): boolean {
+  return isZedMcpTarget(target) || isGooseMcpTarget(target);
+}
 
 /**
  * 在保留数据库绑定记录与全部环境变量的前提下，仅从单个目标 Agent 配置文件中安全撤回指定 MCP 条目。
@@ -74,9 +82,14 @@ export function withdrawPausedServerFromTarget(
       };
     }
 
-    let zedExtraFields: Record<string, unknown> | null = null;
+    let pausedExtraFields: Record<string, unknown> | null = null;
     if (isZedMcpTarget(binding.target)) {
-      zedExtraFields = readZedMcpEntryExtraFields(existingContent, serverName);
+      pausedExtraFields = readZedMcpEntryExtraFields(existingContent, serverName);
+    } else if (isGooseMcpTarget(binding.target)) {
+      pausedExtraFields = readGooseMcpEntryExtraFields(
+        existingContent,
+        serverName,
+      );
     }
 
     const nextContent = removeTargetMcpServers(
@@ -104,12 +117,12 @@ export function withdrawPausedServerFromTarget(
       },
       persist: () => {
         // 全局暂停刻意保留 SQLite 中的 binding 记录与环境变量，不删除绑定关系；
-        // 对 Zed 目标通过本地加密凭据库同步持久化或清理非传输扩展字段，绝不写入明文绑定。
+        // 对 Zed / Goose 目标通过本地加密凭据库同步持久化或清理非传输扩展字段，绝不写入明文绑定。
         if (
-          isZedMcpTarget(binding.target) &&
+          supportsEncryptedPausedTargetExtras(binding.target) &&
           onPersistPausedExtraFields !== undefined
         ) {
-          onPersistPausedExtraFields(zedExtraFields);
+          onPersistPausedExtraFields(pausedExtraFields);
         }
       },
     });
@@ -287,7 +300,7 @@ export function loadEncryptedPausedTargetExtras(
 } {
   const extraFieldsByServerName = new Map<string, Record<string, unknown>>();
   const consumedRefs: string[] = [];
-  if (!isZedMcpTarget(target) || servers.length === 0) {
+  if (!supportsEncryptedPausedTargetExtras(target) || servers.length === 0) {
     return { extraFieldsByServerName, consumedRefs };
   }
   const records = mcpRecords(options);

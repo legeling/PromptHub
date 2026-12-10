@@ -39,6 +39,7 @@ const kiloPlatform = requirePlatform("kilo");
 const cursorPlatform = requirePlatform("cursor");
 const qoderPlatform = requirePlatform("qoder");
 const qoderCnPlatform = requirePlatform("qoder-cn");
+const goosePlatform = requirePlatform("goose");
 
 export const RULE_FILE_GROUPS = ["workspace", "assistant", "tooling"] as const;
 
@@ -90,6 +91,7 @@ export const RULE_PLATFORM_ORDER = [
   "workbuddy-ai",
   "qoder",
   "qoder-cn",
+  "goose",
   "amp",
   "kilo",
 ] as const;
@@ -200,6 +202,18 @@ export const KNOWN_RULE_FILE_TEMPLATES = {
     name: "AGENTS.md",
     description:
       "Global Grok App instructions loaded from agent-home/AGENTS.md.",
+    group: "assistant",
+  },
+  "goose-global": {
+    id: "goose-global",
+    platformId: "goose",
+    platformName: goosePlatform.name,
+    platformIcon: goosePlatform.icon,
+    platformDescription:
+      "Global Block Goose instructions stored in .goosehints inside the Goose configuration directory.",
+    name: ".goosehints",
+    description:
+      "Global Block Goose instructions loaded from .goosehints for every session.",
     group: "assistant",
   },
   "qwen-global": {

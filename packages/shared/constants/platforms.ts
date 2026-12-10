@@ -252,6 +252,7 @@ export const DEFAULT_SKILL_PLATFORM_ORDER = [
   "cline",
   "cursor",
   "zed",
+  "goose",
   "grok",
   "grok-app",
   "qwen",

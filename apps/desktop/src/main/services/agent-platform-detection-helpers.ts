@@ -45,6 +45,20 @@ const DSH_IMPOSTER_OUTPUT_PATTERN =
 const DSH_GENUINE_OUTPUT_PATTERN =
   /deepseek|@deepseek-ai\/dsh|deepseek-harness|\bdsh\b/i;
 
+const GOOSE_IMPOSTER_PATH_PATTERNS = [
+  /pressly\/goose/i,
+  /\/go\/bin\/goose(?:\.exe)?$/i,
+  /\/gopath\/bin\/goose(?:\.exe)?$/i,
+];
+const GOOSE_IMPOSTER_OUTPUT_PATTERN =
+  /pressly|dbstring|driver\s+dbstring|migration|migrate|postgres|sqlite3|mysql|clickhouse|sql\s+migration|goose\s+version:\s*v?\d/i;
+const GOOSE_GENUINE_VERSION_PATTERN = /\bgoose\s+\d+\.\d+(?:\.\d+)?/i;
+const GOOSE_GENUINE_HELP_PATTERN =
+  /\b(session|configure|recipe|bench|schedule|extension|mcp)\b|block|ai\s+agent|aaif-goose/i;
+const GO_BUILDINFO_MAGIC = Buffer.from("\xff Go buildinf:", "latin1");
+const GO_PRESSLY_MARKER = Buffer.from("pressly/goose", "latin1");
+const BINARY_MAGIC_SCAN_LIMIT_BYTES = 512 * 1024;
+
 /** 目录项摘要，用于区分真实配置/有效 Skill 与空壳卸载残留目录。 */
 export interface AgentDirectoryEntry {
   name: string;
@@ -435,6 +449,124 @@ export async function verifyDshExecutableIdentity(
   }
 
   return options.customResolverInjected;
+}
+
+/**
+ * 读取可执行文件前 512 KB 检测 Go buildinfo 魔数或 `pressly/goose` 符号，
+ * 快速排除 Go 编写的数据库迁移工具 `pressly/goose`（Block Goose CLI 为 Rust 编译产物）。
+ *
+ * @param executablePath - 待检可执行文件路径
+ * @returns 命中 Go 编译特征或 `pressly/goose` 标记时返回 `true`
+ * @throws {never} 本函数不主动抛出异常
+ */
+async function hasGoOrPresslyBinarySignature(
+  executablePath: string,
+): Promise<boolean> {
+  let handle: fs.FileHandle | null = null;
+  try {
+    handle = await fs.open(executablePath, "r");
+    const buffer = Buffer.allocUnsafe(BINARY_MAGIC_SCAN_LIMIT_BYTES);
+    const { bytesRead } = await handle.read(
+      buffer,
+      0,
+      BINARY_MAGIC_SCAN_LIMIT_BYTES,
+      0,
+    );
+    const slice = buffer.subarray(0, bytesRead);
+    return (
+      slice.includes(GO_BUILDINFO_MAGIC) || slice.includes(GO_PRESSLY_MARKER)
+    );
+  } catch {
+    return false;
+  } finally {
+    if (handle !== null) {
+      await handle.close().catch(() => undefined);
+    }
+  }
+}
+
+/**
+ * 严格校验 PATH 上解析到的 `goose` 二进制是否真正属于 Block Goose（Rust AI Agent）：
+ * 1. 排除 `$GOPATH/bin/goose`、`pressly/goose` 路径以及含 Go buildinfo 魔数的 Go 二进制；
+ * 2. 通过 `--version` 与 `--help` 探针排除 `pressly/goose` 数据库迁移工具，仅认可 Block Goose 特征。
+ *
+ * @param executablePath - `resolveExecutable("goose")` 返回的路径
+ * @param options - 可选身份校验与进程执行注入
+ * @returns 是否确认为 Block Goose CLI
+ * @throws {never} 本函数不主动抛出异常
+ */
+export async function verifyGooseExecutableIdentity(
+  executablePath: string,
+  options: {
+    customResolverInjected: boolean;
+    runExecutable?: (
+      executable: string,
+      args: string[],
+    ) => Promise<ExecutableProbeOutput>;
+    verifyExecutableIdentity?: (
+      platformId: string,
+      executable: string,
+    ) => Promise<boolean>;
+  },
+): Promise<boolean> {
+  if (options.verifyExecutableIdentity) {
+    return options.verifyExecutableIdentity("goose", executablePath);
+  }
+
+  let resolvedPath = executablePath;
+  try {
+    resolvedPath = await fs.realpath(executablePath);
+  } catch {
+    resolvedPath = executablePath;
+  }
+  const normalizedCandidates = [
+    executablePath.replace(/\\/g, "/"),
+    resolvedPath.replace(/\\/g, "/"),
+  ];
+  for (const candidate of normalizedCandidates) {
+    if (
+      GOOSE_IMPOSTER_PATH_PATTERNS.some((pattern) => pattern.test(candidate))
+    ) {
+      return false;
+    }
+  }
+
+  const binaryExistsOnDisk = await realPathExists(executablePath);
+  if (binaryExistsOnDisk && (await hasGoOrPresslyBinarySignature(resolvedPath))) {
+    return false;
+  }
+
+  if (options.runExecutable || binaryExistsOnDisk) {
+    const runner = options.runExecutable ?? defaultRunExecutableProbe;
+    const versionOutput = await runner(executablePath, ["--version"]);
+    if (versionOutput.exitCode !== undefined && versionOutput.exitCode !== 0) {
+      return false;
+    }
+    const versionCombined =
+      `${versionOutput.stdout}\n${versionOutput.stderr}`.trim();
+    if (
+      versionCombined.length === 0 ||
+      GOOSE_IMPOSTER_OUTPUT_PATTERN.test(versionCombined)
+    ) {
+      return false;
+    }
+
+    const helpOutput = await runner(executablePath, ["--help"]);
+    const helpCombined = `${helpOutput.stdout}\n${helpOutput.stderr}`.trim();
+    if (helpCombined.length > 0) {
+      if (GOOSE_IMPOSTER_OUTPUT_PATTERN.test(helpCombined)) {
+        return false;
+      }
+      if (helpOutput.exitCode !== undefined && helpOutput.exitCode !== 0) {
+        return false;
+      }
+      return GOOSE_GENUINE_HELP_PATTERN.test(helpCombined);
+    }
+
+    return GOOSE_GENUINE_VERSION_PATTERN.test(versionCombined);
+  }
+
+  return false;
 }
 
 /**

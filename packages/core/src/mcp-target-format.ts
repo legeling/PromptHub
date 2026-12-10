@@ -25,6 +25,16 @@ import {
   toDshMcpEntryObject,
 } from "./mcp-dsh-yaml";
 import {
+  buildGooseMcpPreview,
+  isGooseMcpTarget,
+  listMcpServerNamesInGooseYaml,
+  mergeGooseMcpYaml,
+  readGooseMcpEntryObject,
+  redactGooseMcpYamlContent,
+  removeGooseMcpYamlServers,
+  toGooseMcpEntryObject,
+} from "./mcp-goose-yaml";
+import {
   buildHermesMcpPreview,
   isHermesMcpTarget,
   listMcpServerNamesInHermesYaml,
@@ -145,6 +155,9 @@ export function listTargetMcpServerNames(
   if (isHermesMcpTarget(target)) {
     return listMcpServerNamesInHermesYaml(existingContent);
   }
+  if (isGooseMcpTarget(target)) {
+    return listMcpServerNamesInGooseYaml(existingContent);
+  }
   if (isTraeMcpTarget(target)) {
     return listMcpServerNamesInTraeJsonc(existingContent);
   }
@@ -181,6 +194,9 @@ export function getTargetMcpEntryObject(
   if (isHermesMcpTarget(target)) {
     return toHermesMcpEntryObject(server, false);
   }
+  if (isGooseMcpTarget(target)) {
+    return toGooseMcpEntryObject(server, false, false);
+  }
   if (isTraeMcpTarget(target)) {
     return toTraeMcpEntryObject(server, false);
   }
@@ -210,6 +226,9 @@ export function readYamlTargetMcpEntryObject(
   if (isHermesMcpTarget(target)) {
     return readHermesMcpEntryObject(content, serverName);
   }
+  if (isGooseMcpTarget(target)) {
+    return readGooseMcpEntryObject(content, serverName);
+  }
   if (isTraeMcpTarget(target)) {
     return readTraeMcpEntryObject(content, serverName);
   }
@@ -236,6 +255,9 @@ export function buildTargetMcpPreview(
   }
   if (isHermesMcpTarget(target)) {
     return buildHermesMcpPreview(servers);
+  }
+  if (isGooseMcpTarget(target)) {
+    return buildGooseMcpPreview(servers);
   }
   if (isTraeMcpTarget(target)) {
     return buildTraeMcpPreview(servers);
@@ -268,6 +290,13 @@ export function mergeTargetMcpContent(
   }
   if (isHermesMcpTarget(target)) {
     return mergeHermesMcpYaml(existingContent, servers);
+  }
+  if (isGooseMcpTarget(target)) {
+    return mergeGooseMcpYaml(
+      existingContent,
+      servers,
+      restoredExtraFieldsByServerName,
+    );
   }
   if (isTraeMcpTarget(target)) {
     return mergeTraeMcpJsonc(existingContent, servers);
@@ -323,6 +352,9 @@ export function removeTargetMcpServers(
   if (isHermesMcpTarget(target)) {
     return removeHermesMcpYamlServers(existingContent, serverNames);
   }
+  if (isGooseMcpTarget(target)) {
+    return removeGooseMcpYamlServers(existingContent, serverNames);
+  }
   if (isTraeMcpTarget(target)) {
     return removeTraeMcpJsoncServers(existingContent, serverNames);
   }
@@ -364,6 +396,9 @@ export function redactTargetMcpContent(
   }
   if (isHermesMcpTarget(target)) {
     return redactHermesMcpYamlContent(content);
+  }
+  if (isGooseMcpTarget(target)) {
+    return redactGooseMcpYamlContent(content);
   }
   if (isTraeMcpTarget(target)) {
     return redactTraeMcpJsoncContent(content);

@@ -33,6 +33,7 @@ export const MCP_TARGET_KINDS = [
   "antigravity-cli",
   "deepseek-harness",
   "hermes",
+  "goose",
   "trae",
   "trae-cn",
   "zed",

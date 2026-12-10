@@ -63,6 +63,7 @@ const expectedIds = [
   "workbuddy",
   "workbuddy-ai",
   "zed",
+  "goose",
 ];
 
 test("keeps every built-in identity and registration order in one definition", () => {
@@ -467,4 +468,33 @@ test("registers grok-app as an independent built-in agent isolated from grok wit
   assert.equal(grokBuild.rootEnvironmentVariable, "GROK_HOME");
   assert.equal(grokBuild.mcpRelativePath, "config.toml");
   assert.equal(grokBuild.globalRuleFile, "AGENTS.md");
+});
+
+test("registers goose (Block Goose) as an independent built-in agent with honest capabilities and XDG Linux root", () => {
+  const goose = getPlatformById("goose");
+  assert.ok(goose);
+
+  assert.equal(goose.name, "Goose");
+  assert.equal(goose.rootDir.darwin, "~/.config/goose");
+  assert.equal(goose.rootDir.win32, "%APPDATA%\\Block\\goose\\config");
+  assert.equal(goose.rootDir.linux, "~/.config/goose");
+  assert.equal(goose.rootEnvironmentVariable, "XDG_CONFIG_HOME");
+  assert.equal(goose.rootEnvironmentSubdirectory, "goose");
+  assert.deepEqual(goose.rootEnvironmentPlatforms, ["linux"]);
+  assert.equal(goose.skillsRelativePath, "skills");
+  assert.equal(goose.mcpRelativePath, "config.yaml");
+  assert.equal(goose.globalRuleFile, ".goosehints");
+  assert.deepEqual(goose.configFiles, ["config.yaml"]);
+  assert.equal(goose.macBundleId, "com.electron.goose");
+  assert.deepEqual(goose.cli?.executableCandidates, ["goose"]);
+
+  const inventory = getAgentPlatformCapabilityInventory(goose);
+  assert.equal(inventory.skills.status, "partial");
+  assert.equal(inventory.mcp.status, "partial");
+  assert.equal(inventory.rules.status, "partial");
+  assert.equal(inventory.providerModel.status, "unsupported");
+  assert.equal(inventory.sessions.status, "planned");
+  assert.equal(inventory.usage.status, "unsupported");
+  assert.equal(inventory.appearance.status, "unsupported");
+  assert.equal(inventory.launch.status, "supported");
 });

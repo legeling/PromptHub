@@ -19,6 +19,7 @@ import {
   parseMcpJsonConfigContent,
 } from "@prompthub/shared/utils/mcp-config";
 import { isDshMcpTarget, readAllDshMcpEntries } from "./mcp-dsh-yaml";
+import { isGooseMcpTarget, readAllGooseMcpEntries } from "./mcp-goose-yaml";
 import { isHermesMcpTarget, readAllHermesMcpEntries } from "./mcp-hermes-yaml";
 import { isTraeMcpTarget, readAllTraeMcpEntries } from "./mcp-trae-jsonc";
 import {
@@ -235,20 +236,46 @@ function parseJsonImportServers(
     .filter((server): server is McpServerConfig => Boolean(server));
 }
 
+function parseYamlImportServers(
+  content: string,
+  now: number,
+): McpServerConfig[] {
+  const gooseEntries = readAllGooseMcpEntries(content);
+  if (Object.keys(gooseEntries).length > 0) {
+    return Object.entries(gooseEntries)
+      .map(([name, entry]) => importServerEntry(name, entry, now, "goose"))
+      .filter((server): server is McpServerConfig => Boolean(server));
+  }
+  const hermesEntries = readAllHermesMcpEntries(content);
+  if (Object.keys(hermesEntries).length > 0) {
+    return Object.entries(hermesEntries)
+      .map(([name, entry]) => importServerEntry(name, entry, now, "hermes"))
+      .filter((server): server is McpServerConfig => Boolean(server));
+  }
+  return [];
+}
+
 export function readImportServersFromContent(
   content: string,
   now: number,
-  format?: "json" | "toml",
+  format?: "json" | "toml" | "yaml",
 ): McpServerConfig[] {
   const trimmed = content.trim();
   if (!trimmed) return [];
   if (format === "toml") return parseCodexTomlServers(trimmed, now);
+  if (format === "yaml") return parseYamlImportServers(trimmed, now);
   if (format === "json") return parseJsonImportServers(trimmed, now);
   try {
     return parseJsonImportServers(trimmed, now);
   } catch {
-    const servers = parseCodexTomlServers(trimmed, now);
-    if (servers.length > 0) return servers;
+    try {
+      const servers = parseCodexTomlServers(trimmed, now);
+      if (servers.length > 0) return servers;
+    } catch {
+      // Fall through to YAML auto-detection for Goose/Hermes configs.
+    }
+    const yamlServers = parseYamlImportServers(trimmed, now);
+    if (yamlServers.length > 0) return yamlServers;
     throw new Error("Invalid MCP config content");
   }
 }
@@ -258,8 +285,13 @@ export function readMcpImportServers(
   now: number,
 ): McpServerConfig[] {
   const content = readMcpTargetFileStrictUtf8(filePath);
-  const format =
-    path.extname(filePath).toLowerCase() === ".toml" ? "toml" : "json";
+  const ext = path.extname(filePath).toLowerCase();
+  let format: "json" | "toml" | "yaml" = "json";
+  if (ext === ".toml") {
+    format = "toml";
+  } else if (ext === ".yaml" || ext === ".yml") {
+    format = "yaml";
+  }
   return readImportServersFromContent(content, now, format);
 }
 
@@ -305,6 +337,7 @@ export function readMcpTargetServers(
   if (
     isDshMcpTarget(target) ||
     isHermesMcpTarget(target) ||
+    isGooseMcpTarget(target) ||
     isTraeMcpTarget(target) ||
     isZedMcpTarget(target)
   ) {
@@ -313,6 +346,8 @@ export function readMcpTargetServers(
       entries = readAllDshMcpEntries(content);
     } else if (isHermesMcpTarget(target)) {
       entries = readAllHermesMcpEntries(content);
+    } else if (isGooseMcpTarget(target)) {
+      entries = readAllGooseMcpEntries(content);
     } else if (isZedMcpTarget(target)) {
       entries = readAllZedMcpEntries(content);
     } else {

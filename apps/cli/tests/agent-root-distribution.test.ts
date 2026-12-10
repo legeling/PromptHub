@@ -793,3 +793,155 @@ it("handles grok-app as an independent CLI agent for TOML MCP, Rules, Skills, an
     ).toBe(false);
   });
 });
+
+it("handles goose (Block Goose) end-to-end across CLI agent, YAML extensions MCP, .goosehints Rules, and Skills", async () => {
+  const root = makeTempRoot(roots);
+  await withTempHome(root, async (home) => {
+    const prefix = withDataDir(root);
+    const gooseRoot = path.join(home, "custom-goose-config");
+    fs.mkdirSync(gooseRoot, { recursive: true });
+
+    const gooseConfigPath = path.join(gooseRoot, "config.yaml");
+    const gooseHintsPath = path.join(gooseRoot, ".goosehints");
+    fs.writeFileSync(
+      gooseConfigPath,
+      [
+        "GOOSE_PROVIDER: anthropic",
+        "extensions:",
+        "  developer:",
+        "    enabled: true",
+        "    name: developer",
+        "    type: builtin",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    fs.writeFileSync(gooseHintsPath, "# Initial Goose Hints\n", "utf8");
+
+    expect(
+      (
+        await execCli([
+          ...prefix,
+          "agent",
+          "configure",
+          "goose",
+          "--root",
+          gooseRoot,
+        ])
+      ).exitCode,
+    ).toBe(0);
+
+    const agentGet = await execCli([...prefix, "agent", "get", "goose"]);
+    expect(agentGet.exitCode, agentGet.joinedStderr).toBe(0);
+    expect(agentGet.json.id).toBe("goose");
+    expect(agentGet.json.paths.root).toBe(gooseRoot);
+    expect(agentGet.json.paths.mcp).toBe(gooseConfigPath);
+    expect(agentGet.json.paths.rules).toBe(gooseHintsPath);
+    expect(agentGet.json.paths.skills).toBe(path.join(gooseRoot, "skills"));
+
+    const configList = await execCli([
+      ...prefix,
+      "agent",
+      "config",
+      "list",
+      "goose",
+    ]);
+    expect(configList.exitCode, configList.joinedStderr).toBe(0);
+
+    const configRead = await execCli([
+      ...prefix,
+      "agent",
+      "config",
+      "read",
+      "goose",
+      "config.yaml",
+    ]);
+    expect(configRead.exitCode, configRead.joinedStderr).toBe(0);
+    expect(configRead.json.content).toContain("GOOSE_PROVIDER: anthropic");
+
+    // MCP apply 到 Goose config.yaml 保留 builtin developer 扩展
+    expect(
+      (
+        await execCli([
+          ...prefix,
+          "mcp",
+          "create",
+          "--name",
+          "goose-cli-mcp",
+          "--command",
+          "node",
+        ])
+      ).exitCode,
+    ).toBe(0);
+    expect(
+      (
+        await execCli([
+          ...prefix,
+          "mcp",
+          "apply",
+          "--preset",
+          "goose",
+          "--servers",
+          "goose-cli-mcp",
+        ])
+      ).exitCode,
+    ).toBe(0);
+    const updatedYaml = fs.readFileSync(gooseConfigPath, "utf8");
+    expect(updatedYaml).toContain("goose-cli-mcp");
+    expect(updatedYaml).toContain("cmd: node");
+    expect(updatedYaml).toContain("type: builtin");
+
+    // Rules 写入 goose-global (.goosehints)
+    const rulesSave = await execCli([
+      ...prefix,
+      "rules",
+      "save",
+      "goose-global",
+      "--content",
+      "# Updated Goose Hints via CLI\n",
+    ]);
+    expect(rulesSave.exitCode, rulesSave.joinedStderr).toBe(0);
+    expect(fs.readFileSync(gooseHintsPath, "utf8")).toBe(
+      "# Updated Goose Hints via CLI\n",
+    );
+
+    // Skills 分发与卸载
+    const skillSource = path.join(root, "goose-cli-skill");
+    fs.mkdirSync(skillSource, { recursive: true });
+    fs.writeFileSync(
+      path.join(skillSource, "SKILL.md"),
+      "---\nname: goose-cli-skill\ndescription: Goose CLI Skill\n---\n# Hi\n",
+      "utf8",
+    );
+    expect(
+      (await execCli([...prefix, "skill", "import", skillSource])).exitCode,
+    ).toBe(0);
+    const distributed = await execCli([
+      ...prefix,
+      "skill",
+      "distribute",
+      "goose-cli-skill",
+      "--platform",
+      "goose",
+    ]);
+    expect(distributed.exitCode, distributed.joinedStderr).toBe(0);
+    expect(
+      fs.existsSync(
+        path.join(gooseRoot, "skills", "goose-cli-skill", "SKILL.md"),
+      ),
+    ).toBe(true);
+
+    const undistributed = await execCli([
+      ...prefix,
+      "skill",
+      "undistribute",
+      "goose-cli-skill",
+      "--platform",
+      "goose",
+    ]);
+    expect(undistributed.exitCode, undistributed.joinedStderr).toBe(0);
+    expect(
+      fs.existsSync(path.join(gooseRoot, "skills", "goose-cli-skill")),
+    ).toBe(false);
+  });
+});
