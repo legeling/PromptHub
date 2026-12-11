@@ -5,6 +5,9 @@
  * 锁文件解析、安全边界、增量冲突策略与反向导出 SHA-256 口径。
  */
 
+import fs from "node:fs/promises";
+import path from "node:path";
+
 import type { SkillDB } from "../database";
 import type {
   ExportNpxSkillsLockRequest,
@@ -14,6 +17,8 @@ import {
   DEFAULT_NPX_SKILL_CONFLICT_STRATEGY,
   isValidNpxSkillConflictStrategy,
 } from "@prompthub/shared/utils/npx-skills";
+import { hasUnsafeEnvironmentRootSymlink } from "../platform-paths";
+import { NPX_PROJECT_LOCK_FILENAME } from "../skills/npx-skills-fs";
 import { NpxSkillsLockError } from "../skills/npx-skills-import";
 import {
   ensureNoUnknownOptions,
@@ -131,22 +136,49 @@ function resolveEffectiveOutputContext(
 }
 
 /**
+ * 当 CLI `import-npx` 未显式传 `--lock` 与 `--project` 时，检查当前工作目录是否存在
+ * 非软链普通文件 `skills-lock.json`；仅在路径及全部非系统祖先均无软链时返回当前项目目录。
+ *
+ * @returns 命中安全项目锁文件时返回 `process.cwd()`，否则返回 `undefined`
+ * @throws {never} 本函数不主动抛出异常
+ */
+async function detectSafeCwdProjectDirForCli(): Promise<string | undefined> {
+  const cwdDir = process.cwd();
+  const cwdLockPath = path.join(cwdDir, NPX_PROJECT_LOCK_FILENAME);
+  if (hasUnsafeEnvironmentRootSymlink(cwdLockPath)) {
+    return undefined;
+  }
+
+  try {
+    const stat = await fs.lstat(cwdLockPath);
+    if (!stat.isSymbolicLink() && stat.isFile()) {
+      return cwdDir;
+    }
+  } catch {
+    return undefined;
+  }
+
+  return undefined;
+}
+
+/**
  * 处理 `prompthub skill import-npx` 子命令。
  *
  * 支持 `--lock <path>`、`--project <dir>`、`--strategy skip|overwrite|rename`、
  * `--skills <names>`、`--include-remote`、`--dry-run` 与 `--json`。
+ * 当存在失败条目时先按当前格式输出完整结构化结果，再返回非零退出码（`EXIT_CODES.CONFLICT`）。
  *
  * @param args - 紧随 `import-npx` 后的子命令参数数组
  * @param skillDb - SQLite Skill 数据访问对象
  * @param context - CLI 执行上下文
- * @returns 无返回值（通过 `emitSuccess` 输出结构化结果）
+ * @returns 进程退出码（全部成功返回 `0`，含失败条目返回 `EXIT_CODES.CONFLICT`）
  * @throws {CliError} 参数非法、锁文件损坏或路径越界时抛出
  */
 export async function handleSkillImportNpx(
   args: string[],
   skillDb: SkillDB,
   context: CliContext,
-): Promise<void> {
+): Promise<number> {
   const commandArgs = [...args];
   const lockPath = takeOption(commandArgs, "--lock");
   const projectDir = takeOption(commandArgs, "--project");
@@ -171,11 +203,34 @@ export async function handleSkillImportNpx(
     strategy = rawStrategy;
   }
 
+  let skillNames: string[] | undefined;
+  if (rawSkillsValues.length > 0) {
+    skillNames = flattenCsvOptions(rawSkillsValues);
+    if (skillNames === undefined || skillNames.length === 0) {
+      throw new CliError(
+        CLI_USAGE_ERROR_CODE,
+        "skill import-npx 的 --skills 必须包含至少一个有效的 Skill 名称",
+        EXIT_CODES.USAGE,
+      );
+    }
+  }
+
+  let resolvedProjectDir = projectDir;
+  let includeGlobal: boolean | undefined;
+  if (lockPath === undefined && resolvedProjectDir === undefined) {
+    const detectedCwdProject = await detectSafeCwdProjectDirForCli();
+    if (detectedCwdProject !== undefined) {
+      resolvedProjectDir = detectedCwdProject;
+      includeGlobal = true;
+    }
+  }
+
   const request: ImportNpxSkillsRequest = {
     lockPath,
-    projectDir,
+    projectDir: resolvedProjectDir,
+    includeGlobal,
     strategy,
-    skillNames: flattenCsvOptions(rawSkillsValues),
+    skillNames,
     includeRemote,
     dryRun,
   };
@@ -193,6 +248,12 @@ export async function handleSkillImportNpx(
     }));
 
     emitSuccess(effectiveContext, result, tableRows);
+
+    if (result.summary.failed > 0) {
+      return EXIT_CODES.CONFLICT;
+    }
+
+    return EXIT_CODES.OK;
   } catch (error) {
     if (error instanceof NpxSkillsLockError) {
       throw mapNpxSkillsLockErrorToCliError(error);
@@ -226,8 +287,20 @@ export async function handleSkillExportNpx(
   ensureNoUnknownOptions(commandArgs);
   ensureNoExtraPositionals(commandArgs, "skill export-npx");
 
+  let skillNames: string[] | undefined;
+  if (rawSkillValues.length > 0) {
+    skillNames = flattenCsvOptions(rawSkillValues);
+    if (skillNames === undefined || skillNames.length === 0) {
+      throw new CliError(
+        CLI_USAGE_ERROR_CODE,
+        "skill export-npx 的 --skill 必须包含至少一个有效的 Skill 名称",
+        EXIT_CODES.USAGE,
+      );
+    }
+  }
+
   const request: ExportNpxSkillsLockRequest = {
-    skillNames: flattenCsvOptions(rawSkillValues),
+    skillNames,
     outputPath,
     overwrite,
   };

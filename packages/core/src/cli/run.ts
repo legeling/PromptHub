@@ -343,11 +343,16 @@ async function runCliOperation(
       return EXIT_CODES.OK;
     }
     if (resource === "skill") {
-      await handleSkillCommand(commandArgs, context, databaseHooks).catch(
-        (error: unknown) => {
-          throw normalizeSkillCommandError(error);
-        },
-      );
+      const skillExitCode = await handleSkillCommand(
+        commandArgs,
+        context,
+        databaseHooks,
+      ).catch((error: unknown) => {
+        throw normalizeSkillCommandError(error);
+      });
+      if (typeof skillExitCode === "number") {
+        return skillExitCode;
+      }
       return EXIT_CODES.OK;
     }
     if (resource === "mcp") {

@@ -24,6 +24,7 @@ import {
   SKILL_PACKAGE_FINGERPRINT_ALGORITHM,
 } from "@prompthub/shared/utils/skill-source-update";
 import { normalizeNpxSkillName } from "@prompthub/shared/utils/npx-skills";
+import { hasUnsafeEnvironmentRootSymlink } from "../platform-paths";
 import { readSkillFileSnapshots } from "./file-snapshot";
 import { parseSkillMd, type ParsedSkillMd } from "./skill-frontmatter";
 
@@ -40,6 +41,7 @@ const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/u;
 
 const EXCLUDED_HASH_SEGMENTS: ReadonlySet<string> = new Set([
   ".git",
+  "node_modules",
   ".prompthub",
   ".package-lifecycle",
   ".canonical-bundle-hash",
@@ -182,6 +184,29 @@ export function isPathContainedWithin(
 }
 
 /**
+ * 逐级校验目标路径所有已存在的非系统祖先组件与末级节点均不为符号链接
+ * （合法放行 macOS `/var`、`/tmp`、`/etc` 系统符号根，复用平台路径安全护栏）。
+ *
+ * @param targetPath - 待校验绝对或相对路径
+ * @param label - 错误消息中的参数标签
+ * @returns 解析后的绝对路径
+ * @throws {Error} 任意非系统祖先或目标自身命中符号链接时抛出
+ */
+export function assertNoUnsafeAncestorSymlinks(
+  targetPath: string,
+  label: string,
+): string {
+  const resolved = path.resolve(targetPath);
+  if (hasUnsafeEnvironmentRootSymlink(resolved)) {
+    throw new Error(
+      `Refusing to traverse symbolic link in ${label}: ${resolved}`,
+    );
+  }
+
+  return resolved;
+}
+
+/**
  * 校验从 `rootDir` 到 `targetPath` 的每一级路径段均不包含符号链接，
  * 且 `realpath` 仍严格约束在 `realpath(rootDir)` 内部，防止目录穿越与软链逃逸。
  *
@@ -194,7 +219,7 @@ export async function assertNoSymlinkEscapeWithinRoot(
   rootDir: string,
   targetPath: string,
 ): Promise<string> {
-  const resolvedRoot = path.resolve(rootDir);
+  const resolvedRoot = assertNoUnsafeAncestorSymlinks(rootDir, "rootDir");
   const resolvedTarget = path.resolve(targetPath);
 
   if (!isPathContainedWithin(resolvedRoot, resolvedTarget)) {
@@ -244,7 +269,7 @@ export async function assertSafeNonSymlinkDirectory(
   dirPath: string,
 ): Promise<string> {
   const validated = validatePathSyntax(dirPath, "directoryPath");
-  const resolved = path.resolve(validated);
+  const resolved = assertNoUnsafeAncestorSymlinks(validated, "directoryPath");
   const stat = await fs.lstat(resolved);
 
   if (stat.isSymbolicLink()) {
@@ -271,7 +296,7 @@ export async function readBoundedNpxLockfileText(
   allowedRoot?: string,
 ): Promise<string> {
   const validated = validatePathSyntax(filePath, "lockPath");
-  const resolved = path.resolve(validated);
+  const resolved = assertNoUnsafeAncestorSymlinks(validated, "lockPath");
 
   if (allowedRoot !== undefined) {
     await assertNoSymlinkEscapeWithinRoot(allowedRoot, resolved);
@@ -346,8 +371,9 @@ export function isExcludedFromNpxPackageHash(relativePath: string): boolean {
 }
 
 /**
- * 针对真实多文件 Skill 快照计算确定性 SHA-256 哈希，自动排除 `.git` 与 PromptHub 托管元数据。
- * 使用跨平台码点排序，确保在 macOS / Linux / Windows 导出结果完全一致。
+ * 针对真实多文件 Skill 快照计算确定性 SHA-256 哈希，严格对齐上游 `vercel-labs/skills` v1
+ * `computeSkillFolderHash` 算法：排除 `.git`、`node_modules` 与 PromptHub 内部托管元数据，
+ * 按 POSIX 相对路径排序后依次喂入 `relativePath` UTF-8 字节与文件原始字节（无 `\0` 分隔符）。
  *
  * @param files - 多文件快照列表
  * @returns 64 位小写十六进制 SHA-256 字符串
@@ -372,9 +398,7 @@ export function computeNpxSkillPackageSha256(
   const hash = crypto.createHash("sha256");
   for (const file of included) {
     hash.update(file.relativePath, "utf8");
-    hash.update("\0", "utf8");
     hash.update(decodeSkillFileSnapshot(file));
-    hash.update("\0", "utf8");
   }
 
   return hash.digest("hex");
@@ -476,6 +500,13 @@ export async function findSafeLocalSkillDirectory(
   }
 
   for (const searchRoot of searchRoots) {
+    if (hasUnsafeEnvironmentRootSymlink(path.resolve(searchRoot))) {
+      return {
+        status: "unsafe",
+        error: `Refusing to traverse symbolic link in skill search root: ${searchRoot}`,
+      };
+    }
+
     let rootStat;
     try {
       rootStat = await fs.lstat(searchRoot);
@@ -570,6 +601,10 @@ async function resolveSafeXdgStateHome(
     return undefined;
   }
 
+  if (hasUnsafeEnvironmentRootSymlink(path.resolve(validated))) {
+    return undefined;
+  }
+
   try {
     const stat = await fs.lstat(validated);
     if (stat.isSymbolicLink() || !stat.isDirectory()) {
@@ -646,7 +681,11 @@ export async function resolveNpxSkillDiscoveryTargets(
   if (request.searchDirs !== undefined) {
     for (const dir of request.searchDirs) {
       const validatedDir = validatePathSyntax(dir, "searchDirs item");
-      extraSearchRoots.push(path.resolve(validatedDir));
+      const resolvedDir = assertNoUnsafeAncestorSymlinks(
+        validatedDir,
+        "searchDirs item",
+      );
+      extraSearchRoots.push(resolvedDir);
     }
   }
 
@@ -676,7 +715,10 @@ export async function resolveNpxSkillDiscoveryTargets(
 
   if (request.lockPath !== undefined) {
     const validatedLockPath = validatePathSyntax(request.lockPath, "lockPath");
-    const resolvedLockPath = path.resolve(validatedLockPath);
+    const resolvedLockPath = assertNoUnsafeAncestorSymlinks(
+      validatedLockPath,
+      "lockPath",
+    );
     let stat;
     try {
       stat = await fs.lstat(resolvedLockPath);
@@ -698,9 +740,6 @@ export async function resolveNpxSkillDiscoveryTargets(
         path.join(lockDir, SKILLS_DIR_NAME),
         path.join(lockDir, AGENTS_DIR_NAME, SKILLS_DIR_NAME),
       ];
-      if (shouldIncludeGlobal) {
-        localRoots.push(...globalSearchRoots);
-      }
       pushLockTarget({
         filePath: resolvedLockPath,
         scope: "custom",
@@ -727,9 +766,6 @@ export async function resolveNpxSkillDiscoveryTargets(
         path.join(resolvedLockPath, SKILLS_DIR_NAME),
         resolvedLockPath,
       ];
-      if (shouldIncludeGlobal) {
-        localRoots.push(...globalSearchRoots);
-      }
 
       let matchedLock = false;
       for (const candidate of [
@@ -768,11 +804,12 @@ export async function resolveNpxSkillDiscoveryTargets(
       resolvedProjectDir,
       NPX_PROJECT_LOCK_FILENAME,
     );
+    // 项目级锁文件严格限定在项目本地物理目录（及调用方显式 searchDirs），
+    // 禁止隐式借用全局同名目录，避免把不同内容的全局包错误绑定到项目声明的远端来源。
     const projectSearchRoots = [
       ...extraSearchRoots,
       path.join(resolvedProjectDir, AGENTS_DIR_NAME, SKILLS_DIR_NAME),
       path.join(resolvedProjectDir, SKILLS_DIR_NAME),
-      ...globalSearchRoots,
     ];
 
     if (await pathEntryExists(projectLockFile)) {

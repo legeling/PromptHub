@@ -8,6 +8,8 @@ import {
   normalizeNpxSkillRelativeDirectory,
   parseNpxSkillLockJson,
   serializeNpxSkillLockDocument,
+  validateOptionalNpxBranch,
+  validateOptionalNpxCommit,
   validateSafeNpxRemoteUrl,
 } from "@prompthub/shared/utils/npx-skills";
 
@@ -85,9 +87,14 @@ test("parseNpxSkillLockJson parses v1, v2, and v3 lockfile schemas accurately", 
   }
 });
 
-test("parseNpxSkillLockJson fails closed on malformed JSON, non-object root, unsupported version, or missing skills", () => {
-  const malformed = parseNpxSkillLockJson("{not-json");
+test("parseNpxSkillLockJson fails closed on malformed JSON without echoing file contents, and rejects bad root/version/skills", () => {
+  const secretSnippet = "SECRET_PRIVATE_SNIPPET_XYZ";
+  const malformed = parseNpxSkillLockJson(`{ ${secretSnippet}`);
   assert.equal(malformed.ok, false);
+  if (malformed.ok === false) {
+    assert.equal(malformed.error, "Invalid lockfile JSON syntax");
+    assert.equal(malformed.error.includes(secretSnippet), false);
+  }
 
   const arrayRoot = parseNpxSkillLockJson("[]");
   assert.equal(arrayRoot.ok, false);
@@ -216,4 +223,26 @@ test("validateSafeNpxRemoteUrl, normalizeNpxSkillRelativeDirectory, and rename h
     },
   });
   assert.ok(serialized.indexOf('"alpha"') < serialized.indexOf('"zeta"'));
+});
+
+test("validateOptionalNpxBranch and validateOptionalNpxCommit reject absolute paths, drive letters, and unsafe refs", () => {
+  assert.equal(validateOptionalNpxBranch("main").ok, true);
+  assert.equal(validateOptionalNpxBranch("release/v1.0").ok, true);
+  assert.equal(validateOptionalNpxBranch("/etc/passwd").ok, false);
+  assert.equal(validateOptionalNpxBranch("\\windows\\path").ok, false);
+  assert.equal(validateOptionalNpxBranch("C:\\branch").ok, false);
+  assert.equal(validateOptionalNpxBranch("main/").ok, false);
+  assert.equal(validateOptionalNpxBranch("feature//test").ok, false);
+  assert.equal(validateOptionalNpxBranch("feature/.hidden").ok, false);
+  assert.equal(validateOptionalNpxBranch("branch.lock").ok, false);
+  assert.equal(validateOptionalNpxBranch("--upload-pack=sh").ok, false);
+
+  const validCommit = validateOptionalNpxCommit("DeadBeef1234");
+  assert.equal(validCommit.ok, true);
+  if (validCommit.ok) {
+    assert.equal(validCommit.commit, "deadbeef1234");
+  }
+  assert.equal(validateOptionalNpxCommit("abc").ok, false);
+  assert.equal(validateOptionalNpxCommit("--upload-pack").ok, false);
+  assert.equal(validateOptionalNpxCommit("zzzzzzzz").ok, false);
 });

@@ -26,9 +26,11 @@ import {
   normalizeNpxSkillName,
   normalizeNpxSkillRelativeDirectory,
   serializeNpxSkillLockDocument,
+  validateOptionalNpxBranch,
   validateSafeNpxRemoteUrl,
 } from "@prompthub/shared/utils/npx-skills";
 import { encodeSkillFileSnapshot } from "@prompthub/shared/utils/skill-file-snapshot";
+import { hasUnsafeEnvironmentRootSymlink } from "../platform-paths";
 import { readSkillFileSnapshots } from "./file-snapshot";
 import { readSkillNetworkSettings } from "./network-settings";
 import {
@@ -72,19 +74,18 @@ function selectSkillsForExport(
   request: ExportNpxSkillsLockRequest,
 ): Skill[] {
   const allSkills = skillDb.getAll();
-  const hasIdFilter =
-    request.skillIds !== undefined && request.skillIds.length > 0;
-  const hasNameFilter =
-    request.skillNames !== undefined && request.skillNames.length > 0;
+  const hasExplicitIdFilter = request.skillIds !== undefined;
+  const hasExplicitNameFilter = request.skillNames !== undefined;
 
-  if (!hasIdFilter && !hasNameFilter) {
+  if (!hasExplicitIdFilter && !hasExplicitNameFilter) {
     return allSkills
       .slice()
       .sort((left, right) => left.name.localeCompare(right.name));
   }
 
+  // 严格区分未传过滤与显式空数组：显式传入 [] 返回空选集，绝不退化为全量导出。
   const selectedMap = new Map<string, Skill>();
-  if (hasIdFilter && request.skillIds !== undefined) {
+  if (request.skillIds !== undefined) {
     for (const rawId of request.skillIds) {
       const id = rawId.trim();
       const matched = allSkills.find((skill) => skill.id === id);
@@ -98,7 +99,7 @@ function selectSkillsForExport(
     }
   }
 
-  if (hasNameFilter && request.skillNames !== undefined) {
+  if (request.skillNames !== undefined) {
     for (const rawName of request.skillNames) {
       const needle = rawName.trim().toLowerCase();
       const normalizedNeedle = normalizeNpxSkillName(rawName);
@@ -243,7 +244,10 @@ function buildExportLockEntry(
         typeof skill.source_branch === "string" &&
         skill.source_branch.trim().length > 0
       ) {
-        entry.branch = skill.source_branch.trim();
+        const branchCheck = validateOptionalNpxBranch(skill.source_branch);
+        if (branchCheck.ok && branchCheck.branch !== undefined) {
+          entry.branch = branchCheck.branch;
+        }
       }
     }
   }
@@ -257,6 +261,61 @@ function buildExportLockEntry(
   }
 
   return entry;
+}
+
+/**
+ * 先逐级校验输出目标全部已存在的非系统祖先无符号链接，再按段安全创建缺失父目录，
+ * 杜绝在软链祖先下误调用 `mkdir -p` 往外部目标建目录。
+ *
+ * @param parentDir - 目标文件所在父目录绝对路径
+ * @returns 校验并准备完毕后正常返回
+ * @throws {NpxSkillsLockError} 任意祖先命中软链或非目录文件时抛出 `UNSAFE_OUTPUT_PATH`
+ */
+async function ensureSafeExportParentDirectory(parentDir: string): Promise<void> {
+  if (hasUnsafeEnvironmentRootSymlink(parentDir)) {
+    throw new NpxSkillsLockError(
+      "UNSAFE_OUTPUT_PATH",
+      "Refusing to write lockfile under a symbolic link ancestor directory",
+    );
+  }
+
+  const normalized = path.normalize(parentDir);
+  const parsed = path.parse(normalized);
+  const remainder = normalized.slice(parsed.root.length);
+  const segments = remainder.split(path.sep).filter((segment) => segment.length > 0);
+
+  let cursor = parsed.root;
+  for (const segment of segments) {
+    cursor = path.join(cursor, segment);
+    if (hasUnsafeEnvironmentRootSymlink(cursor)) {
+      throw new NpxSkillsLockError(
+        "UNSAFE_OUTPUT_PATH",
+        "Refusing to write lockfile under a symbolic link ancestor directory",
+      );
+    }
+
+    try {
+      const stat = await fs.lstat(cursor);
+      if (stat.isSymbolicLink()) {
+        // 合法 macOS 系统符号根已由 hasUnsafeEnvironmentRootSymlink 放行，其余软链已在上方拦截。
+        continue;
+      }
+      if (!stat.isDirectory()) {
+        throw new NpxSkillsLockError(
+          "INVALID_OUTPUT_PATH",
+          "Export parent path component is not a directory",
+        );
+      }
+    } catch (error) {
+      if (error instanceof NpxSkillsLockError) {
+        throw error;
+      }
+      if (!hasErrnoCode(error, "ENOENT")) {
+        throw error;
+      }
+      await fs.mkdir(cursor);
+    }
+  }
 }
 
 /**
@@ -287,7 +346,22 @@ async function writeExportLockfileAtomically(
   const targetPath = path.resolve(validated);
   const parentDir = path.dirname(targetPath);
 
-  await fs.mkdir(parentDir, { recursive: true });
+  if (hasUnsafeEnvironmentRootSymlink(targetPath)) {
+    throw new NpxSkillsLockError(
+      "UNSAFE_OUTPUT_PATH",
+      "Refusing to write lockfile through or onto a symbolic link path",
+    );
+  }
+
+  await ensureSafeExportParentDirectory(parentDir);
+
+  if (hasUnsafeEnvironmentRootSymlink(targetPath)) {
+    throw new NpxSkillsLockError(
+      "UNSAFE_OUTPUT_PATH",
+      "Refusing to write lockfile through or onto a symbolic link path",
+    );
+  }
+
   const parentStat = await fs.lstat(parentDir);
   if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) {
     throw new NpxSkillsLockError(

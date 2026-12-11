@@ -103,7 +103,7 @@ export async function handleSkillCommand(
   args: string[],
   context: CliContext,
   databaseHooks: CliDatabaseHooks,
-): Promise<void> {
+): Promise<number | void> {
   if (args.length === 0 || takeFlag(args, "--help") || takeFlag(args, "-h")) {
     context.io.stdout(SKILL_HELP);
     return;
@@ -640,8 +640,7 @@ export async function handleSkillCommand(
   }
 
   if (action === "import-npx") {
-    await handleSkillImportNpx(args.slice(1), skillDb, context);
-    return;
+    return await handleSkillImportNpx(args.slice(1), skillDb, context);
   }
 
   if (action === "export-npx") {

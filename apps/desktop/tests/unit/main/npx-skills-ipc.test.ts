@@ -100,10 +100,25 @@ describe("Desktop IPC npx skills handlers", () => {
         skillNames: [123],
       }),
     ).rejects.toThrow("skillNames entries must be non-empty strings");
+    await expect(
+      importHandler(null, {
+        skillNames: [],
+      }),
+    ).rejects.toThrow("skillNames must contain at least one entry");
 
     await expect(exportHandler(null, [])).rejects.toThrow(
       "skill:exportNpxSkillsLock request must be an object",
     );
+    await expect(
+      exportHandler(null, {
+        skillNames: [],
+      }),
+    ).rejects.toThrow("skillNames must contain at least one entry");
+    await expect(
+      exportHandler(null, {
+        skillIds: [],
+      }),
+    ).rejects.toThrow("skillIds must contain at least one entry");
     await expect(
       exportHandler(null, {
         overwrite: "true",

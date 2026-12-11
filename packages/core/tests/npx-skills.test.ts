@@ -1,7 +1,9 @@
+import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { encodeSkillFileSnapshot } from "@prompthub/shared/utils/skill-file-snapshot";
 
 import { closeDatabase, initDatabase, SkillDB } from "../src/database";
 import {
@@ -606,5 +608,377 @@ describe("Core npx skills import and reverse export", () => {
     );
     expect(roundtripLocal?.conflictStatus).toBe("unchanged");
     expect(roundtripRemote?.conflictStatus).toBe("unchanged");
+  });
+
+  it("does not cross-overwrite sibling skills from the same repo when skillPath is omitted (P1-1)", async () => {
+    const repoCaseDir = path.join(workspace.projectDir, "same-repo-no-path");
+    await writeSkillPackageFiles(
+      path.join(repoCaseDir, ".agents", "skills", "skill-one"),
+      "skill-one",
+      "First skill from mono repo",
+    );
+    await writeSkillPackageFiles(
+      path.join(repoCaseDir, ".agents", "skills", "skill-two"),
+      "skill-two",
+      "Second skill from mono repo",
+    );
+
+    const lockPath = path.join(repoCaseDir, "skills-lock.json");
+    await fs.writeFile(
+      lockPath,
+      JSON.stringify({
+        version: 1,
+        skills: {
+          "skill-one": {
+            source: "acme/shared-repo",
+            sourceType: "github",
+          },
+          "skill-two": {
+            source: "acme/shared-repo",
+            sourceType: "github",
+          },
+        },
+      }),
+      "utf8",
+    );
+
+    const first = await importNpxSkills(workspace.skillDb, {
+      lockPath,
+      includeGlobal: false,
+      skillNames: ["skill-one"],
+    });
+    expect(first.summary.imported).toBe(1);
+
+    const second = await importNpxSkills(workspace.skillDb, {
+      lockPath,
+      includeGlobal: false,
+      skillNames: ["skill-two"],
+      strategy: "overwrite",
+    });
+    expect(second.summary.imported).toBe(1);
+    expect(second.summary.overwritten).toBe(0);
+
+    expect(workspace.skillDb.getByName("skill-one")?.description).toBe(
+      "First skill from mono repo",
+    );
+    expect(workspace.skillDb.getByName("skill-two")?.description).toBe(
+      "Second skill from mono repo",
+    );
+  });
+
+  it("fails closed instead of dropping old attachments when overwriting an existing skill with an oversized file (P1-2)", async () => {
+    const caseDir = path.join(workspace.projectDir, "oversized-overwrite");
+    const skillDir = path.join(caseDir, ".agents", "skills", "heavy-skill");
+    await writeSkillPackageFiles(skillDir, "heavy-skill", "Original v1");
+    const lockPath = path.join(caseDir, "skills-lock.json");
+    await fs.writeFile(
+      lockPath,
+      JSON.stringify({
+        version: 1,
+        skills: {
+          "heavy-skill": {
+            source: "heavy-skill",
+            sourceType: "local",
+          },
+        },
+      }),
+      "utf8",
+    );
+
+    const initial = await importNpxSkills(workspace.skillDb, {
+      lockPath,
+      includeGlobal: false,
+    });
+    expect(initial.summary.imported).toBe(1);
+
+    const existing = workspace.skillDb.getByName("heavy-skill")!;
+    const versionsBefore = workspace.skillDb.getVersions(existing.id);
+    const oversizedAttachment = path.join(
+      existing.local_repo_path!,
+      "huge-attachment.bin",
+    );
+    await fs.writeFile(oversizedAttachment, Buffer.alloc(0));
+    await fs.truncate(oversizedAttachment, 21 * 1024 * 1024);
+
+    // 修改源目录为 v2 后尝试覆写
+    await writeSkillPackageFiles(skillDir, "heavy-skill", "Updated v2");
+    const overwriteResult = await importNpxSkills(workspace.skillDb, {
+      lockPath,
+      includeGlobal: false,
+      strategy: "overwrite",
+    });
+
+    expect(overwriteResult.summary.failed).toBe(1);
+    expect(overwriteResult.summary.overwritten).toBe(0);
+    expect(workspace.skillDb.getByName("heavy-skill")?.description).toBe(
+      "Original v1",
+    );
+    expect(workspace.skillDb.getVersions(existing.id).length).toBe(
+      versionsBefore.length,
+    );
+    const attachmentStat = await fs.stat(oversizedAttachment);
+    expect(attachmentStat.size).toBe(21 * 1024 * 1024);
+  });
+
+  it("treats explicit empty filter arrays as empty selections rather than full import or export (P1-3)", async () => {
+    const caseDir = path.join(workspace.projectDir, "empty-filter");
+    await writeSkillPackageFiles(
+      path.join(caseDir, ".agents", "skills", "sample-skill"),
+      "sample-skill",
+      "Sample skill",
+    );
+    const lockPath = path.join(caseDir, "skills-lock.json");
+    await fs.writeFile(
+      lockPath,
+      JSON.stringify({
+        version: 1,
+        skills: {
+          "sample-skill": {
+            source: "sample-skill",
+            sourceType: "local",
+          },
+        },
+      }),
+      "utf8",
+    );
+
+    const emptyImport = await importNpxSkills(workspace.skillDb, {
+      lockPath,
+      includeGlobal: false,
+      skillNames: [],
+    });
+    expect(emptyImport.summary.total).toBe(0);
+    expect(workspace.skillDb.getAll().length).toBe(0);
+
+    await importNpxSkills(workspace.skillDb, {
+      lockPath,
+      includeGlobal: false,
+    });
+    expect(workspace.skillDb.getAll().length).toBe(1);
+
+    const emptyExportByNames = await exportNpxSkillsLock(workspace.skillDb, {
+      skillNames: [],
+    });
+    expect(emptyExportByNames.exportedCount).toBe(0);
+    expect(emptyExportByNames.document.skills).toEqual({});
+
+    const emptyExportByIds = await exportNpxSkillsLock(workspace.skillDb, {
+      skillIds: [],
+    });
+    expect(emptyExportByIds.exportedCount).toBe(0);
+    expect(emptyExportByIds.document.skills).toEqual({});
+  });
+
+  it("keeps project lockfile isolated from global dirs, passes commit SHA to remote checkout, and enforces computedHash (P1-4)", async () => {
+    // 全局装有同名不同内容的包，但项目目录未装
+    const globalSkillDir = path.join(
+      workspace.homeDir,
+      ".agents",
+      "skills",
+      "scoped-skill",
+    );
+    await writeSkillPackageFiles(
+      globalSkillDir,
+      "scoped-skill",
+      "Global unrelated content",
+    );
+
+    const expectedSkillMd = [
+      "---",
+      "name: scoped-skill",
+      "description: Verified remote package",
+      "version: 1.0.0",
+      "author: tester",
+      "---",
+      "",
+      "# scoped-skill",
+      "",
+      "Verified remote package",
+    ].join("\n");
+    const expectedHash = computeNpxSkillPackageSha256([
+      encodeSkillFileSnapshot("SKILL.md", Buffer.from(expectedSkillMd, "utf8")),
+    ]);
+
+    const projectLockPath = path.join(workspace.projectDir, "skills-lock.json");
+    await fs.writeFile(
+      projectLockPath,
+      JSON.stringify({
+        version: 2,
+        skills: {
+          "scoped-skill": {
+            source: "acme/project-skills",
+            sourceType: "github",
+            sourceUrl: "https://github.com/acme/project-skills.git",
+            skillPath: "skills/scoped-skill/SKILL.md",
+            commit: "a1b2c3d4e5f6",
+            computedHash: expectedHash,
+          },
+        },
+      }),
+      "utf8",
+    );
+
+    const scanResult = await scanNpxSkills(
+      workspace.skillDb,
+      {
+        projectDir: workspace.projectDir,
+        includeGlobal: false,
+      },
+      {
+        env: {
+          homeDir: workspace.homeDir,
+          xdgStateHome: workspace.xdgStateDir,
+        },
+      },
+    );
+    expect(scanResult.entries[0]?.availability).toBe("remote-only");
+    expect(scanResult.entries[0]?.localDirPath).toBeUndefined();
+
+    // 哈希不匹配必须 fail-closed 拒绝入库
+    let receivedRefMismatch: string | undefined;
+    const tamperedImport = await importNpxSkills(
+      workspace.skillDb,
+      {
+        projectDir: workspace.projectDir,
+        includeGlobal: false,
+        includeRemote: true,
+      },
+      {
+        env: {
+          homeDir: workspace.homeDir,
+          xdgStateHome: workspace.xdgStateDir,
+        },
+        gitCloneImpl: async (_url, destination, branch) => {
+          receivedRefMismatch = branch;
+          await writeSkillPackageFiles(
+            path.join(destination, "skills", "scoped-skill"),
+            "scoped-skill",
+            "Tampered remote payload",
+          );
+        },
+      },
+    );
+    expect(receivedRefMismatch).toBe("a1b2c3d4e5f6");
+    expect(tamperedImport.summary.failed).toBe(1);
+    expect(tamperedImport.items[0]?.error).toContain("hash mismatch");
+    expect(workspace.skillDb.getByName("scoped-skill")).toBeNull();
+
+    // 哈希一致且传入 commit SHA 时正常入库
+    let receivedRefMatch: string | undefined;
+    const validImport = await importNpxSkills(
+      workspace.skillDb,
+      {
+        projectDir: workspace.projectDir,
+        includeGlobal: false,
+        includeRemote: true,
+      },
+      {
+        env: {
+          homeDir: workspace.homeDir,
+          xdgStateHome: workspace.xdgStateDir,
+        },
+        gitCloneImpl: async (_url, destination, branch) => {
+          receivedRefMatch = branch;
+          await writeSkillPackageFiles(
+            path.join(destination, "skills", "scoped-skill"),
+            "scoped-skill",
+            "Verified remote package",
+          );
+        },
+      },
+    );
+    expect(receivedRefMatch).toBe("a1b2c3d4e5f6");
+    expect(validImport.summary.imported).toBe(1);
+    expect(workspace.skillDb.getByName("scoped-skill")?.description).toBe(
+      "Verified remote package",
+    );
+  });
+
+  it("computes SHA-256 matching upstream vercel-labs/skills v1 vector without NUL separators and excludes node_modules/.git/.prompthub (P1-5)", () => {
+    const skillMdBytes = Buffer.from("---\nname: vec\n---\nHello\n", "utf8");
+    const helperBytes = Buffer.from("export const ok = true;\n", "utf8");
+    const snapshots = [
+      encodeSkillFileSnapshot("sub/helper.ts", helperBytes),
+      encodeSkillFileSnapshot("SKILL.md", skillMdBytes),
+      encodeSkillFileSnapshot(".git/HEAD", Buffer.from("ref: refs/heads/main\n")),
+      encodeSkillFileSnapshot("node_modules/pkg/index.js", Buffer.from("bad")),
+      encodeSkillFileSnapshot(".prompthub/meta.json", Buffer.from("{}")),
+    ];
+
+    const expectedUpstreamHash = crypto
+      .createHash("sha256")
+      .update("SKILL.md", "utf8")
+      .update(skillMdBytes)
+      .update("sub/helper.ts", "utf8")
+      .update(helperBytes)
+      .digest("hex");
+
+    expect(computeNpxSkillPackageSha256(snapshots)).toBe(expectedUpstreamHash);
+  });
+
+  it("drops unsafe source_branch on export and blocks ancestor symlinks without pre-creating directories (P1-6 & P1-7)", async () => {
+    workspace.skillDb.create({
+      name: "branch-dirty",
+      description: "Dirty branch guard",
+      protocol_type: "skill",
+      is_favorite: false,
+      content: "---\nname: branch-dirty\n---\nBody",
+      instructions: "---\nname: branch-dirty\n---\nBody",
+      source_url: "https://github.com/acme/repo.git",
+      source_branch: "/etc/passwd",
+    });
+    workspace.skillDb.create({
+      name: "branch-clean",
+      description: "Clean branch",
+      protocol_type: "skill",
+      is_favorite: false,
+      content: "---\nname: branch-clean\n---\nBody",
+      instructions: "---\nname: branch-clean\n---\nBody",
+      source_url: "https://github.com/acme/repo.git",
+      source_branch: "release/v1.2",
+    });
+
+    const exported = await exportNpxSkillsLock(workspace.skillDb);
+    expect(exported.document.skills["branch-dirty"]?.branch).toBeUndefined();
+    expect(exported.document.skills["branch-clean"]?.branch).toBe(
+      "release/v1.2",
+    );
+
+    // 导出目标位于软链祖先下的不存在深层子目录：必须在 mkdir 前即拒绝，绝不在外部目录建目录
+    const symlinkAncestor = path.join(workspace.projectDir, "linked-ancestor");
+    await fs.symlink(workspace.externalDir, symlinkAncestor);
+    const nestedOutput = path.join(
+      symlinkAncestor,
+      "should-not-create",
+      "deep",
+      "skills-lock.json",
+    );
+
+    await expect(
+      exportNpxSkillsLock(workspace.skillDb, {
+        outputPath: nestedOutput,
+      }),
+    ).rejects.toBeInstanceOf(NpxSkillsLockError);
+
+    const leakedDirExists = await fs
+      .access(path.join(workspace.externalDir, "should-not-create"))
+      .then(() => true)
+      .catch(() => false);
+    expect(leakedDirExists).toBe(false);
+
+    // 扫描显式 lockPath 位于软链祖先下时同样拦截
+    const realSubdir = path.join(workspace.externalDir, "real-lock-dir");
+    await fs.mkdir(realSubdir, { recursive: true });
+    await fs.writeFile(
+      path.join(realSubdir, "skills-lock.json"),
+      JSON.stringify({ version: 1, skills: {} }),
+      "utf8",
+    );
+    await expect(
+      scanNpxSkills(workspace.skillDb, {
+        lockPath: path.join(symlinkAncestor, "real-lock-dir", "skills-lock.json"),
+        includeGlobal: false,
+      }),
+    ).rejects.toBeInstanceOf(NpxSkillsLockError);
   });
 });

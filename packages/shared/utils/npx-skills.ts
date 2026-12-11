@@ -51,6 +51,8 @@ const WINDOWS_DRIVE_PREFIX_PATTERN = /^[A-Za-z]:/u;
 const SKILL_MD_SUFFIX_PATTERN = /(?:^|\/)SKILL\.md$/iu;
 const URL_AUTHORITY_PATTERN = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/([^/?#]*)/u;
 const SAFE_BRANCH_PATTERN = /^[^\u0000-\u0020\u007f~^:?*[\\]+$/u;
+const SAFE_COMMIT_SHA_PATTERN = /^[0-9a-f]{7,40}$/iu;
+const MALFORMED_LOCKFILE_JSON_ERROR = "Invalid lockfile JSON syntax";
 
 const OPTIONAL_ENTRY_STRING_FIELDS: readonly (keyof NpxSkillLockEntry)[] = [
   "source",
@@ -76,6 +78,7 @@ export interface ParsedNpxLockEntryResult {
   sourceUrl?: string;
   sourceDirectory?: string;
   sourceBranch?: string;
+  sourceCommit?: string;
   error?: string;
 }
 
@@ -122,6 +125,7 @@ export type ResolveNpxEntryRemoteSourceResult =
       sourceUrl?: string;
       sourceDirectory?: string;
       sourceBranch?: string;
+      sourceCommit?: string;
     }
   | {
       ok: false;
@@ -476,13 +480,14 @@ function normalizeOwnerRepoShorthand(rawSource: string): string | null {
 }
 
 /**
- * 校验并提取 `branch` 字段，防止传入以 `-` 开头的 Git 参数注入。
+ * 校验并提取 `branch` 字段（遵循 `git check-ref-format` 安全子集），
+ * 严禁前导 `-` 参数注入、绝对路径/盘符（`/`、`\`、`C:`）、尾随 `/` 或 `.`、`//`、`..`、`@{` 与控制字符。
  *
- * @param rawBranch - 锁文件中的 `branch`
+ * @param rawBranch - 锁文件或 Skill 记录中的 `branch`
  * @returns 合法返回分支名或 `undefined`；非法返回错误对象
  * @throws {never} 本函数不主动抛出异常
  */
-function validateOptionalBranch(
+export function validateOptionalNpxBranch(
   rawBranch: string | undefined,
 ): { ok: true; branch?: string } | { ok: false; error: string } {
   if (rawBranch === undefined) {
@@ -502,18 +507,81 @@ function validateOptionalBranch(
 
   if (
     trimmed.startsWith("-") ||
+    trimmed.startsWith("/") ||
+    trimmed.startsWith("\\") ||
+    trimmed.endsWith("/") ||
+    trimmed.endsWith(".") ||
+    trimmed.endsWith(".lock") ||
+    trimmed.includes("//") ||
     trimmed.includes("..") ||
+    trimmed.includes("@{") ||
+    trimmed.includes("\\") ||
+    trimmed.includes(":") ||
+    WINDOWS_DRIVE_PREFIX_PATTERN.test(trimmed) ||
     !SAFE_BRANCH_PATTERN.test(trimmed)
   ) {
     return {
       ok: false,
-      error: "branch contains unsafe characters",
+      error: "branch contains unsafe characters or absolute path syntax",
     };
+  }
+
+  const segments = trimmed.split("/");
+  for (const segment of segments) {
+    if (
+      segment.length === 0 ||
+      segment.startsWith(".") ||
+      segment.endsWith(".lock")
+    ) {
+      return {
+        ok: false,
+        error: "branch contains invalid ref path segments",
+      };
+    }
   }
 
   return {
     ok: true,
     branch: trimmed,
+  };
+}
+
+/**
+ * 校验锁文件条目中的 `commit` 字段：若提供非空值，必须为 7~40 位十六进制 Git SHA，
+ * 防止非法引用或命令行参数注入。
+ *
+ * @param rawCommit - 锁文件中的 `commit` 字段
+ * @returns 合法返回小写十六进制 SHA 或 `undefined`；非法返回错误对象
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function validateOptionalNpxCommit(
+  rawCommit: string | undefined,
+): { ok: true; commit?: string } | { ok: false; error: string } {
+  if (rawCommit === undefined) {
+    return {
+      ok: true,
+      commit: undefined,
+    };
+  }
+
+  const trimmed = rawCommit.trim();
+  if (trimmed.length === 0) {
+    return {
+      ok: true,
+      commit: undefined,
+    };
+  }
+
+  if (!SAFE_COMMIT_SHA_PATTERN.test(trimmed)) {
+    return {
+      ok: false,
+      error: "commit must be a 7-40 character hexadecimal Git SHA",
+    };
+  }
+
+  return {
+    ok: true,
+    commit: trimmed.toLowerCase(),
   };
 }
 
@@ -531,11 +599,19 @@ export function resolveNpxEntryRemoteSource(
   const sourceType = normalizeNpxSourceType(entry.sourceType);
   const rawSource = entry.source?.trim();
 
-  const branchCheck = validateOptionalBranch(entry.branch);
+  const branchCheck = validateOptionalNpxBranch(entry.branch);
   if (branchCheck.ok === false) {
     return {
       ok: false,
       error: branchCheck.error,
+    };
+  }
+
+  const commitCheck = validateOptionalNpxCommit(entry.commit);
+  if (commitCheck.ok === false) {
+    return {
+      ok: false,
+      error: commitCheck.error,
     };
   }
 
@@ -567,6 +643,7 @@ export function resolveNpxEntryRemoteSource(
       sourceUrl: urlResult.url,
       sourceDirectory: normalizedDirectory,
       sourceBranch: branchCheck.branch,
+      sourceCommit: commitCheck.commit,
     };
   }
 
@@ -578,6 +655,7 @@ export function resolveNpxEntryRemoteSource(
       sourceUrl: undefined,
       sourceDirectory: normalizedDirectory,
       sourceBranch: branchCheck.branch,
+      sourceCommit: commitCheck.commit,
     };
   }
 
@@ -598,6 +676,7 @@ export function resolveNpxEntryRemoteSource(
         sourceUrl: urlResult.url,
         sourceDirectory: normalizedDirectory,
         sourceBranch: branchCheck.branch,
+        sourceCommit: commitCheck.commit,
       };
     }
 
@@ -611,6 +690,7 @@ export function resolveNpxEntryRemoteSource(
           sourceUrl: `${GITLAB_HTTPS_ORIGIN}/${shorthand}`,
           sourceDirectory: normalizedDirectory,
           sourceBranch: branchCheck.branch,
+          sourceCommit: commitCheck.commit,
         };
       }
 
@@ -624,6 +704,7 @@ export function resolveNpxEntryRemoteSource(
             sourceUrl: `${GITHUB_HTTPS_ORIGIN}/${shorthand}`,
             sourceDirectory: normalizedDirectory,
             sourceBranch: branchCheck.branch,
+            sourceCommit: commitCheck.commit,
           };
         }
       }
@@ -637,6 +718,7 @@ export function resolveNpxEntryRemoteSource(
     sourceUrl: undefined,
     sourceDirectory: normalizedDirectory,
     sourceBranch: branchCheck.branch,
+    sourceCommit: commitCheck.commit,
   };
 }
 
@@ -734,6 +816,7 @@ function parseSingleNpxLockEntry(
     sourceUrl: resolvedRemote.sourceUrl,
     sourceDirectory: resolvedRemote.sourceDirectory,
     sourceBranch: resolvedRemote.sourceBranch,
+    sourceCommit: resolvedRemote.sourceCommit,
   };
 }
 
@@ -759,15 +842,10 @@ export function parseNpxSkillLockJson(
   let parsed: unknown;
   try {
     parsed = JSON.parse(rawJson);
-  } catch (error) {
-    let detail = "Invalid JSON syntax";
-    if (error instanceof Error && error.message.trim().length > 0) {
-      detail = error.message;
-    }
-
+  } catch {
     return {
       ok: false,
-      error: `Invalid lockfile JSON: ${detail}`,
+      error: MALFORMED_LOCKFILE_JSON_ERROR,
     };
   }
 

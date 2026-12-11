@@ -44,6 +44,7 @@ import {
   isValidNpxSkillConflictStrategy,
   normalizeNpxSkillName,
   parseNpxSkillLockJson,
+  validateOptionalNpxCommit,
   validateSafeNpxRemoteUrl,
 } from "@prompthub/shared/utils/npx-skills";
 import { getOperationsDir } from "../runtime-paths";
@@ -118,6 +119,22 @@ interface ScannedInternalRecord {
   entry: DiscoveredNpxSkillEntry;
   localPackage?: ResolvedLocalSkillPackage;
   existingSkill?: Skill;
+}
+
+/**
+ * 判断捕获到的异常是否携带指定文件系统错误码（如 `ENOENT`）。
+ *
+ * @param error - 捕获到的异常对象
+ * @param code - 期望匹配的文件系统错误码
+ * @returns 命中时返回 `true`
+ * @throws {never} 本函数不主动抛出异常
+ */
+function hasErrnoCode(error: unknown, code: string): boolean {
+  if (typeof error !== "object" || error === null || !("code" in error)) {
+    return false;
+  }
+
+  return (error as NodeJS.ErrnoException).code === code;
 }
 
 /**
@@ -215,7 +232,13 @@ function findMatchingExistingSkill(
     return undefined;
   }
 
+  // 仅当锁条目显式声明了子目录（skillPath 非空）时才允许按 (source_url, source_directory) 归并；
+  // 同仓库多 Skill 均省略 skillPath 时绝不能互相匹配，防止 overwrite 把同名仓库的其他 Skill 覆写掉。
   const normalizedCandidateDir = normalizeDirectoryComparison(sourceDirectory);
+  if (normalizedCandidateDir.length === 0) {
+    return undefined;
+  }
+
   for (const skill of existingSkills) {
     const existingUrl = normalizeSourceComparisonUrl(skill.source_url);
     if (existingUrl !== normalizedCandidateUrl) {
@@ -659,7 +682,7 @@ async function scanNpxSkillsInternal(
           sourceBranch: lockEntry.sourceBranch,
           computedHash,
           skillFolderHash: lockEntry.entry.skillFolderHash,
-          commit: lockEntry.entry.commit,
+          commit: lockEntry.sourceCommit,
           installedAt: lockEntry.entry.installedAt,
           updatedAt: lockEntry.entry.updatedAt,
           fileCount,
@@ -931,6 +954,17 @@ async function fetchAndValidateRemoteNpxSkill(
         },
       ));
 
+  let checkoutRef = gitSource.branch;
+  if (entry.commit !== undefined && entry.commit.trim().length > 0) {
+    const commitCheck = validateOptionalNpxCommit(entry.commit);
+    if (commitCheck.ok === false) {
+      throw new Error(commitCheck.error);
+    }
+    if (commitCheck.commit !== undefined) {
+      checkoutRef = commitCheck.commit;
+    }
+  }
+
   await fs.mkdir(getOperationsDir(), { recursive: true });
   const tempRoot = await fs.mkdtemp(
     path.join(getOperationsDir(), REMOTE_STAGE_PREFIX),
@@ -939,7 +973,7 @@ async function fetchAndValidateRemoteNpxSkill(
   try {
     const checkoutDir = await materializeRemoteGitRepository(
       parsedRepo,
-      gitSource.branch,
+      checkoutRef,
       tempRoot,
       fetchArchiveImpl,
       gitSource.directory,
@@ -978,7 +1012,22 @@ async function fetchAndValidateRemoteNpxSkill(
       }
     }
 
-    return await readAndValidateLocalSkillPackage(selectedDir, checkoutDir);
+    const fetchedPackage = await readAndValidateLocalSkillPackage(
+      selectedDir,
+      checkoutDir,
+    );
+    if (
+      entry.computedHash !== undefined &&
+      entry.computedHash.trim().length > 0 &&
+      fetchedPackage.computedHash.toLowerCase() !==
+        entry.computedHash.trim().toLowerCase()
+    ) {
+      throw new Error(
+        `Remote skill package hash mismatch for "${entry.name}": lockfile expected ${entry.computedHash.trim().toLowerCase()}, got ${fetchedPackage.computedHash}`,
+      );
+    }
+
+    return fetchedPackage;
   } finally {
     await cleanupSkillAcquisitionDirectory(tempRoot);
   }
@@ -1068,8 +1117,14 @@ async function persistManagedNpxSkillPackage(
       ) {
         try {
           previousFiles = await readSkillFileSnapshots(existing.local_repo_path);
-        } catch {
-          previousFiles = undefined;
+        } catch (error) {
+          // 仅允许在原托管目录确实不存在（ENOENT）时缺省旧快照；
+          // 超限附件、权限或软链读取失败一律 fail-closed 终止覆写，保全原包与版本历史。
+          if (hasErrnoCode(error, "ENOENT")) {
+            previousFiles = undefined;
+          } else {
+            throw error;
+          }
         }
       }
 
@@ -1239,8 +1294,9 @@ export async function importNpxSkills(
     deps,
   );
 
+  // 严格区分未传过滤（undefined = 全部）与显式传入空数组（[] = 空选集，绝不退化为全量导入）。
   let requestedFilterSet: Set<string> | undefined;
-  if (request.skillNames !== undefined && request.skillNames.length > 0) {
+  if (request.skillNames !== undefined) {
     requestedFilterSet = new Set<string>();
     for (const rawName of request.skillNames) {
       const trimmed = rawName.trim().toLowerCase();

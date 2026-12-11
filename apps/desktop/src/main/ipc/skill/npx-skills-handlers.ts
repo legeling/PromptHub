@@ -98,6 +98,7 @@ function validateOptionalStringArrayField(
   value: unknown,
   fieldName: string,
   validateAsPath: boolean,
+  rejectEmpty: boolean,
 ): string[] | undefined {
   if (value === undefined) {
     return undefined;
@@ -105,6 +106,10 @@ function validateOptionalStringArrayField(
 
   if (!Array.isArray(value)) {
     throw new Error(`${fieldName} must be an array of strings`);
+  }
+
+  if (rejectEmpty && value.length === 0) {
+    throw new Error(`${fieldName} must contain at least one entry`);
   }
 
   if (value.length > MAX_STRING_ARRAY_ITEMS) {
@@ -157,6 +162,7 @@ export function validateScanNpxSkillsIpcRequest(
       rawRequest.searchDirs,
       "searchDirs",
       true,
+      false,
     ),
     includeGlobal: validateOptionalBooleanField(
       rawRequest.includeGlobal,
@@ -199,6 +205,7 @@ export function validateImportNpxSkillsIpcRequest(
       rawRequest.skillNames,
       "skillNames",
       false,
+      true,
     ),
     includeRemote: validateOptionalBooleanField(
       rawRequest.includeRemote,
@@ -231,11 +238,13 @@ export function validateExportNpxSkillsLockIpcRequest(
       rawRequest.skillIds,
       "skillIds",
       false,
+      true,
     ),
     skillNames: validateOptionalStringArrayField(
       rawRequest.skillNames,
       "skillNames",
       false,
+      true,
     ),
     outputPath: validateOptionalPathField(rawRequest.outputPath, "outputPath"),
     overwrite: validateOptionalBooleanField(rawRequest.overwrite, "overwrite"),

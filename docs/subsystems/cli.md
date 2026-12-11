@@ -62,8 +62,8 @@
 
 ### 3.4 `npx skills` 命令行导入与反向导出
 
-- `prompthub skill import-npx [--lock <path>] [--project <dir>] [--strategy skip|overwrite|rename] [--skills <names>] [--include-remote] [--dry-run] [--json]` 复用 Core `npx skills` 引擎，支持自动探测全局/项目锁文件与显式路径、受管目录复制导入、三种冲突策略、`--dry-run` 预览与可选安全远端拉取。
-- `prompthub skill export-npx [--out <path>] [--skill <name>] [--overwrite] [--json]` 将受管 Skill 导出为标准 `skills-lock.json`（含排除 `.git` 与托管元数据后的真实包 SHA-256，绝不泄露凭据或本机私密路径），目标文件已存在且未传 `--overwrite` 时返回冲突退出码。
+- `prompthub skill import-npx [--lock <path>] [--project <dir>] [--strategy skip|overwrite|rename] [--skills <names>] [--include-remote] [--dry-run] [--json]` 复用 Core `npx skills` 引擎，支持受管目录复制导入、三种冲突策略、`--dry-run` 预览与可选安全远端拉取；未传 `--lock` 与 `--project` 时，若当前工作目录存在非软链普通文件 `skills-lock.json` 会自动将其与全局锁一并扫描（Desktop Core API 不隐式读取 `cwd`）。显式传入空 `--skills` 过滤按用法错误退出；当存在失败条目（`summary.failed > 0`）时，先输出完整结构化结果再返回非零退出码。
+- `prompthub skill export-npx [--out <path>] [--skill <name>] [--overwrite] [--json]` 将受管 Skill 导出为对齐上游 `vercel-labs/skills` v1 SHA-256 规范的 `skills-lock.json`（排除 `.git`、`node_modules` 与托管元数据，绝不泄露凭据或本机私密路径），显式传入空 `--skill` 过滤按用法错误退出，目标文件已存在且未传 `--overwrite` 时返回冲突退出码。
 
 ---
 

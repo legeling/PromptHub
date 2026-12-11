@@ -258,4 +258,89 @@ describe("CLI skill import-npx and export-npx commands", () => {
     );
     expect(missingSkillExport.exitCode).toBe(EXIT_CODES.NOT_FOUND);
   });
+
+  it("rejects empty --skills/--skill filters, returns non-zero on partial item failure, and auto-detects cwd/skills-lock.json when invoked with no lock flags (P1-3, P2-1, P2-2)", async () => {
+    const rootDir = makeTempRoot(tempDirs);
+    const projectDir = path.join(rootDir, "cwd-project");
+    await seedLocalSkillDir(
+      path.join(projectDir, ".agents", "skills", "good-skill"),
+      "good-skill",
+      "Good skill in cwd",
+    );
+    const cwdLockPath = path.join(projectDir, "skills-lock.json");
+    await fsp.writeFile(
+      cwdLockPath,
+      JSON.stringify({
+        version: 1,
+        skills: {
+          "good-skill": {
+            source: "good-skill",
+            sourceType: "local",
+          },
+          "bad-url-skill": {
+            sourceType: "git",
+            sourceUrl: "javascript:alert(1)",
+          },
+        },
+      }),
+      "utf8",
+    );
+
+    const skillService = createCliSkillService({
+      npxEnv: {
+        homeDir: path.join(rootDir, "isolated-home"),
+        xdgStateHome: path.join(rootDir, "isolated-xdg"),
+      },
+    });
+
+    // 1) 空过滤参数必须返回用法错误，绝不退化为全量导入/导出
+    const emptySkillsImport = await execCli(
+      [
+        ...withDataDir(rootDir),
+        "skill",
+        "import-npx",
+        "--lock",
+        cwdLockPath,
+        "--skills",
+        ",",
+        "--json",
+      ],
+      skillService,
+    );
+    expect(emptySkillsImport.exitCode).toBe(EXIT_CODES.USAGE);
+
+    const emptySkillExport = await execCli(
+      [
+        ...withDataDir(rootDir),
+        "skill",
+        "export-npx",
+        "--skill",
+        " , ",
+        "--json",
+      ],
+      skillService,
+    );
+    expect(emptySkillExport.exitCode).toBe(EXIT_CODES.USAGE);
+
+    // 2) 无 --lock / --project 参数时自动探测当前工作目录 skills-lock.json，
+    //    并在存在失败条目时先输出完整 JSON 再返回非零退出码
+    const originalCwd = process.cwd();
+    process.chdir(projectDir);
+    try {
+      const partialFailureResult = await execCli(
+        [...withDataDir(rootDir), "skill", "import-npx", "--json"],
+        skillService,
+      );
+      expect(partialFailureResult.exitCode).toBe(EXIT_CODES.CONFLICT);
+      expect(partialFailureResult.json?.summary?.imported).toBe(1);
+      expect(partialFailureResult.json?.summary?.failed).toBe(1);
+      const failedItem = partialFailureResult.json?.items?.find(
+        (item: { key: string }) => item.key === "bad-url-skill",
+      );
+      expect(failedItem?.action).toBe("failed");
+      expect(failedItem?.error).toContain("Disallowed remote URL protocol");
+    } finally {
+      process.chdir(originalCwd);
+    }
+  });
 });
