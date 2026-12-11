@@ -78,20 +78,26 @@ function getDefaultSelectedEntryIds(
   return next;
 }
 
-function extractImportSkillNames(
+interface ScannedSourceSnapshot {
+  projectDirInput: string;
+  lockPathInput: string;
+  request: ScanNpxSkillsRequest;
+}
+
+function extractImportEntryIds(
   entries: readonly DiscoveredNpxSkillEntry[],
 ): string[] {
   const seen = new Set<string>();
-  const names: string[] = [];
+  const entryIds: string[] = [];
   for (const entry of entries) {
-    const candidate = entry.key.trim() || entry.name.trim();
+    const candidate = entry.entryId.trim();
     if (candidate.length === 0 || seen.has(candidate)) {
       continue;
     }
     seen.add(candidate);
-    names.push(candidate);
+    entryIds.push(candidate);
   }
-  return names;
+  return entryIds;
 }
 
 function formatErrorMessage(error: unknown, fallback: string): string {
@@ -104,7 +110,8 @@ function formatErrorMessage(error: unknown, fallback: string): string {
 /**
  * 管理「从 `npx skills` 导入」面板的扫描、筛选勾选、冲突策略选择与增量导入全流程。
  *
- * 严格遵循 IPC 写前校验约束（零选中时不发空 `skillNames: []`）、防重入锁定及异步请求代际隔离。
+ * 严格遵循 IPC 写前校验约束（零选中时不发空 `entryIds: []`）、扫描来源快照绑定、
+ * 防重入锁定、异步请求代际隔离及卸载后主库同步刷新。
  *
  * @returns 面板渲染与交互所需的状态和回调集合
  * @throws {never} 所有异步异常在内部捕获并转为状态与 Toast 提示
@@ -115,6 +122,8 @@ export function useCreateSkillNpxImport() {
 
   const [projectDirInput, setProjectDirInput] = useState("");
   const [lockPathInput, setLockPathInput] = useState("");
+  const [lastScannedSnapshot, setLastScannedSnapshot] =
+    useState<ScannedSourceSnapshot | null>(null);
   const [isScanning, setIsScanning] = useState(false);
   const [scanResult, setScanResult] = useState<ScanNpxSkillsResult | null>(null);
   const [scanError, setScanError] = useState<string | null>(null);
@@ -176,12 +185,18 @@ export function useCreateSkillNpxImport() {
           return;
         }
         setScanResult(result);
+        setLastScannedSnapshot({
+          projectDirInput: nextProjectDir,
+          lockPathInput: nextLockPath,
+          request,
+        });
         setSelectedEntryIds(getDefaultSelectedEntryIds(result.entries));
       } catch (error) {
         if (!mountedRef.current || scanRequestIdRef.current !== requestId) {
           return;
         }
         setScanResult(null);
+        setLastScannedSnapshot(null);
         setSelectedEntryIds(new Set());
         setScanError(
           formatErrorMessage(
@@ -201,6 +216,25 @@ export function useCreateSkillNpxImport() {
   useEffect(() => {
     void runScan("", "");
   }, []);
+
+  const currentScanRequest = useMemo(
+    () => buildNpxScanRequest(projectDirInput, lockPathInput),
+    [lockPathInput, projectDirInput],
+  );
+
+  const isSourceInputDirty = useMemo(() => {
+    if (!lastScannedSnapshot) {
+      return false;
+    }
+    const scannedProjectDir = lastScannedSnapshot.request.projectDir ?? "";
+    const scannedLockPath = lastScannedSnapshot.request.lockPath ?? "";
+    const currentProjectDir = currentScanRequest.projectDir ?? "";
+    const currentLockPath = currentScanRequest.lockPath ?? "";
+    return (
+      currentProjectDir !== scannedProjectDir ||
+      currentLockPath !== scannedLockPath
+    );
+  }, [currentScanRequest, lastScannedSnapshot]);
 
   const entries = useMemo(() => {
     if (!scanResult) {
@@ -301,7 +335,13 @@ export function useCreateSkillNpxImport() {
   }, [projectDirInput, runScan]);
 
   const handleImport = useCallback(async () => {
-    if (importingRef.current || selectedSelectableEntries.length === 0) {
+    if (
+      importingRef.current ||
+      isScanning ||
+      isSourceInputDirty ||
+      !lastScannedSnapshot ||
+      selectedSelectableEntries.length === 0
+    ) {
       return;
     }
 
@@ -316,8 +356,8 @@ export function useCreateSkillNpxImport() {
       return;
     }
 
-    const skillNames = extractImportSkillNames(selectedSelectableEntries);
-    if (skillNames.length === 0) {
+    const entryIds = extractImportEntryIds(selectedSelectableEntries);
+    if (entryIds.length === 0) {
       return;
     }
 
@@ -326,20 +366,13 @@ export function useCreateSkillNpxImport() {
     setImportError(null);
 
     try {
-      const scanRequest = buildNpxScanRequest(projectDirInput, lockPathInput);
       const request: ImportNpxSkillsRequest = {
-        ...scanRequest,
+        ...lastScannedSnapshot.request,
         strategy,
-        skillNames,
+        entryIds,
         includeRemote,
       };
       const result = await importApi(request);
-      if (!mountedRef.current) {
-        return;
-      }
-
-      setImportResult(result);
-
       const changedCount =
         result.summary.imported +
         result.summary.overwritten +
@@ -352,6 +385,12 @@ export function useCreateSkillNpxImport() {
           // 保持当前导入明细可见，不覆盖已完成的结果。
         }
       }
+
+      if (!mountedRef.current) {
+        return;
+      }
+
+      setImportResult(result);
 
       if (toast) {
         if (result.summary.failed === 0 && changedCount > 0) {
@@ -393,8 +432,9 @@ export function useCreateSkillNpxImport() {
     }
   }, [
     includeRemote,
-    lockPathInput,
-    projectDirInput,
+    isScanning,
+    isSourceInputDirty,
+    lastScannedSnapshot,
     selectedSelectableEntries,
     strategy,
     t,
@@ -406,6 +446,7 @@ export function useCreateSkillNpxImport() {
     setProjectDirInput,
     lockPathInput,
     setLockPathInput,
+    isSourceInputDirty,
     isScanning,
     scanResult,
     scanError,

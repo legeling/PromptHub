@@ -4131,6 +4131,7 @@
     "npxProjectDirPlaceholder": "可选：输入或选择项目目录（自动探测 skills-lock.json）",
     "npxRemoteLockedHint": "该条目本地无文件；开启上方「拉取仅远端 Skill」后方可勾选下载。",
     "npxRescan": "重新扫描",
+    "npxSourceDirtyHint": "来源路径已更改，请先重新扫描后再导入。",
     "npxResultFailed": "失败",
     "npxResultImported": "新导入",
     "npxResultOverwritten": "已覆盖",

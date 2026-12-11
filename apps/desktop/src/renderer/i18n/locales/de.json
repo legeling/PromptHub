@@ -4131,6 +4131,7 @@
     "npxProjectDirPlaceholder": "Optional: Projektverzeichnis eingeben oder wählen (erkennt skills-lock.json)",
     "npxRemoteLockedHint": "Keine lokalen Dateien gefunden; aktiviere oben den Remote-Abruf zum Auswählen.",
     "npxRescan": "Erneut scannen",
+    "npxSourceDirtyHint": "Die Quellpfade wurden geändert. Bitte vor dem Import erneut scannen.",
     "npxResultFailed": "Fehlgeschlagen",
     "npxResultImported": "Importiert",
     "npxResultOverwritten": "Überschrieben",

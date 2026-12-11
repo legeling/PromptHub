@@ -4131,6 +4131,7 @@
     "npxProjectDirPlaceholder": "Optional: enter or choose a project directory (detects skills-lock.json)",
     "npxRemoteLockedHint": "No local files found; enable remote fetch above to select and download.",
     "npxRescan": "Rescan",
+    "npxSourceDirtyHint": "Source paths have changed. Rescan before importing.",
     "npxResultFailed": "Failed",
     "npxResultImported": "Imported",
     "npxResultOverwritten": "Overwritten",

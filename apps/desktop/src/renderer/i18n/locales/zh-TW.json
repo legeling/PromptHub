@@ -4131,6 +4131,7 @@
     "npxProjectDirPlaceholder": "選填：輸入或選擇專案資料夾（自動偵測 skills-lock.json）",
     "npxRemoteLockedHint": "此項目本機沒有檔案；請先勾選上方「拉取僅遠端 Skill」再選取下載。",
     "npxRescan": "重新掃描",
+    "npxSourceDirtyHint": "來源路徑已變更，請先重新掃描後再匯入。",
     "npxResultFailed": "失敗",
     "npxResultImported": "新匯入",
     "npxResultOverwritten": "已覆寫",

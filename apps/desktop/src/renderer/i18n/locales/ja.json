@@ -4131,6 +4131,7 @@
     "npxProjectDirPlaceholder": "任意：プロジェクトディレクトリを入力または選択（skills-lock.json を検出）",
     "npxRemoteLockedHint": "ローカルファイルがありません。上の「リモート専用スキルを取得」を有効にすると選択できます。",
     "npxRescan": "再スキャン",
+    "npxSourceDirtyHint": "ソースパスが変更されました。インポート前に再スキャンしてください。",
     "npxResultFailed": "失敗",
     "npxResultImported": "新規",
     "npxResultOverwritten": "上書き",

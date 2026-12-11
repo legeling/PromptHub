@@ -242,7 +242,7 @@ describe("CreateSkillModal npx skills import flow", () => {
 
     expect(importNpxSkillsMock).toHaveBeenCalledWith({
       strategy: "overwrite",
-      skillNames: ["alpha-new", "beta-conflict", "delta-remote"],
+      entryIds: ["entry-new", "entry-conflict", "entry-remote"],
       includeRemote: true,
     });
     expect(loadSkillsMock).toHaveBeenCalledTimes(1);
@@ -339,7 +339,7 @@ describe("CreateSkillModal npx skills import flow", () => {
       projectDir: "/workspace/demo",
       lockPath: "/workspace/demo/custom-lock.json",
       strategy: "rename",
-      skillNames: ["alpha-new"],
+      entryIds: ["entry-new"],
       includeRemote: false,
     });
     expect(screen.getByText("alpha-new → alpha-new-2")).toBeInTheDocument();
@@ -358,5 +358,283 @@ describe("CreateSkillModal npx skills import flow", () => {
     fireEvent.click(screen.getByRole("button", { name: /从 npx skills 导入/ }));
     expect(await screen.findByText("Lockfile JSON malformed")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "开始导入（0）" })).toBeDisabled();
+  });
+
+  it("sends only the selected entryId when duplicate skill names exist across lockfiles", async () => {
+    const duplicateNameScan: ScanNpxSkillsResult = {
+      sources: [
+        {
+          path: "/workspace/demo/skills-lock.json",
+          scope: "project",
+          version: 1,
+          entryCount: 1,
+        },
+        {
+          path: "/Users/demo/.agents/.skill-lock.json",
+          scope: "global",
+          version: 3,
+          entryCount: 1,
+        },
+      ],
+      entries: [
+        {
+          entryId: "project:/workspace/demo/skills-lock.json#demo",
+          key: "demo",
+          name: "demo",
+          originalName: "Demo (Project)",
+          scope: "project",
+          availability: "local",
+          conflictStatus: "new",
+        },
+        {
+          entryId: "global:/Users/demo/.agents/.skill-lock.json#demo",
+          key: "demo",
+          name: "demo",
+          originalName: "Demo (Global)",
+          scope: "global",
+          availability: "local",
+          conflictStatus: "new",
+        },
+      ],
+      summary: {
+        total: 2,
+        newCount: 2,
+        conflictCount: 0,
+        unchangedCount: 0,
+        localCount: 2,
+        remoteOnlyCount: 0,
+        invalidCount: 0,
+      },
+    };
+    scanNpxSkillsMock.mockResolvedValueOnce(duplicateNameScan);
+    importNpxSkillsMock.mockResolvedValueOnce({
+      dryRun: false,
+      strategy: "skip",
+      sources: duplicateNameScan.sources,
+      items: [
+        {
+          entryId: "project:/workspace/demo/skills-lock.json#demo",
+          key: "demo",
+          name: "demo",
+          finalName: "demo",
+          action: "imported",
+          conflictStatus: "new",
+          availability: "local",
+          skillId: "skill-project-demo",
+        },
+      ],
+      summary: {
+        total: 1,
+        imported: 1,
+        overwritten: 0,
+        renamed: 0,
+        skipped: 0,
+        failed: 0,
+      },
+    } satisfies ImportNpxSkillsResult);
+
+    await renderWithI18n(
+      <ToastProvider>
+        <CreateSkillModal isOpen={true} onClose={vi.fn()} />
+      </ToastProvider>,
+      { language: "zh" },
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /从 npx skills 导入/ }));
+    expect(await screen.findByText("Demo (Project)")).toBeInTheDocument();
+
+    const demoCheckboxes = screen.getAllByRole("checkbox", { name: "demo" });
+    expect(demoCheckboxes).toHaveLength(2);
+    // 取消全局同名条目，仅保留项目锁中的 demo
+    fireEvent.click(demoCheckboxes[1]);
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "开始导入（1）" }));
+    });
+
+    expect(importNpxSkillsMock).toHaveBeenCalledWith({
+      strategy: "skip",
+      entryIds: ["project:/workspace/demo/skills-lock.json#demo"],
+      includeRemote: false,
+    });
+  });
+
+  it("blocks import with a dirty-source warning until rescanned after editing source inputs", async () => {
+    const initialScan: ScanNpxSkillsResult = {
+      sources: [
+        {
+          path: "/Users/demo/.agents/.skill-lock.json",
+          scope: "global",
+          version: 3,
+          entryCount: 1,
+        },
+      ],
+      entries: [buildMixedScanResult().entries[0]],
+      summary: {
+        total: 1,
+        newCount: 1,
+        conflictCount: 0,
+        unchangedCount: 0,
+        localCount: 1,
+        remoteOnlyCount: 0,
+        invalidCount: 0,
+      },
+    };
+    const rescannedResult: ScanNpxSkillsResult = {
+      sources: [
+        {
+          path: "/workspace/new-project/skills-lock.json",
+          scope: "project",
+          version: 1,
+          entryCount: 1,
+        },
+      ],
+      entries: [
+        {
+          ...buildMixedScanResult().entries[0],
+          entryId: "entry-new-project",
+        },
+      ],
+      summary: initialScan.summary,
+    };
+    scanNpxSkillsMock
+      .mockResolvedValueOnce(initialScan)
+      .mockResolvedValueOnce(rescannedResult);
+    importNpxSkillsMock.mockResolvedValueOnce({
+      dryRun: false,
+      strategy: "skip",
+      sources: rescannedResult.sources,
+      items: [],
+      summary: {
+        total: 1,
+        imported: 1,
+        overwritten: 0,
+        renamed: 0,
+        skipped: 0,
+        failed: 0,
+      },
+    } satisfies ImportNpxSkillsResult);
+
+    await renderWithI18n(
+      <ToastProvider>
+        <CreateSkillModal isOpen={true} onClose={vi.fn()} />
+      </ToastProvider>,
+      { language: "zh" },
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /从 npx skills 导入/ }));
+    expect(await screen.findByText("Alpha New")).toBeInTheDocument();
+
+    const projectDirInput = screen.getByLabelText("项目目录");
+    fireEvent.change(projectDirInput, {
+      target: { value: "/workspace/new-project" },
+    });
+
+    expect(
+      screen.getByText("来源路径已更改，请先重新扫描后再导入。"),
+    ).toBeInTheDocument();
+    const importButton = screen.getByRole("button", { name: "开始导入（1）" });
+    expect(importButton).toBeDisabled();
+    fireEvent.click(importButton);
+    expect(importNpxSkillsMock).not.toHaveBeenCalled();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "重新扫描" }));
+    });
+    expect(scanNpxSkillsMock).toHaveBeenLastCalledWith({
+      projectDir: "/workspace/new-project",
+    });
+    expect(
+      screen.queryByText("来源路径已更改，请先重新扫描后再导入。"),
+    ).not.toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "开始导入（1）" }));
+    });
+    expect(importNpxSkillsMock).toHaveBeenCalledWith({
+      projectDir: "/workspace/new-project",
+      strategy: "skip",
+      entryIds: ["entry-new-project"],
+      includeRemote: false,
+    });
+  });
+
+  it("still refreshes skill store when the modal closes while import is in flight", async () => {
+    const singleScan: ScanNpxSkillsResult = {
+      sources: buildMixedScanResult().sources,
+      entries: [buildMixedScanResult().entries[0]],
+      summary: {
+        total: 1,
+        newCount: 1,
+        conflictCount: 0,
+        unchangedCount: 0,
+        localCount: 1,
+        remoteOnlyCount: 0,
+        invalidCount: 0,
+      },
+    };
+    scanNpxSkillsMock.mockResolvedValueOnce(singleScan);
+
+    let resolveImport: ((value: ImportNpxSkillsResult) => void) | null = null;
+    importNpxSkillsMock.mockReturnValueOnce(
+      new Promise<ImportNpxSkillsResult>((resolve) => {
+        resolveImport = resolve;
+      }),
+    );
+
+    const rendered = await renderWithI18n(
+      <ToastProvider>
+        <CreateSkillModal isOpen={true} onClose={vi.fn()} />
+      </ToastProvider>,
+      { language: "zh" },
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /从 npx skills 导入/ }));
+    expect(await screen.findByText("Alpha New")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "开始导入（1）" }));
+    expect(importNpxSkillsMock).toHaveBeenCalledTimes(1);
+
+    // 导入尚未返回时关闭弹窗卸载面板
+    rendered.rerender(
+      <ToastProvider>
+        <CreateSkillModal isOpen={false} onClose={vi.fn()} />
+      </ToastProvider>,
+    );
+
+    await act(async () => {
+      if (resolveImport) {
+        resolveImport({
+          dryRun: false,
+          strategy: "skip",
+          sources: singleScan.sources,
+          items: [
+            {
+              entryId: "entry-new",
+              key: "alpha-new",
+              name: "alpha-new",
+              finalName: "alpha-new",
+              action: "imported",
+              conflictStatus: "new",
+              availability: "local",
+              skillId: "skill-1",
+            },
+          ],
+          summary: {
+            total: 1,
+            imported: 1,
+            overwritten: 0,
+            renamed: 0,
+            skipped: 0,
+            failed: 0,
+          },
+        });
+      }
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(loadSkillsMock).toHaveBeenCalledTimes(1);
+    });
   });
 });

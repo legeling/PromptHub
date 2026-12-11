@@ -3,7 +3,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ExportNpxSkillsLockResult } from "@prompthub/shared/types";
 
 import { SkillManagerLibraryHeader } from "../../../src/renderer/components/skill/SkillManagerLibraryHeader";
-import { SkillNpxExportDialog } from "../../../src/renderer/components/skill/SkillNpxExportDialog";
+import {
+  joinLockfilePath,
+  SkillNpxExportDialog,
+} from "../../../src/renderer/components/skill/SkillNpxExportDialog";
 import * as confirmation from "../../../src/renderer/components/ui/confirmation";
 import { ToastProvider } from "../../../src/renderer/components/ui/Toast";
 import { createTestI18n, renderWithI18n } from "../../helpers/i18n";
@@ -199,64 +202,262 @@ describe("SkillNpxExportDialog and SkillManagerLibraryHeader export entry", () =
     expect(screen.getByRole("button", { name: "保存到文件" })).toBeDisabled();
   });
 
-  it("exposes export entry in SkillManagerLibraryHeader toolbar and batch actions", async () => {
+  it("hides main toolbar export button during selection mode and disables batch export when zero skills are selected", async () => {
     const onOpenNpxExport = vi.fn();
     const enI18n = await createTestI18n("en");
-    const { i18n } = await renderWithI18n(
+    const baseProps = {
+      activeSourceFilterKey: "all",
+      allVisibleSelected: false,
+      canDistribute: true,
+      canExportNpxLock: true,
+      currentPage: 1,
+      distributionStatsLabel: null,
+      effectiveFilterType: "all" as const,
+      effectiveStoreView: "my-skills",
+      filteredCount: 2,
+      galleryColumnOptions: [{ value: "auto", label: "Auto" }],
+      galleryColumns: "auto" as const,
+      hasActiveSourceFilter: false,
+      headerSubtitle: "Subtitle",
+      headerTitle: "My Skills",
+      isDistributionView: false,
+      isRefreshingLibrary: false,
+      mySkillFilterOptions: [],
+      onBatchDelete: vi.fn(),
+      onBatchDeploy: vi.fn(),
+      onBatchFavorite: vi.fn(),
+      onBatchTags: vi.fn(),
+      onClearSkillTags: vi.fn(),
+      onFilterChange: vi.fn(),
+      onGalleryColumnsChange: vi.fn(),
+      onOpenNpxExport,
+      onRefresh: vi.fn(),
+      onSelectAllVisible: vi.fn(),
+      onSourceFilterChange: vi.fn(),
+      onToggleSelectionMode: vi.fn(),
+      onToggleSkillTag: vi.fn(),
+      onViewModeChange: vi.fn(),
+      pageSize: 24,
+      selectedSkillsAreFavorites: false,
+      skillActiveTags: [],
+      skillTagOptions: [],
+      sourceFilterOptions: [{ value: "all", label: "All" }],
+      t: enI18n.t,
+      totalPages: 1,
+      totalSkillCount: 2,
+      viewMode: "gallery" as const,
+      webSkillLibraryMode: false,
+    };
+
+    // 非批量模式：主工具栏显示唯一导出入口
+    const rendered = await renderWithI18n(
       <SkillManagerLibraryHeader
-        activeSourceFilterKey="all"
-        allVisibleSelected={false}
-        canDistribute={true}
-        canExportNpxLock={true}
-        currentPage={1}
-        distributionStatsLabel={null}
-        effectiveFilterType="all"
-        effectiveStoreView="my-skills"
-        filteredCount={2}
-        galleryColumnOptions={[{ value: "auto", label: "Auto" }]}
-        galleryColumns="auto"
-        hasActiveSourceFilter={false}
-        headerSubtitle="Subtitle"
-        headerTitle="My Skills"
-        isDistributionView={false}
-        isRefreshingLibrary={false}
-        isSelectionMode={true}
-        mySkillFilterOptions={[]}
-        onBatchDelete={vi.fn()}
-        onBatchDeploy={vi.fn()}
-        onBatchFavorite={vi.fn()}
-        onBatchTags={vi.fn()}
-        onClearSkillTags={vi.fn()}
-        onFilterChange={vi.fn()}
-        onGalleryColumnsChange={vi.fn()}
-        onOpenNpxExport={onOpenNpxExport}
-        onRefresh={vi.fn()}
-        onSelectAllVisible={vi.fn()}
-        onSourceFilterChange={vi.fn()}
-        onToggleSelectionMode={vi.fn()}
-        onToggleSkillTag={vi.fn()}
-        onViewModeChange={vi.fn()}
-        pageSize={24}
-        selectedCount={1}
-        selectedSkillsAreFavorites={false}
-        skillActiveTags={[]}
-        skillTagOptions={[]}
-        sourceFilterOptions={[{ value: "all", label: "All" }]}
-        t={enI18n.t}
-        totalPages={1}
-        totalSkillCount={2}
-        viewMode="gallery"
-        webSkillLibraryMode={false}
+        {...baseProps}
+        isSelectionMode={false}
+        selectedCount={0}
       />,
       { language: "en" },
     );
 
-    expect(i18n).toBeDefined();
-    const exportButtons = screen.getAllByRole("button", {
+    const normalButtons = screen.getAllByRole("button", {
       name: "Export skills-lock.json",
     });
-    expect(exportButtons.length).toBe(2);
-    fireEvent.click(exportButtons[0]);
+    expect(normalButtons).toHaveLength(1);
+    expect(normalButtons[0]).toBeEnabled();
+    fireEvent.click(normalButtons[0]);
     expect(onOpenNpxExport).toHaveBeenCalledTimes(1);
+
+    // 批量模式零选中：主工具栏导出按钮隐藏，仅保留禁用态的批量导出按钮
+    rendered.rerender(
+      <SkillManagerLibraryHeader
+        {...baseProps}
+        isSelectionMode={true}
+        selectedCount={0}
+      />,
+    );
+    const zeroSelectedButtons = screen.getAllByRole("button", {
+      name: "Export skills-lock.json",
+    });
+    expect(zeroSelectedButtons).toHaveLength(1);
+    expect(zeroSelectedButtons[0]).toBeDisabled();
+    fireEvent.click(zeroSelectedButtons[0]);
+    expect(onOpenNpxExport).toHaveBeenCalledTimes(1);
+
+    // 批量模式有选中：仍只显示批量栏导出按钮且可点击
+    rendered.rerender(
+      <SkillManagerLibraryHeader
+        {...baseProps}
+        isSelectionMode={true}
+        selectedCount={1}
+      />,
+    );
+    const activeBatchButtons = screen.getAllByRole("button", {
+      name: "Export skills-lock.json",
+    });
+    expect(activeBatchButtons).toHaveLength(1);
+    expect(activeBatchButtons[0]).toBeEnabled();
+    fireEvent.click(activeBatchButtons[0]);
+    expect(onOpenNpxExport).toHaveBeenCalledTimes(2);
+  });
+
+  it("guards selectFolder against double-click reentrancy and catches folder-picker rejections cleanly", async () => {
+    exportNpxSkillsLockMock.mockResolvedValueOnce(buildExportResult());
+
+    let resolveFolder: ((value: string | null) => void) | null = null;
+    selectFolderMock.mockReturnValueOnce(
+      new Promise<string | null>((resolve) => {
+        resolveFolder = resolve;
+      }),
+    );
+    exportNpxSkillsLockMock.mockResolvedValueOnce(
+      buildExportResult("/tmp/once/skills-lock.json"),
+    );
+
+    await renderWithI18n(
+      <ToastProvider>
+        <SkillNpxExportDialog
+          isOpen={true}
+          onClose={vi.fn()}
+          totalSkillCount={1}
+        />
+      </ToastProvider>,
+      { language: "zh" },
+    );
+    expect(
+      await screen.findByTestId("npx-export-json-preview"),
+    ).toBeInTheDocument();
+
+    const saveButton = screen.getByRole("button", { name: "保存到文件" });
+    fireEvent.click(saveButton);
+    fireEvent.click(saveButton);
+    expect(selectFolderMock).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      if (resolveFolder) {
+        resolveFolder("/tmp/once");
+      }
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(exportNpxSkillsLockMock).toHaveBeenCalledTimes(2);
+    });
+
+    // 清空输入框后模拟 selectFolder reject：捕获错误并提示，不抛 unhandled rejection
+    fireEvent.change(screen.getByLabelText("目标文件路径（可选）"), {
+      target: { value: "" },
+    });
+    selectFolderMock.mockRejectedValueOnce(new Error("Dialog service crashed"));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "保存到文件" }));
+    });
+    expect(
+      screen.getAllByText("Dialog service crashed").length,
+    ).toBeGreaterThanOrEqual(1);
+    expect(screen.getByRole("button", { name: "保存到文件" })).toBeEnabled();
+  });
+
+  it("aborts pending OUTPUT_EXISTS overwrite confirmation when the dialog closes before write settles", async () => {
+    exportNpxSkillsLockMock.mockResolvedValueOnce(buildExportResult());
+    selectFolderMock.mockResolvedValueOnce("/tmp/stale-dialog");
+
+    let rejectWrite: ((error: Error) => void) | null = null;
+    exportNpxSkillsLockMock.mockReturnValueOnce(
+      new Promise<ExportNpxSkillsLockResult>((_, reject) => {
+        rejectWrite = reject;
+      }),
+    );
+
+    const confirmSpy = vi
+      .spyOn(confirmation, "requestConfirmation")
+      .mockResolvedValue(true);
+
+    const rendered = await renderWithI18n(
+      <ToastProvider>
+        <SkillNpxExportDialog
+          isOpen={true}
+          onClose={vi.fn()}
+          totalSkillCount={1}
+        />
+      </ToastProvider>,
+      { language: "zh" },
+    );
+    expect(
+      await screen.findByTestId("npx-export-json-preview"),
+    ).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "保存到文件" }));
+      await Promise.resolve();
+    });
+    expect(exportNpxSkillsLockMock).toHaveBeenCalledTimes(2);
+
+    // 关闭弹窗后，旧写请求才抛 OUTPUT_EXISTS
+    rendered.rerender(
+      <ToastProvider>
+        <SkillNpxExportDialog
+          isOpen={false}
+          onClose={vi.fn()}
+          totalSkillCount={1}
+        />
+      </ToastProvider>,
+    );
+
+    await act(async () => {
+      if (rejectWrite) {
+        rejectWrite(
+          new Error("OUTPUT_EXISTS: /tmp/stale-dialog/skills-lock.json"),
+        );
+      }
+      await Promise.resolve();
+    });
+
+    expect(confirmSpy).not.toHaveBeenCalled();
+    expect(exportNpxSkillsLockMock).toHaveBeenCalledTimes(2);
+    confirmSpy.mockRestore();
+  });
+
+  it("preserves trailing spaces in real directory names when joining lockfile paths", async () => {
+    expect(joinLockfilePath("/tmp/Suffix ")).toBe(
+      "/tmp/Suffix /skills-lock.json",
+    );
+    expect(joinLockfilePath("/tmp/Suffix /")).toBe(
+      "/tmp/Suffix /skills-lock.json",
+    );
+    expect(joinLockfilePath("C:\\Users\\demo\\Suffix ")).toBe(
+      "C:\\Users\\demo\\Suffix \\skills-lock.json",
+    );
+    expect(joinLockfilePath("/")).toBe("/skills-lock.json");
+    expect(joinLockfilePath("C:\\")).toBe("C:\\skills-lock.json");
+
+    exportNpxSkillsLockMock
+      .mockResolvedValueOnce(buildExportResult())
+      .mockResolvedValueOnce(
+        buildExportResult("/tmp/Suffix /skills-lock.json"),
+      );
+    selectFolderMock.mockResolvedValueOnce("/tmp/Suffix ");
+
+    await renderWithI18n(
+      <ToastProvider>
+        <SkillNpxExportDialog
+          isOpen={true}
+          onClose={vi.fn()}
+          totalSkillCount={1}
+        />
+      </ToastProvider>,
+      { language: "zh" },
+    );
+    expect(
+      await screen.findByTestId("npx-export-json-preview"),
+    ).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "保存到文件" }));
+    });
+
+    expect(exportNpxSkillsLockMock).toHaveBeenNthCalledWith(2, {
+      outputPath: "/tmp/Suffix /skills-lock.json",
+      overwrite: false,
+    });
   });
 });

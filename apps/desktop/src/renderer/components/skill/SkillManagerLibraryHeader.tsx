@@ -179,7 +179,11 @@ function RefreshLibraryButton(props: HeaderProps) {
 }
 
 function ExportNpxLockButton(props: HeaderProps) {
-  if (!props.canExportNpxLock || !props.onOpenNpxExport) {
+  if (
+    !props.canExportNpxLock ||
+    !props.onOpenNpxExport ||
+    props.isSelectionMode
+  ) {
     return null;
   }
   const label = props.t(

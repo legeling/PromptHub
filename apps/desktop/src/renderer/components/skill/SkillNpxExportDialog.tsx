@@ -55,12 +55,33 @@ function isOutputExistsError(error: unknown): boolean {
   );
 }
 
-function joinLockfilePath(directory: string): string {
-  const trimmed = directory.trim().replace(/[\\/]+$/, "");
-  if (trimmed.includes("\\") && !trimmed.includes("/")) {
-    return `${trimmed}\\${DEFAULT_LOCK_FILENAME}`;
+/**
+ * 将用户选定的目标目录与 `skills-lock.json` 文件名拼接为完整路径。
+ *
+ * 严禁对目录名调用 `.trim()`，仅安全剥离末尾路径分隔符（保留根路径 `/` 与 Windows 盘符根如 `C:\`），
+ * 确保目录名中的真实末尾空格不被误裁。
+ *
+ * @param directory - 系统目录选择器返回的目录路径
+ * @returns 拼接后的完整锁文件路径
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function joinLockfilePath(directory: string): string {
+  if (directory.length === 0) {
+    return DEFAULT_LOCK_FILENAME;
   }
-  return `${trimmed}/${DEFAULT_LOCK_FILENAME}`;
+  const useBackslash = directory.includes("\\") && !directory.includes("/");
+  let separator = "/";
+  if (useBackslash) {
+    separator = "\\";
+  }
+  if (/^[\\/]+$/.test(directory)) {
+    return `${separator}${DEFAULT_LOCK_FILENAME}`;
+  }
+  if (/^[a-zA-Z]:[\\/]+$/.test(directory)) {
+    return `${directory.slice(0, 2)}${separator}${DEFAULT_LOCK_FILENAME}`;
+  }
+  const normalized = directory.replace(/[\\/]+$/, "");
+  return `${normalized}${separator}${DEFAULT_LOCK_FILENAME}`;
 }
 
 function extractErrorMessage(error: unknown, fallback: string): string {
@@ -100,7 +121,8 @@ export function SkillNpxExportDialog({
 
   const mountedRef = useRef(true);
   const requestIdRef = useRef(0);
-  const savingRef = useRef(false);
+  const dialogSessionRef = useRef(0);
+  const activeSaveSessionRef = useRef<number | null>(null);
   const copyTimerRef = useRef<number | null>(null);
 
   const normalizedSelectedIds = useMemo(() => {
@@ -120,6 +142,8 @@ export function SkillNpxExportDialog({
     return () => {
       mountedRef.current = false;
       requestIdRef.current += 1;
+      dialogSessionRef.current += 1;
+      activeSaveSessionRef.current = null;
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
       }
@@ -127,6 +151,10 @@ export function SkillNpxExportDialog({
   }, []);
 
   useEffect(() => {
+    dialogSessionRef.current += 1;
+    activeSaveSessionRef.current = null;
+    setIsSaving(false);
+
     if (!isOpen) {
       requestIdRef.current += 1;
       setError(null);
@@ -226,8 +254,42 @@ export function SkillNpxExportDialog({
     }
   }, [result, t, toast]);
 
+  const handlePickOutputFolder = useCallback(async () => {
+    if (activeSaveSessionRef.current === dialogSessionRef.current) {
+      return;
+    }
+    const currentSession = dialogSessionRef.current;
+    try {
+      const selected = await window.electron?.selectFolder?.();
+      if (
+        !selected ||
+        !mountedRef.current ||
+        dialogSessionRef.current !== currentSession
+      ) {
+        return;
+      }
+      setOutputPathInput(joinLockfilePath(selected));
+    } catch (pickError) {
+      if (
+        !mountedRef.current ||
+        dialogSessionRef.current !== currentSession
+      ) {
+        return;
+      }
+      const message = extractErrorMessage(
+        pickError,
+        t("skill.npxExportSaveFailed", "Failed to save skills-lock.json."),
+      );
+      setError(message);
+      if (toast) {
+        toast.showToast(message, "error");
+      }
+    }
+  }, [t, toast]);
+
   const handleSaveToFile = useCallback(async () => {
-    if (savingRef.current || !result) {
+    const currentSession = dialogSessionRef.current;
+    if (activeSaveSessionRef.current === currentSession || !result) {
       return;
     }
 
@@ -236,22 +298,26 @@ export function SkillNpxExportDialog({
       return;
     }
 
-    let targetPath = outputPathInput.trim();
-    if (targetPath.length === 0) {
-      const selectedFolder = await window.electron?.selectFolder?.();
-      if (!selectedFolder || !mountedRef.current) {
-        return;
-      }
-      targetPath = joinLockfilePath(selectedFolder);
-      setOutputPathInput(targetPath);
-    }
-
-    const filter = buildExportFilter(normalizedSelectedIds);
-    savingRef.current = true;
+    activeSaveSessionRef.current = currentSession;
     setIsSaving(true);
     setError(null);
 
     try {
+      let targetPath = outputPathInput.trim();
+      if (targetPath.length === 0) {
+        const selectedFolder = await window.electron?.selectFolder?.();
+        if (
+          !selectedFolder ||
+          !mountedRef.current ||
+          dialogSessionRef.current !== currentSession
+        ) {
+          return;
+        }
+        targetPath = joinLockfilePath(selectedFolder);
+        setOutputPathInput(targetPath);
+      }
+
+      const filter = buildExportFilter(normalizedSelectedIds);
       let written: ExportNpxSkillsLockResult;
       try {
         written = await exportApi({
@@ -263,6 +329,12 @@ export function SkillNpxExportDialog({
         if (!isOutputExistsError(firstError)) {
           throw firstError;
         }
+        if (
+          !mountedRef.current ||
+          dialogSessionRef.current !== currentSession
+        ) {
+          return;
+        }
         const confirmed = await requestConfirmation({
           title: t("skill.npxExportOverwriteTitle", "Overwrite existing file?"),
           message: t("skill.npxExportOverwriteMessage", {
@@ -272,7 +344,11 @@ export function SkillNpxExportDialog({
           }),
           confirmText: t("skill.npxExportOverwriteConfirm", "Overwrite"),
         });
-        if (!confirmed || !mountedRef.current) {
+        if (
+          !confirmed ||
+          !mountedRef.current ||
+          dialogSessionRef.current !== currentSession
+        ) {
           return;
         }
         written = await exportApi({
@@ -282,7 +358,10 @@ export function SkillNpxExportDialog({
         });
       }
 
-      if (!mountedRef.current) {
+      if (
+        !mountedRef.current ||
+        dialogSessionRef.current !== currentSession
+      ) {
         return;
       }
       setResult(written);
@@ -298,7 +377,10 @@ export function SkillNpxExportDialog({
         );
       }
     } catch (saveError) {
-      if (!mountedRef.current) {
+      if (
+        !mountedRef.current ||
+        dialogSessionRef.current !== currentSession
+      ) {
         return;
       }
       const message = extractErrorMessage(
@@ -310,8 +392,10 @@ export function SkillNpxExportDialog({
         toast.showToast(message, "error");
       }
     } finally {
-      savingRef.current = false;
-      if (mountedRef.current) {
+      if (activeSaveSessionRef.current === currentSession) {
+        activeSaveSessionRef.current = null;
+      }
+      if (mountedRef.current && dialogSessionRef.current === currentSession) {
         setIsSaving(false);
       }
     }
@@ -454,12 +538,7 @@ export function SkillNpxExportDialog({
                 variant="secondary"
                 size="sm"
                 disabled={isSaving}
-                onClick={async () => {
-                  const selected = await window.electron?.selectFolder?.();
-                  if (selected && mountedRef.current) {
-                    setOutputPathInput(joinLockfilePath(selected));
-                  }
-                }}
+                onClick={() => void handlePickOutputFolder()}
                 aria-label={t("skill.npxExportChooseFolder", "Choose folder")}
               >
                 <FolderOpenIcon aria-hidden="true" className="h-3.5 w-3.5" />
