@@ -15,6 +15,8 @@
 
 最新安定版は `0.6.7` です（2026-12-11 公開）。
 
+[ローカル検証用リリース候補](../CHANGELOG.md#068---2026-12-11) · `0.6.8`
+
   <br/>
 
 ![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white)

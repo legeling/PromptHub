@@ -4,6 +4,30 @@
 
 后续改动将记录于此。 / Changes after 0.6.7 will be recorded here.
 
+## [0.6.8] - 2026-12-11
+
+### Features
+
+- **Hide Folders from the "All Prompts" View (#74)**: Added a "Hide from All" option in folder context menus and edit dialogs with cascading visibility for nested subfolders while staying mutually exclusive from private folders. The "All Prompts" view includes a session-level toggle to temporarily reveal hidden folders, a subtle hidden-item count notice that never exposes private folder counts, a clear empty-state recovery action, live batch-selection pruning, synchronized detail pane clearing, and consistent top-bar search filtering. Includes lossless SQLite v10-to-v11 upgrades, cross-version sync preservation for older clients, and matching CLI controls.
+- **One-Click `npx skills` Import and Reverse Lockfile Export (#204)**: Added a dedicated "Import from npx skills" workflow and an "Export `skills-lock.json`" preview, copy, and save dialog in Desktop, paired with `prompthub skill import-npx` and `prompthub skill export-npx` in the CLI. Automatically discovers global `~/.agents/.skill-lock.json`, `$XDG_STATE_HOME/skills/.skill-lock.json`, and project `skills-lock.json` files or skill directories; displays clear New, Conflict, Synced, Remote-Only, and Invalid statuses; supports Skip, Overwrite (preserving version history), and Auto-Rename conflict strategies; copies full packages safely into PromptHub managed storage without touching original user directories; validates remote `commit`, `ref`, and `branch` checkouts; generates byte-compatible upstream `vercel-labs/skills` v1 hashes; and ships with complete 7-language localization.
+
+### Improvements
+
+- **7-Language Auth Navigation Copy and Traditional Chinese Form Polish**: Aligned Git and Skill private repository authentication instructions and error guidance across all 7 interface languages with the actual **Settings -> Agent Management** sidebar navigation name, and refined the optional System Prompt field label in the Traditional Chinese (`zh-TW`) New Prompt dialog.
+
+---
+
+<!-- lang:zh -->
+
+### 新功能
+
+- **文件夹支持在「全部提示词」中隐藏（#74）**：文件夹右键菜单与编辑弹窗支持开启「在『全部』中隐藏」，自动级联隐藏子目录，并与私密文件夹保持互斥独立隔离。「全部提示词」视图提供会话级临时显示切换、不泄露私密条数的轻量隐藏计数提示、友好空态一键恢复、批量多选实时裁剪、详情面板同步清离以及顶部搜索一致过滤；同时支持数据库 v10 到 v11 无损升级、跨端混版本同步保留原隐藏设置与 CLI 命令行控制。
+- **支持从 `npx skills` 一键导入及反向导出 Skills（#204）**：桌面端新增「从 npx skills 导入」一键迁移面板与「导出 `skills-lock.json`」预览、复制和保存弹窗，CLI 同步新增 `prompthub skill import-npx` 与 `prompthub skill export-npx`。支持自动探测全局 `~/.agents/.skill-lock.json`、`$XDG_STATE_HOME/skills/.skill-lock.json` 及项目级 `skills-lock.json` 与技能目录，清晰呈现新增、冲突、已同步、仅远端与无效五种状态，提供跳过、覆盖并保留版本历史、自动重命名三种冲突策略，完整复制技能包至 PromptHub 受管目录且不改动用户原目录，支持安全的远端 `commit`、`ref`、`branch` 校验拉取及上游 `vercel-labs/skills` v1 字节兼容摘要，并完成 7 种语言完整本地化。
+
+### 改进
+
+- **7 语私有仓库指引对齐与繁体中文表单润色**：统一校准 7 种界面语言下 Git 与 Skill 私有仓库认证指引及报错提示，使其与真实的「设置 → Agent管理」侧栏名称保持一致；同时优化繁体中文（`zh-TW`）新建 Prompt 弹窗中选填系统提示词的表单标签。
+
 ## [0.6.7] - 2026-12-11
 
 ### Features
