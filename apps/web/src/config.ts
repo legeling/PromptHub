@@ -5,18 +5,44 @@ import path from 'node:path';
 loadEnv();
 
 const ALLOWED_MEDIA_ORIGIN_PROTOCOLS = new Set(['http:', 'https:']);
+const MEDIA_ORIGINS_ENV_NAME = 'MEDIA_DOWNLOAD_ALLOWED_ORIGINS';
+const MEDIA_ORIGIN_WILDCARD = '*';
 const MEDIA_ORIGIN_LIST_ERROR =
-  'Use comma-separated exact HTTP(S) origins without credentials, paths, or wildcards';
+  `${MEDIA_ORIGINS_ENV_NAME} must be a comma-separated list of exact HTTP(S) origins without credentials, paths, or wildcards`;
+const REASON_INVALID_URL = 'invalid URL';
+const REASON_UNSUPPORTED_PROTOCOL = 'unsupported protocol';
+const REASON_EMBEDDED_CREDENTIALS = 'embedded credentials not allowed';
+const REASON_WILDCARD_HOST = 'wildcard host not allowed';
+const REASON_EXACT_ORIGIN_REQUIRED =
+  'must be an exact origin without path or query';
+
+/**
+ * 生成脱敏后的 `MEDIA_DOWNLOAD_ALLOWED_ORIGINS` 单项校验错误信息。
+ *
+ * 仅输出变量名、1-based 条目序号与失败原因，绝不回显原始条目内容，
+ * 避免内嵌凭据（如 `user:pass@`）在启动失败时泄露到错误日志或标准错误。
+ *
+ * @param entryNumber - 从 1 开始的条目序号
+ * @param reason - 结构化失败原因描述
+ * @returns 脱敏后的错误提示字符串
+ * @throws {never} 本函数仅拼接固定模板，不抛出异常
+ */
+function formatMediaOriginValidationError(
+  entryNumber: number,
+  reason: string,
+): string {
+  return `${MEDIA_ORIGINS_ENV_NAME} entry #${entryNumber}: ${reason}`;
+}
 
 /**
  * 解析并校验 `MEDIA_DOWNLOAD_ALLOWED_ORIGINS` 环境变量中的精确源白名单。
  *
- * 仅接受精确的 `scheme://host[:port]`（禁止路径、通配符与内嵌凭据），
+ * 仅接受精确的 `scheme://host[:port]`（禁止路径、查询、通配符 `*` 与内嵌凭据），
  * 供自托管 Docker 管理员在保持默认 SSRF 防护不变的前提下显式放行受信任局域网图床。
  *
  * @param rawValue - 原始环境变量值
  * @returns 去重后的合法精确源数组；留空时返回空数组
- * @throws {Error} 当任一条目不是合法精确 HTTP(S) 源时抛出校验错误
+ * @throws {Error} 当任一条目不是合法精确 HTTP(S) 源时抛出脱敏校验错误
  */
 export function parseMediaDownloadAllowedOrigins(rawValue: unknown): string[] {
   if (rawValue === undefined || rawValue === null) {
@@ -34,6 +60,7 @@ export function parseMediaDownloadAllowedOrigins(rawValue: unknown): string[] {
 
   const origins = new Set<string>();
   const entries = trimmed.split(',');
+  let entryNumber = 0;
 
   for (const rawEntry of entries) {
     const entry = rawEntry.trim();
@@ -41,19 +68,57 @@ export function parseMediaDownloadAllowedOrigins(rawValue: unknown): string[] {
       continue;
     }
 
+    entryNumber += 1;
+
     let parsed: URL;
     try {
       parsed = new URL(entry);
     } catch {
-      throw new Error(`${MEDIA_ORIGIN_LIST_ERROR}: ${entry}`);
+      if (entry.includes(MEDIA_ORIGIN_WILDCARD)) {
+        throw new Error(
+          formatMediaOriginValidationError(entryNumber, REASON_WILDCARD_HOST),
+        );
+      }
+
+      throw new Error(
+        formatMediaOriginValidationError(entryNumber, REASON_INVALID_URL),
+      );
     }
 
-    const hasValidProtocol = ALLOWED_MEDIA_ORIGIN_PROTOCOLS.has(parsed.protocol);
-    const hasCredentials = parsed.username.length > 0 || parsed.password.length > 0;
-    const isExactOrigin = parsed.origin === entry;
+    if (!ALLOWED_MEDIA_ORIGIN_PROTOCOLS.has(parsed.protocol)) {
+      throw new Error(
+        formatMediaOriginValidationError(
+          entryNumber,
+          REASON_UNSUPPORTED_PROTOCOL,
+        ),
+      );
+    }
 
-    if (!hasValidProtocol || hasCredentials || !isExactOrigin) {
-      throw new Error(`${MEDIA_ORIGIN_LIST_ERROR}: ${entry}`);
+    if (parsed.username.length > 0 || parsed.password.length > 0) {
+      throw new Error(
+        formatMediaOriginValidationError(
+          entryNumber,
+          REASON_EMBEDDED_CREDENTIALS,
+        ),
+      );
+    }
+
+    if (
+      entry.includes(MEDIA_ORIGIN_WILDCARD) ||
+      parsed.hostname.includes(MEDIA_ORIGIN_WILDCARD)
+    ) {
+      throw new Error(
+        formatMediaOriginValidationError(entryNumber, REASON_WILDCARD_HOST),
+      );
+    }
+
+    if (parsed.origin !== entry) {
+      throw new Error(
+        formatMediaOriginValidationError(
+          entryNumber,
+          REASON_EXACT_ORIGIN_REQUIRED,
+        ),
+      );
     }
 
     origins.add(parsed.origin);
