@@ -18,7 +18,7 @@
 
 ### Fixes
 
-- **Sidebar Layout Adaptation, Tag Persistence Locking, and Plugin Temp-Dir Safety**: Refined assistant status badges and pill layouts at both the default `288px` and ultra-narrow `220px` sidebar widths to eliminate cramped truncation and empty frames, hardened cross-session asynchronous write locking when creating or renaming tags to prevent accidental overwrites, and fixed temporary directory collisions during concurrent plugin operations.
+- **Sidebar Layout Adaptation and Tag Persistence Locking**: Refined assistant status badges and pill layouts at both the default `288px` and ultra-narrow `220px` sidebar widths to eliminate cramped truncation and empty frames, and hardened cross-session asynchronous write locking when creating or renaming tags to prevent accidental overwrites.
 
 ---
 
@@ -36,7 +36,7 @@
 
 ### 问题修复
 
-- **侧栏自适应排布、标签防覆写与插件安装稳定性修复**：优化 `288px` 默认与 `220px` 极窄侧栏下助手状态与胶囊的自适应布局，消除截断与空框现象；加固跨会话新建与重命名标签时的异步写锁，防止并发覆写丢数据；并修复并发插件操作下的临时目录冲突问题。
+- **侧栏自适应排布与标签防覆写修复**：优化 `288px` 默认与 `220px` 极窄侧栏下助手状态与胶囊的自适应布局，消除截断与空框现象；加固跨会话新建与重命名标签时的异步写锁，防止并发覆写丢数据。
 
 ## [0.6.6] - 2026-12-10
 

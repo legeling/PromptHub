@@ -79,6 +79,36 @@ afterEach(async () => {
   }
 });
 
+function readGitConfigEntries(
+  env: NodeJS.ProcessEnv | undefined,
+): Array<{ key: string; value: string }> {
+  if (!env) {
+    return [];
+  }
+  const rawCount = env.GIT_CONFIG_COUNT;
+  if (typeof rawCount !== "string" || !/^\d+$/.test(rawCount)) {
+    return [];
+  }
+  const count = Number.parseInt(rawCount, 10);
+  const entries: Array<{ key: string; value: string }> = [];
+  for (let index = 0; index < count; index += 1) {
+    const key = env[`GIT_CONFIG_KEY_${index}`];
+    const value = env[`GIT_CONFIG_VALUE_${index}`];
+    if (typeof key === "string" && typeof value === "string") {
+      entries.push({ key, value });
+    }
+  }
+  return entries;
+}
+
+function readGitExtraHeaderEntries(
+  env: NodeJS.ProcessEnv | undefined,
+): Array<{ key: string; value: string }> {
+  return readGitConfigEntries(env).filter((entry) =>
+    entry.key.toLowerCase().endsWith(".extraheader"),
+  );
+}
+
 describe("GitLab host-scoped skill authentication (GH #250)", () => {
   it("injects host-scoped Git Basic Auth headers for gitlab.com and custom hosts without leaking to other hosts", () => {
     vi.stubEnv("GIT_CONFIG_COUNT", "0");
@@ -93,31 +123,43 @@ describe("GitLab host-scoped skill authentication (GH #250)", () => {
     );
     expect(gitlabComEnv.GIT_TERMINAL_PROMPT).toBe("0");
     expect(gitlabComEnv.GIT_TRACE_CURL).toBeUndefined();
-    expect(gitlabComEnv.GIT_CONFIG_COUNT).toBe("1");
-    expect(gitlabComEnv.GIT_CONFIG_KEY_0).toBe(
-      "http.https://gitlab.com/.extraHeader",
-    );
-    expect(gitlabComEnv.GIT_CONFIG_VALUE_0).toBe(
-      `Authorization: Basic ${Buffer.from("oauth2:glpat-default-secret", "utf8").toString("base64")}`,
-    );
+    expect(readGitExtraHeaderEntries(gitlabComEnv)).toEqual([
+      {
+        key: "http.https://gitlab.com/.extraHeader",
+        value: `Authorization: Basic ${Buffer.from("oauth2:glpat-default-secret", "utf8").toString("base64")}`,
+      },
+    ]);
 
     // Must never attach GitLab credentials to GitHub, unrelated hosts, plain HTTP gitlab.com, or SSH.
     expect(
-      skillGitEnvironment("https://github.com/acme/skills", defaultSettings)
-        .GIT_CONFIG_COUNT,
-    ).toBe("0");
+      readGitExtraHeaderEntries(
+        skillGitEnvironment("https://github.com/acme/skills", defaultSettings),
+      ),
+    ).toEqual([]);
     expect(
-      skillGitEnvironment("https://gitlab.com.evil.test/a/b", defaultSettings)
-        .GIT_CONFIG_COUNT,
-    ).toBe("0");
+      readGitExtraHeaderEntries(
+        skillGitEnvironment(
+          "https://gitlab.com.evil.test/a/b",
+          defaultSettings,
+        ),
+      ),
+    ).toEqual([]);
     expect(
-      skillGitEnvironment("http://gitlab.com/org/private-skills", defaultSettings)
-        .GIT_CONFIG_COUNT,
-    ).toBe("0");
+      readGitExtraHeaderEntries(
+        skillGitEnvironment(
+          "http://gitlab.com/org/private-skills",
+          defaultSettings,
+        ),
+      ),
+    ).toEqual([]);
     expect(
-      skillGitEnvironment("git@gitlab.com:org/private-skills.git", defaultSettings)
-        .GIT_CONFIG_COUNT,
-    ).toBe("0");
+      readGitExtraHeaderEntries(
+        skillGitEnvironment(
+          "git@gitlab.com:org/private-skills.git",
+          defaultSettings,
+        ),
+      ),
+    ).toEqual([]);
 
     const selfHostedSettings = {
       gitlabHost: "https://GitLab.Corp.Internal:8443/",
@@ -128,19 +170,21 @@ describe("GitLab host-scoped skill authentication (GH #250)", () => {
       "https://gitlab.corp.internal:8443/team/sub/repo",
       selfHostedSettings,
     );
-    expect(selfHostedEnv.GIT_CONFIG_KEY_0).toBe(
-      "http.https://gitlab.corp.internal:8443/.extraHeader",
-    );
-    expect(selfHostedEnv.GIT_CONFIG_VALUE_0).toBe(
-      `Authorization: Basic ${Buffer.from("alice:corp-secret-pass", "utf8").toString("base64")}`,
-    );
+    expect(readGitExtraHeaderEntries(selfHostedEnv)).toEqual([
+      {
+        key: "http.https://gitlab.corp.internal:8443/.extraHeader",
+        value: `Authorization: Basic ${Buffer.from("alice:corp-secret-pass", "utf8").toString("base64")}`,
+      },
+    ]);
     // Port mismatch must NOT receive credentials.
     expect(
-      skillGitEnvironment(
-        "https://gitlab.corp.internal/team/sub/repo",
-        selfHostedSettings,
-      ).GIT_CONFIG_COUNT,
-    ).toBe("0");
+      readGitExtraHeaderEntries(
+        skillGitEnvironment(
+          "https://gitlab.corp.internal/team/sub/repo",
+          selfHostedSettings,
+        ),
+      ),
+    ).toEqual([]);
 
     expect(skillFetchOptions(selfHostedSettings).gitlabAuth).toEqual({
       host: "gitlab.corp.internal:8443",

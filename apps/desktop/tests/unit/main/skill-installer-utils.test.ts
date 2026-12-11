@@ -1043,13 +1043,30 @@ describe("skill-installer-utils", () => {
           stdio: ["ignore", "pipe", "pipe"],
           env: expect.objectContaining({
             GIT_TERMINAL_PROMPT: "0",
-            GIT_CONFIG_COUNT: "0",
           }),
           cwd: undefined,
           windowsHide: true,
           detached: process.platform !== "win32",
         },
       );
+      const cloneSpawnOptions = vi.mocked(childProcess.spawn).mock.calls[0]?.[2];
+      const cloneEnv = cloneSpawnOptions?.env;
+      const cloneConfigCount = Number.parseInt(
+        String(cloneEnv?.GIT_CONFIG_COUNT ?? "0"),
+        10,
+      );
+      expect(Number.isNaN(cloneConfigCount)).toBe(false);
+      const cloneExtraHeaders: string[] = [];
+      for (let index = 0; index < cloneConfigCount; index += 1) {
+        const key = cloneEnv?.[`GIT_CONFIG_KEY_${index}`];
+        if (
+          typeof key === "string" &&
+          key.toLowerCase().endsWith(".extraheader")
+        ) {
+          cloneExtraHeaders.push(key);
+        }
+      }
+      expect(cloneExtraHeaders).toEqual([]);
     });
 
     it("does not reject SSH-style GitHub clone URLs during upfront validation", async () => {
@@ -1269,11 +1286,29 @@ describe("skill-installer-utils", () => {
           stdio: ["ignore", "pipe", "pipe"],
           env: expect.objectContaining({
             GIT_TERMINAL_PROMPT: "0",
-            GIT_CONFIG_COUNT: "0",
           }),
           windowsHide: true,
         },
       );
+      const lsRemoteSpawnOptions =
+        vi.mocked(childProcess.spawn).mock.calls[0]?.[2];
+      const lsRemoteEnv = lsRemoteSpawnOptions?.env;
+      const lsRemoteConfigCount = Number.parseInt(
+        String(lsRemoteEnv?.GIT_CONFIG_COUNT ?? "0"),
+        10,
+      );
+      expect(Number.isNaN(lsRemoteConfigCount)).toBe(false);
+      const lsRemoteExtraHeaders: string[] = [];
+      for (let index = 0; index < lsRemoteConfigCount; index += 1) {
+        const key = lsRemoteEnv?.[`GIT_CONFIG_KEY_${index}`];
+        if (
+          typeof key === "string" &&
+          key.toLowerCase().endsWith(".extraheader")
+        ) {
+          lsRemoteExtraHeaders.push(key);
+        }
+      }
+      expect(lsRemoteExtraHeaders).toEqual([]);
 
       stdoutHandlers[0]?.(Buffer.from("abc123\trefs/heads/main\n"));
       closeHandlers[0]?.(0);
