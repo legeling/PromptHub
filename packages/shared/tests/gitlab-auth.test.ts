@@ -57,6 +57,21 @@ test("resolves GitLab auth defaults and enforces strict host[:port] scoping", ()
     resolveGitLabAuthConfig({ gitlabToken: "glpat-\nbad" }),
     null,
   );
+  // Control-character-only gitlabHost values must fail closed and NEVER fall back to gitlab.com.
+  for (const controlHost of ["\r\n", "\u0000", " \n "]) {
+    assert.equal(resolveEffectiveGitLabHost(controlHost), "");
+    assert.equal(
+      matchesGitLabTargetHost("https://gitlab.com/org/repo", controlHost),
+      false,
+    );
+    assert.equal(
+      resolveGitLabAuthConfig({
+        gitlabHost: controlHost,
+        gitlabToken: "glpat-enterprise-secret",
+      }),
+      null,
+    );
+  }
   // Invalid non-empty gitlabHost must NEVER silently rebind an enterprise token to gitlab.com.
   assert.equal(
     resolveGitLabAuthConfig({

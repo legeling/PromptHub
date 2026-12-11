@@ -423,4 +423,20 @@ it("does not grant allowPrivateNetwork to gitlab.com when a custom self-hosted g
   );
   expect(directCustomOptions.allowPrivateNetwork).toBe(true);
   expect(directCustomOptions.gitlabHost).toBe("git.example.test");
+
+  // Persisted control-character-only gitlabHost in SQLite must fail closed (never rebind token to gitlab.com).
+  const { readGitlabAuthSetting } = await import(
+    "../../src/main/settings/settings-readers"
+  );
+  for (const poisonedHost of ["\r\n", "\u0000", " \n "]) {
+    new CoreSettingsStore({
+      database: initDatabase(),
+      rootPath: runtime.profile,
+    }).patchSettings({
+      gitlabHost: poisonedHost,
+      gitlabToken: "glpat-self-hosted-only",
+    });
+    await runtime.reopen();
+    expect(readGitlabAuthSetting(initDatabase())).toBeNull();
+  }
 });

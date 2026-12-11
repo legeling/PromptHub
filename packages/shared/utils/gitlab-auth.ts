@@ -10,7 +10,8 @@ const HTTP_SCHEME_PREFIX_PATTERN = /^https?:\/\//i;
 const BASIC_AUTH_COLON = ":";
 
 /**
- * 判断原始 `gitlabHost` 输入是否为空（`undefined`、`null` 或仅含空白字符串）。
+ * 判断原始 `gitlabHost` 输入是否为空（`undefined`、`null` 或不含控制字符的纯空白字符串）。
+ * 含控制字符（如 `"\r\n"`、`"\x00"`）的输入视为非法非空值，交由后续校验 fail-closed 拒绝，绝不回落 `gitlab.com`。
  *
  * @param rawHost - 原始 `gitlabHost` 字段值
  * @returns 未显式配置时返回 `true`
@@ -20,7 +21,13 @@ function isEmptyGitLabHostInput(rawHost: unknown): boolean {
   if (rawHost === undefined || rawHost === null) {
     return true;
   }
-  return typeof rawHost === "string" && rawHost.trim().length === 0;
+  if (typeof rawHost !== "string") {
+    return false;
+  }
+  if (CONTROL_CHAR_PATTERN.test(rawHost)) {
+    return false;
+  }
+  return rawHost.trim().length === 0;
 }
 
 /**
