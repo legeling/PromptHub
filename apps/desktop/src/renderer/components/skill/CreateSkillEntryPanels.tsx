@@ -157,7 +157,7 @@ export function CreateSkillMethodSelection({
           title={t("skill.installFromGithub", "Install from Git Repository")}
           description={t(
             "skill.githubDesc",
-            "Paste a GitHub, Gitea, or self-hosted Git repository URL",
+            "Paste a GitHub, GitLab, Gitea, or self-hosted Git repository URL",
           )}
           onClick={onSelectGit}
         />

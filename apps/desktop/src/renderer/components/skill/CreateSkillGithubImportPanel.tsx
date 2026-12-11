@@ -81,6 +81,7 @@ function updateRepositoryUrl(
 ) {
   controller.setGithubUrl(url);
   controller.setError(null);
+  controller.clearGitlabAuthError();
   if (controller.githubScanDone || controller.githubScanResults.length) {
     controller.setGithubScanResults([]);
     controller.setSelectedGitHubSkills(new Set());
@@ -127,6 +128,12 @@ function GithubRepositoryConstraints() {
         {t(
           "skill.githubFallbackHint",
           "PromptHub will scan the repository for multiple SKILL.md entries. If none exist, it will fall back to the root README.md as a single import option.",
+        )}
+      </p>
+      <p>
+        {t(
+          "skill.gitPrivateAuthHint",
+          "For private GitHub or GitLab repositories (including gitlab.com subgroups and self-hosted instances), configure credentials in Settings → Skills.",
         )}
       </p>
     </div>

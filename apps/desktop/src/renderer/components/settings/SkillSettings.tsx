@@ -54,6 +54,7 @@ import {
   resolveAgentIdentity,
 } from "../../services/agent-identity";
 import { GithubTokenSettings } from "./GithubTokenSettings";
+import { GitlabTokenSettings } from "./GitlabTokenSettings";
 export { SkillSafetySettingsSection } from "./SkillSafetySettingsSection";
 
 interface ManagedAgentEntry {
@@ -480,6 +481,7 @@ export function SkillSettings() {
   return (
     <div className="space-y-6">
       <GithubTokenSettings />
+      <GitlabTokenSettings />
 
       <SettingSection title={t("settings.skillTagFilter", "Skill tag filter")}>
         <div className="p-4 space-y-3">

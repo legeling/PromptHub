@@ -2927,7 +2927,30 @@
     "platformDerivedSkillPath": "Abgeleiteter Skill-Pfad",
     "platformDerivedRulesPath": "Abgeleiteter Regelpfad",
     "platformDerivedConfigPath": "Abgeleitete Konfigurationsdateien",
-    "platformDerivedPathHint": "Skills, Regeln und zugehörige Konfigurationsdateien werden aus dem Plattform-Stammverzeichnis abgeleitet."
+    "platformDerivedPathHint": "Skills, Regeln und zugehörige Konfigurationsdateien werden aus dem Plattform-Stammverzeichnis abgeleitet.",
+    "gitlabAuthTitle": "GitLab-Authentifizierung für private Repositories",
+    "gitlabAuthDesc": "Zum Scannen und Herunterladen von Skills aus privaten GitLab-Repositories (einschließlich Untergruppen und selbst gehosteten Instanzen). Zugangsdaten werden nur an den konfigurierten GitLab-Host gesendet.",
+    "gitlabAuthStatusConfigured": "Konfiguriert · {{host}}",
+    "gitlabAuthStatusNotConfigured": "Nicht konfiguriert",
+    "gitlabHostLabel": "GitLab-Host (optional)",
+    "gitlabHostHint": "Leer lassen für gitlab.com. Für selbst gehostetes GitLab Host oder Host:Port angeben (z. B. git.company.com oder git.company.com:8443); Protokollpräfixe werden automatisch normalisiert.",
+    "gitlabHostInvalid": "Ungültiger GitLab-Host: Bitte nur Hostname oder Host:Port ohne Pfad, Query-Parameter, @ oder Steuerzeichen eingeben.",
+    "gitlabUsernameLabel": "Benutzername (optional)",
+    "gitlabUsernameHint": "Leer lassen für den Access-Token-Modus (oauth2). Nur bei Benutzername/Passwort-Anmeldung oder bestimmtem Konto ausfüllen; Doppelpunkte (:) sind nicht zulässig.",
+    "gitlabUsernameInvalid": "Der Benutzername darf keinen Doppelpunkt (:) und keine Steuerzeichen enthalten.",
+    "gitlabTokenLabel": "GitLab-Zugriffstoken / Passwort",
+    "gitlabTokenPlaceholder": "glpat-…",
+    "gitlabTokenSavedPlaceholder": "Sicher gespeichert (leer lassen zum Beibehalten oder neues Token eingeben)",
+    "gitlabTokenShow": "Token anzeigen",
+    "gitlabTokenHide": "Token ausblenden",
+    "gitlabTokenStorageHint": "Erfordert die Berechtigung read_repository. Wird nur im verschlüsselten Tresor dieses Geräts gespeichert und niemals im Klartext in Backups oder unverschlüsselter Cloud-Synchronisierung exportiert.",
+    "gitlabTokenInvalid": "Zugriffstoken oder Passwort dürfen keine Zeilenumbrüche oder Steuerzeichen enthalten.",
+    "gitlabTokenLearnMore": "GitLab-Zugriffstoken erstellen",
+    "gitlabAuthClear": "Zugangsdaten löschen",
+    "gitlabAuthSaved": "GitLab-Authentifizierung gespeichert.",
+    "gitlabAuthCleared": "GitLab-Authentifizierung gelöscht (Host, Benutzername und Zugangsdaten).",
+    "gitlabAuthSaveFailed": "GitLab-Authentifizierung konnte nicht gespeichert werden. Bitte Eingaben prüfen und erneut versuchen.",
+    "gitlabAuthSave": "Authentifizierung speichern"
   },
   "import": {
     "clipboardTitle": "Prompt aus Zwischenablage importieren",
@@ -3575,7 +3598,7 @@
     "generateAndReview": "Generieren & Vorschau",
     "createManually": "Manuell erstellen",
     "manualDesc": "Skill von Grund auf schreiben",
-    "githubDesc": "Zum Installieren die URL eines GitHub-, Gitea- oder anderen selbst gehosteten Git-Repositories einfügen",
+    "githubDesc": "Zum Installieren die URL eines GitHub-, GitLab-, Gitea- oder anderen selbst gehosteten Git-Repositories einfügen",
     "scanLocalTitle": "Lokale Skills scannen",
     "scanLocalHint": "SKILL.md-Dateien aus von PromptHub verwalteten Ordnern, Claude, Cursor, Windsurf und anderen KI-Tool-Verzeichnissen automatisch erkennen.",
     "scanLocalChoicesTitle": "Lokale Importquelle wählen",
@@ -4018,7 +4041,9 @@
     "copy": "Kopieren",
     "deleteStoreSourceMessage": "Benutzerdefinierten Store „{{name}}“ löschen? Installierte Einträge bleiben in Ihrer Bibliothek, aber diese Quelle und ihre zwischengespeicherten Einträge werden entfernt.",
     "deleteStoreSourceTitle": "Benutzerdefinierten Store löschen",
-    "noDescription": "Keine Beschreibung vorhanden"
+    "noDescription": "Keine Beschreibung vorhanden",
+    "gitPrivateAuthHint": "Für private GitHub- oder GitLab-Repositories (einschließlich gitlab.com-Untergruppen und selbst gehosteten Instanzen) zuerst Zugangsdaten unter Einstellungen → Skills konfigurieren.",
+    "openSkillSettingsForAuth": "Einstellungen → Skills für Authentifizierung öffnen"
   },
   "error": {
     "sha512Desc": "SHA512 checksum mismatch.\nThis is usually caused by CDN cache inconsistencies or network issues.\nThe file may have been downloaded successfully. You can try to install it manually."

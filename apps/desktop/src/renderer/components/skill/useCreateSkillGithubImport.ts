@@ -57,6 +57,10 @@ export function useCreateSkillGithubImport({
   const [githubImportNotice, setGithubImportNotice] = useState<string | null>(
     null,
   );
+  const [isGitlabAuthError, setIsGitlabAuthError] = useState(false);
+  const clearGitlabAuthError = useCallback(() => {
+    setIsGitlabAuthError(false);
+  }, []);
   const annotatedGitHubResults = useMemo(
     () => annotateGitHubResults(githubScanResults, existingSkills),
     [existingSkills, githubScanResults],
@@ -77,6 +81,7 @@ export function useCreateSkillGithubImport({
       setSelectedGitHubSkills(new Set());
       setGithubScanDone(false);
       setGithubImportNotice(null);
+      setIsGitlabAuthError(false);
       if (!options?.preserveUrl) setGithubUrl("");
       if (!options?.preserveLastScannedUrl) setLastScannedGithubUrl("");
     },
@@ -91,6 +96,7 @@ export function useCreateSkillGithubImport({
         setGithubImportNotice,
         setGithubScanDone,
         setGithubScanResults,
+        setIsGitlabAuthError,
         setIsLoading,
         setLastScannedGithubUrl,
         setSelectedGitHubSkills,
@@ -109,6 +115,7 @@ export function useCreateSkillGithubImport({
         selectedGitHubSkills,
         setError,
         setGithubImportNotice,
+        setIsGitlabAuthError,
         setIsLoading,
         t,
       }),
@@ -133,6 +140,8 @@ export function useCreateSkillGithubImport({
     lastScannedGithubUrl,
     githubImportNotice,
     setGithubImportNotice,
+    isGitlabAuthError,
+    clearGitlabAuthError,
     annotatedGitHubResults,
     selectableGitHubResults,
     normalizedGithubUrl,
@@ -161,6 +170,7 @@ async function scanGitHubRepository({
   setGithubImportNotice,
   setGithubScanDone,
   setGithubScanResults,
+  setIsGitlabAuthError,
   setIsLoading,
   setLastScannedGithubUrl,
   setSelectedGitHubSkills,
@@ -172,17 +182,20 @@ async function scanGitHubRepository({
   setGithubImportNotice: Dispatch<SetStateAction<string | null>>;
   setGithubScanDone: BooleanSetter;
   setGithubScanResults: Dispatch<SetStateAction<RegistrySkill[]>>;
+  setIsGitlabAuthError: BooleanSetter;
   setIsLoading: BooleanSetter;
   setLastScannedGithubUrl: Dispatch<SetStateAction<string>>;
   setSelectedGitHubSkills: Dispatch<SetStateAction<Set<string>>>;
   t: TFunction;
 }) {
   if (!normalizedGithubUrl) {
+    setIsGitlabAuthError(false);
     setError(t("skill.enterGithubUrl", "Please enter a Git repository URL"));
     return;
   }
   setIsLoading(true);
   setError(null);
+  setIsGitlabAuthError(false);
   let parsedRepo: ReturnType<typeof parseGitRepo> | null = null;
   try {
     parsedRepo = parseGitRepo(normalizedGithubUrl);
@@ -208,6 +221,9 @@ async function scanGitHubRepository({
     setLastScannedGithubUrl(normalizedGithubUrl);
     setGithubImportNotice(null);
   } catch (error) {
+    if (getSkillPackageReadErrorCode(error) === "gitlab-authentication") {
+      setIsGitlabAuthError(true);
+    }
     setError(formatGitHubScanError(error, parsedRepo, t));
   } finally {
     setIsLoading(false);
@@ -288,6 +304,7 @@ async function importSelectedGitHubSkills({
   selectedGitHubSkills,
   setError,
   setGithubImportNotice,
+  setIsGitlabAuthError,
   setIsLoading,
   t,
 }: {
@@ -296,6 +313,7 @@ async function importSelectedGitHubSkills({
   selectedGitHubSkills: Set<string>;
   setError: ErrorSetter;
   setGithubImportNotice: Dispatch<SetStateAction<string | null>>;
+  setIsGitlabAuthError: BooleanSetter;
   setIsLoading: BooleanSetter;
   t: TFunction;
 }): Promise<boolean> {
@@ -308,8 +326,17 @@ async function importSelectedGitHubSkills({
   setIsLoading(true);
   setError(null);
   setGithubImportNotice(null);
+  setIsGitlabAuthError(false);
   try {
-    const summary = await installGitHubSkills(targets, installRegistrySkill);
+    const summary = await installGitHubSkills(
+      targets,
+      installRegistrySkill,
+      t,
+    );
+    if (summary.hasGitlabAuthError) {
+      setIsGitlabAuthError(true);
+      setError(t("skill.packageReadError.gitlab-authentication"));
+    }
     if (
       isCompleteImport(
         summary.importedCount,
@@ -330,12 +357,14 @@ async function importSelectedGitHubSkills({
 async function installGitHubSkills(
   skills: RegistrySkill[],
   installRegistrySkill: SkillState["installRegistrySkill"],
-): Promise<GitHubImportSummary> {
-  const summary: GitHubImportSummary = {
+  t: TFunction,
+): Promise<GitHubImportSummary & { hasGitlabAuthError: boolean }> {
+  const summary: GitHubImportSummary & { hasGitlabAuthError: boolean } = {
     importedCount: 0,
     reviewRequired: [],
     skipped: [],
     failed: [],
+    hasGitlabAuthError: false,
   };
   for (const skill of skills) {
     try {
@@ -345,9 +374,17 @@ async function installGitHubSkills(
         summary.reviewRequired.push(skill.name);
       } else summary.skipped.push(skill.name);
     } catch (error) {
-      summary.failed.push(
-        `${skill.name}: ${error instanceof Error ? error.message : String(error)}`,
-      );
+      const readCode = getSkillPackageReadErrorCode(error);
+      if (readCode === "gitlab-authentication") {
+        summary.hasGitlabAuthError = true;
+      }
+      let reason = String(error);
+      if (readCode !== "read-failed") {
+        reason = formatSkillPackageOperationError(error, t);
+      } else if (error instanceof Error) {
+        reason = error.message;
+      }
+      summary.failed.push(`${skill.name}: ${reason}`);
     }
   }
   return summary;

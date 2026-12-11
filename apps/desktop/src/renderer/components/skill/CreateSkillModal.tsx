@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { getWebContext } from "../../runtime";
+import { useUIStore } from "../../stores/ui.store";
 import { HostedSkillPackageUpload } from "./HostedSkillPackageUpload";
 import { CuboidIcon, Maximize2Icon, Minimize2Icon, XIcon } from "lucide-react";
 import { UnsavedChangesDialog } from "../ui/UnsavedChangesDialog";
@@ -167,13 +168,31 @@ function CreateSkillModalBody({
 }: {
   controller: CreateSkillModalController;
 }) {
+  const { t } = useTranslation();
+  const handleOpenGitlabAuthSettings = (): void => {
+    controller.handleClose();
+    useUIStore.getState().requestSettingsSection("skill");
+  };
+
   return (
     <div className={`p-6 ${getModalContentClassName(controller)}`}>
-      {controller.error ? (
-        <div className="mb-4 p-3 bg-destructive/10 border border-destructive/20 rounded-lg text-sm text-destructive">
-          {controller.error}
+      {controller.error && (
+        <div className="mb-4 space-y-2 rounded-lg border border-destructive/20 bg-destructive/10 p-3 text-sm text-destructive">
+          <p>{controller.error}</p>
+          {controller.isGitlabAuthError && (
+            <button
+              type="button"
+              onClick={handleOpenGitlabAuthSettings}
+              className="inline-flex items-center rounded-md border border-destructive/30 bg-background/80 px-2.5 py-1 text-xs font-medium text-destructive transition-colors hover:bg-background"
+            >
+              {t(
+                "skill.openSkillSettingsForAuth",
+                "Open Settings → Skills to configure GitLab Auth",
+              )}
+            </button>
+          )}
         </div>
-      ) : null}
+      )}
       <CreateSkillModalModeContent controller={controller} />
     </div>
   );

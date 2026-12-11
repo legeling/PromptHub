@@ -2927,7 +2927,30 @@
     "cloudAccountVerificationFailed": "验证邮件发送失败，请稍后重试。",
     "cloudAccountVerificationSent": "验证邮件已发送，请查收邮箱。",
     "cloudAccountVerified": "已验证",
-    "cloudAccountVerify": "发送验证邮件"
+    "cloudAccountVerify": "发送验证邮件",
+    "gitlabAuthTitle": "GitLab 私有仓库认证",
+    "gitlabAuthDesc": "用于扫描和下载私有 GitLab 仓库中的 Skill（支持多级分组与自托管实例），凭据仅发往你配置的 GitLab 主机。",
+    "gitlabAuthStatusConfigured": "已配置 · {{host}}",
+    "gitlabAuthStatusNotConfigured": "未配置",
+    "gitlabHostLabel": "GitLab 实例地址（可选）",
+    "gitlabHostHint": "留空默认使用 gitlab.com；自托管可填域名或端口（如 git.company.com 或 git.company.com:8443），会自动去掉协议头。",
+    "gitlabHostInvalid": "GitLab 实例地址格式无效：请仅填写域名或域名:端口，不要包含路径、查询参数、@ 或控制字符。",
+    "gitlabUsernameLabel": "用户名（可选）",
+    "gitlabUsernameHint": "留空默认使用 Access Token 模式（oauth2）；仅企业账密认证或指定账号时填写，不可包含冒号（:）。",
+    "gitlabUsernameInvalid": "用户名不能包含冒号（:）或控制字符。",
+    "gitlabTokenLabel": "GitLab Access Token / 密码",
+    "gitlabTokenPlaceholder": "glpat-…",
+    "gitlabTokenSavedPlaceholder": "已安全保存（留空保持不变，输入新凭据以覆盖）",
+    "gitlabTokenShow": "显示凭据",
+    "gitlabTokenHide": "隐藏凭据",
+    "gitlabTokenStorageHint": "需要目标仓库的 read_repository 权限。凭据仅保存在本机设备加密保险库中，不会随普通设置备份或非加密云同步明文导出。",
+    "gitlabTokenInvalid": "访问令牌或密码不能包含换行符或控制字符。",
+    "gitlabTokenLearnMore": "创建 GitLab 访问令牌",
+    "gitlabAuthClear": "清除配置",
+    "gitlabAuthSaved": "GitLab 认证配置已保存。",
+    "gitlabAuthCleared": "已清除 GitLab 认证配置（含实例地址、用户名与凭据）。",
+    "gitlabAuthSaveFailed": "无法保存 GitLab 认证配置，请检查输入内容后重试。",
+    "gitlabAuthSave": "保存认证"
   },
   "import": {
     "clipboardTitle": "从剪切板导入 Prompt",
@@ -3575,7 +3598,7 @@
     "generateAndReview": "生成并预览",
     "createManually": "手动创建",
     "manualDesc": "从零开始编写 Skill",
-    "githubDesc": "粘贴 GitHub、Gitea 或其他自部署 Git 仓库地址安装",
+    "githubDesc": "粘贴 GitHub、GitLab、Gitea 或其他自部署 Git 仓库地址安装",
     "scanLocalTitle": "扫描本地 Skill",
     "scanLocalHint": "自动检测 PromptHub 托管目录以及 Claude、Cursor、Windsurf 等 AI 工具目录下的 SKILL.md 文件。",
     "scanLocalChoicesTitle": "选择本地导入来源",
@@ -4018,7 +4041,9 @@
     "copy": "复制",
     "deleteStoreSourceMessage": "确定删除自定义商店“{{name}}”吗？已安装的条目会保留在本地库中，但该来源及缓存列表会被移除。",
     "deleteStoreSourceTitle": "删除自定义商店",
-    "noDescription": "暂无简介"
+    "noDescription": "暂无简介",
+    "gitPrivateAuthHint": "如需导入私有 GitHub 或 GitLab 仓库（含 gitlab.com 多级分组与自托管实例），请先在「设置 → Skills」中配置访问凭据。",
+    "openSkillSettingsForAuth": "前往「设置 → Skills」配置认证"
   },
   "error": {
     "sha512Desc": "SHA512 校验失败。\n这通常是由于 CDN 缓存不一致或网络劫持导致的。\n文件可能已下载完成，您可以尝试手动安装。"

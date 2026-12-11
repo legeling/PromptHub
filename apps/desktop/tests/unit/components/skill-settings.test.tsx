@@ -90,6 +90,12 @@ function createSettingsState() {
     setSkillSafetyStorePolicy: vi.fn(),
     githubToken: "",
     setGithubToken: vi.fn(),
+    gitlabHost: "",
+    gitlabUsername: "",
+    gitlabToken: "",
+    setGitlabHost: vi.fn(),
+    setGitlabUsername: vi.fn(),
+    setGitlabToken: vi.fn(),
     agentIdentityPreferences: {
       codex: { name: "codex", icon: "codex" },
     },

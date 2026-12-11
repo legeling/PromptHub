@@ -2927,7 +2927,30 @@
     "platformDerivedSkillPath": "Ruta derivada de Skills",
     "platformDerivedRulesPath": "Ruta derivada de reglas",
     "platformDerivedConfigPath": "Archivos de configuración derivados",
-    "platformDerivedPathHint": "Las Skills, reglas y archivos de configuración relacionados se derivan del directorio raíz de la plataforma."
+    "platformDerivedPathHint": "Las Skills, reglas y archivos de configuración relacionados se derivan del directorio raíz de la plataforma.",
+    "gitlabAuthTitle": "Autenticación de repositorios privados de GitLab",
+    "gitlabAuthDesc": "Se usa para escanear y descargar Skills desde repositorios privados de GitLab (incluidos subgrupos e instancias autoalojadas). Las credenciales solo se envían al host de GitLab configurado.",
+    "gitlabAuthStatusConfigured": "Configurado · {{host}}",
+    "gitlabAuthStatusNotConfigured": "No configurado",
+    "gitlabHostLabel": "Host de instancia GitLab (opcional)",
+    "gitlabHostHint": "Déjalo vacío para usar gitlab.com. Para GitLab autoalojado, indica host o host:puerto (p. ej. git.company.com o git.company.com:8443); el protocolo se normaliza automáticamente.",
+    "gitlabHostInvalid": "Host de GitLab no válido: introduce solo el dominio o dominio:puerto sin rutas, parámetros, @ ni caracteres de control.",
+    "gitlabUsernameLabel": "Nombre de usuario (opcional)",
+    "gitlabUsernameHint": "Déjalo vacío para usar el modo Access Token (oauth2). Complétalo solo para autenticación con usuario y contraseña o una cuenta específica; no se permiten dos puntos (:).",
+    "gitlabUsernameInvalid": "El nombre de usuario no puede contener dos puntos (:) ni caracteres de control.",
+    "gitlabTokenLabel": "Access Token / contraseña de GitLab",
+    "gitlabTokenPlaceholder": "glpat-…",
+    "gitlabTokenSavedPlaceholder": "Guardado de forma segura (déjalo vacío para mantenerlo o introduce uno nuevo)",
+    "gitlabTokenShow": "Mostrar token",
+    "gitlabTokenHide": "Ocultar token",
+    "gitlabTokenStorageHint": "Requiere permiso read_repository. Se guarda solo en el almacén cifrado de este dispositivo y nunca se exporta en copias de configuración ni en sincronización sin cifrar.",
+    "gitlabTokenInvalid": "El token de acceso o la contraseña no pueden contener saltos de línea ni caracteres de control.",
+    "gitlabTokenLearnMore": "Crear un token de acceso de GitLab",
+    "gitlabAuthClear": "Borrar autenticación",
+    "gitlabAuthSaved": "Configuración de autenticación de GitLab guardada.",
+    "gitlabAuthCleared": "Se borró la configuración de autenticación de GitLab (host, usuario y credenciales).",
+    "gitlabAuthSaveFailed": "No se pudo guardar la autenticación de GitLab. Revisa los datos e inténtalo de nuevo.",
+    "gitlabAuthSave": "Guardar autenticación"
   },
   "import": {
     "clipboardTitle": "Importar Prompt desde el portapapeles",
@@ -3575,7 +3598,7 @@
     "generateAndReview": "Generar y previsualizar",
     "createManually": "Crear manualmente",
     "manualDesc": "Escribir una habilidad desde cero",
-    "githubDesc": "Pegue la URL de un repositorio de GitHub, Gitea u otro servicio Git autoalojado para instalar",
+    "githubDesc": "Pega la URL de un repositorio de GitHub, GitLab, Gitea u otro servicio Git autoalojado para instalar",
     "scanLocalTitle": "Escanear habilidades locales",
     "scanLocalHint": "Detecta automáticamente archivos SKILL.md en carpetas gestionadas por PromptHub, Claude, Cursor, Windsurf y otras herramientas de IA.",
     "scanLocalChoicesTitle": "Elegir origen local",
@@ -4018,7 +4041,9 @@
     "copy": "Copiar",
     "deleteStoreSourceMessage": "¿Eliminar la tienda personalizada «{{name}}»? Los elementos instalados permanecerán en tu biblioteca, pero esta fuente y su lista en caché se eliminarán.",
     "deleteStoreSourceTitle": "Eliminar tienda personalizada",
-    "noDescription": "Sin descripción"
+    "noDescription": "Sin descripción",
+    "gitPrivateAuthHint": "Para repositorios privados de GitHub o GitLab (incluidos subgrupos de gitlab.com e instancias autoalojadas), configura las credenciales en Ajustes → Skills.",
+    "openSkillSettingsForAuth": "Ir a Ajustes → Skills para configurar la autenticación"
   },
   "error": {
     "sha512Desc": "SHA512 checksum mismatch.\nThis is usually caused by CDN cache inconsistencies or network issues.\nThe file may have been downloaded successfully. You can try to install it manually."

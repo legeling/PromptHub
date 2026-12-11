@@ -2927,7 +2927,30 @@
     "cloudAccountVerificationFailed": "Could not send verification email.",
     "cloudAccountVerificationSent": "Verification email sent.",
     "cloudAccountVerified": "Verified",
-    "cloudAccountVerify": "Send verification"
+    "cloudAccountVerify": "Send verification",
+    "gitlabAuthTitle": "GitLab Private Repository Auth",
+    "gitlabAuthDesc": "Used to scan and download Skills from private GitLab repositories (including nested groups and self-hosted instances). Credentials are sent only to your configured GitLab host.",
+    "gitlabAuthStatusConfigured": "Configured · {{host}}",
+    "gitlabAuthStatusNotConfigured": "Not configured",
+    "gitlabHostLabel": "GitLab Instance Host (Optional)",
+    "gitlabHostHint": "Leave blank for gitlab.com. For self-hosted GitLab, enter host or host:port (e.g. git.company.com or git.company.com:8443); scheme prefixes are normalized automatically.",
+    "gitlabHostInvalid": "Invalid GitLab host: enter only a hostname or host:port without paths, query strings, @ credentials, or control characters.",
+    "gitlabUsernameLabel": "Username (Optional)",
+    "gitlabUsernameHint": "Leave blank for Access Token mode (oauth2). Fill in only for enterprise username/password auth or a specific account; colons (:) are not allowed.",
+    "gitlabUsernameInvalid": "Username cannot contain a colon (:) or control characters.",
+    "gitlabTokenLabel": "GitLab Access Token / Password",
+    "gitlabTokenPlaceholder": "glpat-…",
+    "gitlabTokenSavedPlaceholder": "Saved securely (leave blank to keep current, or enter a new token)",
+    "gitlabTokenShow": "Show token",
+    "gitlabTokenHide": "Hide token",
+    "gitlabTokenStorageHint": "Requires read_repository permission. Stored only in your device's encrypted vault and never exported in plain settings backups or unencrypted cloud sync.",
+    "gitlabTokenInvalid": "Access token or password cannot contain line breaks or control characters.",
+    "gitlabTokenLearnMore": "Create a GitLab access token",
+    "gitlabAuthClear": "Clear Auth",
+    "gitlabAuthSaved": "GitLab authentication settings saved.",
+    "gitlabAuthCleared": "GitLab authentication settings cleared (host, username, and credentials).",
+    "gitlabAuthSaveFailed": "Could not save GitLab authentication settings. Check your inputs and try again.",
+    "gitlabAuthSave": "Save Auth"
   },
   "import": {
     "clipboardTitle": "Import Prompt from Clipboard",
@@ -3577,7 +3600,7 @@
     "generateAndReview": "Generate & Review",
     "createManually": "Create Manually",
     "manualDesc": "Build a skill from scratch",
-    "githubDesc": "Paste a GitHub, Gitea, or self-hosted Git repository URL",
+    "githubDesc": "Paste a GitHub, GitLab, Gitea, or self-hosted Git repository URL",
     "scanLocalTitle": "Scan for Local Skills",
     "scanLocalHint": "Automatically detect SKILL.md files from PromptHub managed folders, Claude, Cursor, Windsurf, and other AI tools.",
     "scanLocalChoicesTitle": "Choose local import source",
@@ -4018,7 +4041,9 @@
     "copy": "Copy",
     "deleteStoreSourceMessage": "Delete custom store \"{{name}}\"? Installed items will stay in your library, but this source and its cached entries will be removed.",
     "deleteStoreSourceTitle": "Delete custom store",
-    "noDescription": "No description provided"
+    "noDescription": "No description provided",
+    "gitPrivateAuthHint": "For private GitHub or GitLab repositories (including gitlab.com subgroups and self-hosted instances), configure credentials in Settings → Skills.",
+    "openSkillSettingsForAuth": "Open Settings → Skills to configure auth"
   },
   "error": {
     "sha512Desc": "SHA512 checksum mismatch.\nThis is usually caused by CDN cache inconsistencies or network issues.\nThe file may have been downloaded successfully. You can try to install it manually."

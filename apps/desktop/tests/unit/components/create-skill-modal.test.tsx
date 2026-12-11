@@ -7,6 +7,7 @@ import { renderWithI18n } from "../../helpers/i18n";
 import { installWindowMocks } from "../../helpers/window";
 import { useSkillStore } from "../../../src/renderer/stores/skill.store";
 import { useSettingsStore } from "../../../src/renderer/stores/settings.store";
+import { useUIStore } from "../../../src/renderer/stores/ui.store";
 
 function hasHiddenSvgAncestor(element: Element): boolean {
   let current: Element | null = element;
@@ -1328,5 +1329,69 @@ describe("CreateSkillModal GitHub import", () => {
       expect(fetchRemoteContent).not.toHaveBeenCalled();
       expect(view.getByText("Found 1 import option(s)")).toBeTruthy();
     });
+  });
+
+  it("shows localized GitLab auth error and jumps to Settings -> Skills on SKILL_PACKAGE_READ:gitlab-authentication", async () => {
+    const scanRemoteGithub = vi
+      .fn()
+      .mockRejectedValue(new Error("SKILL_PACKAGE_READ:gitlab-authentication"));
+    const requestSettingsSectionSpy = vi.spyOn(
+      useUIStore.getState(),
+      "requestSettingsSection",
+    );
+    const onClose = vi.fn();
+
+    installWindowMocks({
+      api: {
+        skill: {
+          scanRemoteGithub,
+        },
+      },
+    });
+
+    const view = await renderWithI18n(
+      <CreateSkillModal isOpen={true} onClose={onClose} />,
+      { language: "zh" },
+    );
+
+    expect(
+      view.getByText(/粘贴 GitHub、GitLab、Gitea/),
+    ).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(view.getByText("从 Git 仓库安装"));
+    });
+
+    expect(
+      view.getByText(/如需导入私有 GitHub 或 GitLab 仓库/),
+    ).toBeInTheDocument();
+
+    fireEvent.change(
+      view.getByPlaceholderText("https://github.com/owner/skill-repo"),
+      {
+        target: {
+          value: "https://gitlab.example.com/group/subgroup/private-skills",
+        },
+      },
+    );
+
+    await act(async () => {
+      fireEvent.click(view.getByText("扫描仓库"));
+    });
+
+    await waitFor(() => {
+      expect(
+        view.getByText(/GitLab 认证失败或权限不足/),
+      ).toBeInTheDocument();
+    });
+
+    const openSettingsButton = view.getByRole("button", {
+      name: "前往「设置 → Skills」配置认证",
+    });
+    fireEvent.click(openSettingsButton);
+
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(requestSettingsSectionSpy).toHaveBeenCalledWith("skill");
+    requestSettingsSectionSpy.mockRestore();
   });
 });

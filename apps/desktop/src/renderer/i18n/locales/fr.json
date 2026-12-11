@@ -2927,7 +2927,30 @@
     "platformDerivedSkillPath": "Chemin dérivé des Skills",
     "platformDerivedRulesPath": "Chemin dérivé des règles",
     "platformDerivedConfigPath": "Fichiers de configuration dérivés",
-    "platformDerivedPathHint": "Les Skills, règles et fichiers de configuration associés sont déduits du répertoire racine de la plateforme."
+    "platformDerivedPathHint": "Les Skills, règles et fichiers de configuration associés sont déduits du répertoire racine de la plateforme.",
+    "gitlabAuthTitle": "Authentification des dépôts privés GitLab",
+    "gitlabAuthDesc": "Utilisé pour analyser et télécharger des Skills depuis des dépôts GitLab privés (sous-groupes et instances auto-hébergées inclus). Les identifiants ne sont envoyés qu'à l'hôte GitLab configuré.",
+    "gitlabAuthStatusConfigured": "Configuré · {{host}}",
+    "gitlabAuthStatusNotConfigured": "Non configuré",
+    "gitlabHostLabel": "Hôte de l'instance GitLab (facultatif)",
+    "gitlabHostHint": "Laissez vide pour gitlab.com. Pour un GitLab auto-hébergé, indiquez l'hôte ou hôte:port (ex. git.company.com ou git.company.com:8443) ; le protocole est normalisé automatiquement.",
+    "gitlabHostInvalid": "Hôte GitLab invalide : saisissez uniquement un nom d'hôte ou hôte:port sans chemin, requête, @ ni caractère de contrôle.",
+    "gitlabUsernameLabel": "Nom d'utilisateur (facultatif)",
+    "gitlabUsernameHint": "Laissez vide pour le mode jeton d'accès (oauth2). À renseigner uniquement pour une authentification par identifiant/mot de passe ; le caractère deux-points (:) est interdit.",
+    "gitlabUsernameInvalid": "Le nom d'utilisateur ne peut pas contenir de deux-points (:) ni de caractères de contrôle.",
+    "gitlabTokenLabel": "Jeton d'accès / mot de passe GitLab",
+    "gitlabTokenPlaceholder": "glpat-…",
+    "gitlabTokenSavedPlaceholder": "Enregistré en toute sécurité (laissez vide pour conserver ou saisissez un nouveau jeton)",
+    "gitlabTokenShow": "Afficher le jeton",
+    "gitlabTokenHide": "Masquer le jeton",
+    "gitlabTokenStorageHint": "Nécessite l'autorisation read_repository. Enregistré uniquement dans le coffre chiffré de cet appareil et jamais exporté en clair dans les sauvegardes ou la synchronisation non chiffrée.",
+    "gitlabTokenInvalid": "Le jeton d'accès ou le mot de passe ne peut pas contenir de sauts de ligne ni de caractères de contrôle.",
+    "gitlabTokenLearnMore": "Créer un jeton d'accès GitLab",
+    "gitlabAuthClear": "Effacer l'authentification",
+    "gitlabAuthSaved": "Paramètres d'authentification GitLab enregistrés.",
+    "gitlabAuthCleared": "Paramètres d'authentification GitLab effacés (hôte, nom d'utilisateur et identifiants).",
+    "gitlabAuthSaveFailed": "Impossible d'enregistrer l'authentification GitLab. Vérifiez votre saisie et réessayez.",
+    "gitlabAuthSave": "Enregistrer l'authentification"
   },
   "import": {
     "clipboardTitle": "Importer un Prompt depuis le presse-papiers",
@@ -3575,7 +3598,7 @@
     "generateAndReview": "Générer et prévisualiser",
     "createManually": "Créer manuellement",
     "manualDesc": "Écrire une compétence à partir de zéro",
-    "githubDesc": "Collez l'URL d'un dépôt GitHub, Gitea ou d'un autre service Git auto-hébergé pour installer",
+    "githubDesc": "Collez l'URL d'un dépôt GitHub, GitLab, Gitea ou d'un autre service Git auto-hébergé pour installer",
     "scanLocalTitle": "Scanner les compétences locales",
     "scanLocalHint": "Détecte automatiquement les fichiers SKILL.md dans les dossiers gérés par PromptHub, Claude, Cursor, Windsurf et d'autres outils IA.",
     "scanLocalChoicesTitle": "Choisir la source locale",
@@ -4018,7 +4041,9 @@
     "copy": "Copier",
     "deleteStoreSourceMessage": "Supprimer la boutique personnalisée « {{name}} » ? Les éléments installés resteront dans votre bibliothèque, mais cette source et sa liste en cache seront supprimées.",
     "deleteStoreSourceTitle": "Supprimer la boutique personnalisée",
-    "noDescription": "Aucune description"
+    "noDescription": "Aucune description",
+    "gitPrivateAuthHint": "Pour les dépôts privés GitHub ou GitLab (sous-groupes gitlab.com et instances auto-hébergées inclus), configurez vos identifiants dans Paramètres → Skills.",
+    "openSkillSettingsForAuth": "Ouvrir Paramètres → Skills pour configurer l'authentification"
   },
   "error": {
     "sha512Desc": "SHA512 checksum mismatch.\nThis is usually caused by CDN cache inconsistencies or network issues.\nThe file may have been downloaded successfully. You can try to install it manually."

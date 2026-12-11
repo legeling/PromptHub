@@ -2927,7 +2927,30 @@
     "platformDerivedSkillPath": "導出された Skill パス",
     "platformDerivedRulesPath": "導出されたルールパス",
     "platformDerivedConfigPath": "導出された設定ファイル",
-    "platformDerivedPathHint": "Skills、ルール、関連設定ファイルはプラットフォームのルートディレクトリから導出されます。"
+    "platformDerivedPathHint": "Skills、ルール、関連設定ファイルはプラットフォームのルートディレクトリから導出されます。",
+    "gitlabAuthTitle": "GitLab プライベートリポジトリ認証",
+    "gitlabAuthDesc": "非公開 GitLab リポジトリ（サブグループ・セルフホストを含む）から Skill をスキャン・取得するために使用します。認証情報は設定した GitLab ホストのみに送信されます。",
+    "gitlabAuthStatusConfigured": "設定済み · {{host}}",
+    "gitlabAuthStatusNotConfigured": "未設定",
+    "gitlabHostLabel": "GitLab ホスト（任意）",
+    "gitlabHostHint": "空欄の場合は gitlab.com を使用します。セルフホストの場合は git.company.com や git.company.com:8443 のように入力してください（プロトコルは自動で正規化されます）。",
+    "gitlabHostInvalid": "GitLab ホストの形式が無効です。パス・クエリ・@・制御文字を含めず、ホスト名またはホスト:ポートのみを入力してください。",
+    "gitlabUsernameLabel": "ユーザー名（任意）",
+    "gitlabUsernameHint": "空欄の場合は Access Token モード（oauth2）を使用します。企業アカウント認証などで指定する場合のみ入力してください（コロン「:」は使用不可）。",
+    "gitlabUsernameInvalid": "ユーザー名にコロン（:）や制御文字は含められません。",
+    "gitlabTokenLabel": "GitLab Access Token / パスワード",
+    "gitlabTokenPlaceholder": "glpat-…",
+    "gitlabTokenSavedPlaceholder": "安全に保存済み（空欄のまま維持、新しい認証情報を入力して上書き）",
+    "gitlabTokenShow": "認証情報を表示",
+    "gitlabTokenHide": "認証情報を隠す",
+    "gitlabTokenStorageHint": "対象リポジトリの read_repository 権限が必要です。認証情報は端末の暗号化ストレージにのみ保存され、通常の設定バックアップや非暗号化クラウド同期には含まれません。",
+    "gitlabTokenInvalid": "アクセストークンやパスワードに改行や制御文字は含められません。",
+    "gitlabTokenLearnMore": "GitLab アクセストークンを作成",
+    "gitlabAuthClear": "設定をクリア",
+    "gitlabAuthSaved": "GitLab 認証設定を保存しました。",
+    "gitlabAuthCleared": "GitLab 認証設定（ホスト・ユーザー名・認証情報）をクリアしました。",
+    "gitlabAuthSaveFailed": "GitLab 認証設定を保存できませんでした。入力内容を確認して再度お試しください。",
+    "gitlabAuthSave": "認証を保存"
   },
   "import": {
     "clipboardTitle": "クリップボードから Prompt をインポート",
@@ -3575,7 +3598,7 @@
     "generateAndReview": "生成してプレビュー",
     "createManually": "手動作成",
     "manualDesc": "ゼロからスキルを作成",
-    "githubDesc": "GitHub、Gitea、またはセルフホスト Git リポジトリの URL を貼り付けてインストール",
+    "githubDesc": "GitHub、GitLab、Gitea、またはセルフホスト Git リポジトリの URL を貼り付けてインストール",
     "scanLocalTitle": "ローカルスキルのスキャン",
     "scanLocalHint": "PromptHub 管理フォルダ、Claude、Cursor、Windsurf などの AI ツールディレクトリから SKILL.md ファイルを自動検出します。",
     "scanLocalChoicesTitle": "ローカル取り込み元を選択",
@@ -4018,7 +4041,9 @@
     "copy": "コピー",
     "deleteStoreSourceMessage": "カスタムストア「{{name}}」を削除しますか？インストール済みの項目はライブラリに残りますが、このソースとキャッシュ済み一覧は削除されます。",
     "deleteStoreSourceTitle": "カスタムストアを削除",
-    "noDescription": "説明はありません"
+    "noDescription": "説明はありません",
+    "gitPrivateAuthHint": "非公開の GitHub または GitLab リポジトリ（gitlab.com のサブグループやセルフホストを含む）を取り込む場合は、先に「設定 → Skills」で認証情報を設定してください。",
+    "openSkillSettingsForAuth": "「設定 → Skills」で認証を設定"
   },
   "error": {
     "sha512Desc": "SHA512 checksum mismatch.\nThis is usually caused by CDN cache inconsistencies or network issues.\nThe file may have been downloaded successfully. You can try to install it manually."
