@@ -37,7 +37,7 @@ const SELF_HOSTED_AUTH_HINT_READ_ERROR_CODES: ReadonlySet<SkillPackageReadErrorC
   new Set(["permission-denied", "repository-access"]);
 
 /**
- * 判断远程 Git 仓库扫描或安装失败时，是否应展示「前往设置 → Skills」GitLab 认证引导入口。
+ * 判断远程 Git 仓库扫描或安装失败时，是否应展示「前往设置 → Agent管理」GitLab 认证引导入口。
  *
  * 除明确的 `gitlab-authentication` 之外，首次导入尚未登记自托管实例的非 GitHub HTTP/HTTPS 仓库时，
  * HTTP 401 探测或无凭据克隆可能归类为 `permission-denied` / `repository-access`，同样需要引导用户前往设置；

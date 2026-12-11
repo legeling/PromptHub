@@ -126,6 +126,7 @@ describe("TopBar Prompt search respects folder hideInAll", () => {
     useUIStore.setState({
       appModule: "prompt",
       isSidebarCollapsed: false,
+      showHiddenFoldersInAll: false,
       viewMode: "prompt",
     } as Partial<ReturnType<typeof useUIStore.getState>>);
   });
@@ -270,5 +271,80 @@ describe("TopBar Prompt search respects folder hideInAll", () => {
 
     expect(screen.getByText("1/1")).toBeInTheDocument();
     expect(selectPromptMock).toHaveBeenCalledWith("prompt-private-favorite");
+  });
+
+  it("synchronizes All Prompts search results and Tab navigation when toggling showHiddenFoldersInAll without leaking private folders", async () => {
+    const foldersWithPrivate: Folder[] = [
+      ...folders,
+      createTestFolder("folder-private", "Private Folder", {
+        isPrivate: true,
+        hideInAll: true,
+      }),
+    ];
+    const privatePrompt = createTestPrompt(
+      "prompt-private",
+      "Release Checklist Secret",
+      "folder-private",
+    );
+
+    usePromptStore.setState({
+      prompts: [hiddenChildPrompt, privatePrompt, publicPrompt],
+      searchQuery: "Release Checklist",
+      selectedId: null,
+      selectPrompt: selectPromptMock,
+      promptTypeFilter: "all",
+    } as Partial<ReturnType<typeof usePromptStore.getState>>);
+    useFolderStore.setState({
+      folders: foldersWithPrivate,
+      selectedFolderId: null,
+      unlockedFolderIds: new Set<string>(),
+    } as Partial<ReturnType<typeof useFolderStore.getState>>);
+
+    const view = await renderWithI18n(
+      <ToastProvider>
+        <TopBar onOpenSettings={vi.fn()} updateAvailable={null} />
+      </ToastProvider>,
+      { language: "zh" },
+    );
+
+    expect(screen.getByText("1/1")).toBeInTheDocument();
+    expect(selectPromptMock).toHaveBeenCalledWith("prompt-public");
+    expect(selectPromptMock).not.toHaveBeenCalledWith("prompt-hidden-child");
+    expect(selectPromptMock).not.toHaveBeenCalledWith("prompt-private");
+
+    selectPromptMock.mockClear();
+    await act(async () => {
+      useUIStore.getState().setShowHiddenFoldersInAll(true);
+      view.rerender(
+        <ToastProvider>
+          <TopBar onOpenSettings={vi.fn()} updateAvailable={null} />
+        </ToastProvider>,
+      );
+    });
+
+    expect(screen.getByText("1/2")).toBeInTheDocument();
+    expect(selectPromptMock).not.toHaveBeenCalledWith("prompt-private");
+
+    const searchInput = screen.getByRole("textbox");
+    selectPromptMock.mockClear();
+    await act(async () => {
+      fireEvent.keyDown(searchInput, { key: "Tab" });
+    });
+
+    expect(screen.getByText("2/2")).toBeInTheDocument();
+    expect(selectPromptMock).toHaveBeenCalledWith("prompt-public");
+    expect(selectPromptMock).not.toHaveBeenCalledWith("prompt-private");
+
+    selectPromptMock.mockClear();
+    await act(async () => {
+      useUIStore.getState().setShowHiddenFoldersInAll(false);
+      view.rerender(
+        <ToastProvider>
+          <TopBar onOpenSettings={vi.fn()} updateAvailable={null} />
+        </ToastProvider>,
+      );
+    });
+
+    expect(screen.getByText("1/1")).toBeInTheDocument();
   });
 });

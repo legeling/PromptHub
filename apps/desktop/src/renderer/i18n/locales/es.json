@@ -561,7 +561,13 @@
     "batchTagRemoved": "Etiqueta eliminada de {{count}} prompts",
     "tagWriteResult": "Etiquetas guardadas en {{succeeded}} elementos. Fallos: {{failed}}.",
     "retryFailedTags": "Reintentar los fallidos",
-    "batchTagPartial": "Falló la actualización de {{failed}} de {{total}} prompts"
+    "batchTagPartial": "Falló la actualización de {{failed}} de {{total}} prompts",
+    "hiddenFoldersNotice": "{{count}} ocultos (carpetas ocultas)",
+    "showingHiddenFoldersNotice": "Mostrando {{count}} de carpetas ocultas",
+    "showHiddenFoldersAction": "Mostrar temporalmente",
+    "restoreHiddenFoldersAction": "Volver a ocultar",
+    "emptyHiddenOnlyTitle": "No hay prompts visibles aquí. Hay {{count}} en carpetas ocultas.",
+    "emptyHiddenOnlyShowAction": "Mostrar temporalmente carpetas ocultas"
   },
   "agents": {
     "agentExtensions": {
@@ -1578,7 +1584,16 @@
     "noAvailableParents": "No hay carpetas padre disponibles",
     "parentHint": "Máximo {{depth}} niveles de anidamiento",
     "create": "Crear carpeta",
-    "iconOption": "Icono {{name}}"
+    "iconOption": "Icono {{name}}",
+    "hideInAllAction": "Ocultar en «Todos»",
+    "showInAllAction": "Mostrar en «Todos»",
+    "hiddenInAllBadge": "Oculto en «Todos los Prompts»",
+    "hideInAllHint": "Los prompts de esta carpeta y sus subcarpetas se ocultarán en la vista predeterminada «Todos los Prompts», pero seguirán accesibles directamente en la carpeta.",
+    "hideInAllPrivateDisabled": "Las carpetas privadas ya están ocultas",
+    "hiddenInAllToast": "Se ocultó «{{name}}» en «Todos los Prompts»",
+    "shownInAllToast": "Se muestra de nuevo «{{name}}» en «Todos los Prompts»",
+    "updateHideInAllFailed": "No se pudo actualizar la visibilidad de la carpeta. Inténtalo de nuevo.",
+    "saveFailed": "No se pudo guardar la carpeta. Inténtalo de nuevo."
   },
   "rules": {
     "title": "Rules",
@@ -3528,7 +3543,7 @@
       "read-failed": "No se pudo preparar el paquete Skill. Reinténtalo o consulta los registros.",
       "github-rate-limit": "Se alcanzó el límite de la API de GitHub. Añade un GitHub Access Token en Ajustes o espera al restablecimiento. Los repositorios personalizados también pueden usar SSH con una clave configurada.",
       "github-authentication": "Falló la autenticación de GitHub o se denegó el acceso. Revisa el GitHub Access Token en Ajustes y concede acceso de lectura a Contents del repositorio.",
-      "gitlab-authentication": "Falló la autenticación de GitLab o se denegó el acceso. Revisa el host, usuario y Access Token de GitLab en Ajustes y concede permiso de lectura (read_repository).",
+      "gitlab-authentication": "Falló la autenticación de GitLab o se denegó el acceso. Revisa el host, usuario y Access Token de GitLab en Configuración → Gestión de agentes y concede permiso de lectura (read_repository).",
       "repository-access": "El repositorio, archivo o rama no existe o no es accesible. Revisa la dirección, la rama y los permisos del token o de SSH.",
       "ssh-authentication": "Falló la autenticación de la clave SSH. Revisa la clave local, ssh-agent y el acceso al repositorio. El token de la API de GitHub no se usa para SSH.",
       "ssh-host-key": "Falló la verificación del servidor SSH. Verifica su huella y corrige el archivo local known_hosts.",
@@ -4069,8 +4084,8 @@
     "deleteStoreSourceMessage": "¿Eliminar la tienda personalizada «{{name}}»? Los elementos instalados permanecerán en tu biblioteca, pero esta fuente y su lista en caché se eliminarán.",
     "deleteStoreSourceTitle": "Eliminar tienda personalizada",
     "noDescription": "Sin descripción",
-    "gitPrivateAuthHint": "Para repositorios privados de GitHub o GitLab (incluidos subgrupos de gitlab.com e instancias autoalojadas), configura las credenciales en Ajustes → Skills.",
-    "openSkillSettingsForAuth": "Ir a Ajustes → Skills para configurar la autenticación"
+    "gitPrivateAuthHint": "Para repositorios privados de GitHub o GitLab (incluidos subgrupos de gitlab.com e instancias autoalojadas), configura las credenciales en Configuración → Gestión de agentes.",
+    "openSkillSettingsForAuth": "Ir a Configuración → Gestión de agentes para configurar la autenticación"
   },
   "error": {
     "sha512Desc": "SHA512 checksum mismatch.\nThis is usually caused by CDN cache inconsistencies or network issues.\nThe file may have been downloaded successfully. You can try to install it manually."

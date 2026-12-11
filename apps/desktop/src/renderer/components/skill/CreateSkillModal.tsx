@@ -187,7 +187,7 @@ function CreateSkillModalBody({
             >
               {t(
                 "skill.openSkillSettingsForAuth",
-                "Open Settings → Skills to configure GitLab Auth",
+                "Open Settings → Agent Management to configure auth",
               )}
             </button>
           )}

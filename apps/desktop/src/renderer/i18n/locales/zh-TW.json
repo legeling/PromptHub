@@ -404,7 +404,7 @@
     "aiTestImageTooLarge": "{{name}} 超過 {{size}}",
     "aiTestImageReadFailed": "無法讀取圖片",
     "systemPromptLabel": "系統提示詞",
-    "systemPromptOptional": "System Prompt（選填）",
+    "systemPromptOptional": "系統提示詞（選填）",
     "systemPromptPlaceholder": "設定 AI 的角色和行為...",
     "userPromptLabel": "使用者提示詞",
     "contentRequired": "至少填寫系統提示詞或使用者提示詞其中之一。",
@@ -414,8 +414,8 @@
     "variableTip": "變數提示",
     "variableTipContent": "使用 {{變數名}} 或 {{變數名:範例值}} 來定義變數，例如：{{language}} 或 {{課程名稱:計算機基礎}}",
     "typeYourPrompt": "在這裡輸入你的 Prompt...",
-    "enterEnglishSystemPrompt": "輸入英文 System Prompt...",
-    "enterEnglishUserPrompt": "輸入英文 User Prompt...",
+    "enterEnglishSystemPrompt": "輸入英文系統提示詞...",
+    "enterEnglishUserPrompt": "輸入英文使用者提示詞...",
     "translateToEnglish": "翻譯為英文",
     "translateFromEnglish": "從英文翻譯",
     "englishGenerated": "已生成英文版 Prompt",
@@ -561,7 +561,13 @@
     "batchTagRemoved": "標籤已從 {{count}} 個提示詞移除",
     "tagWriteResult": "標籤已儲存 {{succeeded}} 項，{{failed}} 項失敗。",
     "retryFailedTags": "只重試失敗項目",
-    "batchTagPartial": "{{failed}}/{{total}} 個提示詞更新失敗"
+    "batchTagPartial": "{{failed}}/{{total}} 個提示詞更新失敗",
+    "hiddenFoldersNotice": "已隱藏 {{count}} 筆（隱藏資料夾）",
+    "showingHiddenFoldersNotice": "目前顯示隱藏資料夾中的 {{count}} 筆",
+    "showHiddenFoldersAction": "暫時顯示",
+    "restoreHiddenFoldersAction": "恢復隱藏",
+    "emptyHiddenOnlyTitle": "目前檢視尚無可見提示詞，另有 {{count}} 筆位於已隱藏資料夾中",
+    "emptyHiddenOnlyShowAction": "暫時顯示已隱藏資料夾"
   },
   "agents": {
     "agentExtensions": {
@@ -1578,7 +1584,16 @@
     "noAvailableParents": "沒有可用的父資料夾",
     "parentHint": "最多支援 {{depth}} 層巢狀",
     "create": "新建資料夾",
-    "iconOption": "{{name}} 圖示"
+    "iconOption": "{{name}} 圖示",
+    "hideInAllAction": "在「全部」中隱藏",
+    "showInAllAction": "在「全部」中顯示",
+    "hiddenInAllBadge": "已在「全部提示詞」中隱藏",
+    "hideInAllHint": "開啟後，此資料夾與子資料夾中的提示詞將不會出現在預設的「全部提示詞」檢視中，直接點選資料夾仍可正常檢視。",
+    "hideInAllPrivateDisabled": "私密資料夾已獨立隱藏",
+    "hiddenInAllToast": "已將「{{name}}」從「全部提示詞」中隱藏",
+    "shownInAllToast": "已恢復「{{name}}」在「全部提示詞」中顯示",
+    "updateHideInAllFailed": "更新資料夾顯示設定失敗，請稍後再試",
+    "saveFailed": "儲存資料夾失敗，請稍後再試"
   },
   "rules": {
     "title": "Rules",
@@ -3528,7 +3543,7 @@
       "read-failed": "無法準備 Skill 套件，請重試或查看應用程式日誌。",
       "github-rate-limit": "GitHub API 請求已限流。請在設定中填寫 GitHub Access Token，或等待額度恢復；自訂儲存庫也可使用已配置金鑰的 SSH 位址。",
       "github-authentication": "GitHub 驗證失敗或權限不足。請檢查設定中的 GitHub Access Token 是否有效，並授權目標儲存庫的 Contents 讀取權限。",
-      "gitlab-authentication": "GitLab 驗證失敗或權限不足。請檢查設定中的 GitLab 位址、使用者名稱與 Access Token 是否有效，並確認具備目標儲存庫的讀取權限（read_repository）。",
+      "gitlab-authentication": "GitLab 驗證失敗或權限不足。請檢查「設定 → Agent管理」中的 GitLab 位址、使用者名稱與 Access Token 是否有效，並確認具備目標儲存庫的讀取權限（read_repository）。",
       "repository-access": "儲存庫、檔案或分支不存在，或目前憑證無權存取。請核對位址、分支及 Token／SSH 權限。",
       "ssh-authentication": "SSH 金鑰驗證失敗。請檢查本機 SSH 金鑰、ssh-agent 及儲存庫權限。GitHub API Token 不用於 SSH。",
       "ssh-host-key": "SSH 主機驗證失敗。請確認伺服器指紋並修復本機 known_hosts 後重試。",
@@ -4069,8 +4084,8 @@
     "deleteStoreSourceMessage": "確定刪除自訂商店「{{name}}」嗎？已安裝的項目會保留在本機庫中，但該來源及快取清單會被移除。",
     "deleteStoreSourceTitle": "刪除自訂商店",
     "noDescription": "暫無簡介",
-    "gitPrivateAuthHint": "若要匯入私人 GitHub 或 GitLab 儲存庫（含 gitlab.com 多層群組與自架執行個體），請先至「設定 → Skills」設定存取憑證。",
-    "openSkillSettingsForAuth": "前往「設定 → Skills」設定驗證"
+    "gitPrivateAuthHint": "若要匯入私人 GitHub 或 GitLab 儲存庫（含 gitlab.com 多層群組與自架執行個體），請先至「設定 → Agent管理」設定存取憑證。",
+    "openSkillSettingsForAuth": "前往「設定 → Agent管理」設定驗證"
   },
   "error": {
     "sha512Desc": "SHA512 校验失败。\n这通常是由于 CDN 缓存不一致或网络劫持导致的。\n文件可能已下载完成，您可以尝试手动安装。"

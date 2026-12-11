@@ -85,6 +85,10 @@ interface UIState {
   pendingSettingsSection: SettingsSectionId | null;
   requestSettingsSection: (section: SettingsSectionId) => void;
   consumeSettingsSectionRequest: () => SettingsSectionId | null;
+  /** 会话级状态：是否在默认「全部提示词」视图中临时展示已隐藏文件夹下的提示词。 */
+  showHiddenFoldersInAll: boolean;
+  setShowHiddenFoldersInAll: (show: boolean) => void;
+  toggleShowHiddenFoldersInAll: () => void;
 }
 
 export const useUIStore = create<UIState>()(
@@ -140,6 +144,13 @@ export const useUIStore = create<UIState>()(
         set({ pendingSettingsSection: null });
         return section;
       },
+      showHiddenFoldersInAll: false,
+      setShowHiddenFoldersInAll: (show) =>
+        set({ showHiddenFoldersInAll: show }),
+      toggleShowHiddenFoldersInAll: () =>
+        set((state) => ({
+          showHiddenFoldersInAll: !state.showHiddenFoldersInAll,
+        })),
     }),
     {
       name: "ui-storage",
@@ -164,6 +175,7 @@ export const useUIStore = create<UIState>()(
           appModule,
           viewMode: getViewModeForModule(appModule),
           isWorkbenchSidebarExpanded: false,
+          showHiddenFoldersInAll: false,
           sidebarPanelWidth: clamp(
             merged.sidebarPanelWidth ?? SIDEBAR_PANEL_WIDTH_DEFAULT,
             SIDEBAR_PANEL_WIDTH_MIN,

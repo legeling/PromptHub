@@ -1395,7 +1395,7 @@ describe("CreateSkillModal GitHub import", () => {
       ).toBeInTheDocument();
     });
     fireEvent.click(
-      view.getByRole("button", { name: "前往「设置 → Skills」配置认证" }),
+      view.getByRole("button", { name: "前往「设置 → Agent管理」配置认证" }),
     );
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(requestSettingsSectionSpy).toHaveBeenCalledWith("skill");
@@ -1434,7 +1434,7 @@ describe("CreateSkillModal GitHub import", () => {
       ).toBeInTheDocument();
     });
     expect(
-      view.queryByRole("button", { name: "前往「设置 → Skills」配置认证" }),
+      view.queryByRole("button", { name: "前往「设置 → Agent管理」配置认证" }),
     ).not.toBeInTheDocument();
 
     // 未登记两段路径自托管仓 401 保留原有权限文案并展示设置入口
@@ -1450,7 +1450,7 @@ describe("CreateSkillModal GitHub import", () => {
       ).toBeInTheDocument();
     });
     fireEvent.click(
-      view.getByRole("button", { name: "前往「设置 → Skills」配置认证" }),
+      view.getByRole("button", { name: "前往「设置 → Agent管理」配置认证" }),
     );
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(requestSettingsSectionSpy).toHaveBeenCalledWith("skill");

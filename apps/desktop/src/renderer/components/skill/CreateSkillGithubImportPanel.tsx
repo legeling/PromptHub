@@ -133,7 +133,7 @@ function GithubRepositoryConstraints() {
       <p>
         {t(
           "skill.gitPrivateAuthHint",
-          "For private GitHub or GitLab repositories (including gitlab.com subgroups and self-hosted instances), configure credentials in Settings → Skills.",
+          "For private GitHub or GitLab repositories (including gitlab.com subgroups and self-hosted instances), configure credentials in Settings → Agent Management.",
         )}
       </p>
     </div>

@@ -28,6 +28,7 @@ function usePromptWorkspacePresentation(
   const derived = usePromptWorkspaceDerived({
     ...promptData,
     ...base.stores.folderData,
+    includeHiddenFolders: base.stores.preferences.showHiddenFoldersInAll,
     language: base.i18n.language,
     setCollapsedPromptIds: base.state.detail.setCollapsedPromptIds,
     setShowEnglish: base.state.detail.setShowEnglish,

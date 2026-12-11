@@ -15,9 +15,14 @@ import {
   StoreIcon,
   XIcon,
 } from "lucide-react";
-import type { ReactNode } from "react";
+import { useState, type MouseEvent, type ReactNode } from "react";
 import { SortableTree } from "./tree/SortableTree";
 import { SidebarNavigationItem } from "./SidebarNavigationItem";
+import {
+  SidebarFolderContextMenu,
+  useFolderHideInAllToggle,
+  type FolderContextMenuState,
+} from "./SidebarFolderContextMenu";
 import type { SidebarController } from "./sidebar-view-types";
 
 function isPromptFilterActive(
@@ -303,11 +308,24 @@ function SidebarPromptFolderContents({
 }: {
   controller: SidebarController;
 }) {
+  const [folderContextMenu, setFolderContextMenu] =
+    useState<FolderContextMenuState | null>(null);
+  const toggleFolderHideInAll = useFolderHideInAllToggle();
   const selectFolder = (folder: SidebarController["folders"][number]) => {
     if (folder.isPrivate && !controller.unlockedFolderIds.has(folder.id)) {
       controller.setPasswordFolder(folder);
       controller.setIsPasswordModalOpen(true);
     } else controller.openPromptFolder(folder.id);
+  };
+  const openEditFolder = (folder: SidebarController["folders"][number]) => {
+    controller.setEditingFolder(folder);
+    controller.setIsFolderModalOpen(true);
+  };
+  const openFolderContextMenu = (
+    event: MouseEvent,
+    folder: SidebarController["folders"][number],
+  ) => {
+    setFolderContextMenu({ x: event.clientX, y: event.clientY, folder });
   };
   return (
     <div className="flex-1 overflow-y-auto overflow-x-hidden scrollbar-hide px-3 pb-4">
@@ -320,10 +338,8 @@ function SidebarPromptFolderContents({
         isCollapsed={controller.isCollapsed}
         currentPage={controller.currentPage}
         onSelectFolder={selectFolder}
-        onEditFolder={(folder) => {
-          controller.setEditingFolder(folder);
-          controller.setIsFolderModalOpen(true);
-        }}
+        onEditFolder={openEditFolder}
+        onFolderContextMenu={openFolderContextMenu}
         onToggleExpand={controller.toggleExpand}
         onReorderFolders={controller.handleReorderFolders}
       />
@@ -332,6 +348,13 @@ function SidebarPromptFolderContents({
           {controller.t("folder.empty")}
         </p>
       ) : null}
+      <SidebarFolderContextMenu
+        menu={folderContextMenu}
+        folders={controller.folders}
+        onClose={() => setFolderContextMenu(null)}
+        onEditFolder={openEditFolder}
+        onToggleHideInAll={toggleFolderHideInAll}
+      />
     </div>
   );
 }

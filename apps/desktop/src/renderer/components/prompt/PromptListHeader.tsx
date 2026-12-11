@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { ChevronDownIcon, LayoutGridIcon, ListIcon, ImageIcon, Columns3Icon as KanbanIcon } from 'lucide-react';
 import { usePromptStore, SortBy, SortOrder, ViewMode } from '../../stores/prompt.store';
 import { PromptSelectionToggle } from './PromptSelectionToggle';
+import { HiddenFoldersNoticeBar } from './HiddenFoldersNoticeBar';
 
 interface SortOption {
   label: string;
@@ -104,7 +105,8 @@ export function PromptListHeader({ count }: PromptListHeaderProps) {
   };
 
   return (
-    <div className="prompt-list-header flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-border app-wallpaper-toolbar sticky top-0 z-20">
+    <>
+      <div className="prompt-list-header flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-border app-wallpaper-toolbar sticky top-0 z-20">
       {/* Left side: Prompt count */}
       {/* 左侧：Prompt 数量 */}
       <div className="flex items-center gap-2">
@@ -303,6 +305,8 @@ export function PromptListHeader({ count }: PromptListHeaderProps) {
           </button>
         </div>
       </div>
-    </div>
+      </div>
+      <HiddenFoldersNoticeBar />
+    </>
   );
 }

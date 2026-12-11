@@ -1,9 +1,10 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { XIcon, FolderIcon, TrashIcon, LockIcon, AlertTriangleIcon, ChevronRightIcon, Folder as FolderIconLucide, FolderOpen, BookOpen, Code, Database, FileText, Image, Music, Video, Archive, Package, Briefcase, GraduationCap, Palette, Rocket, Heart, Star, Zap, Coffee, Home, Settings, BookMarked, Bug, Calendar, Camera, CheckCircle, Circle, Cloud, Cpu, CreditCard, Crown, Flame, Gamepad2, Gift, Globe, Hammer, Headphones, Inbox, Key, Layers, Lightbulb, Mail, Map, MessageSquare, Monitor, Moon, Newspaper, PenTool, Phone, Pizza, Plane, Play, Search, Shield, ShoppingCart, Smartphone, Sparkles, Sun, Tag, Target, Terminal, Trash2, Trophy, Truck, Tv, Upload, Users, Wallet, Watch, Wrench } from 'lucide-react';
+import { XIcon, FolderIcon, TrashIcon, LockIcon, EyeOffIcon, AlertTriangleIcon, ChevronRightIcon, Folder as FolderIconLucide, FolderOpen, BookOpen, Code, Database, FileText, Image, Music, Video, Archive, Package, Briefcase, GraduationCap, Palette, Rocket, Heart, Star, Zap, Coffee, Home, Settings, BookMarked, Bug, Calendar, Camera, CheckCircle, Circle, Cloud, Cpu, CreditCard, Crown, Flame, Gamepad2, Gift, Globe, Hammer, Headphones, Inbox, Key, Layers, Lightbulb, Mail, Map, MessageSquare, Monitor, Moon, Newspaper, PenTool, Phone, Pizza, Plane, Play, Search, Shield, ShoppingCart, Smartphone, Sparkles, Sun, Tag, Target, Terminal, Trash2, Trophy, Truck, Tv, Upload, Users, Wallet, Watch, Wrench } from 'lucide-react';
 import { useFolderStore, buildFolderTree, FolderTreeNode, canSetParent, canCreateInParent, getFolderPath, MAX_FOLDER_DEPTH } from '../../stores/folder.store';
 import { usePromptStore } from '../../stores/prompt.store';
 import type { Folder } from '@prompthub/shared/types';
+import { collectPrivateFolderIds } from '@prompthub/shared/utils/folder-visibility';
 import { useToast } from '../ui/Toast';
 import { useTranslation } from 'react-i18next';
 import { renderFolderIcon } from '../layout/folderIconHelper';
@@ -69,6 +70,7 @@ export function FolderModal({ isOpen, onClose, folder }: FolderModalProps) {
   const [name, setName] = useState('');
   const [icon, setIcon] = useState('📁');
   const [isPrivate, setIsPrivate] = useState(false);
+  const [hideInAll, setHideInAll] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [securityStatus, setSecurityStatus] = useState<{ configured: boolean; unlocked: boolean }>({ configured: false, unlocked: false });
   const [showUnlockModal, setShowUnlockModal] = useState(false);
@@ -118,6 +120,7 @@ export function FolderModal({ isOpen, onClose, folder }: FolderModalProps) {
       name: trimmedName,
       icon,
       isPrivate,
+      hideInAll,
       parentId,
     };
 
@@ -156,11 +159,13 @@ export function FolderModal({ isOpen, onClose, folder }: FolderModalProps) {
       setName(folder.name);
       setIcon(folder.icon || '📁');
       setIsPrivate(folder.isPrivate || false);
+      setHideInAll(Boolean(folder.hideInAll));
       setParentId(folder.parentId);
     } else {
       setName('');
       setIcon('📁');
       setIsPrivate(false);
+      setHideInAll(false);
       setParentId(undefined);
     }
 
@@ -209,6 +214,20 @@ export function FolderModal({ isOpen, onClose, folder }: FolderModalProps) {
     return folders.find(f => f.id === parentId)?.name || null;
   }, [parentId, folders]);
 
+  const privateFolderIds = useMemo(
+    () => collectPrivateFolderIds(folders),
+    [folders],
+  );
+  const isHideInAllDisabled =
+    isPrivate || Boolean(parentId && privateFolderIds.has(parentId));
+
+  let hideInAllTrackClassName = 'bg-border';
+  let hideInAllThumbClassName = 'translate-x-0';
+  if (hideInAll && !isHideInAllDisabled) {
+    hideInAllTrackClassName = 'bg-primary/80';
+    hideInAllThumbClassName = 'translate-x-5';
+  }
+
   if (!isOpen) return null;
 
   const submitFolder = async (skipDuplicateCheck: boolean) => {
@@ -250,6 +269,12 @@ export function FolderModal({ isOpen, onClose, folder }: FolderModalProps) {
       await saveFolder(requestSessionId);
     } catch (error) {
       console.error('Failed to save folder:', error);
+      if (isCurrentSession(requestSessionId)) {
+        showToast(
+          t('folder.saveFailed', 'Failed to save folder. Please try again.'),
+          'error',
+        );
+      }
     } finally {
       if (isCurrentSession(requestSessionId)) {
         setIsSubmitting(false);
@@ -291,6 +316,12 @@ export function FolderModal({ isOpen, onClose, folder }: FolderModalProps) {
           await saveFolder(requestSessionId);
         } catch (error) {
           console.error('Failed to save folder:', error);
+          if (isCurrentSession(requestSessionId)) {
+            showToast(
+              t('folder.saveFailed', 'Failed to save folder. Please try again.'),
+              'error',
+            );
+          }
         } finally {
           if (isCurrentSession(requestSessionId)) {
             setIsSubmitting(false);
@@ -691,6 +722,47 @@ export function FolderModal({ isOpen, onClose, folder }: FolderModalProps) {
                 )}
               </div>
             )}
+          </div>
+
+          {/* 全部视图显示设置 */}
+          <div className="space-y-2">
+            <button
+              type="button"
+              disabled={isHideInAllDisabled}
+              aria-pressed={hideInAll && !isHideInAllDisabled}
+              onClick={() => {
+                if (isHideInAllDisabled) {
+                  return;
+                }
+                setHideInAll((prev) => !prev);
+              }}
+              className="w-full flex items-center justify-between rounded-lg border border-border bg-muted/60 hover:bg-muted px-3 py-2 transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
+            >
+              <span className="flex items-center gap-2 text-sm font-medium text-foreground">
+                <EyeOffIcon aria-hidden="true" className="w-3.5 h-3.5 text-muted-foreground" />
+                {t('folder.hideInAllAction', 'Hide in All Prompts')}
+              </span>
+              <span
+                className={`relative inline-flex h-5 w-10 items-center rounded-full transition-colors ${hideInAllTrackClassName}`}
+                aria-hidden="true"
+              >
+                <span
+                  className={`absolute left-0.5 h-4 w-4 rounded-full app-wallpaper-surface-strong shadow transition-transform ${hideInAllThumbClassName}`}
+                />
+              </span>
+            </button>
+            <p className="pl-1 text-xs text-muted-foreground">
+              {isHideInAllDisabled &&
+                t(
+                  'folder.hideInAllPrivateDisabled',
+                  'Private folders are already hidden in All Prompts',
+                )}
+              {!isHideInAllDisabled &&
+                t(
+                  'folder.hideInAllHint',
+                  'Prompts in this folder and its subfolders will be hidden in the default All Prompts view, while remaining accessible directly in the folder.',
+                )}
+            </p>
           </div>
 
           </div>

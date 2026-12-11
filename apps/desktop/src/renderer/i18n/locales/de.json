@@ -561,7 +561,13 @@
     "batchTagRemoved": "Tag von {{count}} Prompts entfernt",
     "tagWriteResult": "Tags für {{succeeded}} Einträge gespeichert. Fehlgeschlagen: {{failed}}.",
     "retryFailedTags": "Fehlgeschlagene erneut versuchen",
-    "batchTagPartial": "Aktualisierung bei {{failed}} von {{total}} Prompts fehlgeschlagen"
+    "batchTagPartial": "Aktualisierung bei {{failed}} von {{total}} Prompts fehlgeschlagen",
+    "hiddenFoldersNotice": "{{count}} ausgeblendet (ausgeblendete Ordner)",
+    "showingHiddenFoldersNotice": "Zeigt {{count}} aus ausgeblendeten Ordnern",
+    "showHiddenFoldersAction": "Vorübergehend anzeigen",
+    "restoreHiddenFoldersAction": "Wieder ausblenden",
+    "emptyHiddenOnlyTitle": "Hier sind keine sichtbaren Prompts vorhanden. {{count}} Prompt(s) liegen in ausgeblendeten Ordnern.",
+    "emptyHiddenOnlyShowAction": "Ausgeblendete Ordner vorübergehend anzeigen"
   },
   "agents": {
     "agentExtensions": {
@@ -1578,7 +1584,16 @@
     "noAvailableParents": "Keine verfügbaren übergeordneten Ordner",
     "parentHint": "Maximal {{depth}} Verschachtelungsebenen",
     "create": "Ordner erstellen",
-    "iconOption": "Symbol {{name}}"
+    "iconOption": "Symbol {{name}}",
+    "hideInAllAction": "In „Alle“ ausblenden",
+    "showInAllAction": "In „Alle“ anzeigen",
+    "hiddenInAllBadge": "In „Alle Prompts“ ausgeblendet",
+    "hideInAllHint": "Prompts in diesem Ordner und seinen Unterordnern werden in der Standardansicht „Alle Prompts“ ausgeblendet, bleiben aber direkt im Ordner zugänglich.",
+    "hideInAllPrivateDisabled": "Private Ordner sind bereits separat ausgeblendet",
+    "hiddenInAllToast": "„{{name}}“ wird in „Alle Prompts“ ausgeblendet",
+    "shownInAllToast": "„{{name}}“ wird wieder in „Alle Prompts“ angezeigt",
+    "updateHideInAllFailed": "Ordner-Sichtbarkeit konnte nicht aktualisiert werden. Bitte erneut versuchen.",
+    "saveFailed": "Ordner konnte nicht gespeichert werden. Bitte erneut versuchen."
   },
   "rules": {
     "title": "Rules",
@@ -3528,7 +3543,7 @@
       "read-failed": "Das Skill-Paket konnte nicht vorbereitet werden. Versuchen Sie es erneut oder prüfen Sie die Protokolle.",
       "github-rate-limit": "GitHub-API-Limit erreicht. Tragen Sie in den Einstellungen einen GitHub Access Token ein oder warten Sie auf die Rücksetzung. Eigene Repositories können auch SSH mit eingerichtetem Schlüssel verwenden.",
       "github-authentication": "GitHub-Authentifizierung fehlgeschlagen oder Zugriff verweigert. Prüfen Sie den GitHub Access Token in den Einstellungen und erlauben Sie lesenden Contents-Zugriff auf das Repository.",
-      "gitlab-authentication": "GitLab-Authentifizierung fehlgeschlagen oder Zugriff verweigert. Prüfe GitLab-Host, Benutzername und Access Token in den Einstellungen und stelle Lesezugriff (read_repository) sicher.",
+      "gitlab-authentication": "GitLab-Authentifizierung fehlgeschlagen oder Zugriff verweigert. Prüfe GitLab-Host, Benutzername und Access Token unter Einstellungen → Agent-Verwaltung und stelle Lesezugriff (read_repository) sicher.",
       "repository-access": "Repository, Datei oder Branch fehlt oder ist nicht zugänglich. Prüfen Sie Adresse, Branch und Token-/SSH-Berechtigungen.",
       "ssh-authentication": "SSH-Schlüsselauthentifizierung fehlgeschlagen. Prüfen Sie lokalen SSH-Schlüssel, ssh-agent und Repository-Zugriff. Ein GitHub-API-Token wird nicht für SSH verwendet.",
       "ssh-host-key": "SSH-Hostprüfung fehlgeschlagen. Prüfen Sie den Server-Fingerabdruck und korrigieren Sie die lokale known_hosts-Datei.",
@@ -4069,8 +4084,8 @@
     "deleteStoreSourceMessage": "Benutzerdefinierten Store „{{name}}“ löschen? Installierte Einträge bleiben in Ihrer Bibliothek, aber diese Quelle und ihre zwischengespeicherten Einträge werden entfernt.",
     "deleteStoreSourceTitle": "Benutzerdefinierten Store löschen",
     "noDescription": "Keine Beschreibung vorhanden",
-    "gitPrivateAuthHint": "Für private GitHub- oder GitLab-Repositories (einschließlich gitlab.com-Untergruppen und selbst gehosteten Instanzen) zuerst Zugangsdaten unter Einstellungen → Skills konfigurieren.",
-    "openSkillSettingsForAuth": "Einstellungen → Skills für Authentifizierung öffnen"
+    "gitPrivateAuthHint": "Für private GitHub- oder GitLab-Repositories (einschließlich gitlab.com-Untergruppen und selbst gehosteten Instanzen) zuerst Zugangsdaten unter Einstellungen → Agent-Verwaltung konfigurieren.",
+    "openSkillSettingsForAuth": "Einstellungen → Agent-Verwaltung für Authentifizierung öffnen"
   },
   "error": {
     "sha512Desc": "SHA512 checksum mismatch.\nThis is usually caused by CDN cache inconsistencies or network issues.\nThe file may have been downloaded successfully. You can try to install it manually."

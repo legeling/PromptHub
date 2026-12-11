@@ -1,4 +1,4 @@
-import { useMemo, useState, useCallback, useRef, useLayoutEffect, useEffect } from 'react';
+import { useMemo, useState, useCallback, useRef, useLayoutEffect, useEffect, type MouseEvent } from 'react';
 import { createPortal } from 'react-dom';
 import {
   DndContext,
@@ -28,6 +28,7 @@ import {
 import { SortableTreeItem } from './SortableTreeItem';
 import { getFlattenedTree, getProjection, removeChildrenOf, indentationWidth, FlattenedItem } from './utilities';
 import type { Folder } from '@prompthub/shared/types';
+import { collectPrivateFolderIds } from '@prompthub/shared/utils/folder-visibility';
 
 const dropAnimationConfig: DropAnimation = {
   sideEffects: defaultDropAnimationSideEffects({
@@ -49,6 +50,7 @@ interface SortableTreeProps {
   currentPage: string;
   onSelectFolder: (folder: Folder) => void;
   onEditFolder: (folder: Folder) => void;
+  onFolderContextMenu?: (event: MouseEvent, folder: Folder) => void;
   onToggleExpand: (folderId: string) => void;
   onReorderFolders: (items: FlattenedItem[], activeId: string) => void;
 }
@@ -65,6 +67,7 @@ export function SortableTree({
   currentPage,
   onSelectFolder,
   onEditFolder,
+  onFolderContextMenu,
   onToggleExpand,
   onReorderFolders,
 }: SortableTreeProps) {
@@ -98,6 +101,9 @@ export function SortableTree({
   const flattenedItems = useMemo(() => {
     return getFlattenedTree(folders, expandedIds);
   }, [folders, expandedIds]);
+  const privateFolderIds = useMemo(() => {
+    return collectPrivateFolderIds(folders);
+  }, [folders]);
   const hasChildrenById = useMemo(() => {
     const map = new Map<string, boolean>();
     for (const folder of folders) {
@@ -303,9 +309,11 @@ export function SortableTree({
                 isExpanded={expandedIds.has(item.id)}
                 isActive={selectedFolderId === item.id && currentPage === 'home'}
                 isLocked={item.isPrivate && !unlockedFolderIds.has(item.id)}
+                isHiddenInAll={Boolean(!privateFolderIds.has(item.id) && item.hideInAll)}
                 promptCount={folderPromptCounts?.get(item.id) ?? 0}
                 onSelect={() => handleSelectFolder(item)}
                 onEdit={() => onEditFolder(item)}
+                onFolderContextMenu={onFolderContextMenu}
                 onToggleExpand={() => onToggleExpand(item.id)}
               />
             ))}
@@ -349,6 +357,7 @@ export function SortableTree({
                 isExpanded={expandedIds.has(activeItem.id)}
                 isActive={selectedFolderId === activeItem.id && currentPage === 'home'}
                 isLocked={activeItem.isPrivate && !unlockedFolderIds.has(activeItem.id)}
+                isHiddenInAll={Boolean(!privateFolderIds.has(activeItem.id) && activeItem.hideInAll)}
                 promptCount={folderPromptCounts?.get(activeItem.id) ?? 0}
                 style={{
                   backgroundColor: 'var(--sidebar-accent)',

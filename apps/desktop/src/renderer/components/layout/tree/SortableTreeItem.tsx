@@ -1,7 +1,7 @@
-import { CSSProperties, HTMLAttributes, forwardRef } from 'react';
+import { CSSProperties, HTMLAttributes, MouseEvent, forwardRef } from 'react';
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { ChevronRightIcon, MoreHorizontalIcon, LockIcon } from 'lucide-react';
+import { ChevronRightIcon, EyeOffIcon, MoreHorizontalIcon, LockIcon } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { Folder } from '@prompthub/shared/types';
 import { renderFolderIcon } from '../folderIconHelper';
@@ -18,9 +18,11 @@ export interface SortableTreeItemProps extends Omit<HTMLAttributes<HTMLLIElement
   isExpanded?: boolean;
   isActive?: boolean;
   isLocked?: boolean;
+  isHiddenInAll?: boolean;
   promptCount?: number;
   onSelect?: () => void;
   onEdit?: () => void;
+  onFolderContextMenu?: (event: MouseEvent, folder: Folder) => void;
   onToggleExpand?: () => void;
   style?: CSSProperties;
 }
@@ -37,9 +39,11 @@ export const SortableTreeItem = forwardRef<HTMLLIElement, SortableTreeItemProps>
     isExpanded,
     isActive,
     isLocked,
+    isHiddenInAll,
     promptCount = 0,
     onSelect,
     onEdit,
+    onFolderContextMenu,
     onToggleExpand,
     style: styleProp,
     ...props
@@ -61,6 +65,18 @@ export const SortableTreeItem = forwardRef<HTMLLIElement, SortableTreeItemProps>
     };
 
     const paddingLeft = collapsed ? 0 : depth * indentationWidth;
+    const hiddenInAllLabel = t(
+      'folder.hiddenInAllBadge',
+      'Hidden in All Prompts',
+    );
+    const handleContextMenu = (event: MouseEvent<HTMLDivElement>) => {
+      if (!onFolderContextMenu) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      onFolderContextMenu(event, folder);
+    };
 
     return (
       <li
@@ -73,6 +89,7 @@ export const SortableTreeItem = forwardRef<HTMLLIElement, SortableTreeItemProps>
         <div
           {...attributes}
           {...listeners}
+          onContextMenu={handleContextMenu}
           className={`
             group/folder relative flex items-center transition-[background-color] duration-base rounded-lg min-h-[32px] cursor-default
             ${isActive
@@ -139,6 +156,15 @@ export const SortableTreeItem = forwardRef<HTMLLIElement, SortableTreeItemProps>
                   {folder.name}
                 </span>
                 {isLocked && <LockIcon aria-hidden="true" className="w-3 h-3 flex-shrink-0 text-muted-foreground/70" />}
+                {!isLocked && isHiddenInAll && (
+                  <span
+                    className="inline-flex shrink-0 items-center text-muted-foreground/70"
+                    title={hiddenInAllLabel}
+                    aria-label={hiddenInAllLabel}
+                  >
+                    <EyeOffIcon aria-hidden="true" className="w-3 h-3" />
+                  </span>
+                )}
               </div>
             ) : (
               <span className="text-[10px] leading-none text-sidebar-foreground/60 max-w-full truncate">

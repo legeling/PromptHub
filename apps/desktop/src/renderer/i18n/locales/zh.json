@@ -561,7 +561,13 @@
     "batchTagRemoved": "标签已从 {{count}} 个提示词移除",
     "retryFailedTags": "仅重试失败项",
     "tagWriteResult": "标签已保存 {{succeeded}} 项，{{failed}} 项失败。",
-    "batchTagPartial": "{{failed}}/{{total}} 个提示词更新失败"
+    "batchTagPartial": "{{failed}}/{{total}} 个提示词更新失败",
+    "hiddenFoldersNotice": "已隐藏 {{count}} 条（隐藏文件夹）",
+    "showingHiddenFoldersNotice": "正在显示隐藏文件夹中的 {{count}} 条",
+    "showHiddenFoldersAction": "临时显示",
+    "restoreHiddenFoldersAction": "恢复隐藏",
+    "emptyHiddenOnlyTitle": "当前视图暂无可见提示词，另有 {{count}} 条位于已隐藏文件夹中",
+    "emptyHiddenOnlyShowAction": "临时显示已隐藏文件夹"
   },
   "agents": {
     "agentExtensions": {
@@ -1701,7 +1707,16 @@
     "noAvailableParents": "没有可用的父级文件夹",
     "parentHint": "最多支持 {{depth}} 层嵌套",
     "create": "新建文件夹",
-    "iconOption": "{{name}} 图标"
+    "iconOption": "{{name}} 图标",
+    "hideInAllAction": "在「全部」中隐藏",
+    "showInAllAction": "在「全部」中显示",
+    "hiddenInAllBadge": "已在「全部提示词」中隐藏",
+    "hideInAllHint": "开启后，此文件夹及子文件夹中的提示词将不会出现在默认的「全部提示词」视图中，直接点选文件夹仍可正常查看。",
+    "hideInAllPrivateDisabled": "私密文件夹已独立隐藏",
+    "hiddenInAllToast": "已将「{{name}}」从「全部提示词」中隐藏",
+    "shownInAllToast": "已恢复「{{name}}」在「全部提示词」中显示",
+    "updateHideInAllFailed": "更新文件夹显示设置失败，请稍后重试",
+    "saveFailed": "保存文件夹失败，请稍后重试"
   },
   "settings": {
     "videoModel": "视频模型",
@@ -3528,7 +3543,7 @@
       "read-failed": "无法准备 Skill 包，请重试或查看应用日志。",
       "github-rate-limit": "GitHub API 请求已限流。请在设置中填写 GitHub Access Token，或等待限额恢复；自定义仓库也可使用已配置密钥的 SSH 地址。",
       "github-authentication": "GitHub 认证失败或权限不足。请检查设置中的 GitHub Access Token 是否有效，并授权目标仓库的 Contents 读取权限。",
-      "gitlab-authentication": "GitLab 认证失败或权限不足。请检查设置中的 GitLab 地址、用户名与 Access Token 是否有效，并确认具备目标仓库的读取权限（read_repository）。",
+      "gitlab-authentication": "GitLab 认证失败或权限不足。请检查「设置 → Agent管理」中的 GitLab 地址、用户名与 Access Token 是否有效，并确认具备目标仓库的读取权限（read_repository）。",
       "repository-access": "仓库、文件或分支不存在，或当前凭据无权访问。请核对地址、分支及 Token／SSH 权限。",
       "ssh-authentication": "SSH 密钥认证失败。请检查本机 SSH 密钥、ssh-agent，以及该密钥对仓库的访问权限。GitHub API Token 不用于 SSH。",
       "ssh-host-key": "SSH 主机验证失败。请核实服务器指纹并修复本机 known_hosts 后重试。",
@@ -4069,8 +4084,8 @@
     "deleteStoreSourceMessage": "确定删除自定义商店“{{name}}”吗？已安装的条目会保留在本地库中，但该来源及缓存列表会被移除。",
     "deleteStoreSourceTitle": "删除自定义商店",
     "noDescription": "暂无简介",
-    "gitPrivateAuthHint": "如需导入私有 GitHub 或 GitLab 仓库（含 gitlab.com 多级分组与自托管实例），请先在「设置 → Skills」中配置访问凭据。",
-    "openSkillSettingsForAuth": "前往「设置 → Skills」配置认证"
+    "gitPrivateAuthHint": "如需导入私有 GitHub 或 GitLab 仓库（含 gitlab.com 多级分组与自托管实例），请先在「设置 → Agent管理」中配置访问凭据。",
+    "openSkillSettingsForAuth": "前往「设置 → Agent管理」配置认证"
   },
   "error": {
     "sha512Desc": "SHA512 校验失败。\n这通常是由于 CDN 缓存不一致或网络劫持导致的。\n文件可能已下载完成，您可以尝试手动安装。"

@@ -8,7 +8,7 @@ import { useUIStore } from "../../../src/renderer/stores/ui.store";
 import { renderWithI18n } from "../../helpers/i18n";
 import { installWindowMocks } from "../../helpers/window";
 
-const OPEN_AUTH_SETTINGS_BUTTON_NAME = "前往「设置 → Skills」配置认证";
+const OPEN_AUTH_SETTINGS_BUTTON_NAME = "前往「设置 → Agent管理」配置认证";
 const PERMISSION_DENIED_ZH = "访问被拒绝，请检查来源访问权限和目录写入权限。";
 const REPOSITORY_ACCESS_ZH =
   "仓库、文件或分支不存在，或当前凭据无权访问。请核对地址、分支及 Token／SSH 权限。";

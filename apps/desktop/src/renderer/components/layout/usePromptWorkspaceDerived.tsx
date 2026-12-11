@@ -45,6 +45,7 @@ interface PromptVisibilityParams {
   isBatchSelectionActive: boolean;
   filterTags: string[];
   folders: Folder[];
+  includeHiddenFolders?: boolean;
   lastSelectedId: string | null;
   promptTypeFilter: PromptTypeFilter;
   prompts: PromptSummary[];
@@ -96,6 +97,7 @@ function useFilteredPrompts(params: PromptVisibilityParams) {
         selectedFolderId: params.selectedFolderId,
         folders: params.folders,
         unlockedFolderIds: params.unlockedFolderIds,
+        includeHiddenFolders: params.includeHiddenFolders,
         searchQuery: params.searchQuery,
         filterTags: params.filterTags,
         promptTypeFilter: params.promptTypeFilter,
@@ -103,6 +105,7 @@ function useFilteredPrompts(params: PromptVisibilityParams) {
     [
       params.filterTags,
       params.folders,
+      params.includeHiddenFolders,
       params.promptTypeFilter,
       params.prompts,
       params.searchQuery,

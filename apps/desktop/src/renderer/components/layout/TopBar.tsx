@@ -153,6 +153,9 @@ export function TopBar({
   const setWorkbenchSidebarExpanded = useUIStore(
     (state) => state.setWorkbenchSidebarExpanded,
   );
+  const showHiddenFoldersInAll = useUIStore(
+    (state) => state.showHiddenFoldersInAll,
+  );
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [isQuickAddModalOpen, setIsQuickAddModalOpen] = useState(false);
   const [isImageReverseModalOpen, setIsImageReverseModalOpen] = useState(false);
@@ -291,10 +294,9 @@ export function TopBar({
         filtered = filtered.filter((p) => p.isFavorite);
       } else {
         const hiddenFolderIds = collectHiddenInAllFolderIds(folders);
-        // 保留 includeHiddenFolders 扩展点，供 Slice B 接入「临时显示已隐藏文件夹」开关。
         const visibilityOptions = {
           selectedFolderId,
-          includeHiddenFolders: false,
+          includeHiddenFolders: showHiddenFoldersInAll,
         };
         if (hiddenFolderIds.size > 0) {
           filtered = filtered.filter((p) => {
@@ -359,6 +361,7 @@ export function TopBar({
     promptSearchQuery,
     prompts,
     selectedFolderId,
+    showHiddenFoldersInAll,
     unlockedFolderIds,
   ]);
 

@@ -561,7 +561,13 @@
     "batchTagRemoved": "Tag removed from {{count}} prompts",
     "tagWriteResult": "Tags saved for {{succeeded}} prompts; {{failed}} failed.",
     "retryFailedTags": "Retry failed items",
-    "batchTagPartial": "{{failed}} of {{total}} prompts failed to update"
+    "batchTagPartial": "{{failed}} of {{total}} prompts failed to update",
+    "hiddenFoldersNotice": "{{count}} hidden (hidden folders)",
+    "showingHiddenFoldersNotice": "Showing {{count}} from hidden folders",
+    "showHiddenFoldersAction": "Show temporarily",
+    "restoreHiddenFoldersAction": "Hide again",
+    "emptyHiddenOnlyTitle": "No visible prompts here. {{count}} prompt(s) are in hidden folders.",
+    "emptyHiddenOnlyShowAction": "Temporarily show hidden folders"
   },
   "agents": {
     "agentExtensions": {
@@ -1701,7 +1707,16 @@
     "noAvailableParents": "No available parent folders",
     "parentHint": "Maximum {{depth}} levels of nesting",
     "create": "Create folder",
-    "iconOption": "{{name}} icon"
+    "iconOption": "{{name}} icon",
+    "hideInAllAction": "Hide in All Prompts",
+    "showInAllAction": "Show in All Prompts",
+    "hiddenInAllBadge": "Hidden in All Prompts",
+    "hideInAllHint": "Prompts in this folder and its subfolders are hidden from the default All Prompts view, while remaining accessible directly inside the folder.",
+    "hideInAllPrivateDisabled": "Private folders are already hidden",
+    "hiddenInAllToast": "Hidden \"{{name}}\" from All Prompts",
+    "shownInAllToast": "Showing \"{{name}}\" in All Prompts",
+    "updateHideInAllFailed": "Failed to update folder visibility. Please try again.",
+    "saveFailed": "Failed to save folder. Please try again."
   },
   "settings": {
     "videoModel": "Video model",
@@ -3524,7 +3539,7 @@
       "read-failed": "Could not prepare the Skill package. Retry or check the application logs.",
       "github-rate-limit": "GitHub API rate limit reached. Add a GitHub Access Token in Settings or wait for the limit to reset. Custom repositories can also use SSH with a configured key.",
       "github-authentication": "GitHub authentication failed or access was denied. Check the GitHub Access Token in Settings and grant Contents read access to the target repository.",
-      "gitlab-authentication": "GitLab authentication failed or access was denied. Check the GitLab host, username, and Access Token in Settings and grant read_repository access.",
+      "gitlab-authentication": "GitLab authentication failed or access was denied. Check the GitLab host, username, and Access Token in Settings → Agent Management and grant read_repository access.",
       "repository-access": "The repository, file or branch is missing or inaccessible. Check its address, branch and Token/SSH permissions.",
       "ssh-authentication": "SSH key authentication failed. Check your local SSH key, ssh-agent and repository access. A GitHub API token is not used for SSH.",
       "ssh-host-key": "SSH host verification failed. Verify the server fingerprint and repair your local known_hosts before retrying.",
@@ -4069,8 +4084,8 @@
     "deleteStoreSourceMessage": "Delete custom store \"{{name}}\"? Installed items will stay in your library, but this source and its cached entries will be removed.",
     "deleteStoreSourceTitle": "Delete custom store",
     "noDescription": "No description provided",
-    "gitPrivateAuthHint": "For private GitHub or GitLab repositories (including gitlab.com subgroups and self-hosted instances), configure credentials in Settings → Skills.",
-    "openSkillSettingsForAuth": "Open Settings → Skills to configure auth"
+    "gitPrivateAuthHint": "For private GitHub or GitLab repositories (including gitlab.com subgroups and self-hosted instances), configure credentials in Settings → Agent Management.",
+    "openSkillSettingsForAuth": "Open Settings → Agent Management to configure auth"
   },
   "error": {
     "sha512Desc": "SHA512 checksum mismatch.\nThis is usually caused by CDN cache inconsistencies or network issues.\nThe file may have been downloaded successfully. You can try to install it manually."

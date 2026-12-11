@@ -6,7 +6,6 @@ import {
   MaximizeIcon,
   MinimizeIcon,
   PinIcon,
-  SparklesIcon,
   ChevronDownIcon,
   ChevronRightIcon
 } from 'lucide-react';
@@ -16,6 +15,7 @@ import { usePromptStore } from '../../stores/prompt.store';
 import { Reveal } from '../ui/motion';
 import { KanbanCard } from './PromptKanbanCard';
 import { PromptBatchActionBar } from './PromptBatchActionBar';
+import { PromptListEmptyState } from './PromptListEmptyState';
 import { usePromptBatchSelection } from './usePromptBatchSelection';
 
 interface PromptKanbanViewProps {
@@ -153,9 +153,8 @@ export function PromptKanbanView({
 
   if (prompts.length === 0) {
     return (
-      <div className="flex flex-col items-center justify-center h-full text-muted-foreground">
-        <SparklesIcon className="w-16 h-16 mb-4 opacity-20" />
-        <p>{t('prompt.noPrompts', '暂无 PromptSummary')}</p>
+      <div className="flex flex-col items-center justify-center h-full p-8 text-center">
+        <PromptListEmptyState />
       </div>
     );
   }

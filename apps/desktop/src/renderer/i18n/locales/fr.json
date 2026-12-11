@@ -561,7 +561,13 @@
     "batchTagRemoved": "Tag retiré de {{count}} prompts",
     "tagWriteResult": "Étiquettes enregistrées pour {{succeeded}} éléments. Échecs : {{failed}}.",
     "retryFailedTags": "Réessayer les éléments en échec",
-    "batchTagPartial": "Échec de mise à jour pour {{failed}} prompts sur {{total}}"
+    "batchTagPartial": "Échec de mise à jour pour {{failed}} prompts sur {{total}}",
+    "hiddenFoldersNotice": "{{count}} masqué(s) (dossiers masqués)",
+    "showingHiddenFoldersNotice": "Affichage de {{count}} élément(s) des dossiers masqués",
+    "showHiddenFoldersAction": "Afficher temporairement",
+    "restoreHiddenFoldersAction": "Masquer à nouveau",
+    "emptyHiddenOnlyTitle": "Aucun prompt visible ici. {{count}} prompt(s) se trouvent dans des dossiers masqués.",
+    "emptyHiddenOnlyShowAction": "Afficher temporairement les dossiers masqués"
   },
   "agents": {
     "agentExtensions": {
@@ -1578,7 +1584,16 @@
     "noAvailableParents": "Aucun dossier parent disponible",
     "parentHint": "Maximum {{depth}} niveaux d'imbrication",
     "create": "Créer un dossier",
-    "iconOption": "Icône {{name}}"
+    "iconOption": "Icône {{name}}",
+    "hideInAllAction": "Masquer dans « Tous »",
+    "showInAllAction": "Afficher dans « Tous »",
+    "hiddenInAllBadge": "Masqué dans « Tous les prompts »",
+    "hideInAllHint": "Les prompts de ce dossier et de ses sous-dossiers sont masqués dans la vue par défaut « Tous les prompts », tout en restant accessibles directement dans le dossier.",
+    "hideInAllPrivateDisabled": "Les dossiers privés sont déjà masqués",
+    "hiddenInAllToast": "« {{name}} » masqué dans « Tous les prompts »",
+    "shownInAllToast": "« {{name}} » de nouveau affiché dans « Tous les prompts »",
+    "updateHideInAllFailed": "Impossible de mettre à jour la visibilité du dossier. Veuillez réessayer.",
+    "saveFailed": "Impossible d'enregistrer le dossier. Veuillez réessayer."
   },
   "rules": {
     "title": "Rules",
@@ -3528,7 +3543,7 @@
       "read-failed": "Impossible de préparer le paquet Skill. Réessayez ou consultez les journaux.",
       "github-rate-limit": "Limite de l’API GitHub atteinte. Ajoutez un GitHub Access Token dans les paramètres ou attendez sa réinitialisation. Un dépôt personnalisé peut aussi utiliser SSH avec une clé configurée.",
       "github-authentication": "Authentification GitHub échouée ou accès refusé. Vérifiez le GitHub Access Token dans les paramètres et autorisez la lecture de Contents pour le dépôt cible.",
-      "gitlab-authentication": "Authentification GitLab échouée ou accès refusé. Vérifiez l'hôte, le nom d'utilisateur et le jeton d'accès GitLab dans les paramètres, ainsi que l'autorisation read_repository.",
+      "gitlab-authentication": "Authentification GitLab échouée ou accès refusé. Vérifiez l'hôte, le nom d'utilisateur et le jeton d'accès GitLab dans Paramètres → Gestion des agents, ainsi que l'autorisation read_repository.",
       "repository-access": "Le dépôt, le fichier ou la branche est absent ou inaccessible. Vérifiez l’adresse, la branche et les droits du jeton ou de SSH.",
       "ssh-authentication": "Authentification par clé SSH échouée. Vérifiez la clé locale, ssh-agent et l’accès au dépôt. Le jeton API GitHub ne sert pas à SSH.",
       "ssh-host-key": "Vérification de l’hôte SSH échouée. Vérifiez l’empreinte du serveur et corrigez le fichier local known_hosts.",
@@ -4069,8 +4084,8 @@
     "deleteStoreSourceMessage": "Supprimer la boutique personnalisée « {{name}} » ? Les éléments installés resteront dans votre bibliothèque, mais cette source et sa liste en cache seront supprimées.",
     "deleteStoreSourceTitle": "Supprimer la boutique personnalisée",
     "noDescription": "Aucune description",
-    "gitPrivateAuthHint": "Pour les dépôts privés GitHub ou GitLab (sous-groupes gitlab.com et instances auto-hébergées inclus), configurez vos identifiants dans Paramètres → Skills.",
-    "openSkillSettingsForAuth": "Ouvrir Paramètres → Skills pour configurer l'authentification"
+    "gitPrivateAuthHint": "Pour les dépôts privés GitHub ou GitLab (sous-groupes gitlab.com et instances auto-hébergées inclus), configurez vos identifiants dans Paramètres → Gestion des agents.",
+    "openSkillSettingsForAuth": "Ouvrir Paramètres → Gestion des agents pour configurer l'authentification"
   },
   "error": {
     "sha512Desc": "SHA512 checksum mismatch.\nThis is usually caused by CDN cache inconsistencies or network issues.\nThe file may have been downloaded successfully. You can try to install it manually."

@@ -72,4 +72,29 @@ describe("folder store save-sync", () => {
 
     expect(scheduleAllSaveSync).toHaveBeenCalledWith("folder:reorder");
   });
+
+  it("rethrows updateFolder persistence failures without scheduling save-sync", async () => {
+    const initialFolder = {
+      id: "folder-1",
+      name: "One",
+      icon: "📁",
+      order: 0,
+      hideInAll: false,
+      createdAt: "2026-05-11T00:00:00.000Z",
+      updatedAt: "2026-05-11T00:00:00.000Z",
+    };
+    useFolderStore.setState({
+      folders: [initialFolder],
+    });
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(db.updateFolder).mockRejectedValueOnce(new Error("write failed"));
+
+    await expect(
+      useFolderStore.getState().updateFolder("folder-1", { hideInAll: true }),
+    ).rejects.toThrow("write failed");
+
+    expect(useFolderStore.getState().folders[0].hideInAll).toBe(false);
+    expect(scheduleAllSaveSync).not.toHaveBeenCalled();
+    errorSpy.mockRestore();
+  });
 });

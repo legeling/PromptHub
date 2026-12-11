@@ -117,6 +117,15 @@ function usePromptWorkspacePreferences() {
     (state) => state.setPromptListPaneWidth,
   );
   const uiViewMode = useUIStore((state) => state.viewMode);
+  const showHiddenFoldersInAll = useUIStore(
+    (state) => state.showHiddenFoldersInAll,
+  );
+  const setShowHiddenFoldersInAll = useUIStore(
+    (state) => state.setShowHiddenFoldersInAll,
+  );
+  const toggleShowHiddenFoldersInAll = useUIStore(
+    (state) => state.toggleShowHiddenFoldersInAll,
+  );
   return {
     renderMarkdown,
     setRenderMarkdown,
@@ -125,6 +134,9 @@ function usePromptWorkspacePreferences() {
     promptListPaneWidth,
     setPromptListPaneWidth,
     uiViewMode,
+    showHiddenFoldersInAll,
+    setShowHiddenFoldersInAll,
+    toggleShowHiddenFoldersInAll,
   };
 }
 

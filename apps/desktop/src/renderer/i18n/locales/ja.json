@@ -561,7 +561,13 @@
     "batchTagRemoved": "{{count}} 件のプロンプトからタグを削除しました",
     "tagWriteResult": "タグを {{succeeded}} 件保存しました。失敗は {{failed}} 件です。",
     "retryFailedTags": "失敗した項目を再試行",
-    "batchTagPartial": "{{total}} 件中 {{failed}} 件の更新に失敗しました"
+    "batchTagPartial": "{{total}} 件中 {{failed}} 件の更新に失敗しました",
+    "hiddenFoldersNotice": "{{count}} 件を非表示中（非表示フォルダー）",
+    "showingHiddenFoldersNotice": "非表示フォルダーの {{count}} 件を一時表示中",
+    "showHiddenFoldersAction": "一時的に表示",
+    "restoreHiddenFoldersAction": "非表示に戻す",
+    "emptyHiddenOnlyTitle": "この一覧に表示できるプロンプトはありません。非表示フォルダー内に {{count}} 件あります。",
+    "emptyHiddenOnlyShowAction": "非表示フォルダーを一時的に表示"
   },
   "agents": {
     "agentExtensions": {
@@ -1578,7 +1584,16 @@
     "noAvailableParents": "利用可能な親フォルダがありません",
     "parentHint": "最大 {{depth}} レベルのネストをサポートしています",
     "create": "新規フォルダを作成",
-    "iconOption": "{{name}} アイコン"
+    "iconOption": "{{name}} アイコン",
+    "hideInAllAction": "「すべて」から非表示",
+    "showInAllAction": "「すべて」に表示",
+    "hiddenInAllBadge": "「すべて」で非表示",
+    "hideInAllHint": "有効にすると、このフォルダーとサブフォルダー内のプロンプトは既定の「すべて」一覧に表示されなくなります。フォルダーを直接選択すると引き続き閲覧できます。",
+    "hideInAllPrivateDisabled": "プライベートフォルダーは個別に非表示です",
+    "hiddenInAllToast": "「{{name}}」を「すべて」から非表示にしました",
+    "shownInAllToast": "「{{name}}」を「すべて」に再表示しました",
+    "updateHideInAllFailed": "フォルダーの表示設定を更新できませんでした。もう一度お試しください。",
+    "saveFailed": "フォルダーを保存できませんでした。もう一度お試しください。"
   },
   "rules": {
     "title": "Rules",
@@ -3528,7 +3543,7 @@
       "read-failed": "Skill パッケージを準備できません。再試行するかログを確認してください。",
       "github-rate-limit": "GitHub API の上限に達しました。設定で GitHub Access Token を入力するか、制限の解除をお待ちください。カスタムリポジトリでは鍵を設定した SSH アドレスも使用できます。",
       "github-authentication": "GitHub の認証に失敗したか、権限が不足しています。設定の GitHub Access Token と対象リポジトリの Contents 読み取り権限を確認してください。",
-      "gitlab-authentication": "GitLab の認証に失敗したか、アクセスが拒否されました。設定の GitLab ホスト・ユーザー名・Access Token と対象リポジトリの読み取り権限（read_repository）を確認してください。",
+      "gitlab-authentication": "GitLab の認証に失敗したか、アクセスが拒否されました。「設定 → エージェント管理」の GitLab ホスト・ユーザー名・Access Token と対象リポジトリの読み取り権限（read_repository）を確認してください。",
       "repository-access": "リポジトリ、ファイル、ブランチが存在しないかアクセスできません。アドレス、ブランチ、Token／SSH の権限を確認してください。",
       "ssh-authentication": "SSH 鍵の認証に失敗しました。ローカルの SSH 鍵、ssh-agent、リポジトリの権限を確認してください。GitHub API Token は SSH には使いません。",
       "ssh-host-key": "SSH ホストの検証に失敗しました。サーバーの指紋を確認し、ローカルの known_hosts を修正してください。",
@@ -4069,8 +4084,8 @@
     "deleteStoreSourceMessage": "カスタムストア「{{name}}」を削除しますか？インストール済みの項目はライブラリに残りますが、このソースとキャッシュ済み一覧は削除されます。",
     "deleteStoreSourceTitle": "カスタムストアを削除",
     "noDescription": "説明はありません",
-    "gitPrivateAuthHint": "非公開の GitHub または GitLab リポジトリ（gitlab.com のサブグループやセルフホストを含む）を取り込む場合は、先に「設定 → Skills」で認証情報を設定してください。",
-    "openSkillSettingsForAuth": "「設定 → Skills」で認証を設定"
+    "gitPrivateAuthHint": "非公開の GitHub または GitLab リポジトリ（gitlab.com のサブグループやセルフホストを含む）を取り込む場合は、先に「設定 → エージェント管理」で認証情報を設定してください。",
+    "openSkillSettingsForAuth": "「設定 → エージェント管理」で認証を設定"
   },
   "error": {
     "sha512Desc": "SHA512 checksum mismatch.\nThis is usually caused by CDN cache inconsistencies or network issues.\nThe file may have been downloaded successfully. You can try to install it manually."

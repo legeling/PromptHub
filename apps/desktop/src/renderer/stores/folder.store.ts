@@ -91,6 +91,7 @@ export const useFolderStore = create<FolderState>((set, get) => ({
       scheduleAllSaveSync("folder:update");
     } catch (error) {
       console.error("Failed to update folder:", error);
+      throw error;
     }
   },
 
