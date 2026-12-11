@@ -15,7 +15,7 @@
 
 ## 目录地图
 
-`0.6.7` 的 Desktop、独立 CLI、自托管 Web 和 Cloudflare 能力边界见各语言 README；
+`0.6.8` 的 Desktop、独立 CLI、自托管 Web 和 Cloudflare 能力边界见各语言 README；
 Web 的资源保存、完整包管理及不提供 Agent 分发的范围见
 [自托管部署说明](./web-self-hosted.md) 和 [Cloudflare 说明](./cloudflare-workers.md)。
 
@@ -50,9 +50,9 @@ docs/
 
 ## 版本与更新说明
 
-当前公开稳定版为 [v0.6.7](https://github.com/legeling/PromptHub/releases/tag/v0.6.7)（发布于 2026-12-11）。显式已发布渠道元数据统一维护在 [release-channels.json](../release-channels.json)。
+当前公开稳定版为 [v0.6.8](https://github.com/legeling/PromptHub/releases/tag/v0.6.8)（发布于 2026-12-11）。显式已发布渠道元数据统一维护在 [release-channels.json](../release-channels.json)。
 
-升级前可创建全量备份；使用自部署 Web 备份的用户请同步升级服务器至 0.6.7。
+升级前可创建全量备份；使用自部署 Web 备份的用户请同步升级服务器至 0.6.8。
 
 - [主 README](../README.md) 区分最新稳定下载、已发布预览版和当前开发版本。
 - [CHANGELOG.md](../CHANGELOG.md#unreleased) 的 Unreleased 区域记录尚未随新发行包发布的主线改动；合并贡献分支不等于发布其版本号。
