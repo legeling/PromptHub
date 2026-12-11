@@ -102,10 +102,14 @@ export async function downloadRemoteImage(
         const location = singleHeader(response.headers.location);
         if (statusCode >= 300 && statusCode < 400 && location) {
           response.resume();
-          void downloadRemoteImage(
-            new URL(location, parsedUrl).toString(),
-            redirectCount + 1,
-          )
+          let redirectUrl: string;
+          try {
+            redirectUrl = new URL(location, parsedUrl).toString();
+          } catch {
+            reject(new Error("Invalid redirect URL"));
+            return;
+          }
+          void downloadRemoteImage(redirectUrl, redirectCount + 1)
             .then(resolve)
             .catch(reject);
           return;

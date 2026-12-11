@@ -183,6 +183,18 @@ describe("remote image download policy", () => {
     await expect(
       downloadRemoteImage("https://localhost/a.png"),
     ).rejects.toThrow(/invalid or blocked url/i);
+
+    httpsRequest.mockImplementationOnce(
+      requestFor(
+        createResponse({
+          statusCode: 302,
+          headers: { location: "http://[invalid" },
+        }),
+      ),
+    );
+    await expect(
+      downloadRemoteImage("https://cdn.example.com/a.png"),
+    ).rejects.toThrow(/invalid redirect url/i);
   });
 
   it.each([

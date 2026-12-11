@@ -14,6 +14,10 @@ import {
   normalizeImageExportExtension,
   sanitizeImageExportFileName,
 } from "@prompthub/shared/utils/image-export-filename";
+import {
+  detectImageBytesExtension,
+  parseStrictDataImageUrl,
+} from "@prompthub/shared/utils/image-magic";
 import { resolveLocalMediaProtocolPath } from "../local-media-protocol";
 import * as runtimePaths from "../runtime-paths";
 import {
@@ -21,8 +25,6 @@ import {
   type RemoteImageDownload,
 } from "./remote-image-download";
 
-const DATA_IMAGE_URL_PATTERN =
-  /^data:image\/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/]+={0,2})$/i;
 const REMOTE_HTTP_SCHEME_PATTERN = /^https?:\/\//i;
 const LOCAL_IMAGE_PREFIX = "local-image://";
 const LOCAL_GENERATION_IMAGE_PREFIX = "local-generation-image://";
@@ -38,8 +40,33 @@ const SUPPORTED_LOCAL_IMAGE_EXTENSIONS: ReadonlySet<string> = new Set([
   ".webp",
 ]);
 
-const PNG_MAGIC_BYTES = Buffer.from("89504e470d0a1a0a", "hex");
 const EXPORT_FILE_MODE = 0o644;
+const SAFE_REMOTE_ERROR_MESSAGE_PATTERN =
+  /^(?:Invalid or blocked URL|Invalid redirect URL|Too many redirects while downloading image|Failed to fetch image: HTTP \d{3}|Remote resource is not an image|Remote image exceeds size limit|Remote image request timed out|Access to local network addresses is not allowed|Access to internal network addresses is not allowed|Failed to resolve remote host)$/;
+
+const FILESYSTEM_ERROR_MESSAGES: Readonly<Record<string, string>> = {
+  EACCES: "Permission denied while saving image",
+  EPERM: "Permission denied while saving image",
+  EROFS: "Destination directory is read-only",
+  ENOSPC: "Not enough disk space to save image",
+  EDQUOT: "Not enough disk space to save image",
+  ENOENT: "Destination directory is unavailable",
+  ENOTDIR: "Destination directory is unavailable",
+  EISDIR: "Refusing to overwrite symlink or directory destination",
+  EXDEV: "Unable to finalize exported image file",
+  ENAMETOOLONG: "Destination file name is too long",
+  EIO: "Failed to write exported image file",
+  EBUSY: "Failed to write exported image file",
+  EEXIST: "Failed to write exported image file",
+};
+
+/** 可安全直接向渲染进程展示的固定业务/安全校验异常。 */
+class ImageExportValidationError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "ImageExportValidationError";
+  }
+}
 
 /** 解析完成且已通过魔数校验的无损图片导出载荷。 */
 export interface ResolvedImageExportPayload {
@@ -74,51 +101,7 @@ export interface ImageExportDependencies {
  * @throws {never} 本函数不主动抛出异常
  */
 export function detectImageBufferExtension(buffer: Buffer): string | null {
-  if (
-    buffer.length >= 8 &&
-    buffer.subarray(0, 8).equals(PNG_MAGIC_BYTES)
-  ) {
-    return ".png";
-  }
-  if (
-    buffer.length >= 3 &&
-    buffer[0] === 0xff &&
-    buffer[1] === 0xd8 &&
-    buffer[2] === 0xff
-  ) {
-    return ".jpg";
-  }
-  if (
-    buffer.length >= 12 &&
-    buffer.subarray(0, 4).toString("ascii") === "RIFF" &&
-    buffer.subarray(8, 12).toString("ascii") === "WEBP"
-  ) {
-    return ".webp";
-  }
-  if (buffer.length >= 6) {
-    const gifHeader = buffer.subarray(0, 6).toString("ascii");
-    if (gifHeader === "GIF87a" || gifHeader === "GIF89a") {
-      return ".gif";
-    }
-  }
-  return null;
-}
-
-/**
- * 计算 Base64 字符串解码后的精确字节长度，用于在分配内存前拦截超限 Data URL。
- *
- * @param payload - 已通过字符集校验的 Base64 载荷
- * @returns 解码后的字节数
- * @throws {never} 本函数不主动抛出异常
- */
-function calculateDecodedBase64Bytes(payload: string): number {
-  let padding = 0;
-  if (payload.endsWith("==")) {
-    padding = 2;
-  } else if (payload.endsWith("=")) {
-    padding = 1;
-  }
-  return Math.floor((payload.length * 3) / 4) - padding;
+  return detectImageBytesExtension(buffer);
 }
 
 /**
@@ -158,11 +141,13 @@ function validateBareImageFileName(fileName: string, baseDir: string): string {
     fileName.includes("..") ||
     UNSAFE_BARE_FILENAME_CHARS_PATTERN.test(fileName)
   ) {
-    throw new Error("Invalid image filename: path traversal detected");
+    throw new ImageExportValidationError(
+      "Invalid image filename: path traversal detected",
+    );
   }
   const extension = path.extname(fileName).toLowerCase();
   if (!SUPPORTED_LOCAL_IMAGE_EXTENSIONS.has(extension)) {
-    throw new Error("Unsupported image file extension");
+    throw new ImageExportValidationError("Unsupported image file extension");
   }
   const resolvedBase = path.resolve(baseDir);
   const fullPath = path.resolve(resolvedBase, fileName);
@@ -172,7 +157,9 @@ function validateBareImageFileName(fileName: string, baseDir: string): string {
     relative.startsWith("..") ||
     path.isAbsolute(relative)
   ) {
-    throw new Error("Invalid image filename: path traversal detected");
+    throw new ImageExportValidationError(
+      "Invalid image filename: path traversal detected",
+    );
   }
   return fullPath;
 }
@@ -195,25 +182,34 @@ async function readContainedLocalImageFile(
   try {
     realBaseDir = await fs.realpath(baseDir);
   } catch (error) {
-    throw new Error("Image storage directory is unavailable", { cause: error });
+    throw new ImageExportValidationError(
+      "Image storage directory is unavailable",
+      { cause: error },
+    );
   }
 
   let linkStat: Awaited<ReturnType<typeof fs.lstat>>;
   try {
     linkStat = await fs.lstat(targetPath);
   } catch (error) {
-    throw new Error("Source image file does not exist", { cause: error });
+    throw new ImageExportValidationError("Source image file does not exist", {
+      cause: error,
+    });
   }
 
   if (linkStat.isSymbolicLink() || !linkStat.isFile()) {
-    throw new Error("Refusing to export symlink or non-regular image file");
+    throw new ImageExportValidationError(
+      "Refusing to export symlink or non-regular image file",
+    );
   }
 
   let realTargetPath: string;
   try {
     realTargetPath = await fs.realpath(targetPath);
   } catch (error) {
-    throw new Error("Unable to resolve source image path", { cause: error });
+    throw new ImageExportValidationError("Unable to resolve source image path", {
+      cause: error,
+    });
   }
 
   const relativeToBase = path.relative(realBaseDir, realTargetPath);
@@ -222,27 +218,35 @@ async function readContainedLocalImageFile(
     relativeToBase.startsWith("..") ||
     path.isAbsolute(relativeToBase)
   ) {
-    throw new Error("Blocked image export outside managed media directory");
+    throw new ImageExportValidationError(
+      "Blocked image export outside managed media directory",
+    );
   }
 
   if (linkStat.size <= 0) {
-    throw new Error("Image file is empty");
+    throw new ImageExportValidationError("Image file is empty");
   }
   if (linkStat.size > MEDIA_SAVE_MAX_BYTES) {
-    throw new Error("Image exceeds maximum export size limit");
+    throw new ImageExportValidationError(
+      "Image exceeds maximum export size limit",
+    );
   }
 
   const buffer = await fs.readFile(realTargetPath);
   if (buffer.byteLength === 0) {
-    throw new Error("Image file is empty");
+    throw new ImageExportValidationError("Image file is empty");
   }
   if (buffer.byteLength > MEDIA_SAVE_MAX_BYTES) {
-    throw new Error("Image exceeds maximum export size limit");
+    throw new ImageExportValidationError(
+      "Image exceeds maximum export size limit",
+    );
   }
 
-  const detectedExt = detectImageBufferExtension(buffer);
+  const detectedExt = detectImageBytesExtension(buffer);
   if (!detectedExt) {
-    throw new Error("Source file is not a valid supported image");
+    throw new ImageExportValidationError(
+      "Source file is not a valid supported image",
+    );
   }
 
   const sourceBaseName = path.basename(
@@ -264,32 +268,37 @@ async function readContainedLocalImageFile(
  * @throws {Error} 格式非法、超限或非有效图片字节时抛出错误
  */
 function resolveDataUrlImagePayload(source: string): ResolvedImageExportPayload {
-  const match = DATA_IMAGE_URL_PATTERN.exec(source);
-  if (!match) {
-    throw new Error("Unsupported or malformed image data URL");
+  const parsed = parseStrictDataImageUrl(source);
+  if (!parsed) {
+    throw new ImageExportValidationError(
+      "Unsupported or malformed image data URL",
+    );
   }
-  const declaredSubtype = match[1]?.toLowerCase() ?? "";
-  const base64Payload = match[2] ?? "";
-  const decodedLength = calculateDecodedBase64Bytes(base64Payload);
-  if (decodedLength <= 0) {
-    throw new Error("Image data URL is empty");
+  if (parsed.decodedLength <= 0) {
+    throw new ImageExportValidationError("Image data URL is empty");
   }
-  if (decodedLength > MEDIA_SAVE_MAX_BYTES) {
-    throw new Error("Image exceeds maximum export size limit");
+  if (parsed.decodedLength > MEDIA_SAVE_MAX_BYTES) {
+    throw new ImageExportValidationError(
+      "Image exceeds maximum export size limit",
+    );
   }
 
-  const buffer = Buffer.from(base64Payload, "base64");
+  const buffer = Buffer.from(parsed.base64Payload, "base64");
   if (buffer.byteLength === 0 || buffer.byteLength > MEDIA_SAVE_MAX_BYTES) {
-    throw new Error("Image exceeds maximum export size limit");
+    throw new ImageExportValidationError(
+      "Image exceeds maximum export size limit",
+    );
   }
 
-  const detectedExt = detectImageBufferExtension(buffer);
+  const detectedExt = detectImageBytesExtension(buffer);
   if (!detectedExt) {
-    throw new Error("Decoded data URL is not a valid supported image");
+    throw new ImageExportValidationError(
+      "Decoded data URL is not a valid supported image",
+    );
   }
 
   let finalExt = detectedExt;
-  if (detectedExt === ".jpg" && declaredSubtype === "jpeg") {
+  if (detectedExt === ".jpg" && parsed.declaredSubtype === "jpeg") {
     finalExt = ".jpeg";
   }
   return {
@@ -312,14 +321,16 @@ export async function resolveImageExportPayload(
   deps: ImageExportDependencies = {},
 ): Promise<ResolvedImageExportPayload> {
   if (typeof source !== "string") {
-    throw new Error("Invalid image source");
+    throw new ImageExportValidationError("Invalid image source");
   }
   if (CONTROL_CHAR_PATTERN.test(source)) {
-    throw new Error("Invalid image source: control characters are not allowed");
+    throw new ImageExportValidationError(
+      "Invalid image source: control characters are not allowed",
+    );
   }
   const trimmed = source.trim();
   if (trimmed.length === 0) {
-    throw new Error("Image source cannot be empty");
+    throw new ImageExportValidationError("Image source cannot be empty");
   }
 
   if (
@@ -327,7 +338,9 @@ export async function resolveImageExportPayload(
     trimmed.startsWith("\\") ||
     WINDOWS_DRIVE_PREFIX_PATTERN.test(trimmed)
   ) {
-    throw new Error("Direct filesystem paths are not allowed for image export");
+    throw new ImageExportValidationError(
+      "Direct filesystem paths are not allowed for image export",
+    );
   }
 
   if (/^data:/i.test(trimmed)) {
@@ -338,14 +351,18 @@ export async function resolveImageExportPayload(
     const downloader = deps.downloadRemoteImage ?? downloadRemoteImage;
     const downloaded = await downloader(trimmed);
     if (downloaded.buffer.byteLength === 0) {
-      throw new Error("Downloaded image is empty");
+      throw new ImageExportValidationError("Downloaded image is empty");
     }
     if (downloaded.buffer.byteLength > MEDIA_SAVE_MAX_BYTES) {
-      throw new Error("Image exceeds maximum export size limit");
+      throw new ImageExportValidationError(
+        "Image exceeds maximum export size limit",
+      );
     }
-    const detectedExt = detectImageBufferExtension(downloaded.buffer);
+    const detectedExt = detectImageBytesExtension(downloaded.buffer);
     if (!detectedExt) {
-      throw new Error("Remote resource is not a valid supported image");
+      throw new ImageExportValidationError(
+        "Remote resource is not a valid supported image",
+      );
     }
     let sourceBaseName: string | undefined;
     let urlPathname: string | undefined;
@@ -371,7 +388,9 @@ export async function resolveImageExportPayload(
     const getGenDir =
       deps.getGeneratedImagesDir ?? runtimePaths.getGeneratedImagesDir;
     if (typeof getGenDir !== "function") {
-      throw new Error("Generation image directory resolver is unavailable");
+      throw new ImageExportValidationError(
+        "Generation image directory resolver is unavailable",
+      );
     }
     const generatedDir = getGenDir();
     const mediaPath = resolveLocalMediaProtocolPath(
@@ -380,7 +399,9 @@ export async function resolveImageExportPayload(
       generatedDir,
     );
     if (!mediaPath) {
-      throw new Error("Invalid or blocked generation image path");
+      throw new ImageExportValidationError(
+        "Invalid or blocked generation image path",
+      );
     }
     return readContainedLocalImageFile(mediaPath, generatedDir);
   }
@@ -395,13 +416,15 @@ export async function resolveImageExportPayload(
       imagesDir,
     );
     if (!mediaPath) {
-      throw new Error("Invalid or blocked local image path");
+      throw new ImageExportValidationError(
+        "Invalid or blocked local image path",
+      );
     }
     return readContainedLocalImageFile(mediaPath, imagesDir);
   }
 
   if (ANY_URI_SCHEME_PATTERN.test(trimmed)) {
-    throw new Error("Unsupported image source protocol");
+    throw new ImageExportValidationError("Unsupported image source protocol");
   }
 
   const mediaPath = validateBareImageFileName(trimmed, imagesDir);
@@ -483,11 +506,22 @@ async function writeBufferAtomically(
   buffer: Buffer,
 ): Promise<void> {
   const resolvedDest = path.resolve(destinationPath);
+  let targetFileMode = EXPORT_FILE_MODE;
+  let shouldPreserveExistingMode = false;
   try {
     const existingStat = await fs.lstat(resolvedDest);
     if (existingStat.isSymbolicLink() || existingStat.isDirectory()) {
-      throw new Error("Refusing to overwrite symlink or directory destination");
+      throw new ImageExportValidationError(
+        "Refusing to overwrite symlink or directory destination",
+      );
     }
+    if (!existingStat.isFile()) {
+      throw new ImageExportValidationError(
+        "Refusing to overwrite non-regular destination",
+      );
+    }
+    targetFileMode = existingStat.mode & 0o777;
+    shouldPreserveExistingMode = true;
   } catch (error) {
     let code = "";
     if (typeof error === "object" && error !== null && "code" in error) {
@@ -506,8 +540,11 @@ async function writeBufferAtomically(
   try {
     await fs.writeFile(tempPath, buffer, {
       flag: "wx",
-      mode: EXPORT_FILE_MODE,
+      mode: targetFileMode,
     });
+    if (shouldPreserveExistingMode && process.platform !== "win32") {
+      await fs.chmod(tempPath, targetFileMode);
+    }
     await fs.rename(tempPath, resolvedDest);
   } catch (error) {
     await fs.unlink(tempPath).catch(() => {});
@@ -516,15 +553,48 @@ async function writeBufferAtomically(
 }
 
 /**
- * 对主进程导出错误做脱敏收口，避免把本机用户目录或堆栈细节直接暴露给渲染进程。
+ * 提取系统异常对象上的标准错误码（如 `EACCES` / `ENOSPC`）。
  *
  * @param error - 捕获到的异常对象
- * @returns 简洁安全的错误文案
+ * @returns 字符串错误码或 `null`
+ * @throws {never} 本函数不主动抛出异常
+ */
+function readErrnoCode(error: unknown): string | null {
+  if (typeof error !== "object" || error === null || !("code" in error)) {
+    return null;
+  }
+  const rawCode = (error as { code?: unknown }).code;
+  if (typeof rawCode === "string" && rawCode.length > 0) {
+    return rawCode;
+  }
+  return null;
+}
+
+/**
+ * 对主进程导出错误做脱敏收口：
+ * 仅透出固定可控的业务校验文案与受控外链错误，底层文件系统/IO 异常统一映射为简洁固定文案，
+ * 严禁向渲染进程暴露本机绝对路径、沙箱目录或 `.prompthub-export-*.tmp` 临时文件名。
+ *
+ * @param error - 捕获到的异常对象
+ * @returns 简洁安全的脱敏错误文案
  * @throws {never} 本函数不主动抛出异常
  */
 function formatExportErrorMessage(error: unknown): string {
-  if (error instanceof Error && error.message.trim().length > 0) {
+  if (error instanceof ImageExportValidationError) {
     return error.message;
+  }
+  const errnoCode = readErrnoCode(error);
+  if (errnoCode) {
+    if (errnoCode in FILESYSTEM_ERROR_MESSAGES) {
+      return FILESYSTEM_ERROR_MESSAGES[errnoCode];
+    }
+    return "Failed to export image";
+  }
+  if (error instanceof Error) {
+    const trimmedMessage = error.message.trim();
+    if (SAFE_REMOTE_ERROR_MESSAGE_PATTERN.test(trimmedMessage)) {
+      return trimmedMessage;
+    }
   }
   return "Failed to export image";
 }

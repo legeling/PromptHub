@@ -16,7 +16,7 @@
 
 | 层级 | 源码路径 | 关键职责与符号 |
 | --- | --- | --- |
-| 媒体常量与导出契约 | `packages/shared/constants/media-limits.ts`、`packages/shared/types/image-export.ts`、`packages/shared/utils/image-export-filename.ts` | 媒体写入大小上限、单张原图导出请求/结果契约与安全文件名净化 |
+| 媒体常量与导出契约 | `packages/shared/constants/media-limits.ts`、`packages/shared/types/image-export.ts`、`packages/shared/utils/image-export-filename.ts`、`packages/shared/utils/image-magic.ts` | 媒体写入大小上限、单张原图导出请求/结果契约、安全文件名净化与跨端魔数/严格 Base64 校验 |
 | 生图核心策略 | `packages/core/src/image-generation-workbench.ts` | `classifyGenerationError`（HTTP 429 限流归类 + 供应商 API Key / Authorization 凭据脱敏）与容量/参数规范化 |
 | 生图调度与存储 | `packages/core/src/generation-scheduler.ts`、`packages/core/src/generation-storage.ts`、`packages/core/src/generation-resource-schema.ts` | 有界并发槽位调度、资产路径规划与 schema 校验 |
 | SQLite 索引 | `packages/db/src/generation-schema.ts`、`packages/db/src/generation.ts` | 批次、attempt 与 output 的 SQLite 索引表及查询 |

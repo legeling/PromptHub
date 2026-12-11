@@ -252,6 +252,10 @@ describe("main image-export service (GH #195)", () => {
       "spoofed.png",
       "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=",
       "data:image/png;base64,bm90LWEtcG5n",
+      "data:image/png;base64,iVBORw0KGgo===",
+      "data:image/png;base64,AAAA==",
+      "data:image/png;base64,ABC",
+      "data:image/png;base64,iVBORw0K=AAA",
       "http://127.0.0.1:8080/internal.png",
       "http://169.254.169.254/latest/meta-data",
       "http://localhost/secret.png",
@@ -310,5 +314,101 @@ describe("main image-export service (GH #195)", () => {
     expect(symlinkDestResult.error).toMatch(/symlink/i);
     expect(await fsp.readFile(protectedTarget, "utf8")).toBe("keep-me");
     expect(detectImageBufferExtension(Buffer.from("not-img"))).toBeNull();
+  });
+
+  it("preserves existing 0600 regular file permissions on overwrite and sanitizes filesystem write errors", async () => {
+    const dirs = createSandboxDirs();
+    await fsp.writeFile(path.join(dirs.imagesDir, "source.png"), VALID_PNG_BYTES);
+
+    // 1. Overwriting an existing regular file with 0600 permissions preserves 0600 mode.
+    if (process.platform !== "win32") {
+      const restrictedDest = path.join(dirs.exportDir, "private-existing.png");
+      await fsp.writeFile(restrictedDest, Buffer.from("old-content"), {
+        mode: 0o600,
+      });
+      await fsp.chmod(restrictedDest, 0o600);
+
+      const overwriteResult = await exportImageWithDialog(
+        undefined,
+        "source.png",
+        "Private",
+        {
+          getImagesDir: () => dirs.imagesDir,
+          getGeneratedImagesDir: () => dirs.generatedDir,
+          getDefaultExportDir: () => dirs.exportDir,
+          showSaveDialog: vi.fn(async () => ({
+            canceled: false,
+            filePath: restrictedDest,
+          })),
+        },
+      );
+      expect(overwriteResult).toEqual({
+        canceled: false,
+        filePath: restrictedDest,
+      });
+      expect(
+        Buffer.compare(await fsp.readFile(restrictedDest), VALID_PNG_BYTES),
+      ).toBe(0);
+      const updatedStat = await fsp.stat(restrictedDest);
+      expect(updatedStat.mode & 0o777).toBe(0o600);
+    }
+
+    // 2. Missing destination directory error is sanitized without leaking absolute paths or .tmp names.
+    const missingParentDest = path.join(
+      dirs.exportDir,
+      "missing-parent-dir",
+      "out.png",
+    );
+    const missingDirResult = await exportImageWithDialog(
+      undefined,
+      "source.png",
+      "MissingDir",
+      {
+        getImagesDir: () => dirs.imagesDir,
+        getGeneratedImagesDir: () => dirs.generatedDir,
+        getDefaultExportDir: () => dirs.exportDir,
+        showSaveDialog: vi.fn(async () => ({
+          canceled: false,
+          filePath: missingParentDest,
+        })),
+      },
+    );
+    expect(missingDirResult.canceled).toBe(false);
+    expect(missingDirResult.error).toBe("Destination directory is unavailable");
+    expect(missingDirResult.error).not.toContain(dirs.root);
+    expect(missingDirResult.error).not.toContain("missing-parent-dir");
+    expect(missingDirResult.error).not.toContain(".tmp");
+    expect(missingDirResult.error).not.toContain(".prompthub-export-");
+
+    // 3. Read-only directory write failure (EACCES) also omits host paths and temporary filenames.
+    if (process.platform !== "win32" && typeof process.getuid === "function" && process.getuid() !== 0) {
+      const readOnlyDir = path.join(dirs.exportDir, "readonly-dir");
+      await fsp.mkdir(readOnlyDir, { recursive: true });
+      await fsp.chmod(readOnlyDir, 0o555);
+      try {
+        const readOnlyDest = path.join(readOnlyDir, "blocked.png");
+        const eaccesResult = await exportImageWithDialog(
+          undefined,
+          "source.png",
+          "Blocked",
+          {
+            getImagesDir: () => dirs.imagesDir,
+            getGeneratedImagesDir: () => dirs.generatedDir,
+            getDefaultExportDir: () => dirs.exportDir,
+            showSaveDialog: vi.fn(async () => ({
+              canceled: false,
+              filePath: readOnlyDest,
+            })),
+          },
+        );
+        expect(eaccesResult.canceled).toBe(false);
+        expect(eaccesResult.error).toBe("Permission denied while saving image");
+        expect(eaccesResult.error).not.toContain(dirs.root);
+        expect(eaccesResult.error).not.toContain("readonly-dir");
+        expect(eaccesResult.error).not.toContain(".tmp");
+      } finally {
+        await fsp.chmod(readOnlyDir, 0o755);
+      }
+    }
   });
 });

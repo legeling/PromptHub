@@ -42,9 +42,31 @@ test("sanitizes illegal characters, enforces real detected extension, truncates 
     sanitizeImageExportFileName("...", ".gif"),
     `${DEFAULT_IMAGE_EXPORT_BASE_NAME}.gif`,
   );
-  // Windows reserved device names are prefixed safely.
+  // Windows reserved device names (including sub-extensions and superscript digits) are prefixed safely.
   assert.equal(sanitizeImageExportFileName("CON", ".png"), "_CON.png");
   assert.equal(sanitizeImageExportFileName("nul.png", ".png"), "_nul.png");
+  assert.equal(
+    sanitizeImageExportFileName("NUL.photo.png", ".png"),
+    "_NUL.photo.png",
+  );
+  assert.equal(sanitizeImageExportFileName("COM¹.png", ".png"), "_COM¹.png");
+  assert.equal(
+    sanitizeImageExportFileName("lpt².backup.webp", ".webp"),
+    "_lpt².backup.webp",
+  );
+  assert.equal(sanitizeImageExportFileName("com³.jpg", ".jpg"), "_com³.jpg");
+  assert.equal(
+    sanitizeImageExportFileName("NUL .photo.png", ".png"),
+    "_NUL .photo.png",
+  );
+
+  const longReserved = `NUL.${"a".repeat(IMAGE_EXPORT_FILENAME_MAX_BASE_LENGTH + 10)}`;
+  const sanitizedLongReserved = sanitizeImageExportFileName(longReserved, ".png");
+  assert.equal(sanitizedLongReserved.startsWith("_NUL."), true);
+  assert.equal(
+    sanitizedLongReserved.length,
+    IMAGE_EXPORT_FILENAME_MAX_BASE_LENGTH + ".png".length,
+  );
 
   const longTitle = "a".repeat(IMAGE_EXPORT_FILENAME_MAX_BASE_LENGTH + 40);
   const sanitizedLong = sanitizeImageExportFileName(longTitle, ".png");

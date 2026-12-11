@@ -28,7 +28,8 @@ const MIME_TO_EXTENSION_MAP: Readonly<Record<string, string>> = {
 const ILLEGAL_FILENAME_CHARS_PATTERN = /[<>:"/\\|?*\u0000-\u001F\u007F]+/g;
 const MULTI_WHITESPACE_PATTERN = /\s+/g;
 const LEADING_TRAILING_DOTS_AND_SPACES_PATTERN = /^[.\s]+|[.\s]+$/g;
-const WINDOWS_RESERVED_NAME_PATTERN = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+const WINDOWS_RESERVED_NAME_PATTERN =
+  /^(?:con|prn|aux|nul|com[1-9\u00b9\u00b2\u00b3]|lpt[1-9\u00b9\u00b2\u00b3])$/i;
 const TRAILING_SUPPORTED_EXTENSION_PATTERN = /\.(?:png|jpe?g|webp|gif)$/i;
 
 /**
@@ -108,8 +109,19 @@ function sanitizeBaseNameSegment(rawName: string | undefined): string {
   if (bounded.length === 0) {
     return "";
   }
-  if (WINDOWS_RESERVED_NAME_PATTERN.test(bounded)) {
-    return `_${bounded}`;
+  const firstDotIndex = bounded.indexOf(".");
+  let firstSegment = bounded;
+  if (firstDotIndex !== -1) {
+    firstSegment = bounded.slice(0, firstDotIndex).trim();
+  }
+  if (WINDOWS_RESERVED_NAME_PATTERN.test(firstSegment)) {
+    const prefixed = `_${bounded}`;
+    if (prefixed.length > IMAGE_EXPORT_FILENAME_MAX_BASE_LENGTH) {
+      return prefixed
+        .slice(0, IMAGE_EXPORT_FILENAME_MAX_BASE_LENGTH)
+        .replace(LEADING_TRAILING_DOTS_AND_SPACES_PATTERN, "");
+    }
+    return prefixed;
   }
   return bounded;
 }
