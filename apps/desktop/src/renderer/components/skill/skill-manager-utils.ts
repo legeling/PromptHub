@@ -72,6 +72,25 @@ export function getSkillGalleryGridStyle(
   };
 }
 
+/**
+ * 在「我的 Skills」批量选择模式且有勾选时返回非空 ID 数组用于定向导出，
+ * 否则返回 `undefined` 表示导出全部托管 Skill（避免向 IPC 发送空数组）。
+ *
+ * @param isSelectionMode - 当前是否处于批量选择模式
+ * @param selectedSkillIds - 当前勾选的 Skill ID 集合
+ * @returns 非空 ID 数组或 `undefined`
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function getNpxExportSelectedIds(
+  isSelectionMode: boolean,
+  selectedSkillIds: ReadonlySet<string>,
+): string[] | undefined {
+  if (isSelectionMode && selectedSkillIds.size > 0) {
+    return Array.from(selectedSkillIds);
+  }
+  return undefined;
+}
+
 export { resourcePageNumbers as getVisiblePageNumbers } from "@prompthub/shared/utils/resource-library";
 
 export function normalizeDroppedSkillPath(filePath: string): string {

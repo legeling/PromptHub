@@ -65,6 +65,7 @@ import {
   EMPTY_DELETE_DISTRIBUTION_SUMMARY,
   LOCAL_SKILL_SCAN_TIMEOUT_MS,
   SKILL_GALLERY_COLUMNS,
+  getNpxExportSelectedIds,
   getSkillGalleryGridStyle,
   getVisiblePageNumbers,
   hasFileItems,
@@ -101,6 +102,11 @@ const SkillBatchDeployDialog = lazy(() =>
 const SkillBatchTagDialog = lazy(() =>
   import("./SkillBatchTagDialog").then((m) => ({
     default: m.SkillBatchTagDialog,
+  })),
+);
+const SkillNpxExportDialog = lazy(() =>
+  import("./SkillNpxExportDialog").then((m) => ({
+    default: m.SkillNpxExportDialog,
   })),
 );
 
@@ -416,6 +422,7 @@ export function SkillManager() {
   const [showScanPreview, setShowScanPreview] = useState(false);
   const [showBatchDeployDialog, setShowBatchDeployDialog] = useState(false);
   const [showBatchTagDialog, setShowBatchTagDialog] = useState(false);
+  const [showNpxExportDialog, setShowNpxExportDialog] = useState(false);
   const [scannedSkills, setScannedSkills] = useState<ScannedSkill[]>([]);
   const [, setIsScanning] = useState(false);
   const [isRefreshingLibrary, setIsRefreshingLibrary] = useState(false);
@@ -1260,6 +1267,11 @@ export function SkillManager() {
           activeSourceFilterKey={activeSourceFilterKey}
           allVisibleSelected={allVisibleSelected}
           canDistribute={runtimeCapabilities.skillDistribution}
+          canExportNpxLock={
+            runtimeCapabilities.skillLocalScan &&
+            effectiveStoreView === "my-skills" &&
+            !webSkillLibraryMode
+          }
           currentPage={currentPage}
           distributionStatsLabel={distributionStatsLabel}
           effectiveFilterType={effectiveFilterType}
@@ -1284,6 +1296,7 @@ export function SkillManager() {
           skillTagOptions={skillTagOptions}
           onFilterChange={handleMySkillFilterChange}
           onGalleryColumnsChange={setGalleryColumns}
+          onOpenNpxExport={() => setShowNpxExportDialog(true)}
           onRefresh={() => void handleRefreshLibrary()}
           onSelectAllVisible={handleSelectAllVisible}
           onSourceFilterChange={setSourceFilterKey}
@@ -1392,6 +1405,19 @@ export function SkillManager() {
             skills={selectedSkills}
             onClose={() => setShowBatchTagDialog(false)}
             onSubmit={handleBatchTagSubmit}
+          />
+        </Suspense>
+      )}
+      {showNpxExportDialog && (
+        <Suspense fallback={null}>
+          <SkillNpxExportDialog
+            isOpen={showNpxExportDialog}
+            onClose={() => setShowNpxExportDialog(false)}
+            selectedSkillIds={getNpxExportSelectedIds(
+              isSelectionMode,
+              selectedSkillIds,
+            )}
+            totalSkillCount={skills.length}
           />
         </Suspense>
       )}

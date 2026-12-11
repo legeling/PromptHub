@@ -1,8 +1,10 @@
+import { Suspense, lazy } from "react";
 import { useTranslation } from "react-i18next";
 import { getWebContext } from "../../runtime";
 import { useUIStore } from "../../stores/ui.store";
 import { HostedSkillPackageUpload } from "./HostedSkillPackageUpload";
 import { CuboidIcon, Maximize2Icon, Minimize2Icon, XIcon } from "lucide-react";
+import { Spinner } from "../ui/Spinner";
 import { UnsavedChangesDialog } from "../ui/UnsavedChangesDialog";
 import { SkillUpdateSafetyReviewDialog } from "./SkillUpdateSafetyReviewDialog";
 import {
@@ -18,6 +20,12 @@ import {
   type CreateSkillModalController,
   useCreateSkillModalController,
 } from "./useCreateSkillModalController";
+
+const CreateSkillNpxImportPanel = lazy(() =>
+  import("./CreateSkillNpxImportPanel").then((module) => ({
+    default: module.CreateSkillNpxImportPanel,
+  })),
+);
 
 interface CreateSkillModalProps {
   isOpen: boolean;
@@ -89,6 +97,7 @@ function getModalSize(controller: CreateSkillModalController): string {
       : "w-full max-w-2xl max-h-[90vh]";
   if (
     controller.mode === "github" ||
+    controller.mode === "npx" ||
     (controller.mode === "scan" &&
       controller.scanDone &&
       controller.annotatedScanResults.length)
@@ -160,6 +169,8 @@ function getModalTitle(
   if (controller.mode === "manual")
     return t("skill.createTitle", "Create Skill");
   if (controller.mode === "ai") return t("skill.aiCreate", "AI Draft");
+  if (controller.mode === "npx")
+    return t("skill.npxImportTitle", "Import from npx skills");
   return t("skill.scanLocal", "Scan Local");
 }
 
@@ -202,9 +213,14 @@ function getModalContentClassName(
   controller: CreateSkillModalController,
 ): string {
   if (controller.mode === "manual") return "flex-1 overflow-y-auto";
-  return controller.mode === "github" || controller.mode === "scan"
-    ? "flex flex-1 min-h-0 flex-col overflow-hidden"
-    : "";
+  if (
+    controller.mode === "github" ||
+    controller.mode === "scan" ||
+    controller.mode === "npx"
+  ) {
+    return "flex flex-1 min-h-0 flex-col overflow-hidden";
+  }
+  return "";
 }
 
 function CreateSkillModalModeContent({
@@ -231,6 +247,21 @@ function CreateSkillModalModeContent({
     return <CreateSkillManualEditor controller={controller} />;
   if (controller.mode === "ai")
     return <CreateSkillAiDraftPanel controller={controller} />;
+  if (controller.mode === "npx")
+    return (
+      <Suspense
+        fallback={
+          <div className="flex flex-1 items-center justify-center py-10">
+            <Spinner />
+          </div>
+        }
+      >
+        <CreateSkillNpxImportPanel
+          onBack={() => controller.setMode("select")}
+          onClose={controller.handleClose}
+        />
+      </Suspense>
+    );
   return <CreateSkillLocalScanPanel controller={controller} />;
 }
 

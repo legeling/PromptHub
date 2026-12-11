@@ -4,6 +4,7 @@ import type { TFunction } from "i18next";
 import {
   CheckSquareIcon,
   CuboidIcon,
+  DownloadIcon,
   RefreshCwIcon,
   SendIcon,
   SquareIcon,
@@ -30,6 +31,7 @@ interface SkillManagerLibraryHeaderProps {
   activeSourceFilterKey: string;
   allVisibleSelected: boolean;
   canDistribute: boolean;
+  canExportNpxLock?: boolean;
   currentPage: number;
   distributionStatsLabel: string | null;
   effectiveFilterType: SkillFilterType;
@@ -50,6 +52,7 @@ interface SkillManagerLibraryHeaderProps {
   onBatchTags: () => void;
   onFilterChange: (filter: SkillFilterType) => void;
   onGalleryColumnsChange: (columns: SkillGalleryColumnMode) => void;
+  onOpenNpxExport?: () => void;
   onRefresh: () => void;
   onSelectAllVisible: () => void;
   onSourceFilterChange: (value: string) => void;
@@ -175,9 +178,32 @@ function RefreshLibraryButton(props: HeaderProps) {
   );
 }
 
+function ExportNpxLockButton(props: HeaderProps) {
+  if (!props.canExportNpxLock || !props.onOpenNpxExport) {
+    return null;
+  }
+  const label = props.t(
+    "skill.npxExportAction",
+    "Export skills-lock.json",
+  );
+  return (
+    <button
+      type="button"
+      onClick={props.onOpenNpxExport}
+      className="inline-flex items-center gap-2 rounded-xl border border-border app-wallpaper-surface px-3 py-2 text-sm font-medium text-foreground transition-colors hover:border-primary/25 hover:bg-accent"
+      title={label}
+      aria-label={label}
+    >
+      <DownloadIcon aria-hidden="true" className="h-4 w-4 text-muted-foreground" />
+      <span className="hidden xl:inline">{label}</span>
+    </button>
+  );
+}
+
 function LibraryHeaderControls(props: HeaderProps) {
   return (
-    <div className="flex items-center gap-2 self-start lg:self-center lg:justify-end">
+    <div className="flex flex-wrap items-center gap-2 self-start lg:self-center lg:justify-end">
+      <ExportNpxLockButton {...props} />
       <SelectionModeButton {...props} />
       <GalleryLayoutControls {...props} />
       <div className="h-4 w-px bg-border" />
@@ -339,6 +365,16 @@ function BatchActions(props: HeaderProps) {
           <SendIcon aria-hidden="true" className="h-4 w-4" />
         </BatchTextButton>
       ) : null}
+      {props.canExportNpxLock && props.onOpenNpxExport && (
+        <BatchTextButton
+          className="inline-flex items-center gap-2 rounded-xl border border-border app-wallpaper-surface px-3 py-2 text-sm font-medium text-foreground transition-colors hover:border-primary/25 hover:bg-accent disabled:opacity-50"
+          disabled={disabled}
+          label={props.t("skill.npxExportAction", "Export skills-lock.json")}
+          onClick={props.onOpenNpxExport}
+        >
+          <DownloadIcon aria-hidden="true" className="h-4 w-4 text-primary" />
+        </BatchTextButton>
+      )}
       <BatchTextButton
         className="inline-flex items-center gap-2 rounded-xl border border-destructive/20 bg-destructive/10 px-3 py-2 text-sm font-medium text-destructive transition-colors hover:bg-destructive/15 disabled:opacity-50"
         disabled={disabled}

@@ -1,0 +1,362 @@
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  ImportNpxSkillsResult,
+  ScanNpxSkillsResult,
+} from "@prompthub/shared/types";
+
+import { CreateSkillModal } from "../../../src/renderer/components/skill/CreateSkillModal";
+import { ToastProvider } from "../../../src/renderer/components/ui/Toast";
+import { useSkillStore } from "../../../src/renderer/stores/skill.store";
+import { renderWithI18n } from "../../helpers/i18n";
+import { installWindowMocks } from "../../helpers/window";
+
+function buildMixedScanResult(): ScanNpxSkillsResult {
+  return {
+    sources: [
+      {
+        path: "/Users/demo/.agents/.skill-lock.json",
+        scope: "global",
+        version: 3,
+        entryCount: 5,
+      },
+    ],
+    entries: [
+      {
+        entryId: "entry-new",
+        key: "alpha-new",
+        name: "alpha-new",
+        originalName: "Alpha New",
+        description: "Fresh local skill",
+        version: "1.2.0",
+        scope: "global",
+        availability: "local",
+        conflictStatus: "new",
+        source: "vercel-labs/skills",
+        sourceType: "github",
+      },
+      {
+        entryId: "entry-conflict",
+        key: "beta-conflict",
+        name: "beta-conflict",
+        originalName: "Beta Conflict",
+        description: "Has local changes",
+        scope: "global",
+        availability: "local",
+        conflictStatus: "conflict",
+        source: "org/beta",
+        sourceType: "gitlab",
+      },
+      {
+        entryId: "entry-synced",
+        key: "gamma-synced",
+        name: "gamma-synced",
+        originalName: "Gamma Synced",
+        scope: "global",
+        availability: "local",
+        conflictStatus: "unchanged",
+        sourceType: "local",
+      },
+      {
+        entryId: "entry-remote",
+        key: "delta-remote",
+        name: "delta-remote",
+        originalName: "Delta Remote",
+        scope: "global",
+        availability: "remote-only",
+        conflictStatus: "new",
+        source: "owner/delta",
+        sourceType: "github",
+      },
+      {
+        entryId: "entry-invalid",
+        key: "broken-skill",
+        name: "broken-skill",
+        originalName: "Broken Skill",
+        scope: "global",
+        availability: "invalid",
+        conflictStatus: "new",
+        error: "Unsafe remote URL protocol",
+      },
+    ],
+    summary: {
+      total: 5,
+      newCount: 3,
+      conflictCount: 1,
+      unchangedCount: 1,
+      localCount: 3,
+      remoteOnlyCount: 1,
+      invalidCount: 1,
+    },
+  };
+}
+
+describe("CreateSkillModal npx skills import flow", () => {
+  const scanNpxSkillsMock = vi.fn();
+  const importNpxSkillsMock = vi.fn();
+  const loadSkillsMock = vi.fn();
+  const selectFolderMock = vi.fn();
+  const selectMcpConfigFileMock = vi.fn();
+
+  beforeEach(() => {
+    scanNpxSkillsMock.mockReset();
+    importNpxSkillsMock.mockReset();
+    loadSkillsMock.mockReset().mockResolvedValue(undefined);
+    selectFolderMock.mockReset().mockResolvedValue(null);
+    selectMcpConfigFileMock.mockReset().mockResolvedValue(null);
+
+    installWindowMocks({
+      api: {
+        skill: {
+          scanNpxSkills: scanNpxSkillsMock,
+          importNpxSkills: importNpxSkillsMock,
+        },
+      },
+      electron: {
+        selectFolder: selectFolderMock,
+        selectMcpConfigFile: selectMcpConfigFileMock,
+      },
+    });
+
+    useSkillStore.setState({
+      skills: [],
+      loadSkills: loadSkillsMock,
+    } as Partial<ReturnType<typeof useSkillStore.getState>>);
+  });
+
+  it("auto-scans global lockfile, enforces invalid/remote-only guards, prevents zero-selection import, and supports conflict strategies", async () => {
+    scanNpxSkillsMock.mockResolvedValue(buildMixedScanResult());
+    const importResponse: ImportNpxSkillsResult = {
+      dryRun: false,
+      strategy: "overwrite",
+      sources: buildMixedScanResult().sources,
+      items: [
+        {
+          entryId: "entry-new",
+          key: "alpha-new",
+          name: "alpha-new",
+          finalName: "alpha-new",
+          action: "imported",
+          conflictStatus: "new",
+          availability: "local",
+          skillId: "skill-1",
+        },
+        {
+          entryId: "entry-conflict",
+          key: "beta-conflict",
+          name: "beta-conflict",
+          finalName: "beta-conflict",
+          action: "overwritten",
+          conflictStatus: "conflict",
+          availability: "local",
+          skillId: "skill-2",
+        },
+        {
+          entryId: "entry-remote",
+          key: "delta-remote",
+          name: "delta-remote",
+          action: "failed",
+          conflictStatus: "new",
+          availability: "remote-only",
+          error: "Repository unreachable",
+        },
+      ],
+      summary: {
+        total: 3,
+        imported: 1,
+        overwritten: 1,
+        renamed: 0,
+        skipped: 0,
+        failed: 1,
+      },
+    };
+    importNpxSkillsMock.mockResolvedValue(importResponse);
+
+    await renderWithI18n(
+      <ToastProvider>
+        <CreateSkillModal isOpen={true} onClose={vi.fn()} />
+      </ToastProvider>,
+      { language: "zh" },
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /从 npx skills 导入/ }));
+
+    await waitFor(() => {
+      expect(scanNpxSkillsMock).toHaveBeenCalledWith({});
+    });
+    expect(await screen.findByText("Alpha New")).toBeInTheDocument();
+    expect(screen.getAllByText("新增").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText("已有冲突")).toBeInTheDocument();
+    expect(screen.getByText("已同步")).toBeInTheDocument();
+    expect(screen.getByText("仅远端")).toBeInTheDocument();
+    expect(screen.getByText("无效")).toBeInTheDocument();
+    expect(screen.getByText("Unsafe remote URL protocol")).toBeInTheDocument();
+
+    const alphaCheckbox = screen.getByRole("checkbox", { name: "alpha-new" });
+    const betaCheckbox = screen.getByRole("checkbox", {
+      name: "beta-conflict",
+    });
+    const remoteCheckbox = screen.getByRole("checkbox", {
+      name: "delta-remote",
+    });
+    const invalidCheckbox = screen.getByRole("checkbox", {
+      name: "broken-skill",
+    });
+
+    // 默认仅勾选本地 new；invalid 永久禁用；remote-only 默认锁定禁用
+    expect(alphaCheckbox).toBeChecked();
+    expect(betaCheckbox).not.toBeChecked();
+    expect(remoteCheckbox).toBeDisabled();
+    expect(invalidCheckbox).toBeDisabled();
+
+    // 取消唯一勾选后，开始导入按钮禁用，杜绝发空 skillNames: []
+    fireEvent.click(alphaCheckbox);
+    const importButton = screen.getByRole("button", { name: "开始导入（0）" });
+    expect(importButton).toBeDisabled();
+    fireEvent.click(importButton);
+    expect(importNpxSkillsMock).not.toHaveBeenCalled();
+
+    // 开启远端拉取后 remote-only 解锁可选；关闭后自动剔除远端勾选
+    const includeRemoteCheckbox = screen.getByRole("checkbox", {
+      name: /拉取仅远端 Skill/,
+    });
+    fireEvent.click(includeRemoteCheckbox);
+    expect(remoteCheckbox).toBeEnabled();
+    fireEvent.click(remoteCheckbox);
+    expect(remoteCheckbox).toBeChecked();
+
+    fireEvent.click(includeRemoteCheckbox);
+    expect(remoteCheckbox).toBeDisabled();
+    expect(remoteCheckbox).not.toBeChecked();
+
+    // 重新开启远端拉取，勾选 alpha、beta、remote，切换策略为覆盖更新并执行导入
+    fireEvent.click(includeRemoteCheckbox);
+    fireEvent.click(alphaCheckbox);
+    fireEvent.click(betaCheckbox);
+    fireEvent.click(remoteCheckbox);
+    fireEvent.click(screen.getByRole("button", { name: "覆盖更新" }));
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "开始导入（3）" }));
+    });
+
+    expect(importNpxSkillsMock).toHaveBeenCalledWith({
+      strategy: "overwrite",
+      skillNames: ["alpha-new", "beta-conflict", "delta-remote"],
+      includeRemote: true,
+    });
+    expect(loadSkillsMock).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("npx-import-result-panel")).toBeInTheDocument();
+    expect(screen.getByText("Repository unreachable")).toBeInTheDocument();
+  });
+
+  it("passes projectDir and lockPath on folder/file picker and supports rename strategy", async () => {
+    const singleEntryScan: ScanNpxSkillsResult = {
+      sources: [
+        {
+          path: "/workspace/demo/skills-lock.json",
+          scope: "project",
+          version: 2,
+          entryCount: 1,
+        },
+      ],
+      entries: [buildMixedScanResult().entries[0]],
+      summary: {
+        total: 1,
+        newCount: 1,
+        conflictCount: 0,
+        unchangedCount: 0,
+        localCount: 1,
+        remoteOnlyCount: 0,
+        invalidCount: 0,
+      },
+    };
+    scanNpxSkillsMock.mockResolvedValue(singleEntryScan);
+    importNpxSkillsMock.mockResolvedValue({
+      dryRun: false,
+      strategy: "rename",
+      sources: singleEntryScan.sources,
+      items: [
+        {
+          entryId: "entry-new",
+          key: "alpha-new",
+          name: "alpha-new",
+          finalName: "alpha-new-2",
+          action: "renamed",
+          conflictStatus: "conflict",
+          availability: "local",
+          skillId: "skill-renamed",
+        },
+      ],
+      summary: {
+        total: 1,
+        imported: 0,
+        overwritten: 0,
+        renamed: 1,
+        skipped: 0,
+        failed: 0,
+      },
+    } satisfies ImportNpxSkillsResult);
+
+    selectFolderMock.mockResolvedValueOnce("/workspace/demo");
+    selectMcpConfigFileMock.mockResolvedValueOnce(
+      "/workspace/demo/custom-lock.json",
+    );
+
+    await renderWithI18n(
+      <ToastProvider>
+        <CreateSkillModal isOpen={true} onClose={vi.fn()} />
+      </ToastProvider>,
+      { language: "zh" },
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /从 npx skills 导入/ }));
+    await waitFor(() => {
+      expect(scanNpxSkillsMock).toHaveBeenCalledTimes(1);
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "选择项目目录" }));
+    });
+    expect(scanNpxSkillsMock).toHaveBeenLastCalledWith({
+      projectDir: "/workspace/demo",
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "选择锁文件" }));
+    });
+    expect(scanNpxSkillsMock).toHaveBeenLastCalledWith({
+      projectDir: "/workspace/demo",
+      lockPath: "/workspace/demo/custom-lock.json",
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "自动重命名" }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "开始导入（1）" }));
+    });
+
+    expect(importNpxSkillsMock).toHaveBeenCalledWith({
+      projectDir: "/workspace/demo",
+      lockPath: "/workspace/demo/custom-lock.json",
+      strategy: "rename",
+      skillNames: ["alpha-new"],
+      includeRemote: false,
+    });
+    expect(screen.getByText("alpha-new → alpha-new-2")).toBeInTheDocument();
+  });
+
+  it("surfaces scan errors cleanly without crashing", async () => {
+    scanNpxSkillsMock.mockRejectedValueOnce(new Error("Lockfile JSON malformed"));
+
+    await renderWithI18n(
+      <ToastProvider>
+        <CreateSkillModal isOpen={true} onClose={vi.fn()} />
+      </ToastProvider>,
+      { language: "zh" },
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /从 npx skills 导入/ }));
+    expect(await screen.findByText("Lockfile JSON malformed")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "开始导入（0）" })).toBeDisabled();
+  });
+});

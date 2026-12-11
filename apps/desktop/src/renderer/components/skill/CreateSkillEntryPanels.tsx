@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { getRuntimeCapabilities } from "../../runtime";
 import {
   BrainIcon,
+  DownloadIcon,
   EditIcon,
   FolderOpenIcon,
   GithubIcon,
@@ -169,17 +170,31 @@ export function CreateSkillMethodSelection({
         onClick={() => onSelectMode("manual")}
       />
       {canScanLocal ? (
-        <MethodButton
-          icon={
-            <FolderOpenIcon className="w-6 h-6 text-foreground" aria-hidden />
-          }
-          title={t("skill.scanLocal", "Scan Local")}
-          description={t(
-            "skill.scanLocalDesc",
-            "Detect existing SKILL.md files",
-          )}
-          onClick={() => onSelectMode("scan")}
-        />
+        <>
+          <MethodButton
+            icon={
+              <FolderOpenIcon className="w-6 h-6 text-foreground" aria-hidden />
+            }
+            title={t("skill.scanLocal", "Scan Local")}
+            description={t(
+              "skill.scanLocalDesc",
+              "Detect existing SKILL.md files",
+            )}
+            onClick={() => onSelectMode("scan")}
+          />
+          <MethodButton
+            icon={
+              <DownloadIcon className="w-6 h-6 text-foreground" aria-hidden />
+            }
+            title={t("skill.npxImportTitle", "Import from npx skills")}
+            badge="npx skills"
+            description={t(
+              "skill.npxImportDesc",
+              "Scan skills-lock.json or ~/.agents/.skill-lock.json and migrate skills in one click",
+            )}
+            onClick={() => onSelectMode("npx")}
+          />
+        </>
       ) : null}
     </div>
   );
