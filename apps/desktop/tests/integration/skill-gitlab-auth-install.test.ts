@@ -383,3 +383,44 @@ it("installs a direct HTTPS SKILL.md URL via SkillInstaller.installFromSource wi
   expect(allSkills[0]?.name).toBe("gitlab-writer");
   expect(allSkills[0]?.source_url).toBe(rawSkillUrl);
 });
+
+it("does not grant allowPrivateNetwork to gitlab.com when a custom self-hosted gitlabHost is configured", async () => {
+  const database = initDatabase();
+  new CoreSettingsStore({
+    database,
+    rootPath: runtime.profile,
+  }).patchSettings({
+    gitlabHost: "git.example.test",
+    gitlabToken: "glpat-self-hosted-only",
+  });
+  await runtime.reopen();
+
+  const {
+    buildDesktopRemoteFetchOptions,
+    fetchSkillPackageBytes,
+  } = await import("../../src/main/services/skill-package-download");
+
+  const capturedCalls: Array<{ url: string; options: unknown }> = [];
+  await fetchSkillPackageBytes(
+    "https://gitlab.com/org/repo/-/archive/main/repo-main.zip",
+    async (url, _redirects, options) => {
+      capturedCalls.push({ url, options });
+      return new Uint8Array([1, 2, 3]);
+    },
+  );
+  expect(capturedCalls[0]?.options).toBeUndefined();
+
+  const directGitlabComOptions = buildDesktopRemoteFetchOptions(
+    "https://gitlab.com/org/repo/-/raw/main/SKILL.md",
+  );
+  expect(directGitlabComOptions.allowPrivateNetwork).not.toBe(true);
+  expect(directGitlabComOptions.allowInsecurePrivateNetworkHttp).not.toBe(true);
+  expect(directGitlabComOptions.gitlabHost).toBeUndefined();
+
+  // Matching configured custom host DOES receive private-network privilege and gitlabHost.
+  const directCustomOptions = buildDesktopRemoteFetchOptions(
+    "https://git.example.test/org/repo/-/raw/main/SKILL.md",
+  );
+  expect(directCustomOptions.allowPrivateNetwork).toBe(true);
+  expect(directCustomOptions.gitlabHost).toBe("git.example.test");
+});

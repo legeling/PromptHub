@@ -26,6 +26,7 @@ import {
   fetchRemoteBytes,
   fetchRemoteText,
   resolveRedirectFetchOptions,
+  resolveTlsServername,
   shouldAttachGitlabAuth,
 } from "../src/skills/remote-fetch";
 
@@ -338,6 +339,15 @@ describe("GitLab host-scoped skill authentication (GH #250)", () => {
       gitlabToken: "secret-pass",
     });
     expect(JSON.stringify(colonEnv)).not.toContain("Authorization: Basic");
+
+    // RFC 6066 / Node 26+: TLS SNI servername must be omitted for IPv4/IPv6 literals and preserved for hostnames.
+    expect(resolveTlsServername("127.0.0.1")).toBeUndefined();
+    expect(resolveTlsServername("10.0.0.5")).toBeUndefined();
+    expect(resolveTlsServername("::1")).toBeUndefined();
+    expect(resolveTlsServername("[::1]")).toBeUndefined();
+    expect(resolveTlsServername("gitlab.corp.internal")).toBe(
+      "gitlab.corp.internal",
+    );
   });
 
   it("stores gitlabToken in device vault only, excludes it from portable settings, and flags gitlab_token in cross-device migration", () => {

@@ -476,6 +476,70 @@ function formatRemoteHttpStatusError(
   return `HTTP ${statusCode} fetching remote content`;
 }
 
+/**
+ * 计算 TLS SNI `servername`：按 RFC 6066 仅对非 IP 字面量域名设置 `servername`，
+ * 避免 Node 26+ 对 IP 直连 HTTPS 抛出 `ERR_INVALID_ARG_VALUE`。
+ *
+ * @param hostname - 目标 URL 的 `hostname`（IPv6 可能含方括号）
+ * @returns 域名形式返回原 `hostname`，IPv4/IPv6 字面量返回 `undefined`
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function resolveTlsServername(hostname: string): string | undefined {
+  let candidate = hostname;
+  if (candidate.startsWith("[") && candidate.endsWith("]")) {
+    candidate = candidate.slice(1, -1);
+  }
+  if (nodeNet.isIP(candidate) !== 0) {
+    return undefined;
+  }
+  return hostname;
+}
+
+/**
+ * 组装 `http.request` / `https.request` 请求选项，并在目标为 IP 字面量时省略 `servername`。
+ *
+ * @param parsedUrl - 已解析的目标 URL
+ * @param resolvedAddress - 经 SSRF 校验的解析地址与地址族
+ * @param headers - 请求头对象
+ * @param agent - 可选代理 Agent
+ * @returns Node HTTP(S) 请求选项对象
+ * @throws {never} 本函数不主动抛出异常
+ */
+function buildRemoteRequestOptions(
+  parsedUrl: URL,
+  resolvedAddress: { address: string; family: 4 | 6 },
+  headers: Record<string, string>,
+  agent: http.Agent | https.Agent | undefined,
+): https.RequestOptions {
+  let port = 80;
+  if (parsedUrl.port) {
+    port = Number(parsedUrl.port);
+  } else if (parsedUrl.protocol === "https:") {
+    port = 443;
+  }
+
+  const requestOptions: https.RequestOptions = {
+    protocol: parsedUrl.protocol,
+    hostname: resolvedAddress.address,
+    family: resolvedAddress.family,
+    port,
+    path: toRequestPath(parsedUrl),
+    method: "GET",
+    headers,
+    agent,
+    timeout: REMOTE_FETCH_TIMEOUT_MS,
+  };
+  if (agent) {
+    requestOptions.hostname = parsedUrl.hostname;
+    delete requestOptions.family;
+  }
+  const servername = resolveTlsServername(parsedUrl.hostname);
+  if (servername !== undefined) {
+    requestOptions.servername = servername;
+  }
+  return requestOptions;
+}
+
 export function getRemoteFetchMaxBytes(targetUrl: URL): number {
   void targetUrl;
   return REMOTE_FETCH_MAX_BYTES;
@@ -560,24 +624,16 @@ export async function fetchRemoteText(
     applyGitlabAuthHeaders(baseHeaders, parsedUrl, options.gitlabAuth);
   }
 
+  const requestOptions = buildRemoteRequestOptions(
+    parsedUrl,
+    resolvedAddress,
+    baseHeaders,
+    agent,
+  );
+
   return new Promise((resolve, reject) => {
     const request = requestModule.request(
-      {
-        protocol: parsedUrl.protocol,
-        hostname: agent ? parsedUrl.hostname : resolvedAddress.address,
-        ...(agent ? {} : { family: resolvedAddress.family }),
-        servername: parsedUrl.hostname,
-        port: parsedUrl.port
-          ? Number(parsedUrl.port)
-          : parsedUrl.protocol === "https:"
-            ? 443
-            : 80,
-        path: toRequestPath(parsedUrl),
-        method: "GET",
-        headers: baseHeaders,
-        agent,
-        timeout: REMOTE_FETCH_TIMEOUT_MS,
-      },
+      requestOptions,
       (response) => {
         const statusCode = response.statusCode ?? 0;
         const location = response.headers.location;
@@ -719,24 +775,16 @@ export async function fetchRemoteBytes(
     applyGitlabAuthHeaders(baseHeaders, parsedUrl, options.gitlabAuth);
   }
 
+  const requestOptions = buildRemoteRequestOptions(
+    parsedUrl,
+    resolvedAddress,
+    baseHeaders,
+    agent,
+  );
+
   return new Promise((resolve, reject) => {
     const request = requestModule.request(
-      {
-        protocol: parsedUrl.protocol,
-        hostname: agent ? parsedUrl.hostname : resolvedAddress.address,
-        ...(agent ? {} : { family: resolvedAddress.family }),
-        servername: parsedUrl.hostname,
-        port: parsedUrl.port
-          ? Number(parsedUrl.port)
-          : parsedUrl.protocol === "https:"
-            ? 443
-            : 80,
-        path: toRequestPath(parsedUrl),
-        method: "GET",
-        headers: baseHeaders,
-        agent,
-        timeout: REMOTE_FETCH_TIMEOUT_MS,
-      },
+      requestOptions,
       (response) => {
         const statusCode = response.statusCode ?? 0;
         const location = response.headers.location;

@@ -89,6 +89,9 @@ function normalizeProjectScanPaths(
   );
 }
 
+const PLAIN_HORIZONTAL_WHITESPACE_PATTERN = /^[ \t]+$/;
+const CONTROL_CHAR_INPUT_PATTERN = /[\u0000-\u001F\u007F]/;
+
 function sanitizeGithubToken(token: string): string {
   return token.replace(/[\r\n\x00-\x1f\x7f]/g, "").trim();
 }
@@ -622,13 +625,20 @@ function createSkillUpdateSettingsActions(context: SettingsActionContext) {
       void context.syncSettingsToMain({ githubToken });
     },
     setGitlabHost: (host) => {
-      const stripped = sanitizeGithubToken(host);
-      if (stripped.length === 0) {
+      if (
+        host.length === 0 ||
+        PLAIN_HORIZONTAL_WHITESPACE_PATTERN.test(host)
+      ) {
         setTouched({ gitlabHost: "" });
         void context.syncSettingsToMain({ gitlabHost: "" });
         return;
       }
-      const gitlabHost = normalizeGitLabHost(stripped);
+      if (CONTROL_CHAR_INPUT_PATTERN.test(host)) {
+        throw new Error(
+          "Invalid GitLab host: control characters are not allowed",
+        );
+      }
+      const gitlabHost = normalizeGitLabHost(host);
       if (gitlabHost.length === 0) {
         throw new Error(
           "Invalid GitLab host: expected hostname or origin without path, query, or credentials",
@@ -638,8 +648,20 @@ function createSkillUpdateSettingsActions(context: SettingsActionContext) {
       void context.syncSettingsToMain({ gitlabHost });
     },
     setGitlabUsername: (username) => {
-      const stripped = sanitizeGithubToken(username);
-      const gitlabUsername = sanitizeGitLabUsernameField(stripped);
+      if (
+        username.length === 0 ||
+        PLAIN_HORIZONTAL_WHITESPACE_PATTERN.test(username)
+      ) {
+        setTouched({ gitlabUsername: "" });
+        void context.syncSettingsToMain({ gitlabUsername: "" });
+        return;
+      }
+      if (CONTROL_CHAR_INPUT_PATTERN.test(username)) {
+        throw new Error(
+          "Invalid GitLab username: control characters are not allowed",
+        );
+      }
+      const gitlabUsername = sanitizeGitLabUsernameField(username);
       if (gitlabUsername === null) {
         throw new Error(
           "Invalid GitLab username: colon ':' is not allowed in HTTP Basic authentication",

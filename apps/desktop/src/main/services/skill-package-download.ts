@@ -1,6 +1,5 @@
 import {
   DEFAULT_GITLAB_HOST,
-  isConfiguredGitLabRepoHost,
   matchesGitLabTargetHost,
   type GitLabAuthConfig,
 } from "@prompthub/shared/utils/gitlab-auth";
@@ -134,7 +133,7 @@ export async function fetchSkillPackageBytes(
   const isCustomGitLabHost =
     configuredGitlabHost.length > 0 &&
     configuredGitlabHost !== DEFAULT_GITLAB_HOST &&
-    isConfiguredGitLabRepoHost(target.host, configuredGitlabHost);
+    matchesGitLabTargetHost(target, configuredGitlabHost);
   if (isCustomGitLabHost) {
     options.gitlabHost = configuredGitlabHost;
     options.allowPrivateNetwork = true;
@@ -230,7 +229,7 @@ export function buildDesktopRemoteFetchOptions(
   ) {
     try {
       const targetUrl = new URL(url);
-      if (isConfiguredGitLabRepoHost(targetUrl.host, configuredGitlabHost)) {
+      if (matchesGitLabTargetHost(targetUrl, configuredGitlabHost)) {
         fetchOptions.gitlabHost = configuredGitlabHost;
         fetchOptions.allowPrivateNetwork = true;
         if (targetUrl.protocol === "http:") {

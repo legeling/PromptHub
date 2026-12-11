@@ -66,7 +66,7 @@ describe("settings store · GitLab authentication fields (GH #250)", () => {
     useSettingsStore
       .getState()
       .setGitlabHost("HTTPS://GitLab.Corp.Internal:8443/");
-    useSettingsStore.getState().setGitlabUsername(" alice\r\n ");
+    useSettingsStore.getState().setGitlabUsername(" alice ");
     useSettingsStore.getState().setGitlabToken(" glpat-RendererSecret123\n ");
 
     expect(useSettingsStore.getState().gitlabHost).toBe(
@@ -90,25 +90,35 @@ describe("settings store · GitLab authentication fields (GH #250)", () => {
     const persistedRaw = localStorage.getItem("prompthub-settings") ?? "";
     expect(persistedRaw).not.toContain("glpat-RendererSecret123");
 
-    // Repository URL with non-root path must throw and MUST NOT silently clear host to "" (which would rebind token to gitlab.com).
-    expect(() =>
-      useSettingsStore
-        .getState()
-        .setGitlabHost("https://gitlab.corp.internal:8443/group/repo"),
-    ).toThrow(/Invalid GitLab host/);
-    expect(useSettingsStore.getState().gitlabHost).toBe(
-      "gitlab.corp.internal:8443",
-    );
+    // Control-character-only or control-character-bearing host inputs must throw and MUST preserve prior enterprise host (never reset to "" / gitlab.com).
+    for (const invalidHost of [
+      "\r\n",
+      "\u0000",
+      " \n ",
+      "gitlab.corp.internal\r\n",
+      "https://gitlab.corp.internal:8443/group/repo",
+    ]) {
+      expect(() =>
+        useSettingsStore.getState().setGitlabHost(invalidHost),
+      ).toThrow(/Invalid GitLab host/);
+      expect(useSettingsStore.getState().gitlabHost).toBe(
+        "gitlab.corp.internal:8443",
+      );
+    }
 
-    // Clearing gitlabHost explicitly with empty string is allowed.
-    useSettingsStore.getState().setGitlabHost("");
+    // Explicit empty string or plain spaces/tabs clear gitlabHost cleanly.
+    useSettingsStore.getState().setGitlabHost("  \t ");
     expect(useSettingsStore.getState().gitlabHost).toBe("");
 
-    // RFC 7617 forbids ':' in Basic Auth usernames.
-    expect(() =>
-      useSettingsStore.getState().setGitlabUsername("alice:evil"),
-    ).toThrow(/Invalid GitLab username/);
-    expect(useSettingsStore.getState().gitlabUsername).toBe("alice");
+    // RFC 7617 forbids ':' and control characters in Basic Auth usernames without overwriting prior username.
+    for (const invalidUsername of ["alice:evil", "\r\n", "\u0000", "alice\n"]) {
+      expect(() =>
+        useSettingsStore.getState().setGitlabUsername(invalidUsername),
+      ).toThrow(/Invalid GitLab username/);
+      expect(useSettingsStore.getState().gitlabUsername).toBe("alice");
+    }
+    useSettingsStore.getState().setGitlabUsername("   ");
+    expect(useSettingsStore.getState().gitlabUsername).toBe("");
   });
 
   it("scrubs persisted gitlabToken during hydration and hydrates main-process GitLab fields on demand", async () => {
