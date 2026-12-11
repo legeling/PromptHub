@@ -7,8 +7,13 @@ import {
 } from "react";
 import type { TFunction } from "i18next";
 import type { RegistrySkill, Skill } from "@prompthub/shared/types/skill";
+import type { SkillPackageReadErrorCode } from "@prompthub/shared/types/skill-package-read";
 import { BUILTIN_SKILL_REGISTRY } from "@prompthub/shared/constants/skill-registry";
-import { isGitHubHost, parseGitRepo } from "@prompthub/shared/utils/git-repo";
+import {
+  isGitHubHost,
+  parseGitRepo,
+  type ParsedGitRepo,
+} from "@prompthub/shared/utils/git-repo";
 import { getSkillPackageReadErrorCode } from "@prompthub/shared/utils/skill-package-read-error";
 import { formatSkillPackageOperationError } from "../../services/skill-package-operation";
 import { loadGitHubSkillRepo } from "../../services/github-skill-store";
@@ -22,6 +27,67 @@ import {
 type ErrorSetter = Dispatch<SetStateAction<string | null>>;
 type BooleanSetter = Dispatch<SetStateAction<boolean>>;
 type AnnotatedRegistrySkill = RegistrySkill & { isImported: boolean };
+
+const GITLAB_AUTH_READ_ERROR_CODE: SkillPackageReadErrorCode =
+  "gitlab-authentication";
+const SELF_HOSTED_AUTH_HINT_READ_ERROR_CODES: ReadonlySet<SkillPackageReadErrorCode> =
+  new Set(["permission-denied", "repository-access"]);
+
+/**
+ * 判断远程 Git 仓库扫描或安装失败时，是否应展示「前往设置 → Skills」GitLab 认证引导入口。
+ *
+ * 除明确的 `gitlab-authentication` 之外，首次导入尚未登记自托管实例的非 GitHub HTTP/HTTPS 仓库时，
+ * HTTP 401 探测或无凭据克隆可能归类为 `permission-denied` / `repository-access`，同样需要引导用户前往设置；
+ * GitHub 仓库、SSH 仓库及其他非鉴权类错误不展示该入口。
+ *
+ * @param readCode - 归一化后的 Skill 包读取错误码
+ * @param parsedRepo - 解析后的仓库元信息（未解析成功时为 `null`）
+ * @returns 需要展示设置引导按钮时返回 `true`
+ * @throws {never} 本函数不主动抛出异常
+ */
+function shouldSuggestGitlabAuthSettings(
+  readCode: SkillPackageReadErrorCode,
+  parsedRepo: ParsedGitRepo | null,
+): boolean {
+  if (readCode === GITLAB_AUTH_READ_ERROR_CODE) {
+    return true;
+  }
+
+  if (!parsedRepo) {
+    return false;
+  }
+
+  if (isGitHubHost(parsedRepo.host) || parsedRepo.protocol === "ssh") {
+    return false;
+  }
+
+  return SELF_HOSTED_AUTH_HINT_READ_ERROR_CODES.has(readCode);
+}
+
+/**
+ * 结合单条 Skill 的 `source_url` 与当前扫描的仓库地址解析所属仓库元信息，
+ * 确保安装阶段也能可靠识别非 GitHub HTTP/HTTPS 自托管仓库。
+ *
+ * @param skillSourceUrl - 待安装 Skill 记录的来源地址
+ * @param fallbackRepoUrl - 本次扫描阶段记录的仓库地址
+ * @returns 解析出的仓库信息或 `null`
+ * @throws {never} 本函数不主动抛出异常
+ */
+function resolveInstallTargetRepo(
+  skillSourceUrl: string,
+  fallbackRepoUrl: string,
+): ParsedGitRepo | null {
+  const fromSkill = parseGitRepo(skillSourceUrl);
+  if (fromSkill) {
+    return fromSkill;
+  }
+
+  if (fallbackRepoUrl.trim().length === 0) {
+    return null;
+  }
+
+  return parseGitRepo(fallbackRepoUrl);
+}
 
 interface GitHubImportOptions {
   existingSkills: Skill[];
@@ -111,6 +177,7 @@ export function useCreateSkillGithubImport({
     () =>
       importSelectedGitHubSkills({
         annotatedGitHubResults,
+        fallbackRepoUrl: lastScannedGithubUrl || normalizedGithubUrl,
         installRegistrySkill,
         selectedGitHubSkills,
         setError,
@@ -122,6 +189,8 @@ export function useCreateSkillGithubImport({
     [
       annotatedGitHubResults,
       installRegistrySkill,
+      lastScannedGithubUrl,
+      normalizedGithubUrl,
       selectedGitHubSkills,
       setError,
       setIsLoading,
@@ -221,7 +290,8 @@ async function scanGitHubRepository({
     setLastScannedGithubUrl(normalizedGithubUrl);
     setGithubImportNotice(null);
   } catch (error) {
-    if (getSkillPackageReadErrorCode(error) === "gitlab-authentication") {
+    const readCode = getSkillPackageReadErrorCode(error);
+    if (shouldSuggestGitlabAuthSettings(readCode, parsedRepo)) {
       setIsGitlabAuthError(true);
     }
     setError(formatGitHubScanError(error, parsedRepo, t));
@@ -300,6 +370,7 @@ function toggleSelection(selection: Set<string>, key: string): Set<string> {
 
 async function importSelectedGitHubSkills({
   annotatedGitHubResults,
+  fallbackRepoUrl,
   installRegistrySkill,
   selectedGitHubSkills,
   setError,
@@ -309,6 +380,7 @@ async function importSelectedGitHubSkills({
   t,
 }: {
   annotatedGitHubResults: AnnotatedRegistrySkill[];
+  fallbackRepoUrl: string;
   installRegistrySkill: SkillState["installRegistrySkill"];
   selectedGitHubSkills: Set<string>;
   setError: ErrorSetter;
@@ -330,12 +402,15 @@ async function importSelectedGitHubSkills({
   try {
     const summary = await installGitHubSkills(
       targets,
+      fallbackRepoUrl,
       installRegistrySkill,
       t,
     );
-    if (summary.hasGitlabAuthError) {
+    if (summary.shouldSuggestGitlabAuthSettings) {
       setIsGitlabAuthError(true);
-      setError(t("skill.packageReadError.gitlab-authentication"));
+      if (summary.authSettingsErrorMessage !== null) {
+        setError(summary.authSettingsErrorMessage);
+      }
     }
     if (
       isCompleteImport(
@@ -356,16 +431,27 @@ async function importSelectedGitHubSkills({
 
 async function installGitHubSkills(
   skills: RegistrySkill[],
+  fallbackRepoUrl: string,
   installRegistrySkill: SkillState["installRegistrySkill"],
   t: TFunction,
-): Promise<GitHubImportSummary & { hasGitlabAuthError: boolean }> {
-  const summary: GitHubImportSummary & { hasGitlabAuthError: boolean } = {
+): Promise<
+  GitHubImportSummary & {
+    shouldSuggestGitlabAuthSettings: boolean;
+    authSettingsErrorMessage: string | null;
+  }
+> {
+  const summary: GitHubImportSummary & {
+    shouldSuggestGitlabAuthSettings: boolean;
+    authSettingsErrorMessage: string | null;
+  } = {
     importedCount: 0,
     reviewRequired: [],
     skipped: [],
     failed: [],
-    hasGitlabAuthError: false,
+    shouldSuggestGitlabAuthSettings: false,
+    authSettingsErrorMessage: null,
   };
+  let hasExplicitGitlabAuthError = false;
   for (const skill of skills) {
     try {
       const result = await installRegistrySkill(skill);
@@ -375,14 +461,27 @@ async function installGitHubSkills(
       } else summary.skipped.push(skill.name);
     } catch (error) {
       const readCode = getSkillPackageReadErrorCode(error);
-      if (readCode === "gitlab-authentication") {
-        summary.hasGitlabAuthError = true;
-      }
       let reason = String(error);
       if (readCode !== "read-failed") {
         reason = formatSkillPackageOperationError(error, t);
       } else if (error instanceof Error) {
         reason = error.message;
+      }
+
+      const parsedRepo = resolveInstallTargetRepo(
+        skill.source_url,
+        fallbackRepoUrl,
+      );
+      if (shouldSuggestGitlabAuthSettings(readCode, parsedRepo)) {
+        summary.shouldSuggestGitlabAuthSettings = true;
+        if (readCode === GITLAB_AUTH_READ_ERROR_CODE) {
+          hasExplicitGitlabAuthError = true;
+          summary.authSettingsErrorMessage = t(
+            "skill.packageReadError.gitlab-authentication",
+          );
+        } else if (!hasExplicitGitlabAuthError) {
+          summary.authSettingsErrorMessage = reason;
+        }
       }
       summary.failed.push(`${skill.name}: ${reason}`);
     }

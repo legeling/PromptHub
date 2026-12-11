@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ExternalLinkIcon, EyeIcon, EyeOffIcon } from "lucide-react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
@@ -144,30 +144,45 @@ export function GitlabTokenSettings() {
   const gitlabHost = useSettingsStore((state) => state.gitlabHost);
   const gitlabUsername = useSettingsStore((state) => state.gitlabUsername);
   const gitlabToken = useSettingsStore((state) => state.gitlabToken);
-  const setGitlabHost = useSettingsStore((state) => state.setGitlabHost);
-  const setGitlabUsername = useSettingsStore(
-    (state) => state.setGitlabUsername,
+  const saveGitlabAuthSettings = useSettingsStore(
+    (state) => state.saveGitlabAuthSettings,
   );
-  const setGitlabToken = useSettingsStore((state) => state.setGitlabToken);
 
   const [hostDraft, setHostDraft] = useState(gitlabHost);
   const [usernameDraft, setUsernameDraft] = useState(gitlabUsername);
-  // 已保存的令牌不会回填进 DOM value，仅在用户主动输入新凭据时才覆盖提交。
+  const [isHostDirty, setIsHostDirty] = useState(false);
+  const [isUsernameDirty, setIsUsernameDirty] = useState(false);
+  // 已保存的令牌不会回填进 DOM value，仅在用户主动输入非空新凭据时才覆盖提交。
   const [tokenDraft, setTokenDraft] = useState("");
   const [isTokenDirty, setIsTokenDirty] = useState(false);
   const [tokenVisible, setTokenVisible] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
   const [hostError, setHostError] = useState<string | null>(null);
   const [usernameError, setUsernameError] = useState<string | null>(null);
   const [tokenError, setTokenError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<GitLabFeedbackState | null>(null);
 
-  useEffect(() => {
-    setHostDraft(gitlabHost);
-  }, [gitlabHost]);
+  const isMountedRef = useRef(true);
+  const isSavingRef = useRef(false);
 
   useEffect(() => {
-    setUsernameDraft(gitlabUsername);
-  }, [gitlabUsername]);
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isHostDirty) {
+      setHostDraft(gitlabHost);
+    }
+  }, [gitlabHost, isHostDirty]);
+
+  useEffect(() => {
+    if (!isUsernameDirty) {
+      setUsernameDraft(gitlabUsername);
+    }
+  }, [gitlabUsername, isUsernameDirty]);
 
   const storedConfig = resolveGitLabAuthConfig({
     gitlabHost,
@@ -234,7 +249,11 @@ export function GitlabTokenSettings() {
       "h-9 flex-1 rounded-lg border border-destructive/60 bg-muted px-3 font-mono text-sm placeholder:text-muted-foreground/50 focus:border-destructive focus:outline-none";
   }
 
-  const handleSave = (): void => {
+  const handleSave = async (): Promise<void> => {
+    if (isSavingRef.current) {
+      return;
+    }
+
     const validation = validateGitLabFormDraft(
       hostDraft,
       usernameDraft,
@@ -252,15 +271,33 @@ export function GitlabTokenSettings() {
       return;
     }
 
+    const payload: {
+      gitlabHost: string;
+      gitlabUsername: string;
+      gitlabToken?: string;
+    } = {
+      gitlabHost: validation.normalizedHost,
+      gitlabUsername: validation.normalizedUsername,
+    };
+
+    // 仅当用户输入了非空替代令牌时才覆盖旧凭据；清空输入框视为保持原令牌不变。
+    if (!isBlankInput(tokenDraft)) {
+      payload.gitlabToken = validation.sanitizedToken;
+    }
+
+    isSavingRef.current = true;
+    setIsSaving(true);
+    setFeedback(null);
     try {
-      setGitlabHost(validation.normalizedHost);
-      setGitlabUsername(validation.normalizedUsername);
-      if (isTokenDirty) {
-        setGitlabToken(validation.sanitizedToken);
+      await saveGitlabAuthSettings(payload);
+      if (!isMountedRef.current) {
+        return;
       }
 
       setHostDraft(validation.normalizedHost);
       setUsernameDraft(validation.normalizedUsername);
+      setIsHostDirty(false);
+      setIsUsernameDirty(false);
       setTokenDraft("");
       setIsTokenDirty(false);
       setTokenVisible(false);
@@ -272,6 +309,9 @@ export function GitlabTokenSettings() {
         ),
       });
     } catch {
+      if (!isMountedRef.current) {
+        return;
+      }
       setFeedback({
         tone: "error",
         message: t(
@@ -279,16 +319,36 @@ export function GitlabTokenSettings() {
           "Could not save GitLab authentication settings. Check your inputs and try again.",
         ),
       });
+    } finally {
+      isSavingRef.current = false;
+      if (isMountedRef.current) {
+        setIsSaving(false);
+      }
     }
   };
 
-  const handleClear = (): void => {
+  const handleClear = async (): Promise<void> => {
+    if (isSavingRef.current) {
+      return;
+    }
+
+    isSavingRef.current = true;
+    setIsSaving(true);
+    setFeedback(null);
     try {
-      setGitlabToken("");
-      setGitlabHost("");
-      setGitlabUsername("");
+      await saveGitlabAuthSettings({
+        gitlabHost: "",
+        gitlabUsername: "",
+        gitlabToken: "",
+      });
+      if (!isMountedRef.current) {
+        return;
+      }
+
       setHostDraft("");
       setUsernameDraft("");
+      setIsHostDirty(false);
+      setIsUsernameDirty(false);
       setTokenDraft("");
       setIsTokenDirty(false);
       setTokenVisible(false);
@@ -303,6 +363,9 @@ export function GitlabTokenSettings() {
         ),
       });
     } catch {
+      if (!isMountedRef.current) {
+        return;
+      }
       setFeedback({
         tone: "error",
         message: t(
@@ -310,13 +373,18 @@ export function GitlabTokenSettings() {
           "Could not save GitLab authentication settings. Check your inputs and try again.",
         ),
       });
+    } finally {
+      isSavingRef.current = false;
+      if (isMountedRef.current) {
+        setIsSaving(false);
+      }
     }
   };
 
   const hasPendingDraftChanges =
     hostDraft !== gitlabHost ||
     usernameDraft !== gitlabUsername ||
-    (isTokenDirty && tokenDraft.length > 0);
+    !isBlankInput(tokenDraft);
 
   let feedbackClassName = "text-xs text-emerald-700 dark:text-emerald-300";
   if (feedback !== null && feedback.tone === "error") {
@@ -364,6 +432,7 @@ export function GitlabTokenSettings() {
               value={hostDraft}
               onChange={(event) => {
                 setHostDraft(event.target.value);
+                setIsHostDirty(true);
                 setHostError(null);
                 setFeedback(null);
               }}
@@ -403,6 +472,7 @@ export function GitlabTokenSettings() {
               value={usernameDraft}
               onChange={(event) => {
                 setUsernameDraft(event.target.value);
+                setIsUsernameDirty(true);
                 setUsernameError(null);
                 setFeedback(null);
               }}
@@ -446,8 +516,9 @@ export function GitlabTokenSettings() {
               spellCheck={false}
               value={tokenDraft}
               onChange={(event) => {
-                setTokenDraft(event.target.value);
-                setIsTokenDirty(true);
+                const nextToken = event.target.value;
+                setTokenDraft(nextToken);
+                setIsTokenDirty(!isBlankInput(nextToken));
                 setTokenError(null);
                 setFeedback(null);
               }}
@@ -499,7 +570,10 @@ export function GitlabTokenSettings() {
                 type="button"
                 variant="secondary"
                 size="sm"
-                onClick={handleClear}
+                disabled={isSaving}
+                onClick={() => {
+                  void handleClear();
+                }}
               >
                 {t("settings.gitlabAuthClear", "Clear Auth")}
               </Button>
@@ -508,8 +582,10 @@ export function GitlabTokenSettings() {
               type="button"
               variant="primary"
               size="sm"
-              disabled={!hasPendingDraftChanges}
-              onClick={handleSave}
+              disabled={isSaving || !hasPendingDraftChanges}
+              onClick={() => {
+                void handleSave();
+              }}
             >
               {t("settings.gitlabAuthSave", "Save Auth")}
             </Button>

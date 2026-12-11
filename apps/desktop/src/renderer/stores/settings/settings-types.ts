@@ -128,6 +128,12 @@ export interface ProjectSkillImportPreferences {
   customTargets: string[];
 }
 
+export interface SaveGitlabAuthSettingsInput {
+  gitlabHost: string;
+  gitlabUsername: string;
+  gitlabToken?: string;
+}
+
 export interface SettingsState {
   creationMode: CreationMode;
   clipboardImportEnabled: boolean;
@@ -461,6 +467,9 @@ export interface SettingsState {
   setGitlabHost: (host: string) => void;
   setGitlabUsername: (username: string) => void;
   setGitlabToken: (token: string) => void;
+  saveGitlabAuthSettings: (
+    input: SaveGitlabAuthSettingsInput,
+  ) => Promise<void>;
   setNetworkProxy: (updates: Partial<NetworkProxySettings>) => void;
 }
 

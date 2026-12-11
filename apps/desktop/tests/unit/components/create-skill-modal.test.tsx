@@ -1331,24 +1331,37 @@ describe("CreateSkillModal GitHub import", () => {
     });
   });
 
+  async function openZhGitImportPanel(onClose = vi.fn()) {
+    const view = await renderWithI18n(
+      <CreateSkillModal isOpen={true} onClose={onClose} />,
+      { language: "zh" },
+    );
+    await act(async () => {
+      fireEvent.click(view.getByText("从 Git 仓库安装"));
+    });
+    const urlInput = view.getByPlaceholderText(
+      "https://github.com/owner/skill-repo",
+    );
+    return { view, urlInput, onClose };
+  }
+
   it("shows localized GitLab auth error and jumps to Settings -> Skills on SKILL_PACKAGE_READ:gitlab-authentication", async () => {
-    const scanRemoteGithub = vi
-      .fn()
-      .mockRejectedValue(new Error("SKILL_PACKAGE_READ:gitlab-authentication"));
     const requestSettingsSectionSpy = vi.spyOn(
       useUIStore.getState(),
       "requestSettingsSection",
     );
-    const onClose = vi.fn();
-
     installWindowMocks({
       api: {
         skill: {
-          scanRemoteGithub,
+          scanRemoteGithub: vi
+            .fn()
+            .mockRejectedValue(
+              new Error("SKILL_PACKAGE_READ:gitlab-authentication"),
+            ),
         },
       },
     });
-
+    const onClose = vi.fn();
     const view = await renderWithI18n(
       <CreateSkillModal isOpen={true} onClose={onClose} />,
       { language: "zh" },
@@ -1357,11 +1370,9 @@ describe("CreateSkillModal GitHub import", () => {
     expect(
       view.getByText(/粘贴 GitHub、GitLab、Gitea/),
     ).toBeInTheDocument();
-
     await act(async () => {
       fireEvent.click(view.getByText("从 Git 仓库安装"));
     });
-
     expect(
       view.getByText(/如需导入私有 GitHub 或 GitLab 仓库/),
     ).toBeInTheDocument();
@@ -1374,7 +1385,6 @@ describe("CreateSkillModal GitHub import", () => {
         },
       },
     );
-
     await act(async () => {
       fireEvent.click(view.getByText("扫描仓库"));
     });
@@ -1384,12 +1394,64 @@ describe("CreateSkillModal GitHub import", () => {
         view.getByText(/GitLab 认证失败或权限不足/),
       ).toBeInTheDocument();
     });
+    fireEvent.click(
+      view.getByRole("button", { name: "前往「设置 → Skills」配置认证" }),
+    );
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(requestSettingsSectionSpy).toHaveBeenCalledWith("skill");
+    requestSettingsSectionSpy.mockRestore();
+  });
 
-    const openSettingsButton = view.getByRole("button", {
-      name: "前往「设置 → Skills」配置认证",
+  it("shows Settings -> Skills action for unregistered two-segment self-hosted 401 scan errors and hides it for GitHub 401", async () => {
+    const requestSettingsSectionSpy = vi.spyOn(
+      useUIStore.getState(),
+      "requestSettingsSection",
+    );
+    installWindowMocks({
+      api: {
+        skill: {
+          fetchRemoteContent: vi
+            .fn()
+            .mockRejectedValue(new Error("HTTP 401 fetching remote content")),
+          scanRemoteGithub: vi
+            .fn()
+            .mockRejectedValue(new Error("SKILL_PACKAGE_READ:permission-denied")),
+        },
+      },
     });
-    fireEvent.click(openSettingsButton);
+    const { view, urlInput, onClose } = await openZhGitImportPanel();
 
+    // GitHub 401 绝不误显示 GitLab 认证设置入口
+    fireEvent.change(urlInput, {
+      target: { value: "https://github.com/org/private-skills" },
+    });
+    await act(async () => {
+      fireEvent.click(view.getByText("扫描仓库"));
+    });
+    await waitFor(() => {
+      expect(
+        view.getByText("访问被拒绝，请检查来源访问权限和目录写入权限。"),
+      ).toBeInTheDocument();
+    });
+    expect(
+      view.queryByRole("button", { name: "前往「设置 → Skills」配置认证" }),
+    ).not.toBeInTheDocument();
+
+    // 未登记两段路径自托管仓 401 保留原有权限文案并展示设置入口
+    fireEvent.change(urlInput, {
+      target: { value: "https://git.corp.internal/team/repo" },
+    });
+    await act(async () => {
+      fireEvent.click(view.getByText("扫描仓库"));
+    });
+    await waitFor(() => {
+      expect(
+        view.getByText("访问被拒绝，请检查来源访问权限和目录写入权限。"),
+      ).toBeInTheDocument();
+    });
+    fireEvent.click(
+      view.getByRole("button", { name: "前往「设置 → Skills」配置认证" }),
+    );
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(requestSettingsSectionSpy).toHaveBeenCalledWith("skill");
     requestSettingsSectionSpy.mockRestore();

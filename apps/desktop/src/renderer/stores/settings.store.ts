@@ -77,6 +77,7 @@ export type {
   DesktopHomeModule,
   ImageModelParams,
   ModelRouteDefaults,
+  SaveGitlabAuthSettingsInput,
   ScenarioModelDefaults,
   SupportedLanguage,
   TagFilterMode,

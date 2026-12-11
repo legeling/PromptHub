@@ -69,6 +69,7 @@ type AgentActionKey =
   | "setGitlabHost"
   | "setGitlabUsername"
   | "setGitlabToken"
+  | "saveGitlabAuthSettings"
   | "setNetworkProxy";
 
 function normalizeProjectScanPaths(
@@ -94,6 +95,79 @@ const CONTROL_CHAR_INPUT_PATTERN = /[\u0000-\u001F\u007F]/;
 
 function sanitizeGithubToken(token: string): string {
   return token.replace(/[\r\n\x00-\x1f\x7f]/g, "").trim();
+}
+
+/**
+ * 校验并规范化 GitLab 实例地址配置；拒绝控制字符、子路径、查询串与内嵌凭据，
+ * 仅显式空串或水平空白视为清空回默认 `gitlab.com`。
+ *
+ * @param host - 原始实例地址输入
+ * @returns 规范化后的小写 `host[:port]` 或空串
+ * @throws {Error} 含控制字符或格式非法时抛出异常
+ */
+function parseGitlabHostSetting(host: string): string {
+  if (host.length === 0 || PLAIN_HORIZONTAL_WHITESPACE_PATTERN.test(host)) {
+    return "";
+  }
+  if (CONTROL_CHAR_INPUT_PATTERN.test(host)) {
+    throw new Error(
+      "Invalid GitLab host: control characters are not allowed",
+    );
+  }
+  const gitlabHost = normalizeGitLabHost(host);
+  if (gitlabHost.length === 0) {
+    throw new Error(
+      "Invalid GitLab host: expected hostname or origin without path, query, or credentials",
+    );
+  }
+  return gitlabHost;
+}
+
+/**
+ * 校验并规范化 GitLab HTTP Basic Auth 用户名配置；拒绝冒号 `:` 与控制字符。
+ *
+ * @param username - 原始用户名输入
+ * @returns 清理后的用户名或空串
+ * @throws {Error} 含控制字符或冒号时抛出异常
+ */
+function parseGitlabUsernameSetting(username: string): string {
+  if (
+    username.length === 0 ||
+    PLAIN_HORIZONTAL_WHITESPACE_PATTERN.test(username)
+  ) {
+    return "";
+  }
+  if (CONTROL_CHAR_INPUT_PATTERN.test(username)) {
+    throw new Error(
+      "Invalid GitLab username: control characters are not allowed",
+    );
+  }
+  const gitlabUsername = sanitizeGitLabUsernameField(username);
+  if (gitlabUsername === null) {
+    throw new Error(
+      "Invalid GitLab username: colon ':' is not allowed in HTTP Basic authentication",
+    );
+  }
+  return gitlabUsername;
+}
+
+/**
+ * 校验并规范化原子持久化中的 GitLab 访问令牌/密码字段，拒绝控制字符防止 HTTP 头注入。
+ *
+ * @param token - 原始令牌或密码输入
+ * @returns 去除首尾空白后的令牌或空串
+ * @throws {Error} 含控制字符时抛出异常
+ */
+function parseGitlabTokenSetting(token: string): string {
+  if (token.length === 0 || PLAIN_HORIZONTAL_WHITESPACE_PATTERN.test(token)) {
+    return "";
+  }
+  if (CONTROL_CHAR_INPUT_PATTERN.test(token)) {
+    throw new Error(
+      "Invalid GitLab token: control characters are not allowed",
+    );
+  }
+  return token.trim();
 }
 
 function validateCustomAgent(
@@ -625,48 +699,12 @@ function createSkillUpdateSettingsActions(context: SettingsActionContext) {
       void context.syncSettingsToMain({ githubToken });
     },
     setGitlabHost: (host) => {
-      if (
-        host.length === 0 ||
-        PLAIN_HORIZONTAL_WHITESPACE_PATTERN.test(host)
-      ) {
-        setTouched({ gitlabHost: "" });
-        void context.syncSettingsToMain({ gitlabHost: "" });
-        return;
-      }
-      if (CONTROL_CHAR_INPUT_PATTERN.test(host)) {
-        throw new Error(
-          "Invalid GitLab host: control characters are not allowed",
-        );
-      }
-      const gitlabHost = normalizeGitLabHost(host);
-      if (gitlabHost.length === 0) {
-        throw new Error(
-          "Invalid GitLab host: expected hostname or origin without path, query, or credentials",
-        );
-      }
+      const gitlabHost = parseGitlabHostSetting(host);
       setTouched({ gitlabHost });
       void context.syncSettingsToMain({ gitlabHost });
     },
     setGitlabUsername: (username) => {
-      if (
-        username.length === 0 ||
-        PLAIN_HORIZONTAL_WHITESPACE_PATTERN.test(username)
-      ) {
-        setTouched({ gitlabUsername: "" });
-        void context.syncSettingsToMain({ gitlabUsername: "" });
-        return;
-      }
-      if (CONTROL_CHAR_INPUT_PATTERN.test(username)) {
-        throw new Error(
-          "Invalid GitLab username: control characters are not allowed",
-        );
-      }
-      const gitlabUsername = sanitizeGitLabUsernameField(username);
-      if (gitlabUsername === null) {
-        throw new Error(
-          "Invalid GitLab username: colon ':' is not allowed in HTTP Basic authentication",
-        );
-      }
+      const gitlabUsername = parseGitlabUsernameSetting(username);
       setTouched({ gitlabUsername });
       void context.syncSettingsToMain({ gitlabUsername });
     },
@@ -674,6 +712,26 @@ function createSkillUpdateSettingsActions(context: SettingsActionContext) {
       const gitlabToken = sanitizeGithubToken(token);
       setTouched({ gitlabToken });
       void context.syncSettingsToMain({ gitlabToken });
+    },
+    saveGitlabAuthSettings: async (input) => {
+      const gitlabHost = parseGitlabHostSetting(input.gitlabHost);
+      const gitlabUsername = parseGitlabUsernameSetting(input.gitlabUsername);
+      const patch: {
+        gitlabHost: string;
+        gitlabUsername: string;
+        gitlabToken?: string;
+      } = {
+        gitlabHost,
+        gitlabUsername,
+      };
+
+      if (input.gitlabToken !== undefined) {
+        patch.gitlabToken = parseGitlabTokenSetting(input.gitlabToken);
+      }
+
+      // 先经主进程原子持久化，确认落盘成功后再更新 Zustand 状态，避免写入被拒时 UI 假成功。
+      await context.persistSettingsToMain(patch);
+      setTouched(patch);
     },
     setNetworkProxy: (updates) => {
       const networkProxy = normalizeNetworkProxySettings({
@@ -697,6 +755,7 @@ function createSkillUpdateSettingsActions(context: SettingsActionContext) {
     | "setGitlabHost"
     | "setGitlabUsername"
     | "setGitlabToken"
+    | "saveGitlabAuthSettings"
     | "setNetworkProxy"
   >;
 }

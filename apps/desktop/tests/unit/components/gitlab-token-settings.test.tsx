@@ -1,4 +1,4 @@
-import { fireEvent, screen } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { GitlabTokenSettings } from "../../../src/renderer/components/settings/GitlabTokenSettings";
@@ -10,12 +10,15 @@ const SAMPLE_GITLAB_TOKEN = "glpat-fixture-secret-token";
 const SAMPLE_SELF_HOSTED_TOKEN = "glpat-fixture-self-hosted-token";
 
 describe("GitlabTokenSettings", () => {
+  let setSettingsMock: ReturnType<typeof vi.fn>;
+
   beforeEach(() => {
+    setSettingsMock = vi.fn().mockResolvedValue(undefined);
     installWindowMocks({
       api: {
         settings: {
           get: vi.fn().mockResolvedValue({}),
-          set: vi.fn().mockResolvedValue(undefined),
+          set: setSettingsMock,
         },
       },
     });
@@ -61,14 +64,16 @@ describe("GitlabTokenSettings", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "保存认证" }));
 
+    await waitFor(() => {
+      expect(screen.getByTestId("gitlab-auth-feedback")).toHaveTextContent(
+        "GitLab 认证配置已保存。",
+      );
+    });
     expect(useSettingsStore.getState().gitlabHost).toBe("");
     expect(useSettingsStore.getState().gitlabUsername).toBe("");
     expect(useSettingsStore.getState().gitlabToken).toBe(SAMPLE_GITLAB_TOKEN);
     expect(screen.getByTestId("gitlab-auth-status-badge")).toHaveTextContent(
       "已配置 · gitlab.com",
-    );
-    expect(screen.getByTestId("gitlab-auth-feedback")).toHaveTextContent(
-      "GitLab 认证配置已保存。",
     );
     // 保存后草稿清空，不将已存明文暴露在 DOM input value 属性中。
     expect(tokenInput).toHaveValue("");
@@ -93,6 +98,11 @@ describe("GitlabTokenSettings", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Save Auth" }));
 
+    await waitFor(() => {
+      expect(screen.getByTestId("gitlab-auth-status-badge")).toHaveTextContent(
+        "Configured · git.company.com:8443",
+      );
+    });
     expect(useSettingsStore.getState().gitlabHost).toBe(
       "git.company.com:8443",
     );
@@ -101,9 +111,6 @@ describe("GitlabTokenSettings", () => {
       SAMPLE_SELF_HOSTED_TOKEN,
     );
     expect(hostInput).toHaveValue("git.company.com:8443");
-    expect(screen.getByTestId("gitlab-auth-status-badge")).toHaveTextContent(
-      "Configured · git.company.com:8443",
-    );
   });
 
   it("shows localized validation errors for invalid host and colon/control-char username without mutating saved state", async () => {
@@ -174,14 +181,131 @@ describe("GitlabTokenSettings", () => {
     // 清除整组配置，避免残留孤立 host/username
     fireEvent.click(screen.getByRole("button", { name: "清除配置" }));
 
+    await waitFor(() => {
+      expect(screen.getByTestId("gitlab-auth-feedback")).toHaveTextContent(
+        "已清除 GitLab 认证配置",
+      );
+    });
     expect(useSettingsStore.getState().gitlabHost).toBe("");
     expect(useSettingsStore.getState().gitlabUsername).toBe("");
     expect(useSettingsStore.getState().gitlabToken).toBe("");
     expect(screen.getByTestId("gitlab-auth-status-badge")).toHaveTextContent(
       "未配置",
     );
-    expect(screen.getByTestId("gitlab-auth-feedback")).toHaveTextContent(
-      "已清除 GitLab 认证配置",
+  });
+
+  it("reports failure and preserves stored state when main persistence rejects save or clear", async () => {
+    useSettingsStore.setState({
+      gitlabHost: "git.company.com",
+      gitlabUsername: "team-bot",
+      gitlabToken: SAMPLE_SELF_HOSTED_TOKEN,
+    });
+
+    await renderWithI18n(<GitlabTokenSettings />, { language: "zh" });
+
+    const hostInput = screen.getByLabelText("GitLab 实例地址（可选）");
+    const usernameInput = screen.getByLabelText("用户名（可选）");
+    const tokenInput = screen.getByLabelText("GitLab Access Token / 密码");
+
+    // 1. 保存失败：显示失败提示、不误报已保存、保留原 store 值和用户草稿
+    setSettingsMock.mockRejectedValueOnce(new Error("vault write denied"));
+    fireEvent.change(hostInput, { target: { value: "git.next.internal" } });
+    fireEvent.change(usernameInput, { target: { value: "next-bot" } });
+    fireEvent.change(tokenInput, { target: { value: "glpat-pending-token" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存认证" }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("gitlab-auth-feedback")).toHaveTextContent(
+        "无法保存 GitLab 认证配置，请检查输入内容后重试。",
+      );
+    });
+    expect(screen.getByTestId("gitlab-auth-feedback")).not.toHaveTextContent(
+      "已保存",
     );
+    expect(useSettingsStore.getState().gitlabHost).toBe("git.company.com");
+    expect(useSettingsStore.getState().gitlabUsername).toBe("team-bot");
+    expect(useSettingsStore.getState().gitlabToken).toBe(
+      SAMPLE_SELF_HOSTED_TOKEN,
+    );
+    expect(hostInput).toHaveValue("git.next.internal");
+    expect(usernameInput).toHaveValue("next-bot");
+    expect(tokenInput).toHaveValue("glpat-pending-token");
+
+    // 2. 清除失败：显示失败提示、不误报已清除、原 store 值纹丝不动
+    setSettingsMock.mockRejectedValueOnce(new Error("vault clear denied"));
+    fireEvent.click(screen.getByRole("button", { name: "清除配置" }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("gitlab-auth-feedback")).toHaveTextContent(
+        "无法保存 GitLab 认证配置，请检查输入内容后重试。",
+      );
+    });
+    expect(screen.getByTestId("gitlab-auth-feedback")).not.toHaveTextContent(
+      "已清除",
+    );
+    expect(useSettingsStore.getState().gitlabHost).toBe("git.company.com");
+    expect(useSettingsStore.getState().gitlabUsername).toBe("team-bot");
+    expect(useSettingsStore.getState().gitlabToken).toBe(
+      SAMPLE_SELF_HOSTED_TOKEN,
+    );
+  });
+
+  it("keeps the existing stored token intact when a replacement token draft is typed and cleared back to empty", async () => {
+    useSettingsStore.setState({
+      gitlabHost: "git.company.com",
+      gitlabUsername: "team-bot",
+      gitlabToken: SAMPLE_SELF_HOSTED_TOKEN,
+    });
+
+    await renderWithI18n(<GitlabTokenSettings />, { language: "zh" });
+
+    const usernameInput = screen.getByLabelText("用户名（可选）");
+    const tokenInput = screen.getByLabelText("GitLab Access Token / 密码");
+
+    // 先键入替代令牌再删空，并修改用户名后保存
+    fireEvent.change(tokenInput, { target: { value: "glpat-temporary" } });
+    fireEvent.change(tokenInput, { target: { value: "" } });
+    fireEvent.change(usernameInput, { target: { value: "release-bot" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存认证" }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("gitlab-auth-feedback")).toHaveTextContent(
+        "GitLab 认证配置已保存。",
+      );
+    });
+
+    const savedPatch = setSettingsMock.mock.calls[0]?.[0];
+    expect(savedPatch).toEqual({
+      gitlabHost: "git.company.com",
+      gitlabUsername: "release-bot",
+    });
+    expect(savedPatch).not.toHaveProperty("gitlabToken");
+    expect(useSettingsStore.getState().gitlabUsername).toBe("release-bot");
+    expect(useSettingsStore.getState().gitlabToken).toBe(
+      SAMPLE_SELF_HOSTED_TOKEN,
+    );
+  });
+
+  it("does not overwrite dirty host or username drafts during async store hydration", async () => {
+    await renderWithI18n(<GitlabTokenSettings />, { language: "zh" });
+
+    const hostInput = screen.getByLabelText("GitLab 实例地址（可选）");
+    const usernameInput = screen.getByLabelText("用户名（可选）");
+
+    // 用户开始编辑 host 与 username 草稿
+    fireEvent.change(hostInput, { target: { value: "git.editing.local" } });
+    fireEvent.change(usernameInput, { target: { value: "editing-user" } });
+
+    // 主进程异步回填旧值，不得冲掉用户正在编辑的草稿
+    act(() => {
+      useSettingsStore.setState({
+        gitlabHost: "git.hydrated.internal",
+        gitlabUsername: "hydrated-bot",
+        gitlabToken: SAMPLE_SELF_HOSTED_TOKEN,
+      });
+    });
+
+    expect(hostInput).toHaveValue("git.editing.local");
+    expect(usernameInput).toHaveValue("editing-user");
   });
 });
