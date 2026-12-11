@@ -18,7 +18,7 @@
 | --- | --- | --- |
 | CLI 入口与版本 | `apps/cli/src/index.ts`、`packages/core/src/cli/run.ts`、`packages/core/src/cli/types.ts` | 可执行入口、命令分发与 `CLI_VERSION` 运行时版本常量 |
 | Prompt 命令 | `packages/core/src/cli/prompt-command.ts`、`packages/core/src/cli/prompt-store-command.ts`、`packages/core/src/cli/prompt-utils.ts` | `prompt` 增删改查、中文标题前缀检索、标签筛选、变量渲染复制、版本 diff 与回滚，以及 `prompt store search\|show\|install` 零后端商店命令 |
-| 资产命令 | `packages/core/src/cli/skill-command.ts`、`packages/core/src/cli/rules-command.ts`、`packages/core/src/cli/mcp-command.ts`、`packages/core/src/cli/mcp-version-command.ts`、`packages/core/src/cli/plugin-command.ts` | Skill、Rules、MCP（含版本历史）与 Plugin 命令行管理 |
+| 资产命令 | `packages/core/src/cli/skill-command.ts`、`packages/core/src/cli/skill-npx-command.ts`、`packages/core/src/cli/rules-command.ts`、`packages/core/src/cli/mcp-command.ts`、`packages/core/src/cli/mcp-version-command.ts`、`packages/core/src/cli/plugin-command.ts` | Skill（含 `npx skills` 双向导入/导出）、Rules、MCP（含版本历史）与 Plugin 命令行管理 |
 | Agent 与环境命令 | `packages/core/src/cli/agent-command.ts`、`packages/core/src/cli/agent-assets.ts`、`packages/core/src/cli/doctor-command.ts`、`packages/core/src/cli/workspace-command.ts`、`packages/core/src/cli/sync-command.ts` | Agent 列表/配置、健康检查（`doctor`）、工作区导入导出与同步命令 |
 | Agent 注册表 | `packages/shared/constants/platforms.ts`、`packages/shared/constants/agent-definitions/index.ts`、`packages/shared/constants/agent-platform-capabilities.ts` | 平台 ID、全局规则文件、Skill/MCP/Plugin 支持能力矩阵 |
 | Core Agent 管理 | `packages/core/src/agent-management/agent-inventory.ts`、`packages/core/src/agent-management/agent-root-config.ts`、`packages/core/src/agent-management/agent-settings-repository.ts`、`packages/core/src/agent-management/agent-provider-profile-service.ts` | Agent 发现、自定义根目录解析、4 项设置键读写与供应商配置档案 |
@@ -59,6 +59,11 @@
 ### 3.3 Prompt 中文标题前缀检索
 
 - `prompt list` / `prompt search` 在调用 `PromptDB.search` 时启用中文标题前缀匹配（`matchHanTitlePrefix = true`），既支持输入汉字标题前缀命中多条结果，又保留英文/字面词精确语义与 `--tag` 组合过滤。
+
+### 3.4 `npx skills` 命令行导入与反向导出
+
+- `prompthub skill import-npx [--lock <path>] [--project <dir>] [--strategy skip|overwrite|rename] [--skills <names>] [--include-remote] [--dry-run] [--json]` 复用 Core `npx skills` 引擎，支持自动探测全局/项目锁文件与显式路径、受管目录复制导入、三种冲突策略、`--dry-run` 预览与可选安全远端拉取。
+- `prompthub skill export-npx [--out <path>] [--skill <name>] [--overwrite] [--json]` 将受管 Skill 导出为标准 `skills-lock.json`（含排除 `.git` 与托管元数据后的真实包 SHA-256，绝不泄露凭据或本机私密路径），目标文件已存在且未传 `--overwrite` 时返回冲突退出码。
 
 ---
 

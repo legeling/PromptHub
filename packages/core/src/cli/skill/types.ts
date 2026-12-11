@@ -2,13 +2,20 @@ import type { SkillSourceInstallOptions } from "../../skills/git-source";
 import type { SkillDB } from "@prompthub/db";
 import type { SkillPlatform } from "@prompthub/shared/constants/platforms";
 import type {
+  ExportNpxSkillsLockRequest,
+  ExportNpxSkillsLockResult,
+  ImportNpxSkillsRequest,
+  ImportNpxSkillsResult,
   ScannedSkill,
+  ScanNpxSkillsRequest,
+  ScanNpxSkillsResult,
   SkillFileSnapshot,
   SkillLocalFileEntry,
   SkillLocalFileTreeEntry,
   SkillSafetyReport,
   SkillSafetyScanInput,
 } from "@prompthub/shared/types";
+import type { NpxSkillsFsEnvironment } from "../../skills/npx-skills-fs";
 import type { FetchLike } from "./install";
 
 export interface CliSkillService {
@@ -143,6 +150,18 @@ export interface CliSkillService {
     skillId: string,
     relativePath: string,
   ): Promise<void>;
+  scanNpxSkills(
+    skillDb: SkillDB,
+    request?: ScanNpxSkillsRequest,
+  ): Promise<ScanNpxSkillsResult>;
+  importNpxSkills(
+    skillDb: SkillDB,
+    request?: ImportNpxSkillsRequest,
+  ): Promise<ImportNpxSkillsResult>;
+  exportNpxSkillsLock(
+    skillDb: SkillDB,
+    request?: ExportNpxSkillsLockRequest,
+  ): Promise<ExportNpxSkillsLockResult>;
 }
 
 export interface CliSkillServiceDeps {
@@ -154,4 +173,5 @@ export interface CliSkillServiceDeps {
     branch?: string,
     directory?: string,
   ) => Promise<void>;
+  npxEnv?: NpxSkillsFsEnvironment;
 }

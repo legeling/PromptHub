@@ -1,0 +1,188 @@
+/**
+ * @vitest-environment node
+ */
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { IPC_CHANNELS } from "@prompthub/shared/constants/ipc-channels";
+import type {
+  ExportNpxSkillsLockResult,
+  ImportNpxSkillsResult,
+  ScanNpxSkillsResult,
+} from "@prompthub/shared/types";
+import {
+  closeDatabase,
+  configureRuntimePaths,
+  initDatabase,
+  resetRuntimePaths,
+  SkillDB,
+} from "@prompthub/core";
+
+type IpcHandler = (...args: unknown[]) => Promise<unknown>;
+
+const ipcHandlers = new Map<string, IpcHandler>();
+
+vi.mock("electron", () => ({
+  ipcMain: {
+    handle: vi.fn((channel: string, handler: IpcHandler) => {
+      ipcHandlers.set(channel, handler);
+    }),
+  },
+}));
+
+import { registerSkillNpxHandlers } from "../../../src/main/ipc/skill/npx-skills-handlers";
+
+describe("Desktop IPC npx skills handlers", () => {
+  let rootDir: string;
+  let skillDb: SkillDB;
+
+  beforeEach(async () => {
+    ipcHandlers.clear();
+    const rawRootDir = await fs.mkdtemp(
+      path.join(os.tmpdir(), "prompthub-desktop-npx-ipc-"),
+    );
+    rootDir = await fs.realpath(rawRootDir);
+    const userDataDir = path.join(rootDir, "user-data");
+    await fs.mkdir(userDataDir, { recursive: true });
+
+    configureRuntimePaths({
+      userDataPath: userDataDir,
+      appDataPath: userDataDir,
+      exePath: process.execPath,
+      isPackaged: false,
+      platform: process.platform,
+    });
+
+    const db = initDatabase();
+    skillDb = new SkillDB(db);
+    registerSkillNpxHandlers({ db: skillDb });
+  });
+
+  afterEach(async () => {
+    closeDatabase();
+    resetRuntimePaths();
+    await fs.rm(rootDir, {
+      recursive: true,
+      force: true,
+    });
+  });
+
+  it("rejects invalid IPC payloads before touching SQLite or disk", async () => {
+    const scanHandler = ipcHandlers.get(IPC_CHANNELS.SKILL_SCAN_NPX_SKILLS)!;
+    const importHandler = ipcHandlers.get(IPC_CHANNELS.SKILL_IMPORT_NPX_SKILLS)!;
+    const exportHandler = ipcHandlers.get(
+      IPC_CHANNELS.SKILL_EXPORT_NPX_SKILLS_LOCK,
+    )!;
+
+    await expect(scanHandler(null, "not-an-object")).rejects.toThrow(
+      "skill:scanNpxSkills request must be an object",
+    );
+    await expect(
+      scanHandler(null, {
+        lockPath: "bad\0path",
+      }),
+    ).rejects.toThrow("unsafe control characters");
+
+    await expect(
+      importHandler(null, {
+        strategy: "destroy",
+      }),
+    ).rejects.toThrow("strategy must be skip, overwrite, or rename");
+    await expect(
+      importHandler(null, {
+        includeRemote: "yes",
+      }),
+    ).rejects.toThrow("includeRemote must be a boolean");
+    await expect(
+      importHandler(null, {
+        skillNames: [123],
+      }),
+    ).rejects.toThrow("skillNames entries must be non-empty strings");
+
+    await expect(exportHandler(null, [])).rejects.toThrow(
+      "skill:exportNpxSkillsLock request must be an object",
+    );
+    await expect(
+      exportHandler(null, {
+        overwrite: "true",
+      }),
+    ).rejects.toThrow("overwrite must be a boolean");
+    await expect(
+      exportHandler(null, {
+        outputPath: "bad\0file.json",
+      }),
+    ).rejects.toThrow("unsafe control characters");
+
+    expect(skillDb.getAll().length).toBe(0);
+  });
+
+  it("runs scan, dryRun, managed import, and reverse lockfile export through IPC", async () => {
+    const projectDir = path.join(rootDir, "project");
+    const skillDir = path.join(projectDir, ".agents", "skills", "ipc-demo");
+    await fs.mkdir(skillDir, { recursive: true });
+    await fs.writeFile(
+      path.join(skillDir, "SKILL.md"),
+      "---\nname: ipc-demo\ndescription: IPC demo skill\nversion: 1.0.0\n---\nHello IPC\n",
+      "utf8",
+    );
+    const lockPath = path.join(projectDir, "skills-lock.json");
+    await fs.writeFile(
+      lockPath,
+      JSON.stringify({
+        version: 1,
+        skills: {
+          "ipc-demo": {
+            source: "acme/ipc-skills",
+            sourceType: "github",
+          },
+        },
+      }),
+      "utf8",
+    );
+
+    const scanHandler = ipcHandlers.get(IPC_CHANNELS.SKILL_SCAN_NPX_SKILLS)!;
+    const importHandler = ipcHandlers.get(IPC_CHANNELS.SKILL_IMPORT_NPX_SKILLS)!;
+    const exportHandler = ipcHandlers.get(
+      IPC_CHANNELS.SKILL_EXPORT_NPX_SKILLS_LOCK,
+    )!;
+
+    const scanResult = (await scanHandler(null, {
+      lockPath,
+      includeGlobal: false,
+    })) as ScanNpxSkillsResult;
+    expect(scanResult.summary.total).toBe(1);
+    expect(scanResult.entries[0]?.name).toBe("ipc-demo");
+    expect(scanResult.entries[0]?.conflictStatus).toBe("new");
+
+    const dryRunResult = (await importHandler(null, {
+      lockPath,
+      includeGlobal: false,
+      dryRun: true,
+    })) as ImportNpxSkillsResult;
+    expect(dryRunResult.dryRun).toBe(true);
+    expect(dryRunResult.summary.imported).toBe(1);
+    expect(skillDb.getAll().length).toBe(0);
+
+    const importResult = (await importHandler(null, {
+      lockPath,
+      includeGlobal: false,
+      strategy: "skip",
+    })) as ImportNpxSkillsResult;
+    expect(importResult.summary.imported).toBe(1);
+    expect(skillDb.getByName("ipc-demo")).not.toBeNull();
+
+    const exportPath = path.join(rootDir, "out-skills-lock.json");
+    const exportResult = (await exportHandler(null, {
+      skillNames: ["ipc-demo"],
+      outputPath: exportPath,
+    })) as ExportNpxSkillsLockResult;
+    expect(exportResult.exportedCount).toBe(1);
+    expect(exportResult.outputPath).toBe(exportPath);
+    expect(exportResult.document.skills["ipc-demo"]?.sourceType).toBe("github");
+    expect(exportResult.document.skills["ipc-demo"]?.computedHash).toMatch(
+      /^[a-f0-9]{64}$/u,
+    );
+  });
+});

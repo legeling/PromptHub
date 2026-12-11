@@ -52,6 +52,11 @@ import { getSkillsDir } from "../../runtime-paths";
 import { installSkillFromSource } from "../../skills/install-flow";
 import { ensureProjectGitExclude } from "../../skills/git-exclude";
 import { exportAsSkillMd, exportAsJson } from "../../skills/export";
+import { exportNpxSkillsLock as exportNpxSkillsLockCore } from "../../skills/npx-skills-export";
+import {
+  importNpxSkills as importNpxSkillsCore,
+  scanNpxSkills as scanNpxSkillsCore,
+} from "../../skills/npx-skills-import";
 import {
   parseSkillMd,
   sanitizeString,
@@ -943,6 +948,20 @@ export function createCliSkillService(
     syncFromRepo,
     uninstallSkillMd,
     writeLocalFile,
+    scanNpxSkills: (skillDb, request) =>
+      scanNpxSkillsCore(skillDb, request, {
+        env: deps.npxEnv,
+        gitCloneImpl: deps.gitCloneImpl,
+        fetchArchive: deps.fetchArchive,
+      }),
+    importNpxSkills: (skillDb, request) =>
+      importNpxSkillsCore(skillDb, request, {
+        env: deps.npxEnv,
+        gitCloneImpl: deps.gitCloneImpl,
+        fetchArchive: deps.fetchArchive,
+      }),
+    exportNpxSkillsLock: (skillDb, request) =>
+      exportNpxSkillsLockCore(skillDb, request),
   };
 }
 

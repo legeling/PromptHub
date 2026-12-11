@@ -235,6 +235,9 @@ export const IPC_CHANNELS = {
   SKILL_FETCH_REMOTE_CONTENT_BYTES: "skill:fetchRemoteContentBytes",
   SKILL_SCAN_REMOTE_GITHUB: "skill:scanRemoteGithub",
   SKILL_LIST_REMOTE_BRANCHES: "skill:listRemoteBranches",
+  SKILL_SCAN_NPX_SKILLS: "skill:scanNpxSkills",
+  SKILL_IMPORT_NPX_SKILLS: "skill:importNpxSkills",
+  SKILL_EXPORT_NPX_SKILLS_LOCK: "skill:exportNpxSkillsLock",
 
   // Agent native configuration files
   AGENT_CONFIG_FILES_LIST: "agent:configFiles:list",

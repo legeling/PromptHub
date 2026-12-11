@@ -604,6 +604,42 @@ function createWindowApiDefaults() {
       insertVersionDirect: vi.fn().mockResolvedValue(undefined),
       resolveSameNameConflict: vi.fn(),
       cleanupDangling: vi.fn(),
+      scanNpxSkills: vi.fn().mockResolvedValue({
+        sources: [],
+        entries: [],
+        summary: {
+          total: 0,
+          newCount: 0,
+          conflictCount: 0,
+          unchangedCount: 0,
+          localCount: 0,
+          remoteOnlyCount: 0,
+          invalidCount: 0,
+        },
+      }),
+      importNpxSkills: vi.fn().mockResolvedValue({
+        dryRun: false,
+        strategy: "skip",
+        sources: [],
+        items: [],
+        summary: {
+          total: 0,
+          imported: 0,
+          overwritten: 0,
+          renamed: 0,
+          skipped: 0,
+          failed: 0,
+        },
+      }),
+      exportNpxSkillsLock: vi.fn().mockResolvedValue({
+        document: {
+          version: 1,
+          skills: {},
+        },
+        json: '{\n  "version": 1,\n  "skills": {}\n}\n',
+        exportedCount: 0,
+        skippedSkills: [],
+      }),
     },
     promptStore: {
       list: vi.fn().mockResolvedValue({

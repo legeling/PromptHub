@@ -8,8 +8,14 @@ import { IPC_CHANNELS } from "@prompthub/shared/constants/ipc-channels";
 import type {
   CleanupSkillDanglingRequest,
   CleanupSkillDanglingResult,
+  ExportNpxSkillsLockRequest,
+  ExportNpxSkillsLockResult,
+  ImportNpxSkillsRequest,
+  ImportNpxSkillsResult,
   ResolveSkillSameNameConflictRequest,
   ResolveSkillSameNameConflictResult,
+  ScanNpxSkillsRequest,
+  ScanNpxSkillsResult,
   SkillPackageSnapshot,
   CreateSkillParams,
   MCPServerConfig,
@@ -420,5 +426,35 @@ export const skillApi = {
     request: CleanupSkillDanglingRequest,
   ): Promise<CleanupSkillDanglingResult> =>
     ipcRenderer.invoke(IPC_CHANNELS.SKILL_CLEANUP_DANGLING, request),
+  scanNpxSkills: (
+    request?: ScanNpxSkillsRequest,
+  ): Promise<ScanNpxSkillsResult> => {
+    if (request === undefined) {
+      return ipcRenderer.invoke(IPC_CHANNELS.SKILL_SCAN_NPX_SKILLS);
+    }
+
+    return ipcRenderer.invoke(IPC_CHANNELS.SKILL_SCAN_NPX_SKILLS, request);
+  },
+  importNpxSkills: (
+    request?: ImportNpxSkillsRequest,
+  ): Promise<ImportNpxSkillsResult> => {
+    if (request === undefined) {
+      return ipcRenderer.invoke(IPC_CHANNELS.SKILL_IMPORT_NPX_SKILLS);
+    }
+
+    return ipcRenderer.invoke(IPC_CHANNELS.SKILL_IMPORT_NPX_SKILLS, request);
+  },
+  exportNpxSkillsLock: (
+    request?: ExportNpxSkillsLockRequest,
+  ): Promise<ExportNpxSkillsLockResult> => {
+    if (request === undefined) {
+      return ipcRenderer.invoke(IPC_CHANNELS.SKILL_EXPORT_NPX_SKILLS_LOCK);
+    }
+
+    return ipcRenderer.invoke(
+      IPC_CHANNELS.SKILL_EXPORT_NPX_SKILLS_LOCK,
+      request,
+    );
+  },
 };
 import { invokeSkillPackageRead } from "./skill-package-read";

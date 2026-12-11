@@ -15,7 +15,9 @@ import { handleDoctorCommand } from "./doctor-command";
 import { handleWorkspaceCommand, handleSyncCommand } from "./workspace-command";
 import { handleRulesCommand } from "./rules-command";
 import { handleSkillCommand } from "./skill-command";
+import { mapNpxSkillsLockErrorToCliError } from "./skill-npx-command";
 import { normalizeSkillCommandError } from "./skill/errors";
+import { NpxSkillsLockError } from "../skills/npx-skills-import";
 import { handleMcpCommand } from "./mcp-command";
 import { CliRemoteSyncError } from "./sync-command";
 import {
@@ -141,6 +143,10 @@ function normalizeCliCommandError(error: unknown): CliError {
 
   if (error instanceof CliError) {
     return error;
+  }
+
+  if (error instanceof NpxSkillsLockError) {
+    return mapNpxSkillsLockErrorToCliError(error);
   }
 
   if (error instanceof CoreMcpError) {

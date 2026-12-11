@@ -1,4 +1,8 @@
 import { handleSkillExport } from "./skill-export";
+import {
+  handleSkillExportNpx,
+  handleSkillImportNpx,
+} from "./skill-npx-command";
 import { SkillDB } from "../database";
 import type { Skill } from "@prompthub/shared/types";
 import {
@@ -632,6 +636,16 @@ export async function handleSkillCommand(
     const identifier = requirePositional(args, 1, "skill id 或 name");
     const { skill } = resolveSkillIdentifier(skillDb, identifier);
     await handleSkillDelete(skillDb, skill, args.slice(2), context);
+    return;
+  }
+
+  if (action === "import-npx") {
+    await handleSkillImportNpx(args.slice(1), skillDb, context);
+    return;
+  }
+
+  if (action === "export-npx") {
+    await handleSkillExportNpx(args.slice(1), skillDb, context);
     return;
   }
 
