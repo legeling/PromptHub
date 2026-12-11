@@ -35,6 +35,34 @@ function useSafeToast() {
   }
 }
 
+function buildSelectedIdsKey(selectedSkillIds?: string[]): string {
+  if (!selectedSkillIds || selectedSkillIds.length === 0) {
+    return "";
+  }
+  const filtered = selectedSkillIds.filter((id) => id.trim().length > 0);
+  if (filtered.length === 0) {
+    return "";
+  }
+  return JSON.stringify(filtered);
+}
+
+function parseSelectedIdsKey(key: string): string[] | undefined {
+  if (key.length === 0) {
+    return undefined;
+  }
+  const parsed: unknown = JSON.parse(key);
+  if (!Array.isArray(parsed)) {
+    return undefined;
+  }
+  const ids = parsed.filter(
+    (item): item is string => typeof item === "string",
+  );
+  if (ids.length === 0) {
+    return undefined;
+  }
+  return ids;
+}
+
 function buildExportFilter(
   selectedSkillIds?: string[],
 ): Pick<ExportNpxSkillsLockRequest, "skillIds"> {
@@ -120,17 +148,21 @@ export function SkillNpxExportDialog({
   const [copied, setCopied] = useState(false);
 
   const mountedRef = useRef(true);
+  const translateRef = useRef(t);
   const requestIdRef = useRef(0);
   const dialogSessionRef = useRef(0);
   const activeSaveSessionRef = useRef<number | null>(null);
   const copyTimerRef = useRef<number | null>(null);
 
-  const normalizedSelectedIds = useMemo(() => {
-    if (!selectedSkillIds || selectedSkillIds.length === 0) {
-      return undefined;
-    }
-    return selectedSkillIds.filter((id) => id.trim().length > 0);
-  }, [selectedSkillIds]);
+  useEffect(() => {
+    translateRef.current = t;
+  }, [t]);
+
+  const selectedIdsKey = buildSelectedIdsKey(selectedSkillIds);
+  const normalizedSelectedIds = useMemo(
+    () => parseSelectedIdsKey(selectedIdsKey),
+    [selectedIdsKey],
+  );
 
   const isBatchScope = Boolean(
     normalizedSelectedIds && normalizedSelectedIds.length > 0,
@@ -177,7 +209,7 @@ export function SkillNpxExportDialog({
     if (!exportApi) {
       setResult(null);
       setError(
-        t(
+        translateRef.current(
           "skill.npxExportApiUnavailable",
           "Exporting skills-lock.json is only available in the desktop app.",
         ),
@@ -205,7 +237,7 @@ export function SkillNpxExportDialog({
         setError(
           extractErrorMessage(
             loadError,
-            t(
+            translateRef.current(
               "skill.npxExportFailed",
               "Failed to generate skills-lock.json preview.",
             ),
@@ -217,7 +249,7 @@ export function SkillNpxExportDialog({
           setIsLoading(false);
         }
       });
-  }, [isEmptyLibrary, isOpen, normalizedSelectedIds, t]);
+  }, [isEmptyLibrary, isOpen, normalizedSelectedIds]);
 
   const handleCopyJson = useCallback(async () => {
     if (!result || !result.json) {

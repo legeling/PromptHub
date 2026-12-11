@@ -460,4 +460,75 @@ describe("SkillNpxExportDialog and SkillManagerLibraryHeader export entry", () =
       overwrite: false,
     });
   });
+
+  it("keeps the active batch save session intact when the parent rerenders with a new array containing the same selectedSkillIds", async () => {
+    exportNpxSkillsLockMock.mockResolvedValueOnce(buildExportResult());
+
+    let resolveFolder: ((value: string | null) => void) | null = null;
+    selectFolderMock.mockReturnValueOnce(
+      new Promise<string | null>((resolve) => {
+        resolveFolder = resolve;
+      }),
+    );
+    exportNpxSkillsLockMock.mockResolvedValueOnce(
+      buildExportResult("/tmp/stable-rerender/skills-lock.json"),
+    );
+
+    const rendered = await renderWithI18n(
+      <ToastProvider>
+        <SkillNpxExportDialog
+          isOpen={true}
+          onClose={vi.fn()}
+          selectedSkillIds={["skill-1", "skill-2"]}
+          totalSkillCount={5}
+        />
+      </ToastProvider>,
+      { language: "zh" },
+    );
+
+    await waitFor(() => {
+      expect(exportNpxSkillsLockMock).toHaveBeenCalledTimes(1);
+    });
+    expect(
+      await screen.findByTestId("npx-export-json-preview"),
+    ).toBeInTheDocument();
+
+    // 点击保存并挂起 selectFolder()
+    fireEvent.click(screen.getByRole("button", { name: "保存到文件" }));
+    expect(selectFolderMock).toHaveBeenCalledTimes(1);
+
+    // 选目录期间父组件使用同值新数组实例重渲染
+    rendered.rerender(
+      <ToastProvider>
+        <SkillNpxExportDialog
+          isOpen={true}
+          onClose={vi.fn()}
+          selectedSkillIds={["skill-1", "skill-2"]}
+          totalSkillCount={5}
+        />
+      </ToastProvider>,
+    );
+
+    // 不应重复拉取预览，也不应作废当前保存会话
+    expect(exportNpxSkillsLockMock).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      if (resolveFolder) {
+        resolveFolder("/tmp/stable-rerender");
+      }
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(exportNpxSkillsLockMock).toHaveBeenCalledTimes(2);
+    });
+    expect(exportNpxSkillsLockMock).toHaveBeenNthCalledWith(2, {
+      skillIds: ["skill-1", "skill-2"],
+      outputPath: "/tmp/stable-rerender/skills-lock.json",
+      overwrite: false,
+    });
+    expect(
+      screen.getByText("已保存至 /tmp/stable-rerender/skills-lock.json"),
+    ).toBeInTheDocument();
+  });
 });

@@ -432,6 +432,10 @@ export function SkillManager() {
   const [selectedSkillIds, setSelectedSkillIds] = useState<Set<string>>(
     new Set(),
   );
+  const npxExportSelectedIds = useMemo(
+    () => getNpxExportSelectedIds(isSelectionMode, selectedSkillIds),
+    [isSelectionMode, selectedSkillIds],
+  );
   const [contextMenu, setContextMenu] = useState<{
     x: number;
     y: number;
@@ -1413,10 +1417,7 @@ export function SkillManager() {
           <SkillNpxExportDialog
             isOpen={showNpxExportDialog}
             onClose={() => setShowNpxExportDialog(false)}
-            selectedSkillIds={getNpxExportSelectedIds(
-              isSelectionMode,
-              selectedSkillIds,
-            )}
+            selectedSkillIds={npxExportSelectedIds}
             totalSkillCount={skills.length}
           />
         </Suspense>
