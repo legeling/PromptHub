@@ -142,6 +142,8 @@ export interface ScanNpxSkillsResult {
 export interface ImportNpxSkillsRequest extends ScanNpxSkillsRequest {
   /** 冲突处理策略，默认 `"skip"`。 */
   strategy?: NpxSkillConflictStrategy;
+  /** 可选精确条目标识白名单（对应 `DiscoveredNpxSkillEntry.entryId`），用于在跨多锁文件场景中精确区分同名条目。 */
+  entryIds?: string[];
   /** 可选白名单：仅导入名称或锁文件键名命中的条目。 */
   skillNames?: string[];
   /** 是否允许对缺失本地目录的 `remote-only` 条目发起安全远端拉取，默认 `false`。 */

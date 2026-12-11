@@ -1333,4 +1333,127 @@ describe("Core npx skills import and reverse export", () => {
       }),
     ).rejects.toBeInstanceOf(NpxSkillsLockError);
   });
+
+  it("filters precisely by entryIds across duplicate-named entries in global and project lockfiles without expanding selection", async () => {
+    const globalAgentsDir = path.join(workspace.homeDir, ".agents");
+    const globalDemoDir = path.join(globalAgentsDir, "skills", "demo");
+    await writeSkillPackageFiles(globalDemoDir, "demo", "Global lock demo");
+    await fs.writeFile(
+      path.join(globalAgentsDir, ".skill-lock.json"),
+      JSON.stringify({
+        version: 2,
+        skills: {
+          demo: {
+            source: "acme/global-demo",
+            sourceType: "github",
+          },
+        },
+      }),
+      "utf8",
+    );
+
+    const projectDemoDir = path.join(
+      workspace.projectDir,
+      ".agents",
+      "skills",
+      "demo",
+    );
+    await writeSkillPackageFiles(projectDemoDir, "demo", "Project lock demo");
+    await fs.writeFile(
+      path.join(workspace.projectDir, "skills-lock.json"),
+      JSON.stringify({
+        version: 1,
+        skills: {
+          demo: {
+            source: "acme/project-demo",
+            sourceType: "github",
+          },
+        },
+      }),
+      "utf8",
+    );
+
+    const envDeps = {
+      env: {
+        homeDir: workspace.homeDir,
+        xdgStateHome: workspace.xdgStateDir,
+      },
+    };
+
+    const scanResult = await scanNpxSkills(
+      workspace.skillDb,
+      {
+        projectDir: workspace.projectDir,
+        includeGlobal: true,
+      },
+      envDeps,
+    );
+    expect(scanResult.entries.length).toBe(2);
+    const projectEntry = scanResult.entries.find(
+      (entry) => entry.scope === "project",
+    );
+    const globalEntry = scanResult.entries.find(
+      (entry) => entry.scope === "global",
+    );
+    expect(projectEntry).toBeDefined();
+    expect(globalEntry).toBeDefined();
+    expect(projectEntry!.entryId).not.toBe(globalEntry!.entryId);
+
+    // 显式空数组 entryIds: [] 必须返回 0 项，绝不退化为全量导入
+    const emptyResult = await importNpxSkills(
+      workspace.skillDb,
+      {
+        projectDir: workspace.projectDir,
+        includeGlobal: true,
+        entryIds: [],
+        strategy: "rename",
+      },
+      envDeps,
+    );
+    expect(emptyResult.items.length).toBe(0);
+    expect(emptyResult.summary.total).toBe(0);
+    expect(workspace.skillDb.getAll().length).toBe(0);
+
+    // 仅选择项目锁的 demo（strategy: rename）绝不扩大导入全局锁中的同名 demo
+    const selectedImport = await importNpxSkills(
+      workspace.skillDb,
+      {
+        projectDir: workspace.projectDir,
+        includeGlobal: true,
+        entryIds: [projectEntry!.entryId],
+        strategy: "rename",
+      },
+      envDeps,
+    );
+    expect(selectedImport.summary.total).toBe(1);
+    expect(selectedImport.summary.imported).toBe(1);
+    expect(selectedImport.summary.renamed).toBe(0);
+    expect(selectedImport.items[0]?.entryId).toBe(projectEntry!.entryId);
+    expect(workspace.skillDb.getAll().length).toBe(1);
+    expect(workspace.skillDb.getByName("demo")?.description).toBe(
+      "Project lock demo",
+    );
+    expect(workspace.skillDb.getByName("demo-2")).toBeNull();
+
+    // 再以 strategy: rename 仅选中全局锁那 1 条，精准生成 demo-2 且不重导项目锁条目
+    const secondSelectedImport = await importNpxSkills(
+      workspace.skillDb,
+      {
+        projectDir: workspace.projectDir,
+        includeGlobal: true,
+        entryIds: [globalEntry!.entryId],
+        skillNames: ["demo"],
+        strategy: "rename",
+      },
+      envDeps,
+    );
+    expect(secondSelectedImport.summary.total).toBe(1);
+    expect(secondSelectedImport.summary.renamed).toBe(1);
+    expect(secondSelectedImport.items[0]?.entryId).toBe(globalEntry!.entryId);
+    expect(secondSelectedImport.items[0]?.finalName).toBe("demo-2");
+    expect(workspace.skillDb.getByName("demo-2")?.description).toBe(
+      "Global lock demo",
+    );
+    expect(workspace.skillDb.getByName("demo-3")).toBeNull();
+  });
 });

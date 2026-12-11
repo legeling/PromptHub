@@ -201,6 +201,12 @@ export function validateImportNpxSkillsIpcRequest(
   return {
     ...base,
     strategy,
+    entryIds: validateOptionalStringArrayField(
+      rawRequest.entryIds,
+      "entryIds",
+      false,
+      true,
+    ),
     skillNames: validateOptionalStringArrayField(
       rawRequest.skillNames,
       "skillNames",

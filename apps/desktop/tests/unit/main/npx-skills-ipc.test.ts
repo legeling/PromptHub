@@ -105,6 +105,26 @@ describe("Desktop IPC npx skills handlers", () => {
         skillNames: [],
       }),
     ).rejects.toThrow("skillNames must contain at least one entry");
+    await expect(
+      importHandler(null, {
+        entryIds: [],
+      }),
+    ).rejects.toThrow("entryIds must contain at least one entry");
+    await expect(
+      importHandler(null, {
+        entryIds: [""],
+      }),
+    ).rejects.toThrow("entryIds entries must be non-empty strings");
+    await expect(
+      importHandler(null, {
+        entryIds: ["bad\0entry-id"],
+      }),
+    ).rejects.toThrow("entryIds entries must not contain control characters");
+    await expect(
+      importHandler(null, {
+        entryIds: "not-an-array",
+      }),
+    ).rejects.toThrow("entryIds must be an array of strings");
 
     await expect(exportHandler(null, [])).rejects.toThrow(
       "skill:exportNpxSkillsLock request must be an object",
@@ -232,5 +252,82 @@ describe("Desktop IPC npx skills handlers", () => {
     expect(JSON.stringify(response).toLowerCase()).not.toContain(
       "qa_invalid_hash",
     );
+  });
+
+  it("imports only the single selected entryId via IPC when two lockfiles contain same-named demo skills", async () => {
+    const lockADir = path.join(rootDir, "lock-a");
+    const lockADemoDir = path.join(lockADir, ".agents", "skills", "demo");
+    await fs.mkdir(lockADemoDir, { recursive: true });
+    await fs.writeFile(
+      path.join(lockADemoDir, "SKILL.md"),
+      "---\nname: demo\ndescription: Demo from lock A\nversion: 1.0.0\n---\nLock A body\n",
+      "utf8",
+    );
+    const lockAPath = path.join(lockADir, "skills-lock.json");
+    await fs.writeFile(
+      lockAPath,
+      JSON.stringify({
+        version: 1,
+        skills: {
+          demo: {
+            source: "acme/lock-a",
+            sourceType: "github",
+          },
+        },
+      }),
+      "utf8",
+    );
+
+    const lockBDir = path.join(rootDir, "lock-b");
+    const lockBDemoDir = path.join(lockBDir, ".agents", "skills", "demo");
+    await fs.mkdir(lockBDemoDir, { recursive: true });
+    await fs.writeFile(
+      path.join(lockBDemoDir, "SKILL.md"),
+      "---\nname: demo\ndescription: Demo from lock B\nversion: 1.0.0\n---\nLock B body\n",
+      "utf8",
+    );
+    await fs.writeFile(
+      path.join(lockBDir, "skills-lock.json"),
+      JSON.stringify({
+        version: 1,
+        skills: {
+          demo: {
+            source: "acme/lock-b",
+            sourceType: "github",
+          },
+        },
+      }),
+      "utf8",
+    );
+
+    const scanHandler = ipcHandlers.get(IPC_CHANNELS.SKILL_SCAN_NPX_SKILLS)!;
+    const importHandler = ipcHandlers.get(IPC_CHANNELS.SKILL_IMPORT_NPX_SKILLS)!;
+
+    const scanResult = (await scanHandler(null, {
+      lockPath: lockAPath,
+      projectDir: lockBDir,
+      includeGlobal: false,
+    })) as ScanNpxSkillsResult;
+    expect(scanResult.entries.length).toBe(2);
+
+    const lockAEntry = scanResult.entries.find(
+      (entry) => entry.lockFilePath === lockAPath,
+    );
+    expect(lockAEntry).toBeDefined();
+
+    const importResult = (await importHandler(null, {
+      lockPath: lockAPath,
+      projectDir: lockBDir,
+      includeGlobal: false,
+      entryIds: [lockAEntry!.entryId],
+      strategy: "rename",
+    })) as ImportNpxSkillsResult;
+
+    expect(importResult.summary.total).toBe(1);
+    expect(importResult.summary.imported).toBe(1);
+    expect(importResult.items[0]?.entryId).toBe(lockAEntry!.entryId);
+    expect(skillDb.getAll().length).toBe(1);
+    expect(skillDb.getByName("demo")?.description).toBe("Demo from lock A");
+    expect(skillDb.getByName("demo-2")).toBeNull();
   });
 });

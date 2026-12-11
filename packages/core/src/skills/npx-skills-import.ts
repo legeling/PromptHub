@@ -1301,6 +1301,17 @@ export async function importNpxSkills(
   );
 
   // 严格区分未传过滤（undefined = 全部）与显式传入空数组（[] = 空选集，绝不退化为全量导入）。
+  let requestedEntryIdSet: Set<string> | undefined;
+  if (request.entryIds !== undefined) {
+    requestedEntryIdSet = new Set<string>();
+    for (const rawEntryId of request.entryIds) {
+      const trimmed = rawEntryId.trim();
+      if (trimmed.length > 0) {
+        requestedEntryIdSet.add(trimmed);
+      }
+    }
+  }
+
   let requestedFilterSet: Set<string> | undefined;
   if (request.skillNames !== undefined) {
     requestedFilterSet = new Set<string>();
@@ -1323,6 +1334,13 @@ export async function importNpxSkills(
 
   for (const record of records) {
     const { entry } = record;
+    if (
+      requestedEntryIdSet !== undefined &&
+      !requestedEntryIdSet.has(entry.entryId)
+    ) {
+      continue;
+    }
+
     if (requestedFilterSet !== undefined) {
       const matchesFilter =
         requestedFilterSet.has(entry.name.toLowerCase()) ||
