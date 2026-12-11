@@ -67,18 +67,31 @@ it('direct-inserts Folder identity and parents, rejects invalid writes, and reop
       exportedAt: '2026-01-02T03:06:05.000Z',
       folders: [
         { id: imported.id, name: 'Legacy sync renamed', order: 2, visibility: 'private', createdAt: timestamp, updatedAt: '2026-01-02T03:06:05.000Z' },
+        { id: 'legacy-new-folder', name: 'Legacy new folder', order: 3, visibility: 'public', createdAt: timestamp, updatedAt: '2026-01-02T03:06:05.000Z' },
       ],
     },
   });
   expect(await data('/api/folders', owner.token)).toEqual([
     expect.objectContaining({ id: imported.id, name: 'Legacy sync renamed', hideInAll: true }),
+    expect.objectContaining({ id: 'legacy-new-folder', name: 'Legacy new folder', hideInAll: false }),
+  ]);
+  const snapshotAfterLegacySync = object(await data('/api/sync/data', owner.token));
+  expect(snapshotAfterLegacySync.folders).toEqual([
+    expect.objectContaining({ id: imported.id, name: 'Legacy sync renamed', hideInAll: true }),
+    expect.objectContaining({ id: 'legacy-new-folder', name: 'Legacy new folder', hideInAll: false }),
   ]);
   expect(await data('/api/folders/direct-insert', owner.token, 'POST', { ...legacyOmittedDirect, name: 'Updated import', hideInAll: false }, 201)).toMatchObject({ id: imported.id, name: 'Updated import', hideInAll: false });
   const folders = await data('/api/folders', owner.token);
   if (!Array.isArray(folders)) throw new Error('Expected folders');
   expect(folders.filter((value: unknown) => object(value).id === imported.id)).toEqual([expect.objectContaining({ name: 'Updated import', order: 2, ownerUserId: owner.userId, hideInAll: false })]);
+  expect(folders.filter((value: unknown) => object(value).id === 'legacy-new-folder')).toEqual([expect.objectContaining({ name: 'Legacy new folder', order: 3, hideInAll: false })]);
   await restartWorker();
   expect(await data('/api/folders', owner.token)).toEqual(folders);
+  expect(object(await data('/api/sync/data', owner.token)).folders).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ id: 'legacy-new-folder', hideInAll: false }),
+    ]),
+  );
 }, WORKFLOW_TIMEOUT_MS);
 
 it('keeps internal D1 failure details out of actual workerd HTTP responses and recovers with persisted rows intact', async () => {

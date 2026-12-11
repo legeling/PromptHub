@@ -781,7 +781,10 @@ export async function putSyncData(
 
     const preservedHideInAll = existingHideInAllById.get(folder.id);
     if (preservedHideInAll === undefined) {
-      return folder;
+      return {
+        ...folder,
+        hideInAll: false,
+      };
     }
 
     return {

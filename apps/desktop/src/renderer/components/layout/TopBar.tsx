@@ -256,10 +256,10 @@ export function TopBar({
 
     let filtered = prompts;
 
-    // 如果在特定文件夹中，搜索该文件夹及其可见子目录；在「全部提示词」默认视图中同步过滤私密与 hideInAll 文件夹
-    if (selectedFolderId === "favorites") {
-      filtered = filtered.filter((p) => p.isFavorite);
-    } else if (selectedFolderId) {
+    // 与 MainContent（filterVisiblePrompts）保持一致：
+    // - 指定文件夹视图：仅展示该目录及可见后代，并排除未解锁私密目录后代；
+    // - 收藏 / 全部提示词视图：统一排除私密目录及其后代，仅默认「全部提示词」视图再排除 hideInAll 目录后代。
+    if (selectedFolderId && selectedFolderId !== "favorites") {
       const visibleFolderIds = collectDescendantFolderIds(folders, [
         selectedFolderId,
       ]);
@@ -281,24 +281,30 @@ export function TopBar({
       });
     } else {
       const privateFolderIds = collectPrivateFolderScopeIds(folders);
-      const hiddenFolderIds = collectHiddenInAllFolderIds(folders);
-      // 保留 includeHiddenFolders 扩展点，供 Slice B 接入「临时显示已隐藏文件夹」开关。
-      const visibilityOptions = {
-        selectedFolderId,
-        includeHiddenFolders: false,
-      };
-      if (privateFolderIds.size > 0 || hiddenFolderIds.size > 0) {
-        filtered = filtered.filter((p) => {
-          if (p.folderId && privateFolderIds.has(p.folderId)) {
-            return false;
-          }
+      if (privateFolderIds.size > 0) {
+        filtered = filtered.filter(
+          (p) => !p.folderId || !privateFolderIds.has(p.folderId),
+        );
+      }
 
-          if (isPromptHiddenInAllView(p, hiddenFolderIds, visibilityOptions)) {
-            return false;
-          }
-
-          return true;
-        });
+      if (selectedFolderId === "favorites") {
+        filtered = filtered.filter((p) => p.isFavorite);
+      } else {
+        const hiddenFolderIds = collectHiddenInAllFolderIds(folders);
+        // 保留 includeHiddenFolders 扩展点，供 Slice B 接入「临时显示已隐藏文件夹」开关。
+        const visibilityOptions = {
+          selectedFolderId,
+          includeHiddenFolders: false,
+        };
+        if (hiddenFolderIds.size > 0) {
+          filtered = filtered.filter((p) => {
+            return !isPromptHiddenInAllView(
+              p,
+              hiddenFolderIds,
+              visibilityOptions,
+            );
+          });
+        }
       }
     }
 

@@ -184,4 +184,91 @@ describe("TopBar Prompt search respects folder hideInAll", () => {
     expect(screen.getByText("1/1")).toBeInTheDocument();
     expect(selectPromptMock).toHaveBeenCalledWith("prompt-hidden-child");
   });
+
+  it("excludes favorites under private folder descendants in Favorites view while keeping hideInAll favorites and unlocked private folder search working", async () => {
+    const foldersWithPrivate: Folder[] = [
+      ...folders,
+      createTestFolder("folder-private-parent", "Private Parent", {
+        isPrivate: true,
+        hideInAll: false,
+      }),
+      createTestFolder("folder-private-child", "Private Child", {
+        parentId: "folder-private-parent",
+        isPrivate: false,
+        hideInAll: false,
+      }),
+    ];
+    const privateFavoritePrompt = createTestPrompt(
+      "prompt-private-favorite",
+      "Release Checklist Private",
+      "folder-private-child",
+      { isFavorite: true },
+    );
+
+    usePromptStore.setState({
+      prompts: [hiddenChildPrompt, privateFavoritePrompt, publicPrompt],
+      searchQuery: "Release Checklist",
+      selectedId: null,
+      selectPrompt: selectPromptMock,
+      promptTypeFilter: "all",
+    } as Partial<ReturnType<typeof usePromptStore.getState>>);
+    useFolderStore.setState({
+      folders: foldersWithPrivate,
+      selectedFolderId: "favorites",
+      unlockedFolderIds: new Set<string>(),
+    } as Partial<ReturnType<typeof useFolderStore.getState>>);
+
+    const { rerender } = await renderWithI18n(
+      <ToastProvider>
+        <TopBar onOpenSettings={vi.fn()} updateAvailable={null} />
+      </ToastProvider>,
+      { language: "zh" },
+    );
+
+    expect(screen.getByText("1/1")).toBeInTheDocument();
+    expect(selectPromptMock).toHaveBeenCalledWith("prompt-hidden-child");
+    expect(selectPromptMock).not.toHaveBeenCalledWith("prompt-private-favorite");
+
+    const searchInput = screen.getByRole("textbox");
+    selectPromptMock.mockClear();
+    await act(async () => {
+      fireEvent.keyDown(searchInput, { key: "Tab" });
+    });
+
+    expect(selectPromptMock).toHaveBeenCalledWith("prompt-hidden-child");
+    expect(selectPromptMock).not.toHaveBeenCalledWith("prompt-private-favorite");
+
+    // 与 MainContent（filterVisiblePrompts）一致：收藏视图下即使带解锁态也不泄露私密目录；切入已解锁私密目录后可正常搜到。
+    selectPromptMock.mockClear();
+    await act(async () => {
+      useFolderStore.setState({
+        selectedFolderId: "favorites",
+        unlockedFolderIds: new Set<string>(["folder-private-parent"]),
+      });
+      rerender(
+        <ToastProvider>
+          <TopBar onOpenSettings={vi.fn()} updateAvailable={null} />
+        </ToastProvider>,
+      );
+    });
+
+    expect(screen.getByText("1/1")).toBeInTheDocument();
+    expect(selectPromptMock).not.toHaveBeenCalledWith("prompt-private-favorite");
+
+    selectPromptMock.mockClear();
+    await act(async () => {
+      useFolderStore.setState({
+        selectedFolderId: "folder-private-parent",
+        unlockedFolderIds: new Set<string>(["folder-private-parent"]),
+      });
+      rerender(
+        <ToastProvider>
+          <TopBar onOpenSettings={vi.fn()} updateAvailable={null} />
+        </ToastProvider>,
+      );
+    });
+
+    expect(screen.getByText("1/1")).toBeInTheDocument();
+    expect(selectPromptMock).toHaveBeenCalledWith("prompt-private-favorite");
+  });
 });
