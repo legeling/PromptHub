@@ -90,11 +90,25 @@ describe("settings store · GitLab authentication fields (GH #250)", () => {
     const persistedRaw = localStorage.getItem("prompthub-settings") ?? "";
     expect(persistedRaw).not.toContain("glpat-RendererSecret123");
 
-    // Repository URL with non-root path must be rejected rather than stored as a host.
-    useSettingsStore
-      .getState()
-      .setGitlabHost("https://gitlab.corp.internal:8443/group/repo");
+    // Repository URL with non-root path must throw and MUST NOT silently clear host to "" (which would rebind token to gitlab.com).
+    expect(() =>
+      useSettingsStore
+        .getState()
+        .setGitlabHost("https://gitlab.corp.internal:8443/group/repo"),
+    ).toThrow(/Invalid GitLab host/);
+    expect(useSettingsStore.getState().gitlabHost).toBe(
+      "gitlab.corp.internal:8443",
+    );
+
+    // Clearing gitlabHost explicitly with empty string is allowed.
+    useSettingsStore.getState().setGitlabHost("");
     expect(useSettingsStore.getState().gitlabHost).toBe("");
+
+    // RFC 7617 forbids ':' in Basic Auth usernames.
+    expect(() =>
+      useSettingsStore.getState().setGitlabUsername("alice:evil"),
+    ).toThrow(/Invalid GitLab username/);
+    expect(useSettingsStore.getState().gitlabUsername).toBe("alice");
   });
 
   it("scrubs persisted gitlabToken during hydration and hydrates main-process GitLab fields on demand", async () => {

@@ -3,7 +3,10 @@ import type {
   SkillProject,
 } from "@prompthub/shared/types";
 import { normalizeNetworkProxySettings } from "@prompthub/shared/utils/network-proxy";
-import { normalizeGitLabHost } from "@prompthub/shared/utils/gitlab-auth";
+import {
+  normalizeGitLabHost,
+  sanitizeGitLabUsernameField,
+} from "@prompthub/shared/utils/gitlab-auth";
 import {
   normalizeBuiltinAgentOverrides,
   normalizeCustomAgentDraft,
@@ -619,12 +622,29 @@ function createSkillUpdateSettingsActions(context: SettingsActionContext) {
       void context.syncSettingsToMain({ githubToken });
     },
     setGitlabHost: (host) => {
-      const gitlabHost = normalizeGitLabHost(sanitizeGithubToken(host));
+      const stripped = sanitizeGithubToken(host);
+      if (stripped.length === 0) {
+        setTouched({ gitlabHost: "" });
+        void context.syncSettingsToMain({ gitlabHost: "" });
+        return;
+      }
+      const gitlabHost = normalizeGitLabHost(stripped);
+      if (gitlabHost.length === 0) {
+        throw new Error(
+          "Invalid GitLab host: expected hostname or origin without path, query, or credentials",
+        );
+      }
       setTouched({ gitlabHost });
       void context.syncSettingsToMain({ gitlabHost });
     },
     setGitlabUsername: (username) => {
-      const gitlabUsername = sanitizeGithubToken(username);
+      const stripped = sanitizeGithubToken(username);
+      const gitlabUsername = sanitizeGitLabUsernameField(stripped);
+      if (gitlabUsername === null) {
+        throw new Error(
+          "Invalid GitLab username: colon ':' is not allowed in HTTP Basic authentication",
+        );
+      }
       setTouched({ gitlabUsername });
       void context.syncSettingsToMain({ gitlabUsername });
     },

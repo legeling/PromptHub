@@ -1223,6 +1223,7 @@ export async function downloadSelectiveExport(
     }
     if (normalized.settings) {
       const snap = await getCanonicalSettingsStateSnapshot({
+        excludeFields: SENSITIVE_SETTINGS_FIELDS,
         updatedAt: new Date().toISOString(),
       });
       if (snap) settingsJson = JSON.stringify(snap, null, 2);

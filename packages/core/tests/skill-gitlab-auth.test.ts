@@ -25,6 +25,7 @@ import { sanitizeSkillPackageDiagnostic } from "../src/skills/package-operation"
 import {
   fetchRemoteBytes,
   fetchRemoteText,
+  resolveRedirectFetchOptions,
   shouldAttachGitlabAuth,
 } from "../src/skills/remote-fetch";
 
@@ -197,12 +198,14 @@ describe("GitLab host-scoped skill authentication (GH #250)", () => {
     expect(getSkillPackageReadErrorCode(gitError)).toBe("gitlab-authentication");
   });
 
-  it("sends PRIVATE-TOKEN or Basic Auth on matching host, strips both on cross-origin redirect, and tags 401/403", async () => {
+  it("sends PRIVATE-TOKEN or Basic Auth on matching host, revokes auth & private-network privileges on cross-origin redirect, and tags 401/403 even without token", async () => {
+    let secondServerHits = 0;
     let secondServerHeaders: http.IncomingHttpHeaders = {};
     const second = await startServer((req, res) => {
+      secondServerHits += 1;
       secondServerHeaders = req.headers;
       res.writeHead(200, { "Content-Type": "text/plain" });
-      res.end("redirected-body");
+      res.end("internal-secret-body");
     });
 
     const receivedOnFirst: http.IncomingHttpHeaders[] = [];
@@ -210,6 +213,11 @@ describe("GitLab host-scoped skill authentication (GH #250)", () => {
       receivedOnFirst.push(req.headers);
       if (req.url === "/redirect") {
         res.writeHead(302, { Location: `${second.baseUrl}/final` });
+        res.end();
+        return;
+      }
+      if (req.url === "/same-origin-redirect") {
+        res.writeHead(302, { Location: "/archive.zip" });
         res.end();
         return;
       }
@@ -231,33 +239,64 @@ describe("GitLab host-scoped skill authentication (GH #250)", () => {
       gitlabHost: first.host,
       gitlabToken: "glpat-token-only",
     });
-    const bytes = await fetchRemoteBytes(`${first.baseUrl}/archive.zip`, 0, {
-      gitlabAuth: tokenOnlyAuth,
-      allowPrivateNetwork: true,
-      allowInsecurePrivateNetworkHttp: true,
-    });
+    const bytes = await fetchRemoteBytes(
+      `${first.baseUrl}/same-origin-redirect`,
+      0,
+      {
+        gitlabAuth: tokenOnlyAuth,
+        gitlabHost: first.host,
+        allowPrivateNetwork: true,
+        allowInsecurePrivateNetworkHttp: true,
+      },
+    );
     expect(Buffer.from(bytes).toString("utf8")).toBe("ok-bytes");
     expect(receivedOnFirst[0]["private-token"]).toBe("glpat-token-only");
+    expect(receivedOnFirst[1]["private-token"]).toBe("glpat-token-only");
     expect(receivedOnFirst[0].authorization).toBeUndefined();
 
+    // Cross-port / cross-origin redirect MUST revoke both auth headers AND private-network / HTTP SSRF privileges
+    // across BOTH fetchRemoteText and fetchRemoteBytes (second port must receive ZERO requests).
     const customUserAuth = resolveGitLabAuthConfig({
       gitlabHost: first.host,
       gitlabUsername: "alice",
       gitlabToken: "alice-secret",
     });
-    const redirectedText = await fetchRemoteText(`${first.baseUrl}/redirect`, 0, {
-      gitlabAuth: customUserAuth,
-      allowPrivateNetwork: true,
-      allowInsecurePrivateNetworkHttp: true,
-    });
-    expect(redirectedText).toBe("redirected-body");
-    expect(receivedOnFirst[1].authorization).toBe(
+    await expect(
+      fetchRemoteText(`${first.baseUrl}/redirect`, 0, {
+        gitlabAuth: customUserAuth,
+        gitlabHost: first.host,
+        allowPrivateNetwork: true,
+        allowInsecurePrivateNetworkHttp: true,
+      }),
+    ).rejects.toThrow(/internal network addresses|local network addresses|Only HTTPS/i);
+    await expect(
+      fetchRemoteBytes(`${first.baseUrl}/redirect`, 0, {
+        gitlabAuth: customUserAuth,
+        gitlabHost: first.host,
+        allowPrivateNetwork: true,
+        allowInsecurePrivateNetworkHttp: true,
+      }),
+    ).rejects.toThrow(/internal network addresses|local network addresses|Only HTTPS/i);
+    expect(secondServerHits).toBe(0);
+    expect(receivedOnFirst[2].authorization).toBe(
       `Basic ${Buffer.from("alice:alice-secret", "utf8").toString("base64")}`,
     );
-    expect(receivedOnFirst[1]["private-token"]).toBeUndefined();
-    // Cross-port / cross-origin redirect MUST strip all GitLab auth headers.
-    expect(secondServerHeaders.authorization).toBeUndefined();
-    expect(secondServerHeaders["private-token"]).toBeUndefined();
+
+    // Cross-origin redirect to a public HTTPS object store strips GitLab auth and revokes private-network rights.
+    const redirectedPublicOptions = resolveRedirectFetchOptions(
+      new URL(`http://${first.host}/redirect`),
+      "https://cdn.example.com/archive.zip",
+      {
+        gitlabAuth: customUserAuth,
+        gitlabHost: first.host,
+        allowPrivateNetwork: true,
+        allowInsecurePrivateNetworkHttp: true,
+      },
+    );
+    expect(redirectedPublicOptions.gitlabAuth).toBeUndefined();
+    expect(redirectedPublicOptions.gitlabHost).toBeUndefined();
+    expect(redirectedPublicOptions.allowPrivateNetwork).toBe(false);
+    expect(redirectedPublicOptions.allowInsecurePrivateNetworkHttp).toBe(false);
 
     // Direct request to non-matching host MUST NOT carry GitLab credentials.
     secondServerHeaders = {};
@@ -269,20 +308,36 @@ describe("GitLab host-scoped skill authentication (GH #250)", () => {
     expect(secondServerHeaders["private-token"]).toBeUndefined();
     expect(secondServerHeaders.authorization).toBeUndefined();
 
+    // 401/403 from configured self-hosted GitLab MUST classify as gitlab-authentication even when NO token is set yet.
     await expect(
       fetchRemoteBytes(`${first.baseUrl}/unauth`, 0, {
-        gitlabAuth: tokenOnlyAuth,
+        gitlabAuth: null,
+        gitlabHost: first.host,
         allowPrivateNetwork: true,
         allowInsecurePrivateNetworkHttp: true,
       }),
-    ).rejects.toThrow(/GitLab HTTP 401/);
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof Error &&
+        /GitLab HTTP 401/.test(error.message) &&
+        getSkillPackageReadErrorCode(error) === "gitlab-authentication",
+    );
     await expect(
       fetchRemoteBytes(`${first.baseUrl}/forbidden`, 0, {
         gitlabAuth: customUserAuth,
+        gitlabHost: first.host,
         allowPrivateNetwork: true,
         allowInsecurePrivateNetworkHttp: true,
       }),
     ).rejects.toThrow(/GitLab HTTP 403/);
+
+    // Colon in username must NEVER produce an Authorization: Basic header in Git environment.
+    const colonEnv = skillGitEnvironment(`https://${first.host}/org/repo.git`, {
+      gitlabHost: first.host,
+      gitlabUsername: "alice:evil",
+      gitlabToken: "secret-pass",
+    });
+    expect(JSON.stringify(colonEnv)).not.toContain("Authorization: Basic");
   });
 
   it("stores gitlabToken in device vault only, excludes it from portable settings, and flags gitlab_token in cross-device migration", () => {

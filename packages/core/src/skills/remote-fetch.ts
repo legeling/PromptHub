@@ -10,8 +10,10 @@ import * as https from "https";
 import * as nodeNet from "net";
 import {
   DEFAULT_GITLAB_HOST,
+  isConfiguredGitLabRepoHost,
   isGitLabCustomUsername,
   matchesGitLabTargetHost,
+  sanitizeGitLabUsernameField,
   type GitLabAuthConfig,
 } from "@prompthub/shared/utils/gitlab-auth";
 
@@ -359,9 +361,13 @@ function applyGitlabAuthHeaders(
   if (!gitlabAuth || !shouldAttachGitlabAuth(parsedUrl, gitlabAuth)) {
     return;
   }
-  if (isGitLabCustomUsername(gitlabAuth.username)) {
+  const safeUsername = sanitizeGitLabUsernameField(gitlabAuth.username);
+  if (safeUsername === null) {
+    return;
+  }
+  if (isGitLabCustomUsername(safeUsername)) {
     const basicPayload = Buffer.from(
-      `${gitlabAuth.username}:${gitlabAuth.token}`,
+      `${safeUsername}:${gitlabAuth.token}`,
       "utf8",
     ).toString("base64");
     headers.Authorization = `Basic ${basicPayload}`;
@@ -371,44 +377,84 @@ function applyGitlabAuthHeaders(
 }
 
 /**
- * 在遇到 HTTP 3xx 重定向时决定是否保留 GitLab 认证配置：
- * 仅当重定向目标与当前请求保持完全相同的 origin（协议+主机+端口）且仍命中 GitLab 作用域时保留，
- * 任何跨主机、跨端口或协议降级重定向均立即剥离凭据。
+ * 为 HTTP 3xx 重定向的下一跳按逐跳边界重算认证与网络权限：
+ * - 任何跨 origin（协议/主机/端口变更）重定向立即剥离 GitLab 认证、收回首跳赋予的内网与不安全 HTTP 特权，
+ *   防止自托管内网 GitLab 重定向至其他内网端口或明文服务导致 SSRF 扩大；
+ * - GitHub 令牌仅在下一跳仍属官方受信任 GitHub 主机时保留。
  *
  * @param currentUrl - 当前请求 URL
  * @param nextUrlString - 重定向目标 URL 字符串
- * @param gitlabAuth - 当前携带的 GitLab 认证配置
- * @returns 下一跳允许使用的 GitLab 认证配置或 `undefined`
+ * @param options - 当前抓取选项
+ * @returns 下一跳受限抓取选项
  * @throws {never} 本函数不主动抛出异常
  */
-function resolveRedirectGitlabAuth(
+export function resolveRedirectFetchOptions(
   currentUrl: URL,
   nextUrlString: string,
-  gitlabAuth: GitLabAuthConfig | null | undefined,
-): GitLabAuthConfig | undefined {
-  if (!gitlabAuth) {
-    return undefined;
-  }
+  options: FetchRemoteTextOptions,
+): FetchRemoteTextOptions {
+  let nextUrl: URL | null = null;
   try {
-    const nextUrl = new URL(nextUrlString);
-    if (nextUrl.origin.toLowerCase() !== currentUrl.origin.toLowerCase()) {
-      return undefined;
-    }
-    if (!shouldAttachGitlabAuth(nextUrl, gitlabAuth)) {
-      return undefined;
-    }
-    return gitlabAuth;
+    nextUrl = new URL(nextUrlString);
   } catch {
-    return undefined;
+    nextUrl = null;
   }
+
+  let nextGithubToken: string | null | undefined;
+  if (nextUrl && shouldAttachGithubAuth(nextUrl.hostname)) {
+    nextGithubToken = options.githubToken;
+  }
+
+  const isSameOrigin =
+    nextUrl !== null &&
+    nextUrl.origin.toLowerCase() === currentUrl.origin.toLowerCase();
+
+  let nextGitlabAuth: GitLabAuthConfig | undefined;
+  if (
+    isSameOrigin &&
+    nextUrl &&
+    options.gitlabAuth &&
+    shouldAttachGitlabAuth(nextUrl, options.gitlabAuth)
+  ) {
+    nextGitlabAuth = options.gitlabAuth;
+  }
+
+  let nextGitlabHost: string | undefined;
+  if (
+    isSameOrigin &&
+    nextUrl &&
+    options.gitlabHost &&
+    isConfiguredGitLabRepoHost(nextUrl.host, options.gitlabHost)
+  ) {
+    nextGitlabHost = options.gitlabHost;
+  }
+
+  let nextAllowPrivateNetwork = false;
+  let nextAllowInsecurePrivateNetworkHttp = false;
+  if (isSameOrigin) {
+    nextAllowPrivateNetwork = options.allowPrivateNetwork === true;
+    nextAllowInsecurePrivateNetworkHttp =
+      options.allowInsecurePrivateNetworkHttp === true;
+  }
+
+  return {
+    ...options,
+    githubToken: nextGithubToken,
+    gitlabAuth: nextGitlabAuth,
+    gitlabHost: nextGitlabHost,
+    allowPrivateNetwork: nextAllowPrivateNetwork,
+    allowInsecurePrivateNetworkHttp: nextAllowInsecurePrivateNetworkHttp,
+  };
 }
 
 /**
- * 格式化非 200 HTTP 响应的错误前缀，保留 GitHub / GitLab 来源标识以便精准归类 401/403 认证错误。
+ * 格式化非 200 HTTP 响应的错误前缀，保留 GitHub / GitLab 来源标识以便精准归类 401/403 认证错误；
+ * 即便用户尚未填写 `gitlabToken`，只要命中 `gitlab.com` 或已配置自托管 `gitlabHost` 亦归类为 GitLab HTTP 错误。
  *
  * @param parsedUrl - 目标请求 URL
  * @param statusCode - HTTP 状态码
  * @param gitlabAuth - 可选 GitLab 认证配置
+ * @param gitlabHost - 可选已配置自托管 GitLab 主机（含未填令牌场景）
  * @returns 规范化的 HTTP 错误消息
  * @throws {never} 本函数不主动抛出异常
  */
@@ -416,13 +462,14 @@ function formatRemoteHttpStatusError(
   parsedUrl: URL,
   statusCode: number,
   gitlabAuth: GitLabAuthConfig | null | undefined,
+  gitlabHost?: string | null,
 ): string {
   if (shouldAttachGithubAuth(parsedUrl.hostname)) {
     return `GitHub HTTP ${statusCode} fetching remote content`;
   }
   if (
     shouldAttachGitlabAuth(parsedUrl, gitlabAuth) ||
-    parsedUrl.hostname.toLowerCase() === DEFAULT_GITLAB_HOST
+    isConfiguredGitLabRepoHost(parsedUrl.host, gitlabHost)
   ) {
     return `GitLab HTTP ${statusCode} fetching remote content`;
   }
@@ -449,6 +496,11 @@ export interface FetchRemoteTextOptions {
    * gitlab.com over HTTPS). Any cross-origin redirect immediately drops it.
    */
   gitlabAuth?: GitLabAuthConfig | null;
+  /**
+   * Optional configured self-hosted GitLab host[:port] (even when no token is
+   * set yet) so HTTP 401/403 responses classify cleanly as gitlab-authentication.
+   */
+  gitlabHost?: string | null;
   /**
    * Default remote fetches block private network addresses to prevent SSRF.
    * User-selected Git/Gitea repositories may opt in because private/self-hosted
@@ -537,27 +589,12 @@ export async function fetchRemoteText(
         ) {
           response.resume();
           const nextUrl = new URL(location, parsedUrl).toString();
-          // Forward the token only if the redirect target is still a
-          // trusted GitHub host; otherwise drop it to avoid leakage.
-          let nextGithubToken: string | null | undefined = options.githubToken;
-          try {
-            const nextHostname = new URL(nextUrl).hostname;
-            if (!shouldAttachGithubAuth(nextHostname)) {
-              nextGithubToken = undefined;
-            }
-          } catch {
-            nextGithubToken = undefined;
-          }
-          const nextGitlabAuth = resolveRedirectGitlabAuth(
+          const nextOptions = resolveRedirectFetchOptions(
             parsedUrl,
             nextUrl,
-            options.gitlabAuth,
+            options,
           );
-          void fetchRemoteText(nextUrl, redirectCount + 1, {
-            ...options,
-            githubToken: nextGithubToken,
-            gitlabAuth: nextGitlabAuth,
-          })
+          void fetchRemoteText(nextUrl, redirectCount + 1, nextOptions)
             .then(resolve)
             .catch(reject);
           return;
@@ -583,6 +620,7 @@ export async function fetchRemoteText(
                 parsedUrl,
                 statusCode,
                 options.gitlabAuth,
+                options.gitlabHost,
               ),
             ),
           );
@@ -710,25 +748,12 @@ export async function fetchRemoteBytes(
         ) {
           response.resume();
           const nextUrl = new URL(location, parsedUrl).toString();
-          let nextGithubToken: string | null | undefined = options.githubToken;
-          try {
-            const nextHostname = new URL(nextUrl).hostname;
-            if (!shouldAttachGithubAuth(nextHostname)) {
-              nextGithubToken = undefined;
-            }
-          } catch {
-            nextGithubToken = undefined;
-          }
-          const nextGitlabAuth = resolveRedirectGitlabAuth(
+          const nextOptions = resolveRedirectFetchOptions(
             parsedUrl,
             nextUrl,
-            options.gitlabAuth,
+            options,
           );
-          void fetchRemoteBytes(nextUrl, redirectCount + 1, {
-            ...options,
-            githubToken: nextGithubToken,
-            gitlabAuth: nextGitlabAuth,
-          })
+          void fetchRemoteBytes(nextUrl, redirectCount + 1, nextOptions)
             .then(resolve)
             .catch(reject);
           return;
@@ -754,6 +779,7 @@ export async function fetchRemoteBytes(
                 parsedUrl,
                 statusCode,
                 options.gitlabAuth,
+                options.gitlabHost,
               ),
             ),
           );

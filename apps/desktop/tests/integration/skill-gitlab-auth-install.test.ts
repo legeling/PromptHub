@@ -340,3 +340,46 @@ it("falls back to authenticated GitLab HTTPS archive on gitlab.com and custom gi
   const githubCallOptions = fetchSpy.mock.calls.at(-1)?.[2];
   expect(githubCallOptions).toBeUndefined();
 });
+
+it("installs a direct HTTPS SKILL.md URL via SkillInstaller.installFromSource without losing this binding", async () => {
+  const token = "glpat-direct-skill-md-secret-321";
+  const rawSkillUrl = "https://gitlab.com/org/team/repo/-/raw/main/SKILL.md";
+
+  const database = initDatabase();
+  new CoreSettingsStore({
+    database,
+    rootPath: runtime.profile,
+  }).patchSettings({
+    gitlabToken: token,
+  });
+  await runtime.reopen();
+
+  const remoteModule = await import("../../src/main/services/skill-installer-remote");
+  const fetchTextSpy = vi
+    .spyOn(remoteModule, "fetchRemoteText")
+    .mockResolvedValueOnce(SKILL_CONTENT);
+
+  const { SkillDB } = await import("../../src/main/database/skill");
+  const skillDb = new SkillDB(initDatabase());
+  const installedId = await SkillInstaller.installFromSource(
+    rawSkillUrl,
+    skillDb,
+  );
+  expect(fetchTextSpy).toHaveBeenCalledWith(
+    rawSkillUrl,
+    0,
+    expect.objectContaining({
+      gitlabAuth: {
+        host: "gitlab.com",
+        username: "oauth2",
+        token,
+        isCustomHost: false,
+      },
+    }),
+  );
+  const allSkills = await skillApi.getAll();
+  expect(allSkills).toHaveLength(1);
+  expect(allSkills[0]?.id).toBe(installedId);
+  expect(allSkills[0]?.name).toBe("gitlab-writer");
+  expect(allSkills[0]?.source_url).toBe(rawSkillUrl);
+});

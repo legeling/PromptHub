@@ -11,6 +11,7 @@ import {
   resolveEffectiveGitLabHost,
   resolveGitLabAuthConfig,
   sanitizeGitLabCredentialField,
+  sanitizeGitLabUsernameField,
 } from "@prompthub/shared/utils/gitlab-auth";
 import { getSkillPackageReadErrorCode } from "@prompthub/shared/utils/skill-package-read-error";
 
@@ -32,12 +33,63 @@ test("normalizes self-hosted GitLab host and origin values while rejecting unsaf
   assert.equal(normalizeGitLabHost("gitlab.company.com\nInjected: 1"), "");
   assert.equal(normalizeGitLabHost("gitlab company.com"), "");
   assert.equal(resolveEffectiveGitLabHost(""), DEFAULT_GITLAB_HOST);
+  // Explicit non-empty invalid gitlabHost must fail closed (never fall back to gitlab.com).
+  assert.equal(
+    resolveEffectiveGitLabHost("https://gitlab.company.com/group/repo"),
+    "",
+  );
+  assert.equal(
+    resolveEffectiveGitLabHost("user:pass@gitlab.company.com"),
+    "",
+  );
+  assert.equal(
+    matchesGitLabTargetHost(
+      "https://gitlab.com/org/repo",
+      "https://gitlab.company.com/group/repo",
+    ),
+    false,
+  );
 });
 
 test("resolves GitLab auth defaults and enforces strict host[:port] scoping", () => {
   assert.equal(resolveGitLabAuthConfig({}), null);
   assert.equal(
     resolveGitLabAuthConfig({ gitlabToken: "glpat-\nbad" }),
+    null,
+  );
+  // Invalid non-empty gitlabHost must NEVER silently rebind an enterprise token to gitlab.com.
+  assert.equal(
+    resolveGitLabAuthConfig({
+      gitlabHost: "https://gitlab.corp.internal/group/repo",
+      gitlabToken: "glpat-enterprise-secret",
+    }),
+    null,
+  );
+  assert.equal(
+    resolveGitLabAuthConfig({
+      gitlabHost: "user@gitlab.corp.internal",
+      gitlabToken: "glpat-enterprise-secret",
+    }),
+    null,
+  );
+  assert.equal(
+    resolveGitLabAuthConfig({
+      gitlabHost: "ftp://gitlab.corp.internal",
+      gitlabToken: "glpat-enterprise-secret",
+    }),
+    null,
+  );
+  // RFC 7617 forbids ':' in Basic Auth usernames.
+  assert.equal(sanitizeGitLabUsernameField("alice:evil"), null);
+  assert.equal(sanitizeGitLabUsernameField("alice\nbad"), null);
+  assert.equal(sanitizeGitLabUsernameField("  alice  "), "alice");
+  assert.equal(sanitizeGitLabUsernameField(""), "");
+  assert.equal(
+    resolveGitLabAuthConfig({
+      gitlabHost: "gitlab.corp.internal",
+      gitlabUsername: "alice:evil",
+      gitlabToken: "glpat-enterprise-secret",
+    }),
     null,
   );
   assert.equal(sanitizeGitLabCredentialField("  alice  "), "alice");

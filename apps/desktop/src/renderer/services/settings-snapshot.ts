@@ -37,6 +37,24 @@ export const SENSITIVE_SETTINGS_FIELDS = [
   "networkProxy",
 ] as const;
 
+/**
+ * 与 Core `FLAT_SECRET_FIELDS` 对齐的平面敏感凭据字段列表；
+ * 规范设置快照导出无论调用方是否显式传入 `excludeFields`，均无条件剥离此类明文凭据。
+ */
+const CANONICAL_FLAT_SECRET_FIELDS = [
+  "webdavUsername",
+  "webdavPassword",
+  "webdavEncryptionPassword",
+  "selfHostedSyncUsername",
+  "selfHostedSyncPassword",
+  "s3AccessKeyId",
+  "s3SecretAccessKey",
+  "s3EncryptionPassword",
+  "aiApiKey",
+  "githubToken",
+  "gitlabToken",
+] as const;
+
 function readStoredSettings():
   | {
       key: string;
@@ -137,12 +155,26 @@ export async function getCanonicalSettingsStateSnapshot(options?: {
   updatedAt?: string;
 }): Promise<SettingsStateSnapshot | undefined> {
   const canonicalApi = window.api?.settings?.rendererPersistence;
-  if (!canonicalApi) return getSettingsStateSnapshot(options);
+  if (!canonicalApi) {
+    const mergedExcludeFields = [
+      ...CANONICAL_FLAT_SECRET_FIELDS,
+      ...(options?.excludeFields || []),
+    ];
+    return getSettingsStateSnapshot({
+      ...options,
+      excludeFields: mergedExcludeFields,
+    });
+  }
   const canonical = await canonicalApi.get();
   if (!canonical?.settings) return undefined;
   const filteredState = { ...canonical.settings };
   delete filteredState.generationTransferApprovals;
-  for (const field of options?.excludeFields || []) delete filteredState[field];
+  for (const secretField of CANONICAL_FLAT_SECRET_FIELDS) {
+    delete filteredState[secretField];
+  }
+  for (const field of options?.excludeFields || []) {
+    delete filteredState[field];
+  }
   return {
     state: filteredState,
     settingsUpdatedAt:

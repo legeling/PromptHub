@@ -9,7 +9,9 @@ import {
 } from "@prompthub/shared/utils/network-proxy";
 import {
   matchesGitLabTargetHost,
+  normalizeGitLabHost,
   resolveGitLabAuthConfig,
+  sanitizeGitLabUsernameField,
 } from "@prompthub/shared/utils/gitlab-auth";
 import { getDatabase } from "../database";
 import { getUserDataPath } from "../runtime-paths";
@@ -63,11 +65,16 @@ export function skillFetchOptions(
     githubToken = settings.githubToken;
   }
   const gitlabAuth = resolveGitLabAuthConfig(settings);
-  return {
+  const configuredGitlabHost = normalizeGitLabHost(settings.gitlabHost);
+  const options: FetchRemoteBytesOptions = {
     githubToken,
     gitlabAuth,
     requestAgent: (url) => requestAgent(url, settings.networkProxy),
   };
+  if (configuredGitlabHost.length > 0) {
+    options.gitlabHost = configuredGitlabHost;
+  }
+  return options;
 }
 
 /**
@@ -111,14 +118,20 @@ export function skillGitEnvironment(
     ]);
   }
   const gitlabAuth = resolveGitLabAuthConfig(settings);
+  let safeGitlabUsername: string | null = null;
+  if (gitlabAuth) {
+    safeGitlabUsername = sanitizeGitLabUsernameField(gitlabAuth.username);
+  }
   if (
     gitlabAuth &&
+    safeGitlabUsername !== null &&
+    safeGitlabUsername.length > 0 &&
     matchesGitLabTargetHost(url, gitlabAuth.host) &&
     (url.protocol === "https:" ||
       (gitlabAuth.isCustomHost && url.protocol === "http:"))
   ) {
     const basicPayload = Buffer.from(
-      `${gitlabAuth.username}:${gitlabAuth.token}`,
+      `${safeGitlabUsername}:${gitlabAuth.token}`,
       "utf8",
     ).toString("base64");
     config.push([

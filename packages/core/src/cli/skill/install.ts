@@ -4,10 +4,17 @@ import { cleanupSkillAcquisitionDirectory } from "../../skills/acquisition-clean
 import { isExternalSkillRepoPath } from "../../skill-local-repo-ownership";
 import { parseGitRepo } from "@prompthub/shared/utils/git-repo";
 import {
+  DEFAULT_GITLAB_HOST,
   isConfiguredGitLabRepoHost,
   normalizeGitLabHost,
 } from "@prompthub/shared/utils/gitlab-auth";
-import { fetchRemoteBytes, fetchRemoteText } from "../../skills/remote-fetch";
+import {
+  fetchRemoteBytes,
+  fetchRemoteText,
+  isPrivateAddress,
+  resolvePublicAddress,
+  type FetchRemoteTextOptions,
+} from "../../skills/remote-fetch";
 import {
   readSkillNetworkSettings,
   skillFetchOptions,
@@ -47,21 +54,108 @@ import {
 
 export type FetchLike = typeof fetch;
 
+/**
+ * 判断目标 URL 是否精确命中用户显式配置的非默认自托管 GitLab 实例。
+ *
+ * @param targetUrl - 已解析的目标 URL
+ * @param configuredGitlabHost - 规范化后的自托管 `gitlabHost`
+ * @returns 命中自定义自托管 GitLab 主机时返回 `true`
+ * @throws {never} 本函数不主动抛出异常
+ */
+function isConfiguredCustomGitLabUrl(
+  targetUrl: URL,
+  configuredGitlabHost: string,
+): boolean {
+  if (
+    configuredGitlabHost.length === 0 ||
+    configuredGitlabHost === DEFAULT_GITLAB_HOST
+  ) {
+    return false;
+  }
+  return targetUrl.host.toLowerCase() === configuredGitlabHost;
+}
+
+/**
+ * 为 CLI 远程拉取构造有界网络选项：仅当目标精确命中用户显式配置的自托管 `gitlabHost` 时，
+ * 沿用与 Desktop 一致的私有网络/内网 HTTP 放行策略。
+ *
+ * @param targetUrl - 目标 URL
+ * @param settings - 当前持久化设置记录
+ * @returns 远程抓取选项
+ * @throws {never} 本函数不主动抛出异常
+ */
+function buildCliScopedFetchOptions(
+  targetUrl: URL,
+  settings: Record<string, unknown>,
+): FetchRemoteTextOptions {
+  const fetchOptions = skillFetchOptions(settings);
+  const configuredGitlabHost = normalizeGitLabHost(settings.gitlabHost);
+  if (isConfiguredCustomGitLabUrl(targetUrl, configuredGitlabHost)) {
+    fetchOptions.allowPrivateNetwork = true;
+    if (targetUrl.protocol === "http:") {
+      fetchOptions.allowInsecurePrivateNetworkHttp = true;
+    }
+  }
+  return fetchOptions;
+}
+
+/**
+ * 校验 CLI Git 克隆目标 URL：允许 HTTPS、SSH，以及精确命中已配置自托管 `gitlabHost` 且解析到内网地址的 HTTP。
+ *
+ * @param normalizedUrl - 规范化后的克隆 URL
+ * @param configuredGitlabHost - 规范化后的自托管 `gitlabHost`
+ * @returns 校验通过时正常返回
+ * @throws {Error} 协议或主机超出允许边界时抛出错误
+ */
+async function validateCliGitCloneUrl(
+  normalizedUrl: string,
+  configuredGitlabHost: string,
+): Promise<void> {
+  const parsedRepo = parseGitRepo(normalizedUrl);
+  if (parsedRepo?.protocol === "ssh") {
+    return;
+  }
+  const parsedUrl = new URL(normalizedUrl);
+  if (parsedUrl.protocol === "https:") {
+    return;
+  }
+  if (
+    parsedUrl.protocol === "http:" &&
+    isConfiguredCustomGitLabUrl(parsedUrl, configuredGitlabHost)
+  ) {
+    const resolvedAddress = await resolvePublicAddress(parsedUrl.hostname, {
+      allowPrivateNetwork: true,
+    });
+    if (isPrivateAddress(resolvedAddress.address)) {
+      return;
+    }
+  }
+  throw new Error(
+    "Only HTTPS, configured private-network GitLab HTTP, or git@<host> SSH clone URLs are allowed",
+  );
+}
+
 export async function fetchRemoteContent(
   sourceUrl: string,
   fetchImpl?: FetchLike,
 ): Promise<string> {
   const parsedUrl = new URL(sourceUrl);
-  if (parsedUrl.protocol !== "https:") {
+  const settings = readSkillNetworkSettings();
+  const configuredGitlabHost = normalizeGitLabHost(settings.gitlabHost);
+  const allowCustomGitlabHttp =
+    parsedUrl.protocol === "http:" &&
+    isConfiguredCustomGitLabUrl(parsedUrl, configuredGitlabHost);
+  if (parsedUrl.protocol !== "https:" && !allowCustomGitlabHttp) {
     throw new Error("Only HTTPS skill URLs are supported");
   }
 
-  if (!fetchImpl)
+  if (!fetchImpl) {
     return fetchRemoteText(
       sourceUrl,
       0,
-      skillFetchOptions(readSkillNetworkSettings()),
+      buildCliScopedFetchOptions(parsedUrl, settings),
     );
+  }
   const response = await fetchImpl(sourceUrl);
   if (!response.ok) {
     throw new Error(
@@ -79,6 +173,7 @@ export async function gitClone(
   directory?: string,
 ): Promise<void> {
   const settings = readSkillNetworkSettings();
+  const configuredGitlabHost = normalizeGitLabHost(settings.gitlabHost);
   const parsedRepo = parseGitRepo(url);
   let isGitLabTarget = false;
   if (parsedRepo) {
@@ -92,7 +187,8 @@ export async function gitClone(
     destination,
     branch,
     directory,
-    undefined,
+    (normalizedUrl) =>
+      validateCliGitCloneUrl(normalizedUrl, configuredGitlabHost),
     skillGitEnvironment(url, settings),
     { isGitLabTarget },
   );
@@ -102,15 +198,20 @@ async function fetchConfiguredArchive(source: string): Promise<Uint8Array> {
   const settings = readSkillNetworkSettings();
   const url = new URL(source);
   // GitHub's authenticated archive endpoint redirects without forwarding the PAT.
-  const archive =
-    url.hostname === "codeload.github.com"
-      ? url.pathname.match(/^\/([^/]+)\/([^/]+)\/zip\/(.+)$/)
-      : null;
-  const target =
-    archive && settings.githubToken
-      ? `https://api.github.com/repos/${archive[1]}/${archive[2]}/zipball/${archive[3]}`
-      : source;
-  return fetchRemoteBytes(target, 0, skillFetchOptions(settings));
+  let archive: RegExpMatchArray | null = null;
+  if (url.hostname === "codeload.github.com") {
+    archive = url.pathname.match(/^\/([^/]+)\/([^/]+)\/zip\/(.+)$/);
+  }
+  let target = source;
+  if (archive && settings.githubToken) {
+    target = `https://api.github.com/repos/${archive[1]}/${archive[2]}/zipball/${archive[3]}`;
+  }
+  const targetUrl = new URL(target);
+  return fetchRemoteBytes(
+    target,
+    0,
+    buildCliScopedFetchOptions(targetUrl, settings),
+  );
 }
 
 export async function readManifest(skillDir: string): Promise<SkillManifest> {
@@ -364,6 +465,15 @@ export async function withSelectedGitSkill<T>(
     } catch {
       configuredGitlabHost = "";
     }
+    const isCustomHttpGitLab =
+      configuredGitlabHost.length > 0 &&
+      configuredGitlabHost !== DEFAULT_GITLAB_HOST &&
+      repo.protocol === "http" &&
+      repo.host.toLowerCase() === configuredGitlabHost;
+    let gitlabHostOption: string | undefined;
+    if (configuredGitlabHost.length > 0) {
+      gitlabHostOption = configuredGitlabHost;
+    }
     const checkoutDir = await materializeRemoteGitRepository(
       repo,
       source.branch,
@@ -371,7 +481,10 @@ export async function withSelectedGitSkill<T>(
       fetchArchive,
       source.directory,
       gitCloneImpl,
-      { gitlabHost: configuredGitlabHost || undefined },
+      {
+        gitlabHost: gitlabHostOption,
+        allowInsecureHttpArchive: isCustomHttpGitLab,
+      },
     );
     const skillDir = source.directory
       ? await resolveSelectedSkillDirectory(checkoutDir, source.directory)

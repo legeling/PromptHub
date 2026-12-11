@@ -7,6 +7,49 @@ export const DEFAULT_GITLAB_USERNAME = "oauth2";
 const CONTROL_CHAR_PATTERN = /[\r\n\x00-\x1f\x7f]/;
 const WHITESPACE_PATTERN = /\s/;
 const HTTP_SCHEME_PREFIX_PATTERN = /^https?:\/\//i;
+const BASIC_AUTH_COLON = ":";
+
+/**
+ * 判断原始 `gitlabHost` 输入是否为空（`undefined`、`null` 或仅含空白字符串）。
+ *
+ * @param rawHost - 原始 `gitlabHost` 字段值
+ * @returns 未显式配置时返回 `true`
+ * @throws {never} 本函数不主动抛出异常
+ */
+function isEmptyGitLabHostInput(rawHost: unknown): boolean {
+  if (rawHost === undefined || rawHost === null) {
+    return true;
+  }
+  return typeof rawHost === "string" && rawHost.trim().length === 0;
+}
+
+/**
+ * 校验并清理 HTTP Basic Auth 用户名字段：按 RFC 7617 拒绝冒号 `:` 与控制字符，
+ * 避免 Base64 编码后破坏 `username:password` 边界。
+ *
+ * @param value - 原始用户名输入
+ * @returns 空/未填写返回 `""`，合法返回清理后用户名，非法返回 `null`
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function sanitizeGitLabUsernameField(value: unknown): string | null {
+  if (value === undefined || value === null) {
+    return "";
+  }
+  if (typeof value !== "string") {
+    return null;
+  }
+  if (CONTROL_CHAR_PATTERN.test(value)) {
+    return null;
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0) {
+    return "";
+  }
+  if (trimmed.includes(BASIC_AUTH_COLON)) {
+    return null;
+  }
+  return trimmed;
+}
 
 /** 规范化后的 GitLab 认证配置（仅当 token 非空时构造）。 */
 export interface GitLabAuthConfig {
@@ -101,22 +144,24 @@ export function normalizeGitLabHost(rawHost: unknown): string {
 }
 
 /**
- * 解析当前生效的 GitLab 主机（含显式非默认端口）；未配置自托管主机时回退 `gitlab.com`。
+ * 解析当前生效的 GitLab 主机（含显式非默认端口）：
+ * - 未配置（空值/空白）时回退 `gitlab.com`；
+ * - 已显式填写非空但格式非法的值时返回空字符串，严禁静默回退到 `gitlab.com`。
  *
  * @param rawHost - 用户配置的 `gitlabHost`
- * @returns 规范化后的有效 `host[:port]`
+ * @returns 规范化后的有效 `host[:port]`；显式配置但非法时返回空字符串
  * @throws {never} 本函数不主动抛出异常
  */
 export function resolveEffectiveGitLabHost(rawHost: unknown): string {
-  const normalized = normalizeGitLabHost(rawHost);
-  if (normalized.length > 0) {
-    return normalized;
+  if (isEmptyGitLabHostInput(rawHost)) {
+    return DEFAULT_GITLAB_HOST;
   }
-  return DEFAULT_GITLAB_HOST;
+  return normalizeGitLabHost(rawHost);
 }
 
 /**
- * 从设置对象中解析完整的 GitLab 认证配置；未配置有效 `gitlabToken` 时返回 `null`。
+ * 从设置对象中解析完整的 GitLab 认证配置；未配置有效 `gitlabToken`、显式 `gitlabHost` 非法
+ * 或 `gitlabUsername` 含冒号/控制字符时严格 fail-closed 返回 `null`，绝不将自托管令牌错绑到 `gitlab.com`。
  *
  * @param input - 设置记录或局部认证输入
  * @returns 规范化后的 `GitLabAuthConfig` 或 `null`
@@ -133,15 +178,22 @@ export function resolveGitLabAuthConfig(
     return null;
   }
 
-  const normalizedCustomHost = normalizeGitLabHost(input.gitlabHost);
   let host = DEFAULT_GITLAB_HOST;
   let isCustomHost = false;
-  if (normalizedCustomHost.length > 0) {
+  if (!isEmptyGitLabHostInput(input.gitlabHost)) {
+    const normalizedCustomHost = normalizeGitLabHost(input.gitlabHost);
+    if (normalizedCustomHost.length === 0) {
+      return null;
+    }
     host = normalizedCustomHost;
     isCustomHost = normalizedCustomHost !== DEFAULT_GITLAB_HOST;
   }
 
-  let username = sanitizeGitLabCredentialField(input.gitlabUsername);
+  const sanitizedUsername = sanitizeGitLabUsernameField(input.gitlabUsername);
+  if (sanitizedUsername === null) {
+    return null;
+  }
+  let username = sanitizedUsername;
   if (username.length === 0) {
     username = DEFAULT_GITLAB_USERNAME;
   }
@@ -210,6 +262,9 @@ export function matchesGitLabTargetHost(
     return false;
   }
   const expectedHost = resolveEffectiveGitLabHost(configuredHost);
+  if (expectedHost.length === 0) {
+    return false;
+  }
   return targetHost === expectedHost;
 }
 

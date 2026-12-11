@@ -356,4 +356,78 @@ describe("portable snapshot archive", () => {
     ).rejects.toThrow("complete durable export");
     expect(fs.existsSync(destination)).toBe(false);
   });
+
+  it("strips gitlabToken, githubToken, all flat secrets, and device-only fields from config/app.json in settings-only ZIP exports", async () => {
+    const root = fs.mkdtempSync(
+      path.join(os.tmpdir(), "prompthub-portable-settings-only-"),
+    );
+    roots.push(root);
+    const cache = path.join(root, "cache");
+    const destination = path.join(root, "settings-only.zip");
+    const leakedGitlabToken = "glpat-zip-export-secret-never-leak";
+    const leakedGithubToken = "fixture-github-token-never-leak";
+    const leakedWebdavPass = "webdav-secret-never-leak";
+    const leakedAiKey = "sk-ai-secret-never-leak";
+    const leakedProviderKey = "sk-provider-secret-never-leak";
+
+    await createPortableSnapshotZip({
+      destinationPath: destination,
+      sourcePaths: {
+        rootPath: root,
+        cachePath: cache,
+        promptsPath: path.join(root, "missing-prompts"),
+        versionsPath: path.join(root, "missing-versions"),
+        skillsPath: path.join(root, "missing-skills"),
+        rulesPath: path.join(root, "missing-rules"),
+        pluginsPath: path.join(root, "missing-plugins"),
+        imagesPath: path.join(root, "missing-images"),
+        videosPath: path.join(root, "missing-videos"),
+      },
+      scope: {
+        prompts: false,
+        versions: false,
+        images: false,
+        skills: false,
+        config: false,
+        settingsJson: JSON.stringify({
+          state: {
+            theme: "dark",
+            language: "zh",
+            gitlabHost: "gitlab.corp.internal:8443",
+            gitlabUsername: "alice",
+            gitlabToken: leakedGitlabToken,
+            githubToken: leakedGithubToken,
+            webdavPassword: leakedWebdavPass,
+            aiApiKey: leakedAiKey,
+            aiProviders: [
+              { id: "p1", name: "OpenAI", apiKey: leakedProviderKey },
+            ],
+            networkProxy: { mode: "manual", url: "http://127.0.0.1:7890" },
+          },
+          settingsUpdatedAt: "2026-12-11T00:00:00.000Z",
+        }),
+      },
+    });
+
+    const files = unzipSync(fs.readFileSync(destination));
+    expect(Object.keys(files)).toContain("config/app.json");
+    for (const contentBytes of Object.values(files)) {
+      const text = Buffer.from(contentBytes).toString("utf8");
+      expect(text).not.toContain(leakedGitlabToken);
+      expect(text).not.toContain(leakedGithubToken);
+      expect(text).not.toContain(leakedWebdavPass);
+      expect(text).not.toContain(leakedAiKey);
+      expect(text).not.toContain(leakedProviderKey);
+    }
+    const appJson = JSON.parse(
+      Buffer.from(files["config/app.json"]).toString("utf8"),
+    ) as { state: Record<string, unknown> };
+    expect(appJson.state.theme).toBe("dark");
+    expect(appJson.state.language).toBe("zh");
+    expect(appJson.state.gitlabHost).toBeUndefined();
+    expect(appJson.state.gitlabUsername).toBeUndefined();
+    expect(appJson.state.gitlabToken).toBeUndefined();
+    expect(appJson.state.githubToken).toBeUndefined();
+    expect(appJson.state.networkProxy).toBeUndefined();
+  });
 });

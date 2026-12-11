@@ -25,10 +25,7 @@ import type {
   Skill,
 } from "@prompthub/shared/types";
 import { isGitHubHost, parseGitRepo } from "@prompthub/shared/utils/git-repo";
-import {
-  isConfiguredGitLabRepoHost,
-  type GitLabAuthConfig,
-} from "@prompthub/shared/utils/gitlab-auth";
+import { isConfiguredGitLabRepoHost } from "@prompthub/shared/utils/gitlab-auth";
 import { buildSkillSourceId } from "@prompthub/shared/utils/skill-identity";
 import {
   computeSkillPackageFingerprintV1Sync,
@@ -45,12 +42,11 @@ import { getOperationsDir } from "../runtime-paths";
 import { validateMaterializedSkillPackage } from "./skill-package-validation";
 import { initDatabase } from "@/main/database";
 import { SkillDB } from "@/main/database/skill";
+import { readGitlabHostSetting } from "@/main/settings/settings-readers";
 import {
-  readGithubTokenSetting,
-  readGitlabAuthSetting,
-  readGitlabHostSetting,
-} from "@/main/settings/settings-readers";
-import { fetchSkillPackageBytes } from "./skill-package-download";
+  buildDesktopRemoteFetchOptions,
+  fetchSkillPackageBytes,
+} from "./skill-package-download";
 import { sanitizeImportedSkillDraft } from "./skill-import-sanitize";
 import { parseSkillMd } from "./skill-validator";
 export { SkillSafetyReviewRequiredError } from "./skill-update-safety";
@@ -121,83 +117,6 @@ function encodePathSegments(value: string): string {
     .split("/")
     .map((segment) => encodeURIComponent(segment))
     .join("/");
-}
-
-interface InstalledSkillRemoteSourceRow {
-  source_url: string | null;
-  content_url: string | null;
-}
-
-function parseHttpUrl(value: string | null | undefined): URL | null {
-  if (!value?.trim()) {
-    return null;
-  }
-
-  try {
-    const parsed = new URL(value.trim());
-    return ["http:", "https:"].includes(parsed.protocol) ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
-function normalizeUrlPath(pathname: string): string {
-  return pathname.replace(/\/+$/g, "");
-}
-
-function isUrlWithinSourceScope(target: URL, source: URL): boolean {
-  if (target.origin !== source.origin) {
-    return false;
-  }
-
-  const targetPath = normalizeUrlPath(target.pathname);
-  const sourcePath = normalizeUrlPath(source.pathname);
-  return targetPath === sourcePath || targetPath.startsWith(`${sourcePath}/`);
-}
-
-function isTrustedInstalledSkillRemoteUrl(
-  targetUrl: string,
-  rows: InstalledSkillRemoteSourceRow[],
-): boolean {
-  const target = parseHttpUrl(targetUrl);
-  if (!target) {
-    return false;
-  }
-
-  return rows.some((row) => {
-    const contentUrl = parseHttpUrl(row.content_url);
-    if (contentUrl?.href === target.href) {
-      return true;
-    }
-
-    const sourceUrl = parseHttpUrl(row.source_url);
-    return sourceUrl ? isUrlWithinSourceScope(target, sourceUrl) : false;
-  });
-}
-
-function readInstalledSkillRemoteSources(
-  db: { prepare?: (sql: string) => { all?: () => unknown[] } } | null,
-): InstalledSkillRemoteSourceRow[] {
-  if (!db || typeof db.prepare !== "function") {
-    return [];
-  }
-
-  const statement = db.prepare(
-    `SELECT source_url, content_url
-     FROM skills
-     WHERE (source_url IS NOT NULL AND source_url != '')
-        OR (content_url IS NOT NULL AND content_url != '')`,
-  );
-  const rows = statement?.all?.();
-
-  return Array.isArray(rows)
-    ? rows.filter(
-        (row): row is InstalledSkillRemoteSourceRow =>
-          typeof row === "object" &&
-          row !== null &&
-          ("source_url" in row || "content_url" in row),
-      )
-    : [];
 }
 
 function isRemoteTreeEntry(
@@ -563,8 +482,8 @@ export class SkillInstaller {
       source,
       db,
       {
-        fetchRemoteContent: this.fetchRemoteContent,
-        importFromJson: this.importFromJson,
+        fetchRemoteContent: this.fetchRemoteContent.bind(this),
+        importFromJson: this.importFromJson.bind(this),
         installFromGithub: this.installFromGithub.bind(this),
         installFromSkillContent: this.installFromSkillContent.bind(this),
       },
@@ -1400,74 +1319,6 @@ export class SkillInstaller {
   }
 
   /**
-   * 汇总桌面端远程拉取所需的主机绑定认证与受信任内网作用域配置，并隔离凭据读取失败以免影响既有来源校验。
-   *
-   * @param url - 目标远程 URL
-   * @param baseOptions - 调用方显式传入的附加抓取选项
-   * @returns 组装完成的远程抓取选项对象
-   * @throws {never} 读取失败时降级为无认证并返回安全默认选项，不主动抛出
-   */
-  private static buildRemoteFetchOptions(
-    url: string,
-    baseOptions?: FetchRemoteTextOptions,
-  ): FetchRemoteTextOptions {
-    let githubToken: string | null = null;
-    let gitlabAuth: GitLabAuthConfig | null = null;
-    let isInstalledSkillRemoteSource = false;
-    try {
-      const db = initDatabase();
-      if (db && typeof db.prepare === "function") {
-        try {
-          isInstalledSkillRemoteSource = isTrustedInstalledSkillRemoteUrl(
-            url,
-            readInstalledSkillRemoteSources(db),
-          );
-        } catch (sourceError) {
-          console.warn(
-            "Unable to inspect installed skill remote sources, continuing with default network scope:",
-            sourceError,
-          );
-        }
-        try {
-          githubToken = readGithubTokenSetting(db);
-        } catch (tokenError) {
-          console.warn(
-            "Unable to load GitHub token setting, continuing unauthenticated:",
-            tokenError,
-          );
-        }
-        if (typeof readGitlabAuthSetting === "function") {
-          try {
-            gitlabAuth = readGitlabAuthSetting(db);
-          } catch (gitlabError) {
-            console.warn(
-              "Unable to load GitLab auth setting, continuing without GitLab auth:",
-              gitlabError,
-            );
-          }
-        }
-      }
-    } catch (initError) {
-      console.warn(
-        "Unable to load skill remote fetch settings, continuing unauthenticated:",
-        initError,
-      );
-    }
-    const fetchOptions: FetchRemoteTextOptions = {
-      ...(baseOptions ?? {}),
-      githubToken,
-    };
-    if (isInstalledSkillRemoteSource) {
-      fetchOptions.allowPrivateNetwork = true;
-      fetchOptions.allowInsecurePrivateNetworkHttp = true;
-    }
-    if (gitlabAuth) {
-      fetchOptions.gitlabAuth = gitlabAuth;
-    }
-    return fetchOptions;
-  }
-
-  /**
    * Fetch remote SKILL.md content from a URL. When the target host is a
    * GitHub or configured GitLab endpoint, the user's host-scoped credentials
    * (if any) are attached. See #108 and #250.
@@ -1477,7 +1328,7 @@ export class SkillInstaller {
     options: FetchRemoteTextOptions = {},
   ): Promise<string> {
     try {
-      const fetchOptions = this.buildRemoteFetchOptions(url, options);
+      const fetchOptions = buildDesktopRemoteFetchOptions(url, options);
       return await fetchRemoteText(url, 0, fetchOptions);
     } catch (error) {
       console.error("Failed to fetch remote content from remote URL:", error);
@@ -1487,7 +1338,7 @@ export class SkillInstaller {
 
   static async fetchRemoteContentBytes(url: string): Promise<Uint8Array> {
     try {
-      const fetchOptions = this.buildRemoteFetchOptions(url);
+      const fetchOptions = buildDesktopRemoteFetchOptions(url);
       return await fetchRemoteBytes(url, 0, fetchOptions);
     } catch (error) {
       console.error("Failed to fetch remote bytes from remote URL:", error);

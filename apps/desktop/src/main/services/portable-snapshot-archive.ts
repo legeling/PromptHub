@@ -16,6 +16,7 @@ import {
   type PortableSnapshotGeneratedFile,
   type PortableSnapshotScope,
 } from "@prompthub/core";
+import { FLAT_SECRET_FIELDS } from "@prompthub/core/renderer-persistence-policy";
 import {
   DatabaseAdapter,
   McpDB,
@@ -75,6 +76,84 @@ export function isCompleteCanonicalPortableScope(
     scope.agents &&
     scope.generations,
   );
+}
+
+const PORTABLE_SETTINGS_EXCLUDED_KEYS: ReadonlySet<string> = new Set([
+  ...FLAT_SECRET_FIELDS,
+  "gitlabHost",
+  "gitlabUsername",
+  "networkProxy",
+  "generationTransferApprovals",
+]);
+
+/**
+ * 递归剥离单个设置对象中的全部设备敏感凭据与本机专属字段，并移除内嵌 AI Provider/Model 的 `apiKey`。
+ *
+ * @param record - 待脱敏的设置对象
+ * @returns 脱敏后的浅拷贝对象
+ * @throws {never} 本函数不主动抛出异常
+ */
+function sanitizePortableSettingsObject(
+  record: Record<string, unknown>,
+): Record<string, unknown> {
+  const sanitized: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(record)) {
+    if (PORTABLE_SETTINGS_EXCLUDED_KEYS.has(key)) {
+      continue;
+    }
+    if ((key === "aiProviders" || key === "aiModels") && Array.isArray(value)) {
+      sanitized[key] = value.map((entry) => {
+        if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+          const rest = { ...(entry as Record<string, unknown>) };
+          delete rest.apiKey;
+          return rest;
+        }
+        return entry;
+      });
+      continue;
+    }
+    sanitized[key] = value;
+  }
+  return sanitized;
+}
+
+/**
+ * 在写入便携快照 ZIP `config/app.json` 前做主进程兜底脱敏：
+ * 解析 JSON 并剥离所有 `FLAT_SECRET_FIELDS`、`gitlabHost`/`gitlabUsername`/`networkProxy` 及嵌套 `apiKey`，
+ * 拒绝无法解析的非对象载荷以防绕过渲染层泄露明文凭据。
+ *
+ * @param rawSettingsJson - 渲染层传入的 `settingsJson` 文本
+ * @returns 脱敏后的 JSON 字符串，未提供时返回 `undefined`
+ * @throws {Error} 当 `rawSettingsJson` 非合法 JSON 对象时抛出错误
+ */
+function sanitizePortableSettingsJson(
+  rawSettingsJson: string | undefined,
+): string | undefined {
+  if (rawSettingsJson === undefined) {
+    return undefined;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawSettingsJson);
+  } catch (error) {
+    throw new Error("Invalid portable settings JSON payload", { cause: error });
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("Invalid portable settings JSON payload");
+  }
+  const topLevel = sanitizePortableSettingsObject(
+    parsed as Record<string, unknown>,
+  );
+  if (
+    topLevel.state &&
+    typeof topLevel.state === "object" &&
+    !Array.isArray(topLevel.state)
+  ) {
+    topLevel.state = sanitizePortableSettingsObject(
+      topLevel.state as Record<string, unknown>,
+    );
+  }
+  return JSON.stringify(topLevel, null, 2);
 }
 
 function addScope(
@@ -225,7 +304,7 @@ export async function createPortableSnapshotZip(options: {
     ),
     generatedFile(
       "config/app.json",
-      options.scope.settingsJson,
+      sanitizePortableSettingsJson(options.scope.settingsJson),
       "configuration",
     ),
     generatedFile(

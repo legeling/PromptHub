@@ -285,4 +285,30 @@ describe("settings-snapshot", () => {
       restoreSettingsStateSnapshot({ state: { language: "fr" } }),
     ).rejects.toThrow("canonical write failed");
   });
+
+  it("unconditionally strips gitlabToken, githubToken, and all flat secrets from canonical snapshots even without excludeFields", async () => {
+    window.api.settings = {
+      ...window.api.settings,
+      rendererPersistence: {
+        ...originalPersistence,
+        get: vi.fn(async () => ({
+          settings: {
+            language: "zh",
+            theme: "dark",
+            gitlabToken: "glpat-canonical-secret",
+            githubToken: "ghp_canonicalSecret",
+            webdavPassword: "webdav-canonical-secret",
+            aiApiKey: "sk-canonical-secret",
+          },
+        })),
+        replaceSettings: vi.fn(async () => undefined),
+      },
+    };
+
+    const snapshot = await getCanonicalSettingsStateSnapshot();
+    expect(snapshot?.state).toEqual({
+      language: "zh",
+      theme: "dark",
+    });
+  });
 });
