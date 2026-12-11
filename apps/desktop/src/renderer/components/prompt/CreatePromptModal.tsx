@@ -397,7 +397,11 @@ export function CreatePromptModal({
             })}
           </p>
       <div className="flex flex-wrap gap-3">
-        <PromptReferenceImages images={images} onRemove={handleRemoveImage} />
+        <PromptReferenceImages
+          images={images}
+          onRemove={handleRemoveImage}
+          suggestedNamePrefix={title}
+        />
         {videos.map((video, index) => (
           <div
             key={`vid-${index}`}

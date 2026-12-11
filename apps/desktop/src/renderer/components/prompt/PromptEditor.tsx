@@ -312,7 +312,11 @@ export function PromptEditor({ prompt, onSave, onCancel }: PromptEditorProps) {
           <div className="space-y-2">
             <label className="block text-sm font-medium text-foreground">{t('prompt.referenceImages')}</label>
             <div className="flex flex-wrap gap-3">
-              <PromptReferenceImages images={images} onRemove={handleRemoveImage} />
+              <PromptReferenceImages
+                images={images}
+                onRemove={handleRemoveImage}
+                suggestedNamePrefix={title}
+              />
               <button
                 type="button"
                 onClick={handleSelectImage}

@@ -170,6 +170,16 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   );
 }
 
+/**
+ * 在可能独立挂载（无 `ToastProvider` 包裹）的通用组件或隔离单测中按需读取 Toast 上下文。
+ *
+ * @returns 可用的 Toast 上下文；未挂载 Provider 时返回 `null`
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function useOptionalToast(): ToastContextType | null {
+  return useContext(ToastContext);
+}
+
 // Hook
 // Hook
 export function useToast() {

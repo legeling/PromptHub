@@ -55,6 +55,7 @@ function PromptImagePreview({
       onClose={() => setPreviewImage(null)}
       imageSrc={previewImage}
       imageSources={selectedPrompt?.images}
+      suggestedNamePrefix={selectedPrompt?.title}
     />
   );
 }

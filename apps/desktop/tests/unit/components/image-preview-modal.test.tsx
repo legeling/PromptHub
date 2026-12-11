@@ -1,9 +1,12 @@
-import { screen, fireEvent } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, it, expect, vi } from "vitest";
+import type { ExportImageResult } from "@prompthub/shared/types/image-export";
 import { ImagePreviewModal } from "../../../src/renderer/components/ui/ImagePreviewModal";
+import { ToastProvider } from "../../../src/renderer/components/ui/Toast";
 import { PromptWorkspaceSupplementDialogs } from "../../../src/renderer/components/layout/PromptWorkspaceSupplementDialogs";
 import type { PromptWorkspaceDialogsProps } from "../../../src/renderer/components/layout/prompt-workspace-dialog-types";
 import { renderWithI18n } from "../../helpers/i18n";
+import { installWindowMocks } from "../../helpers/window";
 
 describe("ImagePreviewModal", () => {
   it('traps keyboard focus and restores the trigger when closed', async () => {
@@ -309,5 +312,143 @@ describe("ImagePreviewModal", () => {
       "aria-hidden",
       "true",
     );
+  });
+
+  it("downloads the active image after gallery navigation with suggestedNamePrefix and shows a success toast", async () => {
+    const exportSpy = vi.fn().mockResolvedValue({
+      canceled: false,
+      filePath: "/tmp/Weekly planner-2.png",
+    });
+    installWindowMocks({
+      api: {
+        image: {
+          export: exportSpy,
+        },
+      },
+    });
+
+    await renderWithI18n(
+      <ToastProvider>
+        <ImagePreviewModal
+          isOpen
+          onClose={vi.fn()}
+          imageSrc="first.png"
+          imageSources={["first.png", "second.png", "third.png"]}
+          suggestedNamePrefix="Weekly planner"
+        />
+      </ToastProvider>,
+      { language: "en" },
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Next image" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Download original image" }),
+    );
+
+    await waitFor(() => {
+      expect(exportSpy).toHaveBeenCalledWith("second.png", "Weekly planner-2");
+    });
+    expect(await screen.findByText("Image saved")).toBeInTheDocument();
+  });
+
+  it("stays silent on canceled save dialog and shows localized error toast without leaking raw backend errors", async () => {
+    const exportSpy = vi
+      .fn()
+      .mockResolvedValueOnce({ canceled: true })
+      .mockResolvedValueOnce({
+        canceled: false,
+        error: "ENOENT: /private/internal/secret.png",
+      });
+    installWindowMocks({
+      api: {
+        image: {
+          export: exportSpy,
+        },
+      },
+    });
+
+    await renderWithI18n(
+      <ToastProvider>
+        <ImagePreviewModal
+          isOpen
+          onClose={vi.fn()}
+          imageSrc="only.png"
+          suggestedNamePrefix="Cover"
+        />
+      </ToastProvider>,
+      { language: "zh" },
+    );
+
+    const downloadButton = screen.getByRole("button", { name: "下载原图" });
+
+    // 用户取消保存框：静默结束，绝不弹成功或失败提示
+    await act(async () => {
+      fireEvent.click(downloadButton);
+      await Promise.resolve();
+    });
+    expect(exportSpy).toHaveBeenNthCalledWith(1, "only.png", "Cover");
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    // 导出失败：展示本地化友好错误文案，不暴露底层英文异常路径
+    fireEvent.click(downloadButton);
+    expect(
+      await screen.findByText("下载图片失败，请稍后重试"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/ENOENT/)).not.toBeInTheDocument();
+  });
+
+  it("disables download button while export is in flight and when the active image fails to load", async () => {
+    let resolveExport: ((value: ExportImageResult) => void) | null = null;
+    const exportSpy = vi.fn(
+      () =>
+        new Promise<ExportImageResult>((resolve) => {
+          resolveExport = resolve;
+        }),
+    );
+    installWindowMocks({
+      api: {
+        image: {
+          export: exportSpy,
+        },
+      },
+    });
+
+    await renderWithI18n(
+      <ToastProvider>
+        <ImagePreviewModal
+          isOpen
+          onClose={vi.fn()}
+          imageSrc="first.png"
+          imageSources={["first.png", "second.png"]}
+          suggestedNamePrefix="Deck"
+        />
+      </ToastProvider>,
+      { language: "en" },
+    );
+
+    const downloadButton = screen.getByRole("button", {
+      name: "Download original image",
+    });
+    fireEvent.click(downloadButton);
+
+    expect(downloadButton).toBeDisabled();
+    fireEvent.click(downloadButton);
+    expect(exportSpy).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveExport?.({ canceled: true });
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(downloadButton).toBeEnabled();
+    });
+
+    // 图片加载失败后应禁用下载按钮，切回正常图片后恢复可用
+    fireEvent.error(screen.getByRole("img"));
+    expect(downloadButton).toBeDisabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Next image" }));
+    expect(downloadButton).toBeEnabled();
   });
 });

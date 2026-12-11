@@ -93,6 +93,11 @@ function QuickAddDialog({
   );
   const [showUnsavedDialog, setShowUnsavedDialog] = useState(false);
 
+  let suggestedImageNamePrefix: string | undefined;
+  if (promptText.trim().length > 0) {
+    suggestedImageNamePrefix = getQuickAddFallbackTitle(promptText);
+  }
+
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const focusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isMountedRef = useRef(true);
@@ -509,7 +514,11 @@ function QuickAddDialog({
             <legend className="mb-1 text-muted-foreground">{t("prompt.referenceMedia")}</legend>
             <button className="rounded-lg border px-3 py-1" type="button" onClick={() => void pickMedia(media.handleSelectImage)}>{t("videoTest.addImages")}</button>
             <button className="rounded-lg border px-3 py-1" type="button" onClick={() => void pickMedia(media.handleSelectVideo)}>{t("prompt.uploadVideo")}</button>
-            <PromptReferenceImages images={media.images} onRemove={media.handleRemoveImage} />
+            <PromptReferenceImages
+              images={media.images}
+              onRemove={media.handleRemoveImage}
+              suggestedNamePrefix={suggestedImageNamePrefix}
+            />
             {media.videos.map((name, index) => <button key={name + index} type="button" title={t("common.remove")} onClick={() => media.handleRemoveVideo(index)}>{name} ×</button>)}
           </fieldset>
         </div>

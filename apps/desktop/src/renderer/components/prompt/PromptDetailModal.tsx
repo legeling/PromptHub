@@ -26,7 +26,7 @@ import {
 } from "lucide-react";
 import { Modal } from "../ui/Modal";
 import { ImagePreviewModal } from "../ui/ImagePreviewModal";
-import { LocalImage } from "../ui/LocalImage";
+import { PromptDetailReferenceImages } from "./PromptDetailReferenceImages";
 import { PromptQuickRewriteDialog } from "./PromptQuickRewriteDialog";
 import { PromptQuickRewriteTrigger } from "./PromptQuickRewriteTrigger";
 import { PromptRelationshipPanel } from "./PromptRelationshipPanel";
@@ -628,30 +628,11 @@ export function PromptDetailModal({
 
         {/* 图片 */}
         {prompt.images && prompt.images.length > 0 && (
-          <div>
-            <h4 className="text-sm font-medium text-muted-foreground mb-2">
-              {t("prompt.referenceImages")}
-            </h4>
-            <div className="flex flex-wrap gap-4">
-              {prompt.images.map((img, index) => (
-                <div
-                  key={index}
-                  className="rounded-lg overflow-hidden border border-border shadow-sm"
-                >
-                  <LocalImage
-                    src={img}
-                    alt={`image-${index}`}
-                    aria-label={t("prompt.previewReferenceImage", {
-                      index: index + 1,
-                    })}
-                    className="max-w-[200px] max-h-[200px] object-cover hover:scale-105 transition-transform duration-smooth cursor-pointer"
-                    fallbackClassName="w-[200px] h-[150px]"
-                    onClick={() => setPreviewImage(img)}
-                  />
-                </div>
-              ))}
-            </div>
-          </div>
+          <PromptDetailReferenceImages
+            images={prompt.images}
+            suggestedNamePrefix={prompt.title}
+            onPreview={setPreviewImage}
+          />
         )}
 
         {/* 视频 Videos */}
@@ -845,6 +826,7 @@ export function PromptDetailModal({
         onClose={() => setPreviewImage(null)}
         imageSrc={previewImage}
         imageSources={prompt.images}
+        suggestedNamePrefix={prompt.title}
       />
 
       <PromptQuickRewriteDialog

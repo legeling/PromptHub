@@ -23,6 +23,7 @@ export function PromptTableThumbnail({ prompt }: { prompt: PromptSummary }): Rea
         onClose={() => setPreviewOpen(false)}
         imageSrc={imageSrc || null}
         imageSources={prompt.images}
+        suggestedNamePrefix={prompt.title}
       />
     </div>
   );

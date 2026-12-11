@@ -1,10 +1,11 @@
-import { act, fireEvent, screen } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Prompt, PromptRelation } from "@prompthub/shared/types";
 
 import { PromptDetailModal } from "../../../src/renderer/components/prompt/PromptDetailModal";
 import { ToastProvider } from "../../../src/renderer/components/ui/Toast";
 import { renderWithI18n } from "../../helpers/i18n";
+import { installWindowMocks } from "../../helpers/window";
 
 const prompt = {
   id: "prompt-1",
@@ -41,6 +42,42 @@ const relation: PromptRelation = {
   createdAt: "2026-05-29T00:00:00.000Z",
   updatedAt: "2026-05-29T00:00:00.000Z",
 };
+
+/**
+ * 在假定时器环境中安全观测 `setTimeout`/`clearTimeout` 调用，避免 `vi.spyOn(window, "setTimeout")`
+ * 被后续用例的 `vi.restoreAllMocks()` 重放，把已卸载的假定时器写回真实环境。
+ *
+ * @param run - 测试主体回调
+ * @returns Promise
+ * @throws {unknown} 透传测试主体抛出的断言或运行时异常
+ */
+async function withFakeTimerSpies(
+  run: (spies: {
+    setTimeoutSpy: ReturnType<typeof vi.fn>;
+    clearTimeoutSpy: ReturnType<typeof vi.fn>;
+  }) => Promise<void>,
+): Promise<void> {
+  vi.useFakeTimers();
+  const fakeSetTimeout = window.setTimeout;
+  const fakeClearTimeout = window.clearTimeout;
+  const setTimeoutSpy = vi.fn((...args: Parameters<typeof window.setTimeout>) =>
+    fakeSetTimeout(...args),
+  );
+  const clearTimeoutSpy = vi.fn(
+    (...args: Parameters<typeof window.clearTimeout>) =>
+      fakeClearTimeout(...args),
+  );
+  window.setTimeout = setTimeoutSpy as unknown as typeof window.setTimeout;
+  window.clearTimeout =
+    clearTimeoutSpy as unknown as typeof window.clearTimeout;
+  try {
+    await run({ setTimeoutSpy, clearTimeoutSpy });
+  } finally {
+    window.setTimeout = fakeSetTimeout;
+    window.clearTimeout = fakeClearTimeout;
+    vi.useRealTimers();
+  }
+}
 
 describe("PromptDetailModal", () => {
   it("labels the original creation time even after the prompt was updated", async () => {
@@ -231,36 +268,35 @@ describe("PromptDetailModal", () => {
   });
 
   it("clears copy feedback timers when unmounted after copying", async () => {
-    vi.useFakeTimers();
-    vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
-    const setTimeoutSpy = vi.spyOn(window, "setTimeout");
-    const clearTimeoutSpy = vi.spyOn(window, "clearTimeout");
+    await withFakeTimerSpies(async ({ setTimeoutSpy, clearTimeoutSpy }) => {
+      vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
 
-    const { unmount } = await renderWithI18n(
-      <ToastProvider>
-        <PromptDetailModal
-          isOpen
-          onClose={vi.fn()}
-          prompt={{ ...prompt, systemPrompt: undefined }}
-        />
-      </ToastProvider>,
-      { language: "en" },
-    );
+      const { unmount } = await renderWithI18n(
+        <ToastProvider>
+          <PromptDetailModal
+            isOpen
+            onClose={vi.fn()}
+            prompt={{ ...prompt, systemPrompt: undefined }}
+          />
+        </ToastProvider>,
+        { language: "en" },
+      );
 
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Copy Prompt" }));
-      await Promise.resolve();
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Copy Prompt" }));
+        await Promise.resolve();
+      });
+      expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 2000);
+      const feedbackTimer = setTimeoutSpy.mock.results.find(
+        (_, index) => setTimeoutSpy.mock.calls[index]?.[1] === 2000,
+      )?.value;
+      expect(feedbackTimer).toBeDefined();
+
+      clearTimeoutSpy.mockClear();
+      unmount();
+
+      expect(clearTimeoutSpy).toHaveBeenCalledTimes(2);
     });
-    expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 2000);
-    const feedbackTimer = setTimeoutSpy.mock.results.find(
-      (_, index) => setTimeoutSpy.mock.calls[index]?.[1] === 2000,
-    )?.value;
-    expect(feedbackTimer).toBeDefined();
-
-    clearTimeoutSpy.mockClear();
-    unmount();
-
-    expect(clearTimeoutSpy).toHaveBeenCalledTimes(2);
   });
 
   it("delegates user prompt copy to parent flow when provided", async () => {
@@ -293,32 +329,31 @@ describe("PromptDetailModal", () => {
   });
 
   it("clears share feedback timers when unmounted after sharing", async () => {
-    vi.useFakeTimers();
-    vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
-    const setTimeoutSpy = vi.spyOn(window, "setTimeout");
-    const clearTimeoutSpy = vi.spyOn(window, "clearTimeout");
+    await withFakeTimerSpies(async ({ setTimeoutSpy, clearTimeoutSpy }) => {
+      vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
 
-    const { unmount } = await renderWithI18n(
-      <ToastProvider>
-        <PromptDetailModal isOpen onClose={vi.fn()} prompt={prompt} />
-      </ToastProvider>,
-      { language: "en" },
-    );
+      const { unmount } = await renderWithI18n(
+        <ToastProvider>
+          <PromptDetailModal isOpen onClose={vi.fn()} prompt={prompt} />
+        </ToastProvider>,
+        { language: "en" },
+      );
 
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Share as JSON" }));
-      await Promise.resolve();
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Share as JSON" }));
+        await Promise.resolve();
+      });
+      expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 2000);
+      const feedbackTimer = setTimeoutSpy.mock.results.find(
+        (_, index) => setTimeoutSpy.mock.calls[index]?.[1] === 2000,
+      )?.value;
+      expect(feedbackTimer).toBeDefined();
+
+      clearTimeoutSpy.mockClear();
+      unmount();
+
+      expect(clearTimeoutSpy).toHaveBeenCalledTimes(2);
     });
-    expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 2000);
-    const feedbackTimer = setTimeoutSpy.mock.results.find(
-      (_, index) => setTimeoutSpy.mock.calls[index]?.[1] === 2000,
-    )?.value;
-    expect(feedbackTimer).toBeDefined();
-
-    clearTimeoutSpy.mockClear();
-    unmount();
-
-    expect(clearTimeoutSpy).toHaveBeenCalledTimes(2);
   });
 
   it("hands off to edit immediately without leaving a delayed callback", async () => {
@@ -381,5 +416,45 @@ describe("PromptDetailModal", () => {
     expect(JSON.parse(String(sharedJson))).toMatchObject({
       variables: ["role", "courseName"],
     });
+  });
+
+  it("downloads a reference image directly from the detail gallery without opening the lightbox", async () => {
+    const exportSpy = vi.fn().mockResolvedValue({
+      canceled: false,
+      filePath: "/tmp/Weekly planner-2.png",
+    });
+    installWindowMocks({
+      api: {
+        image: {
+          export: exportSpy,
+        },
+      },
+    });
+
+    await renderWithI18n(
+      <ToastProvider>
+        <PromptDetailModal
+          isOpen
+          onClose={vi.fn()}
+          prompt={{
+            ...prompt,
+            images: ["first.png", "second.png"],
+          }}
+        />
+      </ToastProvider>,
+      { language: "en" },
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Download reference image 2" }),
+    );
+
+    await waitFor(() => {
+      expect(exportSpy).toHaveBeenCalledWith("second.png", "Weekly planner-2");
+    });
+    expect(
+      screen.queryByRole("dialog", { name: "Preview" }),
+    ).not.toBeInTheDocument();
+    expect(await screen.findByText("Image saved")).toBeInTheDocument();
   });
 });

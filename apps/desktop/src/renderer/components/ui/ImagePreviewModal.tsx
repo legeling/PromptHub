@@ -1,12 +1,14 @@
 import {
   ChevronLeftIcon,
   ChevronRightIcon,
+  DownloadIcon,
   ImageIcon,
   XIcon,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, useRef } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
+import { usePromptImageExport } from "../../hooks/usePromptImageExport";
 import { ImagePreviewViewport } from "./ImagePreviewViewport";
 
 interface ImagePreviewModalProps {
@@ -14,6 +16,7 @@ interface ImagePreviewModalProps {
   onClose: () => void;
   imageSrc: string | null;
   imageSources?: readonly string[];
+  suggestedNamePrefix?: string;
 }
 
 function buildGallerySources(
@@ -206,6 +209,9 @@ function PreviewContent({
   );
 }
 
+const PREVIEW_ACTION_BUTTON_CLASS_NAME =
+  "inline-flex h-11 w-11 items-center justify-center rounded-full border border-white/15 bg-black/55 text-white shadow-lg backdrop-blur-sm transition-colors duration-quick hover:bg-black/75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-black/55";
+
 function ClosePreviewButton({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation();
   return (
@@ -213,9 +219,39 @@ function ClosePreviewButton({ onClose }: { onClose: () => void }) {
       type="button"
       onClick={onClose}
       aria-label={t("common.close", "Close")}
-      className="absolute right-3 top-3 z-10 inline-flex h-11 w-11 items-center justify-center rounded-full bg-black/55 text-white transition-colors duration-quick hover:bg-black/75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 sm:right-5 sm:top-5"
+      className={PREVIEW_ACTION_BUTTON_CLASS_NAME}
     >
       <XIcon aria-hidden="true" className="h-6 w-6" />
+    </button>
+  );
+}
+
+/**
+ * 灯箱右上角下载原图按钮，视觉上紧邻关闭按钮左侧，与关闭按钮共用暗底毛玻璃圆角样式。
+ *
+ * @param props - 按钮禁用态与点击回调
+ * @returns 下载原图图标按钮
+ * @throws {never} 本组件不主动抛出异常
+ */
+function DownloadPreviewButton({
+  disabled,
+  onDownload,
+}: {
+  disabled: boolean;
+  onDownload: () => void;
+}) {
+  const { t } = useTranslation();
+  const label = t("prompt.downloadImage", "Download original image");
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={onDownload}
+      aria-label={label}
+      title={label}
+      className={PREVIEW_ACTION_BUTTON_CLASS_NAME}
+    >
+      <DownloadIcon aria-hidden="true" className="h-5 w-5" />
     </button>
   );
 }
@@ -225,9 +261,11 @@ export function ImagePreviewModal({
   onClose,
   imageSrc,
   imageSources,
+  suggestedNamePrefix,
 }: ImagePreviewModalProps) {
   const { t } = useTranslation();
   const gallery = useImageGallery(imageSrc, imageSources, isOpen);
+  const { isExporting, exportImage } = usePromptImageExport();
   const [imageError, setImageError] = useState(false);
   const enabled = isOpen && Boolean(gallery.activeSrc);
   const dialogRef = usePreviewFocus(enabled);
@@ -241,6 +279,17 @@ export function ImagePreviewModal({
   useEffect(() => setImageError(false), [gallery.activeSrc]);
   if (!enabled || !gallery.activeSrc) return null;
 
+  const activeSource = gallery.activeSrc;
+  const isDownloadDisabled = imageError || isExporting;
+  const handleDownload = (): void => {
+    void exportImage({
+      source: activeSource,
+      suggestedNamePrefix,
+      index: gallery.activeIndex,
+      total: gallery.sources.length,
+    });
+  };
+
   return createPortal(
     <div
       ref={dialogRef}
@@ -249,7 +298,14 @@ export function ImagePreviewModal({
       aria-label={t("prompt.preview")}
       className="fixed inset-0 z-[10000] flex items-center justify-center bg-black/90 px-16 py-14 backdrop-blur-sm animate-in fade-in duration-base sm:px-24"
     >
-      <ClosePreviewButton onClose={onClose} />
+      {/* 使用 flex-row-reverse 让关闭按钮保持 DOM 第一焦点位的同时，视觉上将下载按钮排在关闭按钮左侧 */}
+      <div className="absolute right-3 top-3 z-10 flex flex-row-reverse items-center gap-2 sm:right-5 sm:top-5">
+        <ClosePreviewButton onClose={onClose} />
+        <DownloadPreviewButton
+          disabled={isDownloadDisabled}
+          onDownload={handleDownload}
+        />
+      </div>
       {gallery.sources.length > 1 ? (
         <GalleryControls
           activeIndex={gallery.activeIndex}
