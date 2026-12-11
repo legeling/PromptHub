@@ -14,6 +14,7 @@ import { Checkbox } from "../ui/Checkbox";
 import {
   CreateSkillNpxEntryList,
   CreateSkillNpxImportResultPanel,
+  localizeNpxLockScope,
 } from "./CreateSkillNpxImportList";
 import {
   useCreateSkillNpxImport,
@@ -217,7 +218,7 @@ function NpxSourceBar({
                 className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-border bg-background/80 px-2 py-1 text-[11px] text-muted-foreground"
               >
                 <span className="rounded bg-muted px-1.5 py-0.5 font-medium text-foreground">
-                  {source.scope}
+                  {localizeNpxLockScope(source.scope, t)}
                 </span>
                 <span className="truncate">{source.path}</span>
                 <span>({source.entryCount})</span>

@@ -6,9 +6,13 @@ import type {
 } from "@prompthub/shared/types";
 
 import { CreateSkillModal } from "../../../src/renderer/components/skill/CreateSkillModal";
+import {
+  localizeNpxInvalidEntryReason,
+  localizeNpxLockScope,
+} from "../../../src/renderer/components/skill/CreateSkillNpxImportList";
 import { ToastProvider } from "../../../src/renderer/components/ui/Toast";
 import { useSkillStore } from "../../../src/renderer/stores/skill.store";
-import { renderWithI18n } from "../../helpers/i18n";
+import { createTestI18n, renderWithI18n } from "../../helpers/i18n";
 import { installWindowMocks } from "../../helpers/window";
 
 function buildMixedScanResult(): ScanNpxSkillsResult {
@@ -636,5 +640,124 @@ describe("CreateSkillModal npx skills import flow", () => {
     await waitFor(() => {
       expect(loadSkillsMock).toHaveBeenCalledTimes(1);
     });
+  });
+
+  it("localizes scanned source scope badges and known invalid entry reasons in zh and zh-TW while falling back cleanly for unknown messages", async () => {
+    const localizedScan: ScanNpxSkillsResult = {
+      sources: [
+        {
+          path: "/Users/demo/.agents/.skill-lock.json",
+          scope: "global",
+          version: 3,
+          entryCount: 1,
+        },
+        {
+          path: "/workspace/demo/skills-lock.json",
+          scope: "project",
+          version: 1,
+          entryCount: 1,
+        },
+        {
+          path: "/tmp/custom-lock.json",
+          scope: "custom",
+          version: 2,
+          entryCount: 1,
+        },
+      ],
+      entries: [
+        {
+          entryId: "entry-broken-hash",
+          key: "broken-hash-entry",
+          name: "broken-hash-entry",
+          originalName: "Broken Hash Entry",
+          scope: "project",
+          availability: "invalid",
+          conflictStatus: "new",
+          error:
+            "computedHash must be a 64-character hexadecimal SHA-256 digest",
+        },
+        {
+          entryId: "entry-bad-proto",
+          key: "bad-proto-entry",
+          name: "bad-proto-entry",
+          originalName: "Bad Proto Entry",
+          scope: "custom",
+          availability: "invalid",
+          conflictStatus: "new",
+          error: "Disallowed remote URL protocol: file:",
+        },
+      ],
+      summary: {
+        total: 2,
+        newCount: 2,
+        conflictCount: 0,
+        unchangedCount: 0,
+        localCount: 0,
+        remoteOnlyCount: 0,
+        invalidCount: 2,
+      },
+    };
+    scanNpxSkillsMock.mockResolvedValue(localizedScan);
+
+    const rendered = await renderWithI18n(
+      <ToastProvider>
+        <CreateSkillModal isOpen={true} onClose={vi.fn()} />
+      </ToastProvider>,
+      { language: "zh" },
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /从 npx skills 导入/ }));
+    expect(await screen.findByText("Broken Hash Entry")).toBeInTheDocument();
+    expect(screen.getByText("全局")).toBeInTheDocument();
+    expect(screen.getByText("项目")).toBeInTheDocument();
+    expect(screen.getByText("自定义")).toBeInTheDocument();
+    expect(
+      screen.getByText("校验哈希格式无效（需为 64 位十六进制 SHA-256 摘要）。"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "远端仓库地址使用了不受支持的协议（仅支持 http / https）。",
+      ),
+    ).toBeInTheDocument();
+
+    rendered.unmount();
+
+    const twI18n = await createTestI18n("zh-TW");
+    expect(localizeNpxLockScope("global", twI18n.t)).toBe("全域");
+    expect(localizeNpxLockScope("project", twI18n.t)).toBe("專案");
+    expect(localizeNpxLockScope("custom", twI18n.t)).toBe("自訂");
+    expect(
+      localizeNpxInvalidEntryReason(
+        "computedHash must be a 64-character hexadecimal SHA-256 digest",
+        twI18n.t,
+      ),
+    ).toBe("校驗雜湊格式無效（需為 64 位元十六進位 SHA-256 摘要）。");
+    expect(
+      localizeNpxInvalidEntryReason(
+        "Remote URL must not embed credentials",
+        twI18n.t,
+      ),
+    ).toBe("遠端儲存庫位址不能包含內嵌帳號或憑證。");
+    expect(
+      localizeNpxInvalidEntryReason(
+        "skillPath must not contain parent directory traversal",
+        twI18n.t,
+      ),
+    ).toBe("技能子路徑無效（須為安全的相對路徑，且不能包含目錄穿越）。");
+    expect(
+      localizeNpxInvalidEntryReason(
+        "branch contains unsafe characters or absolute path syntax",
+        twI18n.t,
+      ),
+    ).toBe("Git 分支或參照（ref）包含不安全字元或無效路徑。");
+    expect(
+      localizeNpxInvalidEntryReason(
+        "Skill lock entry \"demo\" field \"source\" must be a string",
+        twI18n.t,
+      ),
+    ).toBe("鎖定檔項目欄位格式無效（須為合法文字物件且不含控制字元）。");
+    expect(
+      localizeNpxInvalidEntryReason("Custom unmapped backend reason", twI18n.t),
+    ).toBe("Custom unmapped backend reason");
   });
 });

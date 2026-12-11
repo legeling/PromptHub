@@ -8,12 +8,140 @@ import type {
   DiscoveredNpxSkillEntry,
   ImportNpxSkillItemResult,
   ImportNpxSkillsResult,
+  NpxSkillLockScope,
 } from "@prompthub/shared/types";
 import { Checkbox } from "../ui/Checkbox";
 import {
   isNpxSkillEntrySelectable,
   type CreateSkillNpxImportController,
 } from "./useCreateSkillNpxImport";
+
+/**
+ * 将扫描来源作用域枚举映射为本地化显示标签。
+ *
+ * @param scope - 锁文件来源作用域
+ * @param t - i18next 翻译函数
+ * @returns 本地化后的作用域短标签
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function localizeNpxLockScope(
+  scope: NpxSkillLockScope,
+  t: TFunction,
+): string {
+  if (scope === "global") {
+    return t("skill.npxScopeGlobal", "Global");
+  }
+  if (scope === "project") {
+    return t("skill.npxScopeProject", "Project");
+  }
+  return t("skill.npxScopeCustom", "Custom");
+}
+
+/**
+ * 将后端返回的常见 `npx skills` 无效锁条目校验错误映射为本地化友好提示；
+ * 未命中已知模式时安全回落脱敏原文，空值回落默认提示。
+ *
+ * @param rawError - 后端返回的条目校验错误信息
+ * @param t - i18next 翻译函数
+ * @returns 可直接呈现的本地化无效原因
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function localizeNpxInvalidEntryReason(
+  rawError: string | undefined,
+  t: TFunction,
+): string {
+  const trimmed = rawError?.trim() ?? "";
+  if (trimmed.length === 0) {
+    return t(
+      "skill.npxInvalidEntryFallback",
+      "This entry is invalid and cannot be imported.",
+    );
+  }
+
+  if (
+    trimmed ===
+    "computedHash must be a 64-character hexadecimal SHA-256 digest"
+  ) {
+    return t(
+      "skill.npxInvalidReasonComputedHash",
+      "Invalid checksum hash (must be a 64-character hexadecimal SHA-256 digest).",
+    );
+  }
+  if (/^Disallowed remote URL protocol:/i.test(trimmed)) {
+    return t(
+      "skill.npxInvalidReasonRemoteProtocol",
+      "Remote repository URL uses an unsupported protocol (only http/https are allowed).",
+    );
+  }
+  if (trimmed === "Remote URL must not embed credentials") {
+    return t(
+      "skill.npxInvalidReasonRemoteCredentials",
+      "Remote repository URL must not include embedded credentials.",
+    );
+  }
+  if (/^Remote URL\b/i.test(trimmed)) {
+    return t(
+      "skill.npxInvalidReasonRemoteUrl",
+      "Remote repository URL is invalid or contains unsafe characters.",
+    );
+  }
+  if (/^skillPath\b/i.test(trimmed)) {
+    return t(
+      "skill.npxInvalidReasonSkillPath",
+      "Skill subpath must be a safe relative path without directory traversal.",
+    );
+  }
+  if (/^(?:branch|ref) contains /i.test(trimmed)) {
+    return t(
+      "skill.npxInvalidReasonGitRef",
+      "Git branch or ref contains unsafe characters or invalid path syntax.",
+    );
+  }
+  if (trimmed === "commit must be a 7-40 character hexadecimal Git SHA") {
+    return t(
+      "skill.npxInvalidReasonCommitSha",
+      "Git commit hash must be a 7-40 character hexadecimal SHA.",
+    );
+  }
+  if (
+    /^Skill lock entry key\b/i.test(trimmed) ||
+    /^Unsafe skill directory name:/i.test(trimmed) ||
+    /cannot be normalized to a valid skill name/i.test(trimmed)
+  ) {
+    return t(
+      "skill.npxInvalidReasonEntryKey",
+      "Skill name or directory name is invalid or contains unsafe path characters.",
+    );
+  }
+  if (
+    /^Skill lock entry ".+" must be an object$/i.test(trimmed) ||
+    /^Skill lock entry ".+" field ".+" (?:must be a string|contains unsafe or oversized text)$/i.test(
+      trimmed,
+    )
+  ) {
+    return t(
+      "skill.npxInvalidReasonEntryField",
+      "Lockfile entry contains an invalid field type or unsafe text.",
+    );
+  }
+  if (
+    trimmed ===
+    "Local skill directory not found and no remote source URL is available"
+  ) {
+    return t(
+      "skill.npxInvalidReasonMissingSource",
+      "Local skill directory was not found and no remote repository URL is available.",
+    );
+  }
+  if (/^Refusing to (?:follow|traverse) symbolic link/i.test(trimmed)) {
+    return t(
+      "skill.npxInvalidReasonSymlink",
+      "Skipped symbolic link skill directory for security reasons.",
+    );
+  }
+
+  return trimmed;
+}
 
 function getConflictBadge(
   entry: DiscoveredNpxSkillEntry,
@@ -215,11 +343,7 @@ export function CreateSkillNpxEntryList({
 
                 {entry.availability === "invalid" && (
                   <p className="text-xs text-destructive">
-                    {entry.error ||
-                      t(
-                        "skill.npxInvalidEntryFallback",
-                        "This entry is invalid and cannot be imported.",
-                      )}
+                    {localizeNpxInvalidEntryReason(entry.error, t)}
                   </p>
                 )}
               </div>
