@@ -170,6 +170,9 @@ function createDefaultSkillValues() {
     skillSafetyStorePolicies: {},
     trustedSkillUpdateSourceKeys: [],
     githubToken: "",
+    gitlabHost: "",
+    gitlabUsername: "",
+    gitlabToken: "",
     networkProxy: { ...DEFAULT_NETWORK_PROXY_SETTINGS },
   } satisfies Partial<SettingsValues>;
 }

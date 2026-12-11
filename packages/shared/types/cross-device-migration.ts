@@ -33,6 +33,7 @@ export type CrossDeviceCredentialCategory =
   | "s3_sync"
   | "self_hosted_sync"
   | "github_token"
+  | "gitlab_token"
   | "network_proxy"
   | "sync_connection"
   | "mcp_secrets"

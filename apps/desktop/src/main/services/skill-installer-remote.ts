@@ -12,6 +12,7 @@ export {
   isPrivateIPv6,
   isPrivateAddress,
   shouldAttachGithubAuth,
+  shouldAttachGitlabAuth,
   getRemoteFetchMaxBytes,
 } from "@prompthub/core/skills/remote-fetch";
 export type {

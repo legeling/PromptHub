@@ -55,6 +55,7 @@ const SETTINGS_CREDENTIAL_CATEGORY_SET: ReadonlySet<CrossDeviceCredentialCategor
     "s3_sync",
     "self_hosted_sync",
     "github_token",
+    "gitlab_token",
     "network_proxy",
     "sync_connection",
   ]);
@@ -68,6 +69,7 @@ const CREDENTIAL_CATEGORY_KEY_MAP: Record<
   s3_sync: "crossDeviceMigration.categories.s3Sync",
   self_hosted_sync: "crossDeviceMigration.categories.selfHostedSync",
   github_token: "crossDeviceMigration.categories.githubToken",
+  gitlab_token: "crossDeviceMigration.categories.gitlabToken",
   network_proxy: "crossDeviceMigration.categories.networkProxy",
   sync_connection: "crossDeviceMigration.categories.syncConnection",
   mcp_secrets: "crossDeviceMigration.categories.mcpSecrets",

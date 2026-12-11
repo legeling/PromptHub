@@ -3,6 +3,7 @@ import type {
   SkillProject,
 } from "@prompthub/shared/types";
 import { normalizeNetworkProxySettings } from "@prompthub/shared/utils/network-proxy";
+import { normalizeGitLabHost } from "@prompthub/shared/utils/gitlab-auth";
 import {
   normalizeBuiltinAgentOverrides,
   normalizeCustomAgentDraft,
@@ -62,6 +63,9 @@ type AgentActionKey =
   | "trustSkillUpdateSource"
   | "revokeSkillUpdateSourceTrust"
   | "setGithubToken"
+  | "setGitlabHost"
+  | "setGitlabUsername"
+  | "setGitlabToken"
   | "setNetworkProxy";
 
 function normalizeProjectScanPaths(
@@ -614,6 +618,21 @@ function createSkillUpdateSettingsActions(context: SettingsActionContext) {
       setTouched({ githubToken });
       void context.syncSettingsToMain({ githubToken });
     },
+    setGitlabHost: (host) => {
+      const gitlabHost = normalizeGitLabHost(sanitizeGithubToken(host));
+      setTouched({ gitlabHost });
+      void context.syncSettingsToMain({ gitlabHost });
+    },
+    setGitlabUsername: (username) => {
+      const gitlabUsername = sanitizeGithubToken(username);
+      setTouched({ gitlabUsername });
+      void context.syncSettingsToMain({ gitlabUsername });
+    },
+    setGitlabToken: (token) => {
+      const gitlabToken = sanitizeGithubToken(token);
+      setTouched({ gitlabToken });
+      void context.syncSettingsToMain({ gitlabToken });
+    },
     setNetworkProxy: (updates) => {
       const networkProxy = normalizeNetworkProxySettings({
         ...get().networkProxy,
@@ -633,6 +652,9 @@ function createSkillUpdateSettingsActions(context: SettingsActionContext) {
     | "trustSkillUpdateSource"
     | "revokeSkillUpdateSourceTrust"
     | "setGithubToken"
+    | "setGitlabHost"
+    | "setGitlabUsername"
+    | "setGitlabToken"
     | "setNetworkProxy"
   >;
 }

@@ -7,6 +7,10 @@ import type {
 import type { AIProtocol } from "@prompthub/shared/types";
 import { normalizeNetworkProxySettings } from "@prompthub/shared/utils/network-proxy";
 import {
+  normalizeGitLabHost,
+  sanitizeGitLabCredentialField,
+} from "@prompthub/shared/utils/gitlab-auth";
+import {
   normalizeBuiltinAgentOverrides,
   normalizeCustomAgents,
 } from "../services/agent-root-paths";
@@ -257,6 +261,11 @@ export async function loadSettingsFromMainProcess(): Promise<void> {
       ? settings.minimizeOnLaunch
       : state.minimizeOnLaunch;
   const githubToken = sanitizeGithubToken(settings.githubToken ?? "");
+  const gitlabHost = normalizeGitLabHost(settings.gitlabHost ?? "");
+  const gitlabUsername = sanitizeGitLabCredentialField(
+    settings.gitlabUsername ?? "",
+  );
+  const gitlabToken = sanitizeGitLabCredentialField(settings.gitlabToken ?? "");
   const canonicalSyncProvider = (
     settings as Settings & { syncProvider?: unknown }
   ).syncProvider;
@@ -304,6 +313,9 @@ export async function loadSettingsFromMainProcess(): Promise<void> {
     launchAtStartup,
     minimizeOnLaunch,
     githubToken,
+    gitlabHost,
+    gitlabUsername,
+    gitlabToken,
     syncProvider,
     aiProvider,
     aiApiProtocol: normalizeAIProtocol(

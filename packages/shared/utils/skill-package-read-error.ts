@@ -4,6 +4,10 @@ const patterns: ReadonlyArray<[SkillPackageReadErrorCode, RegExp]> = [
   ["github-rate-limit", /github.*rate limit|github.*http 429/i],
   ["github-authentication", /github.*(?:http (401|403)|bad credentials)/i],
   [
+    "gitlab-authentication",
+    /gitlab.*(?:http (401|403)|authentication failed|access denied|invalid token|could not read username|the requested url returned error: 40[13])/i,
+  ],
+  [
     "ssh-authentication",
     /permission denied \([^)]*publickey|no supported authentication methods|could not open a connection to your authentication agent/i,
   ],

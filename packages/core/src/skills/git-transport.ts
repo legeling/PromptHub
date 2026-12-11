@@ -32,14 +32,39 @@ export function createGitLaunchError(error: unknown, operation: string): Error {
     : new Error(`${operation}: ${sanitizeSkillPackageDiagnostic(error)}`);
 }
 
+const GITLAB_AUTH_FAILURE_PATTERN =
+  /http (?:401|403)|authentication failed|could not read username|access denied|invalid token|the requested url returned error: 40[13]/i;
+
+/**
+ * 构造 Git 子进程退出错误并附加稳定的 `SKILL_PACKAGE_READ:*` 错误码标记。
+ * 当目标为已识别的 GitLab 主机且 stderr 属于认证拒绝时，归类为 `gitlab-authentication`。
+ *
+ * @param operation - Git 操作描述（如 `Git clone`）
+ * @param code - 进程退出码
+ * @param stderr - 子进程标准错误输出
+ * @param options - 可选上下文（标记是否为 GitLab 仓库目标）
+ * @returns 脱敏后的错误对象
+ * @throws {never} 本函数仅构造错误对象，不主动抛出异常
+ */
 export function createGitProcessError(
   operation: string,
   code: number | null,
   stderr: string,
+  options?: { isGitLabTarget?: boolean },
 ): Error {
-  const reason = getSkillPackageReadErrorCode(stderr);
-  const marker =
-    reason === "read-failed" ? "" : `SKILL_PACKAGE_READ:${reason}; `;
+  let reason = getSkillPackageReadErrorCode(stderr);
+  if (
+    options?.isGitLabTarget === true &&
+    reason !== "ssh-authentication" &&
+    reason !== "ssh-host-key" &&
+    GITLAB_AUTH_FAILURE_PATTERN.test(stderr)
+  ) {
+    reason = "gitlab-authentication";
+  }
+  let marker = "";
+  if (reason !== "read-failed") {
+    marker = `SKILL_PACKAGE_READ:${reason}; `;
+  }
   return new Error(
     `${marker}${operation} failed with code ${code}: ${sanitizeSkillPackageDiagnostic(stderr)}`,
   );
@@ -61,6 +86,7 @@ export async function cloneSkillRepository(
   directory?: string,
   validateUrl: (url: string) => void | Promise<void> = validateRemote,
   environment?: NodeJS.ProcessEnv,
+  options?: { isGitLabTarget?: boolean },
 ): Promise<void> {
   const source = url.trim();
   if (!source || source.startsWith("-") || /[\u0000\r\n]/u.test(source)) {
@@ -78,6 +104,7 @@ export async function cloneSkillRepository(
     source,
     environment,
     deadline: Date.now() + GIT_ACQUISITION_TIMEOUT_MS,
+    isGitLabTarget: options?.isGitLabTarget === true,
   };
   const args = [
     "clone",
@@ -107,6 +134,7 @@ function runGit(
     environment?: NodeJS.ProcessEnv;
     deadline: number;
     cwd?: string;
+    isGitLabTarget?: boolean;
   },
   input?: string,
 ): Promise<void> {
@@ -145,7 +173,11 @@ function runGit(
       clearTimeout(timeout);
       if (failure) reject(failure);
       else if (code !== 0)
-        reject(createGitProcessError(`Git ${args[0]}`, code, diagnostic));
+        reject(
+          createGitProcessError(`Git ${args[0]}`, code, diagnostic, {
+            isGitLabTarget: context.isGitLabTarget,
+          }),
+        );
       else {
         if (/warning:/iu.test(diagnostic))
           console.warn(sanitizeSkillPackageDiagnostic(diagnostic));

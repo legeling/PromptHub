@@ -31,6 +31,9 @@ export const SENSITIVE_SETTINGS_FIELDS = [
   "aiProviders",
   "aiModels",
   "githubToken",
+  "gitlabHost",
+  "gitlabUsername",
+  "gitlabToken",
   "networkProxy",
 ] as const;
 

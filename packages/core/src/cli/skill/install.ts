@@ -3,6 +3,10 @@ import { collectSkillDirsFromRepo } from "../../skills/directory-discovery";
 import { cleanupSkillAcquisitionDirectory } from "../../skills/acquisition-cleanup";
 import { isExternalSkillRepoPath } from "../../skill-local-repo-ownership";
 import { parseGitRepo } from "@prompthub/shared/utils/git-repo";
+import {
+  isConfiguredGitLabRepoHost,
+  normalizeGitLabHost,
+} from "@prompthub/shared/utils/gitlab-auth";
 import { fetchRemoteBytes, fetchRemoteText } from "../../skills/remote-fetch";
 import {
   readSkillNetworkSettings,
@@ -75,6 +79,14 @@ export async function gitClone(
   directory?: string,
 ): Promise<void> {
   const settings = readSkillNetworkSettings();
+  const parsedRepo = parseGitRepo(url);
+  let isGitLabTarget = false;
+  if (parsedRepo) {
+    isGitLabTarget = isConfiguredGitLabRepoHost(
+      parsedRepo.host,
+      settings.gitlabHost,
+    );
+  }
   await cloneSkillRepository(
     url,
     destination,
@@ -82,6 +94,7 @@ export async function gitClone(
     directory,
     undefined,
     skillGitEnvironment(url, settings),
+    { isGitLabTarget },
   );
 }
 
@@ -343,6 +356,14 @@ export async function withSelectedGitSkill<T>(
   try {
     const repo = parseGitRepo(source.cloneUrl);
     if (!repo) throw new Error("Invalid Git repository source");
+    let configuredGitlabHost = "";
+    try {
+      configuredGitlabHost = normalizeGitLabHost(
+        readSkillNetworkSettings().gitlabHost,
+      );
+    } catch {
+      configuredGitlabHost = "";
+    }
     const checkoutDir = await materializeRemoteGitRepository(
       repo,
       source.branch,
@@ -350,6 +371,7 @@ export async function withSelectedGitSkill<T>(
       fetchArchive,
       source.directory,
       gitCloneImpl,
+      { gitlabHost: configuredGitlabHost || undefined },
     );
     const skillDir = source.directory
       ? await resolveSelectedSkillDirectory(checkoutDir, source.directory)

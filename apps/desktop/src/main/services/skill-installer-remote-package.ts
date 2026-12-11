@@ -9,6 +9,8 @@ import type {
 } from "@prompthub/shared/types";
 import { parseGitRepo } from "@prompthub/shared/utils/git-repo";
 import { computeSkillPackageFingerprintV1Sync } from "@prompthub/shared/utils/skill-source-update";
+import { getDatabase } from "../database";
+import { readGitlabHostSetting } from "../settings/settings-readers";
 import { extractSkillZipArchive } from "./skill-archive-extractor";
 import {
   resolveSkillDirBySelectorFromRepo,
@@ -133,6 +135,32 @@ async function persistStagedPackage(
   return saveToLocalRepoBySkillId(skill, skillDir, "copy");
 }
 
+/**
+ * 安全读取已配置的自托管 GitLab 主机，供归档回退构造 `/-/archive/` URL。
+ *
+ * @returns 规范化后的 `host[:port]`，未配置或无库单测环境返回 `undefined`
+ * @throws {never} 本函数捕获读取异常并回退 `undefined`
+ */
+function readConfiguredGitlabHostSafe(): string | undefined {
+  try {
+    const db = getDatabase();
+    if (
+      !db ||
+      typeof db.prepare !== "function" ||
+      typeof readGitlabHostSetting !== "function"
+    ) {
+      return undefined;
+    }
+    const host = readGitlabHostSetting(db);
+    if (host.length > 0) {
+      return host;
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function materializeRemoteGitRepository(
   repo: NonNullable<ReturnType<typeof parseGitRepo>>,
   branch: string | undefined,
@@ -140,6 +168,7 @@ async function materializeRemoteGitRepository(
   fetchArchive: FetchArchive,
   directory?: string,
 ): Promise<string> {
+  const gitlabHost = readConfiguredGitlabHostSafe();
   return materializeRepository(
     repo,
     branch,
@@ -147,6 +176,10 @@ async function materializeRemoteGitRepository(
     fetchArchive,
     directory,
     gitClone,
+    {
+      gitlabHost,
+      allowInsecureHttpArchive: Boolean(gitlabHost),
+    },
   );
 }
 

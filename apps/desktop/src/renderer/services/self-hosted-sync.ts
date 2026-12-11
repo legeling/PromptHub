@@ -448,6 +448,9 @@ const REMOTE_BACKUP_LOCAL_ONLY_SETTINGS_FIELDS = new Set([
   "s3EncryptionPassword",
   "aiApiKey",
   "githubToken",
+  "gitlabHost",
+  "gitlabUsername",
+  "gitlabToken",
   "networkProxy",
 ]);
 

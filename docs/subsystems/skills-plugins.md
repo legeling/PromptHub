@@ -16,7 +16,7 @@
 
 | 层级 | 源码路径 | 关键职责与符号 |
 | --- | --- | --- |
-| 共享常量与校验 | `packages/shared/constants/skill-package.ts`、`packages/shared/constants/skill-distribution-targets.ts`、`packages/shared/utils/skill-file-snapshot.ts` | Skill 包结构限制、分发目标配置、`SKILL_SNAPSHOT_SYNC_VERSION` 与无损编码快照校验 |
+| 共享常量与校验 | `packages/shared/constants/skill-package.ts`、`packages/shared/constants/skill-distribution-targets.ts`、`packages/shared/utils/skill-file-snapshot.ts`、`packages/shared/utils/gitlab-auth.ts` | Skill 包结构限制、分发目标配置、`SKILL_SNAPSHOT_SYNC_VERSION`、无损编码快照校验与主机绑定 GitLab 认证规范化 |
 | SQLite 数据层 | `packages/db/src/skill.ts`、`packages/db/src/skill-metadata.ts`、`packages/db/src/plugin.ts` | `SkillDB`、`PluginDB`、版本历史、标签与指纹算法字段 |
 | Core Skill/Plugin 库 | `packages/core/src/skills/git-exclude.ts`、`packages/core/src/skills/distribution-self-heal.ts`、`packages/core/src/skills/platform-service.ts`、`packages/core/src/canonical-plugin-library.ts`、`packages/core/src/git-package-directory.ts`、`packages/core/src/plugin-library/service.ts`、`packages/core/src/plugin-library/package-materialization.ts`、`packages/core/src/plugin-library/distribution.ts`、`packages/core/src/plugin-library/marketplace.ts` | 项目级 `.git/info/exclude` 零污染管理、外部同名 Skill 双向裁决、删源 Dangling 断链自愈、Plugin 托管库、Git/归档包物化、校验、分发与商店索引整合 |
 | Desktop Skill 主进程 | `apps/desktop/src/main/services/skill-installer.ts`、`apps/desktop/src/main/services/skill-installer-remote-package.ts`、`apps/desktop/src/main/services/skill-package-download.ts`、`apps/desktop/src/main/services/skill-safety-scan.ts`、`apps/desktop/src/main/services/skill-platform-symlink-reconciliation.ts`、`apps/desktop/src/main/services/skill-repo-sync.ts` | 远程 Git / HTTPS 归档回退下载、压缩包解压防护、静态预检安全扫描、历史软链协调与仓库同步 |
@@ -30,7 +30,8 @@
 
 ### 3.1 Skill 远程安装与无 Git 回退
 
-- 从公开 GitHub / GitLab 仓库导入 Skill 时，优先使用受控传输拉取完整目录包；在 Desktop 端宿主缺少 `git` 可执行文件时，自动回退至有界 HTTPS 归档下载与安全解压（`skill-package-download.ts`、`skill-archive-extractor.ts`）。
+- 从公开或私有 GitHub / GitLab（含 `gitlab.com` 多级子群组与配置了 `gitlabHost` 的企业自托管实例）仓库导入 Skill 时，优先使用受控 Git 传输拉取完整目录包；在 Desktop 端或 CLI 宿主缺少 `git` 可执行文件或 Git 传输失败时，自动回退至有界 HTTPS 归档下载（含 GitLab `/-/archive/<ref>/<repo>-<ref>.zip`）与安全解压（`skill-package-download.ts`、`skill-archive-extractor.ts`、`git-materialize.ts`）。
+- **主机绑定 GitLab 认证边界（Desktop + CLI 同口径）**：`gitlabHost`（空默认 `gitlab.com`）、`gitlabUsername`（空默认 `oauth2`）与 `gitlabToken` 仅在请求或仓库目标的 `host[:port]`（大小写不敏感、含非默认端口精确比对）命中配置的 GitLab 目标时注入。Git 通道仅通过进程级 `GIT_TERMINAL_PROMPT=0` 与 `GIT_CONFIG_*` 注入 `http.<origin>/.extraHeader=Authorization: Basic ...`，严禁将凭据拼入 clone URL、写入 `.git/config` 或落入 SQLite `source_url`；HTTPS 归档/Raw 通道在未指定自定义用户名（或为 `oauth2`）时附带 `PRIVATE-TOKEN`，指定自定义用户名时附带 `Authorization: Basic`，且跨 origin/host 重定向时立即剥离 `PRIVATE-TOKEN` 与 `Authorization`。默认 `gitlab.com` 强制 HTTPS；自托管 `gitlabHost` 若命中内网/私有地址，沿用现有 `allowPrivateNetwork` 与有界受控校验策略，不无条件放开任意 SSRF。认证失败归类为独立错误码 `gitlab-authentication`，诊断日志与错误摘要统一脱敏不回显明文凭据。
 - 导入前经 `skill-validator.ts` 与 `skill-safety-scan.ts` 校验入口文件、嵌套路径与预检安全报告（`safetyReport.scanMethod` 保留来源元数据）；导入失败或中断时保留原托管库完好，不残留半成品目录。
 
 ### 3.2 Plugin 多原生 Manifest 与隔离导入

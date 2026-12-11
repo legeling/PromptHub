@@ -108,6 +108,12 @@ export interface Settings {
   // Never sent to third-party hosts; only attached for api.github.com and
   // raw.githubusercontent.com. See #108.
   githubToken?: string;
+  // GitLab instance & credentials (optional). Host defaults to gitlab.com when
+  // empty; username defaults to oauth2; token is stored only in the device vault
+  // and scoped strictly to the configured GitLab host. See #250.
+  gitlabHost?: string;
+  gitlabUsername?: string;
+  gitlabToken?: string;
   // Global desktop network proxy. Proxy passwords currently use the same
   // settings storage path as WebDAV/S3/AI credentials.
   networkProxy?: NetworkProxySettings;

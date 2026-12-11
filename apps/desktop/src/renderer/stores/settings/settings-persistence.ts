@@ -55,7 +55,9 @@ import {
   type SkillSafetyPolicyValue,
 } from "../../services/skill-safety-policy";
 
-type PersistedSettingsState = Partial<Omit<SettingsState, "githubToken">>;
+type PersistedSettingsState = Partial<
+  Omit<SettingsState, "githubToken" | "gitlabToken">
+>;
 
 const DESKTOP_RENDERER_PREFERENCE_FIELDS = new Set<keyof SettingsState>([
   "creationMode",
@@ -103,7 +105,11 @@ export function getPersistedLanguageSetting(
 export function stripEphemeralSettings(
   state: SettingsState,
 ): PersistedSettingsState {
-  const { githubToken: _githubToken, ...persistedState } = state;
+  const {
+    githubToken: _githubToken,
+    gitlabToken: _gitlabToken,
+    ...persistedState
+  } = state;
   if (
     typeof window !== "undefined" &&
     window.__PROMPTHUB_WEB__ !== true &&
@@ -120,17 +126,27 @@ export function stripEphemeralSettings(
   return persistedState;
 }
 
-function scrubPersistedGithubToken(): void {
-  if (typeof localStorage === "undefined") return;
+function scrubPersistedTokens(): void {
+  if (typeof localStorage === "undefined") {
+    return;
+  }
   try {
     const raw = localStorage.getItem("prompthub-settings");
-    if (!raw) return;
+    if (!raw) {
+      return;
+    }
     const parsed = JSON.parse(raw) as { state?: Record<string, unknown> };
-    if (!parsed.state || !("githubToken" in parsed.state)) return;
+    if (
+      !parsed.state ||
+      (!("githubToken" in parsed.state) && !("gitlabToken" in parsed.state))
+    ) {
+      return;
+    }
     delete parsed.state.githubToken;
+    delete parsed.state.gitlabToken;
     localStorage.setItem("prompthub-settings", JSON.stringify(parsed));
   } catch {
-    // Malformed legacy storage is ignored; the in-memory token is still cleared.
+    // Malformed legacy storage is ignored; the in-memory tokens are still cleared.
   }
 }
 
@@ -139,6 +155,7 @@ function normalizeSharedSettingsState(next: SettingsState): void {
     next.notificationPreferences,
   );
   next.githubToken = "";
+  next.gitlabToken = "";
   normalizeAppearanceSettings(next, normalizeLanguage);
   normalizePromptWorkflowSettings(next);
   next.aiApiProtocol = normalizeAIProtocol(
@@ -241,9 +258,9 @@ export function mergeSettingsState(
   if (
     persistedState &&
     typeof persistedState === "object" &&
-    "githubToken" in persistedState
+    ("githubToken" in persistedState || "gitlabToken" in persistedState)
   ) {
-    scrubPersistedGithubToken();
+    scrubPersistedTokens();
   }
   return normalizeMergedState(next, persistedState);
 }
@@ -265,6 +282,7 @@ function normalizeMigratedCoreState(
   version: number,
 ): void {
   next.githubToken = "";
+  next.gitlabToken = "";
   normalizeAppearanceSettings(next, normalizeLanguage);
   normalizePromptWorkflowSettings(next);
   next.aiApiProtocol = normalizeAIProtocol(

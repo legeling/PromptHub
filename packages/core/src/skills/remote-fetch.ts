@@ -8,6 +8,12 @@ import * as dns from "dns/promises";
 import * as http from "http";
 import * as https from "https";
 import * as nodeNet from "net";
+import {
+  DEFAULT_GITLAB_HOST,
+  isGitLabCustomUsername,
+  matchesGitLabTargetHost,
+  type GitLabAuthConfig,
+} from "@prompthub/shared/utils/gitlab-auth";
 
 // ==================== Constants ====================
 
@@ -306,6 +312,123 @@ export function shouldAttachGithubAuth(hostname: string): boolean {
   return GITHUB_AUTH_HOSTS.has(hostname.toLowerCase());
 }
 
+/**
+ * 判断是否应为当前请求附带 GitLab 认证头：
+ * 严格比对 `host[:port]` 命中已配置的 GitLab 目标；默认 `gitlab.com` 强制要求 HTTPS，
+ * 绝不向第三方主机或 GitHub 发送 GitLab 凭据。
+ *
+ * @param parsedUrl - 已解析的目标请求 URL
+ * @param gitlabAuth - 规范化后的 GitLab 认证配置
+ * @returns 允许附带 GitLab 认证头时返回 `true`
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function shouldAttachGitlabAuth(
+  parsedUrl: URL,
+  gitlabAuth: GitLabAuthConfig | null | undefined,
+): boolean {
+  if (!gitlabAuth || !gitlabAuth.token) {
+    return false;
+  }
+  if (!matchesGitLabTargetHost(parsedUrl, gitlabAuth.host)) {
+    return false;
+  }
+  if (
+    gitlabAuth.host === DEFAULT_GITLAB_HOST &&
+    parsedUrl.protocol !== "https:"
+  ) {
+    return false;
+  }
+  return parsedUrl.protocol === "https:" || parsedUrl.protocol === "http:";
+}
+
+/**
+ * 为命中作用域的 GitLab HTTP(S) 请求注入认证头：
+ * 默认/空/`oauth2` 用户名附带 `PRIVATE-TOKEN`，自定义用户名附带 HTTP Basic Auth。
+ *
+ * @param headers - 待修改的请求头字典
+ * @param parsedUrl - 目标请求 URL
+ * @param gitlabAuth - 规范化后的 GitLab 认证配置
+ * @returns 无返回值
+ * @throws {never} 本函数不主动抛出异常
+ */
+function applyGitlabAuthHeaders(
+  headers: Record<string, string>,
+  parsedUrl: URL,
+  gitlabAuth: GitLabAuthConfig | null | undefined,
+): void {
+  if (!gitlabAuth || !shouldAttachGitlabAuth(parsedUrl, gitlabAuth)) {
+    return;
+  }
+  if (isGitLabCustomUsername(gitlabAuth.username)) {
+    const basicPayload = Buffer.from(
+      `${gitlabAuth.username}:${gitlabAuth.token}`,
+      "utf8",
+    ).toString("base64");
+    headers.Authorization = `Basic ${basicPayload}`;
+    return;
+  }
+  headers["PRIVATE-TOKEN"] = gitlabAuth.token;
+}
+
+/**
+ * 在遇到 HTTP 3xx 重定向时决定是否保留 GitLab 认证配置：
+ * 仅当重定向目标与当前请求保持完全相同的 origin（协议+主机+端口）且仍命中 GitLab 作用域时保留，
+ * 任何跨主机、跨端口或协议降级重定向均立即剥离凭据。
+ *
+ * @param currentUrl - 当前请求 URL
+ * @param nextUrlString - 重定向目标 URL 字符串
+ * @param gitlabAuth - 当前携带的 GitLab 认证配置
+ * @returns 下一跳允许使用的 GitLab 认证配置或 `undefined`
+ * @throws {never} 本函数不主动抛出异常
+ */
+function resolveRedirectGitlabAuth(
+  currentUrl: URL,
+  nextUrlString: string,
+  gitlabAuth: GitLabAuthConfig | null | undefined,
+): GitLabAuthConfig | undefined {
+  if (!gitlabAuth) {
+    return undefined;
+  }
+  try {
+    const nextUrl = new URL(nextUrlString);
+    if (nextUrl.origin.toLowerCase() !== currentUrl.origin.toLowerCase()) {
+      return undefined;
+    }
+    if (!shouldAttachGitlabAuth(nextUrl, gitlabAuth)) {
+      return undefined;
+    }
+    return gitlabAuth;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * 格式化非 200 HTTP 响应的错误前缀，保留 GitHub / GitLab 来源标识以便精准归类 401/403 认证错误。
+ *
+ * @param parsedUrl - 目标请求 URL
+ * @param statusCode - HTTP 状态码
+ * @param gitlabAuth - 可选 GitLab 认证配置
+ * @returns 规范化的 HTTP 错误消息
+ * @throws {never} 本函数不主动抛出异常
+ */
+function formatRemoteHttpStatusError(
+  parsedUrl: URL,
+  statusCode: number,
+  gitlabAuth: GitLabAuthConfig | null | undefined,
+): string {
+  if (shouldAttachGithubAuth(parsedUrl.hostname)) {
+    return `GitHub HTTP ${statusCode} fetching remote content`;
+  }
+  if (
+    shouldAttachGitlabAuth(parsedUrl, gitlabAuth) ||
+    parsedUrl.hostname.toLowerCase() === DEFAULT_GITLAB_HOST
+  ) {
+    return `GitLab HTTP ${statusCode} fetching remote content`;
+  }
+  return `HTTP ${statusCode} fetching remote content`;
+}
+
 export function getRemoteFetchMaxBytes(targetUrl: URL): number {
   void targetUrl;
   return REMOTE_FETCH_MAX_BYTES;
@@ -320,6 +443,12 @@ export interface FetchRemoteTextOptions {
    * any other host will drop the token (#108).
    */
   githubToken?: string | null;
+  /**
+   * Optional GitLab authentication config. Attached strictly when the target
+   * URL host[:port] matches the configured GitLab host (defaulting to
+   * gitlab.com over HTTPS). Any cross-origin redirect immediately drops it.
+   */
+  gitlabAuth?: GitLabAuthConfig | null;
   /**
    * Default remote fetches block private network addresses to prevent SSRF.
    * User-selected Git/Gitea repositories may opt in because private/self-hosted
@@ -375,6 +504,8 @@ export async function fetchRemoteText(
   if (options.githubToken && shouldAttachGithubAuth(parsedUrl.hostname)) {
     baseHeaders.Authorization = `Bearer ${options.githubToken}`;
     baseHeaders["X-GitHub-Api-Version"] = "2022-11-28";
+  } else {
+    applyGitlabAuthHeaders(baseHeaders, parsedUrl, options.gitlabAuth);
   }
 
   return new Promise((resolve, reject) => {
@@ -417,9 +548,15 @@ export async function fetchRemoteText(
           } catch {
             nextGithubToken = undefined;
           }
+          const nextGitlabAuth = resolveRedirectGitlabAuth(
+            parsedUrl,
+            nextUrl,
+            options.gitlabAuth,
+          );
           void fetchRemoteText(nextUrl, redirectCount + 1, {
             ...options,
             githubToken: nextGithubToken,
+            gitlabAuth: nextGitlabAuth,
           })
             .then(resolve)
             .catch(reject);
@@ -442,7 +579,11 @@ export async function fetchRemoteText(
           response.resume();
           reject(
             new Error(
-              `${shouldAttachGithubAuth(parsedUrl.hostname) ? "GitHub " : ""}HTTP ${statusCode} fetching remote content`,
+              formatRemoteHttpStatusError(
+                parsedUrl,
+                statusCode,
+                options.gitlabAuth,
+              ),
             ),
           );
           return;
@@ -536,6 +677,8 @@ export async function fetchRemoteBytes(
   if (options.githubToken && shouldAttachGithubAuth(parsedUrl.hostname)) {
     baseHeaders.Authorization = `Bearer ${options.githubToken}`;
     baseHeaders["X-GitHub-Api-Version"] = "2022-11-28";
+  } else {
+    applyGitlabAuthHeaders(baseHeaders, parsedUrl, options.gitlabAuth);
   }
 
   return new Promise((resolve, reject) => {
@@ -576,9 +719,15 @@ export async function fetchRemoteBytes(
           } catch {
             nextGithubToken = undefined;
           }
+          const nextGitlabAuth = resolveRedirectGitlabAuth(
+            parsedUrl,
+            nextUrl,
+            options.gitlabAuth,
+          );
           void fetchRemoteBytes(nextUrl, redirectCount + 1, {
             ...options,
             githubToken: nextGithubToken,
+            gitlabAuth: nextGitlabAuth,
           })
             .then(resolve)
             .catch(reject);
@@ -601,7 +750,11 @@ export async function fetchRemoteBytes(
           response.resume();
           reject(
             new Error(
-              `${shouldAttachGithubAuth(parsedUrl.hostname) ? "GitHub " : ""}HTTP ${statusCode} fetching remote content`,
+              formatRemoteHttpStatusError(
+                parsedUrl,
+                statusCode,
+                options.gitlabAuth,
+              ),
             ),
           );
           return;

@@ -61,6 +61,8 @@ export const APP_SETTING_KEYS = new Set([
   "skillSafetyChannelPolicies",
   "skillSafetyStorePolicies",
   "trustedSkillUpdateSourceKeys",
+  "gitlabHost",
+  "gitlabUsername",
 ]);
 
 export const SYNC_SETTING_KEYS = new Set([
@@ -115,13 +117,14 @@ export const FLAT_SECRET_FIELDS = [
   "s3EncryptionPassword",
   "aiApiKey",
   "githubToken",
+  "gitlabToken",
 ] as const;
 
 /** Machine paths, native behavior and remote targets stay on the destination device. */
 export const DEVICE_RENDERER_SETTING_KEYS = new Set([
   ...SYNC_SETTING_KEYS,
   ...FLAT_SECRET_FIELDS,
-  "networkProxy", "sync", "dataPath", "settingsUpdatedAt",
+  "networkProxy", "sync", "dataPath", "settingsUpdatedAt", "gitlabHost", "gitlabUsername",
   "backgroundImageEnabled", "backgroundImageFileName", "backgroundImageOpacity", "backgroundImageBlur",
   "launchAtStartup", "minimizeOnLaunch", "localSessionIndexEnabled",
   "sourceHistory", "skillProjects", "projectSkillImportPreferencesByProjectId",

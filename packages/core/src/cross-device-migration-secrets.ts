@@ -64,6 +64,7 @@ const FLAT_FIELD_CATEGORY_MAP: Readonly<
   s3EncryptionPassword: "s3_sync",
   aiApiKey: "ai_provider_keys",
   githubToken: "github_token",
+  gitlabToken: "gitlab_token",
 };
 
 const CONNECTION_DOMAIN_CATEGORY_MAP: Readonly<

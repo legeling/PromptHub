@@ -261,6 +261,9 @@ export interface SettingsState {
   skillSafetyStorePolicies: Record<string, SkillSafetyPolicyValue>;
   trustedSkillUpdateSourceKeys: string[];
   githubToken: string;
+  gitlabHost: string;
+  gitlabUsername: string;
+  gitlabToken: string;
   networkProxy: NetworkProxySettings;
   setThemeMode: (mode: ThemeMode) => void;
   setDarkMode: (isDark: boolean) => void;
@@ -455,6 +458,9 @@ export interface SettingsState {
   trustSkillUpdateSource: (sourceKey: string) => void;
   revokeSkillUpdateSourceTrust: (sourceKey: string) => void;
   setGithubToken: (token: string) => void;
+  setGitlabHost: (host: string) => void;
+  setGitlabUsername: (username: string) => void;
+  setGitlabToken: (token: string) => void;
   setNetworkProxy: (updates: Partial<NetworkProxySettings>) => void;
 }
 

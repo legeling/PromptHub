@@ -25,6 +25,10 @@ import type {
   Skill,
 } from "@prompthub/shared/types";
 import { isGitHubHost, parseGitRepo } from "@prompthub/shared/utils/git-repo";
+import {
+  isConfiguredGitLabRepoHost,
+  type GitLabAuthConfig,
+} from "@prompthub/shared/utils/gitlab-auth";
 import { buildSkillSourceId } from "@prompthub/shared/utils/skill-identity";
 import {
   computeSkillPackageFingerprintV1Sync,
@@ -41,7 +45,11 @@ import { getOperationsDir } from "../runtime-paths";
 import { validateMaterializedSkillPackage } from "./skill-package-validation";
 import { initDatabase } from "@/main/database";
 import { SkillDB } from "@/main/database/skill";
-import { readGithubTokenSetting } from "@/main/settings/settings-readers";
+import {
+  readGithubTokenSetting,
+  readGitlabAuthSetting,
+  readGitlabHostSetting,
+} from "@/main/settings/settings-readers";
 import { fetchSkillPackageBytes } from "./skill-package-download";
 import { sanitizeImportedSkillDraft } from "./skill-import-sanitize";
 import { parseSkillMd } from "./skill-validator";
@@ -52,6 +60,26 @@ function buildSkillFingerprintFields(directoryFingerprint: string) {
     directory_fingerprint: directoryFingerprint,
     fingerprint_algorithm: SKILL_PACKAGE_FINGERPRINT_ALGORITHM,
   };
+}
+
+function readConfiguredGitlabHostSafe(): string | undefined {
+  try {
+    const db = initDatabase();
+    if (
+      !db ||
+      typeof db.prepare !== "function" ||
+      typeof readGitlabHostSetting !== "function"
+    ) {
+      return undefined;
+    }
+    const host = readGitlabHostSetting(db);
+    if (host.length > 0) {
+      return host;
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function computePackageDirectoryFingerprint(
@@ -458,6 +486,7 @@ export class SkillInstaller {
     );
 
     try {
+      const gitlabHost = readConfiguredGitlabHostSafe();
       const installDir = await materializeRemoteGitRepository(
         parsedRepo,
         source.branch,
@@ -466,6 +495,10 @@ export class SkillInstaller {
           fetchSkillPackageBytes(archiveUrl, this.fetchRemoteBytes),
         source.directory,
         gitClone,
+        {
+          gitlabHost,
+          allowInsecureHttpArchive: Boolean(gitlabHost),
+        },
       );
       const skillDir = source.directory
         ? await resolveSelectedSkillDirectory(installDir, source.directory)
@@ -777,11 +810,12 @@ export class SkillInstaller {
       );
     }
 
-    // Multi-level namespaces cannot use the two-segment Gitea API contract.
+    const configuredGitlabHost = readConfiguredGitlabHostSafe();
+    // Multi-level namespaces and GitLab instances cannot use the two-segment Gitea API contract.
     if (
       parsedRepo.protocol === "ssh" ||
       parsedRepo.owner.includes("/") ||
-      parsedRepo.host === "gitlab.com"
+      isConfiguredGitLabRepoHost(parsedRepo.host, configuredGitlabHost)
     ) {
       return this.scanRemoteGitRepoViaClone(
         parsedRepo,
@@ -991,14 +1025,18 @@ export class SkillInstaller {
             directory: sourceDirectory,
             skillPath: canonicalSkillPath,
           });
-          const rawUrl =
-            parsedRepo.owner.includes("/") || parsedRepo.host === "gitlab.com"
-              ? undefined
-              : buildRemoteGitStoreUrls(
-                  parsedRepo,
-                  normalizedBranch,
-                  canonicalSkillPath,
-                ).rawUrl;
+          const configuredGitlabHost = readConfiguredGitlabHostSafe();
+          let rawUrl: string | undefined;
+          if (
+            !parsedRepo.owner.includes("/") &&
+            !isConfiguredGitLabRepoHost(parsedRepo.host, configuredGitlabHost)
+          ) {
+            rawUrl = buildRemoteGitStoreUrls(
+              parsedRepo,
+              normalizedBranch,
+              canonicalSkillPath,
+            ).rawUrl;
+          }
 
           return {
             slug,
@@ -1362,46 +1400,85 @@ export class SkillInstaller {
   }
 
   /**
+   * 汇总桌面端远程拉取所需的主机绑定认证与受信任内网作用域配置，并隔离凭据读取失败以免影响既有来源校验。
+   *
+   * @param url - 目标远程 URL
+   * @param baseOptions - 调用方显式传入的附加抓取选项
+   * @returns 组装完成的远程抓取选项对象
+   * @throws {never} 读取失败时降级为无认证并返回安全默认选项，不主动抛出
+   */
+  private static buildRemoteFetchOptions(
+    url: string,
+    baseOptions?: FetchRemoteTextOptions,
+  ): FetchRemoteTextOptions {
+    let githubToken: string | null = null;
+    let gitlabAuth: GitLabAuthConfig | null = null;
+    let isInstalledSkillRemoteSource = false;
+    try {
+      const db = initDatabase();
+      if (db && typeof db.prepare === "function") {
+        try {
+          isInstalledSkillRemoteSource = isTrustedInstalledSkillRemoteUrl(
+            url,
+            readInstalledSkillRemoteSources(db),
+          );
+        } catch (sourceError) {
+          console.warn(
+            "Unable to inspect installed skill remote sources, continuing with default network scope:",
+            sourceError,
+          );
+        }
+        try {
+          githubToken = readGithubTokenSetting(db);
+        } catch (tokenError) {
+          console.warn(
+            "Unable to load GitHub token setting, continuing unauthenticated:",
+            tokenError,
+          );
+        }
+        if (typeof readGitlabAuthSetting === "function") {
+          try {
+            gitlabAuth = readGitlabAuthSetting(db);
+          } catch (gitlabError) {
+            console.warn(
+              "Unable to load GitLab auth setting, continuing without GitLab auth:",
+              gitlabError,
+            );
+          }
+        }
+      }
+    } catch (initError) {
+      console.warn(
+        "Unable to load skill remote fetch settings, continuing unauthenticated:",
+        initError,
+      );
+    }
+    const fetchOptions: FetchRemoteTextOptions = {
+      ...(baseOptions ?? {}),
+      githubToken,
+    };
+    if (isInstalledSkillRemoteSource) {
+      fetchOptions.allowPrivateNetwork = true;
+      fetchOptions.allowInsecurePrivateNetworkHttp = true;
+    }
+    if (gitlabAuth) {
+      fetchOptions.gitlabAuth = gitlabAuth;
+    }
+    return fetchOptions;
+  }
+
+  /**
    * Fetch remote SKILL.md content from a URL. When the target host is a
-   * GitHub endpoint, the user's configured personal access token (if any)
-   * is attached to raise the API rate limit from 60 req/h (unauthenticated)
-   * to 5000 req/h (authenticated). See #108.
+   * GitHub or configured GitLab endpoint, the user's host-scoped credentials
+   * (if any) are attached. See #108 and #250.
    */
   static async fetchRemoteContent(
     url: string,
     options: FetchRemoteTextOptions = {},
   ): Promise<string> {
     try {
-      let githubToken: string | null = null;
-      let isInstalledSkillRemoteSource = false;
-      try {
-        const db = initDatabase();
-        if (db && typeof db.prepare === "function") {
-          githubToken = readGithubTokenSetting(db);
-          isInstalledSkillRemoteSource = isTrustedInstalledSkillRemoteUrl(
-            url,
-            readInstalledSkillRemoteSources(db),
-          );
-        }
-      } catch (tokenError) {
-        // DB may be unavailable during very early startup or in tests —
-        // fall back to an unauthenticated request without failing the
-        // fetch.
-        console.warn(
-          "Unable to load skill remote fetch settings, continuing unauthenticated:",
-          tokenError,
-        );
-      }
-      return await fetchRemoteText(url, 0, {
-        ...options,
-        ...(isInstalledSkillRemoteSource
-          ? {
-              allowPrivateNetwork: true,
-              allowInsecurePrivateNetworkHttp: true,
-            }
-          : {}),
-        githubToken,
-      });
+      const fetchOptions = this.buildRemoteFetchOptions(url, options);
+      return await fetchRemoteText(url, 0, fetchOptions);
     } catch (error) {
       console.error("Failed to fetch remote content from remote URL:", error);
       throw error;
@@ -1410,32 +1487,8 @@ export class SkillInstaller {
 
   static async fetchRemoteContentBytes(url: string): Promise<Uint8Array> {
     try {
-      let githubToken: string | null = null;
-      let isInstalledSkillRemoteSource = false;
-      try {
-        const db = initDatabase();
-        if (db && typeof db.prepare === "function") {
-          githubToken = readGithubTokenSetting(db);
-          isInstalledSkillRemoteSource = isTrustedInstalledSkillRemoteUrl(
-            url,
-            readInstalledSkillRemoteSources(db),
-          );
-        }
-      } catch (tokenError) {
-        console.warn(
-          "Unable to load skill remote fetch settings, continuing unauthenticated:",
-          tokenError,
-        );
-      }
-      return await fetchRemoteBytes(url, 0, {
-        ...(isInstalledSkillRemoteSource
-          ? {
-              allowPrivateNetwork: true,
-              allowInsecurePrivateNetworkHttp: true,
-            }
-          : {}),
-        githubToken,
-      });
+      const fetchOptions = this.buildRemoteFetchOptions(url);
+      return await fetchRemoteBytes(url, 0, fetchOptions);
     } catch (error) {
       console.error("Failed to fetch remote bytes from remote URL:", error);
       throw error;

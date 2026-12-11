@@ -7,6 +7,10 @@ import {
   normalizeNetworkProxySettings,
   shouldBypassProxyForHostname,
 } from "@prompthub/shared/utils/network-proxy";
+import {
+  matchesGitLabTargetHost,
+  resolveGitLabAuthConfig,
+} from "@prompthub/shared/utils/gitlab-auth";
 import { getDatabase } from "../database";
 import { getUserDataPath } from "../runtime-paths";
 import { CoreSettingsStore } from "../settings-store";
@@ -54,35 +58,50 @@ function requestAgent(url: URL, proxy: unknown): Agent | undefined {
 export function skillFetchOptions(
   settings: Record<string, unknown>,
 ): FetchRemoteBytesOptions {
+  let githubToken: string | undefined;
+  if (typeof settings.githubToken === "string") {
+    githubToken = settings.githubToken;
+  }
+  const gitlabAuth = resolveGitLabAuthConfig(settings);
   return {
-    githubToken:
-      typeof settings.githubToken === "string"
-        ? settings.githubToken
-        : undefined,
+    githubToken,
+    gitlabAuth,
     requestAgent: (url) => requestAgent(url, settings.networkProxy),
   };
 }
 
-/** Per-child configuration: secrets never enter command arguments, remotes or Git config files. */
+/**
+ * 为 Git 子进程构造单次隔离环境变量：凭据仅通过 `GIT_CONFIG_*` 作用域头注入对应 origin，
+ * 严禁写入克隆 URL、`.git/config` 或持久化工件；同时强制禁用交互提示与 curl 明文追踪。
+ *
+ * @param source - 目标 Git 仓库 URL
+ * @param settings - 当前设置记录（含代理、GitHub/GitLab 认证字段）
+ * @returns 传递给 `git` 子进程的环境变量副本
+ * @throws {TypeError} 当 HTTP(S) 源 URL 格式非法导致 `new URL` 失败时抛出
+ */
 export function skillGitEnvironment(
   source: string,
   settings: Record<string, unknown>,
 ): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
-  for (const key of ["GIT_TRACE", "GIT_TRACE_CURL", "GIT_CURL_VERBOSE"])
+  for (const key of ["GIT_TRACE", "GIT_TRACE_CURL", "GIT_CURL_VERBOSE"]) {
     delete env[key];
-  if (!source.startsWith("https://") && !source.startsWith("http://"))
+  }
+  if (!source.startsWith("https://") && !source.startsWith("http://")) {
     return env;
+  }
   const url = new URL(source);
   const config: Array<[string, string]> = [];
   const proxy = resolveSkillProxyUrl(url, settings.networkProxy);
   if (
     normalizeNetworkProxySettings(settings.networkProxy).mode !== "system" ||
     proxy
-  )
+  ) {
     config.push(["http.proxy", proxy ?? ""]);
+  }
   if (
-    url.hostname === "github.com" &&
+    url.protocol === "https:" &&
+    url.hostname.toLowerCase() === "github.com" &&
     typeof settings.githubToken === "string" &&
     settings.githubToken
   ) {
@@ -91,9 +110,27 @@ export function skillGitEnvironment(
       `Authorization: Basic ${Buffer.from(`x-access-token:${settings.githubToken}`).toString("base64")}`,
     ]);
   }
+  const gitlabAuth = resolveGitLabAuthConfig(settings);
+  if (
+    gitlabAuth &&
+    matchesGitLabTargetHost(url, gitlabAuth.host) &&
+    (url.protocol === "https:" ||
+      (gitlabAuth.isCustomHost && url.protocol === "http:"))
+  ) {
+    const basicPayload = Buffer.from(
+      `${gitlabAuth.username}:${gitlabAuth.token}`,
+      "utf8",
+    ).toString("base64");
+    config.push([
+      `http.${url.origin}/.extraHeader`,
+      `Authorization: Basic ${basicPayload}`,
+    ]);
+  }
   const inherited = Number.parseInt(env.GIT_CONFIG_COUNT ?? "0", 10);
-  const offset =
-    Number.isSafeInteger(inherited) && inherited >= 0 ? inherited : 0;
+  let offset = 0;
+  if (Number.isSafeInteger(inherited) && inherited >= 0) {
+    offset = inherited;
+  }
   for (const [index, [key, value]] of config.entries()) {
     env[`GIT_CONFIG_KEY_${offset + index}`] = key;
     env[`GIT_CONFIG_VALUE_${offset + index}`] = value;

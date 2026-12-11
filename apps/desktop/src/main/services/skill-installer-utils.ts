@@ -3,6 +3,7 @@ import {
   createGitLaunchError,
   createGitProcessError,
 } from "@prompthub/core/skills/git-transport";
+import { skillGitEnvironment } from "@prompthub/core/skills/network-settings";
 export { GitExecutableUnavailableError } from "@prompthub/core/skills/git-transport";
 import { AgentSettingsRepository } from "@prompthub/core/agent-management/agent-settings-repository";
 import * as childProcess from "child_process";
@@ -10,7 +11,9 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { sanitizeSkillPackageSourceUrl } from "@prompthub/core/skills/package-operation";
+import { isConfiguredGitLabRepoHost } from "@prompthub/shared/utils/gitlab-auth";
 import { getDatabase } from "../database";
+import { readDesktopSkillNetworkSettings } from "../settings/settings-readers";
 import { parseGitRepo } from "@prompthub/shared/utils/git-repo";
 import {
   isPrivateAddress,
@@ -169,17 +172,68 @@ async function validateRemoteGitTransportUrl(
   );
 }
 
+/**
+ * 安全读取桌面端 Skill Git 传输所需设置（代理、GitHub/GitLab 认证）；
+ * 数据库尚未初始化或处于无库单元测试环境时回退为空设置对象。
+ *
+ * @returns 设置键值对象
+ * @throws {never} 本函数捕获未初始化异常并回退为空对象
+ */
+function readDesktopSkillNetworkSettingsSafe(): Record<string, unknown> {
+  try {
+    const db = getDatabase();
+    if (!db || typeof db.prepare !== "function") {
+      return {};
+    }
+    return readDesktopSkillNetworkSettings(db);
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * 依据当前设置判断目标 Git URL 是否命中官方 `gitlab.com` 或已配置自托管 GitLab 实例。
+ *
+ * @param url - 规范化后的 Git URL
+ * @param settings - 当前设置记录
+ * @returns 命中 GitLab 目标时返回 `true`
+ * @throws {never} 本函数不主动抛出异常
+ */
+function isGitLabRemoteTarget(
+  url: string,
+  settings: Record<string, unknown>,
+): boolean {
+  const parsedRepo = parseGitRepo(url);
+  if (!parsedRepo) {
+    return false;
+  }
+  return isConfiguredGitLabRepoHost(parsedRepo.host, settings.gitlabHost);
+}
+
 export function gitClone(
   url: string,
   destDir: string,
   branch?: string,
   directory?: string,
 ): Promise<void> {
-  if (!url.trim()) throw new Error("Git clone URL cannot be empty");
-  if (url.startsWith("-"))
+  if (!url.trim()) {
+    throw new Error("Git clone URL cannot be empty");
+  }
+  if (url.startsWith("-")) {
     throw new Error("Git clone URL cannot start with a dash");
-  return cloneSkillRepository(url, destDir, branch, directory, (source) =>
-    validateRemoteGitTransportUrl(source, "clone"),
+  }
+  const normalizedUrl = normalizeRemoteGitUrl(url);
+  const settings = readDesktopSkillNetworkSettingsSafe();
+  const environment = skillGitEnvironment(normalizedUrl, settings);
+  const isGitLabTarget = isGitLabRemoteTarget(normalizedUrl, settings);
+  return cloneSkillRepository(
+    url,
+    destDir,
+    branch,
+    directory,
+    (source) => validateRemoteGitTransportUrl(source, "clone"),
+    environment,
+    { isGitLabTarget },
   );
 }
 
@@ -192,6 +246,9 @@ export function gitListRemoteBranches(url: string): Promise<string[]> {
   }
 
   const normalizedUrl = normalizeRemoteGitUrl(url);
+  const settings = readDesktopSkillNetworkSettingsSafe();
+  const environment = skillGitEnvironment(normalizedUrl, settings);
+  const isGitLabTarget = isGitLabRemoteTarget(normalizedUrl, settings);
 
   return validateRemoteGitTransportUrl(normalizedUrl, "remote").then(
     () =>
@@ -199,7 +256,11 @@ export function gitListRemoteBranches(url: string): Promise<string[]> {
         const proc = childProcess.spawn(
           "git",
           ["ls-remote", "--heads", "--", normalizedUrl],
-          { stdio: ["ignore", "pipe", "pipe"] },
+          {
+            stdio: ["ignore", "pipe", "pipe"],
+            env: environment,
+            windowsHide: true,
+          },
         );
 
         let stdout = "";
@@ -232,7 +293,9 @@ export function gitListRemoteBranches(url: string): Promise<string[]> {
           clearTimeout(timeout);
           if (code !== 0) {
             reject(
-              createGitProcessError("Git remote branch listing", code, stderr),
+              createGitProcessError("Git remote branch listing", code, stderr, {
+                isGitLabTarget,
+              }),
             );
             return;
           }

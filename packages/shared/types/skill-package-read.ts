@@ -1,6 +1,7 @@
 export type SkillPackageReadErrorCode =
   | "github-rate-limit"
   | "github-authentication"
+  | "gitlab-authentication"
   | "repository-access"
   | "ssh-authentication"
   | "ssh-host-key"
