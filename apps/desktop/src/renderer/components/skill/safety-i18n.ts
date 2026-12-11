@@ -87,18 +87,27 @@ export function getSkillSafetyFindingTitle(
 }
 
 /**
- * 按安全规则编码返回 7 语本地化的规则说明与核查建议；
- * 未命中既有静态规则编码时安全回退至原始 `finding.detail`。
+ * 按扫描方式与安全规则编码返回安全发现条目的第二行说明文本：
+ * - AI 辅助扫描（`scanMethod === "ai"`）产出的非空 `finding.detail` 是针对当前包的具体诊断，
+ *   必须原样保留，仅在其为空时才回退到规则级通用说明；
+ * - 静态扫描（`scanMethod === "preflight"` 或未传入）按 `finding.code` 返回 7 语本地化规则说明，
+ *   未命中既有静态规则编码时安全回退至原始 `finding.detail`。
  *
  * @param t - i18next 翻译函数
  * @param finding - 安全发现条目（需包含 `code` 与 `detail`）
- * @returns 本地化后的规则说明文本或原始详情
+ * @param scanMethod - 报告的扫描方式（`"ai"` 或 `"preflight"`）
+ * @returns 应展示给用户的规则说明或 AI 具体诊断文本
  * @throws {never} 本函数不主动抛出异常
  */
 export function getSkillSafetyFindingDetail(
   t: TFunction,
   finding: Pick<SkillSafetyFinding, "code" | "detail">,
+  scanMethod?: SkillSafetyReport["scanMethod"],
 ): string {
+  if (scanMethod === "ai" && finding.detail.trim().length > 0) {
+    return finding.detail;
+  }
+
   const key = `skill.safetyFindingDetail.${finding.code}`;
   const localized = t(key, { defaultValue: "" });
   if (localized.length > 0) {

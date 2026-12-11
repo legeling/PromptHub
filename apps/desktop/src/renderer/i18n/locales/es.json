@@ -3917,8 +3917,8 @@
       "encoded-shell-bootstrap": "Decodifica e inspecciona la carga Base64 antes de permitir su ejecución en una shell o intérprete.",
       "privilege-escalation": "Verifica si realmente se necesitan privilegios elevados y revisa los comandos exactos en contexto.",
       "system-persistence": "Inspecciona cualquier cambio en inicio, cron o servicios del sistema para confirmar que sea esperado y reversible.",
-      "secret-access": "Comprueba por qué esta Skill accede a rutas de credenciales o secretos y asegúrate de no exponer datos sensibles.",
-      "security-bypass": "Revisa con cuidado las instrucciones que relajen aprobaciones o aislamiento antes de activar esta Skill.",
+      "secret-access": "Comprueba por qué este paquete accede a rutas de credenciales o secretos y asegúrate de no exponer datos sensibles.",
+      "security-bypass": "Revisa con cuidado las instrucciones que relajen aprobaciones o aislamiento antes de activar este paquete.",
       "network-exfil": "Comprueba los destinos de red salientes y confirma que no se envíen archivos locales ni credenciales a servidores no confiables.",
       "exec-bit": "Revisa por qué se modifican los permisos de ejecución e inspecciona el archivo objetivo antes de ejecutarlo.",
       "network-bootstrap": "Verifica la URL de descarga y confirma que el recurso remoto provenga de una fuente de confianza.",
@@ -3931,7 +3931,7 @@
       "insecure-source-url": "La URL de origen usa HTTP sin cifrar. Prefiere HTTPS o revisa cuidadosamente los archivos descargados.",
       "persistence-file": "Revisa los archivos de workflow, hooks o inicio del repositorio para evitar acciones no deseadas.",
       "high-risk-binary": "Los ejecutables compilados o binarios no pueden auditarse como texto plano. Verifica su origen antes de usarlos.",
-      "script-file": "Revisa los scripts ejecutables del repositorio para confirmar que sus comandos coinciden con la descripción de la Skill."
+      "script-file": "Revisa los scripts ejecutables del repositorio para confirmar que sus comandos coinciden con la descripción del paquete."
     },
     "updateAvailable": "Actualización disponible",
     "updateConflict": "Los cambios locales entran en conflicto con la actualización de la tienda",

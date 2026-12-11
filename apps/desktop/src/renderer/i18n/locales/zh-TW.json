@@ -3870,7 +3870,7 @@
       "encoded-shell-bootstrap": "請先解碼並審查該 Base64 載荷，確認安全無虞後再允許交給直譯器執行。",
       "privilege-escalation": "請確認是否確實需要較高權限，並結合上下文核查實際執行的指令。",
       "system-persistence": "請審查涉及啟動項、排程任務或系統服務的修改，確認符合預期且可還原。",
-      "secret-access": "請核實此 Skill 讀取金鑰或憑證路徑的用途，確保敏感資訊不會外洩。",
+      "secret-access": "請核實此套件讀取金鑰或憑證路徑的用途，確保敏感資訊不會外洩。",
       "security-bypass": "啟用前請仔細審查涉及繞過審批或放寬沙箱限制的說明。",
       "network-exfil": "請核查對外網路請求目標，確保不會將本機檔案或憑證傳送至不受信任的位址。",
       "exec-bit": "請確認修改可執行權限的原因，並在執行前審查目標檔案內容。",
@@ -3879,12 +3879,12 @@
       "untrusted-source-host": "此來源主機不在預設可信清單中，安裝前請先確認儲存庫維護者身分。",
       "external-audits": "外部安全稽核中繼資料僅供參考，安裝前仍建議自行審查套件內容。",
       "internal-source": "此來源指向本機或內網位址，請確認屬於你信任的環境。",
-      "unknown-source": "無法確認此 Skill 的來源出處，建議在安裝前人工審查其檔案內容。",
+      "unknown-source": "無法確認此套件的來源出處，建議在安裝前人工審查其檔案內容。",
       "invalid-source-url": "記錄的來源連結格式無效，請核對原始位址並確認套件內容完整可信。",
       "insecure-source-url": "此來源連結未使用 HTTPS 加密傳輸，建議優先改用 HTTPS 或仔細檢查檔案內容。",
       "persistence-file": "請審查儲存庫中的 workflow、Hook 或啟動相關檔案，避免觸發非預期操作。",
       "high-risk-binary": "編譯後的可執行檔或二進位套件無法以純文字審查，使用前請務必確認其來源可信。",
-      "script-file": "請審查儲存庫中的指令碼檔案，確認其中的指令與此 Skill 的功能說明一致。"
+      "script-file": "請審查儲存庫中的指令碼檔案，確認其中的指令與此套件的功能說明一致。"
     },
     "safetyHighRiskConfirm": "這個 Skill 已被標記為高風險。確定仍要繼續嗎？",
     "safetyHighRiskTitle": "偵測到高風險 Skill",

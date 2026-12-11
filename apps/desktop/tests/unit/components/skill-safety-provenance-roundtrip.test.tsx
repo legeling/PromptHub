@@ -7,6 +7,7 @@ import { closeDatabase, initDatabase, SkillDB } from "@prompthub/db";
 import { parsePromptHubBackupFile } from "../../../src/renderer/services/database-backup-format";
 import { normalizeSkill } from "../../../src/renderer/services/skill-normalize";
 import { SkillSafetyReportModal } from "../../../src/renderer/components/skill/SkillSafetyReportModal";
+import { PluginSafetyAssessmentPanel } from "../../../src/renderer/components/plugin/PluginDetailDiagnostics";
 import { createTestI18n, renderWithI18n } from "../../helpers/i18n";
 
 const roots: string[] = [];
@@ -165,5 +166,80 @@ describe("Skill scan provenance from backup to displayed report", () => {
     ).toBeVisible();
     expect(screen.queryByText(backendEnglishDetail)).not.toBeInTheDocument();
     expect(screen.getByText(unknownDetail)).toBeVisible();
+  });
+
+  it("preserves AI-specific secret-access detail in both SkillSafetyReportModal and PluginSafetyAssessmentPanel while localizing preflight cards neutrally", async () => {
+    const aiSpecificDetail = "离线预览却请求签名配置与本地凭据路径";
+    const backendStaticDetail =
+      "Review the command in context. This content assessment does not execute or block the package.";
+
+    const aiReport = {
+      level: "high-risk" as const,
+      summary: "AI detected specific credential access.",
+      recommendedAction: "review" as const,
+      scannedAt: 1,
+      checkedFileCount: 2,
+      scanMethod: "ai" as const,
+      findings: [
+        {
+          code: "secret-access",
+          severity: "high" as const,
+          title: "Reads secret-bearing paths",
+          detail: aiSpecificDetail,
+          filePath: "plugin.json",
+        },
+      ],
+    };
+
+    const modalView = await renderWithI18n(
+      <SkillSafetyReportModal
+        isOpen
+        isScanning={false}
+        report={aiReport}
+        onClose={vi.fn()}
+        onRescan={vi.fn()}
+      />,
+      { language: "zh" },
+    );
+    expect(screen.getByText(aiSpecificDetail)).toBeVisible();
+    modalView.unmount();
+
+    const pluginAiView = await renderWithI18n(
+      <PluginSafetyAssessmentPanel
+        isScanning={false}
+        onRunSafetyAssessment={vi.fn()}
+        report={aiReport}
+      />,
+      { language: "zh" },
+    );
+    expect(screen.getByText(aiSpecificDetail)).toBeVisible();
+    pluginAiView.unmount();
+
+    const { i18n } = await renderWithI18n(
+      <PluginSafetyAssessmentPanel
+        isScanning={false}
+        onRunSafetyAssessment={vi.fn()}
+        report={{
+          ...aiReport,
+          scanMethod: "preflight",
+          findings: [
+            {
+              code: "secret-access",
+              severity: "high",
+              title: "Reads secret-bearing paths",
+              detail: backendStaticDetail,
+              filePath: "plugin.json",
+            },
+          ],
+        }}
+      />,
+      { language: "zh" },
+    );
+    const localizedNeutralDetail = i18n.t(
+      "skill.safetyFindingDetail.secret-access",
+    );
+    expect(localizedNeutralDetail).not.toMatch(/skill/i);
+    expect(screen.getByText(localizedNeutralDetail)).toBeVisible();
+    expect(screen.queryByText(backendStaticDetail)).not.toBeInTheDocument();
   });
 });

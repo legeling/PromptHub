@@ -3917,8 +3917,8 @@
       "encoded-shell-bootstrap": "Décodez et inspectez la charge Base64 avant de la laisser s'exécuter dans un shell ou un interpréteur.",
       "privilege-escalation": "Vérifiez si des privilèges élevés sont réellement nécessaires et examinez les commandes exactes dans leur contexte.",
       "system-persistence": "Inspectez toute modification des tâches planifiées, services ou fichiers de démarrage pour confirmer qu'elle est attendue et réversible.",
-      "secret-access": "Vérifiez pourquoi cette Skill accède à des chemins de clés ou d'identifiants et assurez-vous qu'aucune donnée sensible n'est exposée.",
-      "security-bypass": "Examinez attentivement toute instruction visant à contourner les validations ou le bac à sable avant d'activer cette Skill.",
+      "secret-access": "Vérifiez pourquoi ce paquet accède à des chemins de clés ou d'identifiants et assurez-vous qu'aucune donnée sensible n'est exposée.",
+      "security-bypass": "Examinez attentivement toute instruction visant à contourner les validations ou le bac à sable avant d'activer ce paquet.",
       "network-exfil": "Vérifiez les destinations réseau sortantes pour vous assurer qu'aucun fichier local ni identifiant n'est envoyé vers un hôte non fiable.",
       "exec-bit": "Vérifiez pourquoi les droits d'exécution sont modifiés et inspectez le fichier ciblé avant de l'exécuter.",
       "network-bootstrap": "Vérifiez l'URL de téléchargement et confirmez que la ressource distante provient d'une source de confiance.",
@@ -3931,7 +3931,7 @@
       "insecure-source-url": "L'URL source utilise HTTP non chiffré. Privilégiez HTTPS ou inspectez soigneusement les fichiers téléchargés.",
       "persistence-file": "Inspectez les fichiers de workflow, hooks ou démarrage du dépôt pour éviter toute action imprévue.",
       "high-risk-binary": "Les binaires compilés ne peuvent pas être audités en texte brut. Vérifiez leur origine avant toute utilisation.",
-      "script-file": "Examinez les scripts exécutables du dépôt pour confirmer que leurs commandes correspondent à la description de la Skill."
+      "script-file": "Examinez les scripts exécutables du dépôt pour confirmer que leurs commandes correspondent à la description du paquet."
     },
     "updateAvailable": "Mise à jour disponible",
     "updateConflict": "Les modifications locales entrent en conflit avec la mise à jour du store",

@@ -3824,7 +3824,7 @@
       "encoded-shell-bootstrap": "请先解码并审查该 Base64 载荷，确认无风险后再允许其交给解释器执行。",
       "privilege-escalation": "请确认是否确实需要更高权限，并结合上下文核查具体执行的命令。",
       "system-persistence": "请审查涉及启动项、定时任务或系统服务的修改，确认符合预期且可撤回。",
-      "secret-access": "请核实该 Skill 读取密钥或凭证路径的用途，确保敏感信息不会被泄露。",
+      "secret-access": "请核实该扩展包读取密钥或凭证路径的用途，确保敏感信息不会被泄露。",
       "security-bypass": "启用前请仔细审查涉及绕过审批或放宽沙箱限制的说明。",
       "network-exfil": "请核查对外网络请求目标，确保不会将本地文件或凭证发送到不受信任的地址。",
       "exec-bit": "请确认修改可执行权限的原因，并在运行前审查目标文件内容。",
@@ -3833,12 +3833,12 @@
       "untrusted-source-host": "该来源主机不在默认可信列表中，安装前请先确认仓库维护者身份。",
       "external-audits": "外部安全审计元数据仅供参考，安装前仍建议自行审查包内容。",
       "internal-source": "该来源指向本地或内网地址，请确认属于你信任的环境。",
-      "unknown-source": "无法确认该 Skill 的来源出处，建议在安装前人工审查其文件内容。",
+      "unknown-source": "无法确认该扩展包的来源出处，建议在安装前人工审查其文件内容。",
       "invalid-source-url": "记录的来源链接格式无效，请核对原始地址并确认包内容完整可信。",
       "insecure-source-url": "该来源链接未使用 HTTPS 加密传输，建议优先改用 HTTPS 或仔细检查文件内容。",
       "persistence-file": "请审查仓库中的 workflow、Hook 或启动相关文件，避免触发非预期操作。",
       "high-risk-binary": "编译后的可执行文件或二进制包无法按纯文本审查，使用前请务必确认其来源可信。",
-      "script-file": "请审查仓库中的脚本文件，确认其中的命令与该 Skill 的功能描述一致。"
+      "script-file": "请审查仓库中的脚本文件，确认其中的命令与该扩展包的功能描述一致。"
     },
     "scanRepository": "扫描仓库",
     "githubNoImportableSkills": "这个仓库里没有可导入的 SKILL.md 或 README.md 文件。",

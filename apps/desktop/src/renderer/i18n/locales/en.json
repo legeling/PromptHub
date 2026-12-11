@@ -3917,8 +3917,8 @@
       "encoded-shell-bootstrap": "Decode and inspect the base64 payload before letting it run in a shell or interpreter.",
       "privilege-escalation": "Verify whether elevated privileges are genuinely necessary and review the exact commands in context.",
       "system-persistence": "Inspect any startup, cron, or system service changes to confirm they are expected and reversible.",
-      "secret-access": "Verify why this skill references credential or secret paths and ensure sensitive values are not exposed.",
-      "security-bypass": "Review instructions that relax approvals or sandboxing carefully before enabling this skill.",
+      "secret-access": "Verify why this package references credential or secret paths and ensure sensitive values are not exposed.",
+      "security-bypass": "Review instructions that relax approvals or sandboxing carefully before enabling this package.",
       "network-exfil": "Check outbound network requests and confirm no local files or credentials are sent to untrusted endpoints.",
       "exec-bit": "Review why executable permissions are changed and inspect the target file before running it.",
       "network-bootstrap": "Verify the download URL and confirm the remote resource comes from a source you trust.",
@@ -3931,7 +3931,7 @@
       "insecure-source-url": "The source URL uses unencrypted HTTP. Prefer HTTPS or inspect the downloaded files carefully.",
       "persistence-file": "Review workflow, hook, or startup files in the repository to make sure they do not trigger unintended actions.",
       "high-risk-binary": "Compiled executables or binary archives cannot be audited as plain text. Verify their origin before use.",
-      "script-file": "Review executable scripts in the repository to confirm their commands match the skill description."
+      "script-file": "Review executable scripts in the repository to confirm their commands match the package description."
     },
     "updateAvailable": "Update available",
     "updateConflict": "Local changes conflict with the store update",

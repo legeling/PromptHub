@@ -115,7 +115,10 @@ export function SkillSafetyReportModal({
           <p className="mt-2 text-xs text-muted-foreground leading-relaxed">
             {getSkillSafetyMethodDescription(t, report)}
           </p>
-          <SafetyFindings findings={groupedFindings} />
+          <SafetyFindings
+            findings={groupedFindings}
+            scanMethod={report.scanMethod}
+          />
           {getRuntimeCapabilities().skillSafetyScan ? (
             <div className="flex items-center justify-end border-t border-border pt-4">
               <button
@@ -268,8 +271,10 @@ function SafetyDimensions({ report }: { report: SkillSafetyReport }) {
 
 function SafetyFindings({
   findings,
+  scanMethod,
 }: {
   findings: ReturnType<typeof groupSkillSafetyFindings>;
+  scanMethod?: SkillSafetyReport["scanMethod"];
 }) {
   const { t } = useTranslation();
   if (findings.length === 0) {
@@ -283,7 +288,11 @@ function SafetyFindings({
   return (
     <div className="space-y-2">
       {findings.map((finding, index) => (
-        <SafetyFinding key={`${finding.code}-${index}`} finding={finding} />
+        <SafetyFinding
+          key={`${finding.code}-${index}`}
+          finding={finding}
+          scanMethod={scanMethod}
+        />
       ))}
     </div>
   );
@@ -291,8 +300,10 @@ function SafetyFindings({
 
 function SafetyFinding({
   finding,
+  scanMethod,
 }: {
   finding: ReturnType<typeof groupSkillSafetyFindings>[number];
+  scanMethod?: SkillSafetyReport["scanMethod"];
 }) {
   const { t } = useTranslation();
   const config = {
@@ -315,7 +326,7 @@ function SafetyFinding({
       label: t("skill.safetySeverityInfo", "Info"),
     },
   }[finding.severity];
-  const detailText = getSkillSafetyFindingDetail(t, finding);
+  const detailText = getSkillSafetyFindingDetail(t, finding, scanMethod);
   return (
     <div className={`rounded-lg border px-4 py-3 ${config.className}`}>
       <div className="flex items-start gap-3">

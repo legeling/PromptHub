@@ -7,7 +7,11 @@ import {
   getSkillSafetyLevelLabel,
   getSkillSafetySummary,
 } from "../../../src/renderer/components/skill/safety-i18n";
+import de from "../../../src/renderer/i18n/locales/de.json";
 import en from "../../../src/renderer/i18n/locales/en.json";
+import es from "../../../src/renderer/i18n/locales/es.json";
+import fr from "../../../src/renderer/i18n/locales/fr.json";
+import ja from "../../../src/renderer/i18n/locales/ja.json";
 import zhTW from "../../../src/renderer/i18n/locales/zh-TW.json";
 import zh from "../../../src/renderer/i18n/locales/zh.json";
 import type { SkillSafetyReport } from "@prompthub/shared/types";
@@ -84,17 +88,55 @@ describe("skill safety i18n", () => {
     // 未知或自定义规则编码必须安全回退原文
     const unknownDetail = "Custom AI reviewer note for an unrecognized rule.";
     expect(
-      getSkillSafetyFindingDetail(t, {
-        code: "custom-unmapped-rule",
-        detail: unknownDetail,
-      }),
+      getSkillSafetyFindingDetail(
+        t,
+        {
+          code: "custom-unmapped-rule",
+          detail: unknownDetail,
+        },
+        "preflight",
+      ),
     ).toBe(unknownDetail);
     expect(
-      getSkillSafetyFindingDetail(tZhTw, {
-        code: "custom-unmapped-rule",
-        detail: unknownDetail,
-      }),
+      getSkillSafetyFindingDetail(
+        tZhTw,
+        {
+          code: "custom-unmapped-rule",
+          detail: unknownDetail,
+        },
+        "preflight",
+      ),
     ).toBe(unknownDetail);
+
+    // AI 辅助扫描产出的具体诊断详情必须原样保留，仅在 detail 为空时回退通用规则译文
+    const aiSpecificDetail = "离线预览却请求签名配置与本地密钥文件";
+    expect(
+      getSkillSafetyFindingDetail(
+        t,
+        {
+          code: "secret-access",
+          detail: aiSpecificDetail,
+        },
+        "ai",
+      ),
+    ).toBe(aiSpecificDetail);
+    expect(
+      getSkillSafetyFindingDetail(
+        t,
+        {
+          code: "secret-access",
+          detail: "   ",
+        },
+        "ai",
+      ),
+    ).toBe(zh.skill.safetyFindingDetail["secret-access"]);
+
+    // 7 语规则说明保持中性措辞，不专指 Skill，以便同时兼容 Skill 与 Plugin 卡片
+    for (const bundle of [en, zh, zhTW, ja, de, es, fr]) {
+      for (const detail of Object.values(bundle.skill.safetyFindingDetail)) {
+        expect(detail).not.toMatch(/skill/i);
+      }
+    }
   });
 
   it("uses Traditional Chinese wording for zh-TW prompt creation labels", () => {

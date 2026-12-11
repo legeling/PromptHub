@@ -3931,7 +3931,7 @@
       "insecure-source-url": "Die Quell-URL nutzt unverschlüsseltes HTTP. Bevorzugen Sie HTTPS oder prüfen Sie die Dateien besonders sorgfältig.",
       "persistence-file": "Prüfen Sie Workflow-, Hook- oder Autostart-Dateien im Repository auf unbeabsichtigte Aktionen.",
       "high-risk-binary": "Kompilierte Programme oder Binärarchive lassen sich nicht als Klartext prüfen. Verifizieren Sie vor der Nutzung ihre Herkunft.",
-      "script-file": "Prüfen Sie ausführbare Skripte im Repository darauf, ob ihre Befehle zur Skill-Beschreibung passen."
+      "script-file": "Prüfen Sie ausführbare Skripte im Repository darauf, ob ihre Befehle zur Paketbeschreibung passen."
     },
     "updateAvailable": "Update verfügbar",
     "updateConflict": "Lokale Änderungen stehen im Konflikt mit dem Store-Update",
