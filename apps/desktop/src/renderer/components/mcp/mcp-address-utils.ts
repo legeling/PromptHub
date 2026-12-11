@@ -45,6 +45,44 @@ const SENSITIVE_VALUE_INLINE_PATTERN =
 const LOCAL_FILE_PATH_PATTERN =
   /(?:[A-Za-z]:\\[^\s'"]+|(?:\/(?:Users|home|var|tmp|etc|opt|private)\/[^\s'"]+)|~\/[^\s'"]+)/g;
 
+interface LocalizedStaticMcpErrorEntry {
+  key: string;
+  defaultValue: string;
+}
+
+/**
+ * 高频静态 MCP 来源校验错误对应的 7 语本地化键映射。
+ * 命中时在保留白名单脱敏边界的前提下输出当前界面语言文案，避免中英混排。
+ */
+const LOCALIZED_STATIC_MCP_IMPORT_ERRORS: Readonly<
+  Record<string, LocalizedStaticMcpErrorEntry>
+> = {
+  "MCP source is empty": {
+    key: "mcp.importErrorSourceEmpty",
+    defaultValue: "MCP source is empty",
+  },
+  "MCP source command is empty": {
+    key: "mcp.importErrorSourceCommandEmpty",
+    defaultValue: "MCP source command is empty",
+  },
+  "MCP source path does not exist": {
+    key: "mcp.importErrorSourcePathNotFound",
+    defaultValue: "MCP source path does not exist",
+  },
+  "No package.json, pyproject.toml, or Dockerfile found": {
+    key: "mcp.importErrorNoManifestFound",
+    defaultValue: "No package.json, pyproject.toml, or Dockerfile found",
+  },
+  "Invalid MCP source URL": {
+    key: "mcp.importErrorInvalidSourceUrl",
+    defaultValue: "Invalid MCP source URL",
+  },
+  "Invalid URL": {
+    key: "mcp.importErrorInvalidSourceUrl",
+    defaultValue: "Invalid MCP source URL",
+  },
+};
+
 /**
  * 已知不含用户原始输入或凭据片段的静态 MCP 导入/来源校验错误白名单。
  * 仅当去前缀后的单行错误精确命中本集合时才直接展示，其余未知异常统一走本地化安全兜底，
@@ -220,6 +258,15 @@ export function formatMcpImportErrorMessage(
 
   const sanitized = sanitizeMcpUiError(error);
   if (sanitized.length > 0 && KNOWN_STATIC_MCP_IMPORT_ERRORS.has(sanitized)) {
+    if (
+      Object.prototype.hasOwnProperty.call(
+        LOCALIZED_STATIC_MCP_IMPORT_ERRORS,
+        sanitized,
+      )
+    ) {
+      const entry = LOCALIZED_STATIC_MCP_IMPORT_ERRORS[sanitized];
+      return t(entry.key, entry.defaultValue);
+    }
     return sanitized;
   }
   return t(

@@ -86,6 +86,27 @@ export function getSkillSafetyFindingTitle(
   return localized || finding.title;
 }
 
+/**
+ * 按安全规则编码返回 7 语本地化的规则说明与核查建议；
+ * 未命中既有静态规则编码时安全回退至原始 `finding.detail`。
+ *
+ * @param t - i18next 翻译函数
+ * @param finding - 安全发现条目（需包含 `code` 与 `detail`）
+ * @returns 本地化后的规则说明文本或原始详情
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function getSkillSafetyFindingDetail(
+  t: TFunction,
+  finding: Pick<SkillSafetyFinding, "code" | "detail">,
+): string {
+  const key = `skill.safetyFindingDetail.${finding.code}`;
+  const localized = t(key, { defaultValue: "" });
+  if (localized.length > 0) {
+    return localized;
+  }
+  return finding.detail;
+}
+
 export function getSkillSafetyMethodLabel(
   t: TFunction,
   report: SkillSafetyReport,

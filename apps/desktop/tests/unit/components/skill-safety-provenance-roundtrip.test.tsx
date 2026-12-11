@@ -120,4 +120,50 @@ describe("Skill scan provenance from backup to displayed report", () => {
       }
     },
   );
+
+  it("renders localized finding detail on safety report cards in zh-TW and preserves unknown-code detail", async () => {
+    const backendEnglishDetail =
+      "Review the command in context. This content assessment does not execute or block the package.";
+    const unknownDetail = "Unmapped rule detail preserved verbatim.";
+
+    const { i18n } = await renderWithI18n(
+      <SkillSafetyReportModal
+        isOpen
+        isScanning={false}
+        report={{
+          level: "high-risk",
+          summary: "Potential content risks found.",
+          recommendedAction: "review",
+          scannedAt: 1,
+          checkedFileCount: 1,
+          scanMethod: "preflight",
+          findings: [
+            {
+              code: "shell-pipe-exec",
+              severity: "high",
+              title: "Remote content is piped into an interpreter",
+              detail: backendEnglishDetail,
+              filePath: "SKILL.md",
+            },
+            {
+              code: "custom-unknown-code",
+              severity: "warn",
+              title: "Custom warning",
+              detail: unknownDetail,
+              filePath: "SKILL.md",
+            },
+          ],
+        }}
+        onClose={vi.fn()}
+        onRescan={vi.fn()}
+      />,
+      { language: "zh-TW" },
+    );
+
+    expect(
+      screen.getByText(i18n.t("skill.safetyFindingDetail.shell-pipe-exec")),
+    ).toBeVisible();
+    expect(screen.queryByText(backendEnglishDetail)).not.toBeInTheDocument();
+    expect(screen.getByText(unknownDetail)).toBeVisible();
+  });
 });

@@ -13,6 +13,7 @@ import type { SkillSafetyReport } from "@prompthub/shared/types";
 import { Modal } from "../ui";
 import { groupSkillSafetyFindings } from "./detail-utils";
 import {
+  getSkillSafetyFindingDetail,
   getSkillSafetyFindingTitle,
   getSkillSafetyMethodDescription,
   getSkillSafetyMethodLabel,
@@ -314,6 +315,7 @@ function SafetyFinding({
       label: t("skill.safetySeverityInfo", "Info"),
     },
   }[finding.severity];
+  const detailText = getSkillSafetyFindingDetail(t, finding);
   return (
     <div className={`rounded-lg border px-4 py-3 ${config.className}`}>
       <div className="flex items-start gap-3">
@@ -339,11 +341,11 @@ function SafetyFinding({
               </span>
             ) : null}
           </div>
-          {finding.detail ? (
+          {detailText && (
             <p className="mt-1 text-xs text-muted-foreground leading-relaxed">
-              {finding.detail}
+              {detailText}
             </p>
-          ) : null}
+          )}
           {finding.evidences[0] ? (
             <code className="mt-1.5 block text-[11px] bg-muted/60 rounded px-2 py-1 text-muted-foreground font-mono break-all">
               {finding.evidences[0]}

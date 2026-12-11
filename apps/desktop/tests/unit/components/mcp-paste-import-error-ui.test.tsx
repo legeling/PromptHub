@@ -194,4 +194,57 @@ describe("MCP paste import localized error handling", () => {
       expect(sanitized).not.toContain(item.secret);
     }
   });
+
+  it("localizes high-frequency static MCP source errors across all 7 locales without relaxing credential/path redaction", async () => {
+    const staticCases = [
+      {
+        raw: "MCP source is empty",
+        key: "importErrorSourceEmpty",
+      },
+      {
+        raw: "MCP source command is empty",
+        key: "importErrorSourceCommandEmpty",
+      },
+      {
+        raw: "MCP source path does not exist",
+        key: "importErrorSourcePathNotFound",
+      },
+      {
+        raw: "No package.json, pyproject.toml, or Dockerfile found",
+        key: "importErrorNoManifestFound",
+      },
+      {
+        raw: "Invalid MCP source URL",
+        key: "importErrorInvalidSourceUrl",
+      },
+      {
+        raw: "Invalid URL",
+        key: "importErrorInvalidSourceUrl",
+      },
+    ] as const;
+
+    for (const locale of ALL_LOCALES) {
+      const instance = await createTestI18n(locale.language);
+      const t = instance.getFixedT(locale.language);
+      for (const item of staticCases) {
+        const ipcError = new Error(
+          `Error invoking remote method 'mcp:server:createFromSource': Error: ${item.raw}`,
+        );
+        expect(formatMcpImportErrorMessage(ipcError, t)).toBe(
+          locale.bundle.mcp[item.key],
+        );
+      }
+    }
+
+    // 即使消息拼接了未授权路径或密钥，也不得命中白名单，仍回落通用脱敏文案
+    const zhI18n = await createTestI18n("zh");
+    const zhT = zhI18n.getFixedT("zh");
+    const dirtyPathError = new Error(
+      "MCP source path does not exist: /Users/demo/secret-key-123",
+    );
+    const formattedDirty = formatMcpImportErrorMessage(dirtyPathError, zhT);
+    expect(formattedDirty).toBe(zh.mcp.importErrorGeneric);
+    expect(formattedDirty).not.toContain("/Users/demo");
+    expect(formattedDirty).not.toContain("secret-key-123");
+  });
 });

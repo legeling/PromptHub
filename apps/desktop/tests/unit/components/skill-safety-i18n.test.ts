@@ -2,10 +2,14 @@ import { beforeAll, describe, expect, it } from "vitest";
 
 import { createTestI18n } from "../../helpers/i18n";
 import {
+  getSkillSafetyFindingDetail,
   getSkillSafetyFindingTitle,
   getSkillSafetyLevelLabel,
   getSkillSafetySummary,
 } from "../../../src/renderer/components/skill/safety-i18n";
+import en from "../../../src/renderer/i18n/locales/en.json";
+import zhTW from "../../../src/renderer/i18n/locales/zh-TW.json";
+import zh from "../../../src/renderer/i18n/locales/zh.json";
 import type { SkillSafetyReport } from "@prompthub/shared/types";
 
 let t: Awaited<ReturnType<typeof createTestI18n>>["t"];
@@ -40,5 +44,64 @@ describe("skill safety i18n", () => {
         detail: "x",
       }),
     ).toBe("检测到远程下载后直接管道执行");
+  });
+
+  it("localizes finding detail guidance in zh and zh-TW and falls back safely for unknown codes", async () => {
+    const zhTwI18n = await createTestI18n("zh-TW");
+    const tZhTw = zhTwI18n.getFixedT("zh-TW");
+    const backendDetail =
+      "Review the command in context. This content assessment does not execute or block the package.";
+
+    expect(
+      getSkillSafetyFindingDetail(t, {
+        code: "shell-pipe-exec",
+        detail: backendDetail,
+      }),
+    ).toBe(zh.skill.safetyFindingDetail["shell-pipe-exec"]);
+    expect(
+      getSkillSafetyFindingDetail(tZhTw, {
+        code: "shell-pipe-exec",
+        detail: backendDetail,
+      }),
+    ).toBe(zhTW.skill.safetyFindingDetail["shell-pipe-exec"]);
+
+    // 全部既有 skill.safetyFinding.* 规则均应有对称的说明文案
+    for (const code of Object.keys(en.skill.safetyFinding)) {
+      expect(
+        getSkillSafetyFindingDetail(t, {
+          code,
+          detail: backendDetail,
+        }),
+      ).not.toBe(backendDetail);
+      expect(
+        getSkillSafetyFindingDetail(tZhTw, {
+          code,
+          detail: backendDetail,
+        }),
+      ).not.toBe(backendDetail);
+    }
+
+    // 未知或自定义规则编码必须安全回退原文
+    const unknownDetail = "Custom AI reviewer note for an unrecognized rule.";
+    expect(
+      getSkillSafetyFindingDetail(t, {
+        code: "custom-unmapped-rule",
+        detail: unknownDetail,
+      }),
+    ).toBe(unknownDetail);
+    expect(
+      getSkillSafetyFindingDetail(tZhTw, {
+        code: "custom-unmapped-rule",
+        detail: unknownDetail,
+      }),
+    ).toBe(unknownDetail);
+  });
+
+  it("uses Traditional Chinese wording for zh-TW prompt creation labels", () => {
+    expect(zhTW.prompt.type).toBe("Prompt 類型");
+    expect(zhTW.prompt.systemPromptLabel).toBe("系統提示詞");
+    expect(zhTW.prompt.mismatchText).toBe(
+      "目前 Prompt 為文字類型，請在設定中配置對話模型 (Chat Model)",
+    );
   });
 });

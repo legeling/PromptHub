@@ -16,6 +16,7 @@ import { PLUGIN_INVENTORY_KEYS } from "@prompthub/shared/types/plugin";
 import type { SkillSafetyReport } from "@prompthub/shared/types";
 import { groupSkillSafetyFindings } from "../skill/detail-utils";
 import {
+  getSkillSafetyFindingDetail,
   getSkillSafetyFindingTitle,
   getSkillSafetyLevelLabel,
 } from "../skill/safety-i18n";
@@ -371,7 +372,7 @@ export function PluginSafetyAssessmentPanel({
                     </span>
                   </div>
                   <p className="mt-1 text-xs leading-5 text-muted-foreground">
-                    {finding.detail}
+                    {getSkillSafetyFindingDetail(t, finding)}
                   </p>
                   {finding.evidences[0] ? (
                     <code className="mt-2 block break-all rounded-lg bg-muted/60 px-2 py-1 text-[11px] text-muted-foreground">
