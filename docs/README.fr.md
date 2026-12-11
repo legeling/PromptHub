@@ -15,6 +15,8 @@ Un espace de travail local-first pour les prompts, les skills et les assets de c
 
 La dernière version stable est `0.6.6`, publiée le 2026-12-10.
 
+[Version candidate locale](../CHANGELOG.md#067---2026-12-11) · `0.6.7`
+
   <br/>
 
 ![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white)

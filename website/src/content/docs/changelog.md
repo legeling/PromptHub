@@ -4,6 +4,40 @@
 
 后续改动将记录于此。 / Changes after 0.6.6 will be recorded here.
 
+## [0.6.7] - 2026-12-11
+
+### Features
+
+- **GitLab Private Skill Repository Authentication (#250)**: Added authentication support for private Skill repositories on `gitlab.com` and self-hosted enterprise GitLab instances (including nested subgroups) with configurable instance host, optional username, and encrypted Access Token or password storage across Desktop and CLI. Credentials remain strictly inside the local device secret vault and are excluded from regular settings backups and unencrypted cloud sync, while import authentication failures provide a direct shortcut to **Settings -> Skills**.
+- **One-Click Lossless Single-Image Download for Prompts (#195)**: Added single-image download actions across the fullscreen image preview lightbox, Create/Edit/Quick Add reference image cards, and the Prompt detail gallery. Desktop exports original image bytes losslessly via the native system Save As dialog with matching Web runtime fallback, paired with cross-platform filename sanitization and strict directory boundary, symlink, SSRF, and magic-byte format checks.
+
+### Improvements
+
+- **Clearer 7-Language MCP Paste and Source Error Guidance with Secret Redaction**: Replaced raw syntax and source errors when pasting malformed JSON/TOML/YAML or invalid paths and URLs with clear, actionable guidance across all 7 interface languages, while strictly blocking and redacting accidentally pasted authorization headers, tokens, and local filesystem paths.
+- **Complete 7-Language Static Security Scan Descriptions and Traditional Chinese Polish**: Localized static security scan finding descriptions for both Skills and Plugins across all 7 interface languages while preserving package-specific AI-assisted scan diagnostics and backward compatibility with legacy records lacking details; also refined residual Simplified Chinese terms and security scan headings in Traditional Chinese (`zh-TW`).
+
+### Fixes
+
+- **Sidebar Layout Adaptation, Tag Persistence Locking, and Plugin Temp-Dir Safety**: Refined assistant status badges and pill layouts at both the default `288px` and ultra-narrow `220px` sidebar widths to eliminate cramped truncation and empty frames, hardened cross-session asynchronous write locking when creating or renaming tags to prevent accidental overwrites, and fixed temporary directory collisions during concurrent plugin operations.
+
+---
+
+<!-- lang:zh -->
+
+### 新功能
+
+- **GitLab 私有 Skill 仓库认证（#250）**：支持 `gitlab.com` 及企业自托管 GitLab 实例（含多级子群组）配置实例地址、可选用户名与加密保存的 Access Token 或密码，桌面端与 CLI 同步生效。凭据仅存于本机设备保险库，不进入普通设置备份或未加密云同步；导入遇到鉴权失败时，支持一键直达「设置 → Skills」补充配置。
+- **生图与 Prompt 单张原图一键无损下载（#195）**：支持在全屏图片灯箱、新建/编辑/快速添加参考图卡片及 Prompt 详情画廊中直接单张保存原图，桌面端通过原生系统另存为对话框无损落盘，Web 端同步提供下载支持，并内置跨平台文件名净化以及目录边界、符号链接、SSRF 与真实图片格式校验。
+
+### 改进
+
+- **MCP 粘贴与来源导入报错 7 语人话化与凭据脱敏**：粘贴异常 JSON/TOML/YAML 或常见无效来源路径、链接时，按 7 种界面语言给出清晰可执行的修改指引，并严格拦截和屏蔽误粘入的授权请求头、凭据明文与本机路径。
+- **Skill 与插件安全扫描报告 7 语完善及繁体中文润色**：补齐 7 种界面语言下的 Skill 与插件静态安全扫描说明，完整保留 AI 辅助扫描针对当前包的具体诊断，兼容旧库缺值记录；同步清理多处繁体中文（`zh-TW`）残余简体用语并补齐安全扫描标题。
+
+### 问题修复
+
+- **侧栏自适应排布、标签防覆写与插件安装稳定性修复**：优化 `288px` 默认与 `220px` 极窄侧栏下助手状态与胶囊的自适应布局，消除截断与空框现象；加固跨会话新建与重命名标签时的异步写锁，防止并发覆写丢数据；并修复并发插件操作下的临时目录冲突问题。
+
 ## [0.6.6] - 2026-12-10
 
 ### Features

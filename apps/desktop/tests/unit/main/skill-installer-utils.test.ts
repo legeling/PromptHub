@@ -1041,7 +1041,10 @@ describe("skill-installer-utils", () => {
         ],
         {
           stdio: ["ignore", "pipe", "pipe"],
-          env: undefined,
+          env: expect.objectContaining({
+            GIT_TERMINAL_PROMPT: "0",
+            GIT_CONFIG_COUNT: "0",
+          }),
           cwd: undefined,
           windowsHide: true,
           detached: process.platform !== "win32",
@@ -1262,7 +1265,14 @@ describe("skill-installer-utils", () => {
       expect(childProcess.spawn).toHaveBeenCalledWith(
         "git",
         ["ls-remote", "--heads", "--", "https://github.com/anthropics/skills"],
-        { stdio: ["ignore", "pipe", "pipe"] },
+        {
+          stdio: ["ignore", "pipe", "pipe"],
+          env: expect.objectContaining({
+            GIT_TERMINAL_PROMPT: "0",
+            GIT_CONFIG_COUNT: "0",
+          }),
+          windowsHide: true,
+        },
       );
 
       stdoutHandlers[0]?.(Buffer.from("abc123\trefs/heads/main\n"));
