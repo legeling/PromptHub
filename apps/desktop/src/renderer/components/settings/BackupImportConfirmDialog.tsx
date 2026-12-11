@@ -53,6 +53,7 @@ export function BackupImportConfirmDialog({
       isOpen={importPreview !== null}
       onClose={onClose}
       onConfirm={onConfirm}
+      size="lg"
       title={t("settings.importPreviewTitle", "Review import summary")}
       message={
         importPreview ? (

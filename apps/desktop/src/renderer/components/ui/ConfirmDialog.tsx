@@ -3,6 +3,19 @@ import { createPortal } from 'react-dom';
 import { AlertTriangleIcon, Loader2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
+export type ConfirmDialogSize = 'sm' | 'md' | 'lg';
+
+const DIALOG_SIZE_CLASS_MAP: Record<ConfirmDialogSize, string> = {
+  sm: 'max-w-sm',
+  md: 'max-w-md',
+  lg: 'max-w-lg',
+};
+
+const CONFIRM_BUTTON_VARIANT_CLASS_MAP: Record<'default' | 'destructive', string> = {
+  default: 'bg-primary hover:bg-primary/90',
+  destructive: 'bg-red-600 hover:bg-red-700',
+};
+
 interface ConfirmDialogProps {
   isOpen: boolean;
   onClose: () => void;
@@ -12,6 +25,7 @@ interface ConfirmDialogProps {
   confirmText?: string;
   cancelText?: string;
   variant?: 'default' | 'destructive';
+  size?: ConfirmDialogSize;
   isLoading?: boolean;
 }
 
@@ -26,6 +40,13 @@ function cycleDialogFocus(dialog: HTMLElement | null, backwards: boolean): void 
   controls[next]?.focus();
 }
 
+/**
+ * 通用确认对话框组件，支持常规与危险操作确认，按钮按文案内容自适应排版并在窄屏自动折行。
+ *
+ * @param props 对话框展示与回调参数
+ * @returns 渲染到 document.body 的 Portal 节点；未打开时返回 null
+ * @throws 无主动抛出异常
+ */
 export function ConfirmDialog({
   isOpen,
   onClose,
@@ -35,11 +56,14 @@ export function ConfirmDialog({
   confirmText,
   cancelText,
   variant = 'default',
+  size = 'sm',
   isLoading = false,
 }: ConfirmDialogProps) {
   const { t } = useTranslation();
   const confirmLabel = confirmText ?? t('common.confirm');
   const cancelLabel = cancelText ?? t('common.cancel');
+  const dialogSizeClassName = DIALOG_SIZE_CLASS_MAP[size];
+  const confirmVariantClassName = CONFIRM_BUTTON_VARIANT_CLASS_MAP[variant];
   const confirmButtonRef = useRef<HTMLButtonElement>(null);
   const cancelButtonRef = useRef<HTMLButtonElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -132,7 +156,7 @@ export function ConfirmDialog({
         aria-labelledby={title ? titleId : undefined}
         aria-label={title ? undefined : confirmLabel}
         aria-describedby={messageId}
-        className="relative app-wallpaper-panel-strong rounded-xl shadow-2xl border border-border w-full max-w-sm p-6 animate-in fade-in zoom-in-95 duration-base"
+        className={`relative app-wallpaper-panel-strong rounded-xl shadow-2xl border border-border w-full ${dialogSizeClassName} p-6 animate-in fade-in zoom-in-95 duration-base`}
       >
         {/* Icon */}
         {/* 图标 */}
@@ -158,13 +182,13 @@ export function ConfirmDialog({
 
         {/* Buttons */}
         {/* 按钮 */}
-        <div className="flex gap-3">
+        <div className="flex flex-wrap gap-3">
           <button
             type="button"
             ref={cancelButtonRef}
             onClick={onClose}
             disabled={isLoading}
-            className="flex-1 h-10 px-4 rounded-lg border border-border app-wallpaper-surface hover:bg-accent transition-colors text-sm font-medium disabled:opacity-50"
+            className="grow min-h-10 px-4 py-2 rounded-lg border border-border app-wallpaper-surface hover:bg-accent transition-colors text-sm font-medium leading-snug text-center whitespace-nowrap disabled:opacity-50"
           >
             {cancelLabel}
           </button>
@@ -173,11 +197,7 @@ export function ConfirmDialog({
             ref={confirmButtonRef}
             onClick={onConfirm}
             disabled={isLoading}
-            className={`flex-1 h-10 px-4 rounded-lg text-white text-sm font-medium transition-colors disabled:opacity-60 flex items-center justify-center gap-2 ${
-              variant === 'destructive'
-                ? 'bg-red-600 hover:bg-red-700'
-                : 'bg-primary hover:bg-primary/90'
-            }`}
+            className={`grow min-h-10 min-w-0 max-w-full px-4 py-2 rounded-lg text-white text-sm font-medium leading-snug text-center break-words transition-colors disabled:opacity-60 flex items-center justify-center gap-2 ${confirmVariantClassName}`}
           >
             {isLoading && <Loader2 aria-hidden="true" className="w-4 h-4 animate-spin shrink-0" />}
             {confirmLabel}

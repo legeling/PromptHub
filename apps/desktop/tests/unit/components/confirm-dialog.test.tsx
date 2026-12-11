@@ -303,4 +303,74 @@ describe("ConfirmDialog", () => {
       "true",
     );
   });
+
+  it("supports configurable dialog widths while keeping sm as default", () => {
+    const { rerender } = render(
+      <ConfirmDialog
+        isOpen
+        onClose={vi.fn()}
+        onConfirm={vi.fn()}
+        message="Default width"
+      />,
+    );
+
+    expect(screen.getByRole("alertdialog").className).toContain("max-w-sm");
+
+    rerender(
+      <ConfirmDialog
+        isOpen
+        size="md"
+        onClose={vi.fn()}
+        onConfirm={vi.fn()}
+        message="Medium width"
+      />,
+    );
+
+    expect(screen.getByRole("alertdialog").className).toContain("max-w-md");
+
+    rerender(
+      <ConfirmDialog
+        isOpen
+        size="lg"
+        onClose={vi.fn()}
+        onConfirm={vi.fn()}
+        message="Large width"
+      />,
+    );
+
+    expect(screen.getByRole("alertdialog").className).toContain("max-w-lg");
+  });
+
+  it("uses adaptive wrapping button layout for long action labels", () => {
+    render(
+      <ConfirmDialog
+        isOpen
+        size="lg"
+        onClose={vi.fn()}
+        onConfirm={vi.fn()}
+        message="Import backup"
+        cancelText="Cancel"
+        confirmText="Back up current data and import"
+      />,
+    );
+
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    const confirm = screen.getByRole("button", {
+      name: "Back up current data and import",
+    });
+    const actionBar = cancel.parentElement;
+
+    expect(actionBar).not.toBeNull();
+    expect(actionBar?.className).toContain("flex-wrap");
+    expect(cancel.className).toContain("grow");
+    expect(cancel.className).toContain("min-h-10");
+    expect(cancel.className).toContain("whitespace-nowrap");
+    expect(cancel.className).not.toContain("flex-1");
+    expect(confirm.className).toContain("grow");
+    expect(confirm.className).toContain("min-h-10");
+    expect(confirm.className).toContain("min-w-0");
+    expect(confirm.className).toContain("max-w-full");
+    expect(confirm.className).toContain("break-words");
+    expect(confirm.className).not.toContain("flex-1");
+  });
 });
