@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import { useOptionalToast } from "../components/ui/Toast";
+import { useToast } from "../components/ui/Toast";
 import { exportPromptImage } from "../utils/export-prompt-image";
 
 const DOWNLOAD_SUCCESS_KEY = "prompt.downloadImageSuccess";
@@ -55,18 +55,36 @@ export function buildPromptImageExportName(
 }
 
 /**
+ * 安全读取既有 `useToast` 上下文：
+ * - 复用 `useToast` 以保持与全仓仅 mock `useToast` 的测试替身 100% 兼容；
+ * - `useToast` 内部先无条件调用 `useContext` 再按需抛错，Hook 调用顺序恒定；
+ * - 无 `ToastProvider` 包裹时捕获异常并返回 `null`，静默跳过 Toast 提示。
+ *
+ * @returns 可用的 Toast 上下文；无 Provider 时返回 `null`
+ * @throws {never} 本函数不主动抛出异常
+ */
+function useSafeToast(): ReturnType<typeof useToast> | null {
+  try {
+    return useToast();
+  } catch {
+    return null;
+  }
+}
+
+/**
  * 封装 Prompt 图片单张原图下载的公共交互逻辑：
  * - 同步互斥防重入，避免双击或快速连点触发重复保存弹窗；
  * - 自动按画廊序号生成建议文件名；
  * - 用户取消保存框（`result.canceled === true`）静默结束，绝不弹成功或失败提示；
- * - 导出失败时统一提示本地化友好文案，不向界面裸露底层英文异常细节。
+ * - 组件卸载后再返回的异步结果静默忽略，避免弹出旧图提示或产生游离定时器；
+ * - 导出失败或底层抛出意外异常时统一提示本地化友好文案，不向界面裸露底层英文异常细节。
  *
  * @returns 当前导出中状态与触发下载函数
  * @throws {never} 底层导出异常均收敛为错误 Toast 提示，不向上抛出
  */
 export function usePromptImageExport(): UsePromptImageExportResult {
   const { t } = useTranslation();
-  const toast = useOptionalToast();
+  const toast = useSafeToast();
   const [isExporting, setIsExporting] = useState(false);
   const exportingRef = useRef(false);
   const isMountedRef = useRef(true);
@@ -109,6 +127,11 @@ export function usePromptImageExport(): UsePromptImageExportResult {
           suggestedName,
         });
 
+        // 组件已卸载（如关闭弹窗或切换 Prompt）时静默忽略迟到结果，避免旧提示或游离定时器。
+        if (!isMountedRef.current) {
+          return;
+        }
+
         if (result.canceled) {
           return;
         }
@@ -125,6 +148,13 @@ export function usePromptImageExport(): UsePromptImageExportResult {
           t(DOWNLOAD_SUCCESS_KEY, DOWNLOAD_SUCCESS_DEFAULT),
           "success",
         );
+      } catch {
+        if (isMountedRef.current) {
+          toast?.showToast(
+            t(DOWNLOAD_FAILED_KEY, DOWNLOAD_FAILED_DEFAULT),
+            "error",
+          );
+        }
       } finally {
         exportingRef.current = false;
         if (isMountedRef.current) {
