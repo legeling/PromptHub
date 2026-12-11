@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CreateSkillModal } from "../../../src/renderer/components/skill/CreateSkillModal";
 import { useSettingsStore } from "../../../src/renderer/stores/settings.store";
 import { useSkillStore } from "../../../src/renderer/stores/skill.store";
+import { useUIStore } from "../../../src/renderer/stores/ui.store";
 import { renderWithI18n } from "../../helpers/i18n";
 import { installWindowMocks } from "../../helpers/window";
 
@@ -148,5 +149,66 @@ describe("CreateSkillModal self-hosted GitLab auth settings guidance", () => {
     expect(
       view.getByRole("button", { name: OPEN_AUTH_SETTINGS_BUTTON_NAME }),
     ).toBeInTheDocument();
+  });
+
+  it("classifies Electron IPC-wrapped HTTP 401 on unregistered self-hosted repo as permission-denied (not GitHub auth) and navigates to Settings -> Skills", async () => {
+    const onClose = vi.fn();
+    const requestSettingsSectionSpy = vi.spyOn(
+      useUIStore.getState(),
+      "requestSettingsSection",
+    );
+    const scanRemoteGithub = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new Error(
+          "Error invoking remote method 'skill:scanRemoteGithub': Error: HTTP 401 fetching remote content",
+        ),
+      );
+
+    installWindowMocks({
+      api: {
+        skill: {
+          scanRemoteGithub,
+        },
+      },
+    });
+
+    const view = await renderWithI18n(
+      <CreateSkillModal isOpen={true} onClose={onClose} />,
+      { language: "zh" },
+    );
+    await act(async () => {
+      fireEvent.click(view.getByText("从 Git 仓库安装"));
+    });
+    const urlInput = view.getByPlaceholderText(
+      "https://github.com/owner/skill-repo",
+    );
+    fireEvent.change(urlInput, {
+      target: { value: "http://127.0.0.1:41999/team/private-skill.git" },
+    });
+    await act(async () => {
+      fireEvent.click(view.getByText("扫描仓库"));
+    });
+
+    await waitFor(() => {
+      expect(view.getByText(PERMISSION_DENIED_ZH)).toBeInTheDocument();
+    });
+    expect(
+      view.queryByText(/GitHub 认证失败|GitHub Access Token/i),
+    ).not.toBeInTheDocument();
+    expect(
+      view.queryByText(/Error invoking remote method/i),
+    ).not.toBeInTheDocument();
+
+    const openSettingsButton = view.getByRole("button", {
+      name: OPEN_AUTH_SETTINGS_BUTTON_NAME,
+    });
+    expect(openSettingsButton).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(openSettingsButton);
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(requestSettingsSectionSpy).toHaveBeenCalledWith("skill");
   });
 });

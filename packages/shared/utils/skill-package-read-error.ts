@@ -50,21 +50,64 @@ const patterns: ReadonlyArray<[SkillPackageReadErrorCode, RegExp]> = [
   ["repository-access", /could not read from remote repository/i],
 ];
 
-/** Stable messages survive Electron's Error serialization; diagnostics stay in main. */
+const ELECTRON_IPC_INVOKE_PREFIX_PATTERN =
+  /^(?:Error:\s*)?Error invoking remote method '[^']+':\s*(?:[A-Za-z0-9_$]*Error:\s*)?/i;
+
+/**
+ * 剥离 Electron `ipcRenderer.invoke` 自动附加的远端调用包装前缀（如
+ * `Error invoking remote method 'skill:scanRemoteGithub': Error: ...`），
+ * 避免通道名中的 `Github` 等关键字误触发业务错误正则分类。
+ *
+ * @param rawMessage - 原始错误文本
+ * @returns 剥离 IPC 包装前缀后的真实业务错误文本
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function stripElectronIpcErrorPrefix(rawMessage: string): string {
+  let normalized = rawMessage.trim();
+  while (ELECTRON_IPC_INVOKE_PREFIX_PATTERN.test(normalized)) {
+    const stripped = normalized
+      .replace(ELECTRON_IPC_INVOKE_PREFIX_PATTERN, "")
+      .trim();
+    if (stripped === normalized) {
+      break;
+    }
+    normalized = stripped;
+  }
+  return normalized;
+}
+
+/**
+ * 将 Skill 包读取异常归一化为稳定错误码（优先识别显式 `SKILL_PACKAGE_READ:` 标记，
+ * 再剥离 Electron IPC 包装前缀后执行正则匹配）。
+ *
+ * @param error - 捕获到的异常对象或消息
+ * @returns 归一化后的稳定错误码
+ * @throws {never} 本函数不主动抛出异常
+ */
 export function getSkillPackageReadErrorCode(
   error: unknown,
 ): SkillPackageReadErrorCode {
-  const message = error instanceof Error ? error.message : String(error);
-  const marker = message.match(
+  let rawMessage = String(error);
+  if (error instanceof Error) {
+    rawMessage = error.message;
+  }
+  const marker = rawMessage.match(
     /(?:^|:\s)SKILL_PACKAGE_READ:([a-z-]+)(?:;|$)/,
   )?.[1];
   if (marker) {
     const known = patterns.find(([code]) => code === marker);
-    if (known) return known[0];
+    if (known) {
+      return known[0];
+    }
   }
+  const normalizedMessage = stripElectronIpcErrorPrefix(rawMessage);
   for (const [code, pattern] of patterns) {
-    if (message === `SKILL_PACKAGE_READ:${code}` || pattern.test(message))
+    if (
+      normalizedMessage === `SKILL_PACKAGE_READ:${code}` ||
+      pattern.test(normalizedMessage)
+    ) {
       return code;
+    }
   }
   return "read-failed";
 }

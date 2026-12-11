@@ -14,7 +14,10 @@ import {
   parseGitRepo,
   type ParsedGitRepo,
 } from "@prompthub/shared/utils/git-repo";
-import { getSkillPackageReadErrorCode } from "@prompthub/shared/utils/skill-package-read-error";
+import {
+  getSkillPackageReadErrorCode,
+  stripElectronIpcErrorPrefix,
+} from "@prompthub/shared/utils/skill-package-read-error";
 import { formatSkillPackageOperationError } from "../../services/skill-package-operation";
 import { loadGitHubSkillRepo } from "../../services/github-skill-store";
 import { findInstalledRegistrySkill } from "../../services/skill-store-update";
@@ -346,19 +349,26 @@ function formatGitHubScanError(
   parsedRepo: ReturnType<typeof parseGitRepo> | null,
   t: TFunction,
 ): string {
-  if (getSkillPackageReadErrorCode(error) !== "read-failed")
+  if (getSkillPackageReadErrorCode(error) !== "read-failed") {
     return formatSkillPackageOperationError(error, t);
-  const message =
-    error instanceof Error
-      ? error.message
-      : t("skill.installFailed", "Failed to install from GitHub");
-  return parsedRepo?.protocol !== "ssh" &&
+  }
+  let message = t("skill.installFailed", "Failed to install from GitHub");
+  if (error instanceof Error) {
+    const stripped = stripElectronIpcErrorPrefix(error.message);
+    if (stripped.length > 0) {
+      message = stripped;
+    }
+  }
+  if (
+    parsedRepo?.protocol !== "ssh" &&
     message.includes("GitHub API rate limit reached")
-    ? t(
-        "skill.remoteStoreRateLimitHint",
-        "GitHub API rate limit reached. Try again in a few minutes, or switch this repository URL to SSH to avoid the anonymous API limit.",
-      )
-    : message;
+  ) {
+    return t(
+      "skill.remoteStoreRateLimitHint",
+      "GitHub API rate limit reached. Try again in a few minutes, or switch this repository URL to SSH to avoid the anonymous API limit.",
+    );
+  }
+  return message;
 }
 
 function toggleSelection(selection: Set<string>, key: string): Set<string> {
@@ -465,7 +475,10 @@ async function installGitHubSkills(
       if (readCode !== "read-failed") {
         reason = formatSkillPackageOperationError(error, t);
       } else if (error instanceof Error) {
-        reason = error.message;
+        const stripped = stripElectronIpcErrorPrefix(error.message);
+        if (stripped.length > 0) {
+          reason = stripped;
+        }
       }
 
       const parsedRepo = resolveInstallTargetRepo(
