@@ -31,6 +31,7 @@ import {
   resolveSkillPackageOperationResult,
 } from "../../services/skill-package-operation";
 import { computeSkillPackageFingerprintV1Sync } from "@prompthub/shared/utils/skill-source-update";
+import { createRandomUuid } from "@prompthub/shared/utils/uuid";
 import { createTextSkillPackageSnapshot } from "../../services/skill-package-snapshot";
 import { getErrorMessage, hasMeaningfulSkillBody } from "./skill-store-domain";
 import {
@@ -566,9 +567,7 @@ async function resolveCloudInstallPackage(
 }
 
 function getCloudInstallIdempotencyKey(): string {
-  const randomUuid = globalThis.crypto?.randomUUID?.();
-  if (randomUuid) return `desktop-${randomUuid}`;
-  return `desktop-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  return `desktop-${createRandomUuid()}`;
 }
 
 function sanitizeCloudInstallFailure(error: unknown): string {

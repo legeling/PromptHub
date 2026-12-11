@@ -74,3 +74,29 @@ it("does not send with stale preferences when their save fails", async () => {
   await waitFor(() => expect(log).toHaveBeenCalled());
   expect(publish).not.toHaveBeenCalled();
 });
+
+it("publishes a valid RFC 4122 v4 id when crypto.randomUUID is unavailable in HTTP contexts", async () => {
+  vi.stubGlobal("crypto", {
+    getRandomValues: globalThis.crypto.getRandomValues.bind(globalThis.crypto),
+  });
+  const publish = vi.fn().mockResolvedValue({ success: true, delivery: "off" });
+  installWindowMocks({
+    electron: {
+      applicationNotifications: {
+        publish,
+        onFeedback: vi.fn(() => () => undefined),
+      },
+    },
+  });
+
+  try {
+    expect(() => notifyTaskResult("promptTest", "success")).not.toThrow();
+    await waitFor(() => expect(publish).toHaveBeenCalledOnce());
+    const publishedEvent = publish.mock.calls[0][0] as { id: string };
+    expect(publishedEvent.id).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    );
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

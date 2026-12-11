@@ -200,4 +200,23 @@ describe("workspace manifest write conditions", () => {
     expect(fixture.result.success).toBe(false);
     expect(fixture.deleted).toEqual([]);
   });
+
+  it("generates chunk object ids when crypto.randomUUID is unavailable in non-secure HTTP contexts", async () => {
+    vi.stubGlobal("crypto", {
+      subtle: globalThis.crypto.subtle,
+      getRandomValues: globalThis.crypto.getRandomValues.bind(
+        globalThis.crypto,
+      ),
+    });
+
+    try {
+      const fixture = await runConflictingUpload(async () => undefined);
+      expect(fixture.uploaded).toHaveLength(1);
+      expect(fixture.uploaded[0]).toMatch(
+        /^data\.json\.workspace-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}-0-/,
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

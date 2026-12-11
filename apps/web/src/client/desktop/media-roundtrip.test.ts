@@ -135,11 +135,27 @@ it.each([false, true])(
   },
 );
 
-it.each(["images", "videos"] as const)(
-  "#107 file selection retains the stored %s name and bytes",
-  async (kind) => {
+it.each([
+  { kind: "images" as const, withoutUUID: false },
+  { kind: "images" as const, withoutUUID: true },
+  { kind: "videos" as const, withoutUUID: false },
+  { kind: "videos" as const, withoutUUID: true },
+])(
+  "#107 file selection retains the stored $kind name and bytes (UUID unavailable: $withoutUUID)",
+  async ({ kind, withoutUUID }) => {
+    if (withoutUUID) {
+      vi.stubGlobal("crypto", {
+        subtle: globalThis.crypto.subtle,
+        getRandomValues: globalThis.crypto.getRandomValues.bind(
+          globalThis.crypto,
+        ),
+      });
+    }
     const bytes = new Uint8Array([0, 128, 255, 42]);
-    const name = kind === "images" ? "selected.png" : "selected.mp4";
+    let name = "selected.mp4";
+    if (kind === "images") {
+      name = "selected.png";
+    }
     vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(
       function (this: HTMLInputElement) {
         const file = new File([bytes], name);
@@ -151,9 +167,12 @@ it.each(["images", "videos"] as const)(
         this.dispatchEvent(new Event("change"));
       },
     );
-    const names = await (kind === "images"
-      ? media.selectImage()
-      : media.selectVideo());
+    let names: string[];
+    if (kind === "images") {
+      names = await media.selectImage();
+    } else {
+      names = await media.selectVideo();
+    }
     expect(names).toHaveLength(1);
     expect(names[0]).not.toBe(name);
     expect(document.querySelectorAll('input[type="file"]')).toHaveLength(0);

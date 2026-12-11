@@ -147,7 +147,11 @@ export function usePromptMediaManager({
   const showImageUrlError = useCallback(
     (message?: string) => {
       const normalized = message?.toLowerCase() ?? "";
-      if (normalized.includes("internal network addresses")) {
+      const isBlockedNetworkAddress =
+        normalized.includes("internal network addresses") ||
+        normalized.includes("local network addresses");
+
+      if (isBlockedNetworkAddress) {
         showToast(
           translate(
             "prompt.internalImageUrlBlocked",

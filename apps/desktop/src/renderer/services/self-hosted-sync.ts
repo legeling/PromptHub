@@ -4,6 +4,7 @@ import {
 } from "./workspace-snapshot-remote";
 import { createWorkspaceHttpAdapter } from "./workspace-snapshot-http";
 import { SELF_HOSTED_BACKUP_PROTOCOL_VERSION } from "@prompthub/shared/types";
+import { createRandomUuid } from "@prompthub/shared/utils/uuid";
 import {
   SKILL_SNAPSHOT_CAPABILITY_HEADER,
   SKILL_SNAPSHOT_CAPABILITY,
@@ -211,10 +212,7 @@ async function getOrCreateDesktopDeviceId(): Promise<string> {
     return existing;
   }
 
-  const nextId =
-    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-      ? crypto.randomUUID()
-      : `desktop-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  const nextId = createRandomUuid();
   window.localStorage.setItem(storageKey, nextId);
   return nextId;
 }

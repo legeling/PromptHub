@@ -136,6 +136,42 @@ it("uploads a local Wan clip using the issued OSS fields without forwarding the 
   });
 });
 
+it("uploads a local Wan clip when crypto.randomUUID is unavailable in non-secure HTTP contexts", async () => {
+  vi.stubGlobal("crypto", {
+    getRandomValues: globalThis.crypto.getRandomValues.bind(globalThis.crypto),
+  });
+  const { uploadWanVideo } =
+    await import("../../../src/renderer/services/video-references");
+  const policy = {
+    upload_host: "https://fixture.oss-cn-beijing.aliyuncs.com",
+    upload_dir: "dashscope-instant/http-fallback",
+    oss_access_key_id: "temporary",
+    policy: "policy",
+    signature: "sig",
+    x_oss_object_acl: "private",
+    x_oss_forbid_overwrite: "true",
+  };
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce({ ok: true, body: JSON.stringify({ data: policy }) })
+    .mockResolvedValueOnce({ ok: true });
+  vi.stubGlobal("window", {
+    api: { ai: { request } },
+    electron: { readVideoBase64: async () => "YWJj" },
+  });
+  const model = {
+    apiUrl: "https://example.com/api/v1",
+    apiKey: "private-fixture",
+    model: "wan2.7-r2v",
+    videoProtocol: "dashscope",
+  } as const;
+
+  const source = await uploadWanVideo(model, "clip.mov");
+  expect(source).toMatch(
+    /^oss:\/\/dashscope-instant\/http-fallback\/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.mov$/,
+  );
+});
+
 it("never sends a request for an unconfigured video protocol", async () => {
   const fetcher = vi.fn();
   vi.stubGlobal("fetch", fetcher);

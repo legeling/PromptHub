@@ -18,7 +18,7 @@
 | --- | --- | --- |
 | 自托管 Web 路由 | `apps/web/src/routes/prompts.ts`、`apps/web/src/routes/skills.ts`、`apps/web/src/routes/rules.ts`、`apps/web/src/routes/sync.ts`、`apps/web/src/routes/workspace-backups.ts`、`apps/web/src/routes/settings.ts`、`apps/web/src/routes/resource-libraries.ts` | Hono REST API、重复 `tag=` 字面筛选、嵌套设置 patch 与工作区备份路由 |
 | 自托管 Web 服务 | `apps/web/src/services/prompt.service.ts`、`apps/web/src/services/skill.service.ts`、`apps/web/src/services/sync-snapshot.ts`、`apps/web/src/services/workspace-backup-history.ts`、`apps/web/src/services/desktop-backup-store.ts`、`apps/web/src/services/agent-inventory.service.ts`、`apps/web/src/services/agent-services.service.ts` | 业务服务、v0.5.2 自定义扫描根兼容（`resolveLegacyCustomAgents`）、备份校验与存储故障区分、Agent 服务对等边界 |
-| 自托管 Web 客户端 | `apps/web/src/client/contexts/AuthContext.tsx`、`apps/web/src/client/api/prompts.ts`、`apps/web/src/client/api/endpoints.ts`、`apps/web/src/client/desktop/WebRuntimeBoundary.tsx` | 认证上下文（SVG captcha 载荷校验、防双击重复提交）、URL path segment 编码与桌面渲染桥接 |
+| 自托管 Web 客户端 | `apps/web/src/client/contexts/AuthContext.tsx`、`apps/web/src/client/api/prompts.ts`、`apps/web/src/client/api/endpoints.ts`、`apps/web/src/client/desktop/WebRuntimeBoundary.tsx`、`packages/shared/utils/uuid.ts` | 认证上下文（SVG captcha 载荷校验、防双击重复提交）、URL path segment 编码、桌面渲染桥接与非安全 HTTP 上下文兼容 UUID 工具（`createRandomUuid`） |
 | Cloudflare Worker | `apps/web-cloudflare/src/worker.ts`、`apps/web-cloudflare/src/auth.ts`、`apps/web-cloudflare/src/sync.ts`、`apps/web-cloudflare/src/web-data.ts`、`apps/web-cloudflare/src/media.ts`、`apps/web-cloudflare/src/response.ts` | `loadSnapshot`、`saveSnapshot`（D1 CAS 条件更新 + `SnapshotConflictError` 409）、`normalizeSnapshot`（版本与容量严格校验）、注册冲突与数据库故障区分 |
 | Mobile 端 | `apps/mobile/src/storage/database.ts`、`apps/mobile/src/storage/mobileSchema.ts`、`apps/mobile/src/storage/repository.ts`、`apps/mobile/src/features/prompts/screens/PromptEditScreen.tsx`、`apps/mobile/src/i18n/resources.ts` | SQLite 本地持久化、读取就绪门禁与移动多语言资源 |
 
@@ -50,6 +50,8 @@
 
 - **流式请求体上限**：Web JSON 与 multipart 导入在流式读取过程中即强制执行字节上限（默认 1 MiB / 导入 50 MiB），防止缺 `Content-Length` 的分块请求绕过预检。
 - **反代安全边界**：仅当显式配置 `TRUST_PROXY_HEADERS=true` 时信任 `x-forwarded-proto: https`，HSTS 响应头与认证 Cookie `Secure` 标志复用同一判断。
+- **非安全 HTTP 上下文兼容（GH `#107`）**：局域网 HTTP 部署下浏览器不提供 `crypto.randomUUID()`；渲染层（`apps/desktop/src/renderer/`）与 Web 客户端（`apps/web/src/client/`）严禁直接裸调 `crypto.randomUUID()`，统一通过 `packages/shared/utils/uuid.ts` 的 `createRandomUuid()`（优先 `randomUUID` → 其次 `getRandomValues` RFC 4122 v4 → 安全回退）生成标识，并由 `apps/desktop/tests/unit/services/renderer-uuid-guard.test.ts` 静态守卫防止回退。
+- **远程媒体拉取 SSRF 边界与受控局域网图床白名单**：`POST /api/media/*/download` 默认仅允许公网 HTTPS 地址并拒绝所有本机/私网 IP 与 DNS 解析到私网的目标；管理员可通过精确源环境变量 `MEDIA_DOWNLOAD_ALLOWED_ORIGINS`（逗号分隔 `scheme://host[:port]`，禁止路径、通配符与内嵌凭据）显式放行指定局域网或 HTTP 图床源，且每一跳重定向均重新校验精确源白名单或默认公网 HTTPS+SSRF 规则，防止经由白名单源跳转到其他内网主机或云元数据地址。
 - **AI 代理错误与防重放**：`POST /api/ai/stream` 遇到上游非 2xx 响应直接透传响应体，不再重发 buffered 请求造成重复计费；buffered 传输异常返回固定脱敏错误信封，不泄露内网 DNS 或堆栈。
 - **Cloudflare 注册故障隔离**：`apps/web-cloudflare/src/auth.ts` 区分用户名已存在冲突（409）与底层 D1 数据库不可用故障（503），不将服务故障伪装成用户名冲突。
 

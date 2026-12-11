@@ -598,4 +598,104 @@ describe('remote-http', () => {
       'Remote response exceeds size limit',
     );
   });
+
+  it('allows exact allowlisted private HTTP origins while rejecting unlisted hosts, ports, and private redirects', async () => {
+    const response = createResponse({
+      statusCode: 200,
+      statusMessage: 'OK',
+      headers: { 'content-type': 'image/png' },
+    });
+
+    setRequestScenarios(httpRequestMock, [
+      {
+        onEnd: (_request, callback) => {
+          callback(response);
+          queueMicrotask(() => response.end('lan-image-bytes'));
+        },
+      },
+    ]);
+
+    const allowedOrigins = ['http://192.168.1.20:8080'];
+    const result = await requestRemoteBuffered({
+      url: 'http://192.168.1.20:8080/uploads/demo.png',
+      method: 'GET',
+      allowedProtocols: ['https:'],
+      allowedPrivateOrigins: allowedOrigins,
+    });
+
+    expect(result.status).toBe(200);
+    expect(result.body.toString('utf-8')).toBe('lan-image-bytes');
+    expect(httpRequestMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        protocol: 'http:',
+        hostname: '192.168.1.20',
+        port: 8080,
+      }),
+      expect.any(Function),
+    );
+
+    await expect(
+      requestRemoteBuffered({
+        url: 'http://192.168.1.20:9090/uploads/demo.png',
+        method: 'GET',
+        allowedProtocols: ['https:'],
+        allowedPrivateOrigins: allowedOrigins,
+      }),
+    ).rejects.toThrow('Unsupported protocol: http:');
+
+    await expect(
+      requestRemoteBuffered({
+        url: 'https://192.168.1.21/uploads/demo.png',
+        method: 'GET',
+        allowedProtocols: ['https:'],
+        allowedPrivateOrigins: allowedOrigins,
+      }),
+    ).rejects.toThrow('Access to internal network addresses is not allowed');
+
+    const redirectToMetadata = createResponse({
+      statusCode: 302,
+      statusMessage: 'Found',
+      headers: { location: 'https://169.254.169.254/latest/meta-data' },
+    });
+    setRequestScenarios(httpRequestMock, [
+      {
+        onEnd: (_request, callback) => {
+          callback(redirectToMetadata);
+          queueMicrotask(() => redirectToMetadata.end());
+        },
+      },
+    ]);
+
+    await expect(
+      requestRemoteBuffered({
+        url: 'http://192.168.1.20:8080/redirect-to-metadata',
+        method: 'GET',
+        allowedProtocols: ['https:'],
+        allowedPrivateOrigins: allowedOrigins,
+      }),
+    ).rejects.toThrow('Access to internal network addresses is not allowed');
+
+    const redirectToHttpPublic = createResponse({
+      statusCode: 302,
+      statusMessage: 'Found',
+      headers: { location: 'http://example.com/downgrade.png' },
+    });
+    setRequestScenarios(httpRequestMock, [
+      {
+        onEnd: (_request, callback) => {
+          callback(redirectToHttpPublic);
+          queueMicrotask(() => redirectToHttpPublic.end());
+        },
+      },
+    ]);
+
+    await expect(
+      requestRemoteBuffered({
+        url: 'http://192.168.1.20:8080/redirect-to-http-public',
+        method: 'GET',
+        allowedProtocols: ['https:'],
+        allowedPrivateOrigins: allowedOrigins,
+      }),
+    ).rejects.toThrow('Unsupported protocol: http:');
+  });
 });

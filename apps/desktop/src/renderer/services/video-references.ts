@@ -1,3 +1,4 @@
+import { createRandomUuid } from "@prompthub/shared/utils/uuid";
 import { requestAIEndpoint } from "./ai-request";
 import {
   videoBaseUrl,
@@ -66,11 +67,16 @@ export async function uploadWanVideo(
     !host.hostname.endsWith(".aliyuncs.com")
   )
     throw new Error("Invalid OSS upload host");
+  let videoExtension = ".mp4";
+  if (name.toLowerCase().endsWith(".mov")) {
+    videoExtension = ".mov";
+  }
+
   const key =
     field("upload_dir") +
     "/" +
-    crypto.randomUUID() +
-    (name.toLowerCase().endsWith(".mov") ? ".mov" : ".mp4");
+    createRandomUuid() +
+    videoExtension;
   const response = await requestAIEndpoint({
     method: "POST",
     url: host.href,

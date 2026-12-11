@@ -135,6 +135,7 @@ Important variables:
 - `ALLOW_REGISTRATION=false`: keep this disabled; the first admin is created only through `/setup`
 - `AUTH_CAPTCHA_ENABLED=true`: keep image captcha enabled by default. For trusted private/LAN personal deployments, set `AUTH_CAPTCHA_ENABLED=false` to remove setup/login captcha.
 - `TRUST_PROXY_HEADERS=false`: keep this disabled unless your reverse proxy strips client-supplied forwarding headers and writes trusted `X-Forwarded-For` / `X-Real-IP` values.
+- `MEDIA_DOWNLOAD_ALLOWED_ORIGINS`: optional comma-separated list of exact `http://` or `https://` origins (for example `http://192.168.1.20:8080,https://img.lan:8443`) explicitly trusted for server-side remote media downloads (`POST /api/media/*/download`). Leave empty by default so only public HTTPS URLs are fetched and all local/private addresses remain blocked against SSRF. Paths, wildcards, and embedded credentials are rejected; redirect hops are re-validated per hop and cannot pivot to unlisted private hosts.
 
 ### Auth Captcha
 

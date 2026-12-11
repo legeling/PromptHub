@@ -33,6 +33,7 @@ export interface RemoteRequestOptions {
   maxRedirects?: number;
   maxBytes?: number;
   allowedProtocols?: readonly string[];
+  allowedPrivateOrigins?: readonly string[];
 }
 
 export interface RemoteBufferedResponse {
@@ -331,14 +332,89 @@ function assertRedirectBodyAllowed(options: RemoteRequestOptions, fromUrl: URL, 
   }
 }
 
+/**
+ * 判断目标 URL 是否精确命中管理员显式放行的受控源白名单。
+ *
+ * 每一跳请求（含重定向目标）都会重新判定，避免白名单内源通过 302 跳转访问其他内网主机或云元数据服务。
+ *
+ * @param parsedUrl - 已解析的目标 URL
+ * @param allowedPrivateOrigins - 管理员配置的精确源白名单
+ * @returns 若命中精确源返回 `true`，否则返回 `false`
+ * @throws {never} 本函数仅执行集合成员检查，不抛出异常
+ */
+function isOriginExplicitlyAllowed(
+  parsedUrl: URL,
+  allowedPrivateOrigins?: readonly string[],
+): boolean {
+  if (!allowedPrivateOrigins || allowedPrivateOrigins.length === 0) {
+    return false;
+  }
+
+  return allowedPrivateOrigins.includes(parsedUrl.origin);
+}
+
+/**
+ * 为已命中显式源白名单的目标解析连接地址（允许局域网或本地 IP）。
+ *
+ * @param hostname - 目标主机名或 IP 字面量
+ * @returns 解析出的连接 IP 与地址族
+ * @throws {Error} 当 DNS 解析无结果时抛出错误
+ */
+async function resolveAllowedPrivateAddress(
+  hostname: string,
+): Promise<ResolvedAddress> {
+  const normalizedHostname = normalizeHostname(hostname);
+
+  if (ipaddr.isValid(normalizedHostname)) {
+    const parsed = ipaddr.parse(normalizedHostname);
+    let family: 4 | 6 = 4;
+    if (parsed.kind() === 'ipv6') {
+      family = 6;
+    }
+
+    return {
+      address: normalizedHostname,
+      family,
+    };
+  }
+
+  const addresses = await dns.lookup(normalizedHostname, {
+    all: true,
+    verbatim: true,
+  });
+  if (addresses.length === 0) {
+    throw new Error('Failed to resolve remote host');
+  }
+
+  const first = addresses[0];
+  let family: 4 | 6 = 4;
+  if (first.family === 6) {
+    family = 6;
+  }
+
+  return {
+    address: first.address,
+    family,
+  };
+}
+
 async function openRemoteResponse(
   options: RemoteRequestOptions,
   redirectCount = 0,
 ): Promise<{ response: http.IncomingMessage; finalUrl: string }> {
   const allowedProtocols = options.allowedProtocols ?? ['https:', 'http:'];
   const parsedUrl = new URL(options.url);
+  const allowExplicitOrigin = isOriginExplicitlyAllowed(
+    parsedUrl,
+    options.allowedPrivateOrigins,
+  );
+  const isHttpOrHttps =
+    parsedUrl.protocol === 'http:' || parsedUrl.protocol === 'https:';
+  const isProtocolAllowed =
+    allowedProtocols.includes(parsedUrl.protocol) ||
+    (allowExplicitOrigin && isHttpOrHttps);
 
-  if (!allowedProtocols.includes(parsedUrl.protocol)) {
+  if (!isProtocolAllowed) {
     throw new Error(`Unsupported protocol: ${parsedUrl.protocol}`);
   }
 
@@ -346,7 +422,12 @@ async function openRemoteResponse(
     throw new Error('Too many redirects');
   }
 
-  const resolvedAddress = await resolvePublicAddress(parsedUrl.hostname);
+  let resolvedAddress: ResolvedAddress;
+  if (allowExplicitOrigin) {
+    resolvedAddress = await resolveAllowedPrivateAddress(parsedUrl.hostname);
+  } else {
+    resolvedAddress = await resolvePublicAddress(parsedUrl.hostname);
+  }
   const requestModule = getRequestModule(parsedUrl.protocol);
 
   return new Promise((resolve, reject) => {

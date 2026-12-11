@@ -230,10 +230,29 @@ export function PromptEditor({ prompt, onSave, onCancel }: PromptEditorProps) {
         showToast(t('prompt.uploadFailed'), 'error');
       }
     } catch (error) {
-      if (!canApplyAsyncResult()) return;
+      if (!canApplyAsyncResult()) {
+        return;
+      }
       console.error('Failed to upload image from URL:', error);
+      let errorMessage = String(error);
+      if (error instanceof Error) {
+        errorMessage = error.message;
+      }
+      const normalizedMessage = errorMessage.toLowerCase();
+      const isBlockedNetworkAddress =
+        normalizedMessage.includes('internal network addresses') ||
+        normalizedMessage.includes('local network addresses');
+
       if (error instanceof Error && error.message === 'timeout') {
         showToast(t('prompt.downloadTimeout'), 'error');
+      } else if (isBlockedNetworkAddress) {
+        showToast(
+          t(
+            'prompt.internalImageUrlBlocked',
+            'Self-hosted web does not fetch local or private-network image URLs by default. Upload the file manually or use a public URL.',
+          ),
+          'error',
+        );
       } else {
         showToast(t('prompt.uploadFailed'), 'error');
       }

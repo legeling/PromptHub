@@ -13,6 +13,7 @@ const ENV_KEYS = [
   'JWT_REFRESH_TTL',
   'DATA_ROOT',
   'ALLOW_REGISTRATION',
+  'MEDIA_DOWNLOAD_ALLOWED_ORIGINS',
   'LOG_LEVEL',
 ] as const;
 
@@ -31,6 +32,8 @@ async function createTestApp(
   options?: {
     mockRemoteBufferedResult?: MockRemoteBufferedResponse | Error;
     interruptMediaWrite?: boolean;
+    mediaDownloadAllowedOrigins?: string;
+    onRemoteBufferedCall?: (requestOptions: Record<string, unknown>) => void;
   },
 ) {
   process.env.PORT = '3999';
@@ -41,9 +44,15 @@ async function createTestApp(
   process.env.DATA_ROOT = dataDir;
   process.env.ALLOW_REGISTRATION = 'true';
   process.env.LOG_LEVEL = 'debug';
+  if (options?.mediaDownloadAllowedOrigins !== undefined) {
+    process.env.MEDIA_DOWNLOAD_ALLOWED_ORIGINS = options.mediaDownloadAllowedOrigins;
+  } else {
+    delete process.env.MEDIA_DOWNLOAD_ALLOWED_ORIGINS;
+  }
 
   vi.doMock('../utils/remote-http.js', () => ({
-    requestRemoteBuffered: vi.fn(async () => {
+    requestRemoteBuffered: vi.fn(async (requestOptions: Record<string, unknown>) => {
+      options?.onRemoteBufferedCall?.(requestOptions);
       const result = options?.mockRemoteBufferedResult;
       if (result instanceof Error) {
         throw result;
@@ -857,6 +866,115 @@ describe('web media routes', () => {
       expect(listResponse.status).toBe(200);
       const listPayload = (await listResponse.json()) as { data: string[] };
       expect(listPayload.data).toEqual([]);
+    } finally {
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  }, TEST_TIMEOUT);
+
+  it('blocks unlisted HTTP LAN and localhost image URLs with explicit network errors by default', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompthub-web-media-test-'));
+
+    try {
+      const app = await createTestApp(dataDir, {
+        mockRemoteBufferedResult: new Error('Unlisted LAN host should never be requested'),
+      });
+      const { payload } = await registerUser(app, 'medialandefault', 'debugpass001');
+
+      const lanResponse = await app.request(
+        new Request('http://local/api/media/images/download', {
+          method: 'POST',
+          headers: authHeaders(payload.data.accessToken),
+          body: JSON.stringify({ url: 'http://192.168.1.20:8080/demo.png' }),
+        }),
+      );
+      expect(lanResponse.status).toBe(400);
+      expect((await lanResponse.json()) as { error: { code: string; message: string } }).toMatchObject({
+        error: {
+          code: 'BAD_REQUEST',
+          message: 'Access to internal network addresses is not allowed',
+        },
+      });
+
+      const localResponse = await app.request(
+        new Request('http://local/api/media/images/download', {
+          method: 'POST',
+          headers: authHeaders(payload.data.accessToken),
+          body: JSON.stringify({ url: 'http://localhost:8080/demo.png' }),
+        }),
+      );
+      expect(localResponse.status).toBe(400);
+      expect((await localResponse.json()) as { error: { code: string; message: string } }).toMatchObject({
+        error: {
+          code: 'BAD_REQUEST',
+          message: 'Access to local network addresses is not allowed',
+        },
+      });
+    } finally {
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  }, TEST_TIMEOUT);
+
+  it('downloads from explicitly allowlisted LAN HTTP image host origins while still blocking other LAN origins', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompthub-web-media-test-'));
+    const capturedCalls: Array<Record<string, unknown>> = [];
+
+    try {
+      const app = await createTestApp(dataDir, {
+        mediaDownloadAllowedOrigins: 'http://192.168.1.20:8080, https://img.lan:8443',
+        onRemoteBufferedCall: (requestOptions) => {
+          capturedCalls.push(requestOptions);
+        },
+        mockRemoteBufferedResult: {
+          status: 200,
+          statusText: 'OK',
+          headers: { 'content-type': 'image/png' },
+          body: Buffer.from('lan-png-bytes', 'utf-8'),
+          finalUrl: 'http://192.168.1.20:8080/assets/demo.png',
+        },
+      });
+      const { payload } = await registerUser(app, 'medialanallow', 'debugpass001');
+
+      const allowedResponse = await app.request(
+        new Request('http://local/api/media/images/download', {
+          method: 'POST',
+          headers: authHeaders(payload.data.accessToken),
+          body: JSON.stringify({ url: 'http://192.168.1.20:8080/assets/demo.png' }),
+        }),
+      );
+      expect(allowedResponse.status).toBe(201);
+      const allowedPayload = (await allowedResponse.json()) as { data: string };
+      expect(allowedPayload.data).toMatch(/\.png$/);
+      expect(capturedCalls).toHaveLength(1);
+      expect(capturedCalls[0]).toMatchObject({
+        url: 'http://192.168.1.20:8080/assets/demo.png',
+        allowedProtocols: ['https:'],
+        allowedPrivateOrigins: ['http://192.168.1.20:8080', 'https://img.lan:8443'],
+      });
+
+      const unlistedPortResponse = await app.request(
+        new Request('http://local/api/media/images/download', {
+          method: 'POST',
+          headers: authHeaders(payload.data.accessToken),
+          body: JSON.stringify({ url: 'http://192.168.1.20:9090/assets/demo.png' }),
+        }),
+      );
+      expect(unlistedPortResponse.status).toBe(400);
+      expect(capturedCalls).toHaveLength(1);
+
+      const unlistedHostResponse = await app.request(
+        new Request('http://local/api/media/images/download', {
+          method: 'POST',
+          headers: authHeaders(payload.data.accessToken),
+          body: JSON.stringify({ url: 'http://192.168.1.21:8080/assets/demo.png' }),
+        }),
+      );
+      expect(unlistedHostResponse.status).toBe(400);
+      expect(capturedCalls).toHaveLength(1);
+
+      const { parseMediaDownloadAllowedOrigins } = await import('../config');
+      expect(() => parseMediaDownloadAllowedOrigins('*')).toThrow();
+      expect(() => parseMediaDownloadAllowedOrigins('http://192.168.1.20:8080/path')).toThrow();
+      expect(() => parseMediaDownloadAllowedOrigins('http://user:pass@192.168.1.20:8080')).toThrow();
     } finally {
       fs.rmSync(dataDir, { recursive: true, force: true });
     }

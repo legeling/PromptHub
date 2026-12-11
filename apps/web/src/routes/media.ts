@@ -3,13 +3,18 @@ import { readdir, readFile, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { Hono } from 'hono';
 import { z } from 'zod';
+import { isPrivateOrLoopbackHost } from '@prompthub/shared/utils/market-security';
+import { config } from '../config.js';
 import { getAuthUser } from '../middleware/auth.js';
 import { writeFileAtomic } from '../services/atomic-file.js';
 import { decodeMediaBase64, MAX_MEDIA_BYTES } from '../services/media-base64.js';
 import { normalizeMediaFileName } from '../services/media-filename.js';
 import { ensureMediaDir, type MediaKind } from '../services/media-workspace.js';
 import { error, ErrorCode, success } from '../utils/response.js';
-import { requestRemoteBuffered } from '../utils/remote-http.js';
+import {
+  requestRemoteBuffered,
+  type RemoteRequestOptions,
+} from '../utils/remote-http.js';
 import { parseJsonBody } from '../utils/validation.js';
 
 const media = new Hono();
@@ -47,10 +52,65 @@ function invalidMediaFileNameResponse(c: Parameters<typeof error>[0], routeError
   return error(c, 400, ErrorCode.BAD_REQUEST, routeError.message);
 }
 
-function assertHttpsRemoteMediaUrl(url: string): void {
-  if (new URL(url).protocol !== 'https:') {
-    throw new Error('Remote media URL must use HTTPS');
+const HTTP_PROTOCOL = 'http:';
+const HTTPS_PROTOCOL = 'https:';
+const ERROR_HTTPS_REQUIRED = 'Remote media URL must use HTTPS';
+const ERROR_LOCAL_NETWORK_BLOCKED = 'Access to local network addresses is not allowed';
+const ERROR_INTERNAL_NETWORK_BLOCKED = 'Access to internal network addresses is not allowed';
+
+/**
+ * 判断主机名是否属于本地环回或 `.localdomain` 域名。
+ *
+ * @param hostname - URL 主机名
+ * @returns 若为本机域名返回 `true`
+ * @throws {never} 本函数仅执行字符串判断，不抛出异常
+ */
+function isLocalHostname(hostname: string): boolean {
+  const normalized = hostname.trim().toLowerCase().replace(/\.$/, '');
+  return (
+    normalized === 'localhost' ||
+    normalized.endsWith('.localhost') ||
+    normalized === 'localhost.localdomain' ||
+    normalized.endsWith('.localdomain')
+  );
+}
+
+/**
+ * 校验远程媒体下载 URL 是否符合默认 HTTPS/SSRF 策略或命中管理员显式源白名单。
+ *
+ * 默认仅放行公网 HTTPS 地址；对于未列入 `MEDIA_DOWNLOAD_ALLOWED_ORIGINS` 的本机或局域网地址，
+ * 即便协议为 HTTP 也优先返回明确的内网拦截错误，便于前端展示精准的局域网图床说明。
+ *
+ * @param url - 待下载的远程媒体地址
+ * @param allowedOrigins - 管理员配置的精确源白名单
+ * @returns 当目标源命中显式白名单时返回 `true`，否则返回 `false`
+ * @throws {Error} 当协议不受支持或目标指向未放行的本机/私网地址时抛出错误
+ */
+function assertAllowedRemoteMediaUrl(
+  url: string,
+  allowedOrigins: readonly string[],
+): boolean {
+  const parsed = new URL(url);
+  const isHttpOrHttps =
+    parsed.protocol === HTTP_PROTOCOL || parsed.protocol === HTTPS_PROTOCOL;
+
+  if (isHttpOrHttps && allowedOrigins.includes(parsed.origin)) {
+    return true;
   }
+
+  if (isHttpOrHttps && isLocalHostname(parsed.hostname)) {
+    throw new Error(ERROR_LOCAL_NETWORK_BLOCKED);
+  }
+
+  if (isHttpOrHttps && isPrivateOrLoopbackHost(parsed.hostname)) {
+    throw new Error(ERROR_INTERNAL_NETWORK_BLOCKED);
+  }
+
+  if (parsed.protocol !== HTTPS_PROTOCOL) {
+    throw new Error(ERROR_HTTPS_REQUIRED);
+  }
+
+  return false;
 }
 
 function rejectOversizedMediaUploadRequest(c: Parameters<typeof error>[0]): Response | null {
@@ -210,13 +270,20 @@ async function saveBase64File(userId: string, kind: MediaKind, payload: z.infer<
 }
 
 async function downloadRemoteFile(userId: string, kind: MediaKind, url: string): Promise<string> {
-  assertHttpsRemoteMediaUrl(url);
-  const response = await requestRemoteBuffered({
+  const allowedOrigins = config.mediaDownloadAllowedOrigins;
+  const isAllowlistedOrigin = assertAllowedRemoteMediaUrl(url, allowedOrigins);
+  const requestOptions: RemoteRequestOptions = {
     url,
     method: 'GET',
-    allowedProtocols: ['https:'],
+    allowedProtocols: [HTTPS_PROTOCOL],
     maxBytes: MAX_MEDIA_BYTES,
-  });
+  };
+
+  if (isAllowlistedOrigin) {
+    requestOptions.allowedPrivateOrigins = allowedOrigins;
+  }
+
+  const response = await requestRemoteBuffered(requestOptions);
 
   if (response.status < 200 || response.status >= 300) {
     throw new Error(`Failed to download media: HTTP ${response.status}`);

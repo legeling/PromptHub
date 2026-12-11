@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { createRandomUuid } from "@prompthub/shared/utils/uuid";
 import type { WebRuntime } from "@prompthub/shared/utils/web-runtime";
 import { WebRuntimeBoundary } from "../desktop/WebRuntimeBoundary";
 import DesktopApp from "@desktop-renderer-app";
@@ -27,10 +28,7 @@ function getOrCreateBrowserDeviceId(): string {
     return normalized;
   }
 
-  const nextId =
-    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-      ? crypto.randomUUID()
-      : `browser-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  const nextId = createRandomUuid();
   window.localStorage.setItem(BROWSER_DEVICE_ID_STORAGE_KEY, nextId);
   return nextId;
 }

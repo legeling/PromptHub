@@ -1,5 +1,6 @@
 import { flushRendererPersistence } from "./renderer-persistence-writes";
 import type { AppNotificationEvent } from "@prompthub/shared/types/notifications";
+import { createRandomUuid } from "@prompthub/shared/utils/uuid";
 
 async function deliver(event: AppNotificationEvent): Promise<void> {
   try {
@@ -24,11 +25,19 @@ export function notifyTaskResult(
   module?: "skill" | "mcp" | "plugin",
   inAppHandled = false,
 ): void {
-  publishNotification({
+  const event: AppNotificationEvent = {
     category,
     outcome,
-    id: crypto.randomUUID(),
-    ...(module ? { module } : {}),
-    ...(inAppHandled ? { inAppHandled } : {}),
-  });
+    id: createRandomUuid(),
+  };
+
+  if (module !== undefined) {
+    event.module = module;
+  }
+
+  if (inAppHandled) {
+    event.inAppHandled = inAppHandled;
+  }
+
+  publishNotification(event);
 }

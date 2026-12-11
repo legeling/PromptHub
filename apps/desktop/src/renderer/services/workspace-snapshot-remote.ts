@@ -10,6 +10,7 @@ import {
   encryptData,
   decryptData,
 } from "@prompthub/shared/utils/sync-encryption";
+import { createRandomUuid } from "@prompthub/shared/utils/uuid";
 import { computeFullHash } from "./sync-backup-publication";
 import type {
   RemoteDownloadResult,
@@ -101,7 +102,7 @@ export async function uploadWorkspaceBackup(
     const reusableChunks = new Map(
       previous?.chunks.map((chunk) => [chunk.hash, chunk]) ?? [],
     );
-    const operation = crypto.randomUUID();
+    const operation = createRandomUuid();
     let skipped = 0;
     for (
       let offset = 0;

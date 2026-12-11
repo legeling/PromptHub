@@ -539,4 +539,38 @@ describe("usePromptMediaManager", () => {
 
     expect(result.current.images).toEqual([]);
   });
+
+  it.each([
+    "Access to internal network addresses is not allowed",
+    "Access to local network addresses is not allowed",
+  ])(
+    "shows the dedicated blocked-network guidance when image URL download fails with %s",
+    async (serverError) => {
+      window.electron.downloadImage = vi
+        .fn()
+        .mockRejectedValue(new Error(serverError));
+      const showToast = vi.fn();
+      const { result } = renderHook(() =>
+        usePromptMediaManager({
+          isOpen: true,
+          translate: (key: string, fallback?: string) => {
+            if (key === "prompt.internalImageUrlBlocked") {
+              return "INTERNAL_URL_BLOCKED_COPY";
+            }
+            return fallback ?? key;
+          },
+          showToast,
+        }),
+      );
+
+      await act(async () => {
+        await result.current.handleUrlUpload("http://192.168.1.20:8080/demo.png");
+      });
+
+      expect(showToast).toHaveBeenCalledWith(
+        "INTERNAL_URL_BLOCKED_COPY",
+        "error",
+      );
+    },
+  );
 });

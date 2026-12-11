@@ -4,6 +4,64 @@ import path from 'node:path';
 
 loadEnv();
 
+const ALLOWED_MEDIA_ORIGIN_PROTOCOLS = new Set(['http:', 'https:']);
+const MEDIA_ORIGIN_LIST_ERROR =
+  'Use comma-separated exact HTTP(S) origins without credentials, paths, or wildcards';
+
+/**
+ * 解析并校验 `MEDIA_DOWNLOAD_ALLOWED_ORIGINS` 环境变量中的精确源白名单。
+ *
+ * 仅接受精确的 `scheme://host[:port]`（禁止路径、通配符与内嵌凭据），
+ * 供自托管 Docker 管理员在保持默认 SSRF 防护不变的前提下显式放行受信任局域网图床。
+ *
+ * @param rawValue - 原始环境变量值
+ * @returns 去重后的合法精确源数组；留空时返回空数组
+ * @throws {Error} 当任一条目不是合法精确 HTTP(S) 源时抛出校验错误
+ */
+export function parseMediaDownloadAllowedOrigins(rawValue: unknown): string[] {
+  if (rawValue === undefined || rawValue === null) {
+    return [];
+  }
+
+  if (typeof rawValue !== 'string') {
+    throw new Error(MEDIA_ORIGIN_LIST_ERROR);
+  }
+
+  const trimmed = rawValue.trim();
+  if (trimmed.length === 0) {
+    return [];
+  }
+
+  const origins = new Set<string>();
+  const entries = trimmed.split(',');
+
+  for (const rawEntry of entries) {
+    const entry = rawEntry.trim();
+    if (entry.length === 0) {
+      continue;
+    }
+
+    let parsed: URL;
+    try {
+      parsed = new URL(entry);
+    } catch {
+      throw new Error(`${MEDIA_ORIGIN_LIST_ERROR}: ${entry}`);
+    }
+
+    const hasValidProtocol = ALLOWED_MEDIA_ORIGIN_PROTOCOLS.has(parsed.protocol);
+    const hasCredentials = parsed.username.length > 0 || parsed.password.length > 0;
+    const isExactOrigin = parsed.origin === entry;
+
+    if (!hasValidProtocol || hasCredentials || !isExactOrigin) {
+      throw new Error(`${MEDIA_ORIGIN_LIST_ERROR}: ${entry}`);
+    }
+
+    origins.add(parsed.origin);
+  }
+
+  return Array.from(origins);
+}
+
 const envSchema = z.object({
   PORT: z.coerce.number().int().positive().default(3000),
   HOST: z.string().default('0.0.0.0'),
@@ -19,6 +77,24 @@ const envSchema = z.object({
       }
     }, 'Use an exact loopback HTTP(S) origin without a path').optional(),
   ),
+  MEDIA_DOWNLOAD_ALLOWED_ORIGINS: z
+    .string()
+    .optional()
+    .transform((value, ctx) => {
+      try {
+        return parseMediaDownloadAllowedOrigins(value);
+      } catch (parseError) {
+        let message = MEDIA_ORIGIN_LIST_ERROR;
+        if (parseError instanceof Error) {
+          message = parseError.message;
+        }
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message,
+        });
+        return z.NEVER;
+      }
+    }),
 
   JWT_SECRET: z.string().min(32, 'JWT_SECRET must be at least 32 characters'),
   JWT_ACCESS_TTL: z.coerce.number().int().positive().default(900),
@@ -66,6 +142,7 @@ function loadConfig(): Config {
     port: env.PORT,
     host: env.HOST,
     desktopDevOrigin: env.DESKTOP_DEV_ORIGIN,
+    mediaDownloadAllowedOrigins: env.MEDIA_DOWNLOAD_ALLOWED_ORIGINS,
 
     jwt: {
       secret: env.JWT_SECRET,
@@ -101,6 +178,7 @@ export interface Config {
   port: number;
   host: string;
   desktopDevOrigin?: string;
+  mediaDownloadAllowedOrigins: readonly string[];
 
   jwt: {
     secret: string;

@@ -12,6 +12,7 @@ import type {
   DeviceManagementSettings,
   Settings,
 } from "@prompthub/shared/types";
+import { createRandomUuid } from "@prompthub/shared/utils/uuid";
 import { getWebContext, logoutWebSession } from "../../runtime";
 import { Select } from "../ui/Select";
 import { SettingItem, SettingSection, ToggleSwitch } from "./shared";
@@ -61,10 +62,7 @@ function getOrCreateBrowserDeviceId(): string {
     return existing;
   }
 
-  const nextId =
-    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-      ? crypto.randomUUID()
-      : `browser-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  const nextId = createRandomUuid();
   window.localStorage.setItem(storageKey, nextId);
   return nextId;
 }
