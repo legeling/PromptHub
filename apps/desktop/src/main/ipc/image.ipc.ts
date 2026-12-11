@@ -20,6 +20,7 @@ import {
   isBlockedHostname,
 } from "../services/skill-installer-remote";
 import { getHttpRequestAgent } from "../services/network-proxy";
+import { exportImageWithDialog } from "../services/image-export";
 import { getImagesDir, getVideosDir } from "../runtime-paths";
 
 const BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u;
@@ -788,6 +789,18 @@ export function registerImageIPC(): void {
       } catch {
         return null;
       }
+    },
+  );
+
+  // Export original image via native save dialog
+  ipcMain.handle(
+    IPC_CHANNELS.IMAGE_EXPORT,
+    async (
+      event: IpcMainInvokeEvent,
+      source: string,
+      suggestedName?: string,
+    ) => {
+      return exportImageWithDialog(event, source, suggestedName);
     },
   );
 

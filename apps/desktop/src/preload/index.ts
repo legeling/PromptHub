@@ -22,6 +22,7 @@ import { cliApi } from "./api/cli";
 import { cloudApi } from "./api/cloud";
 import { folderApi } from "./api/folder";
 import { generationApi } from "./api/generation";
+import { imageApi } from "./api/image";
 import { ioApi } from "./api/io";
 import { mcpApi } from "./api/mcp";
 import { pluginApi } from "./api/plugin";
@@ -57,6 +58,7 @@ import type {
   RecoveryPreviewResult,
   RecoveryScanOptions,
   AppCommand,
+  ExportImageResult,
 } from "@prompthub/shared/types";
 
 const listenerMap = new Map<
@@ -150,6 +152,7 @@ const api = {
   ai: aiApi,
   cli: cliApi,
   cloud: cloudApi,
+  image: imageApi,
   mcp: mcpApi,
   plugin: pluginApi,
 
@@ -393,6 +396,12 @@ contextBridge.exposeInMainWorld("electron", {
   saveImageBuffer: (buffer: ArrayBuffer) =>
     ipcRenderer.invoke("image:save-buffer", Buffer.from(buffer)),
   downloadImage: (url: string) => ipcRenderer.invoke("image:download", url),
+  exportImage: (source: string, suggestedName?: string) =>
+    ipcRenderer.invoke(
+      IPC_CHANNELS.IMAGE_EXPORT,
+      source,
+      suggestedName,
+    ) as Promise<ExportImageResult>,
   openImage: (fileName: string) => ipcRenderer.invoke("image:open", fileName),
   // Save base64 image with auto-generated filename
   // 保存 base64 图片并自动生成文件名
@@ -749,6 +758,10 @@ declare global {
       saveBase64Image?: (base64: string) => Promise<string | null>;
       saveImageBuffer?: (buffer: ArrayBuffer) => Promise<string | null>;
       downloadImage?: (url: string) => Promise<string | null>;
+      exportImage?: (
+        source: string,
+        suggestedName?: string,
+      ) => Promise<ExportImageResult>;
       openImage?: (fileName: string) => Promise<boolean>;
       // Image sync
       // 图片同步相关

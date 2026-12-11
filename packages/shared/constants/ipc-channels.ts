@@ -466,6 +466,7 @@ export const IPC_CHANNELS = {
   IMAGE_OPEN: "image:open",
   IMAGE_SAVE_BUFFER: "image:save-buffer",
   IMAGE_DOWNLOAD: "image:download",
+  IMAGE_EXPORT: "image:export",
   IMAGE_LIST: "image:list",
   IMAGE_GET_SIZE: "image:getSize",
   IMAGE_READ_BASE64: "image:readBase64",

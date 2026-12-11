@@ -16,13 +16,14 @@
 
 | 层级 | 源码路径 | 关键职责与符号 |
 | --- | --- | --- |
-| 媒体常量 | `packages/shared/constants/media-limits.ts` | 媒体写入大小上限与格式边界常量 |
+| 媒体常量与导出契约 | `packages/shared/constants/media-limits.ts`、`packages/shared/types/image-export.ts`、`packages/shared/utils/image-export-filename.ts` | 媒体写入大小上限、单张原图导出请求/结果契约与安全文件名净化 |
 | 生图核心策略 | `packages/core/src/image-generation-workbench.ts` | `classifyGenerationError`（HTTP 429 限流归类 + 供应商 API Key / Authorization 凭据脱敏）与容量/参数规范化 |
 | 生图调度与存储 | `packages/core/src/generation-scheduler.ts`、`packages/core/src/generation-storage.ts`、`packages/core/src/generation-resource-schema.ts` | 有界并发槽位调度、资产路径规划与 schema 校验 |
 | SQLite 索引 | `packages/db/src/generation-schema.ts`、`packages/db/src/generation.ts` | 批次、attempt 与 output 的 SQLite 索引表及查询 |
-| 主进程媒体与生图 | `apps/desktop/src/main/local-media-protocol.ts`、`apps/desktop/src/main/ipc/image.ipc.ts`、`apps/desktop/src/main/services/remote-image-download.ts` | `local-image` / `local-video` 协议解析、20 MiB 媒体写入上限与远程图片下载 MIME 校验 |
+| 主进程媒体与生图 | `apps/desktop/src/main/local-media-protocol.ts`、`apps/desktop/src/main/ipc/image.ipc.ts`、`apps/desktop/src/main/services/image-export.ts`、`apps/desktop/src/main/services/remote-image-download.ts`、`apps/desktop/src/preload/api/image.ts` | `local-image` / `local-video` 协议解析、20 MiB 媒体写入上限、远程图片下载 MIME 校验与 `image:export` 无损原图安全导出 |
 | 主进程生图库 | `apps/desktop/src/main/services/generation-library.ts`、`apps/desktop/src/main/ipc/generation.ipc.ts`、`apps/desktop/src/preload/api/generation.ts` | `GenerationLibrary`（`readVerifiedOutput` 长度/MIME/SHA-256 校验、原子写入复制到 Prompt 附件、旧目录兼容迁移） |
 | 渲染层生图适配器 | `apps/desktop/src/renderer/services/ai-image.ts`、`apps/desktop/src/renderer/services/ai-image-openai.ts`、`apps/desktop/src/renderer/services/ai-failure.ts`、`apps/desktop/src/renderer/services/generation-workbench-runner.ts` | 多供应商生图适配（从 `ai.ts` 拆分独立模块）、`AIHttpError` 状态透传与 runner 并发编排 |
+| 渲染层图片导出工具 | `apps/desktop/src/renderer/utils/export-prompt-image.ts`、`apps/desktop/src/renderer/utils/download-generated-image.ts` | Desktop `window.api.image.export` 优先与 Web 端受控 Blob 下载兜底（统一文件名净化与 `revokeObjectURL` 清理） |
 | 工作台界面 | `apps/desktop/src/renderer/components/prompt/ImageGenerationWorkbench.tsx`、`apps/desktop/src/renderer/components/prompt/ImageGenerationReviewStage.tsx`、`apps/desktop/src/renderer/components/prompt/ImageGenerationComposer.tsx`、`apps/desktop/src/renderer/components/prompt/ImageGenerationActionBar.tsx` | 批次队列、有界分页（`BoundedListPager` / `useBoundedPage`）、预览、批量删除与收藏/添加到 Prompt |
 
 ---
@@ -53,6 +54,7 @@
   - 媒体 IPC 拒绝空文件名、路径分隔符、目录穿越片段、控制字符与 NTFS 流分隔符（`:`），并经 `path.resolve` / `path.relative` 二次确认目标位于媒体目录内。
   - 远程图片下载必须能从最终 URL 后缀或响应 `Content-Type` 推断受支持图片类型，拒绝将非图片响应兜底保存为 `.png`。
   - 生成图 URL 进入渲染态前仅放行 `http:`、`https:` 与受支持的 `data:image/*;base64`。
+  - 单张原图导出（`IPC_CHANNELS.IMAGE_EXPORT`）仅放行托管本地图（`local-image://` 或裸文件名）、生成图（`local-generation-image://`）、经公网 DNS/SSRF 校验的 `http(s)://` 外链与受支持 `data:image/*;base64`；读取本地文件前强制 `lstat` 非符号链接 + `realpath` 目录边界校验，落盘前校验魔数字节并以同目录临时文件原子 `rename` 写出（拒绝覆盖符号链接或目录），用户取消保存框返回 `{ canceled: true }`。
 - **文件行数门禁**：生图适配器已从 `ai.ts` 独立至 `ai-image.ts`，分页测试独立至 `image-generation-workbench-pagination.test.tsx`，新增能力须保持受控规模并通过 `pnpm lint:file-size`。
 
 ---

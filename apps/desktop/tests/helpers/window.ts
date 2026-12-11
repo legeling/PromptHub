@@ -700,6 +700,9 @@ function createWindowApiDefaults() {
       }),
       restart: vi.fn().mockResolvedValue(undefined),
     },
+    image: {
+      export: vi.fn().mockResolvedValue({ canceled: true }),
+    },
   } satisfies Window["api"];
 }
 
