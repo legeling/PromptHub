@@ -139,6 +139,40 @@ describe("skill safety i18n", () => {
     }
   });
 
+  it("handles missing runtime finding detail values safely without throwing", () => {
+    const missingDetails: Array<string | null | undefined> = [undefined, null];
+    const scanMethods: Array<SkillSafetyReport["scanMethod"]> = [
+      "ai",
+      "preflight",
+    ];
+
+    for (const detail of missingDetails) {
+      for (const scanMethod of scanMethods) {
+        expect(
+          getSkillSafetyFindingDetail(
+            t,
+            {
+              code: "secret-access",
+              detail,
+            },
+            scanMethod,
+          ),
+        ).toBe(zh.skill.safetyFindingDetail["secret-access"]);
+
+        expect(
+          getSkillSafetyFindingDetail(
+            t,
+            {
+              code: "custom-unmapped-rule",
+              detail,
+            },
+            scanMethod,
+          ),
+        ).toBe("");
+      }
+    }
+  });
+
   it("uses Traditional Chinese wording for zh-TW prompt creation labels", () => {
     expect(zhTW.prompt.type).toBe("Prompt 類型");
     expect(zhTW.prompt.systemPromptLabel).toBe("系統提示詞");

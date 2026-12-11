@@ -101,11 +101,16 @@ export function getSkillSafetyFindingTitle(
  */
 export function getSkillSafetyFindingDetail(
   t: TFunction,
-  finding: Pick<SkillSafetyFinding, "code" | "detail">,
+  finding: Pick<SkillSafetyFinding, "code"> & { detail?: string | null },
   scanMethod?: SkillSafetyReport["scanMethod"],
 ): string {
-  if (scanMethod === "ai" && finding.detail.trim().length > 0) {
-    return finding.detail;
+  let rawDetail = "";
+  if (typeof finding.detail === "string") {
+    rawDetail = finding.detail;
+  }
+
+  if (scanMethod === "ai" && rawDetail.trim().length > 0) {
+    return rawDetail;
   }
 
   const key = `skill.safetyFindingDetail.${finding.code}`;
@@ -113,7 +118,7 @@ export function getSkillSafetyFindingDetail(
   if (localized.length > 0) {
     return localized;
   }
-  return finding.detail;
+  return rawDetail;
 }
 
 export function getSkillSafetyMethodLabel(
