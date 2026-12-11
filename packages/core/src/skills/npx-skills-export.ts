@@ -362,11 +362,18 @@ async function writeExportLockfileAtomically(
     );
   }
 
-  const parentStat = await fs.lstat(parentDir);
-  if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) {
+  if (hasUnsafeEnvironmentRootSymlink(parentDir)) {
     throw new NpxSkillsLockError(
       "UNSAFE_OUTPUT_PATH",
       "Refusing to write lockfile into a symbolic link directory",
+    );
+  }
+
+  const parentStat = await fs.stat(parentDir);
+  if (!parentStat.isDirectory()) {
+    throw new NpxSkillsLockError(
+      "INVALID_OUTPUT_PATH",
+      "Export parent path is not a directory",
     );
   }
 

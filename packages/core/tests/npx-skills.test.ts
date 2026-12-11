@@ -860,7 +860,10 @@ describe("Core npx skills import and reverse export", () => {
     );
     expect(receivedRefMismatch).toBe("a1b2c3d4e5f6");
     expect(tamperedImport.summary.failed).toBe(1);
-    expect(tamperedImport.items[0]?.error).toContain("hash mismatch");
+    expect(tamperedImport.items[0]?.error).toBe(
+      'Remote skill package hash mismatch for "scoped-skill"',
+    );
+    expect(tamperedImport.items[0]?.error).not.toContain(expectedHash);
     expect(workspace.skillDb.getByName("scoped-skill")).toBeNull();
 
     // 哈希一致且传入 commit SHA 时正常入库
@@ -894,27 +897,182 @@ describe("Core npx skills import and reverse export", () => {
     );
   });
 
-  it("computes SHA-256 matching upstream vercel-labs/skills v1 vector without NUL separators and excludes node_modules/.git/.prompthub (P1-5)", () => {
+  it("computes SHA-256 matching upstream vercel-labs/skills v1 localeCompare vector without NUL separators and excludes node_modules/.git/.prompthub (P1-5 & P1-2)", () => {
     const skillMdBytes = Buffer.from("---\nname: vec\n---\nHello\n", "utf8");
-    const helperBytes = Buffer.from("export const ok = true;\n", "utf8");
+    const aBytes = Buffer.from("alpha\n", "utf8");
+    const betaBytes = Buffer.from("beta\n", "utf8");
+    const zBytes = Buffer.from("zeta\n", "utf8");
     const snapshots = [
-      encodeSkillFileSnapshot("sub/helper.ts", helperBytes),
+      encodeSkillFileSnapshot("z.txt", zBytes),
       encodeSkillFileSnapshot("SKILL.md", skillMdBytes),
+      encodeSkillFileSnapshot("Beta.txt", betaBytes),
+      encodeSkillFileSnapshot("a.txt", aBytes),
       encodeSkillFileSnapshot(".git/HEAD", Buffer.from("ref: refs/heads/main\n")),
       encodeSkillFileSnapshot("node_modules/pkg/index.js", Buffer.from("bad")),
       encodeSkillFileSnapshot(".prompthub/meta.json", Buffer.from("{}")),
     ];
 
-    const expectedUpstreamHash = crypto
-      .createHash("sha256")
-      .update("SKILL.md", "utf8")
-      .update(skillMdBytes)
-      .update("sub/helper.ts", "utf8")
-      .update(helperBytes)
-      .digest("hex");
+    const entries: Array<{ path: string; bytes: Buffer }> = [
+      { path: "z.txt", bytes: zBytes },
+      { path: "SKILL.md", bytes: skillMdBytes },
+      { path: "Beta.txt", bytes: betaBytes },
+      { path: "a.txt", bytes: aBytes },
+    ];
+    const localeOrdered = entries
+      .slice()
+      .sort((left, right) => left.path.localeCompare(right.path));
+    const localeHash = crypto.createHash("sha256");
+    for (const item of localeOrdered) {
+      localeHash.update(item.path, "utf8");
+      localeHash.update(item.bytes);
+    }
+    const expectedUpstreamHash = localeHash.digest("hex");
 
-    expect(computeNpxSkillPackageSha256(snapshots)).toBe(expectedUpstreamHash);
+    const codePointOrdered = entries.slice().sort((left, right) => {
+      if (left.path < right.path) {
+        return -1;
+      }
+      if (left.path > right.path) {
+        return 1;
+      }
+      return 0;
+    });
+    const codePointHash = crypto.createHash("sha256");
+    for (const item of codePointOrdered) {
+      codePointHash.update(item.path, "utf8");
+      codePointHash.update(item.bytes);
+    }
+    const asciiOrderedDigest = codePointHash.digest("hex");
+
+    const actual = computeNpxSkillPackageSha256(snapshots);
+    expect(actual).toBe(expectedUpstreamHash);
+    expect(actual).not.toBe(asciiOrderedDigest);
   });
+
+  it("prioritizes commit > ref > branch on remote checkout, maps ref to sourceBranch when branch is omitted, and rejects malformed computedHash without echo", async () => {
+    const rawInvalidHash = "NOT_A_VALID_SHA256_SECRET_TOKEN";
+    const lockPath = path.join(workspace.projectDir, "ref-priority-lock.json");
+    await fs.writeFile(
+      lockPath,
+      JSON.stringify({
+        version: 2,
+        skills: {
+          "ref-only-skill": {
+            source: "acme/skills",
+            sourceType: "github",
+            ref: "v2.0.0",
+          },
+          "ref-beats-branch": {
+            source: "acme/skills",
+            sourceType: "github",
+            branch: "main",
+            ref: "release/v3",
+          },
+          "commit-beats-ref": {
+            source: "acme/skills",
+            sourceType: "github",
+            branch: "main",
+            ref: "release/v3",
+            commit: "0123456789abcdef0123456789abcdef01234567",
+          },
+          "bad-hash-skill": {
+            source: "acme/skills",
+            sourceType: "github",
+            computedHash: rawInvalidHash,
+          },
+        },
+      }),
+      "utf8",
+    );
+
+    const scanResult = await scanNpxSkills(workspace.skillDb, {
+      lockPath,
+      includeGlobal: false,
+    });
+    const byKey = new Map(scanResult.entries.map((item) => [item.key, item]));
+    expect(byKey.get("ref-only-skill")?.sourceBranch).toBe("v2.0.0");
+    expect(byKey.get("ref-only-skill")?.ref).toBe("v2.0.0");
+    expect(byKey.get("ref-beats-branch")?.sourceBranch).toBe("main");
+    expect(byKey.get("ref-beats-branch")?.ref).toBe("release/v3");
+    expect(byKey.get("bad-hash-skill")?.availability).toBe("invalid");
+    expect(byKey.get("bad-hash-skill")?.error).not.toContain(rawInvalidHash);
+
+    const receivedRefs = new Map<string, string | undefined>();
+    const importResult = await importNpxSkills(
+      workspace.skillDb,
+      {
+        lockPath,
+        includeGlobal: false,
+        includeRemote: true,
+        skillNames: ["ref-only-skill", "ref-beats-branch", "commit-beats-ref"],
+      },
+      {
+        gitCloneImpl: async (_url, destination, branch) => {
+          let targetName = "ref-only-skill";
+          if (branch === "release/v3") {
+            targetName = "ref-beats-branch";
+          } else if (branch === "0123456789abcdef0123456789abcdef01234567") {
+            targetName = "commit-beats-ref";
+          }
+          receivedRefs.set(targetName, branch);
+          await writeSkillPackageFiles(
+            destination,
+            targetName,
+            `Remote ${targetName}`,
+          );
+        },
+      },
+    );
+
+    expect(importResult.summary.imported).toBe(3);
+    expect(receivedRefs.get("ref-only-skill")).toBe("v2.0.0");
+    expect(receivedRefs.get("ref-beats-branch")).toBe("release/v3");
+    expect(receivedRefs.get("commit-beats-ref")).toBe(
+      "0123456789abcdef0123456789abcdef01234567",
+    );
+    expect(workspace.skillDb.getByName("ref-only-skill")?.source_branch).toBe(
+      "v2.0.0",
+    );
+    expect(workspace.skillDb.getByName("ref-beats-branch")?.source_branch).toBe(
+      "main",
+    );
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "allows direct export into /tmp/<file> on macOS/POSIX while still blocking user symlink directories",
+    async () => {
+      workspace.skillDb.create({
+        name: "tmp-export-demo",
+        description: "Direct tmp export demo",
+        protocol_type: "skill",
+        is_favorite: false,
+        content: "---\nname: tmp-export-demo\n---\nBody",
+        instructions: "---\nname: tmp-export-demo\n---\nBody",
+        source_url: "https://github.com/acme/repo.git",
+      });
+
+      const directTmpFile = `/tmp/prompthub-npx-export-${crypto.randomUUID()}.json`;
+      const tmpUserSymlinkDir = `/tmp/prompthub-npx-link-${crypto.randomUUID()}`;
+      try {
+        const exported = await exportNpxSkillsLock(workspace.skillDb, {
+          outputPath: directTmpFile,
+        });
+        expect(exported.outputPath).toBe(path.resolve(directTmpFile));
+        const written = await fs.readFile(directTmpFile, "utf8");
+        expect(written).toContain('"tmp-export-demo"');
+
+        await fs.symlink(workspace.externalDir, tmpUserSymlinkDir);
+        await expect(
+          exportNpxSkillsLock(workspace.skillDb, {
+            outputPath: path.join(tmpUserSymlinkDir, "skills-lock.json"),
+          }),
+        ).rejects.toBeInstanceOf(NpxSkillsLockError);
+      } finally {
+        await fs.rm(directTmpFile, { force: true }).catch(() => undefined);
+        await fs.rm(tmpUserSymlinkDir, { force: true }).catch(() => undefined);
+      }
+    },
+  );
 
   it("drops unsafe source_branch on export and blocks ancestor symlinks without pre-creating directories (P1-6 & P1-7)", async () => {
     workspace.skillDb.create({

@@ -373,7 +373,7 @@ export function isExcludedFromNpxPackageHash(relativePath: string): boolean {
 /**
  * 针对真实多文件 Skill 快照计算确定性 SHA-256 哈希，严格对齐上游 `vercel-labs/skills` v1
  * `computeSkillFolderHash` 算法：排除 `.git`、`node_modules` 与 PromptHub 内部托管元数据，
- * 按 POSIX 相对路径排序后依次喂入 `relativePath` UTF-8 字节与文件原始字节（无 `\0` 分隔符）。
+ * 按 `relativePath.localeCompare` 排序后依次喂入 `relativePath` UTF-8 字节与文件原始字节（无 `\0` 分隔符）。
  *
  * @param files - 多文件快照列表
  * @returns 64 位小写十六进制 SHA-256 字符串
@@ -385,15 +385,7 @@ export function computeNpxSkillPackageSha256(
   const included = files
     .filter((file) => !isExcludedFromNpxPackageHash(file.relativePath))
     .slice()
-    .sort((left, right) => {
-      if (left.relativePath < right.relativePath) {
-        return -1;
-      }
-      if (left.relativePath > right.relativePath) {
-        return 1;
-      }
-      return 0;
-    });
+    .sort((left, right) => left.relativePath.localeCompare(right.relativePath));
 
   const hash = crypto.createHash("sha256");
   for (const file of included) {

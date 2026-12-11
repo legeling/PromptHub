@@ -10,6 +10,8 @@ import {
   serializeNpxSkillLockDocument,
   validateOptionalNpxBranch,
   validateOptionalNpxCommit,
+  validateOptionalNpxComputedHash,
+  validateOptionalNpxRef,
   validateSafeNpxRemoteUrl,
 } from "@prompthub/shared/utils/npx-skills";
 
@@ -245,4 +247,83 @@ test("validateOptionalNpxBranch and validateOptionalNpxCommit reject absolute pa
   assert.equal(validateOptionalNpxCommit("abc").ok, false);
   assert.equal(validateOptionalNpxCommit("--upload-pack").ok, false);
   assert.equal(validateOptionalNpxCommit("zzzzzzzz").ok, false);
+});
+
+test("parseNpxSkillLockJson validates ref and strict 64-hex computedHash without echoing raw invalid values", () => {
+  const validRef = validateOptionalNpxRef("tags/v1.2.0");
+  assert.equal(validRef.ok, true);
+  if (validRef.ok) {
+    assert.equal(validRef.ref, "tags/v1.2.0");
+  }
+  assert.equal(validateOptionalNpxRef("/etc/passwd").ok, false);
+  assert.equal(validateOptionalNpxRef("--upload-pack=sh").ok, false);
+
+  const upperHash = "A".repeat(64);
+  const validHash = validateOptionalNpxComputedHash(upperHash);
+  assert.equal(validHash.ok, true);
+  if (validHash.ok) {
+    assert.equal(validHash.computedHash, "a".repeat(64));
+  }
+
+  const secretHashPayload = "SECRET_BAD_HASH_TOKEN_999";
+  const badHash = validateOptionalNpxComputedHash(secretHashPayload);
+  assert.equal(badHash.ok, false);
+  if (badHash.ok === false) {
+    assert.equal(badHash.error.includes(secretHashPayload), false);
+  }
+  assert.equal(validateOptionalNpxComputedHash("").ok, false);
+  assert.equal(validateOptionalNpxComputedHash("a".repeat(63)).ok, false);
+  assert.equal(validateOptionalNpxComputedHash("g".repeat(64)).ok, false);
+
+  const parsed = parseNpxSkillLockJson(
+    JSON.stringify({
+      version: 2,
+      skills: {
+        "ref-only": {
+          source: "acme/skills",
+          sourceType: "github",
+          ref: "release/v2",
+          computedHash: upperHash,
+        },
+        "ref-and-branch": {
+          source: "acme/skills",
+          sourceType: "github",
+          branch: "main",
+          ref: "v2.1.0",
+        },
+        "bad-ref": {
+          source: "acme/skills",
+          sourceType: "github",
+          ref: "/absolute/ref",
+        },
+        "bad-hash": {
+          source: "acme/skills",
+          sourceType: "github",
+          computedHash: secretHashPayload,
+        },
+      },
+    }),
+  );
+
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) {
+    return;
+  }
+
+  const byKey = new Map(parsed.entries.map((entry) => [entry.key, entry]));
+  const refOnly = byKey.get("ref-only");
+  assert.equal(refOnly?.valid, true);
+  assert.equal(refOnly?.sourceRef, "release/v2");
+  assert.equal(refOnly?.sourceBranch, "release/v2");
+  assert.equal(refOnly?.entry.computedHash, "a".repeat(64));
+
+  const refAndBranch = byKey.get("ref-and-branch");
+  assert.equal(refAndBranch?.valid, true);
+  assert.equal(refAndBranch?.sourceBranch, "main");
+  assert.equal(refAndBranch?.sourceRef, "v2.1.0");
+
+  assert.equal(byKey.get("bad-ref")?.valid, false);
+  const badHashEntry = byKey.get("bad-hash");
+  assert.equal(badHashEntry?.valid, false);
+  assert.equal(badHashEntry?.error?.includes(secretHashPayload), false);
 });

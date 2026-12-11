@@ -52,7 +52,10 @@ const SKILL_MD_SUFFIX_PATTERN = /(?:^|\/)SKILL\.md$/iu;
 const URL_AUTHORITY_PATTERN = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/([^/?#]*)/u;
 const SAFE_BRANCH_PATTERN = /^[^\u0000-\u0020\u007f~^:?*[\\]+$/u;
 const SAFE_COMMIT_SHA_PATTERN = /^[0-9a-f]{7,40}$/iu;
+const SAFE_COMPUTED_HASH_PATTERN = /^[0-9a-f]{64}$/iu;
 const MALFORMED_LOCKFILE_JSON_ERROR = "Invalid lockfile JSON syntax";
+const INVALID_COMPUTED_HASH_ERROR =
+  "computedHash must be a 64-character hexadecimal SHA-256 digest";
 
 const OPTIONAL_ENTRY_STRING_FIELDS: readonly (keyof NpxSkillLockEntry)[] = [
   "source",
@@ -63,6 +66,7 @@ const OPTIONAL_ENTRY_STRING_FIELDS: readonly (keyof NpxSkillLockEntry)[] = [
   "skillFolderHash",
   "commit",
   "branch",
+  "ref",
   "installedAt",
   "updatedAt",
 ];
@@ -78,6 +82,7 @@ export interface ParsedNpxLockEntryResult {
   sourceUrl?: string;
   sourceDirectory?: string;
   sourceBranch?: string;
+  sourceRef?: string;
   sourceCommit?: string;
   error?: string;
 }
@@ -125,6 +130,7 @@ export type ResolveNpxEntryRemoteSourceResult =
       sourceUrl?: string;
       sourceDirectory?: string;
       sourceBranch?: string;
+      sourceRef?: string;
       sourceCommit?: string;
     }
   | {
@@ -480,28 +486,30 @@ function normalizeOwnerRepoShorthand(rawSource: string): string | null {
 }
 
 /**
- * 校验并提取 `branch` 字段（遵循 `git check-ref-format` 安全子集），
+ * 校验并提取 Git 引用字段（`branch` / `ref`，遵循 `git check-ref-format` 安全子集），
  * 严禁前导 `-` 参数注入、绝对路径/盘符（`/`、`\`、`C:`）、尾随 `/` 或 `.`、`//`、`..`、`@{` 与控制字符。
  *
- * @param rawBranch - 锁文件或 Skill 记录中的 `branch`
- * @returns 合法返回分支名或 `undefined`；非法返回错误对象
+ * @param rawValue - 锁文件或 Skill 记录中的 `branch` 或 `ref`
+ * @param fieldName - 字段名称（用于构造脱敏错误文案）
+ * @returns 合法返回引用名或 `undefined`；非法返回错误对象
  * @throws {never} 本函数不主动抛出异常
  */
-export function validateOptionalNpxBranch(
-  rawBranch: string | undefined,
-): { ok: true; branch?: string } | { ok: false; error: string } {
-  if (rawBranch === undefined) {
+function validateOptionalGitRefField(
+  rawValue: string | undefined,
+  fieldName: "branch" | "ref",
+): { ok: true; value?: string } | { ok: false; error: string } {
+  if (rawValue === undefined) {
     return {
       ok: true,
-      branch: undefined,
+      value: undefined,
     };
   }
 
-  const trimmed = rawBranch.trim();
+  const trimmed = rawValue.trim();
   if (trimmed.length === 0) {
     return {
       ok: true,
-      branch: undefined,
+      value: undefined,
     };
   }
 
@@ -522,7 +530,7 @@ export function validateOptionalNpxBranch(
   ) {
     return {
       ok: false,
-      error: "branch contains unsafe characters or absolute path syntax",
+      error: `${fieldName} contains unsafe characters or absolute path syntax`,
     };
   }
 
@@ -535,14 +543,89 @@ export function validateOptionalNpxBranch(
     ) {
       return {
         ok: false,
-        error: "branch contains invalid ref path segments",
+        error: `${fieldName} contains invalid ref path segments`,
       };
     }
   }
 
   return {
     ok: true,
-    branch: trimmed,
+    value: trimmed,
+  };
+}
+
+/**
+ * 校验并提取 `branch` 字段（遵循 `git check-ref-format` 安全子集），
+ * 严禁前导 `-` 参数注入、绝对路径/盘符（`/`、`\`、`C:`）、尾随 `/` 或 `.`、`//`、`..`、`@{` 与控制字符。
+ *
+ * @param rawBranch - 锁文件或 Skill 记录中的 `branch`
+ * @returns 合法返回分支名或 `undefined`；非法返回错误对象
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function validateOptionalNpxBranch(
+  rawBranch: string | undefined,
+): { ok: true; branch?: string } | { ok: false; error: string } {
+  const result = validateOptionalGitRefField(rawBranch, "branch");
+  if (result.ok === false) {
+    return result;
+  }
+
+  return {
+    ok: true,
+    branch: result.value,
+  };
+}
+
+/**
+ * 校验并提取锁文件条目的 `ref` 字段（与 `validateOptionalNpxBranch` 同等严格校验）。
+ *
+ * @param rawRef - 锁文件中的 `ref` 字段
+ * @returns 合法返回引用名或 `undefined`；非法返回错误对象
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function validateOptionalNpxRef(
+  rawRef: string | undefined,
+): { ok: true; ref?: string } | { ok: false; error: string } {
+  const result = validateOptionalGitRefField(rawRef, "ref");
+  if (result.ok === false) {
+    return result;
+  }
+
+  return {
+    ok: true,
+    ref: result.value,
+  };
+}
+
+/**
+ * 校验锁文件条目中的 `computedHash` 字段：若提供该字段，必须为严格 64 位十六进制 SHA-256 摘要，
+ * 非法格式返回固定脱敏报错，不回显原始输入内容。
+ *
+ * @param rawHash - 锁文件中的 `computedHash` 字段
+ * @returns 合法返回小写 64 位十六进制摘要或 `undefined`；非法返回固定脱敏错误对象
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function validateOptionalNpxComputedHash(
+  rawHash: string | undefined,
+): { ok: true; computedHash?: string } | { ok: false; error: string } {
+  if (rawHash === undefined) {
+    return {
+      ok: true,
+      computedHash: undefined,
+    };
+  }
+
+  const trimmed = rawHash.trim();
+  if (!SAFE_COMPUTED_HASH_PATTERN.test(trimmed)) {
+    return {
+      ok: false,
+      error: INVALID_COMPUTED_HASH_ERROR,
+    };
+  }
+
+  return {
+    ok: true,
+    computedHash: trimmed.toLowerCase(),
   };
 }
 
@@ -607,6 +690,19 @@ export function resolveNpxEntryRemoteSource(
     };
   }
 
+  const refCheck = validateOptionalNpxRef(entry.ref);
+  if (refCheck.ok === false) {
+    return {
+      ok: false,
+      error: refCheck.error,
+    };
+  }
+
+  let effectiveBranch = branchCheck.branch;
+  if (effectiveBranch === undefined) {
+    effectiveBranch = refCheck.ref;
+  }
+
   const commitCheck = validateOptionalNpxCommit(entry.commit);
   if (commitCheck.ok === false) {
     return {
@@ -642,7 +738,8 @@ export function resolveNpxEntryRemoteSource(
       source: rawSource,
       sourceUrl: urlResult.url,
       sourceDirectory: normalizedDirectory,
-      sourceBranch: branchCheck.branch,
+      sourceBranch: effectiveBranch,
+      sourceRef: refCheck.ref,
       sourceCommit: commitCheck.commit,
     };
   }
@@ -654,7 +751,8 @@ export function resolveNpxEntryRemoteSource(
       source: rawSource,
       sourceUrl: undefined,
       sourceDirectory: normalizedDirectory,
-      sourceBranch: branchCheck.branch,
+      sourceBranch: effectiveBranch,
+      sourceRef: refCheck.ref,
       sourceCommit: commitCheck.commit,
     };
   }
@@ -675,7 +773,8 @@ export function resolveNpxEntryRemoteSource(
         source: rawSource,
         sourceUrl: urlResult.url,
         sourceDirectory: normalizedDirectory,
-        sourceBranch: branchCheck.branch,
+        sourceBranch: effectiveBranch,
+        sourceRef: refCheck.ref,
         sourceCommit: commitCheck.commit,
       };
     }
@@ -689,7 +788,8 @@ export function resolveNpxEntryRemoteSource(
           source: shorthand,
           sourceUrl: `${GITLAB_HTTPS_ORIGIN}/${shorthand}`,
           sourceDirectory: normalizedDirectory,
-          sourceBranch: branchCheck.branch,
+          sourceBranch: effectiveBranch,
+          sourceRef: refCheck.ref,
           sourceCommit: commitCheck.commit,
         };
       }
@@ -703,7 +803,8 @@ export function resolveNpxEntryRemoteSource(
             source: shorthand,
             sourceUrl: `${GITHUB_HTTPS_ORIGIN}/${shorthand}`,
             sourceDirectory: normalizedDirectory,
-            sourceBranch: branchCheck.branch,
+            sourceBranch: effectiveBranch,
+            sourceRef: refCheck.ref,
             sourceCommit: commitCheck.commit,
           };
         }
@@ -717,7 +818,8 @@ export function resolveNpxEntryRemoteSource(
     source: rawSource,
     sourceUrl: undefined,
     sourceDirectory: normalizedDirectory,
-    sourceBranch: branchCheck.branch,
+    sourceBranch: effectiveBranch,
+    sourceRef: refCheck.ref,
     sourceCommit: commitCheck.commit,
   };
 }
@@ -794,6 +896,23 @@ function parseSingleNpxLockEntry(
     parsedEntry[field] = rawValue;
   }
 
+  const computedHashCheck = validateOptionalNpxComputedHash(
+    parsedEntry.computedHash,
+  );
+  if (computedHashCheck.ok === false) {
+    return {
+      key,
+      valid: false,
+      normalizedName,
+      entry: parsedEntry,
+      sourceType: normalizeNpxSourceType(parsedEntry.sourceType),
+      error: computedHashCheck.error,
+    };
+  }
+  if (computedHashCheck.computedHash !== undefined) {
+    parsedEntry.computedHash = computedHashCheck.computedHash;
+  }
+
   const resolvedRemote = resolveNpxEntryRemoteSource(parsedEntry);
   if (resolvedRemote.ok === false) {
     return {
@@ -816,6 +935,7 @@ function parseSingleNpxLockEntry(
     sourceUrl: resolvedRemote.sourceUrl,
     sourceDirectory: resolvedRemote.sourceDirectory,
     sourceBranch: resolvedRemote.sourceBranch,
+    sourceRef: resolvedRemote.sourceRef,
     sourceCommit: resolvedRemote.sourceCommit,
   };
 }

@@ -45,6 +45,7 @@ import {
   normalizeNpxSkillName,
   parseNpxSkillLockJson,
   validateOptionalNpxCommit,
+  validateOptionalNpxRef,
   validateSafeNpxRemoteUrl,
 } from "@prompthub/shared/utils/npx-skills";
 import { getOperationsDir } from "../runtime-paths";
@@ -535,6 +536,7 @@ async function scanNpxSkillsInternal(
             sourceUrl: lockEntry.sourceUrl,
             sourceDirectory: lockEntry.sourceDirectory,
             sourceBranch: lockEntry.sourceBranch,
+            ref: lockEntry.sourceRef,
             computedHash: lockEntry.entry.computedHash,
             skillFolderHash: lockEntry.entry.skillFolderHash,
             commit: lockEntry.entry.commit,
@@ -601,6 +603,7 @@ async function scanNpxSkillsInternal(
             sourceType: lockEntry.sourceType,
             sourceDirectory: lockEntry.sourceDirectory,
             sourceBranch: lockEntry.sourceBranch,
+            ref: lockEntry.sourceRef,
             computedHash: lockEntry.entry.computedHash,
             skillFolderHash: lockEntry.entry.skillFolderHash,
             commit: lockEntry.entry.commit,
@@ -680,6 +683,7 @@ async function scanNpxSkillsInternal(
           sourceUrl: lockEntry.sourceUrl,
           sourceDirectory: lockEntry.sourceDirectory,
           sourceBranch: lockEntry.sourceBranch,
+          ref: lockEntry.sourceRef,
           computedHash,
           skillFolderHash: lockEntry.entry.skillFolderHash,
           commit: lockEntry.sourceCommit,
@@ -955,6 +959,15 @@ async function fetchAndValidateRemoteNpxSkill(
       ));
 
   let checkoutRef = gitSource.branch;
+  if (entry.ref !== undefined && entry.ref.trim().length > 0) {
+    const refCheck = validateOptionalNpxRef(entry.ref);
+    if (refCheck.ok === false) {
+      throw new Error(refCheck.error);
+    }
+    if (refCheck.ref !== undefined) {
+      checkoutRef = refCheck.ref;
+    }
+  }
   if (entry.commit !== undefined && entry.commit.trim().length > 0) {
     const commitCheck = validateOptionalNpxCommit(entry.commit);
     if (commitCheck.ok === false) {
@@ -1023,7 +1036,7 @@ async function fetchAndValidateRemoteNpxSkill(
         entry.computedHash.trim().toLowerCase()
     ) {
       throw new Error(
-        `Remote skill package hash mismatch for "${entry.name}": lockfile expected ${entry.computedHash.trim().toLowerCase()}, got ${fetchedPackage.computedHash}`,
+        `Remote skill package hash mismatch for "${entry.name}"`,
       );
     }
 

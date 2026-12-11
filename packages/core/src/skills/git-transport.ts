@@ -1,4 +1,5 @@
 import * as childProcess from "node:child_process";
+import * as fs from "node:fs/promises";
 import path from "node:path";
 import { gitPackageDirectoryPattern } from "../git-package-directory";
 import { parseGitRepo } from "@prompthub/shared/utils/git-repo";
@@ -12,6 +13,118 @@ import { stopNativeCommand } from "../native-process";
 
 const GIT_ACQUISITION_TIMEOUT_MS = 60_000;
 const GIT_DIAGNOSTIC_MAX_CHARS = 32_768;
+const GIT_COMMIT_SHA_PATTERN = /^[0-9a-f]{7,40}$/iu;
+const NON_FALLBACK_COMMIT_FETCH_CODES: ReadonlySet<string> = new Set([
+  "github-authentication",
+  "gitlab-authentication",
+  "ssh-authentication",
+  "ssh-host-key",
+  "proxy-unavailable",
+  "network-timeout",
+  "tls-error",
+  "storage-full",
+  "git-unavailable",
+]);
+
+interface GitRunContext {
+  source: string;
+  environment?: NodeJS.ProcessEnv;
+  deadline: number;
+  cwd?: string;
+  isGitLabTarget?: boolean;
+}
+
+/**
+ * 判断检出目标引用是否为十六进制 Git commit SHA（7~40 位）。
+ *
+ * @param ref - 已裁剪的 Git 引用字符串
+ * @returns 符合十六进制提交 SHA 格式时返回 `true`
+ * @throws {never} 本函数不主动抛出异常
+ */
+function isGitCommitSha(ref: string): boolean {
+  return GIT_COMMIT_SHA_PATTERN.test(ref);
+}
+
+/**
+ * 判断按 commit SHA 浅拉失败时是否应立即中止而不回落全量 `git fetch origin`
+ * （认证失败、超时、代理/TLS 异常、磁盘满或 Git 不可用均不应重复拉取）。
+ *
+ * @param error - 浅拉抛出的异常
+ * @param context - 当前 Git 执行上下文
+ * @returns 应直接中止并向上抛错时返回 `true`
+ * @throws {never} 本函数不主动抛出异常
+ */
+function shouldAbortCommitFetchFallback(
+  error: unknown,
+  context: GitRunContext,
+): boolean {
+  if (error instanceof GitExecutableUnavailableError) {
+    return true;
+  }
+  if (context.deadline - Date.now() <= 0) {
+    return true;
+  }
+  const code = getSkillPackageReadErrorCode(error);
+  return NON_FALLBACK_COMMIT_FETCH_CODES.has(code);
+}
+
+/**
+ * 通过标准 Git `init` + `remote add` + 可选 `sparse-checkout` + `fetch` + `checkout --detach`
+ * 精确检出指定 commit SHA；若远端不支持浅拉单 SHA，则自动回落 `git fetch origin` 后再检出。
+ *
+ * @param normalizedUrl - 经安全校验的远端仓库 URL
+ * @param destination - 目标检出目录
+ * @param commitRef - 经校验的十六进制 commit SHA
+ * @param selected - 规范化后的仓库内相对目录（根级为 `.`）
+ * @param context - Git 执行上下文（超时、环境变量与 GitLab 标记）
+ * @returns 检出完成后正常返回
+ * @throws {Error} 任意 Git 子进程失败时清理目标目录并抛出脱敏错误
+ */
+async function cloneRepositoryAtCommit(
+  normalizedUrl: string,
+  destination: string,
+  commitRef: string,
+  selected: string,
+  context: GitRunContext,
+): Promise<void> {
+  await fs.mkdir(destination, { recursive: true });
+  const checkoutContext: GitRunContext = {
+    ...context,
+    cwd: destination,
+  };
+
+  try {
+    await runGit(["init"], checkoutContext);
+    await runGit(["remote", "add", "origin", normalizedUrl], checkoutContext);
+
+    if (selected !== ".") {
+      await runGit(
+        ["sparse-checkout", "set", "--no-cone", "--stdin"],
+        checkoutContext,
+        `${gitPackageDirectoryPattern(selected)}\n`,
+      );
+    }
+
+    try {
+      await runGit(
+        ["fetch", "--depth", "1", "origin", commitRef],
+        checkoutContext,
+      );
+    } catch (fetchError) {
+      if (shouldAbortCommitFetchFallback(fetchError, checkoutContext)) {
+        throw fetchError;
+      }
+      await runGit(["fetch", "origin"], checkoutContext);
+    }
+
+    await runGit(["checkout", "--detach", commitRef], checkoutContext);
+  } catch (error) {
+    await fs
+      .rm(destination, { recursive: true, force: true })
+      .catch(() => undefined);
+    throw error;
+  }
+}
 
 export class GitExecutableUnavailableError extends Error {
   constructor() {
@@ -100,12 +213,16 @@ export async function cloneSkillRepository(
     directory === undefined ? "." : path.posix.normalize(directory);
   const normalized = parseGitRepo(source)?.cloneUrl ?? source;
   await validateUrl(normalized);
-  const context = {
+  const context: GitRunContext = {
     source,
     environment,
     deadline: Date.now() + GIT_ACQUISITION_TIMEOUT_MS,
     isGitLabTarget: options?.isGitLabTarget === true,
   };
+  if (ref && isGitCommitSha(ref)) {
+    await cloneRepositoryAtCommit(normalized, destination, ref, selected, context);
+    return;
+  }
   const args = [
     "clone",
     "--depth",
@@ -129,13 +246,7 @@ export async function cloneSkillRepository(
 
 function runGit(
   args: string[],
-  context: {
-    source: string;
-    environment?: NodeJS.ProcessEnv;
-    deadline: number;
-    cwd?: string;
-    isGitLabTarget?: boolean;
-  },
+  context: GitRunContext,
   input?: string,
 ): Promise<void> {
   const remainingMs = context.deadline - Date.now();

@@ -49,6 +49,7 @@ export interface NpxSkillLockEntry {
   skillFolderHash?: string;
   commit?: string;
   branch?: string;
+  ref?: string;
   installedAt?: string;
   updatedAt?: string;
 }
@@ -107,6 +108,7 @@ export interface DiscoveredNpxSkillEntry {
   sourceUrl?: string;
   sourceDirectory?: string;
   sourceBranch?: string;
+  ref?: string;
   computedHash?: string;
   skillFolderHash?: string;
   commit?: string;
