@@ -571,6 +571,62 @@ describe("standalone cli wiring", () => {
     expect(result.errorJson.error.message).toContain("--ids");
   });
 
+  it("rejects conflicting folder flags and unknown actions before initializing a fresh data dir", async () => {
+    const createRoot = makeTempRoot(tempDirs, { seedDatabase: false });
+    const createRes = await execCli([
+      ...withDataDir(createRoot),
+      "folder",
+      "create",
+      "--name",
+      "Conflict Secret",
+      "--private",
+      "--hide-in-all",
+    ]);
+    expect(createRes.exitCode).toBe(2);
+    expect(createRes.errorJson.error.code).toBe("USAGE_ERROR");
+    expect(
+      fs.existsSync(path.join(createRoot, "user-data", "data", "prompthub.db")),
+    ).toBe(false);
+    expect(
+      fs.existsSync(path.join(createRoot, "user-data", "prompthub.db")),
+    ).toBe(false);
+
+    const updateRoot = makeTempRoot(tempDirs, { seedDatabase: false });
+    const updateRes = await execCli([
+      ...withDataDir(updateRoot),
+      "folder",
+      "update",
+      "missing-folder-id",
+      "--private",
+      "--hide-in-all",
+    ]);
+    expect(updateRes.exitCode).toBe(2);
+    expect(updateRes.errorJson.error.code).toBe("USAGE_ERROR");
+    expect(
+      fs.existsSync(path.join(updateRoot, "user-data", "data", "prompthub.db")),
+    ).toBe(false);
+    expect(
+      fs.existsSync(path.join(updateRoot, "user-data", "prompthub.db")),
+    ).toBe(false);
+
+    const unknownRoot = makeTempRoot(tempDirs, { seedDatabase: false });
+    const unknownRes = await execCli([
+      ...withDataDir(unknownRoot),
+      "folder",
+      "unknown-action",
+    ]);
+    expect(unknownRes.exitCode).toBe(2);
+    expect(unknownRes.errorJson.error.code).toBe("USAGE_ERROR");
+    expect(
+      fs.existsSync(
+        path.join(unknownRoot, "user-data", "data", "prompthub.db"),
+      ),
+    ).toBe(false);
+    expect(
+      fs.existsSync(path.join(unknownRoot, "user-data", "prompthub.db")),
+    ).toBe(false);
+  });
+
   it("enforces mutual exclusion between private folders and hideInAll consistently with desktop", async () => {
     const root = makeTempRoot(tempDirs);
 

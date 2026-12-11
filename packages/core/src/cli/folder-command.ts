@@ -19,6 +19,27 @@ import { requirePositional, takeFlag } from "./args";
 
 const NOT_FOUND_ERROR_CODE = "NOT_FOUND";
 const USAGE_ERROR_CODE = "USAGE_ERROR";
+const ACTION_LIST = "list";
+const ACTION_GET = "get";
+const ACTION_CREATE = "create";
+const ACTION_UPDATE = "update";
+const ACTION_DELETE = "delete";
+const ACTION_REORDER = "reorder";
+
+/**
+ * 延迟初始化并打开文件夹 SQLite 数据访问层。
+ *
+ * 仅在纯命令行子命令校验与参数解析全部通过后再调用，避免冲突或非法参数在报错前
+ * 于空目录新建数据库文件或触发旧库结构迁移。
+ *
+ * @param databaseHooks - SQLite 初始化与关闭钩子
+ * @returns 已绑定当前数据库的 `FolderDB` 实例
+ * @throws {Error} 当底层数据库初始化失败时向上抛出异常
+ */
+function openFolderDb(databaseHooks: CliDatabaseHooks): FolderDB {
+  const db = databaseHooks.initDatabase();
+  return new FolderDB(db);
+}
 
 /**
  * 处理 `prompthub folder <action>` 子命令。
@@ -39,17 +60,17 @@ export async function handleFolderCommand(
   }
 
   const action = requirePositional(args, 0, "folder 子命令");
-  const db = databaseHooks.initDatabase();
-  const folderDb = new FolderDB(db);
 
-  if (action === "list") {
+  if (action === ACTION_LIST) {
+    const folderDb = openFolderDb(databaseHooks);
     const folders = folderDb.getAll();
     emitSuccess(context, folders, folderTableRows(folders));
     return;
   }
 
-  if (action === "get") {
+  if (action === ACTION_GET) {
     const id = requirePositional(args, 1, "folder id");
+    const folderDb = openFolderDb(databaseHooks);
     const folder = folderDb.getById(id);
     if (!folder) {
       throw new CliError(
@@ -63,8 +84,9 @@ export async function handleFolderCommand(
     return;
   }
 
-  if (action === "create") {
+  if (action === ACTION_CREATE) {
     const createArgs = resolveFolderCreateArgs(args.slice(1));
+    const folderDb = openFolderDb(databaseHooks);
     const normalizedCreateArgs = resolveFolderCreateForWorkspace(
       createArgs,
       folderDb.getAll(),
@@ -73,9 +95,10 @@ export async function handleFolderCommand(
     return;
   }
 
-  if (action === "update") {
+  if (action === ACTION_UPDATE) {
     const id = requirePositional(args, 1, "folder id");
     const updateArgs = resolveFolderUpdateArgs(args.slice(2));
+    const folderDb = openFolderDb(databaseHooks);
     const existing = folderDb.getById(id);
     if (!existing) {
       throw new CliError(
@@ -103,8 +126,9 @@ export async function handleFolderCommand(
     return;
   }
 
-  if (action === "delete") {
+  if (action === ACTION_DELETE) {
     const id = requirePositional(args, 1, "folder id");
+    const folderDb = openFolderDb(databaseHooks);
     if (!folderDb.delete(id)) {
       throw new CliError(
         NOT_FOUND_ERROR_CODE,
@@ -117,8 +141,9 @@ export async function handleFolderCommand(
     return;
   }
 
-  if (action === "reorder") {
+  if (action === ACTION_REORDER) {
     const ids = parseFolderIdsOption(args.slice(1));
+    const folderDb = openFolderDb(databaseHooks);
     folderDb.reorder(ids);
     emitSuccess(context, { reordered: true, ids });
     return;
