@@ -200,4 +200,37 @@ describe("Desktop IPC npx skills handlers", () => {
       /^[a-f0-9]{64}$/u,
     );
   });
+
+  it("strips invalid computedHash and unvalidated fields from skill:scanNpxSkills full IPC response without echo", async () => {
+    const projectDir = path.join(rootDir, "invalid-hash-project");
+    await fs.mkdir(projectDir, { recursive: true });
+    const lockPath = path.join(projectDir, "skills-lock.json");
+    await fs.writeFile(
+      lockPath,
+      JSON.stringify({
+        version: 1,
+        skills: {
+          "broken-hash-skill": {
+            source: "acme/skills",
+            sourceType: "github",
+            computedHash: "QA_INVALID_HASH",
+          },
+        },
+      }),
+      "utf8",
+    );
+
+    const scanHandler = ipcHandlers.get(IPC_CHANNELS.SKILL_SCAN_NPX_SKILLS)!;
+    const response = (await scanHandler(null, {
+      lockPath,
+      includeGlobal: false,
+    })) as ScanNpxSkillsResult;
+
+    expect(response.summary.invalidCount).toBe(1);
+    expect(response.entries[0]?.availability).toBe("invalid");
+    expect(response.entries[0]?.computedHash).toBeUndefined();
+    expect(JSON.stringify(response).toLowerCase()).not.toContain(
+      "qa_invalid_hash",
+    );
+  });
 });

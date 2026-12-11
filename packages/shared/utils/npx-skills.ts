@@ -630,6 +630,44 @@ export function validateOptionalNpxComputedHash(
 }
 
 /**
+ * 按 `commit` > `ref` > `branch` 优先级校验并解析远端检出与持久化生效引用。
+ *
+ * @param candidate - 包含可选 `commit`、`ref` 与 `branch` 的引用对象
+ * @returns 校验通过时返回优先命中的引用（均未提供时为 `undefined`），任一提供字段非法时返回错误
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function resolveEffectiveNpxCheckoutRef(candidate: {
+  commit?: string;
+  ref?: string;
+  branch?: string;
+}): { ok: true; ref?: string } | { ok: false; error: string } {
+  const commitCheck = validateOptionalNpxCommit(candidate.commit);
+  if (commitCheck.ok === false) {
+    return commitCheck;
+  }
+  const refCheck = validateOptionalNpxRef(candidate.ref);
+  if (refCheck.ok === false) {
+    return refCheck;
+  }
+  const branchCheck = validateOptionalNpxBranch(candidate.branch);
+  if (branchCheck.ok === false) {
+    return branchCheck;
+  }
+
+  let effective = commitCheck.commit;
+  if (effective === undefined) {
+    effective = refCheck.ref;
+  }
+  if (effective === undefined) {
+    effective = branchCheck.branch;
+  }
+  return {
+    ok: true,
+    ref: effective,
+  };
+}
+
+/**
  * 校验锁文件条目中的 `commit` 字段：若提供非空值，必须为 7~40 位十六进制 Git SHA，
  * 防止非法引用或命令行参数注入。
  *
@@ -698,9 +736,9 @@ export function resolveNpxEntryRemoteSource(
     };
   }
 
-  let effectiveBranch = branchCheck.branch;
+  let effectiveBranch = refCheck.ref;
   if (effectiveBranch === undefined) {
-    effectiveBranch = refCheck.ref;
+    effectiveBranch = branchCheck.branch;
   }
 
   const commitCheck = validateOptionalNpxCommit(entry.commit);
@@ -873,7 +911,7 @@ function parseSingleNpxLockEntry(
         key,
         valid: false,
         normalizedName,
-        entry: parsedEntry,
+        entry: {},
         sourceType: "custom",
         error: `Skill lock entry "${key}" field "${field}" must be a string`,
       };
@@ -887,7 +925,7 @@ function parseSingleNpxLockEntry(
         key,
         valid: false,
         normalizedName,
-        entry: parsedEntry,
+        entry: {},
         sourceType: "custom",
         error: `Skill lock entry "${key}" field "${field}" contains unsafe or oversized text`,
       };
@@ -904,7 +942,7 @@ function parseSingleNpxLockEntry(
       key,
       valid: false,
       normalizedName,
-      entry: parsedEntry,
+      entry: {},
       sourceType: normalizeNpxSourceType(parsedEntry.sourceType),
       error: computedHashCheck.error,
     };
@@ -919,7 +957,7 @@ function parseSingleNpxLockEntry(
       key,
       valid: false,
       normalizedName,
-      entry: parsedEntry,
+      entry: {},
       sourceType: normalizeNpxSourceType(parsedEntry.sourceType),
       error: resolvedRemote.error,
     };

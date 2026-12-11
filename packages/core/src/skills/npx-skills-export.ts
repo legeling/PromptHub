@@ -27,6 +27,7 @@ import {
   normalizeNpxSkillRelativeDirectory,
   serializeNpxSkillLockDocument,
   validateOptionalNpxBranch,
+  validateOptionalNpxCommit,
   validateSafeNpxRemoteUrl,
 } from "@prompthub/shared/utils/npx-skills";
 import { encodeSkillFileSnapshot } from "@prompthub/shared/utils/skill-file-snapshot";
@@ -244,9 +245,14 @@ function buildExportLockEntry(
         typeof skill.source_branch === "string" &&
         skill.source_branch.trim().length > 0
       ) {
-        const branchCheck = validateOptionalNpxBranch(skill.source_branch);
-        if (branchCheck.ok && branchCheck.branch !== undefined) {
-          entry.branch = branchCheck.branch;
+        const commitCheck = validateOptionalNpxCommit(skill.source_branch);
+        if (commitCheck.ok && commitCheck.commit !== undefined) {
+          entry.commit = commitCheck.commit;
+        } else {
+          const branchCheck = validateOptionalNpxBranch(skill.source_branch);
+          if (branchCheck.ok && branchCheck.branch !== undefined) {
+            entry.branch = branchCheck.branch;
+          }
         }
       }
     }

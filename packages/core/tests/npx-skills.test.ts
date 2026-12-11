@@ -1,7 +1,9 @@
+import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { encodeSkillFileSnapshot } from "@prompthub/shared/utils/skill-file-snapshot";
 
@@ -11,6 +13,7 @@ import {
   getSkillsDir,
   resetRuntimePaths,
 } from "../src/runtime-paths";
+import { cloneSkillRepository } from "../src/skills/git-transport";
 import { exportNpxSkillsLock } from "../src/skills/npx-skills-export";
 import { computeNpxSkillPackageSha256 } from "../src/skills/npx-skills-fs";
 import {
@@ -992,10 +995,13 @@ describe("Core npx skills import and reverse export", () => {
     const byKey = new Map(scanResult.entries.map((item) => [item.key, item]));
     expect(byKey.get("ref-only-skill")?.sourceBranch).toBe("v2.0.0");
     expect(byKey.get("ref-only-skill")?.ref).toBe("v2.0.0");
-    expect(byKey.get("ref-beats-branch")?.sourceBranch).toBe("main");
+    expect(byKey.get("ref-beats-branch")?.sourceBranch).toBe("release/v3");
     expect(byKey.get("ref-beats-branch")?.ref).toBe("release/v3");
     expect(byKey.get("bad-hash-skill")?.availability).toBe("invalid");
-    expect(byKey.get("bad-hash-skill")?.error).not.toContain(rawInvalidHash);
+    expect(byKey.get("bad-hash-skill")?.computedHash).toBeUndefined();
+    expect(
+      JSON.stringify(scanResult).toLowerCase().includes(rawInvalidHash.toLowerCase()),
+    ).toBe(false);
 
     const receivedRefs = new Map<string, string | undefined>();
     const importResult = await importNpxSkills(
@@ -1034,9 +1040,197 @@ describe("Core npx skills import and reverse export", () => {
       "v2.0.0",
     );
     expect(workspace.skillDb.getByName("ref-beats-branch")?.source_branch).toBe(
-      "main",
+      "release/v3",
+    );
+    expect(workspace.skillDb.getByName("commit-beats-ref")?.source_branch).toBe(
+      "0123456789abcdef0123456789abcdef01234567",
     );
   });
+
+  it("roundtrips commit+branch:main and ref:release-v1+branch:main through import -> export -> fresh DB re-import against a real Git repository", async () => {
+    const repoDir = path.join(workspace.externalDir, "real-roundtrip-repo");
+    await fs.mkdir(repoDir, { recursive: true });
+    const git = (...args: string[]): string =>
+      execFileSync("git", ["-C", repoDir, ...args], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+      }).trim();
+
+    git("init", "--initial-branch=main");
+    git("config", "user.name", "Fixture");
+    git("config", "user.email", "fixture@example.invalid");
+    git("config", "core.autocrlf", "false");
+    git("config", "core.hooksPath", path.join(repoDir, ".git", "empty-hooks"));
+    await fs.writeFile(path.join(repoDir, ".gitattributes"), "* -text\n");
+
+    const commitSkillDir = path.join(repoDir, "skills", "commit-pinned");
+    const refSkillDir = path.join(repoDir, "skills", "ref-pinned");
+    await writeSkillPackageFiles(
+      commitSkillDir,
+      "commit-pinned",
+      "Pinned historical commit v1",
+    );
+    await writeSkillPackageFiles(
+      refSkillDir,
+      "ref-pinned",
+      "Base before release-v1",
+    );
+    git("add", ".");
+    git("-c", "commit.gpgsign=false", "commit", "-m", "v1 historical commit");
+    const historicalCommitSha = git("rev-parse", "HEAD");
+    const commitV1Files = await readSkillFileSnapshots(commitSkillDir);
+    const commitV1Hash = computeNpxSkillPackageSha256(commitV1Files);
+
+    git("checkout", "-b", "release-v1");
+    await writeSkillPackageFiles(
+      refSkillDir,
+      "ref-pinned",
+      "Pinned release-v1 branch payload",
+    );
+    git("add", ".");
+    git("-c", "commit.gpgsign=false", "commit", "-m", "release-v1 branch");
+    const releaseV1Files = await readSkillFileSnapshots(refSkillDir);
+    const releaseV1Hash = computeNpxSkillPackageSha256(releaseV1Files);
+
+    git("checkout", "main");
+    await writeSkillPackageFiles(
+      commitSkillDir,
+      "commit-pinned",
+      "Newer main content that must NOT be selected",
+    );
+    await writeSkillPackageFiles(
+      refSkillDir,
+      "ref-pinned",
+      "Newer main content that must NOT be selected",
+    );
+    git("add", ".");
+    git("-c", "commit.gpgsign=false", "commit", "-m", "advance main");
+
+    const localRepoFileUrl = pathToFileURL(repoDir).href;
+    const realGitCloneThroughFixture: typeof cloneSkillRepository = async (
+      _repoUrl,
+      destination,
+      branch,
+      directory,
+    ) => {
+      await cloneSkillRepository(
+        localRepoFileUrl,
+        destination,
+        branch,
+        directory,
+        () => undefined,
+      );
+    };
+
+    const initialLockPath = path.join(
+      workspace.projectDir,
+      "initial-roundtrip-lock.json",
+    );
+    await fs.writeFile(
+      initialLockPath,
+      JSON.stringify({
+        version: 2,
+        skills: {
+          "commit-pinned": {
+            source: "acme/roundtrip-skills",
+            sourceType: "github",
+            sourceUrl: "https://github.com/acme/roundtrip-skills.git",
+            skillPath: "skills/commit-pinned/SKILL.md",
+            branch: "main",
+            commit: historicalCommitSha,
+            computedHash: commitV1Hash,
+          },
+          "ref-pinned": {
+            source: "acme/roundtrip-skills",
+            sourceType: "github",
+            sourceUrl: "https://github.com/acme/roundtrip-skills.git",
+            skillPath: "skills/ref-pinned/SKILL.md",
+            branch: "main",
+            ref: "release-v1",
+            computedHash: releaseV1Hash,
+          },
+        },
+      }),
+      "utf8",
+    );
+
+    const firstImport = await importNpxSkills(
+      workspace.skillDb,
+      {
+        lockPath: initialLockPath,
+        includeGlobal: false,
+        includeRemote: true,
+      },
+      {
+        gitCloneImpl: realGitCloneThroughFixture,
+      },
+    );
+    expect(firstImport.summary.imported).toBe(2);
+    expect(firstImport.summary.failed).toBe(0);
+    expect(workspace.skillDb.getByName("commit-pinned")?.description).toBe(
+      "Pinned historical commit v1",
+    );
+    expect(workspace.skillDb.getByName("ref-pinned")?.description).toBe(
+      "Pinned release-v1 branch payload",
+    );
+
+    const exportedLockPath = path.join(
+      workspace.projectDir,
+      "exported-roundtrip-lock.json",
+    );
+    const exported = await exportNpxSkillsLock(workspace.skillDb, {
+      outputPath: exportedLockPath,
+    });
+    expect(exported.exportedCount).toBe(2);
+    expect(exported.document.skills["commit-pinned"]?.commit).toBe(
+      historicalCommitSha,
+    );
+    expect(exported.document.skills["commit-pinned"]?.branch).toBeUndefined();
+    expect(exported.document.skills["commit-pinned"]?.computedHash).toBe(
+      commitV1Hash,
+    );
+    expect(exported.document.skills["ref-pinned"]?.branch).toBe("release-v1");
+    expect(exported.document.skills["ref-pinned"]?.commit).toBeUndefined();
+    expect(exported.document.skills["ref-pinned"]?.computedHash).toBe(
+      releaseV1Hash,
+    );
+
+    // 清空至全新空库，直接用导出的 skills-lock.json 经真实 Git 回导并校验摘要完全匹配
+    closeDatabase();
+    resetRuntimePaths();
+    const freshUserDataDir = path.join(workspace.rootDir, "fresh-user-data");
+    await fs.mkdir(freshUserDataDir, { recursive: true });
+    configureRuntimePaths({
+      userDataPath: freshUserDataDir,
+      appDataPath: freshUserDataDir,
+      exePath: process.execPath,
+      isPackaged: false,
+      platform: process.platform,
+    });
+    const freshDb = initDatabase();
+    workspace.skillDb = new SkillDB(freshDb);
+
+    const reimportResult = await importNpxSkills(
+      workspace.skillDb,
+      {
+        lockPath: exportedLockPath,
+        includeGlobal: false,
+        includeRemote: true,
+      },
+      {
+        gitCloneImpl: realGitCloneThroughFixture,
+      },
+    );
+    expect(reimportResult.summary.imported).toBe(2);
+    expect(reimportResult.summary.failed).toBe(0);
+    expect(workspace.skillDb.getByName("commit-pinned")?.description).toBe(
+      "Pinned historical commit v1",
+    );
+    expect(workspace.skillDb.getByName("ref-pinned")?.description).toBe(
+      "Pinned release-v1 branch payload",
+    );
+  }, 30_000);
 
   it.skipIf(process.platform === "win32")(
     "allows direct export into /tmp/<file> on macOS/POSIX while still blocking user symlink directories",

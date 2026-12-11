@@ -319,11 +319,15 @@ test("parseNpxSkillLockJson validates ref and strict 64-hex computedHash without
 
   const refAndBranch = byKey.get("ref-and-branch");
   assert.equal(refAndBranch?.valid, true);
-  assert.equal(refAndBranch?.sourceBranch, "main");
+  assert.equal(refAndBranch?.sourceBranch, "v2.1.0");
   assert.equal(refAndBranch?.sourceRef, "v2.1.0");
 
   assert.equal(byKey.get("bad-ref")?.valid, false);
   const badHashEntry = byKey.get("bad-hash");
   assert.equal(badHashEntry?.valid, false);
-  assert.equal(badHashEntry?.error?.includes(secretHashPayload), false);
+  assert.equal(badHashEntry?.entry.computedHash, undefined);
+  assert.equal(
+    JSON.stringify(badHashEntry).toLowerCase().includes(secretHashPayload.toLowerCase()),
+    false,
+  );
 });

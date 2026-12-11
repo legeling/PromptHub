@@ -44,8 +44,7 @@ import {
   isValidNpxSkillConflictStrategy,
   normalizeNpxSkillName,
   parseNpxSkillLockJson,
-  validateOptionalNpxCommit,
-  validateOptionalNpxRef,
+  resolveEffectiveNpxCheckoutRef,
   validateSafeNpxRemoteUrl,
 } from "@prompthub/shared/utils/npx-skills";
 import { getOperationsDir } from "../runtime-paths";
@@ -494,13 +493,7 @@ async function scanNpxSkillsInternal(
             lockFilePath: lockTarget.filePath,
             availability: "invalid",
             conflictStatus: "new",
-            source: lockEntry.source,
             sourceType: lockEntry.sourceType,
-            computedHash: lockEntry.entry.computedHash,
-            skillFolderHash: lockEntry.entry.skillFolderHash,
-            commit: lockEntry.entry.commit,
-            installedAt: lockEntry.entry.installedAt,
-            updatedAt: lockEntry.entry.updatedAt,
             error: lockEntry.error,
           },
         });
@@ -958,25 +951,15 @@ async function fetchAndValidateRemoteNpxSkill(
         },
       ));
 
-  let checkoutRef = gitSource.branch;
-  if (entry.ref !== undefined && entry.ref.trim().length > 0) {
-    const refCheck = validateOptionalNpxRef(entry.ref);
-    if (refCheck.ok === false) {
-      throw new Error(refCheck.error);
-    }
-    if (refCheck.ref !== undefined) {
-      checkoutRef = refCheck.ref;
-    }
+  const checkoutRefCheck = resolveEffectiveNpxCheckoutRef({
+    commit: entry.commit,
+    ref: entry.ref,
+    branch: gitSource.branch,
+  });
+  if (checkoutRefCheck.ok === false) {
+    throw new Error(checkoutRefCheck.error);
   }
-  if (entry.commit !== undefined && entry.commit.trim().length > 0) {
-    const commitCheck = validateOptionalNpxCommit(entry.commit);
-    if (commitCheck.ok === false) {
-      throw new Error(commitCheck.error);
-    }
-    if (commitCheck.commit !== undefined) {
-      checkoutRef = commitCheck.commit;
-    }
-  }
+  const checkoutRef = checkoutRefCheck.ref;
 
   await fs.mkdir(getOperationsDir(), { recursive: true });
   const tempRoot = await fs.mkdtemp(
@@ -1122,6 +1105,16 @@ async function persistManagedNpxSkillPackage(
   try {
     await writeSkillFileSnapshots(stageDir, stagedFiles);
 
+    const persistedRefCheck = resolveEffectiveNpxCheckoutRef({
+      commit: entry.commit,
+      ref: entry.ref,
+      branch: entry.sourceBranch,
+    });
+    let persistedSourceBranch: string | undefined;
+    if (persistedRefCheck.ok) {
+      persistedSourceBranch = persistedRefCheck.ref;
+    }
+
     if (existing !== undefined) {
       let previousFiles: SkillFileSnapshot[] | undefined;
       if (
@@ -1155,7 +1148,7 @@ async function persistManagedNpxSkillPackage(
         fingerprint_algorithm: SKILL_PACKAGE_FINGERPRINT_ALGORITHM,
         source_url: safeSourceUrl ?? existing.source_url,
         source_label: SOURCE_LABEL_NPX_SKILLS,
-        source_branch: entry.sourceBranch ?? existing.source_branch,
+        source_branch: persistedSourceBranch ?? existing.source_branch,
         source_directory: entry.sourceDirectory ?? existing.source_directory,
         source_binding_state:
           sourceBindingState ?? existing.source_binding_state,
@@ -1194,7 +1187,7 @@ async function persistManagedNpxSkillPackage(
         fingerprint_algorithm: SKILL_PACKAGE_FINGERPRINT_ALGORITHM,
         source_url: safeSourceUrl,
         source_label: SOURCE_LABEL_NPX_SKILLS,
-        source_branch: entry.sourceBranch,
+        source_branch: persistedSourceBranch,
         source_directory: entry.sourceDirectory,
         logical_name: finalName,
         source_binding_state: sourceBindingState,
