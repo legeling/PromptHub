@@ -45,4 +45,30 @@ describe("relationship reveal planning", () => {
   it("returns no plan for a missing target", () => {
     expect(getPromptRevealPlan("missing", scope)).toBeNull();
   });
+
+  it("switches to the target folder when revealing a non-private child hidden from All", () => {
+    const hiddenFolders: Folder[] = [
+      folders[0],
+      {
+        ...folders[1],
+        hideInAll: true,
+      },
+    ];
+    const plan = getPromptRevealPlan(child.id, {
+      ...scope,
+      folders: hiddenFolders,
+      selectedFolderId: null,
+    });
+    expect(plan).toEqual({
+      folderId: "b",
+      ancestorIds: [parent.id],
+    });
+    const visible = filterVisiblePrompts({
+      ...scope,
+      folders: hiddenFolders,
+      selectedFolderId: plan!.folderId,
+      promptTypeFilter: "all",
+    });
+    expect(visible.map((prompt) => prompt.id)).toEqual([child.id]);
+  });
 });

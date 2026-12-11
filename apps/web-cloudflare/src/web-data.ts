@@ -738,6 +738,9 @@ export async function createFolder(c: AppContext): Promise<Response> {
   if (typeof body.name !== "string" || !body.name.trim()) {
     return failure(c, 400, ErrorCode.BAD_REQUEST, "name is required");
   }
+  if (body.hideInAll !== undefined && typeof body.hideInAll !== "boolean") {
+    return failure(c, 400, ErrorCode.BAD_REQUEST, "hideInAll must be a boolean");
+  }
 
   const visibility = body.visibility || "private";
   const visibilityError = assertCanCreateVisibility(c, visibility);
@@ -758,6 +761,7 @@ export async function createFolder(c: AppContext): Promise<Response> {
     parentId: body.parentId || undefined,
     order: Math.max(-1, ...siblings.map((item) => item.order || 0)) + 1,
     isPrivate: body.visibility ? body.visibility === "private" : body.isPrivate ?? false,
+    hideInAll: body.hideInAll === true,
     createdAt: timestamp,
     updatedAt: timestamp,
   };
@@ -778,6 +782,9 @@ export async function insertFolderDirect(c: AppContext): Promise<Response> {
     !body.name.trim()
   ) {
     return failure(c, 400, ErrorCode.BAD_REQUEST, "id and name are required");
+  }
+  if (body.hideInAll !== undefined && typeof body.hideInAll !== "boolean") {
+    return failure(c, 400, ErrorCode.BAD_REQUEST, "hideInAll must be a boolean");
   }
 
   const visibility = resourceVisibility(body);
@@ -802,6 +809,7 @@ export async function insertFolderDirect(c: AppContext): Promise<Response> {
     parentId: body.parentId || undefined,
     order: body.order || 0,
     isPrivate: visibility === "private",
+    hideInAll: body.hideInAll === true,
     createdAt: body.createdAt || nowIso(),
     updatedAt: body.updatedAt || nowIso(),
   };
@@ -825,6 +833,9 @@ export async function updateFolder(c: AppContext): Promise<Response> {
   if (patch.name !== undefined && !patch.name.trim()) {
     return failure(c, 400, ErrorCode.BAD_REQUEST, "name is required");
   }
+  if (patch.hideInAll !== undefined && typeof patch.hideInAll !== "boolean") {
+    return failure(c, 400, ErrorCode.BAD_REQUEST, "hideInAll must be a boolean");
+  }
   const snapshot = await loadSnapshot(c.env.DB, user.userId);
   const index = snapshot.folders.findIndex((item) => item.id === folderId);
   if (index < 0) {
@@ -845,6 +856,11 @@ export async function updateFolder(c: AppContext): Promise<Response> {
     return failure(c, 422, ErrorCode.VALIDATION_ERROR, "Folder cannot be moved under its descendant");
   }
 
+  let nextHideInAll = current.hideInAll === true;
+  if (patch.hideInAll !== undefined) {
+    nextHideInAll = patch.hideInAll;
+  }
+
   const updated: Folder = {
     ...current,
     ...patch,
@@ -853,6 +869,7 @@ export async function updateFolder(c: AppContext): Promise<Response> {
     parentId,
     visibility: nextVisibility,
     isPrivate: patch.visibility ? patch.visibility === "private" : patch.isPrivate ?? current.isPrivate,
+    hideInAll: nextHideInAll,
     updatedAt: nowIso(),
   };
   snapshot.folders[index] = updated;

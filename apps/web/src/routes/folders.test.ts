@@ -81,6 +81,7 @@ async function createFolder(
       name: string;
       visibility?: 'private' | 'shared';
       isPrivate?: boolean;
+      hideInAll?: boolean;
       ownerUserId?: string | null;
       parentId?: string;
       order: number;
@@ -647,6 +648,78 @@ describe('web folder routes', () => {
       const payload = await response.json() as { error: { code: string; message: string } };
       expect(payload.error.code).toBe('UNAUTHORIZED');
       expect(payload.error.message).toBe('Missing or invalid Authorization header');
+    } finally {
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  }, TEST_TIMEOUT);
+
+  it('persists hideInAll across create, list, update, and direct-insert with false default', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompthub-web-folder-hide-test-'));
+
+    try {
+      const app = await createTestApp(dataDir);
+      const { payload: userPayload } = await registerUser(app, 'folderhideuser', 'debugpass001');
+      const token = userPayload.data.accessToken;
+
+      const createdDefault = await createFolder(app, token, {
+        name: 'Default Visible Folder',
+      });
+      expect(createdDefault.response.status).toBe(201);
+      expect(createdDefault.payload.data?.hideInAll).toBe(false);
+
+      const createdHidden = await createFolder(app, token, {
+        name: 'Hidden In All Folder',
+        hideInAll: true,
+      });
+      expect(createdHidden.response.status).toBe(201);
+      expect(createdHidden.payload.data?.hideInAll).toBe(true);
+
+      const updateResponse = await app.request(
+        new Request(`http://local/api/folders/${createdDefault.payload.data!.id}`, {
+          method: 'PUT',
+          headers: authHeaders(token),
+          body: JSON.stringify({ hideInAll: true }),
+        }),
+      );
+      expect(updateResponse.status).toBe(200);
+      const updatePayload = await updateResponse.json() as {
+        data: { hideInAll?: boolean };
+      };
+      expect(updatePayload.data.hideInAll).toBe(true);
+
+      const directInsertResponse = await app.request(
+        new Request('http://local/api/folders/direct-insert', {
+          method: 'POST',
+          headers: authHeaders(token),
+          body: JSON.stringify({
+            id: 'direct-hidden-web-folder',
+            name: 'Direct Hidden',
+            order: 5,
+            hideInAll: true,
+            createdAt: '2026-12-11T00:00:00.000Z',
+            updatedAt: '2026-12-11T00:00:00.000Z',
+          }),
+        }),
+      );
+      expect(directInsertResponse.status).toBe(201);
+      const directInsertPayload = await directInsertResponse.json() as {
+        data: { hideInAll?: boolean };
+      };
+      expect(directInsertPayload.data.hideInAll).toBe(true);
+
+      const listResponse = await app.request(
+        new Request('http://local/api/folders?scope=private', {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+      );
+      expect(listResponse.status).toBe(200);
+      const listPayload = await listResponse.json() as {
+        data: Array<{ id: string; hideInAll?: boolean }>;
+      };
+      const listedHidden = listPayload.data.find(
+        (folder) => folder.id === 'direct-hidden-web-folder',
+      );
+      expect(listedHidden?.hideInAll).toBe(true);
     } finally {
       fs.rmSync(dataDir, { recursive: true, force: true });
     }

@@ -7,7 +7,7 @@
 ## 1. 职责与边界
 
 - **本地双存储分工**：客户端结构化业务数据（Prompt、Folder、Version、Rule/Skill/MCP 元数据）以 SQLite（`data/prompthub.db`）为单一权威；实际文件资产（图片/视频、Skill 包、生图清单与原图、外部规则目标）落盘在受管 `data/` 目录下并通过原子发布保护。
-- **统一全量快照边界**：本地 ZIP 导出、WebDAV、S3 与自托管桌面备份共享同一套工作区快照契约（涵盖数据库、版本历史、媒体、Skill/MCP/Plugin 与桌面生图资产）；设备凭据（含 `githubToken`、`gitlabToken` 等设备保险库字段，且 `gitlabToken` 归入 `gitlab_token` 跨机迁移凭据类别）、本机 GitLab 实例配置（`gitlabHost`/`gitlabUsername`）、本地部署路径与同步目的地确认标记（`generationTransferApprovals`）留在本机，不落入渲染进程 `localStorage`，亦不随远端快照覆盖其他设备。
+- **统一全量快照边界**：本地 ZIP 导出、WebDAV、S3 与自托管桌面备份共享同一套工作区快照契约（涵盖数据库、含 `folders.hide_in_all` / `Folder.hideInAll` 布尔字段的目录元数据并兼容历史缺省快照默认回落 `false`、版本历史、媒体、Skill/MCP/Plugin 与桌面生图资产）；设备凭据（含 `githubToken`、`gitlabToken` 等设备保险库字段，且 `gitlabToken` 归入 `gitlab_token` 跨机迁移凭据类别）、本机 GitLab 实例配置（`gitlabHost`/`gitlabUsername`）、本地部署路径与同步目的地确认标记（`generationTransferApprovals`）留在本机，不落入渲染进程 `localStorage`，亦不随远端快照覆盖其他设备。
 - **自动同步目的地确认**：WebDAV / S3 持续同步与自托管自动备份在发送包含生图资产的数据前，必须取得当前设备针对该目标的显式确认；更换目的地须重新确认，选择暂缓则暂停自动发送并保全本地与既有远端备份。
 
 ---

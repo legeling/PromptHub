@@ -34,8 +34,11 @@ it('direct-inserts Folder identity and parents, rejects invalid writes, and reop
   const other = await register('folder-import-other');
   const parent = object(await data('/api/folders', owner.token, 'POST', { name: 'Parent' }, 201));
   const timestamp = '2026-01-02T03:04:05.000Z';
-  const imported = { id: 'restored-folder', name: ' Restored folder ', parentId: parent.id, order: 7, icon: 'Folder', visibility: 'private', ownerUserId: other.userId, createdAt: timestamp, updatedAt: timestamp };
-  expect(await data('/api/folders/direct-insert', owner.token, 'POST', imported, 201)).toMatchObject({ id: imported.id, name: 'Restored folder', ownerUserId: owner.userId, parentId: parent.id, order: 7, isPrivate: true, createdAt: timestamp });
+  const imported = { id: 'restored-folder', name: ' Restored folder ', parentId: parent.id, order: 7, icon: 'Folder', visibility: 'private', hideInAll: true, ownerUserId: other.userId, createdAt: timestamp, updatedAt: timestamp };
+  expect(await data('/api/folders/direct-insert', owner.token, 'POST', imported, 201)).toMatchObject({ id: imported.id, name: 'Restored folder', ownerUserId: owner.userId, parentId: parent.id, order: 7, isPrivate: true, hideInAll: true, createdAt: timestamp });
+  expect(parent.hideInAll).toBe(false);
+  expect(await data(`/api/folders/${string(parent.id)}`, owner.token, 'PUT', { hideInAll: true })).toMatchObject({ id: parent.id, hideInAll: true });
+  expect(await data(`/api/folders/${string(parent.id)}`, owner.token, 'PUT', { hideInAll: false })).toMatchObject({ id: parent.id, hideInAll: false });
   await data('/api/prompts', owner.token, 'POST', { title: 'In restored folder', userPrompt: 'Preserve', folderId: imported.id }, 201);
   const otherFolder = object(await data('/api/folders', other.token, 'POST', { name: 'Other parent' }, 201));
   const before = await data('/api/sync/data', owner.token);

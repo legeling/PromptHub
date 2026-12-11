@@ -498,4 +498,49 @@ describe("database-backup-format", () => {
     expect(backup.prompts[0]?.folderId).toBeNull();
     expect(skipped.prompts).toBe(1);
   });
+
+  it("preserves hideInAll on folders, allows legacy folders omitting it, and skips malformed hideInAll values", () => {
+    const { backup, skipped } = parsePromptHubBackupFile(
+      JSON.stringify({
+        kind: "prompthub-backup",
+        exportedAt: "2026-12-11T00:00:00.000Z",
+        payload: {
+          exportedAt: "2026-12-11T00:00:00.000Z",
+          version: 1,
+          prompts: [],
+          folders: [
+            {
+              id: "folder-hidden",
+              name: "Hidden",
+              order: 0,
+              hideInAll: true,
+              createdAt: "2026-12-11T00:00:00.000Z",
+              updatedAt: "2026-12-11T00:00:00.000Z",
+            },
+            {
+              id: "folder-legacy",
+              name: "Legacy",
+              order: 1,
+              createdAt: "2026-12-11T00:00:00.000Z",
+              updatedAt: "2026-12-11T00:00:00.000Z",
+            },
+            {
+              id: "folder-bad-flag",
+              name: "BadFlag",
+              order: 2,
+              hideInAll: "true",
+              createdAt: "2026-12-11T00:00:00.000Z",
+              updatedAt: "2026-12-11T00:00:00.000Z",
+            },
+          ],
+          versions: [],
+        },
+      }),
+    );
+
+    expect(backup.folders).toHaveLength(2);
+    expect(backup.folders[0]?.hideInAll).toBe(true);
+    expect(backup.folders[1]?.hideInAll).toBeUndefined();
+    expect(skipped.folders).toBe(1);
+  });
 });

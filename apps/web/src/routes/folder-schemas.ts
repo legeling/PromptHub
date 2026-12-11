@@ -13,6 +13,7 @@ export const directFolderSchema = z.object({
   parentId: z.string().trim().min(1).nullable().optional(),
   order: z.number().int().nonnegative(),
   isPrivate: z.boolean().optional(),
+  hideInAll: z.boolean().optional(),
   createdAt: z.string().min(1),
   updatedAt: z.string().min(1),
 });

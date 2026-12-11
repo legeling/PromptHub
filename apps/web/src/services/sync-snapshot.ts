@@ -202,6 +202,7 @@ const folderSchema = z.object({
   parentId: z.string().nullable().optional(),
   order: z.number().int().nonnegative(),
   isPrivate: z.boolean().optional(),
+  hideInAll: z.boolean().optional(),
   createdAt: z.union([z.string(), z.number().int().nonnegative()]),
   updatedAt: z.union([z.string(), z.number().int().nonnegative()]),
 });
@@ -877,6 +878,7 @@ export function normalizeSyncSnapshot(
         ...folder,
         icon: folder.icon ?? undefined,
         parentId: folder.parentId ?? undefined,
+        hideInAll: folder.hideInAll === true,
         createdAt: toIsoString(folder.createdAt),
         updatedAt: toIsoString(folder.updatedAt),
       }),

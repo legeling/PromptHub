@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   CURRENT_DATABASE_SCHEMA_VERSION,
   DatabaseAdapter,
+  MCP_PAUSED_SCHEMA_VERSION,
   McpDB,
   migrateMcpServerPaused,
 } from "@prompthub/db";
@@ -596,7 +597,10 @@ describe("MCP SQLite v10 迁移、贴址安装与全局暂停/恢复", () => {
       .prepare("SELECT paused FROM mcp_servers WHERE id = ?")
       .get("srv-legacy") as { paused: number };
     expect(row.paused).toBe(0);
-    expect(CURRENT_DATABASE_SCHEMA_VERSION).toBe(10);
+    expect(MCP_PAUSED_SCHEMA_VERSION).toBe(10);
+    expect(CURRENT_DATABASE_SCHEMA_VERSION).toBeGreaterThanOrEqual(
+      MCP_PAUSED_SCHEMA_VERSION,
+    );
     db.close();
   });
 

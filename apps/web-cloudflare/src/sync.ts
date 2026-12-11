@@ -207,11 +207,16 @@ function validatePromptRecords(entries: unknown[], collection: string): void {
 function validateFolderRecords(entries: unknown[], collection: string): void {
   assertUniqueIds(entries, collection);
   for (const [index, entry] of entries.entries()) {
+    const record = entry as Record<string, unknown>;
+    const context = `${collection}[${index}]`;
     assertNonEmptyString(
-      entry as Record<string, unknown>,
+      record,
       "name",
-      `${collection}[${index}]`,
+      context,
     );
+    if (record.hideInAll !== undefined && typeof record.hideInAll !== "boolean") {
+      throw new SnapshotValidationError(`${context}.hideInAll must be a boolean`);
+    }
   }
 }
 

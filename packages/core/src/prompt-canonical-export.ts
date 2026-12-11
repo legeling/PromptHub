@@ -192,6 +192,12 @@ function validateFolderGraph(folders: readonly Folder[]): Map<string, Folder> {
     ) {
       throw new Error(`folder ${folder.id} private flag is invalid`);
     }
+    if (
+      folder.hideInAll !== undefined &&
+      typeof folder.hideInAll !== "boolean"
+    ) {
+      throw new Error(`folder ${folder.id} hideInAll flag is invalid`);
+    }
     assertOptionalOwnerId(folder.ownerUserId, "folder owner id");
     assertCanonicalTimestamp(folder.createdAt, "folder createdAt");
     assertCanonicalTimestamp(folder.updatedAt, "folder updatedAt");

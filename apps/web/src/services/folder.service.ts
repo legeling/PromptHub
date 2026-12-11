@@ -31,6 +31,7 @@ interface FolderListRow extends FolderRow {
   parent_id: string | null;
   sort_order: number;
   is_private: number;
+  hide_in_all: number;
   created_at: number;
   updated_at: number;
 }
@@ -179,6 +180,7 @@ export class FolderService {
       parentId: folder.parentId ?? undefined,
       visibility,
       isPrivate: visibility === 'private',
+      hideInAll: folder.hideInAll === true,
     });
 
     return this.getById(actor, folder.id);
@@ -240,6 +242,7 @@ export class FolderService {
       parentId: row.parent_id ?? undefined,
       order: row.sort_order,
       isPrivate: !!row.is_private,
+      hideInAll: Boolean(row.hide_in_all),
       createdAt: new Date(row.created_at).toISOString(),
       updatedAt: new Date(row.updated_at || row.created_at).toISOString(),
     };

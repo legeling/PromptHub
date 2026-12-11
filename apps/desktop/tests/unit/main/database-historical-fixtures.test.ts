@@ -92,6 +92,10 @@ describe("historical database compatibility fixtures", () => {
           checksum,
         })),
       );
+      const migratedFolders = new FolderDB(database).getAll();
+      for (const folder of migratedFolders) {
+        expect(folder.hideInAll).toBe(false);
+      }
       closeDatabase();
 
       const safetyPoints = listDatabaseSafetyPoints(dbPath);

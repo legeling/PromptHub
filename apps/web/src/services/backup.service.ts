@@ -480,6 +480,7 @@ export class BackupService {
       parentId,
       visibility,
       isPrivate: folder.isPrivate ?? false,
+      hideInAll: folder.hideInAll === true,
     });
     this.db
       .prepare(

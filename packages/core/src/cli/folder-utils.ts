@@ -28,15 +28,52 @@ export function parseFolderIdsOption(args: string[]): string[] {
   return ids;
 }
 
+/**
+ * 解析成对布尔开关参数，同时传入互斥参数时报错。
+ *
+ * @param args - 命令行参数列表（就地消费）
+ * @param enableFlag - 设为 true 的开关名
+ * @param disableFlag - 设为 false 的开关名
+ * @returns 解析出的布尔值；未传入任何开关时返回 `undefined`
+ * @throws {CliError} 当同时传入互斥开关时抛出用法错误
+ */
+function parseBooleanToggleOption(
+  args: string[],
+  enableFlag: string,
+  disableFlag: string,
+): boolean | undefined {
+  const enabled = takeFlag(args, enableFlag);
+  const disabled = takeFlag(args, disableFlag);
+
+  if (enabled && disabled) {
+    throw new CliError(
+      "USAGE_ERROR",
+      `${enableFlag} 与 ${disableFlag} 不能同时指定`,
+      EXIT_CODES.USAGE,
+    );
+  }
+
+  if (enabled) {
+    return true;
+  }
+
+  if (disabled) {
+    return false;
+  }
+
+  return undefined;
+}
+
 export function resolveFolderCreateArgs(args: string[]): CreateFolderDTO {
   const name = takeOption(args, "--name");
   const icon = takeOption(args, "--icon");
   const parentId = takeOption(args, "--parent-id");
-  const isPrivate = takeFlag(args, "--private")
-    ? true
-    : takeFlag(args, "--public")
-      ? false
-      : undefined;
+  const isPrivate = parseBooleanToggleOption(args, "--private", "--public");
+  const hideInAll = parseBooleanToggleOption(
+    args,
+    "--hide-in-all",
+    "--show-in-all",
+  );
   ensureNoUnknownOptions(args);
 
   if (!name?.trim()) {
@@ -47,7 +84,13 @@ export function resolveFolderCreateArgs(args: string[]): CreateFolderDTO {
     );
   }
 
-  return { name: name.trim(), icon, parentId, isPrivate };
+  return {
+    name: name.trim(),
+    icon,
+    parentId,
+    isPrivate,
+    hideInAll,
+  };
 }
 
 export function resolveFolderUpdateArgs(args: string[]): UpdateFolderDTO {
@@ -55,11 +98,12 @@ export function resolveFolderUpdateArgs(args: string[]): UpdateFolderDTO {
   const icon = takeOption(args, "--icon");
   const parentId = takeOption(args, "--parent-id");
   const order = parseNumberOption(takeOption(args, "--order"), "--order");
-  const isPrivate = takeFlag(args, "--private")
-    ? true
-    : takeFlag(args, "--public")
-      ? false
-      : undefined;
+  const isPrivate = parseBooleanToggleOption(args, "--private", "--public");
+  const hideInAll = parseBooleanToggleOption(
+    args,
+    "--hide-in-all",
+    "--show-in-all",
+  );
   ensureNoUnknownOptions(args);
 
   const data: UpdateFolderDTO = {
@@ -68,6 +112,7 @@ export function resolveFolderUpdateArgs(args: string[]): UpdateFolderDTO {
     ...(parentId !== undefined && { parentId }),
     ...(order !== undefined && { order }),
     ...(isPrivate !== undefined && { isPrivate }),
+    ...(hideInAll !== undefined && { hideInAll }),
   };
   if (Object.keys(data).length === 0) {
     throw new CliError(
@@ -90,6 +135,7 @@ export function folderTableRows(
     parentId: folder.parentId,
     order: folder.order,
     private: folder.isPrivate ?? false,
+    hideInAll: folder.hideInAll ?? false,
     updatedAt: folder.updatedAt,
   }));
 }

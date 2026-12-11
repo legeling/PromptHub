@@ -1,4 +1,5 @@
 import { migrateGenerationMetadata } from "./generation-schema";
+import { migrateFolderHideInAll } from "./folder";
 import { migrateMcpServerPaused } from "./mcp-schema";
 import {
   ANTIGRAVITY_CLI_IDENTITY_MIGRATION,
@@ -1073,6 +1074,7 @@ export function initDatabase(
       migrateGenerationMetadata(db!);
       migratePromptTestHistory(db!);
       migrateMcpServerPaused(db!);
+      migrateFolderHideInAll(db!);
       db!.exec(SCHEMA_INDEXES);
       hooks?.beforeMigrationCommit?.();
       recordCurrentDatabaseMigration(db!, Date.now() - migrationStartedAt);

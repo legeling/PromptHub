@@ -95,7 +95,11 @@ export {
 } from "./prompt-version-consistency";
 export { PromptRelationDB } from "./prompt-relation";
 export { PromptOutputFormatDB } from "./prompt-output-format";
-export { FolderDB } from "./folder";
+export {
+  FOLDER_HIDE_IN_ALL_SCHEMA_VERSION,
+  FolderDB,
+  migrateFolderHideInAll,
+} from "./folder";
 export { SkillDB } from "./skill";
 export { SkillMetadataDB } from "./skill-metadata";
 export { VersionImportConflictError } from "./version-import";

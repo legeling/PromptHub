@@ -92,6 +92,7 @@ export function normalizePromptGraphForDatabase(
       parentId: folder.parentId ?? undefined,
       order: folder.order,
       isPrivate: folder.isPrivate ?? false,
+      hideInAll: folder.hideInAll ?? false,
     })),
     promptRelations: snapshot.promptRelations.map((relation) => ({
       ...relation,

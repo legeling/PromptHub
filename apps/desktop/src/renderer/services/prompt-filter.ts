@@ -1,5 +1,14 @@
 import type { PromptType, Folder, Prompt, PromptSummary } from "@prompthub/shared/types";
+import {
+  collectFolderSubtreeIds,
+  collectHiddenInAllFolderIds,
+  collectPrivateFolderIds,
+  isAllPromptsDefaultView,
+  isPromptHiddenInAllView,
+} from "@prompthub/shared/utils/folder-visibility";
 import type { SortBy, SortOrder } from "../stores/prompt.store";
+
+export { collectHiddenInAllFolderIds };
 
 export type PromptTypeFilter = "all" | PromptType;
 
@@ -8,6 +17,7 @@ interface FilterVisiblePromptsOptions {
   selectedFolderId: string | null;
   folders: Folder[];
   unlockedFolderIds: Set<string>;
+  includeHiddenFolders?: boolean;
   searchQuery?: string;
   filterTags?: string[];
   promptTypeFilter: PromptTypeFilter;
@@ -26,27 +36,11 @@ export function collectDescendantFolderIds(
   folders: Folder[],
   rootIds: Iterable<string>,
 ): Set<string> {
-  const collected = new Set(rootIds);
-  let changed = true;
-
-  while (changed) {
-    changed = false;
-    for (const folder of folders) {
-      if (folder.parentId && collected.has(folder.parentId) && !collected.has(folder.id)) {
-        collected.add(folder.id);
-        changed = true;
-      }
-    }
-  }
-
-  return collected;
+  return collectFolderSubtreeIds(folders, rootIds);
 }
 
 export function collectPrivateFolderScopeIds(folders: Folder[]): Set<string> {
-  return collectDescendantFolderIds(
-    folders,
-    folders.filter((folder) => folder.isPrivate).map((folder) => folder.id),
-  );
+  return collectPrivateFolderIds(folders);
 }
 
 export function isSubsequence(needle: string, haystack: string) {
@@ -64,6 +58,7 @@ export function filterVisiblePrompts({
   selectedFolderId,
   folders,
   unlockedFolderIds,
+  includeHiddenFolders = false,
   searchQuery = "",
   filterTags = [],
   promptTypeFilter,
@@ -92,6 +87,24 @@ export function filterVisiblePrompts({
           !prompt.folderId || !privateFolderIds.has(prompt.folderId),
       );
     }
+
+    const visibilityOptions = {
+      selectedFolderId,
+      includeHiddenFolders,
+    };
+    if (isAllPromptsDefaultView(visibilityOptions)) {
+      const hiddenFolderIds = collectHiddenInAllFolderIds(folders);
+      if (hiddenFolderIds.size > 0) {
+        result = result.filter((prompt) => {
+          return !isPromptHiddenInAllView(
+            prompt,
+            hiddenFolderIds,
+            visibilityOptions,
+          );
+        });
+      }
+    }
+
     if (selectedFolderId === "favorites") {
       result = result.filter((prompt) => prompt.isFavorite);
     }

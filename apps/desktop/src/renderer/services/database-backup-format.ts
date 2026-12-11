@@ -176,6 +176,10 @@ function hasFolderShape(value: unknown): boolean {
     return false;
   }
 
+  if (value.hideInAll !== undefined && typeof value.hideInAll !== "boolean") {
+    return false;
+  }
+
   return (
     typeof value.id === "string" &&
     typeof value.name === "string" &&

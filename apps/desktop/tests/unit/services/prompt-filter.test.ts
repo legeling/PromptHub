@@ -103,6 +103,137 @@ describe("prompt-filter large dataset", () => {
     ).toEqual([publicPrompt]);
   });
 
+  it("hides hideInAll folders and nested descendants only in default All Prompts view", () => {
+    const nestedFolders: Folder[] = [
+      {
+        ...folders[0],
+        id: "folder-hidden-parent",
+        hideInAll: true,
+      },
+      {
+        ...folders[1],
+        id: "folder-hidden-child",
+        parentId: "folder-hidden-parent",
+        hideInAll: false,
+      },
+      {
+        ...folders[1],
+        id: "folder-hidden-grandchild",
+        parentId: "folder-hidden-child",
+      },
+      {
+        ...folders[1],
+        id: "folder-visible",
+        hideInAll: false,
+      },
+    ];
+    const hiddenParentPrompt = createPrompt(1, {
+      id: "p-hidden-parent",
+      folderId: "folder-hidden-parent",
+      isFavorite: true,
+    });
+    const hiddenGrandchildPrompt = createPrompt(2, {
+      id: "p-hidden-grandchild",
+      folderId: "folder-hidden-grandchild",
+      isFavorite: true,
+    });
+    const visibleFolderPrompt = createPrompt(3, {
+      id: "p-visible",
+      folderId: "folder-visible",
+      isFavorite: false,
+    });
+    const unfolderedPrompt = createPrompt(4, {
+      id: "p-unfoldered",
+      folderId: null,
+      isFavorite: false,
+    });
+    const baseOptions = {
+      prompts: [
+        hiddenParentPrompt,
+        hiddenGrandchildPrompt,
+        visibleFolderPrompt,
+        unfolderedPrompt,
+      ],
+      folders: nestedFolders,
+      unlockedFolderIds: new Set<string>(),
+      promptTypeFilter: "all" as const,
+    };
+
+    expect(
+      filterVisiblePrompts({ ...baseOptions, selectedFolderId: null }).map(
+        (prompt) => prompt.id,
+      ),
+    ).toEqual(["p-visible", "p-unfoldered"]);
+
+    expect(
+      filterVisiblePrompts({
+        ...baseOptions,
+        selectedFolderId: null,
+        includeHiddenFolders: true,
+      }).map((prompt) => prompt.id),
+    ).toEqual([
+      "p-hidden-parent",
+      "p-hidden-grandchild",
+      "p-visible",
+      "p-unfoldered",
+    ]);
+
+    expect(
+      filterVisiblePrompts({
+        ...baseOptions,
+        selectedFolderId: "favorites",
+      }).map((prompt) => prompt.id),
+    ).toEqual(["p-hidden-parent", "p-hidden-grandchild"]);
+
+    expect(
+      filterVisiblePrompts({
+        ...baseOptions,
+        selectedFolderId: "folder-hidden-parent",
+      }).map((prompt) => prompt.id),
+    ).toEqual(["p-hidden-parent", "p-hidden-grandchild"]);
+
+    expect(
+      filterVisiblePrompts({
+        ...baseOptions,
+        selectedFolderId: "folder-hidden-grandchild",
+      }).map((prompt) => prompt.id),
+    ).toEqual(["p-hidden-grandchild"]);
+  });
+
+  it("handles cyclic folder parent references safely when filtering hideInAll folders", () => {
+    const cyclicFolders: Folder[] = [
+      {
+        ...folders[0],
+        id: "cycle-a",
+        parentId: "cycle-b",
+        hideInAll: true,
+      },
+      {
+        ...folders[1],
+        id: "cycle-b",
+        parentId: "cycle-a",
+      },
+    ];
+    const cyclicPrompt = createPrompt(1, {
+      id: "p-cycle",
+      folderId: "cycle-b",
+    });
+    const unfolderedPrompt = createPrompt(2, {
+      id: "p-root",
+      folderId: null,
+    });
+
+    expect(
+      filterVisiblePrompts({
+        prompts: [cyclicPrompt, unfolderedPrompt],
+        folders: cyclicFolders,
+        selectedFolderId: null,
+        unlockedFolderIds: new Set<string>(),
+        promptTypeFilter: "all",
+      }).map((prompt) => prompt.id),
+    ).toEqual(["p-root"]);
+  });
+
   it("builds aggregate stats for 1000 prompts in one pass", () => {
     const stats = buildPromptStats(prompts);
 

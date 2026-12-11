@@ -16,7 +16,8 @@
 
 | 层级 | 源码路径 | 关键职责与符号 |
 | --- | --- | --- |
-| 共享契约 | `packages/shared/types/prompt.ts` | `Prompt`、`PromptSummary`、`PromptVersion`、`CreatePromptDTO`、`UpdatePromptDTO`、`SearchQuery` |
+| 共享契约 | `packages/shared/types/prompt.ts`、`packages/shared/types/folder.ts` | `Prompt`、`PromptSummary`、`PromptVersion`、`Folder`（含 `hideInAll`）、`CreateFolderDTO`、`UpdateFolderDTO`、`CreatePromptDTO`、`UpdatePromptDTO`、`SearchQuery` |
+| 共享工具 | `packages/shared/utils/folder-visibility.ts` | `collectFolderSubtreeIds`、`collectHiddenInAllFolderIds`、`isAllPromptsDefaultView`、`isPromptHiddenInAllView`、`filterPromptsHiddenInAllView`、`countHiddenPromptsInAllView`（文件夹「在全部提示词中隐藏」级联与防环路纯逻辑） |
 | 共享工具 | `packages/shared/utils/prompt-summary.ts` | `promptToSummary` 轻量投影转换 |
 | 共享工具 | `packages/shared/utils/prompt-content.ts` | `assertPromptContent` 正文非空与字段合法性校验 |
 | 共享工具 | `packages/shared/utils/prompt-update-condition.ts` | 乐观并发条件判断，防止迟到 AI 分析结果覆盖更新后的手工编辑 |
@@ -60,6 +61,12 @@
 - 远端索引采用 10 分钟磁盘 SWR 缓存、进程内 Single-Flight 去重与 5 秒官方宽限镜像竞速（`packages/core/src/market/market-engine.ts`）；发往可信镜像的请求强制剥离认证/Cookie 头，并拒绝不可信第三方代理域名。
 - 相对媒体路径（如 `prompts/<slug>/media/cover.png`）在 `list()` 与 `getDetail()` 返回前经 `assertSafeRelativeMediaPath` 校验并基于受控媒体基址解析为完整 `https://` URL；无受控基址或路径非法时安全置空而不抛未捕获异常。
 - 一键收藏前执行实时安全预检与媒体字节上限 + SHA-256 校验，先验证再原子落盘至 `images` / `videos` 运行目录，写入 SQLite `source = prompthub-store:<id>@<version>`；重复收藏幂等返回已有 Prompt，校验或落盘失败自动回滚已写媒体文件。
+
+### 3.6 文件夹在「全部提示词」中隐藏（`hideInAll`）
+
+- `folders.hide_in_all`（SQLite schema v11 `folder-hide-in-all-v11`，`INTEGER NOT NULL DEFAULT 0`，对外布尔字段 `Folder.hideInAll`，缺省 `false`）控制文件夹是否从「全部提示词」默认视图中隐藏。
+- `packages/shared/utils/folder-visibility.ts` 统一定义级联规则：任一文件夹 `hideInAll === true` 时，其自身及全部后代子文件夹（使用显式 `visited` 队列防循环父级引用死循环）一并归入隐藏集合。
+- 仅在「全部提示词」默认视图（未选定具体文件夹、非收藏/回收站等独立视图，且未开启 `includeHiddenFolders` 临时显示）过滤归属隐藏集合的 Prompt；显式进入该文件夹或其子文件夹时正常展示，无文件夹（`folderId == null`）的 Prompt 不受影响；关联跳转遇到非私密隐藏文件夹中的目标 Prompt 时切入对应文件夹展示。
 
 ---
 

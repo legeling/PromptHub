@@ -17,6 +17,7 @@ const createFolderSchema = z.object({
   icon: z.string().trim().min(1).max(50).optional(),
   parentId: z.string().trim().min(1).optional(),
   isPrivate: z.boolean().optional(),
+  hideInAll: z.boolean().optional(),
   visibility: z.enum(['private', 'shared']).optional(),
 });
 

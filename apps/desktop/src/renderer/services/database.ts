@@ -206,6 +206,7 @@ export async function createFolder(
     icon: data.icon,
     parentId: data.parentId,
     isPrivate: data.isPrivate,
+    hideInAll: data.hideInAll,
     visibility: data.visibility,
   });
 }
@@ -220,6 +221,7 @@ export async function updateFolder(
     parentId: data.parentId,
     order: data.order,
     isPrivate: data.isPrivate,
+    hideInAll: data.hideInAll,
     visibility: data.visibility,
   });
   if (!updated) {

@@ -335,6 +335,7 @@ export const FOLDER_HELP = [
   "  --parent-id <id>",
   "  --order <n>",
   "  --private / --public",
+  "  --hide-in-all / --show-in-all",
   "  --ids a,b,c",
   "",
   "示例:",

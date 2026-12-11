@@ -14,6 +14,8 @@ export interface Folder {
   parentId?: string;
   order: number;
   isPrivate?: boolean;
+  /** 是否在「全部提示词」默认视图中隐藏该文件夹（及其子文件夹）下的 Prompt，缺省为 false。 */
+  hideInAll?: boolean;
   createdAt: string;  // ISO 8601 format / ISO 8601 格式
   updatedAt: string;  // ISO 8601 format / ISO 8601 格式
 }
@@ -23,6 +25,7 @@ export interface CreateFolderDTO {
   icon?: string;
   parentId?: string;
   isPrivate?: boolean;
+  hideInAll?: boolean;
   visibility?: FolderVisibility;
 }
 
@@ -32,5 +35,6 @@ export interface UpdateFolderDTO {
   parentId?: string | null;
   order?: number;
   isPrivate?: boolean;
+  hideInAll?: boolean;
   visibility?: FolderVisibility;
 }

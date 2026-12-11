@@ -454,5 +454,44 @@ describe("FolderDB (in-memory SQLite)", () => {
       db.update(f.id, { isPrivate: false });
       expect(db.getById(f.id)!.isPrivate).toBe(false);
     });
+
+    it("persists hideInAll across create, update, and direct-insert with false default", () => {
+      const defaultFolder = db.create({ name: "DefaultVisible" });
+      expect(defaultFolder.hideInAll).toBe(false);
+
+      const createdHidden = db.create({
+        name: "CreatedHidden",
+        hideInAll: true,
+      });
+      expect(createdHidden.hideInAll).toBe(true);
+      expect(db.getById(createdHidden.id)?.hideInAll).toBe(true);
+
+      const toggledOn = db.update(defaultFolder.id, { hideInAll: true });
+      expect(toggledOn?.hideInAll).toBe(true);
+      expect(db.getById(defaultFolder.id)?.hideInAll).toBe(true);
+
+      const toggledOff = db.update(defaultFolder.id, { hideInAll: false });
+      expect(toggledOff?.hideInAll).toBe(false);
+      expect(db.getById(defaultFolder.id)?.hideInAll).toBe(false);
+
+      db.insertFolderDirect({
+        id: "direct-legacy-folder",
+        name: "LegacyDirect",
+        order: 10,
+        createdAt: "2026-12-11T00:00:00.000Z",
+        updatedAt: "2026-12-11T00:00:00.000Z",
+      });
+      expect(db.getById("direct-legacy-folder")?.hideInAll).toBe(false);
+
+      db.insertFolderDirect({
+        id: "direct-hidden-folder",
+        name: "HiddenDirect",
+        order: 11,
+        hideInAll: true,
+        createdAt: "2026-12-11T00:00:00.000Z",
+        updatedAt: "2026-12-11T00:00:00.000Z",
+      });
+      expect(db.getById("direct-hidden-folder")?.hideInAll).toBe(true);
+    });
   });
 });

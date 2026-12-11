@@ -7,6 +7,16 @@ import type {
   UpdateFolderDTO,
 } from "@prompthub/shared/types";
 
+/** 文件夹 `hide_in_all` 列迁移版本号。 */
+export const FOLDER_HIDE_IN_ALL_SCHEMA_VERSION = 11;
+
+const SQLITE_BOOLEAN_TRUE = 1;
+const SQLITE_BOOLEAN_FALSE = 0;
+
+interface PragmaTableColumn {
+  name: string;
+}
+
 interface FolderRow {
   id: string;
   owner_user_id: string | null;
@@ -16,15 +26,62 @@ interface FolderRow {
   parent_id: string | null;
   sort_order: number;
   is_private: number;
+  hide_in_all: number;
   created_at: number;
   updated_at: number;
 }
 
+/**
+ * 将布尔标志转为 SQLite 整数（`1` / `0`）。
+ *
+ * @param value - 可选布尔值，缺省视为 `false`
+ * @returns SQLite 整型布尔标志
+ * @throws {never} 本函数为纯值转换，不抛出异常
+ */
+function toSqliteBooleanFlag(value: boolean | undefined): number {
+  if (value === true) {
+    return SQLITE_BOOLEAN_TRUE;
+  }
+
+  return SQLITE_BOOLEAN_FALSE;
+}
+
+/**
+ * 将 SQLite 整型布尔列还原为布尔值。
+ *
+ * @param value - 数据库读取的整数或空值
+ * @returns 对应布尔状态，非真值一律视为 `false`
+ * @throws {never} 本函数为纯值转换，不抛出异常
+ */
+function fromSqliteBooleanFlag(value: number | null | undefined): boolean {
+  return Boolean(value);
+}
+
+/**
+ * 幂等为存量 `folders` 表补充 `hide_in_all` 持久化列（安全重跑、不触碰存量目录与排序数据）。
+ *
+ * @param database - 已打开的 SQLite 数据库实例
+ * @throws {Error} 当 SQLite `ALTER TABLE` 执行失败时向上抛出异常
+ */
+export function migrateFolderHideInAll(database: Database.Database): void {
+  const columns = (
+    database.pragma("table_info(folders)") as PragmaTableColumn[]
+  ).map((column) => column.name);
+
+  if (columns.length === 0 || columns.includes("hide_in_all")) {
+    return;
+  }
+
+  database.run(
+    "ALTER TABLE folders ADD COLUMN hide_in_all INTEGER NOT NULL DEFAULT 0",
+  );
+}
+
 // Stable-ID import updates must not cascade-delete dependent records.
 const UPSERT_FOLDER_SQL = `INSERT INTO folders (
-  id, owner_user_id, visibility, name, icon, parent_id, sort_order, is_private, created_at, updated_at
+  id, owner_user_id, visibility, name, icon, parent_id, sort_order, is_private, hide_in_all, created_at, updated_at
 ) VALUES (
-  @id, @owner_user_id, @visibility, @name, @icon, @parent_id, @sort_order, @is_private, @created_at, @updated_at
+  @id, @owner_user_id, @visibility, @name, @icon, @parent_id, @sort_order, @is_private, @hide_in_all, @created_at, @updated_at
 ) ON CONFLICT(id) DO UPDATE SET
   owner_user_id = excluded.owner_user_id,
   visibility = excluded.visibility,
@@ -33,6 +90,7 @@ const UPSERT_FOLDER_SQL = `INSERT INTO folders (
   parent_id = excluded.parent_id,
   sort_order = excluded.sort_order,
   is_private = excluded.is_private,
+  hide_in_all = excluded.hide_in_all,
   created_at = excluded.created_at,
   updated_at = excluded.updated_at`;
 
@@ -58,8 +116,18 @@ export class FolderDB {
     const order = (maxOrder?.max ?? -1) + 1;
 
     const stmt = this.db.prepare(`
-      INSERT INTO folders (id, name, icon, parent_id, sort_order, is_private, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO folders (
+        id,
+        name,
+        icon,
+        parent_id,
+        sort_order,
+        is_private,
+        hide_in_all,
+        created_at,
+        updated_at
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     stmt.run(
@@ -68,7 +136,8 @@ export class FolderDB {
       data.icon || null,
       data.parentId || null,
       order,
-      data.isPrivate ? 1 : 0,
+      toSqliteBooleanFlag(data.isPrivate),
+      toSqliteBooleanFlag(data.hideInAll),
       now,
       now,
     );
@@ -130,7 +199,11 @@ export class FolderDB {
     }
     if (data.isPrivate !== undefined) {
       updates.push("is_private = ?");
-      values.push(data.isPrivate ? 1 : 0);
+      values.push(toSqliteBooleanFlag(data.isPrivate));
+    }
+    if (data.hideInAll !== undefined) {
+      updates.push("hide_in_all = ?");
+      values.push(toSqliteBooleanFlag(data.hideInAll));
     }
     updates.push("updated_at = ?");
     values.push(now);
@@ -156,6 +229,7 @@ export class FolderDB {
       }),
       ...(data.order !== undefined && { order: data.order }),
       ...(data.isPrivate !== undefined && { isPrivate: data.isPrivate }),
+      ...(data.hideInAll !== undefined && { hideInAll: data.hideInAll }),
     };
 
     return updatedFolder;
@@ -196,7 +270,8 @@ export class FolderDB {
       "@icon": folder.icon ?? null,
       "@parent_id": folder.parentId ?? null,
       "@sort_order": folder.order ?? 0,
-      "@is_private": folder.isPrivate ? 1 : 0,
+      "@is_private": toSqliteBooleanFlag(folder.isPrivate),
+      "@hide_in_all": toSqliteBooleanFlag(folder.hideInAll),
       "@created_at": folder.createdAt
         ? new Date(folder.createdAt).getTime()
         : Date.now(),
@@ -219,7 +294,8 @@ export class FolderDB {
       icon: row.icon ?? undefined,
       parentId: row.parent_id ?? undefined,
       order: row.sort_order,
-      isPrivate: !!row.is_private,
+      isPrivate: fromSqliteBooleanFlag(row.is_private),
+      hideInAll: fromSqliteBooleanFlag(row.hide_in_all),
       createdAt: new Date(row.created_at).toISOString(),
       updatedAt: new Date(row.updated_at || row.created_at).toISOString(),
     };

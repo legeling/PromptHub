@@ -67,7 +67,7 @@ function validateRecord(record: object, store: string): void {
     if (value != null && !Array.isArray(value))
       throw new Error(`Historical ${store}.${key} must be an array`);
   }
-  for (const key of ["isFavorite", "isPinned", "isPrivate"]) {
+  for (const key of ["isFavorite", "isPinned", "isPrivate", "hideInAll"]) {
     const value: unknown = Reflect.get(record, key);
     if (value != null && typeof value !== "boolean")
       throw new Error(`Historical ${store}.${key} must be a boolean`);

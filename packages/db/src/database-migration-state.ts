@@ -1,12 +1,14 @@
 import { SYNC_TARGET_SCHEMA_VERSION } from "./sync-target";
 import { PLUGIN_SCHEMA_VERSION } from "./plugin";
 import { MCP_PAUSED_SCHEMA_VERSION } from "./mcp-schema";
+import { FOLDER_HIDE_IN_ALL_SCHEMA_VERSION } from "./folder";
 import fs from "fs";
 
 import Database from "./adapter";
 import { MCP_STORAGE_TABLES } from "@prompthub/shared/types/mcp-storage";
 
-export const CURRENT_DATABASE_SCHEMA_VERSION = MCP_PAUSED_SCHEMA_VERSION;
+export const CURRENT_DATABASE_SCHEMA_VERSION =
+  FOLDER_HIDE_IN_ALL_SCHEMA_VERSION;
 const DATABASE_BUSY_TIMEOUT_MS = 5_000;
 
 export interface DatabaseMigrationManifestEntry {
@@ -472,6 +474,68 @@ export const DATABASE_MIGRATION_MANIFEST: readonly DatabaseMigrationManifestEntr
         ]),
         columns: Object.freeze({
           ...MCP_DATABASE_SCHEMA_INVARIANTS.columns,
+          mcp_servers: Object.freeze([
+            ...MCP_DATABASE_SCHEMA_INVARIANTS.columns.mcp_servers,
+            "paused",
+          ]),
+          rules: Object.freeze(["owner_user_id"]),
+          rule_versions: Object.freeze(["owner_user_id"]),
+          storage_publication_receipts: Object.freeze([
+            "operation_key",
+            "operation_id",
+            "committed_at",
+          ]),
+          sync_targets: Object.freeze([
+            "id",
+            "device_id",
+            "sync_id",
+            "base_json",
+            "pending_json",
+          ]),
+          generation_batches: Object.freeze(["request_json"]),
+          generation_outputs: Object.freeze(["error_json", "revised_prompt"]),
+          plugins: Object.freeze([
+            "id",
+            "name",
+            "installed_at",
+            "updated_at",
+            "metadata_json",
+          ]),
+          plugin_versions: Object.freeze([
+            "id",
+            "plugin_id",
+            "version",
+            "created_at",
+            "metadata_json",
+            "has_package_snapshot",
+          ]),
+        }),
+      }),
+    }),
+    Object.freeze({
+      migrationId: FOLDER_HIDE_IN_ALL_SCHEMA_VERSION,
+      name: "folder-hide-in-all-v11",
+      checksum:
+        "9886d614a13937252c775a510532961c41060777ab2b1f036b655c421bf8796e",
+      appVersion: "0.6.8",
+      destructive: false,
+      invariants: Object.freeze({
+        ...MCP_DATABASE_SCHEMA_INVARIANTS,
+        tables: Object.freeze([
+          ...MCP_DATABASE_SCHEMA_INVARIANTS.tables,
+          "storage_publication_receipts",
+          "generation_batches",
+          "generation_outputs",
+          "sync_targets",
+          "plugins",
+          "plugin_versions",
+        ]),
+        columns: Object.freeze({
+          ...MCP_DATABASE_SCHEMA_INVARIANTS.columns,
+          folders: Object.freeze([
+            ...CURRENT_DATABASE_SCHEMA_INVARIANTS.columns.folders,
+            "hide_in_all",
+          ]),
           mcp_servers: Object.freeze([
             ...MCP_DATABASE_SCHEMA_INVARIANTS.columns.mcp_servers,
             "paused",

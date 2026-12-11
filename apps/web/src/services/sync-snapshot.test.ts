@@ -366,4 +366,34 @@ describe("sync-snapshot agent assets", () => {
       }),
     ).toThrow(/skillFiles\.skill-1\.0\.relativePath/);
   });
+
+  it("preserves folder hideInAll and defaults legacy snapshots without hideInAll to false", () => {
+    const snapshot = parseSyncSnapshot({
+      version: "web-backup-v2",
+      exportedAt: "2026-12-11T00:00:00.000Z",
+      prompts: [],
+      folders: [
+        {
+          id: "folder-legacy",
+          name: "Legacy Folder",
+          order: 0,
+          createdAt: "2026-12-11T00:00:00.000Z",
+          updatedAt: "2026-12-11T00:00:00.000Z",
+        },
+        {
+          id: "folder-hidden",
+          name: "Hidden Folder",
+          order: 1,
+          hideInAll: true,
+          createdAt: "2026-12-11T00:00:00.000Z",
+          updatedAt: "2026-12-11T00:00:00.000Z",
+        },
+      ],
+      skills: [],
+      skillVersions: [],
+    });
+
+    expect(snapshot.folders[0]?.hideInAll).toBe(false);
+    expect(snapshot.folders[1]?.hideInAll).toBe(true);
+  });
 });
