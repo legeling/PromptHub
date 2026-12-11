@@ -878,7 +878,6 @@ export function normalizeSyncSnapshot(
         ...folder,
         icon: folder.icon ?? undefined,
         parentId: folder.parentId ?? undefined,
-        hideInAll: folder.hideInAll === true,
         createdAt: toIsoString(folder.createdAt),
         updatedAt: toIsoString(folder.updatedAt),
       }),

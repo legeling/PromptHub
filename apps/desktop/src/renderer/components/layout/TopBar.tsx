@@ -39,7 +39,14 @@ import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { useUIStore } from "../../stores/ui.store";
 import type { CreatePromptDTO } from "@prompthub/shared/types";
-import { collectPrivateFolderScopeIds } from "../../services/prompt-filter";
+import {
+  collectHiddenInAllFolderIds,
+  isPromptHiddenInAllView,
+} from "@prompthub/shared/utils/folder-visibility";
+import {
+  collectDescendantFolderIds,
+  collectPrivateFolderScopeIds,
+} from "../../services/prompt-filter";
 import {
   filterVisibleScannedSkills,
   filterVisibleSkills,
@@ -134,6 +141,7 @@ export function TopBar({
   const creationMode = useSettingsStore((state) => state.creationMode);
   const selectedFolderId = useFolderStore((state) => state.selectedFolderId);
   const folders = useFolderStore((state) => state.folders);
+  const unlockedFolderIds = useFolderStore((state) => state.unlockedFolderIds);
   const promptTypeFilter = usePromptStore((state) => state.promptTypeFilter);
   const promptViewMode = usePromptStore((state) => state.viewMode);
   const appModule = useUIStore((state) => state.appModule);
@@ -248,17 +256,49 @@ export function TopBar({
 
     let filtered = prompts;
 
-    // 如果在特定文件夹中，只搜索该文件夹
+    // 如果在特定文件夹中，搜索该文件夹及其可见子目录；在「全部提示词」默认视图中同步过滤私密与 hideInAll 文件夹
     if (selectedFolderId === "favorites") {
       filtered = filtered.filter((p) => p.isFavorite);
     } else if (selectedFolderId) {
-      filtered = filtered.filter((p) => p.folderId === selectedFolderId);
+      const visibleFolderIds = collectDescendantFolderIds(folders, [
+        selectedFolderId,
+      ]);
+      const lockedFolderIds = collectDescendantFolderIds(
+        folders,
+        folders
+          .filter(
+            (folder) => folder.isPrivate && !unlockedFolderIds.has(folder.id),
+          )
+          .map((folder) => folder.id),
+      );
+      filtered = filtered.filter((p) => {
+        if (!p.folderId) {
+          return false;
+        }
+        return (
+          visibleFolderIds.has(p.folderId) && !lockedFolderIds.has(p.folderId)
+        );
+      });
     } else {
       const privateFolderIds = collectPrivateFolderScopeIds(folders);
-      if (privateFolderIds.size > 0) {
-        filtered = filtered.filter(
-          (p) => !p.folderId || !privateFolderIds.has(p.folderId),
-        );
+      const hiddenFolderIds = collectHiddenInAllFolderIds(folders);
+      // 保留 includeHiddenFolders 扩展点，供 Slice B 接入「临时显示已隐藏文件夹」开关。
+      const visibilityOptions = {
+        selectedFolderId,
+        includeHiddenFolders: false,
+      };
+      if (privateFolderIds.size > 0 || hiddenFolderIds.size > 0) {
+        filtered = filtered.filter((p) => {
+          if (p.folderId && privateFolderIds.has(p.folderId)) {
+            return false;
+          }
+
+          if (isPromptHiddenInAllView(p, hiddenFolderIds, visibilityOptions)) {
+            return false;
+          }
+
+          return true;
+        });
       }
     }
 
@@ -307,7 +347,14 @@ export function TopBar({
       .filter((item) => item.score > 0)
       .sort((a, b) => b.score - a.score)
       .map((item) => item.prompt);
-  }, [folders, isPromptView, promptSearchQuery, prompts, selectedFolderId]);
+  }, [
+    folders,
+    isPromptView,
+    promptSearchQuery,
+    prompts,
+    selectedFolderId,
+    unlockedFolderIds,
+  ]);
 
   // 计算 Skill 搜索结果
   const skillSearchResults = useMemo(() => {

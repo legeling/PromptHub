@@ -475,12 +475,21 @@ export class BackupService {
         ? folder.parentId
         : undefined;
 
+    let resolvedHideInAll: boolean;
+    if (typeof folder.hideInAll === "boolean") {
+      resolvedHideInAll = folder.hideInAll;
+    } else if (existing) {
+      resolvedHideInAll = existing.hideInAll === true;
+    } else {
+      resolvedHideInAll = false;
+    }
+
     this.folderDb.insertFolderDirect({
       ...folder,
       parentId,
       visibility,
       isPrivate: folder.isPrivate ?? false,
-      hideInAll: folder.hideInAll === true,
+      hideInAll: resolvedHideInAll,
     });
     this.db
       .prepare(

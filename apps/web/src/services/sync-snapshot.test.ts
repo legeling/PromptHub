@@ -367,7 +367,7 @@ describe("sync-snapshot agent assets", () => {
     ).toThrow(/skillFiles\.skill-1\.0\.relativePath/);
   });
 
-  it("preserves folder hideInAll and defaults legacy snapshots without hideInAll to false", () => {
+  it("preserves explicit folder hideInAll and keeps legacy omitted hideInAll undefined for merge layers", () => {
     const snapshot = parseSyncSnapshot({
       version: "web-backup-v2",
       exportedAt: "2026-12-11T00:00:00.000Z",
@@ -388,12 +388,21 @@ describe("sync-snapshot agent assets", () => {
           createdAt: "2026-12-11T00:00:00.000Z",
           updatedAt: "2026-12-11T00:00:00.000Z",
         },
+        {
+          id: "folder-explicit-visible",
+          name: "Visible Folder",
+          order: 2,
+          hideInAll: false,
+          createdAt: "2026-12-11T00:00:00.000Z",
+          updatedAt: "2026-12-11T00:00:00.000Z",
+        },
       ],
       skills: [],
       skillVersions: [],
     });
 
-    expect(snapshot.folders[0]?.hideInAll).toBe(false);
+    expect(snapshot.folders[0]?.hideInAll).toBeUndefined();
     expect(snapshot.folders[1]?.hideInAll).toBe(true);
+    expect(snapshot.folders[2]?.hideInAll).toBe(false);
   });
 });

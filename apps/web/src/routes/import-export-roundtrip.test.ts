@@ -595,4 +595,147 @@ describe("web import/export routes", () => {
     },
     TEST_TIMEOUT,
   );
+
+  it(
+    "preserves existing hideInAll when a newer legacy sync snapshot omits it and clears only on explicit false",
+    async () => {
+      const dataDir = fs.mkdtempSync(
+        path.join(os.tmpdir(), "prompthub-web-hide-in-all-merge-test-"),
+      );
+
+      try {
+        const app = await createTestApp(dataDir);
+        const { payload: registerPayload } = await registerUser(
+          app,
+          "hideinallowner",
+          "debugpass001",
+        );
+        const token = registerPayload.data.accessToken;
+
+        const hiddenFolderResponse = await app.request(
+          new Request("http://local/api/folders", {
+            method: "POST",
+            headers: authHeaders(token),
+            body: JSON.stringify({
+              name: "Hidden Before Legacy Sync",
+              hideInAll: true,
+            }),
+          }),
+        );
+        expect(hiddenFolderResponse.status).toBe(201);
+        const hiddenFolderPayload = (await hiddenFolderResponse.json()) as {
+          data: { id: string; hideInAll?: boolean };
+        };
+        const hiddenFolderId = hiddenFolderPayload.data.id;
+        expect(hiddenFolderPayload.data.hideInAll).toBe(true);
+        const createdAtIso = "2026-12-11T00:00:00.000Z";
+        const legacySyncIso = new Date(Date.now() + 60_000).toISOString();
+        const clearSyncIso = new Date(Date.now() + 120_000).toISOString();
+
+        // 旧客户端同步快照省略 hideInAll 并带更新时间戳改名：应保留既有 hideInAll=true，新目录默认 false
+        const legacySyncImport = await app.request(
+          new Request("http://local/api/sync/data", {
+            method: "PUT",
+            headers: authHeaders(token),
+            body: JSON.stringify({
+              payload: {
+                version: "web-backup-v2",
+                exportedAt: legacySyncIso,
+                prompts: [],
+                promptVersions: [],
+                folders: [
+                  {
+                    id: hiddenFolderId,
+                    name: "Renamed By Legacy Web Sync",
+                    order: 1,
+                    createdAt: createdAtIso,
+                    updatedAt: legacySyncIso,
+                  },
+                  {
+                    id: "brand-new-legacy-sync-folder",
+                    name: "New Legacy Folder",
+                    order: 2,
+                    createdAt: createdAtIso,
+                    updatedAt: legacySyncIso,
+                  },
+                ],
+                skills: [],
+                skillVersions: [],
+              },
+            }),
+          }),
+        );
+        expect(legacySyncImport.status).toBe(200);
+
+        const foldersAfterLegacy = await app.request(
+          new Request("http://local/api/folders?scope=private", {
+            headers: { Authorization: `Bearer ${token}` },
+          }),
+        );
+        const afterLegacyList = (await foldersAfterLegacy.json()) as {
+          data: Array<{ id: string; name: string; hideInAll?: boolean }>;
+        };
+        expect(
+          afterLegacyList.data.find((folder) => folder.id === hiddenFolderId),
+        ).toMatchObject({
+          name: "Renamed By Legacy Web Sync",
+          hideInAll: true,
+        });
+        expect(
+          afterLegacyList.data.find(
+            (folder) => folder.id === "brand-new-legacy-sync-folder",
+          ),
+        ).toMatchObject({
+          hideInAll: false,
+        });
+
+        // 新客户端明确传入 hideInAll: false 时应正常清除
+        const explicitClearSync = await app.request(
+          new Request("http://local/api/sync/data", {
+            method: "PUT",
+            headers: authHeaders(token),
+            body: JSON.stringify({
+              payload: {
+                version: "web-backup-v2",
+                exportedAt: clearSyncIso,
+                prompts: [],
+                promptVersions: [],
+                folders: [
+                  {
+                    id: hiddenFolderId,
+                    name: "Explicitly Cleared By New Client",
+                    order: 1,
+                    hideInAll: false,
+                    createdAt: createdAtIso,
+                    updatedAt: clearSyncIso,
+                  },
+                ],
+                skills: [],
+                skillVersions: [],
+              },
+            }),
+          }),
+        );
+        expect(explicitClearSync.status).toBe(200);
+
+        const foldersAfterClear = await app.request(
+          new Request("http://local/api/folders?scope=private", {
+            headers: { Authorization: `Bearer ${token}` },
+          }),
+        );
+        const afterClearList = (await foldersAfterClear.json()) as {
+          data: Array<{ id: string; name: string; hideInAll?: boolean }>;
+        };
+        expect(
+          afterClearList.data.find((folder) => folder.id === hiddenFolderId),
+        ).toMatchObject({
+          name: "Explicitly Cleared By New Client",
+          hideInAll: false,
+        });
+      } finally {
+        fs.rmSync(dataDir, { recursive: true, force: true });
+      }
+    },
+    TEST_TIMEOUT,
+  );
 });

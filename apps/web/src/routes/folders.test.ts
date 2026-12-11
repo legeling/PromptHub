@@ -720,6 +720,52 @@ describe('web folder routes', () => {
         (folder) => folder.id === 'direct-hidden-web-folder',
       );
       expect(listedHidden?.hideInAll).toBe(true);
+
+      // 混版本 direct-insert：省略 hideInAll 改名保留既有 true；显式 false 才清除
+      const legacyDirectUpdate = await app.request(
+        new Request('http://local/api/folders/direct-insert', {
+          method: 'POST',
+          headers: authHeaders(token),
+          body: JSON.stringify({
+            id: 'direct-hidden-web-folder',
+            name: 'Direct Hidden Renamed By Legacy',
+            order: 5,
+            createdAt: '2026-12-11T00:00:00.000Z',
+            updatedAt: '2026-12-11T00:05:00.000Z',
+          }),
+        }),
+      );
+      expect(legacyDirectUpdate.status).toBe(201);
+      const legacyDirectPayload = await legacyDirectUpdate.json() as {
+        data: { name: string; hideInAll?: boolean };
+      };
+      expect(legacyDirectPayload.data).toMatchObject({
+        name: 'Direct Hidden Renamed By Legacy',
+        hideInAll: true,
+      });
+
+      const explicitClearDirect = await app.request(
+        new Request('http://local/api/folders/direct-insert', {
+          method: 'POST',
+          headers: authHeaders(token),
+          body: JSON.stringify({
+            id: 'direct-hidden-web-folder',
+            name: 'Direct Hidden Cleared',
+            order: 5,
+            hideInAll: false,
+            createdAt: '2026-12-11T00:00:00.000Z',
+            updatedAt: '2026-12-11T00:06:00.000Z',
+          }),
+        }),
+      );
+      expect(explicitClearDirect.status).toBe(201);
+      const clearDirectPayload = await explicitClearDirect.json() as {
+        data: { name: string; hideInAll?: boolean };
+      };
+      expect(clearDirectPayload.data).toMatchObject({
+        name: 'Direct Hidden Cleared',
+        hideInAll: false,
+      });
     } finally {
       fs.rmSync(dataDir, { recursive: true, force: true });
     }

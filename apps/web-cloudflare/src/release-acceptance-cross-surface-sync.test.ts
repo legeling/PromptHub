@@ -58,9 +58,25 @@ it('direct-inserts Folder identity and parents, rejects invalid writes, and reop
   expect(await data('/api/sync/data', other.token)).toEqual(otherBefore);
   const overwritten = { ...imported, name: 'Updated import', parentId: undefined, order: 2 };
   await data('/api/folders/direct-insert', owner.token, 'POST', overwritten, 201);
+  const legacyOmittedDirect = { id: imported.id, name: 'Legacy omitted direct', parentId: undefined, order: 2, icon: 'Folder', visibility: 'private', createdAt: timestamp, updatedAt: '2026-01-02T03:05:05.000Z' };
+  expect(await data('/api/folders/direct-insert', owner.token, 'POST', legacyOmittedDirect, 201)).toMatchObject({ id: imported.id, name: 'Legacy omitted direct', hideInAll: true });
+  const snapshotBeforeLegacySync = object(await data('/api/sync/data', owner.token));
+  await data('/api/sync/data', owner.token, 'PUT', {
+    payload: {
+      ...snapshotBeforeLegacySync,
+      exportedAt: '2026-01-02T03:06:05.000Z',
+      folders: [
+        { id: imported.id, name: 'Legacy sync renamed', order: 2, visibility: 'private', createdAt: timestamp, updatedAt: '2026-01-02T03:06:05.000Z' },
+      ],
+    },
+  });
+  expect(await data('/api/folders', owner.token)).toEqual([
+    expect.objectContaining({ id: imported.id, name: 'Legacy sync renamed', hideInAll: true }),
+  ]);
+  expect(await data('/api/folders/direct-insert', owner.token, 'POST', { ...legacyOmittedDirect, name: 'Updated import', hideInAll: false }, 201)).toMatchObject({ id: imported.id, name: 'Updated import', hideInAll: false });
   const folders = await data('/api/folders', owner.token);
   if (!Array.isArray(folders)) throw new Error('Expected folders');
-  expect(folders.filter((value: unknown) => object(value).id === imported.id)).toEqual([expect.objectContaining({ name: 'Updated import', order: 2, ownerUserId: owner.userId })]);
+  expect(folders.filter((value: unknown) => object(value).id === imported.id)).toEqual([expect.objectContaining({ name: 'Updated import', order: 2, ownerUserId: owner.userId, hideInAll: false })]);
   await restartWorker();
   expect(await data('/api/folders', owner.token)).toEqual(folders);
 }, WORKFLOW_TIMEOUT_MS);

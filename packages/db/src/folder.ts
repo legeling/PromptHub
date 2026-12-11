@@ -12,6 +12,48 @@ export const FOLDER_HIDE_IN_ALL_SCHEMA_VERSION = 11;
 
 const SQLITE_BOOLEAN_TRUE = 1;
 const SQLITE_BOOLEAN_FALSE = 0;
+const INVALID_HIDE_IN_ALL_ERROR = "Invalid hideInAll: expected boolean";
+
+/**
+ * 校验可选 `hideInAll` 参数必须为 `undefined` 或布尔值。
+ *
+ * 防止非法类型（如 `"false"`、`1`、`null`）被静默折算为 `0` 并导致数据库状态与内存对象分裂。
+ *
+ * @param value - 待校验的 `hideInAll` 参数值
+ * @throws {Error} 当入参既不是 `undefined` 也不是布尔值时抛出错误
+ */
+export function assertOptionalHideInAll(value: unknown): void {
+  if (value === undefined) {
+    return;
+  }
+
+  if (typeof value !== "boolean") {
+    throw new Error(INVALID_HIDE_IN_ALL_ERROR);
+  }
+}
+
+/**
+ * 将可选布尔标志转为可空 SQLite 整数（`1` / `0` / `null`）。
+ *
+ * 供 `UPSERT_FOLDER_SQL` 区分“旧端省略字段（保留既有列）”与“新端明确写入 `false`（清零）”。
+ *
+ * @param value - 可选布尔值
+ * @returns `true -> 1`，`false -> 0`，`undefined -> null`
+ * @throws {never} 本函数为纯值转换，不抛出异常
+ */
+function toNullableSqliteBooleanFlag(
+  value: boolean | undefined,
+): number | null {
+  if (value === undefined) {
+    return null;
+  }
+
+  if (value === true) {
+    return SQLITE_BOOLEAN_TRUE;
+  }
+
+  return SQLITE_BOOLEAN_FALSE;
+}
 
 interface PragmaTableColumn {
   name: string;
@@ -78,10 +120,12 @@ export function migrateFolderHideInAll(database: Database.Database): void {
 }
 
 // Stable-ID import updates must not cascade-delete dependent records.
+// 冲突更新时若 `@hide_in_all` 为 NULL（旧客户端省略该字段），保留既有 `folders.hide_in_all`；
+// 仅在显式传入 0/1 时覆盖，新建记录缺省落为 0。
 const UPSERT_FOLDER_SQL = `INSERT INTO folders (
   id, owner_user_id, visibility, name, icon, parent_id, sort_order, is_private, hide_in_all, created_at, updated_at
 ) VALUES (
-  @id, @owner_user_id, @visibility, @name, @icon, @parent_id, @sort_order, @is_private, @hide_in_all, @created_at, @updated_at
+  @id, @owner_user_id, @visibility, @name, @icon, @parent_id, @sort_order, @is_private, COALESCE(@hide_in_all, 0), @created_at, @updated_at
 ) ON CONFLICT(id) DO UPDATE SET
   owner_user_id = excluded.owner_user_id,
   visibility = excluded.visibility,
@@ -90,7 +134,7 @@ const UPSERT_FOLDER_SQL = `INSERT INTO folders (
   parent_id = excluded.parent_id,
   sort_order = excluded.sort_order,
   is_private = excluded.is_private,
-  hide_in_all = excluded.hide_in_all,
+  hide_in_all = COALESCE(@hide_in_all, folders.hide_in_all),
   created_at = excluded.created_at,
   updated_at = excluded.updated_at`;
 
@@ -102,6 +146,7 @@ export class FolderDB {
    * 创建文件夹
    */
   create(data: CreateFolderDTO): Folder {
+    assertOptionalHideInAll(data.hideInAll);
     const id = uuidv4();
     const now = Date.now();
 
@@ -174,6 +219,7 @@ export class FolderDB {
    * 性能优化：在内存中构建返回对象，而不是重新查询
    */
   update(id: string, data: UpdateFolderDTO): Folder | null {
+    assertOptionalHideInAll(data.hideInAll);
     const existingFolder = this.getById(id);
     if (!existingFolder) return null;
 
@@ -262,6 +308,7 @@ export class FolderDB {
   }
 
   insertFolderDirect(folder: Folder): void {
+    assertOptionalHideInAll(folder.hideInAll);
     this.db.prepare(UPSERT_FOLDER_SQL).run({
       "@id": folder.id,
       "@owner_user_id": folder.ownerUserId ?? null,
@@ -271,7 +318,7 @@ export class FolderDB {
       "@parent_id": folder.parentId ?? null,
       "@sort_order": folder.order ?? 0,
       "@is_private": toSqliteBooleanFlag(folder.isPrivate),
-      "@hide_in_all": toSqliteBooleanFlag(folder.hideInAll),
+      "@hide_in_all": toNullableSqliteBooleanFlag(folder.hideInAll),
       "@created_at": folder.createdAt
         ? new Date(folder.createdAt).getTime()
         : Date.now(),

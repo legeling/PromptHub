@@ -20,6 +20,7 @@ vi.mock("../../../src/renderer/stores/settings.store", () => ({
 
 import {
   createSelfHostedRemoteBackup,
+  mergeFoldersById,
   restoreLatestSelfHostedRemoteBackup,
   testSelfHostedBackupConnection,
 } from "../../../src/renderer/services/self-hosted-sync";
@@ -390,5 +391,77 @@ describe("self-hosted backup-only client", () => {
         String(input).includes("/api/sync/data"),
       ),
     ).toBe(false);
+  });
+
+  it("preserves hideInAll during mixed-version folder merges unless explicitly cleared to false", () => {
+    const mergedFromLegacyRemote = mergeFoldersById(
+      [
+        {
+          id: "folder-1",
+          name: "Local Hidden",
+          order: 0,
+          hideInAll: true,
+          createdAt: "2026-12-11T00:00:00.000Z",
+          updatedAt: "2026-12-11T00:01:00.000Z",
+        },
+      ],
+      [
+        {
+          id: "folder-1",
+          name: "Renamed By Old Client",
+          order: 0,
+          createdAt: "2026-12-11T00:00:00.000Z",
+          updatedAt: "2026-12-11T00:05:00.000Z",
+        },
+        {
+          id: "folder-legacy-new",
+          name: "Brand New Legacy Folder",
+          order: 1,
+          createdAt: "2026-12-11T00:00:00.000Z",
+          updatedAt: "2026-12-11T00:05:00.000Z",
+        },
+      ],
+    );
+
+    expect(
+      mergedFromLegacyRemote.find((folder) => folder.id === "folder-1"),
+    ).toMatchObject({
+      name: "Renamed By Old Client",
+      hideInAll: true,
+    });
+    expect(
+      mergedFromLegacyRemote.find(
+        (folder) => folder.id === "folder-legacy-new",
+      ),
+    ).toMatchObject({
+      hideInAll: false,
+    });
+
+    const clearedByNewRemote = mergeFoldersById(
+      [
+        {
+          id: "folder-1",
+          name: "Local Hidden",
+          order: 0,
+          hideInAll: true,
+          createdAt: "2026-12-11T00:00:00.000Z",
+          updatedAt: "2026-12-11T00:01:00.000Z",
+        },
+      ],
+      [
+        {
+          id: "folder-1",
+          name: "Explicitly Unhidden",
+          order: 0,
+          hideInAll: false,
+          createdAt: "2026-12-11T00:00:00.000Z",
+          updatedAt: "2026-12-11T00:05:00.000Z",
+        },
+      ],
+    );
+    expect(clearedByNewRemote[0]).toMatchObject({
+      name: "Explicitly Unhidden",
+      hideInAll: false,
+    });
   });
 });

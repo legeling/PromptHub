@@ -285,6 +285,35 @@ describe("folders.hide_in_all 数据库迁移、契约与多链路兼容 (GH #74
     expect(
       new FolderDB(targetDb).getById("legacy-remote-folder")?.hideInAll,
     ).toBe(false);
+
+    // 混版本因果同步：同 ID 已有 hideInAll=true，旧端省略 hideInAll 改名后应保留 true，显式 false 才清除
+    targetWorkspace.prepareApplication(captured).apply();
+    const legacyRenameOfHiddenPayload = syncPayload("folder", created.id, {
+      id: created.id,
+      visibility: "private",
+      name: "Muted Folder Renamed By Legacy",
+      order: created.order,
+      isPrivate: false,
+      createdAt: created.createdAt,
+      updatedAt: TIMESTAMP_ISO,
+    });
+    targetWorkspace.prepareApplication([legacyRenameOfHiddenPayload]).apply();
+    const preservedHidden = new FolderDB(targetDb).getById(created.id);
+    expect(preservedHidden?.name).toBe("Muted Folder Renamed By Legacy");
+    expect(preservedHidden?.hideInAll).toBe(true);
+
+    const explicitClearPayload = syncPayload("folder", created.id, {
+      id: created.id,
+      visibility: "private",
+      name: "Muted Folder Unhidden",
+      order: created.order,
+      isPrivate: false,
+      hideInAll: false,
+      createdAt: created.createdAt,
+      updatedAt: TIMESTAMP_ISO,
+    });
+    targetWorkspace.prepareApplication([explicitClearPayload]).apply();
+    expect(new FolderDB(targetDb).getById(created.id)?.hideInAll).toBe(false);
     closeDatabase();
   });
 

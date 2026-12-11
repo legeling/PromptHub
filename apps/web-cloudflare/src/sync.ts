@@ -768,6 +768,31 @@ export async function putSyncData(
     assertSkillSnapshotCapability(snapshot, capability);
     assertSkillSnapshotCapability(replacement, capability);
   } catch (error) { return failure(c, 422, ErrorCode.VALIDATION_ERROR, error instanceof Error ? error.message : "Lossless Skill snapshot support is required"); }
+  const existingHideInAllById = new Map<string, boolean>();
+  for (const existingFolder of snapshot.folders) {
+    if (typeof existingFolder.hideInAll === "boolean") {
+      existingHideInAllById.set(existingFolder.id, existingFolder.hideInAll);
+    }
+  }
+  const mergedReplacementFolders = replacement.folders.map((folder) => {
+    if (folder.hideInAll !== undefined) {
+      return folder;
+    }
+
+    const preservedHideInAll = existingHideInAllById.get(folder.id);
+    if (preservedHideInAll === undefined) {
+      return folder;
+    }
+
+    return {
+      ...folder,
+      hideInAll: preservedHideInAll,
+    };
+  });
+  replacement = {
+    ...replacement,
+    folders: mergedReplacementFolders,
+  };
   for (const key of Object.keys(snapshot)) {
     delete (snapshot as unknown as Record<string, unknown>)[key];
   }

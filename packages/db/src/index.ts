@@ -96,6 +96,7 @@ export {
 export { PromptRelationDB } from "./prompt-relation";
 export { PromptOutputFormatDB } from "./prompt-output-format";
 export {
+  assertOptionalHideInAll,
   FOLDER_HIDE_IN_ALL_SCHEMA_VERSION,
   FolderDB,
   migrateFolderHideInAll,

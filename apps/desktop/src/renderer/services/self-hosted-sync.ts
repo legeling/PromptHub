@@ -792,6 +792,66 @@ function mergeMediaMaps(
   };
 }
 
+/**
+ * 按 ID 合并本地与远端文件夹列表，并在混版本同步省略 `hideInAll` 时保留另一侧已有布尔值。
+ *
+ * 当胜出记录来自旧客户端并省略 `hideInAll`（`undefined`）时，继承另一侧同 ID 记录的显式布尔值；
+ * 仅当胜出记录明确传入 `boolean`（包括 `false`）时才覆盖，全新无标记记录回落为 `false`。
+ *
+ * @param localFolders - 本地备份文件夹列表
+ * @param remoteFolders - 远端同步文件夹列表
+ * @returns 合并后的文件夹列表
+ * @throws {never} 本函数为纯内存合并，不抛出异常
+ */
+export function mergeFoldersById(
+  localFolders: Folder[],
+  remoteFolders: Folder[],
+): Folder[] {
+  const merged = new Map<string, Folder>();
+
+  for (const folder of [...localFolders, ...remoteFolders]) {
+    const existing = merged.get(folder.id);
+    if (!existing) {
+      merged.set(folder.id, folder);
+      continue;
+    }
+
+    const incomingWins =
+      toTimestamp(folder.updatedAt) >= toTimestamp(existing.updatedAt);
+    let winner: Folder = existing;
+    let loser: Folder = folder;
+    if (incomingWins) {
+      winner = folder;
+      loser = existing;
+    }
+
+    let resolvedHideInAll: boolean;
+    if (typeof winner.hideInAll === "boolean") {
+      resolvedHideInAll = winner.hideInAll;
+    } else if (typeof loser.hideInAll === "boolean") {
+      resolvedHideInAll = loser.hideInAll;
+    } else {
+      resolvedHideInAll = false;
+    }
+
+    merged.set(folder.id, {
+      ...winner,
+      hideInAll: resolvedHideInAll,
+    });
+  }
+
+  return Array.from(merged.values()).map((folder) => {
+    if (typeof folder.hideInAll === "boolean") {
+      return folder;
+    }
+
+    return {
+      ...folder,
+      hideInAll: false,
+    };
+  });
+}
+
 function mergeDesktopBackupWithRemote(
   localBackup: DatabaseBackup,
   payload: WebSyncPayload,
@@ -808,11 +868,9 @@ function mergeDesktopBackupWithRemote(
   const useRemoteSettings =
     toTimestamp(remoteSettingsUpdatedAt) >= toTimestamp(localSettingsUpdatedAt);
 
-  const mergedFolders = mergeLatestById(
+  const mergedFolders = mergeFoldersById(
     localBackup.folders,
     payload.folders,
-    (folder) => folder.id,
-    (folder) => folder.updatedAt,
   );
   const mergedFolderIds = new Set(mergedFolders.map((folder) => folder.id));
 

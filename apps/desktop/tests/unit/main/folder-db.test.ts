@@ -492,6 +492,63 @@ describe("FolderDB (in-memory SQLite)", () => {
         updatedAt: "2026-12-11T00:00:00.000Z",
       });
       expect(db.getById("direct-hidden-folder")?.hideInAll).toBe(true);
+
+      // 混版本同步：旧端省略 hideInAll 更新同名 ID 时保留既有 true，显式 false 才清除
+      db.insertFolderDirect({
+        id: "direct-hidden-folder",
+        name: "HiddenDirectRenamedByLegacy",
+        order: 11,
+        createdAt: "2026-12-11T00:00:00.000Z",
+        updatedAt: "2026-12-11T00:01:00.000Z",
+      });
+      const preserved = db.getById("direct-hidden-folder");
+      expect(preserved?.name).toBe("HiddenDirectRenamedByLegacy");
+      expect(preserved?.hideInAll).toBe(true);
+
+      db.insertFolderDirect({
+        id: "direct-hidden-folder",
+        name: "HiddenDirectCleared",
+        order: 11,
+        hideInAll: false,
+        createdAt: "2026-12-11T00:00:00.000Z",
+        updatedAt: "2026-12-11T00:02:00.000Z",
+      });
+      expect(db.getById("direct-hidden-folder")?.hideInAll).toBe(false);
+    });
+
+    it("rejects non-boolean hideInAll values without mutating stored true state", () => {
+      const hidden = db.create({
+        name: "StrictBooleanFolder",
+        hideInAll: true,
+      });
+      const invalidValues: unknown[] = ["false", 1, null];
+
+      for (const invalidValue of invalidValues) {
+        expect(() => {
+          db.create({
+            name: "BadCreate",
+            hideInAll: invalidValue as unknown as boolean,
+          });
+        }).toThrow("Invalid hideInAll: expected boolean");
+
+        expect(() => {
+          db.update(hidden.id, {
+            hideInAll: invalidValue as unknown as boolean,
+          });
+        }).toThrow("Invalid hideInAll: expected boolean");
+
+        expect(() => {
+          db.insertFolderDirect({
+            ...hidden,
+            name: "BadDirect",
+            hideInAll: invalidValue as unknown as boolean,
+          });
+        }).toThrow("Invalid hideInAll: expected boolean");
+      }
+
+      const intact = db.getById(hidden.id);
+      expect(intact?.name).toBe("StrictBooleanFolder");
+      expect(intact?.hideInAll).toBe(true);
     });
   });
 });

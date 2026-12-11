@@ -180,7 +180,7 @@ export class FolderService {
       parentId: folder.parentId ?? undefined,
       visibility,
       isPrivate: visibility === 'private',
-      hideInAll: folder.hideInAll === true,
+      hideInAll: folder.hideInAll,
     });
 
     return this.getById(actor, folder.id);

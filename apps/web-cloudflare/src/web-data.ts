@@ -800,6 +800,14 @@ export async function insertFolderDirect(c: AppContext): Promise<Response> {
   );
   if (parentError) return parentError;
 
+  const existing = snapshot.folders.find((item) => item.id === body.id);
+  let resolvedHideInAll = false;
+  if (typeof body.hideInAll === "boolean") {
+    resolvedHideInAll = body.hideInAll;
+  } else if (existing && typeof existing.hideInAll === "boolean") {
+    resolvedHideInAll = existing.hideInAll;
+  }
+
   const folder: Folder = {
     ...body,
     ownerUserId: user.userId,
@@ -809,7 +817,7 @@ export async function insertFolderDirect(c: AppContext): Promise<Response> {
     parentId: body.parentId || undefined,
     order: body.order || 0,
     isPrivate: visibility === "private",
-    hideInAll: body.hideInAll === true,
+    hideInAll: resolvedHideInAll,
     createdAt: body.createdAt || nowIso(),
     updatedAt: body.updatedAt || nowIso(),
   };
