@@ -33,6 +33,8 @@ function usePromptWorkspacePresentation(
     setCollapsedPromptIds: base.state.detail.setCollapsedPromptIds,
     setShowEnglish: base.state.detail.setShowEnglish,
     selectPrompt: base.stores.promptActions.selectPrompt,
+    setSelectedIds: base.stores.promptActions.setSelectedIds,
+    exitBatchSelection: base.stores.promptActions.exitBatchSelection,
     t: base.t,
   });
   const inlineEditor = usePromptDetailInlineEditor(

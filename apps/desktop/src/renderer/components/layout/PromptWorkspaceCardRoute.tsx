@@ -49,7 +49,7 @@ function PromptWorkspaceVirtualizedList() {
 
 function PromptWorkspaceBatchBar() {
   const { actions, derived, stores } = usePromptWorkspaceContext();
-  const selectedIds = stores.promptData.selectedIds;
+  const visibleSelectedIds = derived.visibleSelectedIds;
   const exitBatchSelection = usePromptStore(
     (state) => state.exitBatchSelection,
   );
@@ -62,16 +62,16 @@ function PromptWorkspaceBatchBar() {
     <div className="flex-shrink-0">
       <PromptBatchActionBar
         layout="card"
-        selectedIds={selectedIds}
+        selectedIds={visibleSelectedIds}
         totalCount={derived.sortedPrompts.length}
         onSelectAll={() =>
           stores.promptActions.setSelectedIds(
-            Array.from(selectAllPromptIds(selectedIds, scopeIds)),
+            Array.from(selectAllPromptIds(visibleSelectedIds, scopeIds)),
           )
         }
         onInvertSelection={() =>
           stores.promptActions.setSelectedIds(
-            Array.from(invertPromptSelection(selectedIds, scopeIds)),
+            Array.from(invertPromptSelection(visibleSelectedIds, scopeIds)),
           )
         }
         onClear={exitBatchSelection}

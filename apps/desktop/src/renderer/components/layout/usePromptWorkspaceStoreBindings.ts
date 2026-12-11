@@ -43,6 +43,9 @@ function usePromptWorkspacePromptData() {
 function usePromptWorkspacePromptActions() {
   const selectPrompt = usePromptStore((state) => state.selectPrompt);
   const setSelectedIds = usePromptStore((state) => state.setSelectedIds);
+  const exitBatchSelection = usePromptStore(
+    (state) => state.exitBatchSelection,
+  );
   const toggleBatchSelection = usePromptStore(
     (state) => state.toggleBatchSelection,
   );
@@ -74,6 +77,7 @@ function usePromptWorkspacePromptActions() {
   return {
     selectPrompt,
     setSelectedIds,
+    exitBatchSelection,
     toggleBatchSelection,
     getPromptDetail,
     createPrompt,

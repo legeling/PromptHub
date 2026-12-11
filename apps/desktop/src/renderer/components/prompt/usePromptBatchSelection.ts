@@ -32,7 +32,12 @@ export function usePromptBatchSelection({
   const setIds = usePromptStore((state) => state.setSelectedIds);
   const clear = usePromptStore((state) => state.exitBatchSelection);
   const toggle = usePromptStore((state) => state.toggleBatchSelection);
-  const selectedIdList = useMemo(() => (active ? ids : []), [active, ids]);
+  const selectedIdList = useMemo(() => {
+    if (!active) {
+      return [];
+    }
+    return ids.filter((id) => allIdSet.has(id));
+  }, [active, allIdSet, ids]);
   const selectedIds = useMemo(() => new Set(selectedIdList), [selectedIdList]);
   useEffect(() => {
     if (!active) return;

@@ -10,6 +10,10 @@ import type {
 } from "@prompthub/shared/types";
 import type { TFunction } from "i18next";
 import { FolderIcon } from "lucide-react";
+import {
+  collectHiddenInAllFolderIds,
+  isPromptHiddenInAllView,
+} from "@prompthub/shared/utils/folder-visibility";
 import { usePromptDetail } from "../../hooks/usePromptDetail";
 import {
   filterVisiblePrompts,
@@ -52,10 +56,13 @@ interface PromptVisibilityParams {
   searchQuery: string;
   selectedFolderId: string | null;
   selectedId: string | null;
+  selectedIds: string[];
   setCollapsedPromptIds: Dispatch<SetStateAction<Set<string>>>;
   sortBy: SortBy;
   sortOrder: SortOrder;
   selectPrompt: (id: string | null) => void;
+  setSelectedIds?: (ids: string[]) => void;
+  exitBatchSelection?: () => void;
   unlockedFolderIds: Set<string>;
 }
 
@@ -73,20 +80,139 @@ function usePromptWorkspaceVisibility(params: PromptVisibilityParams) {
     () => getPromptHierarchyMeta(sortedPrompts),
     [sortedPrompts],
   );
+  const isSelectedHiddenByFolderRule = useMemo(() => {
+    if (!params.selectedId || visiblePromptIdSet.has(params.selectedId)) {
+      return false;
+    }
+    const targetPrompt = params.prompts.find(
+      (prompt) => prompt.id === params.selectedId,
+    );
+    if (!targetPrompt) {
+      return false;
+    }
+    const hiddenFolderIds = collectHiddenInAllFolderIds(params.folders);
+    return isPromptHiddenInAllView(targetPrompt, hiddenFolderIds, {
+      selectedFolderId: params.selectedFolderId,
+      includeHiddenFolders: params.includeHiddenFolders,
+    });
+  }, [
+    params.folders,
+    params.includeHiddenFolders,
+    params.prompts,
+    params.selectedFolderId,
+    params.selectedId,
+    visiblePromptIdSet,
+  ]);
+  const effectiveSelectedId = useMemo(() => {
+    if (isSelectedHiddenByFolderRule) {
+      return null;
+    }
+    return params.selectedId;
+  }, [isSelectedHiddenByFolderRule, params.selectedId]);
+  const visibleSelectedIds = useMemo(
+    () => params.selectedIds.filter((id) => visiblePromptIdSet.has(id)),
+    [params.selectedIds, visiblePromptIdSet],
+  );
+  useVisibleBatchSelectionPruning(
+    params.isBatchSelectionActive,
+    params.selectedIds,
+    visiblePromptIdSet,
+    params.setSelectedIds,
+    params.exitBatchSelection,
+  );
+  useHiddenSelectedPromptCleanup(
+    isSelectedHiddenByFolderRule,
+    params.isBatchSelectionActive,
+    visibleSelectedIds.length,
+    params.selectPrompt,
+  );
   usePromptSelectionRestore(
     params.isBatchSelectionActive,
-    params.selectedId,
+    effectiveSelectedId,
     params.lastSelectedId,
     sortedPrompts,
     params.selectPrompt,
   );
   useCollapsedPromptCleanup(visiblePromptIdSet, params.setCollapsedPromptIds);
   return {
+    effectiveSelectedId,
     sortedPrompts,
     visiblePrompts: sortedPrompts,
     visiblePromptIdSet,
+    visibleSelectedIds,
     visibleHierarchyMeta,
   };
+}
+
+/**
+ * 批量多选模式下，当可见列表缩小（如恢复隐藏文件夹）时自动裁剪 `selectedIds`，
+ * 防止工具栏计数错位或批量操作误作用于已隐藏条目。
+ *
+ * @throws {never} 本 Hook 不主动抛出异常
+ */
+function useVisibleBatchSelectionPruning(
+  isBatchSelectionActive: boolean,
+  selectedIds: string[],
+  visiblePromptIdSet: Set<string>,
+  setSelectedIds?: (ids: string[]) => void,
+  exitBatchSelection?: () => void,
+) {
+  useEffect(() => {
+    if (!isBatchSelectionActive || selectedIds.length === 0) {
+      return;
+    }
+    const kept = selectedIds.filter((id) => visiblePromptIdSet.has(id));
+    if (kept.length === selectedIds.length) {
+      return;
+    }
+    if (kept.length === 0) {
+      if (exitBatchSelection) {
+        exitBatchSelection();
+        return;
+      }
+      if (setSelectedIds) {
+        setSelectedIds([]);
+      }
+      return;
+    }
+    if (setSelectedIds) {
+      setSelectedIds(kept);
+    }
+  }, [
+    exitBatchSelection,
+    isBatchSelectionActive,
+    selectedIds,
+    setSelectedIds,
+    visiblePromptIdSet,
+  ]);
+}
+
+/**
+ * 在默认「全部提示词」视图下，当当前单选的提示词因文件夹 `hideInAll` 规则变为不可见时，
+ * 同步清空选中态，避免右侧详情区残留已隐藏条目。
+ *
+ * @throws {never} 本 Hook 不主动抛出异常
+ */
+function useHiddenSelectedPromptCleanup(
+  isSelectedHiddenByFolderRule: boolean,
+  isBatchSelectionActive: boolean,
+  visibleSelectedCount: number,
+  selectPrompt: (id: string | null) => void,
+) {
+  useEffect(() => {
+    if (!isSelectedHiddenByFolderRule) {
+      return;
+    }
+    if (isBatchSelectionActive && visibleSelectedCount > 0) {
+      return;
+    }
+    selectPrompt(null);
+  }, [
+    isBatchSelectionActive,
+    isSelectedHiddenByFolderRule,
+    selectPrompt,
+    visibleSelectedCount,
+  ]);
 }
 
 function useFilteredPrompts(params: PromptVisibilityParams) {
@@ -347,7 +473,6 @@ export function usePromptWorkspaceDerived(
     language: string | undefined;
     outputFormatItems: OutputFormatItem[];
     relations: PromptRelation[];
-    selectedIds: string[];
     setShowEnglish: Dispatch<SetStateAction<boolean>>;
     t: TFunction;
   },
@@ -356,7 +481,7 @@ export function usePromptWorkspaceDerived(
   const visibility = usePromptWorkspaceVisibility(params);
   const selection = useSelectedPromptData(
     params.prompts,
-    params.selectedId,
+    visibility.effectiveSelectedId,
     params.relations,
     params.outputFormatItems,
   );
@@ -371,8 +496,8 @@ export function usePromptWorkspaceDerived(
     [params.searchQuery],
   );
   const selectedPromptIdSet = useMemo(
-    () => new Set(params.selectedIds),
-    [params.selectedIds],
+    () => new Set(visibility.visibleSelectedIds),
+    [visibility.visibleSelectedIds],
   );
   return {
     ...language,

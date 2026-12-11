@@ -58,7 +58,7 @@ export function usePromptWorkspaceInteractionBindings(
   const detail = usePromptWorkspaceDetailBindings(inputs);
   const tree = usePromptWorkspaceTreeBindings(inputs);
   const handleSelectPrompt = usePromptSelectionAction(
-    inputs.stores.promptData.selectedIds,
+    inputs.derived.visibleSelectedIds,
     inputs.stores.promptData.isBatchSelectionActive,
     inputs.stores.promptActions.selectPrompt,
     inputs.stores.promptActions.setSelectedIds,

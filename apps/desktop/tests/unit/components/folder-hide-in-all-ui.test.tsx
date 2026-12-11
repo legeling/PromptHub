@@ -1,16 +1,20 @@
 import { useState, type MouseEvent } from "react";
 import { act, fireEvent, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { Folder, PromptSummary } from "@prompthub/shared/types";
+import type { Folder, Prompt, PromptSummary } from "@prompthub/shared/types";
 
 import { FolderModal } from "../../../src/renderer/components/folder/FolderModal";
+import { PromptWorkspaceCardRoute } from "../../../src/renderer/components/layout/PromptWorkspaceCardRoute";
+import { PromptWorkspaceProvider } from "../../../src/renderer/components/layout/PromptWorkspaceContext";
 import {
   SidebarFolderContextMenu,
   useFolderHideInAllToggle,
   type FolderContextMenuState,
 } from "../../../src/renderer/components/layout/SidebarFolderContextMenu";
 import { SortableTree } from "../../../src/renderer/components/layout/tree/SortableTree";
+import { usePromptWorkspaceController } from "../../../src/renderer/components/layout/usePromptWorkspaceController";
 import { PromptListHeader } from "../../../src/renderer/components/prompt/PromptListHeader";
+import * as confirmation from "../../../src/renderer/components/ui/confirmation";
 import { ToastProvider } from "../../../src/renderer/components/ui/Toast";
 import de from "../../../src/renderer/i18n/locales/de.json";
 import en from "../../../src/renderer/i18n/locales/en.json";
@@ -66,6 +70,28 @@ function createTestPrompt(
     createdAt: TIMESTAMP_ISO,
     updatedAt: TIMESTAMP_ISO,
   };
+}
+
+function createTestFullPrompt(
+  id: string,
+  title: string,
+  folderId: string | null,
+): Prompt {
+  return {
+    ...createTestPrompt(id, title, folderId),
+    systemPrompt: `System for ${title}`,
+    userPrompt: `Body for ${title}`,
+    variables: [],
+  };
+}
+
+function PromptWorkspaceCardHarness() {
+  const controller = usePromptWorkspaceController();
+  return (
+    <PromptWorkspaceProvider value={controller}>
+      <PromptWorkspaceCardRoute />
+    </PromptWorkspaceProvider>
+  );
 }
 
 function FolderTreeHarness({
@@ -349,6 +375,232 @@ describe("Folder hideInAll UI and v0.6.7 deferred copy alignment", () => {
         hideInAll: true,
       }),
     );
+  });
+
+  it("forces hideInAll to false when switching to a private parent in FolderModal after enabling hideInAll", async () => {
+    const privateParent = createTestFolder(
+      "folder-private-parent",
+      "Secret Parent",
+      {
+        isPrivate: true,
+        hideInAll: false,
+      },
+    );
+    const createFolderMock = vi.fn().mockResolvedValue(
+      createTestFolder("folder-child", "Secret Sub", {
+        parentId: "folder-private-parent",
+        hideInAll: false,
+      }),
+    );
+    useFolderStore.setState({
+      folders: [privateParent],
+      createFolder: createFolderMock,
+      updateFolder: vi.fn().mockResolvedValue(undefined),
+      deleteFolder: vi.fn().mockResolvedValue(undefined),
+    } as Partial<ReturnType<typeof useFolderStore.getState>>);
+
+    await renderWithI18n(
+      <ToastProvider>
+        <FolderModal isOpen={true} onClose={vi.fn()} />
+      </ToastProvider>,
+      { language: "zh", settleAsyncEffects: true },
+    );
+
+    fireEvent.change(screen.getByPlaceholderText("输入文件夹名称"), {
+      target: { value: "Secret Sub" },
+    });
+    const hideToggle = screen.getByRole("button", { name: "在「全部」中隐藏" });
+    fireEvent.click(hideToggle);
+    expect(hideToggle).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.click(screen.getByRole("button", { name: "无（根目录）" }));
+    fireEvent.click(screen.getByRole("button", { name: /Secret Parent/ }));
+
+    expect(hideToggle).toBeDisabled();
+    expect(hideToggle).toHaveAttribute("aria-pressed", "false");
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    });
+
+    expect(createFolderMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: "Secret Sub",
+        parentId: "folder-private-parent",
+        hideInAll: false,
+      }),
+    );
+  });
+
+  it("prunes hidden prompts from batch selectedIds when restoring hide and blocks hidden items from batch favorite and delete", async () => {
+    const hiddenFolder = createTestFolder("folder-hidden", "Hidden Folder", {
+      hideInAll: true,
+    });
+    const publicFolder = createTestFolder("folder-public", "Public Folder", {
+      hideInAll: false,
+    });
+    const alpha = createTestFullPrompt("prompt-alpha", "Alpha Hidden", "folder-hidden");
+    const beta = createTestFullPrompt("prompt-beta", "Beta Public", "folder-public");
+    const toggleFavoriteMock = vi.fn().mockResolvedValue(undefined);
+    const deletePromptMock = vi.fn().mockResolvedValue(undefined);
+
+    useFolderStore.setState({
+      folders: [hiddenFolder, publicFolder],
+      selectedFolderId: null,
+      unlockedFolderIds: new Set<string>(),
+    } as Partial<ReturnType<typeof useFolderStore.getState>>);
+    usePromptStore.setState({
+      prompts: [alpha, beta],
+      promptDetailCache: {
+        [alpha.id]: alpha,
+        [beta.id]: beta,
+      },
+      selectedId: null,
+      selectedIds: [],
+      isBatchSelectionActive: false,
+      lastSelectedId: null,
+      searchQuery: "",
+      filterTags: [],
+      promptTypeFilter: "all",
+      viewMode: "card",
+      toggleFavorite: toggleFavoriteMock,
+      deletePrompt: deletePromptMock,
+      getPromptDetail: vi.fn(async (id: string) => {
+        if (id === alpha.id) {
+          return alpha;
+        }
+        if (id === beta.id) {
+          return beta;
+        }
+        return null;
+      }),
+    } as Partial<ReturnType<typeof usePromptStore.getState>>);
+
+    const confirmSpy = vi
+      .spyOn(confirmation, "requestConfirmation")
+      .mockResolvedValue(true);
+
+    await renderWithI18n(
+      <ToastProvider>
+        <PromptWorkspaceCardHarness />
+      </ToastProvider>,
+      { language: "zh", settleAsyncEffects: true },
+    );
+
+    // 临时显示后进入多选，同时选中隐藏 Alpha 与公开 Beta（且当前 selectedId 停在 Alpha）
+    fireEvent.click(screen.getByRole("button", { name: "临时显示" }));
+    await act(async () => {
+      usePromptStore.setState({
+        isBatchSelectionActive: true,
+        selectedIds: [alpha.id, beta.id],
+        selectedId: alpha.id,
+      });
+    });
+
+    expect(screen.getByText("已选择 2 项")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "已选择 2 项 / 共 2 项" }),
+    ).toBeInTheDocument();
+
+    // 点击恢复隐藏后自动裁剪为仅剩 Beta，工具栏计数同步为 1 / 1，绝不再残留 Alpha
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "恢复隐藏" }));
+    });
+
+    expect(usePromptStore.getState().selectedIds).toEqual([beta.id]);
+    expect(usePromptStore.getState().isBatchSelectionActive).toBe(true);
+    expect(screen.getByText("已选择 1 项")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "已选择 1 项 / 共 1 项" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("已选择 2 项")).not.toBeInTheDocument();
+
+    // 批量收藏仅作用于 Beta
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "批量收藏" }));
+    });
+    expect(toggleFavoriteMock).toHaveBeenCalledTimes(1);
+    expect(toggleFavoriteMock).toHaveBeenCalledWith(beta.id);
+    expect(toggleFavoriteMock).not.toHaveBeenCalledWith(alpha.id);
+
+    // 批量删除确认文案仅计数 1 项且仅删除 Beta
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "批量删除" }));
+    });
+    expect(confirmSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: "确定要删除这 1 个 Prompt 吗？",
+      }),
+    );
+    expect(deletePromptMock).toHaveBeenCalledTimes(1);
+    expect(deletePromptMock).toHaveBeenCalledWith(beta.id);
+    expect(deletePromptMock).not.toHaveBeenCalledWith(alpha.id);
+    confirmSpy.mockRestore();
+  });
+
+  it("clears selectedId and hides detail pane when restoring hide on a single-selected hidden prompt", async () => {
+    const hiddenFolder = createTestFolder("folder-hidden", "Hidden Folder", {
+      hideInAll: true,
+    });
+    const publicFolder = createTestFolder("folder-public", "Public Folder", {
+      hideInAll: false,
+    });
+    const alpha = createTestFullPrompt("prompt-alpha", "Alpha Hidden Detail", "folder-hidden");
+    const beta = createTestFullPrompt("prompt-beta", "Beta Public Detail", "folder-public");
+
+    useFolderStore.setState({
+      folders: [hiddenFolder, publicFolder],
+      selectedFolderId: null,
+      unlockedFolderIds: new Set<string>(),
+    } as Partial<ReturnType<typeof useFolderStore.getState>>);
+    usePromptStore.setState({
+      prompts: [alpha, beta],
+      promptDetailCache: {
+        [alpha.id]: alpha,
+        [beta.id]: beta,
+      },
+      selectedId: null,
+      selectedIds: [],
+      isBatchSelectionActive: false,
+      lastSelectedId: null,
+      searchQuery: "",
+      filterTags: [],
+      promptTypeFilter: "all",
+      viewMode: "card",
+      getPromptDetail: vi.fn(async (id: string) => {
+        if (id === alpha.id) {
+          return alpha;
+        }
+        if (id === beta.id) {
+          return beta;
+        }
+        return null;
+      }),
+    } as Partial<ReturnType<typeof usePromptStore.getState>>);
+
+    await renderWithI18n(
+      <ToastProvider>
+        <PromptWorkspaceCardHarness />
+      </ToastProvider>,
+      { language: "zh", settleAsyncEffects: true },
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "临时显示" }));
+    await act(async () => {
+      usePromptStore.getState().selectPrompt(alpha.id);
+    });
+
+    expect(usePromptStore.getState().selectedId).toBe(alpha.id);
+    expect(screen.getByText("Body for Alpha Hidden Detail")).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "恢复隐藏" }));
+    });
+
+    expect(usePromptStore.getState().selectedId).toBeNull();
+    expect(
+      screen.queryByText("Body for Alpha Hidden Detail"),
+    ).not.toBeInTheDocument();
   });
 
   it("aligns all 7 locales GitLab auth guidance with real settings.skill menu labels and cleans zh-TW prompt prefixes", () => {

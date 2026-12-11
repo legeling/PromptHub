@@ -116,11 +116,18 @@ export function FolderModal({ isOpen, onClose, folder }: FolderModalProps) {
   const saveFolder = async (requestSessionId: number) => {
     const targetFolder = folder;
     const trimmedName = name.trim();
+    let effectiveHideInAll = hideInAll;
+    if (
+      isPrivate ||
+      Boolean(parentId && collectPrivateFolderIds(folders).has(parentId))
+    ) {
+      effectiveHideInAll = false;
+    }
     const payload = {
       name: trimmedName,
       icon,
       isPrivate,
-      hideInAll,
+      hideInAll: effectiveHideInAll,
       parentId,
     };
 
