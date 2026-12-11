@@ -27,8 +27,11 @@ import { syncPayload } from "../src/causal-sync/payload";
 import {
   folderTableRows,
   resolveFolderCreateArgs,
+  resolveFolderCreateForWorkspace,
   resolveFolderUpdateArgs,
+  resolveFolderUpdateForWorkspace,
 } from "../src/cli/folder-utils";
+import { CliError, EXIT_CODES } from "../src/cli/types";
 
 const HISTORICAL_RUNTIME_DIR = fileURLToPath(
   new URL("./fixtures/historical-runtime/", import.meta.url),
@@ -353,5 +356,193 @@ describe("folders.hide_in_all 数据库迁移、契约与多链路兼容 (GH #74
       id: "f-1",
       hideInAll: true,
     });
+  });
+
+  it("CLI 文件夹参数解析层显式拒绝 --private 与 --hide-in-all 组合", () => {
+    let createError: unknown;
+    try {
+      resolveFolderCreateArgs([
+        "--name",
+        "SecretHidden",
+        "--private",
+        "--hide-in-all",
+      ]);
+    } catch (error) {
+      createError = error;
+    }
+
+    expect(createError).toBeInstanceOf(CliError);
+    expect(createError).toMatchObject({
+      code: "USAGE_ERROR",
+      exitCode: EXIT_CODES.USAGE,
+    });
+    expect((createError as CliError).message).toContain("--private");
+    expect((createError as CliError).message).toContain("--hide-in-all");
+
+    let updateError: unknown;
+    try {
+      resolveFolderUpdateArgs(["--private", "--hide-in-all"]);
+    } catch (error) {
+      updateError = error;
+    }
+
+    expect(updateError).toBeInstanceOf(CliError);
+    expect(updateError).toMatchObject({
+      code: "USAGE_ERROR",
+      exitCode: EXIT_CODES.USAGE,
+    });
+
+    expect(
+      resolveFolderCreateArgs([
+        "--name",
+        "SecretExplicitVisible",
+        "--private",
+        "--show-in-all",
+      ]),
+    ).toMatchObject({
+      name: "SecretExplicitVisible",
+      isPrivate: true,
+      hideInAll: false,
+    });
+
+    expect(
+      resolveFolderUpdateArgs(["--public", "--hide-in-all"]),
+    ).toEqual({
+      isPrivate: false,
+      hideInAll: true,
+    });
+  });
+
+  it("CLI 文件夹创建与更新对齐桌面端私密作用域与 hideInAll 互斥口径", () => {
+    const privateRoot: Folder = {
+      id: "private-root",
+      name: "Secret Root",
+      order: 0,
+      isPrivate: true,
+      hideInAll: false,
+      createdAt: TIMESTAMP_ISO,
+      updatedAt: TIMESTAMP_ISO,
+    };
+    const privateChild: Folder = {
+      id: "private-child",
+      name: "Secret Child",
+      parentId: privateRoot.id,
+      order: 1,
+      isPrivate: false,
+      hideInAll: false,
+      createdAt: TIMESTAMP_ISO,
+      updatedAt: TIMESTAMP_ISO,
+    };
+    const hiddenNormal: Folder = {
+      id: "hidden-normal",
+      name: "Muted Folder",
+      order: 2,
+      isPrivate: false,
+      hideInAll: true,
+      createdAt: TIMESTAMP_ISO,
+      updatedAt: TIMESTAMP_ISO,
+    };
+    const workspaceFolders: Folder[] = [
+      privateRoot,
+      privateChild,
+      hiddenNormal,
+    ];
+
+    expect(() => {
+      resolveFolderCreateForWorkspace(
+        {
+          name: "Sub Under Secret",
+          parentId: privateChild.id,
+          hideInAll: true,
+        },
+        workspaceFolders,
+      );
+    }).toThrow(CliError);
+
+    expect(
+      resolveFolderCreateForWorkspace(
+        {
+          name: "Sub Under Secret Normal",
+          parentId: privateChild.id,
+        },
+        workspaceFolders,
+      ),
+    ).toEqual({
+      name: "Sub Under Secret Normal",
+      parentId: privateChild.id,
+    });
+
+    let privateUpdateError: unknown;
+    try {
+      resolveFolderUpdateForWorkspace(
+        privateRoot,
+        { hideInAll: true },
+        workspaceFolders,
+      );
+    } catch (error) {
+      privateUpdateError = error;
+    }
+
+    expect(privateUpdateError).toBeInstanceOf(CliError);
+    expect(privateUpdateError).toMatchObject({
+      code: "USAGE_ERROR",
+      exitCode: EXIT_CODES.USAGE,
+    });
+    expect((privateUpdateError as CliError).message).toContain("--public");
+
+    expect(() => {
+      resolveFolderUpdateForWorkspace(
+        privateChild,
+        { hideInAll: true },
+        workspaceFolders,
+      );
+    }).toThrow(CliError);
+
+    expect(
+      resolveFolderUpdateForWorkspace(
+        privateRoot,
+        {
+          isPrivate: false,
+          hideInAll: true,
+        },
+        workspaceFolders,
+      ),
+    ).toEqual({
+      isPrivate: false,
+      hideInAll: true,
+    });
+
+    expect(
+      resolveFolderUpdateForWorkspace(
+        hiddenNormal,
+        { isPrivate: true },
+        workspaceFolders,
+      ),
+    ).toEqual({
+      isPrivate: true,
+      hideInAll: false,
+    });
+
+    expect(
+      resolveFolderUpdateForWorkspace(
+        hiddenNormal,
+        { parentId: privateRoot.id },
+        workspaceFolders,
+      ),
+    ).toEqual({
+      parentId: privateRoot.id,
+      hideInAll: false,
+    });
+
+    expect(() => {
+      resolveFolderUpdateForWorkspace(
+        hiddenNormal,
+        {
+          parentId: privateRoot.id,
+          hideInAll: true,
+        },
+        workspaceFolders,
+      );
+    }).toThrow(CliError);
   });
 });

@@ -67,6 +67,7 @@
 - `folders.hide_in_all`（SQLite schema v11 `folder-hide-in-all-v11`，`INTEGER NOT NULL DEFAULT 0`，对外布尔字段 `Folder.hideInAll`，缺省 `false`）控制文件夹是否从「全部提示词」默认视图中隐藏。
 - `packages/shared/utils/folder-visibility.ts` 统一定义级联规则：任一文件夹 `hideInAll === true` 时，其自身及全部后代子文件夹（使用显式 `visited` 队列防循环父级引用死循环）一并归入隐藏集合。
 - 仅在「全部提示词」默认视图（未选定具体文件夹、非收藏/回收站等独立视图，且未开启 `includeHiddenFolders` 临时显示）过滤归属隐藏集合的 Prompt；显式进入该文件夹或其子文件夹时正常展示，无文件夹（`folderId == null`）的 Prompt 不受影响；关联跳转遇到非私密隐藏文件夹中的目标 Prompt 时切入对应文件夹展示。
+- **与私密文件夹（`isPrivate`）的互斥口径**：桌面端（`FolderModal`、`SidebarFolderContextMenu`）与 CLI（`packages/core/src/cli/folder-utils.ts`、`packages/core/src/cli/folder-command.ts`）保持一致——私密文件夹及其后代目录默认已从「全部提示词」隐藏，禁止启用 `hideInAll`；CLI 在 `folder create` / `folder update` 同时传入 `--private --hide-in-all`，或对私密文件夹（未同时传 `--public`）及其后代目录传入 `--hide-in-all` 时，均显式抛出 `USAGE_ERROR`（退出码 `2`）且不落库；将已开启 `hideInAll` 的普通文件夹切为 `--private` 或移入私密目录时，与桌面端一致自动清零 `hideInAll` 为 `false`。
 
 ---
 

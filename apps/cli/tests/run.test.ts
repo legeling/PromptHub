@@ -571,6 +571,157 @@ describe("standalone cli wiring", () => {
     expect(result.errorJson.error.message).toContain("--ids");
   });
 
+  it("enforces mutual exclusion between private folders and hideInAll consistently with desktop", async () => {
+    const root = makeTempRoot(tempDirs);
+
+    const conflictCreateRes = await execCli([
+      ...withDataDir(root),
+      "folder",
+      "create",
+      "--name",
+      "Conflict Secret",
+      "--private",
+      "--hide-in-all",
+    ]);
+    expect(conflictCreateRes.exitCode).toBe(2);
+    expect(conflictCreateRes.errorJson.error.code).toBe("USAGE_ERROR");
+    expect(conflictCreateRes.errorJson.error.message).toContain("--private");
+    expect(conflictCreateRes.errorJson.error.message).toContain("--hide-in-all");
+
+    const listAfterConflictRes = await execCli([
+      ...withDataDir(root),
+      "folder",
+      "list",
+    ]);
+    expect(listAfterConflictRes.exitCode).toBe(0);
+    expect(listAfterConflictRes.json).toHaveLength(0);
+
+    const privateRes = await execCli([
+      ...withDataDir(root),
+      "folder",
+      "create",
+      "--name",
+      "Vault",
+      "--private",
+    ]);
+    expect(privateRes.exitCode).toBe(0);
+    const privateId = privateRes.json.id as string;
+
+    const childUnderPrivateBadRes = await execCli([
+      ...withDataDir(root),
+      "folder",
+      "create",
+      "--name",
+      "Vault Sub Bad",
+      "--parent-id",
+      privateId,
+      "--hide-in-all",
+    ]);
+    expect(childUnderPrivateBadRes.exitCode).toBe(2);
+    expect(childUnderPrivateBadRes.errorJson.error.code).toBe("USAGE_ERROR");
+
+    const childUnderPrivateRes = await execCli([
+      ...withDataDir(root),
+      "folder",
+      "create",
+      "--name",
+      "Vault Sub",
+      "--parent-id",
+      privateId,
+    ]);
+    expect(childUnderPrivateRes.exitCode).toBe(0);
+    const privateChildId = childUnderPrivateRes.json.id as string;
+
+    const privateHideRejectRes = await execCli([
+      ...withDataDir(root),
+      "folder",
+      "update",
+      privateId,
+      "--hide-in-all",
+    ]);
+    expect(privateHideRejectRes.exitCode).toBe(2);
+    expect(privateHideRejectRes.errorJson.error.code).toBe("USAGE_ERROR");
+    expect(privateHideRejectRes.errorJson.error.message).toContain("--public");
+
+    const privateChildHideRejectRes = await execCli([
+      ...withDataDir(root),
+      "folder",
+      "update",
+      privateChildId,
+      "--hide-in-all",
+    ]);
+    expect(privateChildHideRejectRes.exitCode).toBe(2);
+    expect(privateChildHideRejectRes.errorJson.error.code).toBe("USAGE_ERROR");
+
+    const privateIntactRes = await execCli([
+      ...withDataDir(root),
+      "folder",
+      "get",
+      privateId,
+    ]);
+    expect(privateIntactRes.exitCode).toBe(0);
+    expect(privateIntactRes.json.isPrivate).toBe(true);
+    expect(privateIntactRes.json.hideInAll).toBe(false);
+
+    const hiddenNormalRes = await execCli([
+      ...withDataDir(root),
+      "folder",
+      "create",
+      "--name",
+      "Muted Normal",
+      "--hide-in-all",
+    ]);
+    expect(hiddenNormalRes.exitCode).toBe(0);
+    expect(hiddenNormalRes.json.hideInAll).toBe(true);
+    const hiddenNormalId = hiddenNormalRes.json.id as string;
+
+    const conflictUpdateRes = await execCli([
+      ...withDataDir(root),
+      "folder",
+      "update",
+      hiddenNormalId,
+      "--private",
+      "--hide-in-all",
+    ]);
+    expect(conflictUpdateRes.exitCode).toBe(2);
+    expect(conflictUpdateRes.errorJson.error.code).toBe("USAGE_ERROR");
+
+    const switchToPrivateRes = await execCli([
+      ...withDataDir(root),
+      "folder",
+      "update",
+      hiddenNormalId,
+      "--private",
+    ]);
+    expect(switchToPrivateRes.exitCode).toBe(0);
+    expect(switchToPrivateRes.json.isPrivate).toBe(true);
+    expect(switchToPrivateRes.json.hideInAll).toBe(false);
+
+    const switchedBackToPublicHiddenRes = await execCli([
+      ...withDataDir(root),
+      "folder",
+      "update",
+      hiddenNormalId,
+      "--public",
+      "--hide-in-all",
+    ]);
+    expect(switchedBackToPublicHiddenRes.exitCode).toBe(0);
+    expect(switchedBackToPublicHiddenRes.json.isPrivate).toBe(false);
+    expect(switchedBackToPublicHiddenRes.json.hideInAll).toBe(true);
+
+    const moveUnderPrivateRes = await execCli([
+      ...withDataDir(root),
+      "folder",
+      "update",
+      hiddenNormalId,
+      "--parent-id",
+      privateId,
+    ]);
+    expect(moveUnderPrivateRes.exitCode).toBe(0);
+    expect(moveUnderPrivateRes.json.parentId).toBe(privateId);
+    expect(moveUnderPrivateRes.json.hideInAll).toBe(false);
+  });
+
   it("exports and imports workspace core data", async () => {
     const sourceRoot = makeTempRoot(tempDirs);
     const targetRoot = makeTempRoot(tempDirs);

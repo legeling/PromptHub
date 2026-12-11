@@ -11,10 +11,23 @@ import {
   folderTableRows,
   parseFolderIdsOption,
   resolveFolderCreateArgs,
+  resolveFolderCreateForWorkspace,
   resolveFolderUpdateArgs,
+  resolveFolderUpdateForWorkspace,
 } from "./folder-utils";
 import { requirePositional, takeFlag } from "./args";
 
+const NOT_FOUND_ERROR_CODE = "NOT_FOUND";
+const USAGE_ERROR_CODE = "USAGE_ERROR";
+
+/**
+ * 处理 `prompthub folder <action>` 子命令。
+ *
+ * @param args - 去除 `folder` 后的参数列表
+ * @param context - CLI 输出与服务上下文
+ * @param databaseHooks - SQLite 初始化与关闭钩子
+ * @throws {CliError} 当参数非法、互斥或目标文件夹不存在时抛出对应 CLI 错误
+ */
 export async function handleFolderCommand(
   args: string[],
   context: CliContext,
@@ -40,33 +53,52 @@ export async function handleFolderCommand(
     const folder = folderDb.getById(id);
     if (!folder) {
       throw new CliError(
-        "NOT_FOUND",
+        NOT_FOUND_ERROR_CODE,
         `Folder 不存在: ${id}`,
         EXIT_CODES.NOT_FOUND,
       );
     }
+
     emitSuccess(context, folder);
     return;
   }
 
   if (action === "create") {
-    emitSuccess(
-      context,
-      folderDb.create(resolveFolderCreateArgs(args.slice(1))),
+    const createArgs = resolveFolderCreateArgs(args.slice(1));
+    const normalizedCreateArgs = resolveFolderCreateForWorkspace(
+      createArgs,
+      folderDb.getAll(),
     );
+    emitSuccess(context, folderDb.create(normalizedCreateArgs));
     return;
   }
 
   if (action === "update") {
     const id = requirePositional(args, 1, "folder id");
-    const updated = folderDb.update(id, resolveFolderUpdateArgs(args.slice(2)));
-    if (!updated) {
+    const updateArgs = resolveFolderUpdateArgs(args.slice(2));
+    const existing = folderDb.getById(id);
+    if (!existing) {
       throw new CliError(
-        "NOT_FOUND",
+        NOT_FOUND_ERROR_CODE,
         `Folder 不存在: ${id}`,
         EXIT_CODES.NOT_FOUND,
       );
     }
+
+    const normalizedUpdateArgs = resolveFolderUpdateForWorkspace(
+      existing,
+      updateArgs,
+      folderDb.getAll(),
+    );
+    const updated = folderDb.update(id, normalizedUpdateArgs);
+    if (!updated) {
+      throw new CliError(
+        NOT_FOUND_ERROR_CODE,
+        `Folder 不存在: ${id}`,
+        EXIT_CODES.NOT_FOUND,
+      );
+    }
+
     emitSuccess(context, updated);
     return;
   }
@@ -75,11 +107,12 @@ export async function handleFolderCommand(
     const id = requirePositional(args, 1, "folder id");
     if (!folderDb.delete(id)) {
       throw new CliError(
-        "NOT_FOUND",
+        NOT_FOUND_ERROR_CODE,
         `Folder 不存在: ${id}`,
         EXIT_CODES.NOT_FOUND,
       );
     }
+
     emitSuccess(context, { deleted: true, id });
     return;
   }
@@ -92,7 +125,7 @@ export async function handleFolderCommand(
   }
 
   throw new CliError(
-    "USAGE_ERROR",
+    USAGE_ERROR_CODE,
     `不支持的 folder 子命令: ${action}`,
     EXIT_CODES.USAGE,
   );
