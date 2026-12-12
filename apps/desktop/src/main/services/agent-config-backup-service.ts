@@ -4,6 +4,7 @@ import path from "node:path";
 
 import {
   assertSafePayloadFileName,
+  CODEBUDDY_PLATFORM_ID,
   deleteManagedAgentConfigBackup,
   ENCRYPTED_FILE_SUFFIX,
   ERR_LEGACY_ARTIFACT_PATH_INVALID,
@@ -13,8 +14,10 @@ import {
   isCanonicalAbsolutePath,
   isFilesystemRootPath,
   isHomeOrAncestorPath,
+  isPlatformRootConfigured,
   isSafeSegment,
   listManagedAgentConfigBackups,
+  resolveCodebuddyMcpCandidatePaths,
   restoreManagedAgentConfigBackup,
   verifyManagedAgentConfigBackupIntegrity,
   type AgentConfigEncryption,
@@ -201,6 +204,28 @@ function readOptionalBuiltinAgentOverride(
   }
 }
 
+function hasIsolatedPlatformResolutionOptions(
+  options: Pick<
+    ResolveAllowedAgentBackupTargetsOptions,
+    "homeDir" | "environment" | "targetPlatform" | "overrideLookup"
+  >,
+): boolean {
+  if (
+    options.overrideLookup !== undefined ||
+    options.environment !== undefined ||
+    options.targetPlatform !== undefined
+  ) {
+    return true;
+  }
+  if (
+    options.homeDir !== undefined &&
+    path.resolve(options.homeDir) !== path.resolve(os.homedir())
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function resolveBuiltinPlatformRootDir(
   platform: SkillPlatform,
   options: ResolveAllowedAgentBackupTargetsOptions,
@@ -212,8 +237,11 @@ function resolveBuiltinPlatformRootDir(
   if (explicitOverride) {
     return path.resolve(explicitOverride);
   }
-  if (options.overrideLookup) {
-    const customOverrideRoot = options.overrideLookup(platform.id)?.rootPath?.trim();
+  if (hasIsolatedPlatformResolutionOptions(options)) {
+    const customOverrideRoot = readOptionalBuiltinAgentOverride(
+      platform.id,
+      options.overrideLookup,
+    )?.rootPath?.trim();
     if (customOverrideRoot) {
       return path.resolve(customOverrideRoot);
     }
@@ -419,6 +447,10 @@ export function resolveAllowedAgentBackupRestoreTargets(
     options.rootDirOverrides?.[platform.id]?.trim() ||
       override?.rootPath?.trim(),
   );
+  let effectiveRootOverride: string | undefined;
+  if (hasRootOverride) {
+    effectiveRootOverride = rootPath;
+  }
 
   // 1) 内置配置白名单与受控配置覆盖项
   if (platform.configFiles) {
@@ -473,6 +505,24 @@ export function resolveAllowedAgentBackupRestoreTargets(
       }
       addRelativeTarget(rootPath, mcpRelative, true);
     }
+    if (platform.id === CODEBUDDY_PLATFORM_ID) {
+      const rootConfigured = isPlatformRootConfigured(platform, rootPath, {
+        rootOverride: effectiveRootOverride,
+        environment,
+        homeDir,
+        targetPlatform,
+      });
+      const codebuddyMcpCandidates = resolveCodebuddyMcpCandidatePaths(
+        rootPath,
+        homeDir,
+        environment,
+        rootConfigured,
+        targetPlatform,
+      );
+      for (const candidatePath of codebuddyMcpCandidates) {
+        addAbsoluteTarget(candidatePath);
+      }
+    }
     if (override?.mcpRelativePath) {
       addRelativeTarget(rootPath, override.mcpRelativePath, false);
     }
@@ -488,11 +538,13 @@ export function resolveAllowedAgentBackupRestoreTargets(
   }
 
   // 4) 内置全局规则文件、同级覆写/回退规则与规则上下文配置文件
+  // 已配置显式 rootOverride 时必须透传当前有效根，禁止把旧环境变量或默认目录规则路径留在恢复白名单中
   const defaultGlobalRulePath = getDefaultPlatformGlobalRulePath(
     platform,
     targetPlatform,
     environment,
     homeDir,
+    effectiveRootOverride,
   );
   if (defaultGlobalRulePath) {
     const resolvedRulePath = path.resolve(defaultGlobalRulePath);
@@ -918,10 +970,17 @@ export function createDesktopAgentConfigBackupService(
       }
 
       let resolvedAgentRoots = options.agentRoots;
-      if (resolvedAgentRoots === undefined && options.rootDirOverrides) {
+      if (
+        resolvedAgentRoots === undefined &&
+        (options.rootDirOverrides !== undefined ||
+          hasIsolatedPlatformResolutionOptions(options))
+      ) {
         resolvedAgentRoots = resolveDesktopAgentScanRoots({
           homeDir,
           rootDirOverrides: options.rootDirOverrides,
+          environment: options.environment,
+          targetPlatform: options.targetPlatform,
+          overrideLookup: options.overrideLookup,
         });
       }
 
@@ -929,6 +988,9 @@ export function createDesktopAgentConfigBackupService(
         agentRoots: resolvedAgentRoots,
         projectDirs: validatedProjectDirs,
         homeDir,
+        environment: options.environment,
+        targetPlatform: options.targetPlatform,
+        overrideLookup: options.overrideLookup,
         now: resolveCurrentDate(options.now),
       });
 

@@ -9,11 +9,16 @@ import {
 } from "@prompthub/shared/constants/platforms";
 import { buildCliManagedAgentInventory } from "../src/agent-management/agent-inventory";
 import {
+  executeLegacyPromptHubArtifactPlan,
+  listManagedAgentConfigBackups,
   previewLegacyPromptHubArtifacts,
   resolveDefaultBuiltinAgentScanTargets,
-} from "../src/agent-management/agent-legacy-artifact-scan";
+} from "../src/agent-management";
 import { getMcpTargetPresets } from "../src/mcp-target-presets";
-import { discoverCodebuddyMcpConfigPath } from "../src/mcp-trae-jsonc";
+import {
+  discoverCodebuddyMcpConfigPath,
+  resolveCodebuddyMcpCandidatePaths,
+} from "../src/mcp-trae-jsonc";
 import {
   getDefaultPlatformGlobalRulePath,
   getDefaultPlatformRootDir,
@@ -23,6 +28,7 @@ import {
 
 const TEMP_ROOT_PREFIX = "prompthub-codebuddy-env-";
 const CODEBUDDY_ID = "codebuddy";
+const WORKBUDDY_ID = "workbuddy";
 const WIN32_HOME = "C:\\Users\\demo";
 const WIN32_WORKBUDDY_DIR = "C:\\Users\\demo\\wb-config";
 const WIN32_CODEBUDDY_DIR = "C:\\Users\\demo\\cb-config";
@@ -339,5 +345,283 @@ describe("CodeBuddy environment variable precedence (WORKBUDDY_CONFIG_DIR > CODE
         ),
       ).toBe(path.join(defaultRoot, ".mcp.json"));
     }
+  });
+
+  it("attributes WorkBuddy and CodeBuddy legacy backups accurately in shared WORKBUDDY_CONFIG_DIR and skips ambiguous files", async () => {
+    const scenarios: Array<{
+      name: string;
+      includeCodebuddyEnv: boolean;
+    }> = [
+      {
+        name: "only-workbuddy-env",
+        includeCodebuddyEnv: false,
+      },
+      {
+        name: "both-env-coexist",
+        includeCodebuddyEnv: true,
+      },
+    ];
+
+    for (const scenario of scenarios) {
+      const sandbox = createTempRoot();
+      const homeDir = path.join(sandbox, "home");
+      const wbDir = path.join(sandbox, "wb-shared");
+      const cbDir = path.join(sandbox, "cb-secondary");
+      const backupRoot = path.join(sandbox, "backups");
+      fs.mkdirSync(homeDir, { recursive: true });
+      fs.mkdirSync(path.join(wbDir, "app"), { recursive: true });
+      fs.mkdirSync(cbDir, { recursive: true });
+
+      const wbAppBackup = path.join(
+        wbDir,
+        "app",
+        "app-config.json.prompthub-config-backup-1700000000",
+      );
+      const wbModelsBackup = path.join(
+        wbDir,
+        "models.json.prompthub-config-backup-1700000001",
+      );
+      const wbMcpBackup = path.join(
+        wbDir,
+        "mcp.json.prompthub-mcp-backup-1700000002",
+      );
+      const cbRuleBackup = path.join(
+        wbDir,
+        "CODEBUDDY.md.prompthub-backup-1700000003",
+      );
+      const cbDotMcpBackup = path.join(
+        wbDir,
+        ".mcp.json.prompthub-mcp-backup-1700000004",
+      );
+      const cbSettingsBackup = path.join(
+        wbDir,
+        "settings.json.prompthub-backup-1700000005",
+      );
+      const cbSidecarBackup = path.join(
+        wbDir,
+        ".codebuddy.json.prompthub-mcp-backup-1700000006",
+      );
+      const ambiguousBackup = path.join(
+        wbDir,
+        "unowned-custom.json.prompthub-backup-1700000007",
+      );
+
+      fs.writeFileSync(
+        wbAppBackup,
+        `{"scenario":"${scenario.name}","personalization":{"customPrompt":"wb"}}\n`,
+        "utf8",
+      );
+      fs.writeFileSync(wbModelsBackup, '{"models":["wb-v1"]}\n', "utf8");
+      fs.writeFileSync(wbMcpBackup, '{"mcpServers":{"wb":{}}}\n', "utf8");
+      fs.writeFileSync(cbRuleBackup, "# codebuddy rule\n", "utf8");
+      fs.writeFileSync(cbDotMcpBackup, '{"mcpServers":{"cb-dot":{}}}\n', "utf8");
+      fs.writeFileSync(cbSettingsBackup, '{"theme":"dark"}\n', "utf8");
+      fs.writeFileSync(
+        cbSidecarBackup,
+        '{"mcpServers":{"cb-sidecar":{}}}\n',
+        "utf8",
+      );
+      fs.writeFileSync(ambiguousBackup, '{"unknown":true}\n', "utf8");
+
+      const environment: NodeJS.ProcessEnv = {
+        HOME: homeDir,
+        WORKBUDDY_CONFIG_DIR: wbDir,
+      };
+      if (scenario.includeCodebuddyEnv) {
+        environment.CODEBUDDY_CONFIG_DIR = cbDir;
+      }
+
+      const preview = await previewLegacyPromptHubArtifacts({
+        homeDir,
+        environment,
+        targetPlatform: "darwin",
+      });
+
+      const byPath = new Map(
+        preview.entries.map((entry) => [entry.filePath, entry]),
+      );
+
+      expect(byPath.get(wbAppBackup)).toMatchObject({
+        agentId: WORKBUDDY_ID,
+        actionable: true,
+        recommendedAction: "migrate",
+        derivedSourcePath: path.join(wbDir, "app", "app-config.json"),
+      });
+      expect(byPath.get(wbModelsBackup)).toMatchObject({
+        agentId: WORKBUDDY_ID,
+        actionable: true,
+        recommendedAction: "migrate",
+        derivedSourcePath: path.join(wbDir, "models.json"),
+      });
+      expect(byPath.get(wbMcpBackup)).toMatchObject({
+        agentId: WORKBUDDY_ID,
+        actionable: true,
+        recommendedAction: "migrate",
+        derivedSourcePath: path.join(wbDir, "mcp.json"),
+      });
+
+      expect(byPath.get(cbRuleBackup)).toMatchObject({
+        agentId: CODEBUDDY_ID,
+        actionable: true,
+        recommendedAction: "migrate",
+      });
+      expect(byPath.get(cbDotMcpBackup)).toMatchObject({
+        agentId: CODEBUDDY_ID,
+        actionable: true,
+        recommendedAction: "migrate",
+      });
+      expect(byPath.get(cbSettingsBackup)).toMatchObject({
+        agentId: CODEBUDDY_ID,
+        actionable: true,
+        recommendedAction: "migrate",
+      });
+      expect(byPath.get(cbSidecarBackup)).toMatchObject({
+        agentId: CODEBUDDY_ID,
+        actionable: true,
+        recommendedAction: "migrate",
+      });
+
+      expect(byPath.get(ambiguousBackup)).toMatchObject({
+        actionable: false,
+        recommendedAction: "skip",
+      });
+
+      const executed = await executeLegacyPromptHubArtifactPlan({
+        preview,
+        backupRoot,
+        allowedScanRoots: [wbDir],
+      });
+      expect(executed.migratedCount).toBe(7);
+      expect(executed.failedCount).toBe(0);
+      expect(executed.rejectedCount).toBe(0);
+      expect(fs.existsSync(ambiguousBackup)).toBe(true);
+
+      const wbBackups = await listManagedAgentConfigBackups({
+        backupRoot,
+        agentId: WORKBUDDY_ID,
+      });
+      expect(wbBackups.entries.map((entry) => entry.sourcePath).sort()).toEqual(
+        [
+          path.join(wbDir, "app", "app-config.json"),
+          path.join(wbDir, "mcp.json"),
+          path.join(wbDir, "models.json"),
+        ].sort(),
+      );
+
+      const cbBackups = await listManagedAgentConfigBackups({
+        backupRoot,
+        agentId: CODEBUDDY_ID,
+      });
+      expect(cbBackups.entries.map((entry) => entry.sourcePath).sort()).toEqual(
+        [
+          path.join(wbDir, ".codebuddy.json"),
+          path.join(wbDir, ".mcp.json"),
+          path.join(wbDir, "CODEBUDDY.md"),
+          path.join(wbDir, "settings.json"),
+        ].sort(),
+      );
+    }
+  });
+
+  it("scans default ~/.codebuddy.json sibling backups non-recursively without scanning HOME subdirectories", async () => {
+    const sandbox = createTempRoot();
+    const homeDir = path.join(sandbox, "home");
+    const defaultRoot = path.join(homeDir, ".codebuddy");
+    const nestedHomeDir = path.join(homeDir, "unrelated-docs");
+    fs.mkdirSync(defaultRoot, { recursive: true });
+    fs.mkdirSync(nestedHomeDir, { recursive: true });
+
+    const sidecarBackup = path.join(
+      homeDir,
+      ".codebuddy.json.prompthub-mcp-backup-1700000000",
+    );
+    const rootMcpBackup = path.join(
+      defaultRoot,
+      ".mcp.json.prompthub-mcp-backup-1700000001",
+    );
+    const unrelatedHomeBackup = path.join(
+      homeDir,
+      "other-file.json.prompthub-backup-1700000002",
+    );
+    const nestedHomeBackup = path.join(
+      nestedHomeDir,
+      "nested.json.prompthub-backup-1700000003",
+    );
+    fs.writeFileSync(sidecarBackup, '{"mcpServers":{"sidecar":{}}}\n', "utf8");
+    fs.writeFileSync(rootMcpBackup, '{"mcpServers":{"root":{}}}\n', "utf8");
+    fs.writeFileSync(unrelatedHomeBackup, '{"ignore":true}\n', "utf8");
+    fs.writeFileSync(nestedHomeBackup, '{"ignore":true}\n', "utf8");
+
+    expect(
+      resolveCodebuddyMcpCandidatePaths(
+        defaultRoot,
+        homeDir,
+        { HOME: homeDir },
+        false,
+        "darwin",
+      ),
+    ).toEqual([
+      path.join(defaultRoot, ".mcp.json"),
+      path.join(defaultRoot, "mcp.json"),
+      path.join(homeDir, ".codebuddy.json"),
+    ]);
+
+    const defaultEnv: NodeJS.ProcessEnv = {
+      HOME: homeDir,
+    };
+    const targets = resolveDefaultBuiltinAgentScanTargets({
+      homeDir,
+      environment: defaultEnv,
+      targetPlatform: "darwin",
+    });
+    expect(
+      targets.find(
+        (target) =>
+          target.agentId === CODEBUDDY_ID &&
+          target.siblingFilePrefix === ".codebuddy.json.prompthub-",
+      ),
+    ).toMatchObject({
+      agentId: CODEBUDDY_ID,
+      rootPath: path.resolve(homeDir),
+      scopeKind: "builtin-agent",
+      siblingFilePrefix: ".codebuddy.json.prompthub-",
+    });
+
+    const preview = await previewLegacyPromptHubArtifacts({
+      homeDir,
+      environment: defaultEnv,
+      targetPlatform: "darwin",
+    });
+    const foundPaths = preview.entries.map((entry) => entry.filePath);
+    expect(foundPaths).toContain(sidecarBackup);
+    expect(foundPaths).toContain(rootMcpBackup);
+    expect(foundPaths).not.toContain(unrelatedHomeBackup);
+    expect(foundPaths).not.toContain(nestedHomeBackup);
+    expect(
+      preview.entries.find((entry) => entry.filePath === sidecarBackup),
+    ).toMatchObject({
+      agentId: CODEBUDDY_ID,
+      actionable: true,
+      derivedSourcePath: path.join(homeDir, ".codebuddy.json"),
+    });
+
+    // Env-configured root must keep .codebuddy.json inside envDir and not add a HOME sibling target.
+    const envDir = path.join(sandbox, "env-cb");
+    fs.mkdirSync(envDir, { recursive: true });
+    const envTargets = resolveDefaultBuiltinAgentScanTargets({
+      homeDir,
+      environment: {
+        HOME: homeDir,
+        CODEBUDDY_CONFIG_DIR: envDir,
+      },
+      targetPlatform: "darwin",
+    });
+    expect(
+      envTargets.some(
+        (target) =>
+          target.agentId === CODEBUDDY_ID &&
+          target.siblingFilePrefix === ".codebuddy.json.prompthub-",
+      ),
+    ).toBe(false);
   });
 });

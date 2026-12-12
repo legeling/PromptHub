@@ -3,10 +3,13 @@ import os from "node:os";
 import path from "node:path";
 
 import {
+  CODEBUDDY_PLATFORM_ID,
   DEFAULT_STALE_TEMP_AGE_MS,
   executeLegacyPromptHubArtifactPlan,
   getDefaultPlatformRootDir,
+  isPlatformRootConfigured,
   previewLegacyPromptHubArtifacts,
+  resolveCodebuddyMcpCandidatePaths,
   type AgentConfigEncryption,
   type AgentLegacyScanRootInput,
   type ExecuteLegacyPromptHubArtifactPlanResult,
@@ -59,12 +62,18 @@ export interface ResolveDesktopAgentScanRootsOptions {
   platforms?: SkillPlatform[];
   rootDirOverrides?: Record<string, string>;
   homeDir?: string;
+  environment?: NodeJS.ProcessEnv;
+  targetPlatform?: NodeJS.Platform;
+  overrideLookup?: (platformId: string) => BuiltinAgentOverrideConfig | undefined;
 }
 
 export interface PreviewDesktopLegacyArtifactsOptions {
   agentRoots?: AgentLegacyScanRootInput[];
   projectDirs?: string[];
   homeDir?: string;
+  environment?: NodeJS.ProcessEnv;
+  targetPlatform?: NodeJS.Platform;
+  overrideLookup?: (platformId: string) => BuiltinAgentOverrideConfig | undefined;
   staleTempAgeMs?: number;
   maxDepth?: number;
   maxEntries?: number;
@@ -215,7 +224,11 @@ function isDatabaseUninitializedError(error: unknown): boolean {
 
 function readOptionalBuiltinAgentOverride(
   platformId: string,
+  overrideLookup?: (platformId: string) => BuiltinAgentOverrideConfig | undefined,
 ): BuiltinAgentOverrideConfig | undefined {
+  if (overrideLookup) {
+    return overrideLookup(platformId);
+  }
   try {
     return getBuiltinAgentOverride(platformId);
   } catch (error) {
@@ -226,24 +239,79 @@ function readOptionalBuiltinAgentOverride(
   }
 }
 
+function hasIsolatedScanRootOptions(
+  options: Pick<
+    ResolveDesktopAgentScanRootsOptions,
+    "homeDir" | "environment" | "targetPlatform" | "overrideLookup"
+  >,
+): boolean {
+  if (
+    options.overrideLookup !== undefined ||
+    options.environment !== undefined ||
+    options.targetPlatform !== undefined
+  ) {
+    return true;
+  }
+  if (
+    options.homeDir !== undefined &&
+    path.resolve(options.homeDir) !== path.resolve(os.homedir())
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function resolveCandidateBuiltinPlatforms(
+  options: ResolveDesktopAgentScanRootsOptions,
+): SkillPlatform[] {
+  if (options.platforms !== undefined) {
+    return options.platforms;
+  }
+  if (hasIsolatedScanRootOptions(options)) {
+    return SKILL_PLATFORMS;
+  }
+  try {
+    return SkillInstaller.getSupportedPlatforms();
+  } catch (error) {
+    if (isDatabaseUninitializedError(error)) {
+      return SKILL_PLATFORMS;
+    }
+    throw error;
+  }
+}
+
 function resolveBuiltinPlatformRootDir(
   platform: SkillPlatform,
-  rootDirOverrides: Record<string, string> | undefined,
+  options: ResolveDesktopAgentScanRootsOptions,
   homeDir: string,
+  environment: NodeJS.ProcessEnv,
+  targetPlatform: NodeJS.Platform,
 ): string {
-  const explicitOverride = rootDirOverrides?.[platform.id]?.trim();
+  const explicitOverride = options.rootDirOverrides?.[platform.id]?.trim();
   if (explicitOverride) {
     return path.resolve(explicitOverride);
   }
+  if (hasIsolatedScanRootOptions(options)) {
+    const customOverrideRoot = readOptionalBuiltinAgentOverride(
+      platform.id,
+      options.overrideLookup,
+    )?.rootPath?.trim();
+    if (customOverrideRoot) {
+      return path.resolve(customOverrideRoot);
+    }
+    return path.resolve(
+      getDefaultPlatformRootDir(platform, targetPlatform, environment, homeDir),
+    );
+  }
   try {
-    return path.resolve(getPlatformRootDir(platform, rootDirOverrides));
+    return path.resolve(getPlatformRootDir(platform, options.rootDirOverrides));
   } catch (error) {
     if (isDatabaseUninitializedError(error)) {
       return path.resolve(
         getDefaultPlatformRootDir(
           platform,
-          process.platform,
-          process.env,
+          targetPlatform,
+          environment,
           homeDir,
         ),
       );
@@ -255,7 +323,9 @@ function resolveBuiltinPlatformRootDir(
 /**
  * 按 Desktop 当前内置 Agent 平台及用户覆盖配置解析受控白名单扫描目录：
  * - 严格按内置平台 ID 过滤，绝不将 SQLite 中的自定义 Agent 混标为 `builtin-agent`；
- * - 忽略指向文件系统根目录或用户 `HOME`（及其祖先）的异常覆盖，防止触发全盘递归。
+ * - 忽略指向文件系统根目录或用户 `HOME`（及其祖先）的异常覆盖，防止触发全盘递归；
+ * - 对 CodeBuddy 等存在根外侧边 MCP 文件（如默认 `~/.codebuddy.json`）的平台补充受控外部 MCP 路径，
+ *   交由 Core 执行非递归同级前缀扫描（绝不递归扫描用户主目录）。
  *
  * @param options - 可选平台列表、根目录覆盖与主目录（供测试隔离注入）
  * @returns 内置 Agent 白名单扫描根目录列表
@@ -264,19 +334,22 @@ function resolveBuiltinPlatformRootDir(
 export function resolveDesktopAgentScanRoots(
   options: ResolveDesktopAgentScanRootsOptions = {},
 ): AgentLegacyScanRootInput[] {
-  const candidatePlatforms =
-    options.platforms ?? SkillInstaller.getSupportedPlatforms();
+  const candidatePlatforms = resolveCandidateBuiltinPlatforms(options);
   const platforms = candidatePlatforms.filter((platform) =>
     BUILTIN_AGENT_PLATFORM_IDS.has(platform.id),
   );
   const homeDir = path.resolve(options.homeDir ?? os.homedir());
+  const environment = options.environment ?? process.env;
+  const targetPlatform = options.targetPlatform ?? process.platform;
   const roots: AgentLegacyScanRootInput[] = [];
 
   for (const platform of platforms) {
     const resolvedRoot = resolveBuiltinPlatformRootDir(
       platform,
-      options.rootDirOverrides,
+      options,
       homeDir,
+      environment,
+      targetPlatform,
     );
     if (
       isFilesystemRoot(resolvedRoot) ||
@@ -285,32 +358,64 @@ export function resolveDesktopAgentScanRoots(
       continue;
     }
 
-    const override = readOptionalBuiltinAgentOverride(platform.id);
+    const override = readOptionalBuiltinAgentOverride(
+      platform.id,
+      options.overrideLookup,
+    );
     const hasRootOverride = Boolean(
-      options.rootDirOverrides?.[platform.id] ?? override?.rootPath,
+      options.rootDirOverrides?.[platform.id]?.trim() ||
+        override?.rootPath?.trim(),
     );
     const externalMcpPaths: string[] = [];
+    const seenExternalMcpKeys = new Set<string>();
+    const addExternalMcpPath = (candidatePath: string): void => {
+      const resolvedCandidate = path.resolve(candidatePath);
+      if (
+        resolvedCandidate === resolvedRoot ||
+        resolvedCandidate.startsWith(`${resolvedRoot}${path.sep}`)
+      ) {
+        return;
+      }
+      const key = normalizeComparePath(resolvedCandidate);
+      if (seenExternalMcpKeys.has(key)) {
+        return;
+      }
+      seenExternalMcpKeys.add(key);
+      externalMcpPaths.push(resolvedCandidate);
+    };
+
     const mcpRelative =
       override?.mcpRelativePath?.trim() ||
       getPlatformMcpRelativePath(platform, hasRootOverride);
     if (mcpRelative) {
-      const resolvedMcp = path.resolve(resolvedRoot, mcpRelative);
-      if (
-        resolvedMcp !== resolvedRoot &&
-        !resolvedMcp.startsWith(`${resolvedRoot}${path.sep}`)
-      ) {
-        externalMcpPaths.push(resolvedMcp);
-      }
+      addExternalMcpPath(path.resolve(resolvedRoot, mcpRelative));
     } else if (
       platform.resolvedMcpPath &&
       path.isAbsolute(platform.resolvedMcpPath)
     ) {
-      const resolvedMcp = path.resolve(platform.resolvedMcpPath);
-      if (
-        resolvedMcp !== resolvedRoot &&
-        !resolvedMcp.startsWith(`${resolvedRoot}${path.sep}`)
-      ) {
-        externalMcpPaths.push(resolvedMcp);
+      addExternalMcpPath(platform.resolvedMcpPath);
+    }
+
+    if (platform.id === CODEBUDDY_PLATFORM_ID) {
+      let effectiveRootOverride: string | undefined;
+      if (hasRootOverride) {
+        effectiveRootOverride = resolvedRoot;
+      }
+      const rootConfigured = isPlatformRootConfigured(platform, resolvedRoot, {
+        rootOverride: effectiveRootOverride,
+        environment,
+        homeDir,
+        targetPlatform,
+      });
+      const codebuddyMcpCandidates = resolveCodebuddyMcpCandidatePaths(
+        resolvedRoot,
+        homeDir,
+        environment,
+        rootConfigured,
+        targetPlatform,
+      );
+      for (const candidatePath of codebuddyMcpCandidates) {
+        addExternalMcpPath(candidatePath);
       }
     }
 
@@ -345,11 +450,16 @@ export async function previewDesktopLegacyPromptHubArtifacts(
     options.agentRoots ??
     resolveDesktopAgentScanRoots({
       homeDir: options.homeDir,
+      environment: options.environment,
+      targetPlatform: options.targetPlatform,
+      overrideLookup: options.overrideLookup,
     });
   const preview = await previewLegacyPromptHubArtifacts({
     agentRoots,
     projectDirs: options.projectDirs,
     homeDir: options.homeDir,
+    environment: options.environment,
+    targetPlatform: options.targetPlatform,
     staleTempAgeMs: options.staleTempAgeMs,
     maxDepth: options.maxDepth,
     maxEntries: options.maxEntries,

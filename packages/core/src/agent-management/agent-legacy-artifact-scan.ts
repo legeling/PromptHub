@@ -3,14 +3,25 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
+import { getAgentDefinitionById } from "@prompthub/shared/constants/agent-definitions";
+import { getAgentExtensionCapability } from "@prompthub/shared/constants/agent-extension-capabilities";
 import {
+  getPlatformById,
   getPlatformMcpRelativePath,
   SKILL_PLATFORMS,
+  type SkillPlatformOsKey,
 } from "@prompthub/shared/constants/platforms";
 
 import {
+  CODEBUDDY_MCP_FALLBACK_FILE_NAME,
+  CODEBUDDY_MCP_SIDECAR_FILE_NAME,
+  CODEBUDDY_PLATFORM_ID,
+  resolveCodebuddyMcpCandidatePaths,
+} from "../mcp-trae-jsonc";
+import {
   getDefaultPlatformRootDir,
   hasUnsafeEnvironmentRootSymlink,
+  isPlatformRootConfigured,
 } from "../platform-paths";
 import {
   assertSafeSegment,
@@ -34,7 +45,34 @@ import {
 } from "./agent-legacy-artifact-classification";
 
 const PROJECT_SCOPE_AGENT_ID = "project";
+const PI_DESKTOP_PLATFORM_ID = "pi-desktop";
+const PI_DESKTOP_MCP_DIR_RELATIVE = "servers";
+const CURRENT_DIR_SEGMENT = ".";
+const PARENT_DIR_SEGMENT = "..";
+const WINDOWS_DRIVE_PREFIX_PATTERN = /^[A-Za-z]:[\\/]/u;
 const ENTRY_ID_HEX_LENGTH = 24;
+
+/**
+ * 少数内置平台在共享根目录归属判定中需要纳入主声明集合的专属相对路径
+ * （例如 CodeBuddy 侧边 `.codebuddy.json` 与 Pi 凭据投影 `auth.json`）。
+ */
+const EXTRA_BUILTIN_PLATFORM_PRIMARY_RELATIVE_PATHS: Readonly<
+  Record<string, readonly string[]>
+> = {
+  [CODEBUDDY_PLATFORM_ID]: [CODEBUDDY_MCP_SIDECAR_FILE_NAME],
+  pi: ["auth.json"],
+};
+
+/**
+ * 仅作兼容回退（非主声明）的相对路径集合：
+ * 当多平台共用同一根目录（如 CodeBuddy 与 WorkBuddy 共用 `$WORKBUDDY_CONFIG_DIR`）时，
+ * 主声明平台（如 WorkBuddy 声明 `mcpRelativePath: "mcp.json"`）优先于回退声明平台取得归属。
+ */
+const EXTRA_BUILTIN_PLATFORM_SECONDARY_RELATIVE_PATHS: Readonly<
+  Record<string, readonly string[]>
+> = {
+  [CODEBUDDY_PLATFORM_ID]: [CODEBUDDY_MCP_FALLBACK_FILE_NAME],
+};
 
 export const SIBLING_PREFIX_CONNECTOR = ".prompthub-";
 
@@ -393,14 +431,50 @@ export function resolveDefaultBuiltinAgentScanTargets(options?: {
       scopeKind: "builtin-agent",
     });
 
+    const externalMcpCandidates: string[] = [];
+    const seenExternalMcpKeys = new Set<string>();
+    const addExternalCandidate = (candidatePath: string): void => {
+      if (!isCanonicalAbsolutePath(candidatePath)) {
+        return;
+      }
+      const key = normalizeTargetKey(candidatePath);
+      if (seenExternalMcpKeys.has(key)) {
+        return;
+      }
+      seenExternalMcpKeys.add(key);
+      externalMcpCandidates.push(candidatePath);
+    };
+
     const mcpRelative = getPlatformMcpRelativePath(platform, false);
     if (mcpRelative) {
-      const resolvedMcp = path.resolve(resolvedRoot, mcpRelative);
-      if (isCanonicalAbsolutePath(resolvedMcp)) {
-        addExternalMcpSiblingTargets(targets, platform.id, resolvedRoot, [
-          resolvedMcp,
-        ]);
+      addExternalCandidate(path.resolve(resolvedRoot, mcpRelative));
+    }
+
+    if (platform.id === CODEBUDDY_PLATFORM_ID) {
+      const rootConfigured = isPlatformRootConfigured(platform, resolvedRoot, {
+        environment,
+        homeDir,
+        targetPlatform,
+      });
+      const codebuddyMcpCandidates = resolveCodebuddyMcpCandidatePaths(
+        resolvedRoot,
+        homeDir,
+        environment,
+        rootConfigured,
+        targetPlatform,
+      );
+      for (const candidatePath of codebuddyMcpCandidates) {
+        addExternalCandidate(path.resolve(candidatePath));
       }
+    }
+
+    if (externalMcpCandidates.length > 0) {
+      addExternalMcpSiblingTargets(
+        targets,
+        platform.id,
+        resolvedRoot,
+        externalMcpCandidates,
+      );
     }
   }
 
@@ -463,6 +537,277 @@ function buildScanTargets(
   return targets;
 }
 
+function toTargetOsKey(targetPlatform: NodeJS.Platform): SkillPlatformOsKey {
+  if (targetPlatform === "darwin") {
+    return "darwin";
+  }
+  if (targetPlatform === "win32") {
+    return "win32";
+  }
+  return "linux";
+}
+
+function normalizeRelativeConfigPath(
+  relativePath: string | undefined,
+  targetPlatform: NodeJS.Platform,
+): string | null {
+  if (!relativePath) {
+    return null;
+  }
+  const trimmed = relativePath.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.includes("\0") ||
+    path.isAbsolute(trimmed) ||
+    trimmed.startsWith("/") ||
+    trimmed.startsWith("\\") ||
+    WINDOWS_DRIVE_PREFIX_PATTERN.test(trimmed)
+  ) {
+    return null;
+  }
+
+  const normalized = path.posix.normalize(trimmed.replace(/\\/g, "/"));
+  if (
+    normalized.length === 0 ||
+    normalized === CURRENT_DIR_SEGMENT ||
+    normalized === PARENT_DIR_SEGMENT ||
+    normalized.startsWith(`${PARENT_DIR_SEGMENT}/`) ||
+    normalized.startsWith("/")
+  ) {
+    return null;
+  }
+
+  if (targetPlatform === "win32") {
+    return normalized.toLowerCase();
+  }
+  return normalized;
+}
+
+interface BuiltinPlatformDeclaredRelativePaths {
+  primaryPaths: Set<string>;
+  secondaryPaths: Set<string>;
+}
+
+/**
+ * 收集内置平台在自身根目录内声明的配置文件相对路径（区分主声明集合与兼容回退集合），
+ * 用于多个内置平台共用同一根目录时精确归属历史备份文件。
+ *
+ * @param platformId - 内置平台 ID
+ * @param osKey - 目标操作系统键
+ * @param targetPlatform - 目标操作系统平台
+ * @returns 该平台的主声明相对路径集合与兼容回退相对路径集合
+ * @throws {never} 本函数不主动抛出异常
+ */
+function collectPlatformDeclaredRelativePaths(
+  platformId: string,
+  osKey: SkillPlatformOsKey,
+  targetPlatform: NodeJS.Platform,
+): BuiltinPlatformDeclaredRelativePaths {
+  const primaryPaths = new Set<string>();
+  const secondaryPaths = new Set<string>();
+
+  const addPrimary = (candidate: string | undefined): void => {
+    const normalized = normalizeRelativeConfigPath(candidate, targetPlatform);
+    if (normalized !== null) {
+      primaryPaths.add(normalized);
+    }
+  };
+
+  const addSecondary = (candidate: string | undefined): void => {
+    const normalized = normalizeRelativeConfigPath(candidate, targetPlatform);
+    if (normalized !== null && !primaryPaths.has(normalized)) {
+      secondaryPaths.add(normalized);
+    }
+  };
+
+  const platform = getPlatformById(platformId);
+  if (platform) {
+    if (platform.configFiles) {
+      for (const configFile of platform.configFiles) {
+        addPrimary(configFile);
+      }
+    }
+
+    if (platform.mcpSupported !== false) {
+      const mcpCandidates = [
+        getPlatformMcpRelativePath(platform, false, osKey),
+        getPlatformMcpRelativePath(platform, true, osKey),
+        platform.mcpRelativePath,
+      ];
+      for (const mcpRelative of mcpCandidates) {
+        if (
+          platform.id === PI_DESKTOP_PLATFORM_ID &&
+          mcpRelative?.trim() === PI_DESKTOP_MCP_DIR_RELATIVE
+        ) {
+          continue;
+        }
+        addPrimary(mcpRelative);
+      }
+    }
+
+    if (platform.globalRuleFile) {
+      addPrimary(platform.globalRuleFile);
+      const normalizedRule = normalizeRelativeConfigPath(
+        platform.globalRuleFile,
+        targetPlatform,
+      );
+      let ruleDir = "";
+      if (normalizedRule !== null) {
+        const parsedDir = path.posix.dirname(normalizedRule);
+        if (parsedDir !== CURRENT_DIR_SEGMENT) {
+          ruleDir = parsedDir;
+        }
+      }
+      if (platform.globalRuleOverrideFile) {
+        if (ruleDir) {
+          addPrimary(path.posix.join(ruleDir, platform.globalRuleOverrideFile));
+        } else {
+          addPrimary(platform.globalRuleOverrideFile);
+        }
+      }
+      if (platform.globalRuleFallbackFiles) {
+        for (const fallbackFile of platform.globalRuleFallbackFiles) {
+          if (ruleDir) {
+            addPrimary(path.posix.join(ruleDir, fallbackFile));
+          } else {
+            addPrimary(fallbackFile);
+          }
+        }
+      }
+    }
+
+    if (platform.globalRuleSettingsContextFile) {
+      addPrimary(platform.globalRuleSettingsContextFile);
+    }
+  }
+
+  const definition = getAgentDefinitionById(platformId);
+  if (definition?.modelConfig) {
+    for (const modelRelativePath of definition.modelConfig.relativePaths) {
+      addPrimary(modelRelativePath);
+    }
+  }
+
+  const extensionCapability = getAgentExtensionCapability(platformId);
+  if (extensionCapability?.hooksPath) {
+    if (extensionCapability.userRootRelativePath) {
+      addPrimary(
+        path.posix.join(
+          extensionCapability.userRootRelativePath,
+          extensionCapability.hooksPath,
+        ),
+      );
+    } else {
+      addPrimary(extensionCapability.hooksPath);
+    }
+  }
+
+  const extraPrimaryPaths =
+    EXTRA_BUILTIN_PLATFORM_PRIMARY_RELATIVE_PATHS[platformId];
+  if (extraPrimaryPaths) {
+    for (const extraPath of extraPrimaryPaths) {
+      addPrimary(extraPath);
+    }
+  }
+
+  const extraSecondaryPaths =
+    EXTRA_BUILTIN_PLATFORM_SECONDARY_RELATIVE_PATHS[platformId];
+  if (extraSecondaryPaths) {
+    for (const extraPath of extraSecondaryPaths) {
+      addSecondary(extraPath);
+    }
+  }
+
+  return {
+    primaryPaths,
+    secondaryPaths,
+  };
+}
+
+interface SharedRootOwnerResolution {
+  agentId: string | null;
+  ambiguous: boolean;
+}
+
+/**
+ * 当多个内置平台共用同一根目录（例如 CodeBuddy 与 WorkBuddy 共用 `$WORKBUDDY_CONFIG_DIR`）时，
+ * 按还原出的相对配置路径匹配各候选平台的声明配置集合：
+ * - 唯一命中主声明集合时归属该平台；
+ * - 主声明集合无命中且唯一命中兼容回退集合时归属该平台；
+ * - 多平台并列命中或均未命中时返回 `ambiguous: true`，由扫描器保守跳过自动迁移以避免误归导致不可恢复。
+ *
+ * @param candidateAgentIds - 共用该根目录的候选内置平台 ID 列表
+ * @param rootPath - 共用根目录绝对路径
+ * @param derivedSourcePath - 从历史备份文件名还原出的源配置绝对路径
+ * @param targetPlatform - 目标操作系统平台
+ * @param declaredPathsCache - 按平台缓存的声明相对路径映射
+ * @returns 唯一归属平台 ID 或歧义标记
+ * @throws {never} 本函数不主动抛出异常
+ */
+function resolveSharedRootArtifactOwner(
+  candidateAgentIds: readonly string[],
+  rootPath: string,
+  derivedSourcePath: string,
+  targetPlatform: NodeJS.Platform,
+  declaredPathsCache: Map<string, BuiltinPlatformDeclaredRelativePaths>,
+): SharedRootOwnerResolution {
+  const relativeFromRoot = path.relative(rootPath, derivedSourcePath);
+  const normalizedRelative = normalizeRelativeConfigPath(
+    relativeFromRoot,
+    targetPlatform,
+  );
+  if (normalizedRelative === null) {
+    return {
+      agentId: null,
+      ambiguous: true,
+    };
+  }
+
+  const osKey = toTargetOsKey(targetPlatform);
+  const primaryMatches: string[] = [];
+  const secondaryMatches: string[] = [];
+
+  for (const agentId of candidateAgentIds) {
+    let declared = declaredPathsCache.get(agentId);
+    if (!declared) {
+      declared = collectPlatformDeclaredRelativePaths(
+        agentId,
+        osKey,
+        targetPlatform,
+      );
+      declaredPathsCache.set(agentId, declared);
+    }
+    if (declared.primaryPaths.has(normalizedRelative)) {
+      primaryMatches.push(agentId);
+    } else if (declared.secondaryPaths.has(normalizedRelative)) {
+      secondaryMatches.push(agentId);
+    }
+  }
+
+  if (primaryMatches.length === 1) {
+    return {
+      agentId: primaryMatches[0],
+      ambiguous: false,
+    };
+  }
+  if (primaryMatches.length > 1) {
+    return {
+      agentId: null,
+      ambiguous: true,
+    };
+  }
+  if (secondaryMatches.length === 1) {
+    return {
+      agentId: secondaryMatches[0],
+      ambiguous: false,
+    };
+  }
+  return {
+    agentId: null,
+    ambiguous: true,
+  };
+}
+
 function comparePreviewEntries(
   left: LegacyPromptHubArtifactEntry,
   right: LegacyPromptHubArtifactEntry,
@@ -508,9 +853,31 @@ export async function previewLegacyPromptHubArtifacts(
     MAX_LEGACY_SCAN_ENTRIES,
   );
 
+  const effectiveTargetPlatform = options.targetPlatform ?? process.platform;
   const targets = buildScanTargets(options);
+  const sharedBuiltinAgentIdsByRootKey = new Map<string, string[]>();
+  for (const target of targets) {
+    if (
+      target.scopeKind !== "builtin-agent" ||
+      target.siblingFilePrefix !== undefined
+    ) {
+      continue;
+    }
+    const rootKey = normalizeTargetKey(target.rootPath);
+    const existing = sharedBuiltinAgentIdsByRootKey.get(rootKey);
+    if (!existing) {
+      sharedBuiltinAgentIdsByRootKey.set(rootKey, [target.agentId]);
+    } else if (!existing.includes(target.agentId)) {
+      existing.push(target.agentId);
+    }
+  }
+  const declaredPathsCache = new Map<
+    string,
+    BuiltinPlatformDeclaredRelativePaths
+  >();
   const entries: LegacyPromptHubArtifactEntry[] = [];
   const seenFileKeys = new Set<string>();
+  const scannedBuiltinRootKeys = new Set<string>();
   let scannedRootCount = 0;
   let scannedEntryCount = 0;
   let entryLimitReached = false;
@@ -598,6 +965,36 @@ export async function previewLegacyPromptHubArtifacts(
 
     let finalActionable = classified.actionable;
     let finalRecommendedAction = classified.recommendedAction;
+    let resolvedAgentId = target.agentId;
+
+    // 当多个内置平台共用同一根目录（如 CodeBuddy 与 WorkBuddy 共用 $WORKBUDDY_CONFIG_DIR）时，
+    // 按还原出的源配置相对路径精确匹配归属平台，无法唯一区分时保守跳过自动迁移以防误归导致不可恢复。
+    if (
+      target.scopeKind === "builtin-agent" &&
+      target.siblingFilePrefix === undefined &&
+      classified.category === "migrate-to-central" &&
+      derivedSourcePath !== null
+    ) {
+      const sharedAgentIds = sharedBuiltinAgentIdsByRootKey.get(
+        normalizeTargetKey(target.rootPath),
+      );
+      if (sharedAgentIds && sharedAgentIds.length > 1) {
+        const ownership = resolveSharedRootArtifactOwner(
+          sharedAgentIds,
+          target.rootPath,
+          derivedSourcePath,
+          effectiveTargetPlatform,
+          declaredPathsCache,
+        );
+        if (ownership.agentId !== null) {
+          resolvedAgentId = ownership.agentId;
+        } else if (ownership.ambiguous) {
+          finalActionable = false;
+          finalRecommendedAction = "skip";
+        }
+      }
+    }
+
     // 兜底不变量：任何缺少 sha256 的可迁移或可清理条目均强制降为不可勾选，防止无摘要进入执行层
     if (
       (classified.category === "migrate-to-central" ||
@@ -610,8 +1007,8 @@ export async function previewLegacyPromptHubArtifacts(
 
     seenFileKeys.add(fileKey);
     entries.push({
-      entryId: buildLegacyArtifactEntryId(target.agentId, filePath),
-      agentId: target.agentId,
+      entryId: buildLegacyArtifactEntryId(resolvedAgentId, filePath),
+      agentId: resolvedAgentId,
       scopeKind: target.scopeKind,
       filePath,
       scanRoot: target.rootPath,
@@ -708,6 +1105,13 @@ export async function previewLegacyPromptHubArtifacts(
     if (entryLimitReached) {
       break;
     }
+    const isBuiltinRootTarget =
+      target.scopeKind === "builtin-agent" &&
+      target.siblingFilePrefix === undefined;
+    const targetRootKey = normalizeTargetKey(target.rootPath);
+    if (isBuiltinRootTarget && scannedBuiltinRootKeys.has(targetRootKey)) {
+      continue;
+    }
     if (hasUnsafeEnvironmentRootSymlink(target.rootPath)) {
       skippedUnsafeCount += 1;
       continue;
@@ -719,6 +1123,9 @@ export async function previewLegacyPromptHubArtifacts(
     if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
       skippedUnsafeCount += 1;
       continue;
+    }
+    if (isBuiltinRootTarget) {
+      scannedBuiltinRootKeys.add(targetRootKey);
     }
     scannedRootCount += 1;
     await scanDirectory(target, target.rootPath, 0);

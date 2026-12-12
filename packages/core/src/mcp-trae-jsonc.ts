@@ -24,7 +24,10 @@ import { resolvePlatformEnvironmentRootDir } from "./platform-paths";
 
 export { redactTraeMcpJsoncContent };
 
-const CODEBUDDY_PLATFORM_ID = "codebuddy";
+export const CODEBUDDY_PLATFORM_ID = "codebuddy";
+export const CODEBUDDY_MCP_PRIMARY_FILE_NAME = ".mcp.json";
+export const CODEBUDDY_MCP_FALLBACK_FILE_NAME = "mcp.json";
+export const CODEBUDDY_MCP_SIDECAR_FILE_NAME = ".codebuddy.json";
 const TRAE_MCP_ROOT_KEY = "mcpServers";
 const JSONC_FORMATTING_OPTIONS: FormattingOptions = {
   tabSize: 2,
@@ -86,6 +89,58 @@ export function resolveTraeMcpConfigPath(
 }
 
 /**
+ * 按 CodeBuddy Code 官方多路径优先级返回受控用户级 MCP 候选路径有序列表：
+ * `[<codebuddyRootDir>/.mcp.json, <codebuddyRootDir>/mcp.json, <sidecarBase>/.codebuddy.json]`。
+ * 当用户显式配置了自定义根目录或有效环境变量根目录（`rootConfigured === true`）时，
+ * `sidecarBase` 固定为 `codebuddyRootDir`，绝不回落至 `homeDir/.codebuddy.json`；
+ * 否则优先取通过安全校验的环境变量根目录，未命中时再回落至 `homeDir`。
+ *
+ * @param codebuddyRootDir - CodeBuddy 根目录绝对路径
+ * @param homeDir - 用户主目录
+ * @param environment - 环境变量映射
+ * @param rootConfigured - 是否已通过覆盖项或环境变量显式配置根目录
+ * @param targetPlatform - 目标操作系统平台（默认当前运行平台）
+ * @returns 按优先级排列的 3 个受控 MCP 配置文件候选绝对路径
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function resolveCodebuddyMcpCandidatePaths(
+  codebuddyRootDir: string,
+  homeDir: string,
+  environment: NodeJS.ProcessEnv = process.env,
+  rootConfigured = false,
+  targetPlatform: NodeJS.Platform = process.platform,
+): string[] {
+  let sidecarBase = homeDir;
+  if (rootConfigured) {
+    sidecarBase = codebuddyRootDir;
+  } else {
+    const codebuddyPlatform = getPlatformById(CODEBUDDY_PLATFORM_ID);
+    if (codebuddyPlatform) {
+      const resolvedEnvRoot = resolvePlatformEnvironmentRootDir(
+        codebuddyPlatform,
+        targetPlatform,
+        environment,
+        homeDir,
+      );
+      if (resolvedEnvRoot) {
+        sidecarBase = resolvedEnvRoot;
+      }
+    }
+  }
+
+  let joinPath = path.join;
+  if (targetPlatform === "win32") {
+    joinPath = path.win32.join;
+  }
+
+  return [
+    joinPath(codebuddyRootDir, CODEBUDDY_MCP_PRIMARY_FILE_NAME),
+    joinPath(codebuddyRootDir, CODEBUDDY_MCP_FALLBACK_FILE_NAME),
+    joinPath(sidecarBase, CODEBUDDY_MCP_SIDECAR_FILE_NAME),
+  ];
+}
+
+/**
  * 按 CodeBuddy Code 官方多路径优先级（`.mcp.json` → `mcp.json` → `~/.codebuddy.json`
  * 或 `$WORKBUDDY_CONFIG_DIR/.codebuddy.json` / `$CODEBUDDY_CONFIG_DIR/.codebuddy.json`）发现现有用户级 MCP 配置文件；
  * 当用户显式配置了自定义根目录（`rootConfigured === true`）时，`.codebuddy.json` 仅在
@@ -104,28 +159,12 @@ export function discoverCodebuddyMcpConfigPath(
   environment: NodeJS.ProcessEnv = process.env,
   rootConfigured = false,
 ): string {
-  let sidecarBase = homeDir;
-  if (rootConfigured) {
-    sidecarBase = codebuddyRootDir;
-  } else {
-    const codebuddyPlatform = getPlatformById(CODEBUDDY_PLATFORM_ID);
-    if (codebuddyPlatform) {
-      const resolvedEnvRoot = resolvePlatformEnvironmentRootDir(
-        codebuddyPlatform,
-        process.platform,
-        environment,
-        homeDir,
-      );
-      if (resolvedEnvRoot) {
-        sidecarBase = resolvedEnvRoot;
-      }
-    }
-  }
-  const candidates = [
-    path.join(codebuddyRootDir, ".mcp.json"),
-    path.join(codebuddyRootDir, "mcp.json"),
-    path.join(sidecarBase, ".codebuddy.json"),
-  ];
+  const candidates = resolveCodebuddyMcpCandidatePaths(
+    codebuddyRootDir,
+    homeDir,
+    environment,
+    rootConfigured,
+  );
   for (const candidate of candidates) {
     if (fs.existsSync(candidate)) {
       return candidate;
