@@ -22,6 +22,7 @@ import {
   formatBackupBytes,
   getAgentBackupDisplayName,
   getBackupUnrestorableReason,
+  maskUserHomePath,
 } from "./agent-config-backup-utils";
 
 interface AgentConfigBackupListTabProps {
@@ -407,7 +408,7 @@ export function AgentConfigBackupListTab({
                       {encryptionBadge}
                     </div>
                     <div className="break-all font-mono text-xs text-muted-foreground">
-                      {entry.sourcePath || entry.targetFileName}
+                      {maskUserHomePath(entry.sourcePath) || entry.targetFileName}
                     </div>
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
                       <span>{new Date(entry.createdAt).toLocaleString()}</span>

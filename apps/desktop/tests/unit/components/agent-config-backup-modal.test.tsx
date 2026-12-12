@@ -8,6 +8,7 @@ import type {
 
 import { AgentConfigBackupEntry } from "../../../src/renderer/components/settings/data-settings/AgentConfigBackupEntry";
 import { AgentConfigBackupModal } from "../../../src/renderer/components/settings/data-settings/AgentConfigBackupModal";
+import { maskUserHomePath } from "../../../src/renderer/components/settings/data-settings/agent-config-backup-utils";
 import { ToastProvider } from "../../../src/renderer/components/ui/Toast";
 import * as runtimeModule from "../../../src/renderer/runtime";
 import { renderWithI18n } from "../../helpers/i18n";
@@ -24,7 +25,7 @@ function createBackupListResponse(): AgentConfigBackupListResponse {
         entryId: "bk-cursor-latest",
         fileName: "mcp.json",
         targetFileName: "mcp.json",
-        sourcePath: "~/.cursor/mcp.json",
+        sourcePath: "/Users/alice/.cursor/mcp.json",
         encrypted: true,
         sha256: "abc123",
         contentBytes: 1024,
@@ -58,7 +59,7 @@ function createBackupListResponse(): AgentConfigBackupListResponse {
         entryId: "bk-project-archive",
         fileName: "config.json",
         targetFileName: "config.json",
-        sourcePath: "project/config.json",
+        sourcePath: "C:\\Users\\alice\\workspace\\demo-repo\\config.json",
         encrypted: false,
         sha256: "ghi789",
         contentBytes: 1024,
@@ -326,6 +327,9 @@ describe("AgentConfigBackupEntry and AgentConfigBackupModal", () => {
     await waitFor(() => {
       expect(mocks.listConfigBackups).toHaveBeenCalledWith({});
     });
+    expect(
+      await screen.findByTestId("agent-config-backup-summary"),
+    ).toHaveTextContent("共 4 份备份");
   });
 
   it("renders centralized backups with new brand names, filtering, restore safety confirmation, and unrestorable reasons", async () => {
@@ -354,8 +358,12 @@ describe("AgentConfigBackupEntry and AgentConfigBackupModal", () => {
     expect(rows[0]).toHaveTextContent("Grok Build (Cursor)");
     expect(rows[0]).toHaveTextContent("最新安全点");
     expect(rows[0]).toHaveTextContent("加密");
+    expect(rows[0]).toHaveTextContent("~/.cursor/mcp.json");
+    expect(rows[0].textContent).not.toContain("/Users/alice");
     expect(rows[1]).toHaveTextContent("Devin Desktop (Windsurf)");
     expect(rows[1]).toHaveTextContent("明文");
+    expect(rows[2]).toHaveTextContent("~/workspace/demo-repo/config.json");
+    expect(rows[2].textContent).not.toContain("C:\\Users\\alice");
     expect(rows[2]).toHaveTextContent("仅归档留存，暂不支持自动写回。");
     expect(
       within(rows[2]).getByRole("button", { name: "恢复" }),
@@ -393,6 +401,9 @@ describe("AgentConfigBackupEntry and AgentConfigBackupModal", () => {
         "已恢复 mcp.json，并在恢复前自动留存了最新安全点。",
       ),
     ).toBeInTheDocument();
+    await waitFor(() => {
+      expect(mocks.listConfigBackups).toHaveBeenCalledTimes(3);
+    });
   });
 
   it("protects latest safety point behind explicit checkbox and handles AGENT_CONFIG_BACKUP_LATEST_PROTECTED", async () => {
@@ -479,6 +490,11 @@ describe("AgentConfigBackupEntry and AgentConfigBackupModal", () => {
       });
     });
     expect(await screen.findByText("已删除该备份。")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(mocks.listConfigBackups.mock.calls.length).toBeGreaterThanOrEqual(
+        3,
+      );
+    });
   });
 
   it("scans 4 legacy categories, blocks invalid HOME dir without raw error codes, sends only previewId+selectedItemIds, and pins summary above list", async () => {
@@ -560,6 +576,9 @@ describe("AgentConfigBackupEntry and AgentConfigBackupModal", () => {
     const confirmDialog = await screen.findByRole("alertdialog", {
       name: "确认执行历史残留迁移与清理",
     });
+    expect(
+      within(confirmDialog).getByTestId("agent-legacy-confirm-scope"),
+    ).toHaveTextContent("本次扫描范围：内置 Agent 目录 + 项目目录 /tmp/example-workspace/app");
     fireEvent.click(
       within(confirmDialog).getByRole("button", { name: "执行迁移与清理" }),
     );
@@ -579,6 +598,7 @@ describe("AgentConfigBackupEntry and AgentConfigBackupModal", () => {
     const summaryPanel = await screen.findByTestId(
       "agent-legacy-execution-summary",
     );
+    expect(summaryPanel).toHaveAttribute("data-outcome", "success");
     const previewList = screen.getByTestId("agent-legacy-preview-list");
     expect(
       summaryPanel.compareDocumentPosition(previewList) &
@@ -591,5 +611,340 @@ describe("AgentConfigBackupEntry and AgentConfigBackupModal", () => {
     await waitFor(() => {
       expect(mocks.listConfigBackups).toHaveBeenCalledWith({});
     });
+    expect(
+      await screen.findByTestId("agent-config-backup-summary"),
+    ).toHaveTextContent("共 4 份备份");
+  });
+
+  it("masks user HOME prefixes across macOS, Linux, and Windows paths", () => {
+    expect(maskUserHomePath("/Users/alice/.cursor/mcp.json")).toBe(
+      "~/.cursor/mcp.json",
+    );
+    expect(maskUserHomePath("/private/Users/alice/work/app/config.json")).toBe(
+      "~/work/app/config.json",
+    );
+    expect(maskUserHomePath("/Users/alice")).toBe("~");
+    expect(maskUserHomePath("/home/bob/.config/claude/settings.json")).toBe(
+      "~/.config/claude/settings.json",
+    );
+    expect(
+      maskUserHomePath("C:\\Users\\charlie\\Projects\\demo\\mcp.json"),
+    ).toBe("~/Projects/demo/mcp.json");
+    expect(maskUserHomePath("~/.cursor/mcp.json")).toBe("~/.cursor/mcp.json");
+    expect(maskUserHomePath("/tmp/sandbox/proj-a/file.json")).toBe(
+      "/tmp/sandbox/proj-a/file.json",
+    );
+    expect(maskUserHomePath(null)).toBe("");
+  });
+
+  it("clears stale legacy preview on manual edit, folder pick, and clear, and shows masked scan scope in confirm dialog", async () => {
+    const mocks = installAgentBackupApiMocks();
+    const selectFolder = vi
+      .fn()
+      .mockResolvedValue("/Users/alice/Projects/proj-c");
+    const originalElectron = window.electron;
+    window.electron = {
+      ...window.electron,
+      selectFolder,
+    };
+
+    try {
+      await renderWithI18n(
+        <ToastProvider>
+          <AgentConfigBackupModal
+            isOpen={true}
+            initialTab="legacy"
+            onClose={vi.fn()}
+          />
+        </ToastProvider>,
+        { language: "zh" },
+      );
+
+      const projectInput = screen.getByRole("textbox", {
+        name: "可选额外项目目录",
+      });
+      fireEvent.change(projectInput, {
+        target: { value: "/Users/alice/Projects/proj-a" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "扫描历史残留" }));
+      expect(
+        await screen.findByTestId("agent-legacy-preview-list"),
+      ).toBeInTheDocument();
+
+      // Confirm dialog displays masked project path for A
+      fireEvent.click(screen.getByRole("button", { name: "执行迁移与清理" }));
+      const confirmForA = await screen.findByRole("alertdialog", {
+        name: "确认执行历史残留迁移与清理",
+      });
+      const scopeA = within(confirmForA).getByTestId(
+        "agent-legacy-confirm-scope",
+      );
+      expect(scopeA).toHaveTextContent(
+        "本次扫描范围：内置 Agent 目录 + 项目目录 ~/Projects/proj-a",
+      );
+      expect(scopeA.textContent).not.toContain("/Users/alice");
+      fireEvent.click(within(confirmForA).getByRole("button", { name: "取消" }));
+
+      // 1) Manual edit to B clears old preview and blocks executing A
+      fireEvent.change(projectInput, {
+        target: { value: "/Users/alice/Projects/proj-b" },
+      });
+      expect(
+        screen.queryByTestId("agent-legacy-preview-list"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "执行迁移与清理" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.getByTestId("agent-legacy-dir-changed-notice"),
+      ).toHaveTextContent("项目目录已变更");
+      expect(mocks.executeLegacyArtifacts).not.toHaveBeenCalled();
+
+      // Rescan B, then 2) pick folder C clears preview for B
+      fireEvent.click(screen.getByRole("button", { name: "扫描历史残留" }));
+      expect(
+        await screen.findByTestId("agent-legacy-preview-list"),
+      ).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "选择目录" }));
+      await waitFor(() => {
+        expect(projectInput).toHaveValue("/Users/alice/Projects/proj-c");
+      });
+      expect(
+        screen.queryByTestId("agent-legacy-preview-list"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "执行迁移与清理" }),
+      ).not.toBeInTheDocument();
+      expect(mocks.executeLegacyArtifacts).not.toHaveBeenCalled();
+
+      // Rescan C, then 3) clear folder clears preview for C
+      fireEvent.click(screen.getByRole("button", { name: "扫描历史残留" }));
+      expect(
+        await screen.findByTestId("agent-legacy-preview-list"),
+      ).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "清空" }));
+      expect(projectInput).toHaveValue("");
+      expect(
+        screen.queryByTestId("agent-legacy-preview-list"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "执行迁移与清理" }),
+      ).not.toBeInTheDocument();
+      expect(mocks.executeLegacyArtifacts).not.toHaveBeenCalled();
+
+      // Rescan built-in only: confirm dialog shows built-in scope only
+      fireEvent.click(screen.getByRole("button", { name: "扫描历史残留" }));
+      expect(
+        await screen.findByTestId("agent-legacy-preview-list"),
+      ).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "执行迁移与清理" }));
+      const confirmBuiltin = await screen.findByRole("alertdialog", {
+        name: "确认执行历史残留迁移与清理",
+      });
+      expect(
+        within(confirmBuiltin).getByTestId("agent-legacy-confirm-scope"),
+      ).toHaveTextContent("本次扫描范围：内置 Agent 目录");
+      expect(
+        within(confirmBuiltin).getByTestId("agent-legacy-confirm-scope")
+          .textContent,
+      ).not.toContain("项目目录");
+    } finally {
+      window.electron = originalElectron;
+    }
+  });
+
+  it("scrolls modal to top, focuses failure summary without green state, masks failed paths, and blocks duplicate submission until rescan", async () => {
+    const mocks = installAgentBackupApiMocks();
+    const previewWithHomePath = createLegacyPreviewResponse();
+    previewWithHomePath.entries[0].filePath =
+      "/Users/alice/Projects/proj-a/mcp.json.prompthub-backup-1";
+    mocks.previewLegacyArtifacts
+      .mockResolvedValueOnce(previewWithHomePath)
+      .mockResolvedValueOnce({
+        ...createLegacyPreviewResponse(),
+        previewId: "preview_second_scan",
+      });
+    mocks.executeLegacyArtifacts.mockResolvedValueOnce({
+      dryRun: false,
+      executedAt: "2026-12-12T10:02:00.000Z",
+      migratedCount: 0,
+      deletedCount: 0,
+      plannedCount: 0,
+      rejectedCount: 0,
+      skippedCount: 0,
+      failedCount: 1,
+      freedBytes: 0,
+      results: [
+        {
+          entryId: "item-migrate-1",
+          filePath: "/Users/alice/Projects/proj-a/mcp.json.prompthub-backup-1",
+          agentId: "project",
+          category: "migrate-to-central",
+          status: "failed",
+          freedBytes: 0,
+          centralBackupId: null,
+          centralBackupDeduplicated: false,
+          errorCode: "LEGACY_ARTIFACT_MODIFIED",
+        },
+      ],
+    });
+
+    await renderWithI18n(
+      <ToastProvider>
+        <AgentConfigBackupModal
+          isOpen={true}
+          initialTab="legacy"
+          onClose={vi.fn()}
+        />
+      </ToastProvider>,
+      { language: "zh" },
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "扫描历史残留" }));
+    const previewList = await screen.findByTestId("agent-legacy-preview-list");
+    expect(previewList).toHaveTextContent(
+      "~/Projects/proj-a/mcp.json.prompthub-backup-1",
+    );
+    expect(previewList.textContent).not.toContain("/Users/alice");
+
+    // Simulate user scrolling modal content down to bottom before clicking Execute
+    const modalScrollContainer = previewList.closest(
+      ".overflow-y-auto",
+    )?.parentElement?.closest(".overflow-y-auto");
+    expect(modalScrollContainer).not.toBeNull();
+    if (modalScrollContainer instanceof HTMLElement) {
+      modalScrollContainer.scrollTop = 360;
+    }
+
+    fireEvent.click(screen.getByRole("button", { name: "执行迁移与清理" }));
+    const confirmDialog = await screen.findByRole("alertdialog", {
+      name: "确认执行历史残留迁移与清理",
+    });
+    fireEvent.click(
+      within(confirmDialog).getByRole("button", { name: "执行迁移与清理" }),
+    );
+
+    const summaryPanel = await screen.findByTestId(
+      "agent-legacy-execution-summary",
+    );
+    expect(summaryPanel).toHaveAttribute("data-outcome", "error");
+    expect(summaryPanel).toHaveAttribute("role", "alert");
+    expect(summaryPanel.className).not.toContain("bg-emerald-500/10");
+    expect(summaryPanel).toHaveTextContent("迁移与清理未完成（存在失败或拒绝项）");
+    expect(summaryPanel).not.toHaveTextContent("迁移与清理已完成");
+    expect(summaryPanel).toHaveTextContent(
+      "已迁入 0 项 · 已清理 0 项 · 失败 1 项 · 拒绝 0 项 · 跳过 0 项 · 释放 0 B",
+    );
+    expect(summaryPanel).toHaveTextContent(
+      "~/Projects/proj-a/mcp.json.prompthub-backup-1",
+    );
+    expect(summaryPanel.textContent).not.toContain("/Users/alice");
+    expect(
+      await screen.findByText(
+        "已迁入 0 项，清理 0 项，失败 1 项，拒绝 0 项，跳过 0 项。",
+      ),
+    ).toBeInTheDocument();
+
+    // Auto scroll-to-top and focus summary
+    if (modalScrollContainer instanceof HTMLElement) {
+      expect(modalScrollContainer.scrollTop).toBe(0);
+    }
+    expect(document.activeElement).toBe(summaryPanel);
+
+    // Checkboxes cleared & disabled, execute button disabled, snapshot locked
+    const migrateCheckbox = within(
+      screen.getByTestId("agent-legacy-group-migrate"),
+    ).getByRole("checkbox", { name: "mcp.json.prompthub-backup-1" });
+    expect(migrateCheckbox).not.toBeChecked();
+    expect(migrateCheckbox).toBeDisabled();
+    expect(
+      screen.getByTestId("agent-legacy-snapshot-executed-hint"),
+    ).toHaveTextContent("当前扫描快照已执行");
+    expect(
+      screen.getByRole("button", { name: "执行迁移与清理" }),
+    ).toBeDisabled();
+    expect(mocks.executeLegacyArtifacts).toHaveBeenCalledTimes(1);
+
+    // Clicking Rescan fetches a fresh snapshot and re-enables execution
+    fireEvent.click(
+      within(summaryPanel).getByRole("button", { name: "重新扫描" }),
+    );
+    await waitFor(() => {
+      expect(mocks.previewLegacyArtifacts).toHaveBeenCalledTimes(2);
+    });
+    expect(
+      screen.queryByTestId("agent-legacy-execution-summary"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "执行迁移与清理" }),
+    ).toBeEnabled();
+  });
+
+  it("uses warning state and separate counts on partial completion with rejected and skipped items", async () => {
+    const mocks = installAgentBackupApiMocks();
+    mocks.executeLegacyArtifacts.mockResolvedValueOnce({
+      dryRun: false,
+      executedAt: "2026-12-12T10:03:00.000Z",
+      migratedCount: 1,
+      deletedCount: 0,
+      plannedCount: 0,
+      rejectedCount: 1,
+      skippedCount: 2,
+      failedCount: 0,
+      freedBytes: 2048,
+      results: [
+        {
+          entryId: "item-cleanup-1",
+          filePath: "/home/bob/.codeium/windsurf/config.json.prompthub-tmp-1",
+          agentId: "windsurf",
+          category: "cleanup-stale-temp",
+          status: "rejected",
+          freedBytes: 0,
+          centralBackupId: null,
+          centralBackupDeduplicated: false,
+          errorCode: "LEGACY_ARTIFACT_ACTIVE_IN_PROGRESS",
+        },
+      ],
+    });
+
+    await renderWithI18n(
+      <ToastProvider>
+        <AgentConfigBackupModal
+          isOpen={true}
+          initialTab="legacy"
+          onClose={vi.fn()}
+        />
+      </ToastProvider>,
+      { language: "zh" },
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "扫描历史残留" }));
+    await screen.findByTestId("agent-legacy-preview-list");
+    fireEvent.click(screen.getByRole("button", { name: "执行迁移与清理" }));
+    const confirmDialog = await screen.findByRole("alertdialog", {
+      name: "确认执行历史残留迁移与清理",
+    });
+    fireEvent.click(
+      within(confirmDialog).getByRole("button", { name: "执行迁移与清理" }),
+    );
+
+    const summaryPanel = await screen.findByTestId(
+      "agent-legacy-execution-summary",
+    );
+    expect(summaryPanel).toHaveAttribute("data-outcome", "warning");
+    expect(summaryPanel).toHaveAttribute("role", "alert");
+    expect(summaryPanel).toHaveTextContent("迁移与清理部分完成（存在失败或拒绝项）");
+    expect(summaryPanel).toHaveTextContent(
+      "已迁入 1 项 · 已清理 0 项 · 失败 0 项 · 拒绝 1 项 · 跳过 2 项 · 释放 2.00 KB",
+    );
+    expect(summaryPanel).toHaveTextContent(
+      "~/.codeium/windsurf/config.json.prompthub-tmp-1",
+    );
+    expect(summaryPanel.textContent).not.toContain("/home/bob");
+    expect(
+      await screen.findByText(
+        "已迁入 1 项，清理 0 项，失败 0 项，拒绝 1 项，跳过 2 项。",
+      ),
+    ).toBeInTheDocument();
   });
 });

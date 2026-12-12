@@ -26,7 +26,11 @@ import {
   getAgentBackupDisplayName,
   getLegacyArtifactReasonText,
   getLegacyArtifactUiGroup,
+  getLegacyExecutionOutcome,
+  maskUserHomePath,
+  scrollScrollableAncestorsToTop,
   type LegacyArtifactUiGroup,
+  type LegacyExecutionOutcome,
 } from "./agent-config-backup-utils";
 
 interface AgentLegacyArtifactTabProps {
@@ -75,11 +79,54 @@ function getGroupMeta(
   };
 }
 
+function getExecutionSummaryVisual(
+  result: AgentLegacyArtifactExecuteResponse,
+  outcome: LegacyExecutionOutcome,
+  t: ReturnType<typeof useTranslation>["t"],
+): {
+  title: string;
+  containerClass: string;
+  textClass: string;
+  role: "status" | "alert";
+  isSuccess: boolean;
+} {
+  if (outcome === "error") {
+    return {
+      title: t("settings.agentConfigBackup.executeSummaryFailedTitle"),
+      containerClass: "border-destructive/30 bg-destructive/10",
+      textClass: "text-destructive",
+      role: "alert",
+      isSuccess: false,
+    };
+  }
+  if (outcome === "warning") {
+    let title = t("settings.agentConfigBackup.executeSummarySkippedTitle");
+    if (result.failedCount > 0 || result.rejectedCount > 0) {
+      title = t("settings.agentConfigBackup.executeSummaryPartialTitle");
+    }
+    return {
+      title,
+      containerClass: "border-amber-500/30 bg-amber-500/10",
+      textClass: "text-amber-800 dark:text-amber-200",
+      role: "alert",
+      isSuccess: false,
+    };
+  }
+  return {
+    title: t("settings.agentConfigBackup.executeSummaryTitle"),
+    containerClass: "border-emerald-500/30 bg-emerald-500/10",
+    textClass: "text-emerald-800 dark:text-emerald-200",
+    role: "status",
+    isSuccess: true,
+  };
+}
+
 /**
  * 历史 `*.prompthub-*` 残留扫描与安全迁移标签页：
  * 支持一键扫描内置 54 款 Agent 目录与可选单个项目目录，
- * 按四态清晰分组展示，执行前二次确认并仅向主进程传递 `{ previewId, selectedItemIds }`，
- * 执行结果摘要置顶显示于列表上方。
+ * 按四态清晰分组展示，执行前二次确认并展示实际扫描范围，
+ * 仅向主进程传递 `{ previewId, selectedItemIds }`，
+ * 执行完成后自动置顶聚焦结果摘要并锁定旧快照防止重复提交。
  */
 export function AgentLegacyArtifactTab({
   onMigrationSuccess,
@@ -88,6 +135,10 @@ export function AgentLegacyArtifactTab({
   const { t } = useTranslation();
   const { showToast } = useToast();
   const [projectDir, setProjectDir] = useState("");
+  const [scannedProjectDir, setScannedProjectDir] = useState<string | null>(
+    null,
+  );
+  const [dirChangedNotice, setDirChangedNotice] = useState(false);
   const [isPickingDir, setIsPickingDir] = useState(false);
   const [isScanning, setIsScanning] = useState(false);
   const [scanError, setScanError] = useState<string | null>(null);
@@ -96,12 +147,16 @@ export function AgentLegacyArtifactTab({
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [confirmExecuteOpen, setConfirmExecuteOpen] = useState(false);
   const [isExecuting, setIsExecuting] = useState(false);
+  const [snapshotExecuted, setSnapshotExecuted] = useState(false);
   const [executionResult, setExecutionResult] =
     useState<AgentLegacyArtifactExecuteResponse | null>(null);
   const [executionError, setExecutionError] = useState<string | null>(null);
 
   const scanSeqRef = useRef(0);
   const isMountedRef = useRef(true);
+  const summaryRef = useRef<HTMLDivElement | null>(null);
+  const executionErrorRef = useRef<HTMLDivElement | null>(null);
+  const previewListRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -109,6 +164,66 @@ export function AgentLegacyArtifactTab({
       isMountedRef.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (confirmExecuteOpen) {
+      return;
+    }
+    let targetElement: HTMLDivElement | null = null;
+    if (executionResult !== null && summaryRef.current) {
+      targetElement = summaryRef.current;
+    } else if (executionError !== null && executionErrorRef.current) {
+      targetElement = executionErrorRef.current;
+    }
+    if (!targetElement) {
+      return;
+    }
+    const focusAndScrollTop = () => {
+      scrollScrollableAncestorsToTop(targetElement);
+      if (previewListRef.current) {
+        previewListRef.current.scrollTop = 0;
+      }
+      targetElement.focus({ preventScroll: true });
+    };
+    focusAndScrollTop();
+    let rafId: number | null = null;
+    if (typeof requestAnimationFrame === "function") {
+      rafId = requestAnimationFrame(() => {
+        if (isMountedRef.current) {
+          focusAndScrollTop();
+        }
+      });
+    }
+    return () => {
+      if (rafId !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(rafId);
+      }
+    };
+  }, [executionResult, executionError, confirmExecuteOpen]);
+
+  const handleProjectDirChange = useCallback(
+    (nextDir: string) => {
+      setProjectDir(nextDir);
+      setScanError(null);
+      setExecutionError(null);
+      const hadPreviewOrResult =
+        preview !== null ||
+        executionResult !== null ||
+        confirmExecuteOpen ||
+        selectedIds.length > 0;
+      if (hadPreviewOrResult) {
+        scanSeqRef.current += 1;
+        setPreview(null);
+        setScannedProjectDir(null);
+        setSelectedIds([]);
+        setExecutionResult(null);
+        setConfirmExecuteOpen(false);
+        setSnapshotExecuted(false);
+        setDirChangedNotice(true);
+      }
+    },
+    [preview, executionResult, confirmExecuteOpen, selectedIds.length],
+  );
 
   const runScan = useCallback(
     async (explicitProjectDir?: string) => {
@@ -121,6 +236,8 @@ export function AgentLegacyArtifactTab({
       setIsScanning(true);
       setScanError(null);
       setExecutionError(null);
+      setDirChangedNotice(false);
+      setConfirmExecuteOpen(false);
 
       let dirCandidate = projectDir;
       if (explicitProjectDir !== undefined) {
@@ -138,7 +255,9 @@ export function AgentLegacyArtifactTab({
           return;
         }
         setPreview(response);
+        setScannedProjectDir(trimmedDir);
         setExecutionResult(null);
+        setSnapshotExecuted(false);
         const defaultSelected = response.entries
           .filter((entry) => {
             const group = getLegacyArtifactUiGroup(entry);
@@ -151,7 +270,9 @@ export function AgentLegacyArtifactTab({
           return;
         }
         setPreview(null);
+        setScannedProjectDir(null);
         setSelectedIds([]);
+        setSnapshotExecuted(false);
         setScanError(formatAgentConfigBackupError(error, t));
       } finally {
         if (isMountedRef.current && seq === scanSeqRef.current) {
@@ -164,7 +285,12 @@ export function AgentLegacyArtifactTab({
 
   const handlePickProjectDir = async () => {
     const picker = window.electron?.selectFolder;
-    if (typeof picker !== "function" || isPickingDir || isScanning || isExecuting) {
+    if (
+      typeof picker !== "function" ||
+      isPickingDir ||
+      isScanning ||
+      isExecuting
+    ) {
       return;
     }
     setIsPickingDir(true);
@@ -174,8 +300,7 @@ export function AgentLegacyArtifactTab({
         return;
       }
       if (selected) {
-        setProjectDir(selected);
-        setScanError(null);
+        handleProjectDirChange(selected);
       }
     } catch (error) {
       if (isMountedRef.current) {
@@ -234,7 +359,21 @@ export function AgentLegacyArtifactTab({
     return { migrateCount, cleanupCount, hasProjectMigrate };
   }, [groupedEntries, selectedIdSet]);
 
+  const isPreviewScopeSynced =
+    preview !== null &&
+    scannedProjectDir !== null &&
+    scannedProjectDir === projectDir.trim();
+  const canExecuteSnapshot =
+    isPreviewScopeSynced &&
+    !snapshotExecuted &&
+    selectedIds.length > 0 &&
+    !isExecuting &&
+    !isScanning;
+
   const toggleEntrySelection = (entryId: string, checked: boolean) => {
+    if (snapshotExecuted) {
+      return;
+    }
     setSelectedIds((previous) => {
       if (checked) {
         if (previous.includes(entryId)) {
@@ -247,6 +386,9 @@ export function AgentLegacyArtifactTab({
   };
 
   const handleToggleSelectAll = () => {
+    if (snapshotExecuted) {
+      return;
+    }
     if (selectedIds.length === actionableIds.length) {
       setSelectedIds([]);
     } else {
@@ -255,7 +397,13 @@ export function AgentLegacyArtifactTab({
   };
 
   const handleConfirmExecute = async () => {
-    if (!preview || isExecuting || selectedIds.length === 0) {
+    if (
+      !preview ||
+      !isPreviewScopeSynced ||
+      snapshotExecuted ||
+      isExecuting ||
+      selectedIds.length === 0
+    ) {
       return;
     }
     setIsExecuting(true);
@@ -270,16 +418,50 @@ export function AgentLegacyArtifactTab({
       }
       setConfirmExecuteOpen(false);
       setExecutionResult(response);
+      setSelectedIds([]);
+      setSnapshotExecuted(true);
       if (response.migratedCount > 0 || response.deletedCount > 0) {
         onMigrationSuccess();
       }
-      showToast(
-        t("settings.agentConfigBackup.executeToastDone", {
-          migrated: response.migratedCount,
-          deleted: response.deletedCount,
-        }),
-        "success",
-      );
+      const outcome = getLegacyExecutionOutcome(response);
+      const hasIssues = response.failedCount > 0 || response.rejectedCount > 0;
+      if (hasIssues) {
+        let toastType: "error" | "warning" = "warning";
+        if (outcome === "error") {
+          toastType = "error";
+        }
+        showToast(
+          t("settings.agentConfigBackup.executeToastWithIssues", {
+            migrated: response.migratedCount,
+            deleted: response.deletedCount,
+            failed: response.failedCount,
+            rejected: response.rejectedCount,
+            skipped: response.skippedCount,
+          }),
+          toastType,
+        );
+      } else if (response.skippedCount > 0) {
+        let toastType: "success" | "warning" = "success";
+        if (outcome === "warning") {
+          toastType = "warning";
+        }
+        showToast(
+          t("settings.agentConfigBackup.executeToastWithSkipped", {
+            migrated: response.migratedCount,
+            deleted: response.deletedCount,
+            skipped: response.skippedCount,
+          }),
+          toastType,
+        );
+      } else {
+        showToast(
+          t("settings.agentConfigBackup.executeToastDone", {
+            migrated: response.migratedCount,
+            deleted: response.deletedCount,
+          }),
+          "success",
+        );
+      }
     } catch (error) {
       if (!isMountedRef.current) {
         return;
@@ -297,19 +479,39 @@ export function AgentLegacyArtifactTab({
 
   const hasProjectDirInput = projectDir.trim().length > 0;
   const allActionableSelected =
-    actionableIds.length > 0 && selectedIds.length === actionableIds.length;
+    !snapshotExecuted &&
+    actionableIds.length > 0 &&
+    selectedIds.length === actionableIds.length;
   let selectAllLabel = t("settings.agentConfigBackup.selectAllActionable");
   if (allActionableSelected) {
     selectAllLabel = t("settings.agentConfigBackup.deselectAllActionable");
   }
 
-  let confirmMessage = (
+  let confirmScopeText = t(
+    "settings.agentConfigBackup.executeConfirmScopeBuiltin",
+  );
+  if (scannedProjectDir && scannedProjectDir.length > 0) {
+    confirmScopeText = t(
+      "settings.agentConfigBackup.executeConfirmScopeWithProject",
+      {
+        projectDir: maskUserHomePath(scannedProjectDir),
+      },
+    );
+  }
+
+  const confirmMessage = (
     <div className="space-y-2.5 text-left">
       <p className="text-sm text-foreground">
         {t("settings.agentConfigBackup.executeConfirmDesc", {
           migrateCount: selectedStats.migrateCount,
           cleanupCount: selectedStats.cleanupCount,
         })}
+      </p>
+      <p
+        data-testid="agent-legacy-confirm-scope"
+        className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs text-foreground break-all"
+      >
+        {confirmScopeText}
       </p>
       {selectedStats.hasProjectMigrate && (
         <p className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
@@ -328,8 +530,112 @@ export function AgentLegacyArtifactTab({
     );
   }, [executionResult]);
 
+  let summaryOutcome: LegacyExecutionOutcome | null = null;
+  let summaryVisual: ReturnType<typeof getExecutionSummaryVisual> | null = null;
+  if (executionResult !== null) {
+    summaryOutcome = getLegacyExecutionOutcome(executionResult);
+    summaryVisual = getExecutionSummaryVisual(
+      executionResult,
+      summaryOutcome,
+      t,
+    );
+  }
+
   return (
     <div className="space-y-4">
+      {executionError !== null && (
+        <div
+          ref={executionErrorRef}
+          tabIndex={-1}
+          role="alert"
+          data-testid="agent-legacy-execute-error"
+          className="flex items-start gap-2.5 rounded-xl border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive focus:outline-none focus:ring-2 focus:ring-destructive/30"
+        >
+          <AlertTriangleIcon
+            aria-hidden="true"
+            className="mt-0.5 h-4 w-4 shrink-0"
+          />
+          <span>{executionError}</span>
+        </div>
+      )}
+
+      {executionResult !== null &&
+        summaryOutcome !== null &&
+        summaryVisual !== null && (
+          <div
+            ref={summaryRef}
+            tabIndex={-1}
+            role={summaryVisual.role}
+            data-testid="agent-legacy-execution-summary"
+            data-outcome={summaryOutcome}
+            className={`rounded-xl border p-3.5 space-y-2.5 focus:outline-none focus:ring-2 focus:ring-primary/30 ${summaryVisual.containerClass}`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div
+                className={`flex items-start gap-2 text-xs ${summaryVisual.textClass}`}
+              >
+                {summaryVisual.isSuccess && (
+                  <CheckCircleIcon
+                    aria-hidden="true"
+                    className="mt-0.5 h-4 w-4 shrink-0"
+                  />
+                )}
+                {!summaryVisual.isSuccess && (
+                  <AlertTriangleIcon
+                    aria-hidden="true"
+                    className="mt-0.5 h-4 w-4 shrink-0"
+                  />
+                )}
+                <div className="space-y-1">
+                  <p className="font-semibold">{summaryVisual.title}</p>
+                  <p>
+                    {t("settings.agentConfigBackup.executeSummaryStats", {
+                      migrated: executionResult.migratedCount,
+                      deleted: executionResult.deletedCount,
+                      failed: executionResult.failedCount,
+                      rejected: executionResult.rejectedCount,
+                      skipped: executionResult.skippedCount,
+                      freed: formatBackupBytes(executionResult.freedBytes),
+                    })}
+                  </p>
+                </div>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <button
+                  type="button"
+                  disabled={isScanning || isExecuting}
+                  onClick={() => void runScan()}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-60"
+                >
+                  <RefreshCwIcon aria-hidden="true" className="h-3.5 w-3.5" />
+                  {t("settings.agentConfigBackup.rescanAction")}
+                </button>
+                <button
+                  type="button"
+                  onClick={onSwitchToBackups}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-medium text-white transition-colors hover:bg-primary/90"
+                >
+                  <ArchiveIcon aria-hidden="true" className="h-3.5 w-3.5" />
+                  {t("settings.agentConfigBackup.viewCentralBackups")}
+                </button>
+              </div>
+            </div>
+
+            {failedOrRejectedResults.length > 0 && (
+              <div className="max-h-28 space-y-1 overflow-y-auto rounded-lg border border-border bg-background/80 p-2.5 text-xs text-muted-foreground">
+                {failedOrRejectedResults.map((item) => (
+                  <div key={item.entryId} className="break-all">
+                    <span className="font-mono text-foreground">
+                      {maskUserHomePath(item.filePath) || item.entryId}
+                    </span>
+                    <span>: {formatLegacyItemErrorCode(item.errorCode, t)}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
       <div className="rounded-xl border border-border bg-card/70 p-3.5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <p className="min-w-0 flex-1 text-xs leading-5 text-muted-foreground">
@@ -342,9 +648,14 @@ export function AgentLegacyArtifactTab({
             className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-primary px-3.5 text-xs font-medium text-white transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-60"
           >
             {isScanning && (
-              <Loader2Icon aria-hidden="true" className="h-3.5 w-3.5 animate-spin" />
+              <Loader2Icon
+                aria-hidden="true"
+                className="h-3.5 w-3.5 animate-spin"
+              />
             )}
-            {!isScanning && <SearchIcon aria-hidden="true" className="h-3.5 w-3.5" />}
+            {!isScanning && (
+              <SearchIcon aria-hidden="true" className="h-3.5 w-3.5" />
+            )}
             {t("settings.agentConfigBackup.scanLegacyAction")}
           </button>
         </div>
@@ -353,12 +664,11 @@ export function AgentLegacyArtifactTab({
           <div className="flex flex-wrap items-center gap-2">
             <input
               type="text"
-              aria-label={t("settings.agentConfigBackup.optionalProjectDirLabel")}
+              aria-label={t(
+                "settings.agentConfigBackup.optionalProjectDirLabel",
+              )}
               value={projectDir}
-              onChange={(event) => {
-                setProjectDir(event.target.value);
-                setScanError(null);
-              }}
+              onChange={(event) => handleProjectDirChange(event.target.value)}
               disabled={isScanning || isExecuting}
               placeholder={t(
                 "settings.agentConfigBackup.optionalProjectDirPlaceholder",
@@ -378,10 +688,7 @@ export function AgentLegacyArtifactTab({
               <button
                 type="button"
                 disabled={isScanning || isExecuting}
-                onClick={() => {
-                  setProjectDir("");
-                  setScanError(null);
-                }}
+                onClick={() => handleProjectDirChange("")}
                 aria-label={t("common.clear")}
                 title={t("common.clear")}
                 className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border bg-muted text-muted-foreground transition-colors hover:bg-muted/80 hover:text-foreground disabled:opacity-60"
@@ -399,6 +706,16 @@ export function AgentLegacyArtifactTab({
               {t("settings.agentConfigBackup.projectArchiveNotice")}
             </p>
           )}
+
+          {dirChangedNotice && (
+            <p
+              role="status"
+              data-testid="agent-legacy-dir-changed-notice"
+              className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
+            >
+              {t("settings.agentConfigBackup.projectDirChangedNotice")}
+            </p>
+          )}
         </div>
       </div>
 
@@ -413,84 +730,6 @@ export function AgentLegacyArtifactTab({
             className="mt-0.5 h-4 w-4 shrink-0"
           />
           <span>{scanError}</span>
-        </div>
-      )}
-
-      {executionError !== null && (
-        <div
-          role="alert"
-          data-testid="agent-legacy-execute-error"
-          className="flex items-start gap-2.5 rounded-xl border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive"
-        >
-          <AlertTriangleIcon
-            aria-hidden="true"
-            className="mt-0.5 h-4 w-4 shrink-0"
-          />
-          <span>{executionError}</span>
-        </div>
-      )}
-
-      {executionResult !== null && (
-        <div
-          data-testid="agent-legacy-execution-summary"
-          className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3.5 space-y-2.5"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-start gap-2 text-xs text-emerald-800 dark:text-emerald-200">
-              <CheckCircleIcon
-                aria-hidden="true"
-                className="mt-0.5 h-4 w-4 shrink-0"
-              />
-              <div className="space-y-1">
-                <p className="font-semibold">
-                  {t("settings.agentConfigBackup.executeSummaryTitle")}
-                </p>
-                <p>
-                  {t("settings.agentConfigBackup.executeSummaryStats", {
-                    migrated: executionResult.migratedCount,
-                    deleted: executionResult.deletedCount,
-                    freed: formatBackupBytes(executionResult.freedBytes),
-                    skipped:
-                      executionResult.skippedCount +
-                      executionResult.rejectedCount +
-                      executionResult.failedCount,
-                  })}
-                </p>
-              </div>
-            </div>
-            <div className="flex shrink-0 items-center gap-2">
-              <button
-                type="button"
-                disabled={isScanning || isExecuting}
-                onClick={() => void runScan()}
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-60"
-              >
-                <RefreshCwIcon aria-hidden="true" className="h-3.5 w-3.5" />
-                {t("settings.agentConfigBackup.rescanAction")}
-              </button>
-              <button
-                type="button"
-                onClick={onSwitchToBackups}
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-medium text-white transition-colors hover:bg-primary/90"
-              >
-                <ArchiveIcon aria-hidden="true" className="h-3.5 w-3.5" />
-                {t("settings.agentConfigBackup.viewCentralBackups")}
-              </button>
-            </div>
-          </div>
-
-          {failedOrRejectedResults.length > 0 && (
-            <div className="max-h-28 space-y-1 overflow-y-auto rounded-lg border border-border bg-background/80 p-2.5 text-xs text-muted-foreground">
-              {failedOrRejectedResults.map((item) => (
-                <div key={item.entryId} className="break-all">
-                  <span className="font-mono text-foreground">
-                    {item.filePath || item.entryId}
-                  </span>
-                  <span>: {formatLegacyItemErrorCode(item.errorCode, t)}</span>
-                </div>
-              ))}
-            </div>
-          )}
         </div>
       )}
 
@@ -521,9 +760,9 @@ export function AgentLegacyArtifactTab({
             {actionableIds.length > 0 && (
               <button
                 type="button"
-                disabled={isExecuting}
+                disabled={isExecuting || snapshotExecuted}
                 onClick={handleToggleSelectAll}
-                className="text-xs font-medium text-primary hover:underline disabled:opacity-50"
+                className="text-xs font-medium text-primary hover:underline disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {selectAllLabel}
               </button>
@@ -547,6 +786,7 @@ export function AgentLegacyArtifactTab({
 
           {preview.entries.length > 0 && (
             <div
+              ref={previewListRef}
               data-testid="agent-legacy-preview-list"
               className="max-h-80 space-y-3 overflow-y-auto pr-1"
             >
@@ -588,7 +828,11 @@ export function AgentLegacyArtifactTab({
                             <div className="pt-0.5 shrink-0">
                               <Checkbox
                                 checked={isChecked}
-                                disabled={!meta.interactive || isExecuting}
+                                disabled={
+                                  !meta.interactive ||
+                                  isExecuting ||
+                                  snapshotExecuted
+                                }
                                 onChange={(checked) =>
                                   toggleEntrySelection(entry.entryId, checked)
                                 }
@@ -606,7 +850,7 @@ export function AgentLegacyArtifactTab({
                                 </div>
                               </div>
                               <div className="break-all font-mono text-[11px] text-muted-foreground">
-                                {entry.filePath}
+                                {maskUserHomePath(entry.filePath)}
                               </div>
                               <div className="text-[11px] text-muted-foreground">
                                 {reasonText}
@@ -624,27 +868,54 @@ export function AgentLegacyArtifactTab({
 
           {actionableIds.length > 0 && (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-muted/40 px-3.5 py-2.5">
-              <span className="text-xs text-muted-foreground">
-                {t("settings.agentConfigBackup.selectedSummary", {
-                  total: selectedIds.length,
-                  migrateCount: selectedStats.migrateCount,
-                  cleanupCount: selectedStats.cleanupCount,
-                })}
-              </span>
-              <button
-                type="button"
-                disabled={selectedIds.length === 0 || isExecuting || isScanning}
-                onClick={() => setConfirmExecuteOpen(true)}
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3.5 text-xs font-medium text-white transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {isExecuting && (
-                  <Loader2Icon
-                    aria-hidden="true"
-                    className="h-3.5 w-3.5 animate-spin"
-                  />
+              {snapshotExecuted && (
+                <span
+                  data-testid="agent-legacy-snapshot-executed-hint"
+                  className="text-xs text-muted-foreground"
+                >
+                  {t("settings.agentConfigBackup.snapshotExecutedHint")}
+                </span>
+              )}
+              {!snapshotExecuted && (
+                <span className="text-xs text-muted-foreground">
+                  {t("settings.agentConfigBackup.selectedSummary", {
+                    total: selectedIds.length,
+                    migrateCount: selectedStats.migrateCount,
+                    cleanupCount: selectedStats.cleanupCount,
+                  })}
+                </span>
+              )}
+              <div className="flex shrink-0 items-center gap-2">
+                {snapshotExecuted && (
+                  <button
+                    type="button"
+                    disabled={isScanning || isExecuting}
+                    onClick={() => void runScan()}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-60"
+                  >
+                    <RefreshCwIcon aria-hidden="true" className="h-3.5 w-3.5" />
+                    {t("settings.agentConfigBackup.rescanAction")}
+                  </button>
                 )}
-                {t("settings.agentConfigBackup.executeAction")}
-              </button>
+                <button
+                  type="button"
+                  disabled={!canExecuteSnapshot}
+                  onClick={() => {
+                    if (canExecuteSnapshot) {
+                      setConfirmExecuteOpen(true);
+                    }
+                  }}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3.5 text-xs font-medium text-white transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {isExecuting && (
+                    <Loader2Icon
+                      aria-hidden="true"
+                      className="h-3.5 w-3.5 animate-spin"
+                    />
+                  )}
+                  {t("settings.agentConfigBackup.executeAction")}
+                </button>
+              </div>
             </div>
           )}
         </div>

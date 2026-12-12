@@ -1,6 +1,7 @@
 import { getPlatformById } from "@prompthub/shared/constants/platforms";
 import type {
   AgentConfigBackupPublicEntry,
+  AgentLegacyArtifactExecuteResponse,
   AgentLegacyArtifactPublicEntry,
 } from "@prompthub/shared/types";
 import type { TFunction } from "i18next";
@@ -11,6 +12,13 @@ export type LegacyArtifactUiGroup =
   | "cleanup"
   | "protected"
   | "readonly";
+
+export type LegacyExecutionOutcome = "success" | "warning" | "error";
+
+const MACOS_HOME_PREFIX_PATTERN = /^(\/private)?\/Users\/[^/]+(\/.*)?$/u;
+const LINUX_HOME_PREFIX_PATTERN = /^\/home\/[^/]+(\/.*)?$/u;
+const WINDOWS_HOME_PREFIX_PATTERN =
+  /^[A-Za-z]:[/\\]Users[/\\][^/\\]+([/\\].*)?$/iu;
 
 const ERROR_CODE_PATTERN =
   /(AGENT_CONFIG_BACKUP_[A-Z0-9_]+|LEGACY_ARTIFACT_[A-Z0-9_]+)/u;
@@ -245,4 +253,103 @@ export function formatBackupBytes(bytes: number): string {
     digits = 1;
   }
   return `${value.toFixed(digits)} ${units[unitIndex]}`;
+}
+
+/**
+ * 脱敏本机用户 HOME 前缀（兼容 macOS、Linux 与 Windows 用户主目录绝对路径），
+ * 统一格式化为 `~/`，同时保留可辨识的相对层级、项目目录名与文件名。
+ */
+export function maskUserHomePath(rawPath: string | null | undefined): string {
+  if (!rawPath) {
+    return "";
+  }
+  const trimmed = rawPath.trim();
+  if (trimmed.length === 0) {
+    return "";
+  }
+  const macMatch = trimmed.match(MACOS_HOME_PREFIX_PATTERN);
+  if (macMatch) {
+    const rest = macMatch[2];
+    if (rest) {
+      return `~${rest}`;
+    }
+    return "~";
+  }
+  const linuxMatch = trimmed.match(LINUX_HOME_PREFIX_PATTERN);
+  if (linuxMatch) {
+    const rest = linuxMatch[1];
+    if (rest) {
+      return `~${rest}`;
+    }
+    return "~";
+  }
+  const windowsMatch = trimmed.match(WINDOWS_HOME_PREFIX_PATTERN);
+  if (windowsMatch) {
+    const rest = windowsMatch[1];
+    if (rest) {
+      return `~${rest.replace(/\\/gu, "/")}`;
+    }
+    return "~";
+  }
+  return trimmed;
+}
+
+/**
+ * 依据迁移/清理结果计数判定摘要视觉状态，确保存在失败或拒绝项时
+ * 绝不展示绿色「已完成」。
+ */
+export function getLegacyExecutionOutcome(
+  result: AgentLegacyArtifactExecuteResponse,
+): LegacyExecutionOutcome {
+  const hasFailures = result.failedCount > 0 || result.rejectedCount > 0;
+  const hasSuccesses = result.migratedCount > 0 || result.deletedCount > 0;
+  if (hasFailures) {
+    if (!hasSuccesses) {
+      return "error";
+    }
+    return "warning";
+  }
+  if (result.skippedCount > 0 && !hasSuccesses) {
+    return "warning";
+  }
+  return "success";
+}
+
+/**
+ * 将目标元素向上查找的弹窗滚动容器全部复位至顶部（`scrollTop = 0`），
+ * 兼容真实浏览器计算样式与测试环境中的 `overflow-y-auto` 容器。
+ */
+export function scrollScrollableAncestorsToTop(
+  element: HTMLElement | null,
+): void {
+  let current: HTMLElement | null = null;
+  if (element) {
+    current = element.parentElement;
+  }
+  while (
+    current &&
+    current !== document.body &&
+    current !== document.documentElement
+  ) {
+    let isScrollable =
+      current.scrollTop > 0 || current.classList.contains("overflow-y-auto");
+    if (
+      !isScrollable &&
+      typeof window !== "undefined" &&
+      typeof window.getComputedStyle === "function"
+    ) {
+      const overflowY = window.getComputedStyle(current).overflowY;
+      if (
+        overflowY === "auto" ||
+        overflowY === "scroll" ||
+        overflowY === "overlay"
+      ) {
+        isScrollable = true;
+      }
+    }
+    if (isScrollable) {
+      current.scrollTop = 0;
+    }
+    current = current.parentElement;
+  }
 }
