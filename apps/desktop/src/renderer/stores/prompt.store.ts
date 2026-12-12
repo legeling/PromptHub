@@ -83,6 +83,7 @@ function isListViewMode(value: unknown): value is ListViewMode {
 
 const PROMPT_DETAIL_CACHE_LIMIT = 100;
 const PROMPT_DETAIL_REQUEST_LIMIT = 100;
+const DEFAULT_USAGE_COUNT = 0;
 
 interface PromptDetailRequest {
   generation: number;
@@ -1010,37 +1011,56 @@ export const usePromptStore = create<PromptState>()(
       setKanbanColumns: (columns) => set({ kanbanColumns: columns }),
 
       incrementUsageCount: async (id) => {
-        const prompt = get().prompts.find((p) => p.id === id);
+        const prompt = get().prompts.find((item) => item.id === id);
         if (!prompt) {
           return;
         }
 
-        invalidatePromptReads([id]);
-        set((state) => ({
-          promptDetailCache: removeCachedDetails(state.promptDetailCache, [
-            id,
-          ]),
-        }));
-
-        // 走专用 incrementUsage 通道仅递增 usage_count，绝不触碰 updated_at 导致排序乱跳
+        // 走专用 incrementUsage 通道仅递增 usage_count，绝不触碰 updated_at 导致排序乱跳；
+        // 返回后仅单调合并 usageCount，避免逆序响应倒退或迟到响应覆盖并发编辑的新正文。
         const updated = await db.incrementPromptUsage(id);
-        invalidatePromptReads([id]);
-        set((state) => ({
-          prompts: state.prompts.map((item) => {
-            if (item.id === id) {
-              return {
-                ...item,
-                ...promptToSummary(updated),
-              };
+        const reportedUsageCount = updated.usageCount ?? DEFAULT_USAGE_COUNT;
+
+        set((state) => {
+          const nextPrompts = state.prompts.map((item) => {
+            if (item.id !== id) {
+              return item;
             }
-            return item;
-          }),
-          promptDetailCache: cacheDetail(
-            state.promptDetailCache,
-            id,
-            updated,
-          ),
-        }));
+
+            const currentUsageCount = item.usageCount ?? DEFAULT_USAGE_COUNT;
+            const mergedUsageCount = Math.max(
+              currentUsageCount,
+              reportedUsageCount,
+            );
+
+            return {
+              ...item,
+              usageCount: mergedUsageCount,
+            };
+          });
+
+          const cachedDetail = state.promptDetailCache[id];
+          if (!cachedDetail) {
+            return {
+              prompts: nextPrompts,
+            };
+          }
+
+          const cachedUsageCount =
+            cachedDetail.usageCount ?? DEFAULT_USAGE_COUNT;
+          const mergedCachedUsageCount = Math.max(
+            cachedUsageCount,
+            reportedUsageCount,
+          );
+
+          return {
+            prompts: nextPrompts,
+            promptDetailCache: cacheDetail(state.promptDetailCache, id, {
+              ...cachedDetail,
+              usageCount: mergedCachedUsageCount,
+            }),
+          };
+        });
       },
     }),
     {

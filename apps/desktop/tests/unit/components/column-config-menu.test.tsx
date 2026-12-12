@@ -144,4 +144,37 @@ describe("ColumnConfigMenu", () => {
     // The menu should now be closed; configurable column entries gone.
     expect(screen.queryByText("Title")).not.toBeInTheDocument();
   });
+
+  it("uses getColumnLabel for display text while keeping the original column id on toggle", async () => {
+    const onToggleVisibility = vi.fn();
+    const columnsWithDate: ColumnConfig[] = [
+      ...makeColumns(),
+      {
+        id: "updatedAt",
+        label: "prompt.updatedAt",
+        visible: false,
+      } as ColumnConfig,
+    ];
+
+    await renderWithI18n(
+      <ColumnConfigMenu
+        columns={columnsWithDate}
+        getColumnLabel={(column) => {
+          if (column.id === "updatedAt") {
+            return "Created";
+          }
+
+          return column.label;
+        }}
+        onToggleVisibility={onToggleVisibility}
+        onReset={vi.fn()}
+      />,
+      { language: "en" },
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Column Settings" }));
+    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "Created" }));
+
+    expect(onToggleVisibility).toHaveBeenCalledWith("updatedAt");
+  });
 });

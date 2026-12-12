@@ -595,4 +595,65 @@ describe("PromptTableView", () => {
       new Date(datedPrompt.createdAt).toLocaleDateString(),
     );
   });
+
+  it("syncs the column settings date menu label with createdAt / updatedAt sort while preserving storage column id", async () => {
+    const datedPrompt: Prompt = {
+      ...prompt,
+      id: "table-menu-dated-1",
+      createdAt: "2026-01-15T12:00:00.000Z",
+      updatedAt: "2026-06-25T12:00:00.000Z",
+    };
+
+    usePromptStore.setState({
+      sortBy: "createdAt",
+      sortOrder: "desc",
+    });
+
+    await renderTableView({
+      prompts: [datedPrompt],
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Column Settings" }));
+    expect(
+      screen.getByRole("menuitemcheckbox", { name: "Created" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("menuitemcheckbox", { name: "Updated" }),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "Created" }));
+    expect(
+      screen.getByRole("columnheader", { name: "Created" }),
+    ).toBeInTheDocument();
+
+    const savedRaw = localStorage.getItem("prompthub-table-config");
+    expect(savedRaw).not.toBeNull();
+    const savedConfig = JSON.parse(savedRaw!) as {
+      columns: Array<{ id: string; visible: boolean }>;
+    };
+    const savedDateColumn = savedConfig.columns.find(
+      (column) => column.id === "updatedAt",
+    );
+    expect(savedDateColumn).toMatchObject({
+      id: "updatedAt",
+      visible: true,
+    });
+
+    act(() => {
+      usePromptStore.setState({
+        sortBy: "updatedAt",
+        sortOrder: "desc",
+      });
+    });
+
+    expect(
+      screen.getByRole("menuitemcheckbox", { name: "Updated" }),
+    ).toHaveAttribute("aria-checked", "true");
+    expect(
+      screen.queryByRole("menuitemcheckbox", { name: "Created" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("columnheader", { name: "Updated" }),
+    ).toBeInTheDocument();
+  });
 });

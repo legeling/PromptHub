@@ -6,12 +6,14 @@ import type { ColumnConfig } from '../../hooks/useTableConfig';
 
 interface ColumnConfigMenuProps {
   columns: ColumnConfig[];
+  getColumnLabel?: (column: ColumnConfig) => string;
   onToggleVisibility: (columnId: string) => void;
   onReset: () => void;
 }
 
 export function ColumnConfigMenu({
   columns,
+  getColumnLabel,
   onToggleVisibility,
   onReset,
 }: ColumnConfigMenuProps) {
@@ -98,29 +100,43 @@ export function ColumnConfigMenu({
           </div>
 
           <div className="max-h-72 overflow-y-auto">
-            {configurableColumns.map((column) => (
-              <button
-                key={column.id}
-                type="button"
-                role="menuitemcheckbox"
-                aria-checked={column.visible}
-                onClick={() => onToggleVisibility(column.id)}
-                className="w-full flex items-center gap-3 px-3 py-2 text-left hover:bg-accent transition-colors group"
-              >
-                <div className="shrink-0">
-                  {column.visible ? (
-                    <EyeIcon aria-hidden="true" className="w-4 h-4 text-primary" />
-                  ) : (
-                    <EyeOffIcon aria-hidden="true" className="w-4 h-4 text-muted-foreground" />
-                  )}
-                </div>
-                <div className="flex-1 min-w-0">
-                  <div className={`text-sm font-medium ${column.visible ? 'text-foreground' : 'text-muted-foreground'}`}>
-                    {t(column.label) || column.label}
+            {configurableColumns.map((column) => {
+              let columnLabel = t(column.label) || column.label;
+              if (getColumnLabel) {
+                columnLabel = getColumnLabel(column);
+              }
+
+              let visibilityIcon = (
+                <EyeOffIcon aria-hidden="true" className="w-4 h-4 text-muted-foreground" />
+              );
+              let labelToneClass = 'text-muted-foreground';
+              if (column.visible) {
+                visibilityIcon = (
+                  <EyeIcon aria-hidden="true" className="w-4 h-4 text-primary" />
+                );
+                labelToneClass = 'text-foreground';
+              }
+
+              return (
+                <button
+                  key={column.id}
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={column.visible}
+                  onClick={() => onToggleVisibility(column.id)}
+                  className="w-full flex items-center gap-3 px-3 py-2 text-left hover:bg-accent transition-colors group"
+                >
+                  <div className="shrink-0">
+                    {visibilityIcon}
                   </div>
-                </div>
-              </button>
-            ))}
+                  <div className="flex-1 min-w-0">
+                    <div className={`text-sm font-medium ${labelToneClass}`}>
+                      {columnLabel}
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
           </div>
 
           <div className="border-t border-border mt-1 pt-1">

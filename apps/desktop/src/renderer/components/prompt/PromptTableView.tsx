@@ -19,6 +19,9 @@ import {
   type PromptDropPosition,
 } from './prompt-drag-utils';
 
+const TABLE_DATE_COLUMN_ID = 'updatedAt';
+const TABLE_CREATED_AT_LABEL_KEY = 'prompt.createdAt';
+
 function escapeRegExp(str: string) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -143,6 +146,16 @@ export function PromptTableView({
   const { t, i18n } = useTranslation();
   const sortBy = usePromptStore((state) => state.sortBy);
   const isCreatedSort = sortBy === 'createdAt';
+  const getColumnLabel = useCallback(
+    (column: ColumnConfig): string => {
+      if (column.id === TABLE_DATE_COLUMN_ID && isCreatedSort) {
+        return t(TABLE_CREATED_AT_LABEL_KEY);
+      }
+
+      return t(column.label) || column.label;
+    },
+    [isCreatedSort, t],
+  );
   const highlightClassName = 'bg-primary/15 text-primary rounded px-0.5';
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -461,7 +474,12 @@ export function PromptTableView({
           />
         )}
         <div className="ml-auto shrink-0">
-          <ColumnConfigMenu columns={columns} onToggleVisibility={toggleColumnVisibility} onReset={resetToDefaults} />
+          <ColumnConfigMenu
+            columns={columns}
+            getColumnLabel={getColumnLabel}
+            onToggleVisibility={toggleColumnVisibility}
+            onReset={resetToDefaults}
+          />
         </div>
       </div>
 
@@ -504,10 +522,7 @@ export function PromptTableView({
                   // Regular columns with resizable headers
                   // 常规列，支持拖拽调整宽度
                   const isCenter = column.id === 'variables' || column.id === 'usageCount';
-                  let headerLabel = t(column.label);
-                  if (column.id === 'updatedAt' && isCreatedSort) {
-                    headerLabel = t('prompt.createdAt');
-                  }
+                  const headerLabel = getColumnLabel(column);
                   return (
                     <ResizableHeader
                       key={column.id}
