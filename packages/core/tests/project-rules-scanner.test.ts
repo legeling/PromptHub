@@ -3,9 +3,15 @@ import os from "node:os";
 import path from "node:path";
 
 import { closeDatabase, initDatabase } from "@prompthub/db";
+import type { RuleFileId, RuleRecord } from "@prompthub/shared/types";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { RuleDB } from "../src/database";
+import {
+  areSameRuleFile,
+  classifyScannedProjectCandidates,
+  prepareScannedProjectImportItems,
+} from "../src/project-rules-scanner";
 import {
   configureRuntimePaths,
   getRulesDir,
@@ -691,5 +697,270 @@ describe("project-level whitelist rules scanner and batch import (RULES-197)", (
         },
       ]);
     }
+  });
+
+  it("keeps distinct physical identities separate on case-variant paths while deduplicating shared physical aliases and falling back when missing", () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "ph-proj-identity-"));
+    tempRoots.push(tempDir);
+    const projectRoot = path.join(tempDir, "identity-repo");
+    fs.mkdirSync(projectRoot, { recursive: true });
+
+    const teamUpperPath = writeProjectFile(
+      projectRoot,
+      ".cursor/rules/Team.mdc",
+      "# Alpha\n",
+    );
+    const teamLowerCandidatePath = path.join(
+      projectRoot,
+      ".cursor",
+      "rules",
+      "team.mdc",
+    );
+    if (!fs.existsSync(teamLowerCandidatePath)) {
+      writeProjectFile(projectRoot, ".cursor/rules/team.mdc", "# Beta\n");
+    }
+    const hardlinkPath = path.join(
+      projectRoot,
+      ".cursor",
+      "rules",
+      "team-link.mdc",
+    );
+    fs.linkSync(teamUpperPath, hardlinkPath);
+
+    const realRoot = fs.realpathSync(projectRoot);
+    const resolvedUpperPath = path.join(
+      realRoot,
+      ".cursor",
+      "rules",
+      "Team.mdc",
+    );
+    const resolvedLowerPath = path.join(
+      realRoot,
+      ".cursor",
+      "rules",
+      "team.mdc",
+    );
+    const resolvedLinkPath = path.join(
+      realRoot,
+      ".cursor",
+      "rules",
+      "team-link.mdc",
+    );
+    const resolvedGlobalUpperPath = path.join(
+      realRoot,
+      ".cursor",
+      "rules",
+      "Prompthub.mdc",
+    );
+    const resolvedGlobalLowerPath = path.join(
+      realRoot,
+      ".cursor",
+      "rules",
+      "prompthub.mdc",
+    );
+
+    // 真实硬链接在所有卷类型上共享物理身份，均应识别为同一文件
+    expect(areSameRuleFile(resolvedUpperPath, resolvedLinkPath)).toBe(true);
+
+    // 模拟区分大小写卷：Team.mdc (ino 21) 与 team.mdc (ino 22) 不同 inode，team-link.mdc 共享 ino 21
+    const simulatedIdentities = new Map<string, string>([
+      [resolvedUpperPath, "99:21"],
+      [resolvedLowerPath, "99:22"],
+      [resolvedLinkPath, "99:21"],
+      [resolvedGlobalLowerPath, "99:30"],
+      [resolvedGlobalUpperPath, "99:31"],
+    ]);
+    const resolveSimulatedIdentity = (targetPath: string): string | null => {
+      return simulatedIdentities.get(targetPath) ?? null;
+    };
+
+    expect(
+      areSameRuleFile(
+        resolvedUpperPath,
+        resolvedLowerPath,
+        resolveSimulatedIdentity,
+      ),
+    ).toBe(false);
+    expect(
+      areSameRuleFile(
+        resolvedUpperPath,
+        resolvedLinkPath,
+        resolveSimulatedIdentity,
+      ),
+    ).toBe(true);
+
+    // 任一侧文件不存在/物理身份不可读时，回退至 pathsEqual 路径比对
+    const missingSamePath = path.join(
+      realRoot,
+      ".cursor",
+      "rules",
+      "missing.mdc",
+    );
+    expect(
+      areSameRuleFile(
+        missingSamePath,
+        missingSamePath,
+        resolveSimulatedIdentity,
+      ),
+    ).toBe(true);
+    expect(
+      areSameRuleFile(
+        missingSamePath,
+        resolvedUpperPath,
+        resolveSimulatedIdentity,
+      ),
+    ).toBe(false);
+
+    // 1. 批内去重：同批次中 Team.mdc (21) 与 team.mdc (22) 均保留导入，仅硬链接别名 team-link.mdc (21) 被跳过
+    const preparedBatch = prepareScannedProjectImportItems(
+      {
+        rootPath: realRoot,
+        projectName: "Case Sensitive Repo",
+        relativePaths: [
+          ".cursor/rules/Team.mdc",
+          ".cursor/rules/team.mdc",
+          ".cursor/rules/team-link.mdc",
+        ],
+      },
+      [],
+      [{ id: "cursor-global", targetPath: resolvedGlobalLowerPath }],
+      resolveSimulatedIdentity,
+    );
+    expect(preparedBatch.itemsToImport.map((item) => item.relativePath)).toEqual(
+      [".cursor/rules/Team.mdc", ".cursor/rules/team.mdc"],
+    );
+    expect(preparedBatch.skipped).toEqual([
+      {
+        relativePath: ".cursor/rules/team-link.mdc",
+        reason: "already-managed",
+      },
+    ]);
+
+    // 2. 既有项目记录匹配与重扫分类：仅入库 Team.mdc 时，重扫与补导均将 team.mdc 识别为独立 new 文件
+    const makeProjectRecord = (
+      id: RuleFileId,
+      targetPath: string,
+    ): RuleRecord => ({
+      id,
+      scope: "project",
+      platformId: "cursor",
+      platformName: "Case Sensitive Repo / Cursor",
+      platformIcon: "cursor",
+      platformDescription: `Project rules from ${realRoot}`,
+      canonicalFileName: path.relative(realRoot, targetPath).split(path.sep).join("/"),
+      description: "Project rule",
+      managedPath: path.join(tempDir, "managed", `${id}.mdc`),
+      targetPath,
+      projectRootPath: realRoot,
+      syncStatus: "synced",
+      currentVersion: 1,
+      contentHash: "test-hash",
+      createdAt: "2026-12-12T00:00:00.000Z",
+      updatedAt: "2026-12-12T00:00:00.000Z",
+    });
+
+    const upperRecord = makeProjectRecord("project:upper-id", resolvedUpperPath);
+    const lowerRecord = makeProjectRecord("project:lower-id", resolvedLowerPath);
+
+    const matchedCandidates = [
+      {
+        relativePath: ".cursor/rules/Team.mdc",
+        targetPath: resolvedUpperPath,
+        platformId: "cursor" as const,
+        platformName: "Cursor",
+        platformIcon: "cursor",
+        platformOrder: 1,
+        format: "mdc" as const,
+      },
+      {
+        relativePath: ".cursor/rules/team.mdc",
+        targetPath: resolvedLowerPath,
+        platformId: "cursor" as const,
+        platformName: "Cursor",
+        platformIcon: "cursor",
+        platformOrder: 1,
+        format: "mdc" as const,
+      },
+      {
+        relativePath: ".cursor/rules/Prompthub.mdc",
+        targetPath: resolvedGlobalUpperPath,
+        platformId: "cursor" as const,
+        platformName: "Cursor",
+        platformIcon: "cursor",
+        platformOrder: 1,
+        format: "mdc" as const,
+      },
+      {
+        relativePath: ".cursor/rules/prompthub.mdc",
+        targetPath: resolvedGlobalLowerPath,
+        platformId: "cursor" as const,
+        platformName: "Cursor",
+        platformIcon: "cursor",
+        platformOrder: 1,
+        format: "mdc" as const,
+      },
+    ];
+
+    const partialScan = classifyScannedProjectCandidates(
+      matchedCandidates,
+      [upperRecord],
+      [{ id: "cursor-global", targetPath: resolvedGlobalLowerPath }],
+      resolveSimulatedIdentity,
+    );
+    expect(partialScan).toEqual([
+      expect.objectContaining({
+        relativePath: ".cursor/rules/Team.mdc",
+        status: "already-managed",
+        existingRuleId: "project:upper-id",
+      }),
+      expect.objectContaining({
+        relativePath: ".cursor/rules/team.mdc",
+        status: "new",
+      }),
+      expect.objectContaining({
+        relativePath: ".cursor/rules/Prompthub.mdc",
+        status: "new",
+      }),
+      expect.objectContaining({
+        relativePath: ".cursor/rules/prompthub.mdc",
+        status: "global-conflict",
+        conflictingGlobalRuleId: "cursor-global",
+      }),
+    ]);
+
+    // 单独补导 team.mdc 不应被已有 Team.mdc 误判为 already-managed
+    const followUpImport = prepareScannedProjectImportItems(
+      {
+        rootPath: realRoot,
+        relativePaths: [".cursor/rules/team.mdc"],
+      },
+      [upperRecord],
+      [{ id: "cursor-global", targetPath: resolvedGlobalLowerPath }],
+      resolveSimulatedIdentity,
+    );
+    expect(followUpImport.itemsToImport.map((item) => item.relativePath)).toEqual(
+      [".cursor/rules/team.mdc"],
+    );
+    expect(followUpImport.skipped).toEqual([]);
+
+    // 两条均已入库后重扫，两条路径各自精准指向各自独立 ID
+    const fullScan = classifyScannedProjectCandidates(
+      matchedCandidates.slice(0, 2),
+      [upperRecord, lowerRecord],
+      [],
+      resolveSimulatedIdentity,
+    );
+    expect(fullScan).toEqual([
+      expect.objectContaining({
+        relativePath: ".cursor/rules/Team.mdc",
+        status: "already-managed",
+        existingRuleId: "project:upper-id",
+      }),
+      expect.objectContaining({
+        relativePath: ".cursor/rules/team.mdc",
+        status: "already-managed",
+        existingRuleId: "project:lower-id",
+      }),
+    ]);
   });
 });

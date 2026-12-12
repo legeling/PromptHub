@@ -8,7 +8,7 @@
 
 ### Features
 
-- **Multi-Agent Scoped Rules Auto-Discovery and One-Click Project Rules Scan & Import (#197)**: Expanded user-level rule management to automatically discover and manage multi-file rule directories for Cursor, Cline, Kilo Code, Windsurf, and other supported AI agents. Added a "Scan and Import Project Rules" dialog in Desktop supporting whitelist-based scanning across 7 major platforms, status badges (New, Already Managed, and Global Conflict), path-edit protection requiring a fresh scan before import, and full 7-language localization. Added matching `prompthub rules scan-project` and `prompthub rules import-project` CLI commands, and introduced external-modification conflict protection in `prompthub rules save` that blocks silent overwrites of out-of-sync files by default unless `--force` is explicitly provided.
+- **Multi-Agent Scoped Rules Auto-Discovery and One-Click Project Rules Scan & Import (#197)**: Expanded user-level rule management to automatically discover and manage multi-file rule directories for Claude, Cursor, Cline, and Kilo Code. Added a "Scan and Import Project Rules" dialog in Desktop supporting whitelist-based scanning across 7 major platforms (Claude, Cursor, Windsurf `.windsurf/rules/`, Cline, Kilo Code, GitHub Copilot, and Workspace `AGENTS.md`), status badges (New, Already Managed, and Global Conflict), path-edit protection requiring a fresh scan before import, and full 7-language localization. Added matching `prompthub rules scan-project` and `prompthub rules import-project` CLI commands, and introduced external-modification conflict protection in `prompthub rules save` that blocks silent overwrites of out-of-sync files by default unless `--force` is explicitly provided.
 
 ### Fixes
 
@@ -21,7 +21,7 @@
 
 ### 新功能
 
-- **多 AI Agent 规则目录自动发现与项目规则一键扫描导入（#197）**：用户级规则新增自动发现并托管 Cursor、Cline、Kilo Code、Windsurf 等多文件规则目录的能力。桌面端新增「扫描并导入项目规则」一键迁移弹窗，支持 7 大平台白名单路径扫描、多态状态徽章（新增、已纳管、全局冲突）、手动修改路径后需重新扫描的误操作防护以及 7 国语言本地化；CLI 同步新增 `prompthub rules scan-project` 与 `prompthub rules import-project` 命令，并在 `prompthub rules save` 新增外部修改冲突保护，默认拒绝静默覆盖外部改动，显式传入 `--force` 方可覆盖。
+- **多 AI Agent 规则目录自动发现与项目规则一键扫描导入（#197）**：用户级规则支持自动发现并托管 Claude、Cursor、Cline 与 Kilo Code 的多文件规则目录。桌面端新增「扫描并导入项目规则」一键迁移弹窗，支持 7 大平台白名单路径扫描（覆盖 Claude、Cursor、Windsurf `.windsurf/rules/`、Cline、Kilo Code、GitHub Copilot 与通用工作区 `AGENTS.md`）、多态状态徽章（新增、已纳管、全局冲突）、手动修改路径后需重新扫描的误操作防护以及 7 国语言本地化；CLI 同步新增 `prompthub rules scan-project` 与 `prompthub rules import-project` 命令，并在 `prompthub rules save` 新增外部修改冲突保护，默认拒绝静默覆盖外部改动，显式传入 `--force` 方可覆盖。
 
 ### 问题修复
 

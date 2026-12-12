@@ -764,11 +764,88 @@ export interface PreparedScannedProjectRuleImportItem {
 }
 
 /**
+ * 物理文件身份解析函数类型，返回 `<dev>:<ino>` 标识；文件不存在或底层不支持 inode 时返回 `null`。
+ */
+export type PhysicalFileIdentityResolver = (
+  targetPath: string,
+) => string | null;
+
+/**
+ * 读取目标文件的底层物理身份（`dev:ino`），用于识别大小写不敏感卷别名、硬链接及大小写敏感卷上同名异大小写独立文件。
+ * 当目标路径不存在、不可访问或底层文件系统不提供有效 inode（`ino === 0n`）时返回 `null`。
+ *
+ * @param targetPath - 待解析的文件路径
+ * @returns `<dev>:<ino>` 物理标识；不可用时返回 `null`
+ * @throws {never} 本函数不主动抛出异常，读取失败时返回 `null`
+ */
+export function resolvePhysicalFileIdentity(targetPath: string): string | null {
+  if (!targetPath || targetPath.trim().length === 0) {
+    return null;
+  }
+  try {
+    const stat = fs.statSync(targetPath, { bigint: true });
+    if (stat.ino === 0n) {
+      return null;
+    }
+    return `${stat.dev.toString()}:${stat.ino.toString()}`;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 创建单次扫描或导入流程内复用的物理文件身份缓存解析器，避免循环比对中重复调用 `fs.statSync`。
+ *
+ * @param resolver - 底层物理身份解析函数，默认使用 `resolvePhysicalFileIdentity`
+ * @returns 带结果缓存的身份解析函数
+ * @throws {never} 本函数不主动抛出异常
+ */
+function createCachedIdentityResolver(
+  resolver: PhysicalFileIdentityResolver = resolvePhysicalFileIdentity,
+): PhysicalFileIdentityResolver {
+  const cache = new Map<string, string | null>();
+  return (targetPath: string): string | null => {
+    if (cache.has(targetPath)) {
+      return cache.get(targetPath) ?? null;
+    }
+    const identity = resolver(targetPath);
+    cache.set(targetPath, identity);
+    return identity;
+  };
+}
+
+/**
+ * 统一判断两条规则文件路径是否指向同一物理规则文件：
+ * 1. 当两侧文件均能读取到真实物理文件身份（`${stat.dev}:${stat.ino}`）时，严格以物理身份是否相等为准
+ *    （解决区分大小写卷上同名异大小写不同 inode 文件被误合并，同时保留不区分大小写卷与硬链接去重）；
+ * 2. 仅当任一侧文件不存在或物理身份不可读时，回退至共享 `pathsEqual(leftPath, rightPath)` 路径比对。
+ *
+ * @param leftPath - 左侧规则文件路径
+ * @param rightPath - 右侧规则文件路径
+ * @param resolveIdentity - 可选物理身份解析器（默认读取真实文件 `dev:ino`）
+ * @returns 两条路径是否指向同一份规则文件
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function areSameRuleFile(
+  leftPath: string,
+  rightPath: string,
+  resolveIdentity: PhysicalFileIdentityResolver = resolvePhysicalFileIdentity,
+): boolean {
+  const leftIdentity = resolveIdentity(leftPath);
+  const rightIdentity = resolveIdentity(rightPath);
+  if (leftIdentity !== null && rightIdentity !== null) {
+    return leftIdentity === rightIdentity;
+  }
+  return pathsEqual(leftPath, rightPath);
+}
+
+/**
  * 在已有项目规则与全局规则目标快照中，为白名单扫描候选文件标注 `new` / `already-managed` / `global-conflict` 状态。
  *
  * @param files - 白名单扫描得到的有序候选文件
  * @param existingProjectRecords - 当前数据库中已托管的项目规则记录
  * @param globalRuleTargets - 当前已注册的全局规则目标路径集合
+ * @param resolveIdentity - 可选物理文件身份解析器（默认读取真实 `dev:ino`）
  * @returns 带状态标注的有序候选列表
  * @throws {never} 本函数不主动抛出异常
  */
@@ -776,12 +853,14 @@ export function classifyScannedProjectCandidates(
   files: readonly MatchedProjectRuleFile[],
   existingProjectRecords: readonly RuleRecord[],
   globalRuleTargets: readonly GlobalRuleTargetEntry[],
+  resolveIdentity: PhysicalFileIdentityResolver = resolvePhysicalFileIdentity,
 ): ScannedProjectRuleCandidate[] {
+  const cachedResolveIdentity = createCachedIdentityResolver(resolveIdentity);
   const candidates: ScannedProjectRuleCandidate[] = [];
 
   for (const file of files) {
     const conflictingGlobal = globalRuleTargets.find((entry) =>
-      pathsEqual(entry.targetPath, file.targetPath),
+      areSameRuleFile(entry.targetPath, file.targetPath, cachedResolveIdentity),
     );
     if (conflictingGlobal) {
       candidates.push({
@@ -801,7 +880,11 @@ export function classifyScannedProjectCandidates(
       (record) =>
         record.scope === "project" &&
         record.targetPath.length > 0 &&
-        pathsEqual(record.targetPath, file.targetPath),
+        areSameRuleFile(
+          record.targetPath,
+          file.targetPath,
+          cachedResolveIdentity,
+        ),
     );
     if (existingProject) {
       candidates.push({
@@ -832,32 +915,17 @@ export function classifyScannedProjectCandidates(
 }
 
 /**
- * 读取目标常规文件的底层物理身份（`dev:ino`），用于在同一导入批次中识别大小写不敏感卷别名或硬链接指向的同一文件。
- * 当底层文件系统不提供有效 inode（`ino === 0n`）时返回 `null`，交由 `pathsEqual` 兜底比对。
- *
- * @param targetPath - 已通过安全校验的目标文件绝对路径
- * @returns `<dev>:<ino>` 物理标识；不可用时返回 `null`
- * @throws {Error} 当目标文件元数据无法读取时抛出异常
- */
-function resolvePhysicalFileIdentity(targetPath: string): string | null {
-  const stat = fs.statSync(targetPath, { bigint: true });
-  if (stat.ino === 0n) {
-    return null;
-  }
-  return `${stat.dev.toString()}:${stat.ino.toString()}`;
-}
-
-/**
  * 批量校验待纳管项目规则的相对路径清单：
  * 1. 二次校验项目根目录、相对路径安全与严格白名单；
  * 2. 校验每条路径无符号链接且物理路径未逃逸项目根；
- * 3. 命中全局规则同路径冲突时直接 fail-closed 抛错拒绝重复纳管；
- * 4. 已被项目规则托管或与本批次先前项指向同一物理文件（`dev:ino` / `pathsEqual`）的条目去重记入 `skipped`；
+ * 3. 命中全局规则同一文件冲突时直接 fail-closed 抛错拒绝重复纳管；
+ * 4. 已被项目规则托管或与本批次先前项指向同一物理文件（`areSameRuleFile`）的条目去重记入 `skipped`；
  * 5. 以严格 UTF-8 只读读取待入库文件正文（绝不改写磁盘原文件）。
  *
  * @param input - 批量纳管输入参数
  * @param existingProjectRecords - 当前数据库中已托管的项目规则记录
  * @param globalRuleTargets - 当前已注册的全局规则目标路径集合
+ * @param resolveIdentity - 可选物理文件身份解析器（默认读取真实 `dev:ino`）
  * @returns 已通过全部校验的待入库项与跳过项
  * @throws {Error} 当根目录非法、路径不在白名单、遇软链/越界、非法 UTF-8 或命中全局规则冲突时抛出异常
  */
@@ -865,6 +933,7 @@ export function prepareScannedProjectImportItems(
   input: ImportScannedProjectRulesInput,
   existingProjectRecords: readonly RuleRecord[],
   globalRuleTargets: readonly GlobalRuleTargetEntry[],
+  resolveIdentity: PhysicalFileIdentityResolver = resolvePhysicalFileIdentity,
 ): {
   projectRootPath: string;
   projectDisplayName: string;
@@ -885,8 +954,8 @@ export function prepareScannedProjectImportItems(
       path.basename(validatedRoot.projectRootPath) || "Project";
   }
 
+  const cachedResolveIdentity = createCachedIdentityResolver(resolveIdentity);
   const seenRelativePaths = new Set<string>();
-  const seenPhysicalIdentities = new Set<string>();
   const itemsToImport: PreparedScannedProjectRuleImportItem[] = [];
   const skipped: ImportScannedProjectRulesSkippedItem[] = [];
 
@@ -910,7 +979,7 @@ export function prepareScannedProjectImportItems(
     );
 
     const conflictingGlobal = globalRuleTargets.find((entry) =>
-      pathsEqual(entry.targetPath, targetPath),
+      areSameRuleFile(entry.targetPath, targetPath, cachedResolveIdentity),
     );
     if (conflictingGlobal) {
       throw new Error(
@@ -922,7 +991,7 @@ export function prepareScannedProjectImportItems(
       (record) =>
         record.scope === "project" &&
         record.targetPath.length > 0 &&
-        pathsEqual(record.targetPath, targetPath),
+        areSameRuleFile(record.targetPath, targetPath, cachedResolveIdentity),
     );
     if (existingProject) {
       skipped.push({
@@ -933,13 +1002,9 @@ export function prepareScannedProjectImportItems(
       continue;
     }
 
-    // 同一导入批次内按物理文件身份（dev:ino）与规范路径去重，防止大小写不敏感卷（如 macOS/Windows）
-    // 上以不同大小写传入同一文件时重复建档，同时保持大小写敏感卷上不同 inode 文件各自独立导入。
-    const physicalIdentity = resolvePhysicalFileIdentity(targetPath);
-    const isSameBatchDuplicate =
-      (physicalIdentity !== null &&
-        seenPhysicalIdentities.has(physicalIdentity)) ||
-      itemsToImport.some((item) => pathsEqual(item.targetPath, targetPath));
+    const isSameBatchDuplicate = itemsToImport.some((item) =>
+      areSameRuleFile(item.targetPath, targetPath, cachedResolveIdentity),
+    );
     if (isSameBatchDuplicate) {
       skipped.push({
         relativePath,
@@ -949,9 +1014,6 @@ export function prepareScannedProjectImportItems(
     }
 
     const content = readProjectRuleFileStrictUtf8(targetPath);
-    if (physicalIdentity !== null) {
-      seenPhysicalIdentities.add(physicalIdentity);
-    }
     itemsToImport.push({
       relativePath,
       targetPath,
