@@ -1,3 +1,6 @@
+// 隔离设置存储的系统钥匙串边界，保留真实 SQLite 与加解密，防止沙箱/CI 缺默认钥匙串报错或误触宿主机钥匙串。
+import "../../../packages/core/tests/helpers/settings-keyring";
+
 import { vi } from "vitest";
 
 // runCli resets runtime paths. A subsequent direct init must not open the real profile.
