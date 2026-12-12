@@ -2,6 +2,8 @@ import { ipcRenderer } from "electron";
 import { IPC_CHANNELS } from "@prompthub/shared/constants/ipc-channels";
 import type {
   CreateRuleProjectInput,
+  ImportScannedProjectRulesInput,
+  ImportScannedProjectRulesResult,
   RuleBackupRecord,
   RuleConflictResolutionStrategy,
   RuleFileContent,
@@ -11,6 +13,7 @@ import type {
   RuleRewriteRequest,
   RuleRewriteResult,
   RuleVersionSnapshot,
+  ScanProjectRulesResult,
 } from "@prompthub/shared/types";
 
 export const rulesApi = {
@@ -33,6 +36,12 @@ export const rulesApi = {
     ipcRenderer.invoke(IPC_CHANNELS.RULES_REWRITE, payload),
   addProject: (input: CreateRuleProjectInput): Promise<RuleFileDescriptor> =>
     ipcRenderer.invoke(IPC_CHANNELS.RULES_ADD_PROJECT, input),
+  scanProject: (rootPath: string): Promise<ScanProjectRulesResult> =>
+    ipcRenderer.invoke(IPC_CHANNELS.RULES_SCAN_PROJECT, rootPath),
+  importScannedProject: (
+    input: ImportScannedProjectRulesInput,
+  ): Promise<ImportScannedProjectRulesResult> =>
+    ipcRenderer.invoke(IPC_CHANNELS.RULES_IMPORT_SCANNED_PROJECT, input),
   removeProject: (projectId: string): Promise<{ success: boolean }> =>
     ipcRenderer.invoke(IPC_CHANNELS.RULES_REMOVE_PROJECT, projectId),
   removeMissingProjects: (

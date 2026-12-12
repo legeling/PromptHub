@@ -11,6 +11,8 @@ import { isRuleFileId, isRulePlatformId } from "@prompthub/shared";
 import type {
   CreateRuleProjectInput,
   CustomRuleFileId,
+  ImportScannedProjectRulesInput,
+  ImportScannedProjectRulesResult,
   KnownRuleFileId,
   RuleBackupRecord,
   RuleConflictResolutionStrategy,
@@ -21,8 +23,8 @@ import type {
   RuleRecord,
   RuleSyncStatus,
   RuleVersionSnapshot,
+  ScanProjectRulesResult,
 } from "@prompthub/shared/types";
-import { hasUnsafeEnvironmentRootSymlink } from "./platform-paths";
 import { migrateRuleHistoryV1 } from "./migrations/rule-history-v1";
 import {
   getRuleManagedPath,
@@ -31,10 +33,16 @@ import {
 } from "./rule-storage";
 import { mergeImportedRuleVersions } from "./rules-workspace-import";
 import {
-  claudeScopedRuleTemplate,
-  claudeScopedRuleTarget,
-  discoverClaudeScopedRules,
-} from "./claude-scoped-rules";
+  discoverScopedRules,
+  scopedRuleTarget,
+  scopedRuleTemplate,
+} from "./scoped-rules-registry";
+import {
+  classifyScannedProjectCandidates,
+  prepareScannedProjectImportItems,
+  scanProjectRuleFiles,
+  type GlobalRuleTargetEntry,
+} from "./project-rules-scanner";
 import { validateRuleVersionSnapshot } from "./rule-resource-schema";
 import {
   getGlobalRuleJsonField,
@@ -72,6 +80,14 @@ import {
   type RulesWorkspaceServiceDeps,
   type StoredRuleMeta,
 } from "./rules-workspace-support";
+import {
+  assertPlainRuleTargetNotSymlink,
+  detectGlobalRuleOverrideMetadata,
+  hasNonEmptyDirectoryContent,
+  inspectPlainRulePathSafety,
+  readPlainRuleTargetSafe,
+  readRuleFileStrictUtf8,
+} from "./rules-target-safety";
 export type {
   ExtraGlobalRuleTemplate,
   RulesWorkspaceService,
@@ -81,248 +97,6 @@ export {
   resolveDisplayedRuleFileName,
   ruleGroupForKnownId,
 } from "./rules-workspace-support";
-
-const MAX_ROOT_ACTIVITY_SCAN_DEPTH = 3;
-const ANTIGRAVITY_GLOBAL_RULE_ID: KnownRuleFileId = "antigravity-global";
-const STRICT_RULE_UTF8_DECODER = new TextDecoder("utf-8", {
-  fatal: true,
-  ignoreBOM: true,
-});
-
-/**
- * 以严格 UTF-8 模式读取已有规则文件，遇 `0xFF` 等非法 UTF-8 字节序列立即 fail-closed 抛错，
- * 杜绝静默替换为 `U+FFFD` 后覆盖原始文件。
- *
- * @param filePath - 规则文件绝对路径
- * @returns 严格解码后的 UTF-8 文本内容
- * @throws {Error} 当文件包含非法 UTF-8 字节序列或读取失败时抛出异常
- */
-function readRuleFileStrictUtf8(filePath: string): string {
-  const rawBuffer = fs.readFileSync(filePath);
-  try {
-    return STRICT_RULE_UTF8_DECODER.decode(rawBuffer);
-  } catch {
-    throw new Error(
-      `Rule target file contains invalid UTF-8 bytes: ${filePath}`,
-    );
-  }
-}
-
-/**
- * 判断错误对象是否为文件不存在（`ENOENT`）。
- *
- * @param error - 捕获到的异常对象
- * @returns 是否为 `ENOENT`
- * @throws {Error} 本函数不主动抛出异常
- */
-function isNotFoundFsError(error: unknown): boolean {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "code" in error &&
-    (error as { code?: unknown }).code === "ENOENT"
-  );
-}
-
-/**
- * 校验单个路径节点不存在或不是符号链接且节点类型符合预期（fail-closed），并返回节点是否存在。
- *
- * @param candidatePath - 待校验绝对路径
- * @param expectedKind - 期望节点类型（`"file"` 或 `"directory"`）
- * @returns 节点存在且安全时返回 `true`，节点不存在（`ENOENT`）时返回 `false`
- * @throws {Error} 节点为符号链接或类型不符时抛出异常
- */
-function assertRuleNodeNotSymlink(
-  candidatePath: string,
-  expectedKind: "file" | "directory",
-): boolean {
-  let stat: fs.Stats;
-  try {
-    stat = fs.lstatSync(candidatePath);
-  } catch (error) {
-    if (isNotFoundFsError(error)) {
-      return false;
-    }
-    throw error;
-  }
-
-  if (stat.isSymbolicLink()) {
-    throw new Error(
-      `Refusing to access rule path through a symbolic link: ${candidatePath}`,
-    );
-  }
-  if (expectedKind === "file" && !stat.isFile()) {
-    throw new Error(`Rule target path must be a regular file: ${candidatePath}`);
-  }
-  if (expectedKind === "directory" && !stat.isDirectory()) {
-    throw new Error(
-      `Rule parent path must be a regular directory: ${candidatePath}`,
-    );
-  }
-  return true;
-}
-
-/**
- * 校验非 Cursor 规则目标文件及其全部已存在祖先目录均无符号链接，防止通过任意高层或直接父目录软链越界读写。
- *
- * @param meta - 规则元数据
- * @returns 目标常规文件存在时返回 `true`，不存在（`ENOENT`）时返回 `false`
- * @throws {Error} 当目标文件或其任意祖先目录为符号链接或非常规类型时抛出异常
- */
-function assertPlainRuleTargetNotSymlink(meta: StoredRuleMeta): boolean {
-  const resolved = path.resolve(meta.targetPath);
-  const parentDir = path.dirname(resolved);
-  if (hasUnsafeEnvironmentRootSymlink(parentDir)) {
-    throw new Error(
-      `Refusing to access rule path through a symbolic link: ${resolved}`,
-    );
-  }
-  if (meta.id === ANTIGRAVITY_GLOBAL_RULE_ID) {
-    assertRuleNodeNotSymlink(path.dirname(parentDir), "directory");
-  }
-  assertRuleNodeNotSymlink(parentDir, "directory");
-  return assertRuleNodeNotSymlink(resolved, "file");
-}
-
-/**
- * 受保护地读取普通规则目标文件正文：先执行目标文件及归属父目录符号链接校验，
- * 遇到软链、悬空软链或非常规节点时 fail-closed 抛错，杜绝越界读入托管正文与版本历史。
- *
- * @param meta - 规则元数据
- * @returns 目标文件 UTF-8 文本内容
- * @throws {Error} 当目标文件或其归属目录为符号链接、非常规节点或文件缺失时抛出异常
- */
-function readPlainRuleTargetSafe(meta: StoredRuleMeta): string {
-  const exists = assertPlainRuleTargetNotSymlink(meta);
-  if (!exists) {
-    throw new Error(
-      `Cannot resolve rule conflict because target file is missing: ${meta.targetPath}`,
-    );
-  }
-  return readRuleFileStrictUtf8(meta.targetPath);
-}
-
-/**
- * 检查普通规则目标文件是否存在（使用单次 `lstatSync` 识别悬空软链与非常规节点），并判断是否可安全读写。
- *
- * @param meta - 规则元数据
- * @returns 包含是否存在与路径安全校验结果的状态
- * @throws {Error} 本函数不主动抛出异常
- */
-function inspectPlainRulePathSafety(meta: StoredRuleMeta): {
-  exists: boolean;
-  unsafe: boolean;
-} {
-  try {
-    const exists = assertPlainRuleTargetNotSymlink(meta);
-    return { exists, unsafe: false };
-  } catch {
-    return { exists: true, unsafe: true };
-  }
-}
-
-/**
- * 判断目录或其浅层子目录内是否存在至少一个常规文件，用于区分“空占位平台根目录”与“用户已实际初始化的平台目录”。
- * 跳过符号链接以避免越界或循环遍历，空目录与不存在目录均返回 `false`。
- *
- * @param dirPath - 待检查目录路径
- * @param depth - 剩余可下钻的目录深度
- * @returns 目录树中是否存在常规文件
- * @throws {Error} 本函数不主动抛出异常
- */
-function hasNonEmptyDirectoryContent(
-  dirPath: string,
-  depth = MAX_ROOT_ACTIVITY_SCAN_DEPTH,
-): boolean {
-  const resolvedDir = path.resolve(dirPath);
-  if (hasUnsafeEnvironmentRootSymlink(resolvedDir)) {
-    return false;
-  }
-  let stat: fs.Stats;
-  try {
-    stat = fs.lstatSync(resolvedDir);
-  } catch {
-    return false;
-  }
-  if (stat.isSymbolicLink() || !stat.isDirectory()) {
-    return false;
-  }
-  let entries: fs.Dirent[];
-  try {
-    entries = fs.readdirSync(dirPath, { withFileTypes: true });
-  } catch {
-    return false;
-  }
-  for (const entry of entries) {
-    if (entry.isSymbolicLink()) {
-      continue;
-    }
-    if (entry.isFile()) {
-      return true;
-    }
-    if (entry.isDirectory() && depth > 1) {
-      if (
-        hasNonEmptyDirectoryContent(path.join(dirPath, entry.name), depth - 1)
-      ) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
-/**
- * 检查与全局规则文件同目录的只读覆写规则文件（如 Codex / Pi 的 `AGENTS.override.md`）是否真实存在且非符号链接。
- * 当文件缺失、为符号链接、非常规文件、与目标规则本身同路径，或遇到无权限等文件系统错误时，安全返回 `null` 不抛出异常。
- *
- * @param meta - 当前规则元数据
- * @returns 覆写规则文件绝对路径与文件名；不存在或不可读时返回 `null`
- * @throws {Error} 本函数不主动抛出异常
- */
-function detectGlobalRuleOverrideMetadata(
-  meta: StoredRuleMeta,
-): { overrideRulePath: string; overriddenByFileName: string } | null {
-  if (meta.scope !== "global" || !meta.targetPath) {
-    return null;
-  }
-  const platform = getPlatformById(meta.platformId);
-  const overrideFileName = platform?.globalRuleOverrideFile?.trim();
-  if (
-    !overrideFileName ||
-    overrideFileName === "." ||
-    overrideFileName === ".." ||
-    overrideFileName.includes("/") ||
-    overrideFileName.includes("\\") ||
-    overrideFileName.includes("\0")
-  ) {
-    return null;
-  }
-  const targetDir = path.dirname(path.resolve(meta.targetPath));
-  const overridePath = path.join(targetDir, overrideFileName);
-  if (pathsEqual(meta.targetPath, overridePath)) {
-    return null;
-  }
-  try {
-    if (hasUnsafeEnvironmentRootSymlink(overridePath)) {
-      return null;
-    }
-    const dirStat = fs.lstatSync(targetDir);
-    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
-      return null;
-    }
-    const fileStat = fs.lstatSync(overridePath);
-    if (fileStat.isSymbolicLink() || !fileStat.isFile()) {
-      return null;
-    }
-    fs.accessSync(overridePath, fs.constants.R_OK);
-  } catch {
-    return null;
-  }
-  return {
-    overrideRulePath: overridePath,
-    overriddenByFileName: overrideFileName,
-  };
-}
 
 export function createRulesWorkspaceService(
   deps: RulesWorkspaceServiceDeps,
@@ -342,31 +116,52 @@ export function createRulesWorkspaceService(
     return [
       ...Object.values(KNOWN_RULE_FILE_TEMPLATES),
       ...(deps.getExtraGlobalRuleTemplates?.() ?? []),
-      ...discoverClaudeScopedRules(deps, allRecords),
+      ...discoverScopedRules(deps, allRecords),
     ];
   }
   function baseGlobalMeta(
     ruleId: KnownRuleFileId | CustomRuleFileId,
   ): StoredRuleMeta {
-    const template = isCustomRuleFileId(ruleId)
-      ? (claudeScopedRuleTemplate(ruleId) ??
-        deps
+    let template;
+    if (isCustomRuleFileId(ruleId)) {
+      const scopedTemplate = scopedRuleTemplate(ruleId);
+      if (scopedTemplate) {
+        template = scopedTemplate;
+      } else {
+        template = deps
           .getExtraGlobalRuleTemplates?.()
-          .find((candidate) => candidate.id === ruleId))
-      : KNOWN_RULE_FILE_TEMPLATES[ruleId];
-    if (!template) throw new Error(`Unknown rule file id: ${ruleId}`);
+          .find((candidate) => candidate.id === ruleId);
+      }
+    } else {
+      template = KNOWN_RULE_FILE_TEMPLATES[ruleId];
+    }
+    if (!template) {
+      throw new Error(`Unknown rule file id: ${ruleId}`);
+    }
     const platform = getPlatformById(template.platformId);
     const managedPath = getRuleManagedPath(
       { id: ruleId, scope: "global", canonicalFileName: template.name },
       deps.getRulesDir(),
     );
-    const targetPath = isCustomRuleFileId(ruleId)
-      ? (claudeScopedRuleTarget(ruleId, deps) ??
-        deps.getExtraGlobalRuleTargetPath?.({ ...template, id: ruleId }) ??
-        managedPath)
-      : platform
-        ? deps.getPlatformGlobalRulePath(platform)
-        : null;
+    let targetPath: string | null = null;
+    if (isCustomRuleFileId(ruleId)) {
+      const resolvedScoped = scopedRuleTarget(ruleId, deps);
+      if (resolvedScoped) {
+        targetPath = resolvedScoped;
+      } else {
+        const extraTarget = deps.getExtraGlobalRuleTargetPath?.({
+          ...template,
+          id: ruleId,
+        });
+        if (extraTarget) {
+          targetPath = extraTarget;
+        } else {
+          targetPath = managedPath;
+        }
+      }
+    } else if (platform) {
+      targetPath = deps.getPlatformGlobalRulePath(platform);
+    }
     if (!targetPath)
       throw new Error(
         `Rules file path is not defined for platform: ${template.platformId}`,
@@ -1082,27 +877,25 @@ export function createRulesWorkspaceService(
     return remaining;
   }
   /**
-   * 校验候选项目规则落盘路径是否与任一已注册全局规则（含 `cursor-global` 等）路径冲突，
-   * 避免将用户主目录误添为项目后与全局规则互写覆盖。
+   * 收集当前所有已注册全局规则（含数据库记录、内置单文件全局模板、自定义 Agent 及多平台作用域规则）的目标路径快照，
+   * 供 `createProjectRule`、`scanProjectRules` 与 `importScannedProjectRules` 单轮复用。
    *
-   * @param targetPath - 候选项目规则目标落盘路径
    * @param repository - 规则数据库实例
    * @param existingRecords - 已有规则记录快照
-   * @returns 冲突的全局规则 ID，无冲突时返回 `null`
-   * @throws {Error} 本函数不主动抛出异常
+   * @returns 全局规则 ID 与目标路径列表
+   * @throws {never} 单个模板目标路径不可解析时安全跳过
    */
-  function findConflictingGlobalRuleId(
-    targetPath: string,
+  function collectGlobalRuleTargetEntries(
     repository: ReturnType<typeof getRuleDb>,
     existingRecords: RuleRecord[],
-  ): RuleFileId | null {
+  ): GlobalRuleTargetEntry[] {
+    const entries: GlobalRuleTargetEntry[] = [];
     for (const record of existingRecords) {
-      if (
-        record.scope === "global" &&
-        record.targetPath &&
-        pathsEqual(record.targetPath, targetPath)
-      ) {
-        return record.id;
+      if (record.scope === "global" && record.targetPath) {
+        entries.push({
+          id: record.id,
+          targetPath: record.targetPath,
+        });
       }
     }
     for (const template of getAllGlobalRuleTemplates(
@@ -1115,11 +908,149 @@ export function createRulesWorkspaceService(
       } catch {
         globalTargetPath = null;
       }
-      if (globalTargetPath && pathsEqual(globalTargetPath, targetPath)) {
-        return template.id;
+      if (globalTargetPath) {
+        entries.push({
+          id: template.id,
+          targetPath: globalTargetPath,
+        });
+      }
+    }
+    return entries;
+  }
+
+  /**
+   * 校验候选项目规则落盘路径是否与任一已注册全局规则（含 `cursor-global`、用户级作用域规则等）路径冲突，
+   * 避免将用户主目录误添为项目后与全局规则互写覆盖。
+   *
+   * @param targetPath - 候选项目规则目标落盘路径
+   * @param repository - 规则数据库实例
+   * @param existingRecords - 已有规则记录快照
+   * @returns 冲突的全局规则 ID，无冲突时返回 `null`
+   * @throws {never} 本函数不主动抛出异常
+   */
+  function findConflictingGlobalRuleId(
+    targetPath: string,
+    repository: ReturnType<typeof getRuleDb>,
+    existingRecords: RuleRecord[],
+  ): RuleFileId | null {
+    const entries = collectGlobalRuleTargetEntries(repository, existingRecords);
+    for (const entry of entries) {
+      if (pathsEqual(entry.targetPath, targetPath)) {
+        return entry.id;
       }
     }
     return null;
+  }
+
+  /**
+   * 按严格白名单只读扫描指定项目根目录下的受支持 AI Agent 规则文件，
+   * 并标注每条候选的已纳管与全局规则同路径冲突状态（绝不改写磁盘或数据库）。
+   *
+   * @param rootPath - 待扫描的项目根目录路径
+   * @returns 规范化项目根路径与确定性排序的候选清单
+   * @throws {Error} 当项目根目录无效、不存在、非目录或命中符号链接时抛出异常
+   */
+  async function scanProjectRules(
+    rootPath: string,
+  ): Promise<ScanProjectRulesResult> {
+    const scanned = scanProjectRuleFiles(rootPath);
+    const repository = getRuleDb();
+    const existingRecords = repository.getAll();
+    const globalTargets = collectGlobalRuleTargetEntries(
+      repository,
+      existingRecords,
+    );
+    const candidates = classifyScannedProjectCandidates(
+      scanned.files,
+      existingRecords,
+      globalTargets,
+    );
+    return {
+      projectRootPath: scanned.projectRootPath,
+      candidates,
+    };
+  }
+
+  /**
+   * 批量纳管用户显式选中的项目规则候选相对路径：
+   * 二次校验白名单、软链/越界与严格 UTF-8，拒绝全局规则同路径冲突，
+   * 以单次原子事务将托管副本与初始版本入库，绝不静默改写磁盘原文件。
+   *
+   * @param input - 项目根路径、可选项目展示名与待纳管相对路径列表
+   * @returns 本次成功纳管的规则描述符与去重跳过列表
+   * @throws {Error} 当路径非法、不在白名单、遇软链/越界、非法 UTF-8 或命中全局冲突时抛出异常
+   */
+  async function importScannedProjectRules(
+    input: ImportScannedProjectRulesInput,
+  ): Promise<ImportScannedProjectRulesResult> {
+    const repository = getRuleDb();
+    const existingRecords = repository.getAll();
+    const globalTargets = collectGlobalRuleTargetEntries(
+      repository,
+      existingRecords,
+    );
+    const prepared = prepareScannedProjectImportItems(
+      input,
+      existingRecords,
+      globalTargets,
+    );
+    if (prepared.itemsToImport.length === 0) {
+      return {
+        projectRootPath: prepared.projectRootPath,
+        imported: [],
+        skipped: prepared.skipped,
+      };
+    }
+
+    const now = new Date().toISOString();
+    const graphs: RuleStorageGraph[] = [];
+    const descriptors: RuleFileDescriptor[] = [];
+
+    for (const item of prepared.itemsToImport) {
+      const projectId = crypto.randomUUID();
+      assertSafeProjectId(projectId);
+      const id: ProjectRuleId = `project:${projectId}`;
+      let platformName = prepared.projectDisplayName;
+      if (item.platformId !== "workspace") {
+        platformName = `${prepared.projectDisplayName} / ${item.platformName}`;
+      }
+      const meta: StoredRuleMeta = {
+        id,
+        scope: "project",
+        platformId: item.platformId,
+        platformName,
+        platformIcon: item.platformIcon,
+        platformDescription: `Project rules from ${prepared.projectRootPath}`,
+        canonicalFileName: item.relativePath,
+        description: `Project rule imported from ${item.relativePath} (${item.platformName}).`,
+        managedPath: getRuleManagedPath(
+          {
+            id,
+            scope: "project",
+            canonicalFileName: item.relativePath,
+          },
+          deps.getRulesDir(),
+        ),
+        targetPath: item.targetPath,
+        projectRootPath: prepared.projectRootPath,
+        syncStatus: "synced",
+        createdAt: now,
+        updatedAt: now,
+      };
+      const state = inspectRuleSyncState(meta, item.content);
+      meta.syncStatus = state.syncStatus;
+      graphs.push(
+        graph(meta, item.content, [createVersion(item.content, "create")]),
+      );
+      descriptors.push(descriptor(meta, state));
+    }
+
+    publish(graphs);
+    return {
+      projectRootPath: prepared.projectRootPath,
+      imported: descriptors,
+      skipped: prepared.skipped,
+    };
   }
 
   async function createProjectRule(
@@ -1384,6 +1315,8 @@ export function createRulesWorkspaceService(
     resolveRuleConflict,
     deleteRuleVersion,
     createProjectRule,
+    scanProjectRules,
+    importScannedProjectRules,
     bootstrapRuleWorkspace,
     removeProjectRule,
     removeMissingProjectRules,

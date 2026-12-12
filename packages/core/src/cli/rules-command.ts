@@ -1,5 +1,7 @@
 import path from "path";
 
+import type { ImportScannedProjectRulesSkippedItem } from "@prompthub/shared/types";
+
 import { rewriteRuleWithAi } from "../rules-rewrite";
 import { coreRulesWorkspaceService } from "../rules-workspace-default";
 import { CliError, EXIT_CODES, type CliContext } from "./types";
@@ -8,6 +10,7 @@ import { emitSuccess, toJson } from "./io";
 import {
   ensureNoUnknownOptions,
   optionalPositional,
+  parseRepeatedOption,
   parseRulesBundle,
   readTextOption,
   readRequiredTextFile,
@@ -24,6 +27,7 @@ import {
   resolveRulesFileOption,
   ruleTableRows,
   ruleVersionTableRows,
+  scannedProjectRuleTableRows,
 } from "./rules-utils";
 import { resolveRuleIdentifier } from "./select";
 
@@ -155,6 +159,150 @@ export async function handleRulesCommand(
       rule.platformName,
     );
     emitSuccess(context, await rewriteRuleWithAi(rewritePayload));
+    return;
+  }
+
+  if (action === "scan-project") {
+    const scanArgs = args.slice(1);
+    const rootPathOption = takeOption(scanArgs, "--root-path");
+    ensureNoUnknownOptions(scanArgs);
+    const positionalRoot = optionalPositional(scanArgs, 0);
+    if (rootPathOption !== undefined && positionalRoot !== undefined) {
+      throw new CliError(
+        "USAGE_ERROR",
+        "rules scan-project 不能同时传入位置参数和 --root-path",
+        EXIT_CODES.USAGE,
+      );
+    }
+    let expectedPositionalCount = 0;
+    if (positionalRoot !== undefined) {
+      expectedPositionalCount = 1;
+    }
+    if (scanArgs.length > expectedPositionalCount) {
+      throw new CliError(
+        "USAGE_ERROR",
+        `多余的参数: ${scanArgs.slice(expectedPositionalCount).join(", ")}`,
+        EXIT_CODES.USAGE,
+      );
+    }
+
+    let rawRootPath = process.cwd();
+    if (rootPathOption !== undefined) {
+      rawRootPath = rootPathOption;
+    } else if (positionalRoot !== undefined) {
+      rawRootPath = positionalRoot;
+    }
+
+    const result =
+      await coreRulesWorkspaceService.scanProjectRules(rawRootPath);
+    emitSuccess(
+      context,
+      result,
+      scannedProjectRuleTableRows(result.candidates),
+    );
+    return;
+  }
+
+  if (action === "import-project") {
+    const importArgs = args.slice(1);
+    const rootPathOption = takeOption(importArgs, "--root-path");
+    const nameOption = takeOption(importArgs, "--name");
+    const selectedPaths = parseRepeatedOption(importArgs, "--path");
+    const importAll = takeFlag(importArgs, "--all");
+    ensureNoUnknownOptions(importArgs);
+    if (importArgs.length > 0) {
+      throw new CliError(
+        "USAGE_ERROR",
+        `多余的参数: ${importArgs.join(", ")}`,
+        EXIT_CODES.USAGE,
+      );
+    }
+    if (importAll && selectedPaths.length > 0) {
+      throw new CliError(
+        "USAGE_ERROR",
+        "rules import-project 不能同时使用 --all 和 --path",
+        EXIT_CODES.USAGE,
+      );
+    }
+    if (!importAll && selectedPaths.length === 0) {
+      throw new CliError(
+        "USAGE_ERROR",
+        "rules import-project 需要至少一个 --path 或 --all",
+        EXIT_CODES.USAGE,
+      );
+    }
+
+    let rawRootPath = process.cwd();
+    if (rootPathOption !== undefined) {
+      rawRootPath = rootPathOption;
+    }
+    let projectName: string | undefined;
+    if (nameOption !== undefined && nameOption.trim().length > 0) {
+      projectName = nameOption.trim();
+    }
+
+    if (importAll) {
+      const scanned =
+        await coreRulesWorkspaceService.scanProjectRules(rawRootPath);
+      const newRelativePaths: string[] = [];
+      const preSkipped: ImportScannedProjectRulesSkippedItem[] = [];
+      for (const candidate of scanned.candidates) {
+        if (candidate.status === "new") {
+          newRelativePaths.push(candidate.relativePath);
+          continue;
+        }
+        if (candidate.status === "already-managed") {
+          preSkipped.push({
+            relativePath: candidate.relativePath,
+            reason: "already-managed",
+            ruleId: candidate.existingRuleId,
+          });
+          continue;
+        }
+        preSkipped.push({
+          relativePath: candidate.relativePath,
+          reason: "global-conflict",
+          ruleId: candidate.conflictingGlobalRuleId,
+        });
+      }
+      if (newRelativePaths.length === 0) {
+        emitSuccess(
+          context,
+          {
+            projectRootPath: scanned.projectRootPath,
+            imported: [],
+            skipped: preSkipped,
+          },
+          [],
+        );
+        return;
+      }
+      const importedResult =
+        await coreRulesWorkspaceService.importScannedProjectRules({
+          rootPath: scanned.projectRootPath,
+          projectName,
+          relativePaths: newRelativePaths,
+        });
+      const combinedResult = {
+        projectRootPath: importedResult.projectRootPath,
+        imported: importedResult.imported,
+        skipped: [...preSkipped, ...importedResult.skipped],
+      };
+      emitSuccess(
+        context,
+        combinedResult,
+        ruleTableRows(combinedResult.imported),
+      );
+      return;
+    }
+
+    const importedResult =
+      await coreRulesWorkspaceService.importScannedProjectRules({
+        rootPath: rawRootPath,
+        projectName,
+        relativePaths: selectedPaths,
+      });
+    emitSuccess(context, importedResult, ruleTableRows(importedResult.imported));
     return;
   }
 

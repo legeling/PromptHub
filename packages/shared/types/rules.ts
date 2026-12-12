@@ -71,6 +71,52 @@ export interface CreateRuleProjectInput {
   rootPath: string;
 }
 
+export type ScannedProjectRuleFormat =
+  | "md"
+  | "mdc"
+  | "instructions-md"
+  | "cursorrules";
+
+export type ScannedProjectRuleStatus =
+  | "new"
+  | "already-managed"
+  | "global-conflict";
+
+export interface ScannedProjectRuleCandidate {
+  relativePath: string;
+  targetPath: string;
+  platformId: RulePlatformId;
+  platformName: string;
+  platformIcon: string;
+  format: ScannedProjectRuleFormat;
+  status: ScannedProjectRuleStatus;
+  existingRuleId?: RuleFileId;
+  conflictingGlobalRuleId?: RuleFileId;
+}
+
+export interface ScanProjectRulesResult {
+  projectRootPath: string;
+  candidates: ScannedProjectRuleCandidate[];
+}
+
+export interface ImportScannedProjectRulesInput {
+  rootPath: string;
+  projectName?: string;
+  relativePaths: string[];
+}
+
+export interface ImportScannedProjectRulesSkippedItem {
+  relativePath: string;
+  reason: "already-managed" | "global-conflict";
+  ruleId?: RuleFileId;
+}
+
+export interface ImportScannedProjectRulesResult {
+  projectRootPath: string;
+  imported: RuleFileDescriptor[];
+  skipped: ImportScannedProjectRulesSkippedItem[];
+}
+
 export interface RuleMissingCleanupResult {
   removed: RuleFileId[];
   skipped: string[];

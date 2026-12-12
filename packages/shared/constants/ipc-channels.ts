@@ -154,6 +154,8 @@ export const IPC_CHANNELS = {
   RULES_RESOLVE_CONFLICT: "rules:resolveConflict",
   RULES_REWRITE: "rules:rewrite",
   RULES_ADD_PROJECT: "rules:addProject",
+  RULES_SCAN_PROJECT: "rules:scanProject",
+  RULES_IMPORT_SCANNED_PROJECT: "rules:importScannedProject",
   RULES_REMOVE_PROJECT: "rules:removeProject",
   RULES_REMOVE_MISSING_PROJECTS: "rules:removeMissingProjects",
   RULES_IMPORT_RECORDS: "rules:importRecords",

@@ -11,6 +11,8 @@ const readRuleContentMock = vi.fn();
 const saveRuleContentMock = vi.fn();
 const resolveRuleConflictMock = vi.fn();
 const createProjectRuleMock = vi.fn();
+const scanProjectRulesMock = vi.fn();
+const importScannedProjectRulesMock = vi.fn();
 const removeProjectRuleMock = vi.fn();
 const removeMissingProjectRulesMock = vi.fn();
 const importRuleBackupRecordsMock = vi.fn();
@@ -30,6 +32,8 @@ vi.mock("../../../src/main/services/rules-workspace", () => ({
   saveRuleContent: saveRuleContentMock,
   resolveRuleConflict: resolveRuleConflictMock,
   createProjectRule: createProjectRuleMock,
+  scanProjectRules: scanProjectRulesMock,
+  importScannedProjectRules: importScannedProjectRulesMock,
   removeProjectRule: removeProjectRuleMock,
   removeMissingProjectRules: removeMissingProjectRulesMock,
   importRuleBackupRecords: importRuleBackupRecordsMock,
@@ -69,6 +73,8 @@ describe("rules IPC", () => {
     saveRuleContentMock.mockReset();
     resolveRuleConflictMock.mockReset();
     createProjectRuleMock.mockReset();
+    scanProjectRulesMock.mockReset();
+    importScannedProjectRulesMock.mockReset();
     removeProjectRuleMock.mockReset();
     removeMissingProjectRulesMock.mockReset();
     importRuleBackupRecordsMock.mockReset();
@@ -291,5 +297,83 @@ describe("rules IPC", () => {
         }),
       }),
     );
+  });
+
+  it("validates and forwards rules:scanProject and rules:importScannedProject payloads", async () => {
+    scanProjectRulesMock.mockResolvedValue({
+      projectRootPath: "/tmp/acme",
+      candidates: [
+        {
+          relativePath: ".claude/rules/api.md",
+          targetPath: "/tmp/acme/.claude/rules/api.md",
+          platformId: "claude",
+          platformName: "Claude Code",
+          platformIcon: "Sparkles",
+          format: "md",
+          status: "new",
+        },
+      ],
+    });
+    importScannedProjectRulesMock.mockResolvedValue({
+      projectRootPath: "/tmp/acme",
+      imported: [
+        {
+          id: "project:imported-1",
+          platformId: "claude",
+          name: ".claude/rules/api.md",
+        },
+      ],
+      skipped: [],
+    });
+
+    const { handlers, IPC_CHANNELS } = await setupRulesIpc();
+
+    await expect(
+      handlers[IPC_CHANNELS.RULES_SCAN_PROJECT](null, "   "),
+    ).rejects.toThrow("rules:scanProject requires a non-empty rootPath");
+    await expect(
+      handlers[IPC_CHANNELS.RULES_IMPORT_SCANNED_PROJECT](null, {
+        rootPath: "/tmp/acme",
+        relativePaths: [],
+      }),
+    ).rejects.toThrow(
+      "rules:importScannedProject requires rootPath and non-empty relativePaths",
+    );
+    await expect(
+      handlers[IPC_CHANNELS.RULES_IMPORT_SCANNED_PROJECT](null, {
+        rootPath: "/tmp/acme",
+        projectName: 123,
+        relativePaths: [".claude/rules/api.md"],
+      }),
+    ).rejects.toThrow(
+      "rules:importScannedProject projectName must be a string",
+    );
+
+    await expect(
+      handlers[IPC_CHANNELS.RULES_SCAN_PROJECT](null, "/tmp/acme"),
+    ).resolves.toEqual(
+      expect.objectContaining({
+        projectRootPath: "/tmp/acme",
+      }),
+    );
+    await expect(
+      handlers[IPC_CHANNELS.RULES_IMPORT_SCANNED_PROJECT](null, {
+        rootPath: "/tmp/acme",
+        projectName: "Acme",
+        relativePaths: [".claude/rules/api.md"],
+      }),
+    ).resolves.toEqual(
+      expect.objectContaining({
+        projectRootPath: "/tmp/acme",
+        imported: [expect.objectContaining({ id: "project:imported-1" })],
+      }),
+    );
+
+    expect(scanProjectRulesMock).toHaveBeenCalledWith("/tmp/acme");
+    expect(importScannedProjectRulesMock).toHaveBeenCalledWith({
+      rootPath: "/tmp/acme",
+      projectName: "Acme",
+      relativePaths: [".claude/rules/api.md"],
+    });
   });
 });

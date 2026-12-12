@@ -6,7 +6,9 @@ import path from "node:path";
 import { isMap, parseDocument } from "yaml";
 
 const CURSOR_PLATFORM_ID = "cursor";
-const CURSOR_MDC_EXTENSION = ".mdc";
+const CURSOR_GLOBAL_RULE_ID = "cursor-global";
+const CURSOR_SCOPED_RULE_PREFIX = "custom:cursor-rule:";
+const CURSOR_MANAGED_MDC_FILE_NAME = "prompthub.mdc";
 const CURSOR_RULES_DIR_NAME = "rules";
 const FRONTMATTER_DELIMITER = "---";
 const FRONTMATTER_OPENING = "---\n";
@@ -180,24 +182,60 @@ function isValidYamlFrontmatterBlock(rawBlock: string): boolean {
 }
 
 /**
- * 判断规则元数据是否指向 Cursor 的 `.mdc` 规则目标（覆盖全局 `~/.cursor/rules/prompthub.mdc` 与项目级 `.cursor/rules/prompthub.mdc`）。
+ * 判断规则元数据是否指向 PromptHub 托管的默认 Cursor `prompthub.mdc` 目标
+ * （即全局 `cursor-global`：`~/.cursor/rules/prompthub.mdc`，以及手工新建的 Cursor 项目规则 `.cursor/rules/prompthub.mdc`）。
  *
- * @param meta - 包含 `platformId` 与 `targetPath` 的规则元数据
- * @returns 是否需要应用 Cursor `.mdc` frontmatter 与路径防护策略
- * @throws {Error} 本函数不主动抛出异常
+ * 关键契约保护：用户自建的作用域 `.mdc` 文件（如 `~/.cursor/rules/frontend.mdc`、嵌套 `rules/sub/*.mdc`，
+ * 或通过项目扫描纳管的 `.cursor/rules/**\/*.mdc`）必须返回 `false`，以原样保留用户自己的
+ * `globs` / `description` / `alwaysApply: false` 或纯正文语义，绝不强行注入 `alwaysApply: true`。
+ *
+ * @param meta - 包含 `platformId`、`targetPath` 及可选 `id` / `canonicalFileName` 的规则元数据
+ * @returns 仅当指向 PromptHub 托管默认 `prompthub.mdc` 目标时返回 `true`
+ * @throws {never} 本函数不主动抛出异常
  */
 export function isCursorMdcRuleTarget(meta: {
+  id?: string;
   platformId: string;
   targetPath: string;
+  canonicalFileName?: string;
 }): boolean {
   if (meta.platformId !== CURSOR_PLATFORM_ID) {
+    return false;
+  }
+  if (
+    typeof meta.id === "string" &&
+    meta.id.startsWith(CURSOR_SCOPED_RULE_PREFIX)
+  ) {
     return false;
   }
   const trimmedPath = meta.targetPath.trim();
   if (trimmedPath.length === 0) {
     return false;
   }
-  return trimmedPath.toLowerCase().endsWith(CURSOR_MDC_EXTENSION);
+
+  const resolved = path.resolve(trimmedPath);
+  const fileName = path.basename(resolved).toLowerCase();
+  if (fileName !== CURSOR_MANAGED_MDC_FILE_NAME) {
+    return false;
+  }
+
+  const parentDirName = path.basename(path.dirname(resolved)).toLowerCase();
+  if (parentDirName !== CURSOR_RULES_DIR_NAME) {
+    return false;
+  }
+
+  // 项目目录扫描纳管的记录使用相对路径型 canonicalFileName（如 `.cursor/rules/prompthub.mdc`），
+  // 需原样保留磁盘语义而非强行补写 alwaysApply: true；仅 cursor-global 与 createProjectRule({ kind: "cursor" })
+  // （canonicalFileName 为 `prompthub.mdc`）应用自动补头契约。
+  if (
+    meta.canonicalFileName !== undefined &&
+    meta.id !== CURSOR_GLOBAL_RULE_ID &&
+    meta.canonicalFileName.toLowerCase() !== CURSOR_MANAGED_MDC_FILE_NAME
+  ) {
+    return false;
+  }
+
+  return true;
 }
 
 /**

@@ -4,6 +4,8 @@ import { ipcMain } from "electron";
 import { IPC_CHANNELS } from "@prompthub/shared/constants/ipc-channels";
 import type {
   CreateRuleProjectInput,
+  ImportScannedProjectRulesInput,
+  ImportScannedProjectRulesResult,
   RuleBackupRecord,
   RuleConflictResolutionStrategy,
   RuleFileContent,
@@ -13,6 +15,7 @@ import type {
   RuleRewriteRequest,
   RuleRewriteResult,
   RuleVersionSnapshot,
+  ScanProjectRulesResult,
 } from "@prompthub/shared/types";
 import {
   createProjectRule,
@@ -20,11 +23,13 @@ import {
   deleteRuleVersion,
   exportRuleBackupRecords,
   importRuleBackupRecords,
+  importScannedProjectRules,
   listCachedRuleDescriptors,
   readRuleContent,
   removeProjectRule,
   removeMissingProjectRules,
   resolveRuleConflict,
+  scanProjectRules,
   scanRuleDescriptors,
   saveRuleContent,
 } from "../services/rules-workspace";
@@ -119,6 +124,53 @@ export function registerRulesIPC(): void {
       }
 
       return createProjectRule(input);
+    },
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.RULES_SCAN_PROJECT,
+    async (_event, rootPath: string): Promise<ScanProjectRulesResult> => {
+      if (typeof rootPath !== "string" || rootPath.trim().length === 0) {
+        throw new Error("rules:scanProject requires a non-empty rootPath");
+      }
+
+      return scanProjectRules(rootPath);
+    },
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.RULES_IMPORT_SCANNED_PROJECT,
+    async (
+      _event,
+      input: ImportScannedProjectRulesInput,
+    ): Promise<ImportScannedProjectRulesResult> => {
+      if (
+        !input ||
+        typeof input !== "object" ||
+        typeof input.rootPath !== "string" ||
+        input.rootPath.trim().length === 0 ||
+        !Array.isArray(input.relativePaths) ||
+        input.relativePaths.length === 0 ||
+        input.relativePaths.some(
+          (relativePath) =>
+            typeof relativePath !== "string" ||
+            relativePath.trim().length === 0,
+        )
+      ) {
+        throw new Error(
+          "rules:importScannedProject requires rootPath and non-empty relativePaths",
+        );
+      }
+      if (
+        input.projectName !== undefined &&
+        typeof input.projectName !== "string"
+      ) {
+        throw new Error(
+          "rules:importScannedProject projectName must be a string",
+        );
+      }
+
+      return importScannedProjectRules(input);
     },
   );
 

@@ -16,6 +16,8 @@ export * from "./stepcode-paths";
 export * from "./pi-desktop-paths";
 export * from "./rules-workspace";
 export * from "./rules-workspace-default";
+export * from "./scoped-rules-registry";
+export * from "./project-rules-scanner";
 export * from "./rules-cursor-mdc";
 export * from "./rules-alma-profile";
 export * from "./rules-context-filename";

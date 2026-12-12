@@ -16,15 +16,75 @@ import {
 import { getRulesDir, getUserDataPath } from "./runtime-paths";
 import { assertStoragePathComponentsSafe } from "./runtime-storage-context";
 import { hashContent, assertSafeProjectId } from "./rules-workspace-support";
-import { claudeScopedRuleRelativePath } from "./claude-scoped-rules";
+import {
+  scopedRuleRelativePath,
+  scopedRuleStorageDirectoryId,
+} from "./scoped-rules-registry";
 
 const OPERATION_KEY = "rule-storage";
+const POSIX_PATH_SEPARATOR = "/";
+const DOT_PATH_SEGMENT = ".";
+const PARENT_PATH_SEGMENT = "..";
+const INVALID_MANAGED_PATH_CHAR_PATTERN = /[\\\0:]/u;
 
+/**
+ * 解析规则受管存储目录标识：
+ * - 用户级作用域规则（Claude/Cursor/Kilo/Cline）的 ID 含 base64url 编码的相对路径，
+ *   可能超过单段文件名长度上限，统一折叠为 `<platform>-scoped-<sha256>`（Claude 保持原前缀 100% 兼容）；
+ * - 其余规则保持既有 canonical 目录编码。
+ *
+ * @param ruleId - 规则 ID
+ * @returns 目录标识名
+ * @throws {Error} 当作用域规则 ID 编码或路径非法时抛出异常
+ */
 function ruleDirectoryIdentity(ruleId: RuleFileId): string {
-  // Scoped identities encode a relative path and can exceed a filesystem segment.
-  return claudeScopedRuleRelativePath(ruleId) === null
-    ? encodeCanonicalResourceDirectory(ruleId)
-    : `claude-scoped-${hashContent(ruleId)}`;
+  const scopedStorageId = scopedRuleStorageDirectoryId(ruleId);
+  if (scopedStorageId !== null) {
+    return scopedStorageId;
+  }
+  return encodeCanonicalResourceDirectory(ruleId);
+}
+
+/**
+ * 解析规则在受管目录中的叶文件名：
+ * - 作用域规则取其相对路径叶文件名；
+ * - 相对路径型项目规则（如 `.claude/rules/backend/api.md`）先校验路径段安全，再取其叶文件名落入独立的 `projects/<projectId>/` 目录；
+ * - 单文件规则保持原始 `canonicalFileName`。
+ *
+ * @param rule - 规则标识、作用域与规范文件名
+ * @returns 安全的叶文件名
+ * @throws {Error} 当相对路径包含穿越、反斜杠或空段时抛出异常
+ */
+function resolveManagedLeafFileName(
+  rule: Pick<RuleRecord, "id" | "scope" | "canonicalFileName">,
+): string {
+  const scopedPath = scopedRuleRelativePath(rule.id);
+  if (scopedPath !== null) {
+    return path.posix.basename(scopedPath);
+  }
+  if (
+    rule.scope === "project" &&
+    rule.canonicalFileName.includes(POSIX_PATH_SEPARATOR)
+  ) {
+    if (
+      INVALID_MANAGED_PATH_CHAR_PATTERN.test(rule.canonicalFileName) ||
+      path.isAbsolute(rule.canonicalFileName)
+    ) {
+      throw new Error("Invalid Rule managed file name");
+    }
+    const segments = rule.canonicalFileName.split(POSIX_PATH_SEPARATOR);
+    for (const segment of segments) {
+      if (
+        segment.length === 0 ||
+        segment === DOT_PATH_SEGMENT ||
+        segment === PARENT_PATH_SEGMENT
+      ) {
+        throw new Error("Invalid Rule managed file name");
+      }
+    }
+    return segments[segments.length - 1];
+  }
+  return rule.canonicalFileName;
 }
 
 export interface RuleStorageContext {
@@ -63,24 +123,25 @@ export function getRuleManagedPath(
   rule: Pick<RuleRecord, "id" | "scope" | "canonicalFileName">,
   rulesRoot = getRulesDir(),
 ): string {
-  // Scoped identity owns the nested native path; each managed package uses its leaf name.
-  const scopedPath = claudeScopedRuleRelativePath(rule.id);
-  const fileName =
-    scopedPath === null ? rule.canonicalFileName : path.basename(scopedPath);
+  // Scoped identity and scanned project paths own nested native paths; each managed package uses its leaf name.
+  const fileName = resolveManagedLeafFileName(rule);
   if (
     !fileName ||
     [".", ".."].includes(fileName) ||
     path.basename(fileName) !== fileName ||
     /[\\\0]/u.test(fileName)
-  )
+  ) {
     throw new Error("Invalid Rule managed file name");
-  const directory =
-    rule.scope === "project"
-      ? getProjectRuleManagedDirectory(
-          path.join(rulesRoot, "projects"),
-          rule.id.slice("project:".length),
-        )
-      : path.join(rulesRoot, "global", ruleDirectoryIdentity(rule.id));
+  }
+  let directory: string;
+  if (rule.scope === "project") {
+    directory = getProjectRuleManagedDirectory(
+      path.join(rulesRoot, "projects"),
+      rule.id.slice("project:".length),
+    );
+  } else {
+    directory = path.join(rulesRoot, "global", ruleDirectoryIdentity(rule.id));
+  }
   return path.join(directory, fileName);
 }
 

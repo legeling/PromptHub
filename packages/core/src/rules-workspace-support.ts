@@ -8,6 +8,8 @@ import { KNOWN_RULE_FILE_TEMPLATES } from "@prompthub/shared/constants/rules";
 import type {
   CreateRuleProjectInput,
   CustomRuleFileId,
+  ImportScannedProjectRulesInput,
+  ImportScannedProjectRulesResult,
   RuleBackupRecord,
   RuleConflictResolutionStrategy,
   RuleFileContent,
@@ -17,6 +19,7 @@ import type {
   RuleMissingCleanupResult,
   RuleSyncStatus,
   RuleVersionSnapshot,
+  ScanProjectRulesResult,
 } from "@prompthub/shared/types";
 
 import type { RuleDB } from "./database";
@@ -105,6 +108,10 @@ export interface RulesWorkspaceService {
   createProjectRule: (
     input: CreateRuleProjectInput,
   ) => Promise<RuleFileDescriptor>;
+  scanProjectRules: (rootPath: string) => Promise<ScanProjectRulesResult>;
+  importScannedProjectRules: (
+    input: ImportScannedProjectRulesInput,
+  ) => Promise<ImportScannedProjectRulesResult>;
   bootstrapRuleWorkspace: () => Promise<void>;
   removeProjectRule: (projectId: string) => Promise<void>;
   removeMissingProjectRules: (
@@ -212,12 +219,51 @@ function hasErrorCode(value: unknown): value is { code?: unknown } {
   return typeof value === "object" && value !== null && "code" in value;
 }
 
+const POSIX_PATH_SEPARATOR = "/";
+const SCOPED_RULE_PREFIX_GROUPS: ReadonlyArray<{
+  readonly prefix: string;
+  readonly group: RuleFileGroup;
+}> = [
+  {
+    prefix: "custom:claude-rule:",
+    group: "assistant",
+  },
+  {
+    prefix: "custom:cursor-rule:",
+    group: "assistant",
+  },
+  {
+    prefix: "custom:kilo-rule:",
+    group: "tooling",
+  },
+  {
+    prefix: "custom:cline-rule:",
+    group: "tooling",
+  },
+];
+
+/**
+ * 解析规则在列表、详情与备份中的展示名称：
+ * - 若 `canonicalFileName` 为相对路径（含 `/`），直接保留完整相对路径，区分同项目或同平台下不同子目录的同名文件；
+ * - 若为单文件名，则优先展示真实 `targetPath` 的文件名（兼容 Qoder `context.fileName`、Devin `AGENT.md` 等覆写文件名）。
+ *
+ * @param canonicalFileName - 规则记录中保存的规范文件名或相对路径
+ * @param targetPath - 外部目标文件绝对路径
+ * @returns 展示用文件名或相对路径
+ * @throws {never} 本函数不主动抛出异常
+ */
 export function resolveDisplayedRuleFileName(
   canonicalFileName: string,
   targetPath: string,
 ): string {
+  if (canonicalFileName.includes(POSIX_PATH_SEPARATOR)) {
+    return canonicalFileName;
+  }
   const targetFileName = path.basename(targetPath);
-  return targetFileName || canonicalFileName;
+  if (targetFileName) {
+    return targetFileName;
+  }
+  return canonicalFileName;
 }
 
 export function getErrorCode(error: unknown): string | undefined {
@@ -275,6 +321,11 @@ export function ruleGroupForKnownId(ruleId: RuleFileId): RuleFileGroup {
   }
 
   if (isCustomRuleFileId(ruleId)) {
+    for (const entry of SCOPED_RULE_PREFIX_GROUPS) {
+      if (ruleId.startsWith(entry.prefix)) {
+        return entry.group;
+      }
+    }
     return "assistant";
   }
 

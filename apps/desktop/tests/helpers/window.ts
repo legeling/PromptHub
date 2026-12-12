@@ -355,6 +355,8 @@ function createWindowApiDefaults() {
     },
     rules: {
       addProject: vi.fn(),
+      scanProject: vi.fn(),
+      importScannedProject: vi.fn(),
       removeProject: vi.fn(),
       removeMissingProjects: vi.fn(),
       importRecords: vi.fn(),

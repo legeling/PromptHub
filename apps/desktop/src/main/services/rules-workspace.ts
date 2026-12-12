@@ -69,6 +69,8 @@ export const {
   resolveRuleConflict,
   deleteRuleVersion,
   createProjectRule,
+  scanProjectRules,
+  importScannedProjectRules,
   bootstrapRuleWorkspace,
   removeProjectRule,
   removeMissingProjectRules,

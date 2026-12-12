@@ -3,6 +3,7 @@ import type {
   RuleFileDescriptor,
   RuleRewriteRequest,
   RuleVersionSnapshot,
+  ScannedProjectRuleCandidate,
 } from "@prompthub/shared/types";
 
 import {
@@ -142,4 +143,32 @@ export function ruleVersionTableRows(
     savedAt: version.savedAt,
     preview: version.content.split("\n")[0] ?? "",
   }));
+}
+
+/**
+ * 将项目级白名单扫描候选列表格式化为 CLI 表格行。
+ *
+ * @param candidates - 项目级白名单候选列表
+ * @returns 表格输出行数组
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function scannedProjectRuleTableRows(
+  candidates: ScannedProjectRuleCandidate[],
+): Array<Record<string, unknown>> {
+  return candidates.map((candidate) => {
+    let relatedRuleId = "";
+    if (candidate.existingRuleId) {
+      relatedRuleId = candidate.existingRuleId;
+    } else if (candidate.conflictingGlobalRuleId) {
+      relatedRuleId = candidate.conflictingGlobalRuleId;
+    }
+    return {
+      platform: candidate.platformId,
+      relativePath: candidate.relativePath,
+      format: candidate.format,
+      status: candidate.status,
+      ruleId: relatedRuleId,
+      targetPath: candidate.targetPath,
+    };
+  });
 }
