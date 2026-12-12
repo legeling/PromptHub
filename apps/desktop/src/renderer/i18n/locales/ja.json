@@ -186,6 +186,7 @@
     "fullscreen": "全画面",
     "exitFullscreen": "全画面終了",
     "copy": "Prompt をコピー",
+    "copySystemPrompt": "システムプロンプトをコピー",
     "shareJSON": "JSONとして共有",
     "duplicate": "複製を作成",
     "duplicateSuffix": "複製",

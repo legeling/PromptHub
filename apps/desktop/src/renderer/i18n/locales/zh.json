@@ -186,6 +186,7 @@
     "fullscreen": "全屏",
     "exitFullscreen": "退出全屏",
     "copy": "复制 Prompt",
+    "copySystemPrompt": "复制系统提示词",
     "shareJSON": "分享为 JSON",
     "duplicate": "创建副本",
     "duplicateSuffix": "副本",

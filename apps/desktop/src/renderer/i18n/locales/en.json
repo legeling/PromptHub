@@ -186,6 +186,7 @@
     "fullscreen": "Fullscreen",
     "exitFullscreen": "Exit Fullscreen",
     "copy": "Copy Prompt",
+    "copySystemPrompt": "Copy System Prompt",
     "shareJSON": "Share as JSON",
     "duplicate": "Create Duplicate",
     "duplicateSuffix": "Duplicate",

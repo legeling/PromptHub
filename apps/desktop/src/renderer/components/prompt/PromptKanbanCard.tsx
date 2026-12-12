@@ -1,8 +1,10 @@
-import { memo, useMemo } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { Prompt, PromptSummary } from "@prompthub/shared/types";
 import {
   BracesIcon,
+  CheckIcon,
   CopyIcon,
   EditIcon,
   FolderIcon,
@@ -16,7 +18,13 @@ import {
 } from "lucide-react";
 import { usePromptDetail } from "../../hooks/usePromptDetail";
 import { usePromptStore } from "../../stores/prompt.store";
+import { useSettingsStore } from "../../stores/settings.store";
 import { Checkbox } from "../ui/Checkbox";
+import { useOptionalToast } from "../ui/Toast";
+import {
+  copyTextToClipboard,
+  resolvePromptContentByLanguage,
+} from "./prompt-copy-utils";
 import { parsePromptVariables } from "./prompt-modal-utils";
 
 interface KanbanCardProps {
@@ -161,19 +169,26 @@ function PreviewField({
   body,
   isSystem,
   isExpanded,
+  action,
 }: {
   label: string;
   body: string;
   isSystem?: boolean;
   isExpanded: boolean;
+  action?: ReactNode;
 }) {
   return (
     <div
       className={`flex flex-col gap-1 ${isExpanded ? "shrink-0" : "min-h-0 flex-1"}`}
     >
-      <div className="flex shrink-0 items-center gap-1 text-[10px] font-medium text-muted-foreground">
-        {isSystem && <SparklesIcon aria-hidden="true" className="h-3 w-3" />}
-        {label}
+      <div className="flex shrink-0 items-center justify-between gap-1 text-[10px] font-medium text-muted-foreground">
+        <div className="flex min-w-0 items-center gap-1">
+          {isSystem && (
+            <SparklesIcon aria-hidden="true" className="h-3 w-3 shrink-0" />
+          )}
+          <span className="truncate">{label}</span>
+        </div>
+        {action}
       </div>
       <div
         className={`app-wallpaper-surface rounded-lg border border-border/70 p-2 text-xs leading-relaxed text-foreground/80 ${isExpanded ? "" : "min-h-0 overflow-hidden"}`}
@@ -233,7 +248,47 @@ function CardPreview({
   hasError: boolean;
   reload: () => Promise<void>;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const { showToast } = useOptionalToast();
+  const [copiedSystem, setCopiedSystem] = useState(false);
+  const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isMountedRef = useRef(true);
+
+  const preferEnglish = useMemo(() => {
+    const lang = (i18n.language || "").toLowerCase();
+    return !lang.startsWith("zh");
+  }, [i18n.language]);
+
+  const resolvedContent = useMemo(() => {
+    if (!detail) {
+      return null;
+    }
+    return resolvePromptContentByLanguage(detail, preferEnglish);
+  }, [detail, preferEnglish]);
+
+  const systemPromptText = resolvedContent?.systemPrompt ?? "";
+  const userPromptText = resolvedContent?.userPrompt ?? "";
+  const hasSystemPrompt = systemPromptText.trim().length > 0;
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (copyResetTimerRef.current) {
+        clearTimeout(copyResetTimerRef.current);
+        copyResetTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    setCopiedSystem(false);
+    if (copyResetTimerRef.current) {
+      clearTimeout(copyResetTimerRef.current);
+      copyResetTimerRef.current = null;
+    }
+  }, [detail?.id, systemPromptText]);
+
   if (!detail)
     return (
       <CardLoadState
@@ -242,21 +297,75 @@ function CardPreview({
         reload={reload}
       />
     );
+
+  const handleCopySystemPrompt = async () => {
+    if (!hasSystemPrompt) {
+      return;
+    }
+    try {
+      await copyTextToClipboard(systemPromptText);
+      if (!isMountedRef.current) {
+        return;
+      }
+      setCopiedSystem(true);
+      if (copyResetTimerRef.current) {
+        clearTimeout(copyResetTimerRef.current);
+      }
+      copyResetTimerRef.current = setTimeout(() => {
+        if (isMountedRef.current) {
+          setCopiedSystem(false);
+        }
+        copyResetTimerRef.current = null;
+      }, 2000);
+      const showCopyNotification =
+        useSettingsStore.getState().showCopyNotification !== false;
+      showToast(t("toast.copied"), "success", showCopyNotification);
+    } catch (error) {
+      console.error("Failed to copy system prompt:", error);
+      if (isMountedRef.current) {
+        showToast(t("prompt.copyFailed"), "error");
+      }
+    }
+  };
+
+  let systemCopyIcon = <CopyIcon aria-hidden="true" className="h-3 w-3" />;
+  let systemCopyLabel = t("prompt.copySystemPrompt", "Copy System Prompt");
+  let systemCopyToneClass = "text-muted-foreground";
+  if (copiedSystem) {
+    systemCopyIcon = <CheckIcon aria-hidden="true" className="h-3 w-3" />;
+    systemCopyLabel = t("prompt.copied", "Copied");
+    systemCopyToneClass = "text-primary";
+  }
+
   return (
     <div
       className={`flex flex-col gap-2 ${isExpanded ? "shrink-0" : "min-h-0 flex-1 overflow-hidden"}`}
     >
-      {detail.systemPrompt && (
+      {hasSystemPrompt && (
         <PreviewField
           label={t("prompt.systemPrompt")}
-          body={detail.systemPrompt}
+          body={systemPromptText}
           isSystem
           isExpanded={isExpanded}
+          action={
+            <button
+              type="button"
+              onClick={(event) => {
+                event.stopPropagation();
+                void handleCopySystemPrompt();
+              }}
+              className={`shrink-0 rounded p-0.5 transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${systemCopyToneClass}`}
+              title={systemCopyLabel}
+              aria-label={systemCopyLabel}
+            >
+              {systemCopyIcon}
+            </button>
+          }
         />
       )}
       <PreviewField
         label={t("prompt.userPrompt")}
-        body={detail.userPrompt || t("prompt.noContent")}
+        body={userPromptText || t("prompt.noContent")}
         isExpanded={isExpanded}
       />
     </div>

@@ -1,8 +1,10 @@
-import { act, fireEvent, screen } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Prompt } from "@prompthub/shared/types";
 
 import { PromptKanbanView } from "../../../src/renderer/components/prompt/PromptKanbanView";
+import { ToastProvider } from "../../../src/renderer/components/ui/Toast";
+import { useSettingsStore } from "../../../src/renderer/stores/settings.store";
 import { renderWithI18n } from "../../helpers/i18n";
 
 vi.mock("../../../src/renderer/stores/folder.store", () => ({
@@ -208,5 +210,135 @@ describe("PromptKanbanView", () => {
       screen.queryByText("{{topic:release notes}}"),
     ).not.toBeInTheDocument();
     expect(screen.queryByText("{{ role : planner }}")).not.toBeInTheDocument();
+  });
+
+  it("copies system prompt from kanban card with toast feedback without bubbling card click", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    useSettingsStore.setState({ showCopyNotification: true });
+
+    const onCopy = vi.fn();
+    const onViewDetail = vi.fn();
+    const onContainerClick = vi.fn();
+    const bilingualPrompt: Prompt = {
+      ...prompt,
+      systemPrompt: "你是中文系统助手。",
+      systemPromptEn: "You are an English system assistant.",
+    };
+
+    usePromptStore.setState({
+      kanbanColumns: 3,
+      promptDetailCache: { [bilingualPrompt.id]: bilingualPrompt },
+      selectedIds: [],
+      isBatchSelectionActive: false,
+    });
+
+    await renderWithI18n(
+      <ToastProvider>
+        <div onClick={onContainerClick}>
+          <PromptKanbanView
+            prompts={[bilingualPrompt]}
+            onSelect={vi.fn()}
+            onToggleFavorite={vi.fn()}
+            onCopy={onCopy}
+            onEdit={vi.fn()}
+            onDelete={vi.fn()}
+            onAiTest={vi.fn()}
+            onVersionHistory={vi.fn()}
+            onViewDetail={onViewDetail}
+            onContextMenu={vi.fn()}
+          />
+        </div>
+      </ToastProvider>,
+      { language: "en" },
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(
+      screen.getByText("You are an English system assistant."),
+    ).toBeInTheDocument();
+
+    const copySystemButton = screen.getByRole("button", {
+      name: "Copy System Prompt",
+    });
+    expect(copySystemButton).toHaveAttribute("aria-label", "Copy System Prompt");
+
+    fireEvent.click(copySystemButton);
+
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith(
+        "You are an English system assistant.",
+      );
+    });
+    expect(
+      await screen.findByRole("button", { name: "Copied" }),
+    ).toBeInTheDocument();
+    expect(await screen.findByText("Copied to clipboard")).toBeInTheDocument();
+    expect(onViewDetail).not.toHaveBeenCalled();
+    expect(onCopy).not.toHaveBeenCalled();
+    expect(onContainerClick).not.toHaveBeenCalled();
+  });
+
+  it("copies localized Chinese system prompt in zh mode and hides copy button when system prompt is empty", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    useSettingsStore.setState({ showCopyNotification: true });
+
+    const bilingualPrompt: Prompt = {
+      ...prompt,
+      systemPrompt: "你是中文系统助手。",
+      systemPromptEn: "You are an English system assistant.",
+    };
+
+    usePromptStore.setState({
+      kanbanColumns: 3,
+      promptDetailCache: { [bilingualPrompt.id]: bilingualPrompt },
+      selectedIds: [],
+      isBatchSelectionActive: false,
+    });
+
+    const { unmount } = await renderWithI18n(
+      <ToastProvider>
+        <PromptKanbanView
+          prompts={[bilingualPrompt]}
+          onSelect={vi.fn()}
+          onToggleFavorite={vi.fn()}
+          onCopy={vi.fn()}
+          onEdit={vi.fn()}
+          onDelete={vi.fn()}
+          onAiTest={vi.fn()}
+          onVersionHistory={vi.fn()}
+          onViewDetail={vi.fn()}
+          onContextMenu={vi.fn()}
+        />
+      </ToastProvider>,
+      { language: "zh" },
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "复制系统提示词" }));
+
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith("你是中文系统助手。");
+    });
+    expect(await screen.findByText("已复制到剪贴板")).toBeInTheDocument();
+    unmount();
+
+    await renderKanbanView({ systemPrompt: "", systemPromptEn: "" });
+    expect(
+      screen.queryByRole("button", { name: "Copy System Prompt" }),
+    ).not.toBeInTheDocument();
   });
 });

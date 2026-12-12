@@ -179,3 +179,17 @@ export function useToast() {
   }
   return context;
 }
+
+/**
+ * 获取可选的 Toast 上下文；在真实应用中复用 ToastProvider，
+ * 在未包裹 ToastProvider 的独立单元测试中回退为空实现。
+ *
+ * @returns Toast 上下文对象
+ */
+export function useOptionalToast(): ToastContextType {
+  const context = useContext(ToastContext);
+  if (context) {
+    return context;
+  }
+  return { showToast: () => undefined };
+}
