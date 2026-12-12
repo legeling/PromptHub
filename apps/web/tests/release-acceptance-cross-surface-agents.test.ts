@@ -5,7 +5,11 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { SKILL_PLATFORMS } from '@prompthub/shared/constants/platforms';
-import { readEncryptedConfigBackup } from '@prompthub/core';
+import {
+  AGENT_CONFIG_BACKUP_META_FILE,
+  ENCRYPTED_FILE_SUFFIX,
+  readEncryptedConfigBackup,
+} from '@prompthub/core';
 import { createAgentConfigEncryption } from '../src/services/agent-config-encryption';
 import { TEST_DATABASE_TEMPLATE_ENV } from '../src/test-helpers/database-template';
 import { account, array, data, findFiles, object, request, start, string, TEST_ENCRYPTION_KEY } from './release-acceptance-cross-surface-runtime';
@@ -13,6 +17,10 @@ import { account, array, data, findFiles, object, request, start, string, TEST_E
 const WORKFLOW_TIMEOUT_MS = 60_000;
 const CHILD_TIMEOUT_MS = 15_000;
 const OUTPUT_BYTES = 1_048_576;
+const EXPECTED_BACKUP_ENTRY_FILE_COUNT = 2;
+const EXPECTED_SINGLE_FILE_COUNT = 1;
+const EXPECTED_ENCRYPTED_CONFIG_FILE = `config.toml${ENCRYPTED_FILE_SUFFIX}`;
+const EXPECTED_BACKUP_META_KIND = 'agent-config-backup';
 const WEB_ROOT = fileURLToPath(new URL('../', import.meta.url));
 let root = '';
 let runtime: Awaited<ReturnType<typeof start>> | undefined;
@@ -70,14 +78,37 @@ it('writes real Agent config with an encrypted backup and preserves file bytes a
   await data(url, owner.token, 'PUT', { relativePath: 'config.toml', content: changed, expectedRevision: read.revision });
   expect(fs.readFileSync(file, 'utf8')).toBe(original.replace('old-model', 'new-model'));
   const backupRoot = path.join(root, 'backups', 'agent-config');
-  const backups = findFiles(backupRoot);
-  expect(backups).toHaveLength(1);
-  expect(fs.readFileSync(backups[0], 'utf8')).not.toContain('synthetic-test-credential');
-  expect(await readEncryptedConfigBackup({ backupRoot, backupRef: backups[0], encryption: createAgentConfigEncryption(TEST_ENCRYPTION_KEY) })).toBe(original);
+  const backups = findFiles(backupRoot).sort();
+  const encryptedFiles = backups.filter((backupFile) => path.basename(backupFile) === EXPECTED_ENCRYPTED_CONFIG_FILE);
+  const metadataFiles = backups.filter((backupFile) => path.basename(backupFile) === AGENT_CONFIG_BACKUP_META_FILE);
+
+  expect(backups).toHaveLength(EXPECTED_BACKUP_ENTRY_FILE_COUNT);
+  expect(encryptedFiles).toHaveLength(EXPECTED_SINGLE_FILE_COUNT);
+  expect(metadataFiles).toHaveLength(EXPECTED_SINGLE_FILE_COUNT);
+  expect(path.dirname(encryptedFiles[0])).toBe(path.dirname(metadataFiles[0]));
+
+  const encryptedRaw = fs.readFileSync(encryptedFiles[0], 'utf8');
+  const metadataRaw = fs.readFileSync(metadataFiles[0], 'utf8');
+
+  expect(encryptedRaw).not.toContain('synthetic-test-credential');
+  expect(metadataRaw).not.toContain('synthetic-test-credential');
+  expect(object(JSON.parse(metadataRaw))).toMatchObject({
+    kind: EXPECTED_BACKUP_META_KIND,
+    agentId: 'codex',
+    fileName: EXPECTED_ENCRYPTED_CONFIG_FILE,
+    encrypted: true,
+  });
+  expect(
+    await readEncryptedConfigBackup({
+      backupRoot,
+      backupRef: encryptedFiles[0],
+      encryption: createAgentConfigEncryption(TEST_ENCRYPTION_KEY),
+    }),
+  ).toBe(original);
   expect((await request(url, owner.token, 'PUT', { relativePath: 'config.toml', content: changed.replace('new-model', 'stale-model'), expectedRevision: read.revision })).status).toBe(409);
   expect((await request(url, other.token, 'PUT', { relativePath: 'config.toml', content: 'model="unauthorized"' })).status).toBe(403);
   expect(fs.readFileSync(file, 'utf8')).toBe(original.replace('old-model', 'new-model'));
-  expect(findFiles(backupRoot)).toEqual(backups);
+  expect(findFiles(backupRoot).sort()).toEqual(backups);
   await runtime.close();
   runtime = await start(root);
   expect(await data(`${runtime.url}/api/agents/codex/config-files/read`, owner.token, 'POST', { relativePath: 'config.toml' })).toMatchObject({ content: changed });
