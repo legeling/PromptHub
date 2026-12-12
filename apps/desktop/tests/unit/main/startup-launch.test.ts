@@ -205,10 +205,11 @@ describe("startup login-item sync (issue #44)", () => {
     expect(setLoginItemSettings).not.toHaveBeenCalled();
   });
 
-  it("respects Task Manager disabled Windows login item during background reconcile without re-enabling", () => {
+  it("respects Task Manager disabled Windows login item using Electron 33.4.11 openAtLogin semantics", () => {
     const setLoginItemSettings = vi.fn();
-    // Same path & args, disabled in Task Manager -> skip write completely.
-    const sameArgsResult = syncLoginItemSettings({
+    // Electron 33.4.11 strips switch flags like --hidden from launchItems[].args,
+    // leaving args: [], while snapshot.openAtLogin reflects exact command-line match.
+    const sameCmdDisabled = syncLoginItemSettings({
       enabled: true,
       minimizeOnLaunch: true,
       isPackaged: true,
@@ -217,13 +218,13 @@ describe("startup login-item sync (issue #44)", () => {
       platform: "win32",
       execPath: winExec,
       getLoginItemSettings: () => ({
-        openAtLogin: false,
+        openAtLogin: true,
         executableWillLaunchAtLogin: false,
         launchItems: [
           {
             name: "PromptHub",
             path: winExec.toLowerCase(),
-            args: [HIDDEN_LAUNCH_ARG],
+            args: [],
             scope: "user",
             enabled: false,
           },
@@ -231,7 +232,7 @@ describe("startup login-item sync (issue #44)", () => {
       }),
       setLoginItemSettings,
     });
-    expect(sameArgsResult).toEqual({
+    expect(sameCmdDisabled).toEqual({
       applied: false,
       skippedReason: "already-synced",
       settings: {
@@ -243,8 +244,9 @@ describe("startup login-item sync (issue #44)", () => {
     });
     expect(setLoginItemSettings).not.toHaveBeenCalled();
 
-    // Legacy args missing --hidden, disabled in Task Manager -> update args while keeping enabled: false.
-    const staleArgsResult = syncLoginItemSettings({
+    // Command line does not match (legacy entry missing --hidden), disabled in Task Manager
+    // -> update args while preserving enabled: false.
+    const missingHiddenDisabled = syncLoginItemSettings({
       enabled: true,
       minimizeOnLaunch: true,
       isPackaged: true,
@@ -267,7 +269,7 @@ describe("startup login-item sync (issue #44)", () => {
       }),
       setLoginItemSettings,
     });
-    expect(staleArgsResult).toEqual({
+    expect(missingHiddenDisabled).toEqual({
       applied: true,
       settings: {
         openAtLogin: true,
@@ -285,9 +287,9 @@ describe("startup login-item sync (issue #44)", () => {
     });
   });
 
-  it("skips redundant Windows background reconcile writes when state already matches, while user actions re-enable", () => {
+  it("handles Electron 33.4.11 args=[] for already-synced skip and stale --hidden removal", () => {
     const setLoginItemSettings = vi.fn();
-    // Already enabled with identical path and args -> skip.
+    // Enabled with --hidden already synced: launchItems[].args is [], openAtLogin is true -> skip write.
     expect(
       syncLoginItemSettings({
         enabled: true,
@@ -297,19 +299,22 @@ describe("startup login-item sync (issue #44)", () => {
         source: "background-reconcile",
         platform: "win32",
         execPath: winExec,
-        getLoginItemSettings: () => ({
-          openAtLogin: true,
-          executableWillLaunchAtLogin: true,
-          launchItems: [
-            {
-              name: "PromptHub",
-              path: winExec,
-              args: [HIDDEN_LAUNCH_ARG],
-              scope: "user",
-              enabled: true,
-            },
-          ],
-        }),
+        getLoginItemSettings: (query) => {
+          expect(query).toEqual({ path: winExec, args: [HIDDEN_LAUNCH_ARG] });
+          return {
+            openAtLogin: true,
+            executableWillLaunchAtLogin: true,
+            launchItems: [
+              {
+                name: "PromptHub",
+                path: winExec,
+                args: [],
+                scope: "user",
+                enabled: true,
+              },
+            ],
+          };
+        },
         setLoginItemSettings,
       }),
     ).toEqual({
@@ -321,8 +326,54 @@ describe("startup login-item sync (issue #44)", () => {
         args: [HIDDEN_LAUNCH_ARG],
       },
     });
+    expect(setLoginItemSettings).not.toHaveBeenCalled();
+
+    // Target wants args: [] (no --hidden), but registry still has --hidden -> openAtLogin is false
+    // even though launchItems[].args is []. Must rewrite with args: [] instead of falsely skipping.
+    expect(
+      syncLoginItemSettings({
+        enabled: true,
+        minimizeOnLaunch: false,
+        isPackaged: true,
+        isE2E: false,
+        source: "background-reconcile",
+        platform: "win32",
+        execPath: winExec,
+        getLoginItemSettings: (query) => {
+          expect(query).toEqual({ path: winExec, args: [] });
+          return {
+            openAtLogin: false,
+            executableWillLaunchAtLogin: true,
+            launchItems: [
+              {
+                name: "PromptHub",
+                path: winExec,
+                args: [],
+                scope: "user",
+                enabled: true,
+              },
+            ],
+          };
+        },
+        setLoginItemSettings,
+      }),
+    ).toEqual({
+      applied: true,
+      settings: {
+        openAtLogin: true,
+        path: winExec,
+        args: [],
+      },
+    });
+    expect(setLoginItemSettings).toHaveBeenCalledTimes(1);
+    expect(setLoginItemSettings).toHaveBeenCalledWith({
+      openAtLogin: true,
+      path: winExec,
+      args: [],
+    });
 
     // Disabled in DB and not registered in OS -> skip.
+    setLoginItemSettings.mockClear();
     expect(
       syncLoginItemSettings({
         enabled: false,
@@ -349,20 +400,78 @@ describe("startup login-item sync (issue #44)", () => {
       },
     });
     expect(setLoginItemSettings).not.toHaveBeenCalled();
+  });
 
-    // Explicit user toggle re-enables with enabled: true.
-    expect(
-      syncLoginItemSettings({
-        enabled: true,
-        minimizeOnLaunch: true,
-        isPackaged: true,
-        isE2E: false,
-        source: "user-action",
-        platform: "win32",
-        execPath: winExec,
-        setLoginItemSettings,
-      }),
-    ).toEqual({
+  it("preserves enabled:false when toggling minimizeOnLaunch in both directions and re-enables only on explicit launchAtStartup toggle", () => {
+    const setLoginItemSettings = vi.fn();
+    let storedArgs: string[] = [HIDDEN_LAUNCH_ARG];
+    let storedEnabled = false;
+
+    const controller = createStartupLaunchController({
+      argv: ["PromptHub.exe"],
+      createTray: vi.fn(),
+      destroyTray: vi.fn(),
+      execPath: winExec,
+      getCloseAction: () => "ask",
+      getLoginItemSettings: (query) => {
+        const expectedArgs = query?.args ?? [];
+        const matches =
+          expectedArgs.length === storedArgs.length &&
+          expectedArgs.every((arg, index) => arg === storedArgs[index]);
+        return {
+          openAtLogin: matches,
+          executableWillLaunchAtLogin: storedEnabled,
+          launchItems: [
+            {
+              name: "PromptHub",
+              path: winExec,
+              args: [],
+              scope: "user",
+              enabled: storedEnabled,
+            },
+          ],
+        };
+      },
+      getMinimizeToTray: () => false,
+      isE2E: false,
+      isPackaged: true,
+      isWindowHidden: () => false,
+      platform: "win32",
+      setLoginItemSettings: (payload) => {
+        setLoginItemSettings(payload);
+        storedArgs = [...payload.args];
+        if (typeof payload.enabled === "boolean") {
+          storedEnabled = payload.enabled;
+        }
+      },
+    });
+
+    // 1) Toggle minimizeOnLaunch OFF (preserveDisabled=true) -> clears --hidden but keeps enabled:false.
+    expect(controller.syncAutoLaunch(true, false, true)).toEqual({
+      applied: true,
+      settings: {
+        openAtLogin: true,
+        path: winExec,
+        args: [],
+        enabled: false,
+      },
+    });
+    expect(storedEnabled).toBe(false);
+
+    // 2) Toggle minimizeOnLaunch ON (preserveDisabled=true) -> restores --hidden and still keeps enabled:false.
+    expect(controller.syncAutoLaunch(true, true, true)).toEqual({
+      applied: true,
+      settings: {
+        openAtLogin: true,
+        path: winExec,
+        args: [HIDDEN_LAUNCH_ARG],
+        enabled: false,
+      },
+    });
+    expect(storedEnabled).toBe(false);
+
+    // 3) Explicitly toggle launchAtStartup ON (preserveDisabled=false) -> re-enables with enabled:true.
+    expect(controller.syncAutoLaunch(true, true, false)).toEqual({
       applied: true,
       settings: {
         openAtLogin: true,
@@ -371,7 +480,8 @@ describe("startup login-item sync (issue #44)", () => {
         enabled: true,
       },
     });
-    expect(setLoginItemSettings).toHaveBeenCalledTimes(1);
+    expect(storedEnabled).toBe(true);
+    expect(setLoginItemSettings).toHaveBeenCalledTimes(3);
   });
 });
 
@@ -601,10 +711,15 @@ describe("tray lifecycle coordination and IPC receipt (issue #44)", () => {
     const handler = handlers.get("app:setAutoLaunch");
     expect(handler).toBeTypeOf("function");
     expect(handler?.({}, true, true)).toEqual({ applied: true });
-    expect(onAutoLaunch).toHaveBeenCalledWith(true, true);
+    expect(onAutoLaunch).toHaveBeenCalledWith(true, true, false);
 
     expect(handler?.({}, true, undefined)).toEqual({ applied: true });
-    expect(onAutoLaunch).toHaveBeenLastCalledWith(true, false);
+    expect(onAutoLaunch).toHaveBeenLastCalledWith(true, false, false);
+
+    expect(handler?.({}, true, false, { preserveDisabled: true })).toEqual({
+      applied: true,
+    });
+    expect(onAutoLaunch).toHaveBeenLastCalledWith(true, false, true);
 
     onAutoLaunch.mockClear();
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -622,6 +737,18 @@ describe("tray lifecycle coordination and IPC receipt (issue #44)", () => {
         skippedReason: "invalid-input",
       });
       expect(handler?.({}, true, 1)).toEqual({
+        applied: false,
+        skippedReason: "invalid-input",
+      });
+      expect(handler?.({}, true, true, null)).toEqual({
+        applied: false,
+        skippedReason: "invalid-input",
+      });
+      expect(handler?.({}, true, true, [])).toEqual({
+        applied: false,
+        skippedReason: "invalid-input",
+      });
+      expect(handler?.({}, true, true, { preserveDisabled: "yes" })).toEqual({
         applied: false,
         skippedReason: "invalid-input",
       });

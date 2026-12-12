@@ -2,7 +2,10 @@ import { ipcMain, type BrowserWindow } from "electron";
 
 import { IPC_CHANNELS } from "@prompthub/shared/constants/ipc-channels";
 import { toggleWindowForShowApp } from "../shortcuts";
-import type { AutoLaunchSyncResult } from "../startup-launch";
+import type {
+  AutoLaunchCallOptions,
+  AutoLaunchSyncResult,
+} from "../startup-launch";
 
 type CloseAction = "ask" | "minimize" | "exit";
 
@@ -12,6 +15,7 @@ export interface WindowControlIpcOptions {
   onAutoLaunch: (
     enabled: boolean,
     minimizeOnLaunch: boolean,
+    preserveDisabled: boolean,
   ) => AutoLaunchSyncResult;
   onCloseAction: (action: CloseAction) => void;
   onCloseDialogCancel: () => void;
@@ -63,6 +67,7 @@ export function registerWindowControlIPC(
       _event,
       enabled: boolean,
       minimizeOnLaunch?: boolean,
+      callOptions?: AutoLaunchCallOptions,
     ): AutoLaunchSyncResult => {
       if (typeof enabled !== "boolean") {
         console.error("app:setAutoLaunch requires enabled to be a boolean");
@@ -77,7 +82,34 @@ export function registerWindowControlIPC(
         );
         return { applied: false, skippedReason: "invalid-input" };
       }
-      return options.onAutoLaunch(enabled, minimizeOnLaunch === true);
+      let preserveDisabled = false;
+      if (callOptions !== undefined) {
+        if (
+          callOptions === null ||
+          typeof callOptions !== "object" ||
+          Array.isArray(callOptions)
+        ) {
+          console.error(
+            "app:setAutoLaunch requires options to be a plain object when provided",
+          );
+          return { applied: false, skippedReason: "invalid-input" };
+        }
+        if (
+          callOptions.preserveDisabled !== undefined &&
+          typeof callOptions.preserveDisabled !== "boolean"
+        ) {
+          console.error(
+            "app:setAutoLaunch requires options.preserveDisabled to be a boolean when provided",
+          );
+          return { applied: false, skippedReason: "invalid-input" };
+        }
+        preserveDisabled = callOptions.preserveDisabled === true;
+      }
+      return options.onAutoLaunch(
+        enabled,
+        minimizeOnLaunch === true,
+        preserveDisabled,
+      );
     },
   );
   ipcMain.handle(IPC_CHANNELS.APP_RELAUNCH, () => {

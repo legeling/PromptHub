@@ -624,8 +624,8 @@ const startupLaunch = createStartupLaunchController({
 registerWindowControlIPC({
   emitVisibility: emitWindowVisibility,
   getWindow: () => mainWindow,
-  onAutoLaunch: (enabled, shouldMinimize) =>
-    startupLaunch.syncAutoLaunch(enabled, shouldMinimize),
+  onAutoLaunch: (enabled, shouldMinimize, preserveDisabled) =>
+    startupLaunch.syncAutoLaunch(enabled, shouldMinimize, preserveDisabled),
   onCloseAction: (action) => {
     closeAction = action;
     startupLaunch.refreshTray();

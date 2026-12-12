@@ -383,7 +383,9 @@ function createDesktopIntegrationActions(context: SettingsActionContext) {
       setTouched({ minimizeOnLaunch });
       window.electron?.setMinimizeToTray?.(minimizeOnLaunch);
       if (get().launchAtStartup) {
-        void window.electron?.setAutoLaunch?.(true, minimizeOnLaunch);
+        void window.electron?.setAutoLaunch?.(true, minimizeOnLaunch, {
+          preserveDisabled: true,
+        });
       }
       void syncSettingsToMain({ minimizeOnLaunch });
     },

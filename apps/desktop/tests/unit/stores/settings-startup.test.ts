@@ -165,21 +165,28 @@ describe("settings startup behavior sync (issue #115)", () => {
     ).toBe(true);
   });
 
-  it("re-syncs setAutoLaunch when minimizeOnLaunch changes while launchAtStartup is enabled", async () => {
+  it("passes preserveDisabled when toggling minimizeOnLaunch in both directions and omits it on explicit launchAtStartup toggle", async () => {
     const { useSettingsStore, setAutoLaunchSpy } = await importStoreWithSpy();
 
     useSettingsStore.getState().setLaunchAtStartup(true);
     expect(setAutoLaunchSpy).toHaveBeenLastCalledWith(true, true);
 
     useSettingsStore.getState().setMinimizeOnLaunch(false);
-    expect(setAutoLaunchSpy).toHaveBeenLastCalledWith(true, false);
+    expect(setAutoLaunchSpy).toHaveBeenLastCalledWith(true, false, {
+      preserveDisabled: true,
+    });
+
+    useSettingsStore.getState().setMinimizeOnLaunch(true);
+    expect(setAutoLaunchSpy).toHaveBeenLastCalledWith(true, true, {
+      preserveDisabled: true,
+    });
 
     setAutoLaunchSpy.mockClear();
     useSettingsStore.getState().setLaunchAtStartup(false);
-    expect(setAutoLaunchSpy).toHaveBeenLastCalledWith(false, false);
+    expect(setAutoLaunchSpy).toHaveBeenLastCalledWith(false, true);
 
     setAutoLaunchSpy.mockClear();
-    useSettingsStore.getState().setMinimizeOnLaunch(true);
+    useSettingsStore.getState().setMinimizeOnLaunch(false);
     expect(setAutoLaunchSpy).not.toHaveBeenCalled();
   });
 });

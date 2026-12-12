@@ -38,6 +38,10 @@ export interface LoginItemQueryOptions {
   args?: string[];
 }
 
+export interface AutoLaunchCallOptions {
+  preserveDisabled?: boolean;
+}
+
 export interface AutoLaunchSyncResult {
   applied: boolean;
   skippedReason?:
@@ -95,22 +99,6 @@ function normalizeWindowsPath(rawPath: string | undefined): string {
   }
   const trimmed = rawPath.trim().replace(/^"+|"+$/gu, "");
   return trimmed.replace(/\//gu, "\\").toLowerCase();
-}
-
-function argsEqual(
-  actual: readonly string[] | undefined,
-  expected: readonly string[],
-): boolean {
-  const normalizedActual = actual ?? [];
-  if (normalizedActual.length !== expected.length) {
-    return false;
-  }
-  for (let index = 0; index < expected.length; index += 1) {
-    if (normalizedActual[index] !== expected[index]) {
-      return false;
-    }
-  }
-  return true;
 }
 
 function findMatchingWindowsLaunchItems(
@@ -249,12 +237,15 @@ export function syncLoginItemSettings(
         options.execPath,
       );
       if (options.enabled) {
+        // Electron 33.4.11 on Windows populates `launchItems[].args` via Chromium
+        // `CommandLine::GetArgs()`, which strips switch flags such as `--hidden`.
+        // Use `snapshot.openAtLogin` from `getLoginItemSettings({ path, args })`
+        // for exact full command-line matching, paired with user-scoped
+        // `matchingItems` to preserve Task Manager `enabled: false`.
         const disabledItem = matchingItems.find(
           (item) => item.enabled === false,
         );
-        const exactMatch = matchingItems.find((item) =>
-          argsEqual(item.args, settings.args),
-        );
+        const exactCommandMatches = snapshot.openAtLogin === true;
         if (disabledItem) {
           settings = buildLoginItemSettings({
             enabled: options.enabled,
@@ -263,25 +254,14 @@ export function syncLoginItemSettings(
             execPath: options.execPath,
             winEnabled: false,
           });
-          if (
-            exactMatch &&
-            exactMatch.enabled === false &&
-            matchingItems.length === 1
-          ) {
+          if (exactCommandMatches && matchingItems.length === 1) {
             return {
               applied: false,
               skippedReason: "already-synced",
               settings,
             };
           }
-        } else if (
-          (exactMatch &&
-            exactMatch.enabled !== false &&
-            matchingItems.length === 1) ||
-          (matchingItems.length === 0 &&
-            snapshot.openAtLogin === true &&
-            snapshot.executableWillLaunchAtLogin === true)
-        ) {
+        } else if (exactCommandMatches && matchingItems.length <= 1) {
           return {
             applied: false,
             skippedReason: "already-synced",
@@ -484,8 +464,14 @@ export function createStartupLaunchController(
   const syncAutoLaunch = (
     enabled: boolean,
     shouldMinimize: boolean,
-  ): AutoLaunchSyncResult =>
-    syncWithSource(enabled, shouldMinimize, "user-action");
+    preserveDisabled = false,
+  ): AutoLaunchSyncResult => {
+    let source: LoginItemSyncSource = "user-action";
+    if (preserveDisabled) {
+      source = "background-reconcile";
+    }
+    return syncWithSource(enabled, shouldMinimize, source);
+  };
 
   const shouldHideOnReadyToShow = (
     persistedMinimizeOnLaunch: boolean,

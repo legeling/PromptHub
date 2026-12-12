@@ -206,8 +206,17 @@ contextBridge.exposeInMainWorld("electron", {
   toggleFullscreen: () => ipcRenderer.send("window:toggleFullscreen"),
   isFullscreen: () => ipcRenderer.invoke("window:isFullscreen"),
   isVisible: () => ipcRenderer.invoke("window:isVisible"),
-  setAutoLaunch: (enabled: boolean, minimizeOnLaunch?: boolean) =>
-    ipcRenderer.invoke("app:setAutoLaunch", enabled, minimizeOnLaunch) as Promise<{
+  setAutoLaunch: (
+    enabled: boolean,
+    minimizeOnLaunch?: boolean,
+    options?: { preserveDisabled?: boolean },
+  ) =>
+    ipcRenderer.invoke(
+      "app:setAutoLaunch",
+      enabled,
+      minimizeOnLaunch,
+      options,
+    ) as Promise<{
       applied: boolean;
       skippedReason?: string;
       error?: string;
@@ -607,6 +616,7 @@ declare global {
       setAutoLaunch?: (
         enabled: boolean,
         minimizeOnLaunch?: boolean,
+        options?: { preserveDisabled?: boolean },
       ) =>
         | void
         | Promise<{
