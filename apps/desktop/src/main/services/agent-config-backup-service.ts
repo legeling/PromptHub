@@ -16,6 +16,7 @@ import {
   isSafeSegment,
   listManagedAgentConfigBackups,
   restoreManagedAgentConfigBackup,
+  verifyManagedAgentConfigBackupIntegrity,
   type AgentConfigEncryption,
   type AgentLegacyScanRootInput,
   type ExecuteLegacyPromptHubArtifactPlanResult,
@@ -653,10 +654,69 @@ function projectLegacyExecuteResponse(
 }
 
 /**
+ * 删除前实时校验目标备份及其同目标更新副本的磁盘载体完整性，确保未显式确认时绝不删掉最后一份已验证完好（`valid`）
+ * 或当前无法验证（`unverifiable`）的安全点副本：
+ * - `corrupt` 副本不占安全点名额，允许直接清理且绝不顶替同目标下较早的 `valid` 副本；
+ * - `unverifiable` 副本（如加密器暂不可用的密文或无摘要旧明文）既不顶替 `valid` 副本，自身也保守保护；
+ * - `in_progress` 活动事务目录交由底层 `deleteManagedAgentConfigBackup` 统一抛 `AGENT_CONFIG_BACKUP_IN_PROGRESS`。
+ *
+ * @param params - 备份根目录、目标 `backupId`、所属 `agentId` 与主进程加密器
+ * @throws {Error} 目标为当前唯一/最新已验证完好安全点或无法验证安全点时抛出 `AGENT_CONFIG_BACKUP_LATEST_PROTECTED`
+ */
+async function assertBackupSafeToDeleteWithoutForce(params: {
+  backupRoot: string;
+  agentId: string;
+  backupId: string;
+  encryption: AgentConfigEncryption | undefined;
+}): Promise<void> {
+  const listed = await listManagedAgentConfigBackups({
+    backupRoot: params.backupRoot,
+    agentId: params.agentId,
+  });
+  const targetEntry = listed.entries.find(
+    (entry) => entry.backupId === params.backupId,
+  );
+  if (!targetEntry) {
+    return;
+  }
+
+  const targetIntegrity = await verifyManagedAgentConfigBackupIntegrity({
+    backupRoot: params.backupRoot,
+    entry: targetEntry,
+    encryption: params.encryption,
+  });
+  if (targetIntegrity === "corrupt" || targetIntegrity === "in_progress") {
+    return;
+  }
+  if (targetIntegrity === "unverifiable") {
+    throw new Error(ERR_AGENT_CONFIG_BACKUP_LATEST_PROTECTED);
+  }
+
+  // `listed.entries` 按创建时间倒序排列：只要在到达目标条目之前未发现更新的 `valid` 副本，
+  // 说明目标条目就是该目标当前最新一份已验证完好安全点，必须拒绝默认删除。
+  for (const candidate of listed.entries) {
+    if (candidate.targetKey !== targetEntry.targetKey) {
+      continue;
+    }
+    if (candidate.backupId === targetEntry.backupId) {
+      throw new Error(ERR_AGENT_CONFIG_BACKUP_LATEST_PROTECTED);
+    }
+    const candidateIntegrity = await verifyManagedAgentConfigBackupIntegrity({
+      backupRoot: params.backupRoot,
+      entry: candidate,
+      encryption: params.encryption,
+    });
+    if (candidateIntegrity === "valid") {
+      return;
+    }
+  }
+}
+
+/**
  * 创建桌面端集中 Agent 配置备份与历史 `*.prompthub-*` 残留治理主进程服务：
- * - 集中备份列表仅返回脱敏元数据与可恢复/最新安全点状态，严禁暴露密文、凭据正文或内部存储路径；
+ * - 集中备份列表逐条实读校验载体完整性，仅返回脱敏元数据与真实可恢复/最新完好安全点状态，严禁暴露密文、凭据正文或内部存储路径；
  * - 受控恢复由主进程独立推导内置平台白名单并接入安全加密服务，拒绝渲染层回传目标路径；
- * - 删除默认保护每个目标的最新安全点（需显式 `allowDeleteLatest: true` 才允许删最后安全点）；
+ * - 删除前实时重算目标副本完整性，默认保护每个目标最新一份已验证完好安全点（需显式 `allowDeleteLatest: true` 才允许删最后安全点）；
  * - 历史残留扫描与执行严格经主进程不可变 `previewId` 快照驱动。
  *
  * @param options - 用户数据目录、主目录、加密器及可选测试注入配置
@@ -716,49 +776,69 @@ export function createDesktopAgentConfigBackupService(
         return keys;
       };
 
-      const seenLatestTargetKeys = new Set<string>();
-      const entries: AgentConfigBackupPublicEntry[] = listed.entries.map(
-        (entry) => {
-          const compositeTargetKey = `${entry.agentId}\0${entry.targetKey}`;
-          let isLatestForTarget = false;
-          if (!seenLatestTargetKeys.has(compositeTargetKey)) {
-            seenLatestTargetKeys.add(compositeTargetKey);
-            isLatestForTarget = true;
-          }
+      const seenLatestValidTargetKeys = new Set<string>();
+      const entries: AgentConfigBackupPublicEntry[] = [];
+      let skippedCorruptCount = listed.skippedCorruptCount;
+      let totalBytes = 0;
 
-          let restorable = false;
-          if (entry.sourcePath !== null) {
-            const allowSet = resolveAllowSet(entry.agentId);
-            restorable = allowSet.has(
-              normalizeComparePath(entry.sourcePath, targetPlatform),
-            );
-          }
+      for (const entry of listed.entries) {
+        const integrity = await verifyManagedAgentConfigBackupIntegrity({
+          backupRoot,
+          entry,
+          encryption: options.encryption,
+        });
 
-          return {
-            backupId: entry.backupId,
-            agentId: entry.agentId,
-            entryId: entry.entryId,
-            fileName: entry.fileName,
-            targetFileName: resolveLogicalTargetFileName(entry),
-            sourcePath: entry.sourcePath,
-            encrypted: entry.encrypted,
-            sha256: entry.sha256,
-            contentBytes: entry.contentBytes,
-            sizeBytes: entry.sizeBytes,
-            createdAt: entry.createdAt,
-            legacy: entry.legacy,
-            targetKey: entry.targetKey,
-            restorable,
-            isLatestForTarget,
-          };
-        },
-      );
+        if (integrity === "in_progress") {
+          continue;
+        }
+        if (integrity === "corrupt") {
+          skippedCorruptCount += 1;
+          continue;
+        }
+
+        const compositeTargetKey = `${entry.agentId}\0${entry.targetKey}`;
+        let isLatestForTarget = false;
+        if (
+          integrity === "valid" &&
+          !seenLatestValidTargetKeys.has(compositeTargetKey)
+        ) {
+          seenLatestValidTargetKeys.add(compositeTargetKey);
+          isLatestForTarget = true;
+        }
+
+        let restorable = false;
+        if (integrity === "valid" && entry.sourcePath !== null) {
+          const allowSet = resolveAllowSet(entry.agentId);
+          restorable = allowSet.has(
+            normalizeComparePath(entry.sourcePath, targetPlatform),
+          );
+        }
+
+        totalBytes += entry.sizeBytes;
+        entries.push({
+          backupId: entry.backupId,
+          agentId: entry.agentId,
+          entryId: entry.entryId,
+          fileName: entry.fileName,
+          targetFileName: resolveLogicalTargetFileName(entry),
+          sourcePath: entry.sourcePath,
+          encrypted: entry.encrypted,
+          sha256: entry.sha256,
+          contentBytes: entry.contentBytes,
+          sizeBytes: entry.sizeBytes,
+          createdAt: entry.createdAt,
+          legacy: entry.legacy,
+          targetKey: entry.targetKey,
+          restorable,
+          isLatestForTarget,
+        });
+      }
 
       return {
         entries,
-        totalCount: listed.totalCount,
-        totalBytes: listed.totalBytes,
-        skippedCorruptCount: listed.skippedCorruptCount,
+        totalCount: entries.length,
+        totalBytes,
+        skippedCorruptCount,
       };
     },
 
@@ -796,23 +876,14 @@ export function createDesktopAgentConfigBackupService(
     ): Promise<AgentConfigBackupDeleteResponse> {
       const { agentId } = parseValidatedBackupId(request.backupId);
 
-      // 默认保护每个目标的最新安全点，防止误删唯一或最新可回滚副本
+      // 删除前实时重算目标副本完整性，默认保护每个目标最新一份已验证完好安全点
       if (request.allowDeleteLatest !== true) {
-        const listed = await listManagedAgentConfigBackups({
+        await assertBackupSafeToDeleteWithoutForce({
           backupRoot,
           agentId,
+          backupId: request.backupId,
+          encryption: options.encryption,
         });
-        const targetEntry = listed.entries.find(
-          (entry) => entry.backupId === request.backupId,
-        );
-        if (targetEntry) {
-          const latestForTarget = listed.entries.find(
-            (entry) => entry.targetKey === targetEntry.targetKey,
-          );
-          if (latestForTarget?.backupId === targetEntry.backupId) {
-            throw new Error(ERR_AGENT_CONFIG_BACKUP_LATEST_PROTECTED);
-          }
-        }
       }
 
       const deleted = await deleteManagedAgentConfigBackup({

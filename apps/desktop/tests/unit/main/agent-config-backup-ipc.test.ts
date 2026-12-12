@@ -685,4 +685,256 @@ describe("Agent config backup & legacy artifact IPC", () => {
 
     consoleErrorSpy.mockRestore();
   });
+
+  it("verifies real payload integrity on list and delete across tampered plain/encrypted backups, post-restore corrupt safety points, and unavailable encryption", async () => {
+    const sandbox = await createTempDir();
+    const fakeHome = path.join(sandbox, "home");
+    const userDataPath = path.join(sandbox, "userData");
+    const backupRoot = path.join(userDataPath, "agent-config-backups");
+    const codexRoot = path.join(fakeHome, ".codex");
+    const claudeRoot = path.join(fakeHome, ".claude");
+    const codexConfig = path.join(codexRoot, "config.toml");
+    const claudeSettings = path.join(claudeRoot, "settings.json");
+    const encryption = createFakeEncryption(true);
+
+    await fs.mkdir(codexRoot, { recursive: true });
+    await fs.mkdir(claudeRoot, { recursive: true });
+
+    // Scenario 1: Equal-length tamper on newest plain backup must NOT displace older valid plain backup.
+    const olderPlain = await createManagedAgentConfigBackup({
+      backupRoot,
+      agentId: "codex",
+      sourcePath: codexConfig,
+      content: 'model = "good-v1"\n',
+      mode: "plain",
+      now: new Date(TEST_FIXED_NOW.getTime() - 120_000),
+    });
+    const newerPlain = await createManagedAgentConfigBackup({
+      backupRoot,
+      agentId: "codex",
+      sourcePath: codexConfig,
+      content: 'model = "good-v2"\n',
+      mode: "plain",
+      now: new Date(TEST_FIXED_NOW.getTime() - 60_000),
+    });
+    // Rewrite newest plain payload with identical byte length.
+    await fs.writeFile(newerPlain!.backupPath, 'model = "bad!-v2"\n', "utf8");
+
+    const handlers = await registerWithService({
+      userDataPath,
+      homeDir: fakeHome,
+      encryption,
+      rootDirOverrides: {
+        codex: codexRoot,
+        claude: claudeRoot,
+      },
+      now: () => TEST_FIXED_NOW,
+    });
+
+    const plainList = (await handlers[IPC_CHANNELS.AGENT_CONFIG_BACKUPS_LIST](
+      {},
+      { agentId: "codex" },
+    )) as AgentConfigBackupListResponse;
+    expect(plainList.skippedCorruptCount).toBe(1);
+    expect(plainList.totalCount).toBe(1);
+    expect(plainList.entries[0].backupId).toBe(olderPlain!.backupId);
+    expect(plainList.entries[0].isLatestForTarget).toBe(true);
+    expect(plainList.entries[0].restorable).toBe(true);
+
+    // Default delete on the sole remaining valid backup must be refused.
+    await expect(
+      handlers[IPC_CHANNELS.AGENT_CONFIG_BACKUP_DELETE](
+        {},
+        { backupId: olderPlain!.backupId },
+      ),
+    ).rejects.toThrow("AGENT_CONFIG_BACKUP_LATEST_PROTECTED");
+    await expect(fs.stat(olderPlain!.entryDir)).resolves.toBeDefined();
+
+    // Corrupt newest entry itself can be cleaned up without allowDeleteLatest.
+    const cleanedCorruptPlain = (await handlers[
+      IPC_CHANNELS.AGENT_CONFIG_BACKUP_DELETE
+    ](
+      {},
+      { backupId: newerPlain!.backupId },
+    )) as AgentConfigBackupDeleteResponse;
+    expect(cleanedCorruptPlain.deleted).toBe(true);
+    await expect(fs.stat(olderPlain!.entryDir)).resolves.toBeDefined();
+
+    // Scenario 2: Flipping 1 byte inside newest encrypted backup must NOT displace older valid encrypted backup.
+    const olderEnc = await createManagedAgentConfigBackup({
+      backupRoot,
+      agentId: "claude",
+      sourcePath: claudeSettings,
+      content: '{"model":"claude-v1"}\n',
+      mode: "encrypted",
+      encryption,
+      now: new Date(TEST_FIXED_NOW.getTime() - 120_000),
+    });
+    const newerEnc = await createManagedAgentConfigBackup({
+      backupRoot,
+      agentId: "claude",
+      sourcePath: claudeSettings,
+      content: '{"model":"claude-v2"}\n',
+      mode: "encrypted",
+      encryption,
+      now: new Date(TEST_FIXED_NOW.getTime() - 60_000),
+    });
+    const parsedEncJson = JSON.parse(
+      await fs.readFile(newerEnc!.backupPath, "utf8"),
+    ) as { version: number; payload: string };
+    const decodedBytes = Buffer.from(parsedEncJson.payload, "base64");
+    decodedBytes[decodedBytes.length - 1] =
+      decodedBytes[decodedBytes.length - 1] ^ 0x01;
+    await fs.writeFile(
+      newerEnc!.backupPath,
+      JSON.stringify({
+        version: parsedEncJson.version,
+        payload: decodedBytes.toString("base64"),
+      }),
+      "utf8",
+    );
+
+    const encList = (await handlers[IPC_CHANNELS.AGENT_CONFIG_BACKUPS_LIST](
+      {},
+      { agentId: "claude" },
+    )) as AgentConfigBackupListResponse;
+    expect(encList.skippedCorruptCount).toBe(1);
+    expect(encList.totalCount).toBe(1);
+    expect(encList.entries[0].backupId).toBe(olderEnc!.backupId);
+    expect(encList.entries[0].isLatestForTarget).toBe(true);
+    expect(encList.entries[0].restorable).toBe(true);
+
+    await expect(
+      handlers[IPC_CHANNELS.AGENT_CONFIG_BACKUP_DELETE](
+        {},
+        { backupId: olderEnc!.backupId },
+      ),
+    ).rejects.toThrow("AGENT_CONFIG_BACKUP_LATEST_PROTECTED");
+    await expect(fs.stat(olderEnc!.entryDir)).resolves.toBeDefined();
+
+    // Clean up corrupt encrypted entry before Scenario 3.
+    await handlers[IPC_CHANNELS.AGENT_CONFIG_BACKUP_DELETE](
+      {},
+      { backupId: newerEnc!.backupId },
+    );
+
+    // Scenario 3: Restore encrypted backup creates a fresh safety point; list is opened while safety point is valid,
+    // then safety point becomes corrupt before user attempts default delete of older valid backup.
+    await fs.writeFile(claudeSettings, '{"model":"live-before-restore"}\n', "utf8");
+    const restoreReceipt = (await handlers[
+      IPC_CHANNELS.AGENT_CONFIG_BACKUP_RESTORE
+    ](
+      {},
+      { backupId: olderEnc!.backupId },
+    )) as AgentConfigBackupRestoreResponse;
+    expect(restoreReceipt.safetyBackupCreated).toBe(true);
+    expect(restoreReceipt.safetyBackupId).toBeTruthy();
+
+    // Open list BEFORE safety point is corrupted: olderEnc is currently not latest.
+    const preCorruptionList = (await handlers[
+      IPC_CHANNELS.AGENT_CONFIG_BACKUPS_LIST
+    ](
+      {},
+      { agentId: "claude" },
+    )) as AgentConfigBackupListResponse;
+    const preOlderEntry = preCorruptionList.entries.find(
+      (entry) => entry.backupId === olderEnc!.backupId,
+    );
+    const preSafetyEntry = preCorruptionList.entries.find(
+      (entry) => entry.backupId === restoreReceipt.safetyBackupId,
+    );
+    expect(preSafetyEntry?.isLatestForTarget).toBe(true);
+    expect(preOlderEntry?.isLatestForTarget).toBe(false);
+
+    // Corrupt the newly generated safety point on disk after list was opened.
+    const safetyParts = restoreReceipt.safetyBackupId!.split("/");
+    const safetyPayloadPath = path.join(
+      backupRoot,
+      safetyParts[0],
+      safetyParts[1],
+      "settings.json.enc",
+    );
+    const safetyJson = JSON.parse(
+      await fs.readFile(safetyPayloadPath, "utf8"),
+    ) as { version: number; payload: string };
+    const safetyBytes = Buffer.from(safetyJson.payload, "base64");
+    safetyBytes[0] = safetyBytes[0] ^ 0x01;
+    await fs.writeFile(
+      safetyPayloadPath,
+      JSON.stringify({
+        version: safetyJson.version,
+        payload: safetyBytes.toString("base64"),
+      }),
+      "utf8",
+    );
+
+    // Real-time re-verification on delete must block deleting olderEnc!
+    await expect(
+      handlers[IPC_CHANNELS.AGENT_CONFIG_BACKUP_DELETE](
+        {},
+        { backupId: olderEnc!.backupId },
+      ),
+    ).rejects.toThrow("AGENT_CONFIG_BACKUP_LATEST_PROTECTED");
+    await expect(fs.stat(olderEnc!.entryDir)).resolves.toBeDefined();
+
+    // Scenario 4: Older valid plain backup + newer encrypted backup while encryption is unavailable.
+    const newerEncOnCodex = await createManagedAgentConfigBackup({
+      backupRoot,
+      agentId: "codex",
+      sourcePath: codexConfig,
+      content: 'model = "enc-v3"\n',
+      mode: "encrypted",
+      encryption,
+      now: new Date(TEST_FIXED_NOW.getTime() + 60_000),
+    });
+
+    const lockedHandlers = await registerWithService({
+      userDataPath,
+      homeDir: fakeHome,
+      encryption: createFakeEncryption(false),
+      rootDirOverrides: {
+        codex: codexRoot,
+        claude: claudeRoot,
+      },
+      now: () => TEST_FIXED_NOW,
+    });
+
+    const lockedList = (await lockedHandlers[
+      IPC_CHANNELS.AGENT_CONFIG_BACKUPS_LIST
+    ](
+      {},
+      { agentId: "codex" },
+    )) as AgentConfigBackupListResponse;
+    expect(lockedList.skippedCorruptCount).toBe(0);
+    expect(lockedList.totalCount).toBe(2);
+
+    const lockedEncEntry = lockedList.entries.find(
+      (entry) => entry.backupId === newerEncOnCodex!.backupId,
+    );
+    const lockedPlainEntry = lockedList.entries.find(
+      (entry) => entry.backupId === olderPlain!.backupId,
+    );
+    expect(lockedEncEntry?.restorable).toBe(false);
+    expect(lockedEncEntry?.isLatestForTarget).toBe(false);
+    expect(lockedPlainEntry?.restorable).toBe(true);
+    expect(lockedPlainEntry?.isLatestForTarget).toBe(true);
+
+    // Default delete on the older plain backup must be blocked because the newer encrypted backup is unverifiable.
+    await expect(
+      lockedHandlers[IPC_CHANNELS.AGENT_CONFIG_BACKUP_DELETE](
+        {},
+        { backupId: olderPlain!.backupId },
+      ),
+    ).rejects.toThrow("AGENT_CONFIG_BACKUP_LATEST_PROTECTED");
+    await expect(fs.stat(olderPlain!.entryDir)).resolves.toBeDefined();
+
+    // Default delete on the unverifiable encrypted backup is also conservatively protected unless explicitly confirmed.
+    await expect(
+      lockedHandlers[IPC_CHANNELS.AGENT_CONFIG_BACKUP_DELETE](
+        {},
+        { backupId: newerEncOnCodex!.backupId },
+      ),
+    ).rejects.toThrow("AGENT_CONFIG_BACKUP_LATEST_PROTECTED");
+    await expect(fs.stat(newerEncOnCodex!.entryDir)).resolves.toBeDefined();
+  });
 });
