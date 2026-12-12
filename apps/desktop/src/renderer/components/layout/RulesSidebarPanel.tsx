@@ -5,9 +5,17 @@ import {
   ChevronRightIcon,
   FolderPlusIcon,
   PlusIcon,
+  SearchIcon,
   Trash2Icon,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { getOrderedGlobalRuleFiles } from "../../services/rule-platform-order";
 import { isWebRuntime } from "../../runtime";
@@ -16,6 +24,72 @@ import { useRulesStore } from "../../stores/rules.store";
 import { PlatformIcon } from "../ui/PlatformIcon";
 import { useToast } from "../ui/Toast";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
+
+const WORKSPACE_PLATFORM_ID = "workspace";
+
+const LazyRuleProjectScanDialog = lazy(() =>
+  import("../rules/RuleProjectScanDialog").then((module) => ({
+    default: module.RuleProjectScanDialog,
+  })),
+);
+
+/**
+ * 解析侧栏规则卡片的图标节点：通用工作区项目规则显示目录图标，其余全局与多平台项目规则统一展示对应平台图标。
+ *
+ * @param itemType - 规则分组类型（全局或项目）
+ * @param platformId - 规则所属平台标识
+ * @returns 隐藏于辅助技术树的装饰性图标节点
+ * @throws {never} 本函数不主动抛出异常
+ */
+function renderRuleSidebarItemIcon(
+  itemType: "global" | "project",
+  platformId: string,
+) {
+  if (itemType === "project" && platformId === WORKSPACE_PLATFORM_ID) {
+    return <FolderPlusIcon aria-hidden="true" className="h-5 w-5" />;
+  }
+
+  return (
+    <PlatformIcon
+      aria-hidden="true"
+      platformId={platformId}
+      size={20}
+      className="h-5 w-5"
+    />
+  );
+}
+
+/**
+ * 解析侧栏规则卡片副标题与完整悬停提示，确保多文件用户级规则与深层项目路径在窄侧栏中均可辨识。
+ *
+ * @param itemType - 规则分组类型
+ * @param fileName - 规则文件名或相对路径
+ * @param fullPath - 规则完整磁盘路径
+ * @returns 展示副标题与完整悬停提示
+ * @throws {never} 本函数不主动抛出异常
+ */
+function getRuleSidebarSubtitle(
+  itemType: "global" | "project",
+  fileName: string,
+  fullPath: string,
+): { text: string; tooltip: string } {
+  if (itemType === "project") {
+    return {
+      text: fullPath,
+      tooltip: fullPath,
+    };
+  }
+
+  let tooltip = fileName;
+  if (fullPath.length > 0) {
+    tooltip = fullPath;
+  }
+
+  return {
+    text: fileName,
+    tooltip,
+  };
+}
 
 interface RulesSidebarPanelProps {
   currentPage: "home" | "settings";
@@ -48,11 +122,15 @@ export function RulesSidebarPanel({
   });
   const { showToast } = useToast();
   const canAddRuleProject = !isWebRuntime();
+  const canScanProjectRules =
+    canAddRuleProject && typeof window.api?.rules?.scanProject === "function";
   const [selectedMissingRuleIds, setSelectedMissingRuleIds] = useState<
     Set<string>
   >(new Set());
   const [isCleanupConfirmOpen, setIsCleanupConfirmOpen] = useState(false);
   const [isCleaningMissingRules, setIsCleaningMissingRules] = useState(false);
+  const [hasOpenedScanDialog, setHasOpenedScanDialog] = useState(false);
+  const [isScanDialogOpen, setIsScanDialogOpen] = useState(false);
 
   useEffect(() => {
     if (ruleFiles.length > 0) {
@@ -189,6 +267,21 @@ export function RulesSidebarPanel({
     });
   }, []);
 
+  const handleOpenProjectScanDialog = useCallback(() => {
+    setHasOpenedScanDialog(true);
+    setIsScanDialogOpen(true);
+  }, []);
+
+  const handleCloseProjectScanDialog = useCallback(() => {
+    setIsScanDialogOpen(false);
+  }, []);
+
+  const handleProjectScanImported = useCallback(() => {
+    if (currentPage !== "home") {
+      onNavigate("home");
+    }
+  }, [currentPage, onNavigate]);
+
   const handleCleanupMissingRules = useCallback(async () => {
     setIsCleaningMissingRules(true);
     try {
@@ -283,7 +376,14 @@ export function RulesSidebarPanel({
                       )}
                     </button>
                   ) : null}
-                  {section.items.map((item) => (
+                  {section.items.map((item) => {
+                    const subtitle = getRuleSidebarSubtitle(
+                      item.type,
+                      item.file.name,
+                      item.path,
+                    );
+
+                    return (
                     <div
                       key={item.id}
                       className={`relative w-full rounded-2xl border px-3 py-3 text-left transition-colors ${
@@ -302,23 +402,17 @@ export function RulesSidebarPanel({
                       >
                         <div className="flex items-center gap-3">
                           <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-muted text-muted-foreground">
-                            {item.type === "project" ? (
-                              <FolderPlusIcon
-                                aria-hidden="true"
-                                className="h-5 w-5"
-                              />
-                            ) : (
-                              <PlatformIcon
-                                aria-hidden="true"
-                                platformId={item.platformId}
-                                size={20}
-                                className="h-5 w-5"
-                              />
+                            {renderRuleSidebarItemIcon(
+                              item.type,
+                              item.platformId,
                             )}
                           </div>
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-2">
-                              <div className="truncate text-sm font-medium text-foreground">
+                              <div
+                                className="truncate text-sm font-medium text-foreground"
+                                title={item.name}
+                              >
                                 {item.name}
                               </div>
                               {item.isMissing ? (
@@ -331,10 +425,11 @@ export function RulesSidebarPanel({
                                 </span>
                               ) : null}
                             </div>
-                            <div className="mt-1 line-clamp-2 text-xs leading-5 text-muted-foreground">
-                              {item.type === "project"
-                                ? item.path
-                                : item.file.name}
+                            <div
+                              className="mt-1 line-clamp-2 break-words text-xs leading-5 text-muted-foreground"
+                              title={subtitle.tooltip}
+                            >
+                              {subtitle.text}
                             </div>
                           </div>
                         </div>
@@ -377,7 +472,39 @@ export function RulesSidebarPanel({
                         </div>
                       ) : null}
                     </div>
-                  ))}
+                    );
+                  })}
+
+                  {section.id === "project" && canScanProjectRules && (
+                    <button
+                      type="button"
+                      onClick={handleOpenProjectScanDialog}
+                      className="w-full rounded-2xl border border-border bg-card px-3 py-3 text-left transition-colors hover:bg-muted/40"
+                    >
+                      <div className="flex items-center gap-3">
+                        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-muted text-muted-foreground">
+                          <SearchIcon
+                            aria-hidden="true"
+                            className="h-5 w-5"
+                          />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-sm font-medium text-foreground">
+                            {t(
+                              "rules.scanProjectRulesAction",
+                              "Scan Project Rules",
+                            )}
+                          </div>
+                          <div className="mt-1 text-xs leading-5 text-muted-foreground">
+                            {t(
+                              "rules.scanProjectRulesHint",
+                              "Scan a project folder for supported AI rule files and import them.",
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    </button>
+                  )}
 
                   {section.id === "project" && canAddRuleProject ? (
                     <button
@@ -411,23 +538,47 @@ export function RulesSidebarPanel({
                   ) : null}
                 </div>
               ) : section.id === "project" && canAddRuleProject ? (
-                <button
-                  type="button"
-                  onClick={() => void handleAddRuleProject()}
-                  className="w-full rounded-2xl border border-dashed border-border px-3 py-3 text-left transition-colors hover:bg-muted/40"
-                >
-                  <div className="flex items-center gap-3">
-                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-muted text-muted-foreground">
-                      <PlusIcon aria-hidden="true" className="h-4 w-4" />
+                <div className="space-y-2">
+                  {canScanProjectRules && (
+                    <button
+                      type="button"
+                      onClick={handleOpenProjectScanDialog}
+                      className="w-full rounded-2xl border border-border bg-card px-3 py-3 text-left transition-colors hover:bg-muted/40"
+                    >
+                      <div className="flex items-center gap-3">
+                        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-muted text-muted-foreground">
+                          <SearchIcon
+                            aria-hidden="true"
+                            className="h-4 w-4"
+                          />
+                        </div>
+                        <div className="min-w-0 flex-1 text-sm font-medium text-foreground">
+                          {t(
+                            "rules.scanProjectRulesAction",
+                            "Scan Project Rules",
+                          )}
+                        </div>
+                      </div>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void handleAddRuleProject()}
+                    className="w-full rounded-2xl border border-dashed border-border px-3 py-3 text-left transition-colors hover:bg-muted/40"
+                  >
+                    <div className="flex items-center gap-3">
+                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-muted text-muted-foreground">
+                        <PlusIcon aria-hidden="true" className="h-4 w-4" />
+                      </div>
+                      <div className="min-w-0 flex-1 text-sm font-medium text-foreground">
+                        {t(
+                          "rules.addProjectRuleDirectory",
+                          "Add Project Directory",
+                        )}
+                      </div>
                     </div>
-                    <div className="min-w-0 flex-1 text-sm font-medium text-foreground">
-                      {t(
-                        "rules.addProjectRuleDirectory",
-                        "Add Project Directory",
-                      )}
-                    </div>
-                  </div>
-                </button>
+                  </button>
+                </div>
               ) : null}
             </div>
           ))}
@@ -448,6 +599,15 @@ export function RulesSidebarPanel({
         variant="destructive"
         isLoading={isCleaningMissingRules}
       />
+      {hasOpenedScanDialog && (
+        <Suspense fallback={null}>
+          <LazyRuleProjectScanDialog
+            isOpen={isScanDialogOpen}
+            onClose={handleCloseProjectScanDialog}
+            onImported={handleProjectScanImported}
+          />
+        </Suspense>
+      )}
     </>
   );
 }

@@ -243,7 +243,10 @@ export function RulesManager() {
                       {currentFile?.platformName || t("rules.title", "Rules")}
                     </span>
                   </div>
-                  <h3 className="mt-1.5 truncate text-xl font-semibold text-foreground">
+                  <h3
+                    className="mt-1.5 truncate text-xl font-semibold text-foreground"
+                    title={currentFile?.name}
+                  >
                     {currentFile?.name ||
                       t("rules.pathUnknown", "No file selected")}
                   </h3>

@@ -196,4 +196,91 @@ describe("RulesSidebarPanel", () => {
     expect(onNavigate).toHaveBeenCalledWith("home");
     expect(handleSubmit).not.toHaveBeenCalled();
   });
+
+  it("renders multi-file user-level scoped rules with break-words and full path tooltips", async () => {
+    const scopedFiles: RuleFileDescriptor[] = [
+      {
+        id: "custom:cursor-rule:frontend",
+        platformId: "cursor",
+        platformName: "Cursor",
+        platformIcon: "cursor",
+        platformDescription: "",
+        name: "rules/frontend/react-hooks.mdc",
+        description: "",
+        path: "/Users/test/.cursor/rules/frontend/react-hooks.mdc",
+        exists: true,
+        group: "assistant",
+      },
+      {
+        id: "custom:kilo-rule:api",
+        platformId: "kilo",
+        platformName: "Kilo Code",
+        platformIcon: "kilo",
+        platformDescription: "",
+        name: "rules/api/error-handling.md",
+        description: "",
+        path: "/Users/test/.kilo/rules/api/error-handling.md",
+        exists: true,
+        group: "tooling",
+      },
+      {
+        id: "custom:cline-rule:arch",
+        platformId: "cline",
+        platformName: "Cline",
+        platformIcon: "cline",
+        platformDescription: "",
+        name: "data/settings/rules/architecture/clean-boundaries.md",
+        description: "",
+        path: "/Users/test/.cline/data/settings/rules/architecture/clean-boundaries.md",
+        exists: true,
+        group: "tooling",
+      },
+    ];
+
+    useRulesStore.setState({ files: scopedFiles });
+    await renderWithI18n(
+      <RulesSidebarPanel currentPage="home" onNavigate={vi.fn()} />,
+      { language: "en" },
+    );
+
+    const cursorSubtitle = screen.getByText("rules/frontend/react-hooks.mdc");
+    const kiloSubtitle = screen.getByText("rules/api/error-handling.md");
+    const clineSubtitle = screen.getByText(
+      "data/settings/rules/architecture/clean-boundaries.md",
+    );
+
+    expect(cursorSubtitle.className).toContain("break-words");
+    expect(cursorSubtitle).toHaveAttribute(
+      "title",
+      "/Users/test/.cursor/rules/frontend/react-hooks.mdc",
+    );
+    expect(kiloSubtitle).toHaveAttribute(
+      "title",
+      "/Users/test/.kilo/rules/api/error-handling.md",
+    );
+    expect(clineSubtitle).toHaveAttribute(
+      "title",
+      "/Users/test/.cline/data/settings/rules/architecture/clean-boundaries.md",
+    );
+  });
+
+  it("shows Scan Project Rules entry on desktop and opens the lazy scan dialog", async () => {
+    await renderWithI18n(
+      <RulesSidebarPanel currentPage="home" onNavigate={vi.fn()} />,
+      { language: "en" },
+    );
+
+    const scanEntryButton = screen.getByRole("button", {
+      name: /Scan Project Rules/i,
+    });
+    expect(scanEntryButton).toBeVisible();
+
+    fireEvent.click(scanEntryButton);
+
+    expect(
+      await screen.findByRole("dialog", {
+        name: "Scan and import project rules",
+      }),
+    ).toBeVisible();
+  });
 });
