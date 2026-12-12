@@ -426,4 +426,50 @@ describe("prompt-filter large dataset", () => {
       "child-b",
     ]);
   });
+
+  it("sorts by createdAt ascending and descending independently of updatedAt while keeping pinned prompts first", () => {
+    const oldestCreatedLatestUpdated = createPrompt(1, {
+      id: "created-1",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-06-01T00:00:00.000Z",
+      isPinned: false,
+    });
+    const middleCreated = createPrompt(2, {
+      id: "created-2",
+      createdAt: "2026-03-01T00:00:00.000Z",
+      updatedAt: "2026-03-01T00:00:00.000Z",
+      isPinned: false,
+    });
+    const newestCreatedEarliestUpdated = createPrompt(3, {
+      id: "created-3",
+      createdAt: "2026-05-01T00:00:00.000Z",
+      updatedAt: "2026-05-01T00:00:00.000Z",
+      isPinned: false,
+    });
+    const pinnedOld = createPrompt(4, {
+      id: "pinned-old",
+      createdAt: "2025-12-01T00:00:00.000Z",
+      updatedAt: "2025-12-01T00:00:00.000Z",
+      isPinned: true,
+    });
+
+    const input = [
+      middleCreated,
+      oldestCreatedLatestUpdated,
+      pinnedOld,
+      newestCreatedEarliestUpdated,
+    ];
+
+    expect(
+      sortVisiblePrompts(input, "createdAt", "desc").map((item) => item.id),
+    ).toEqual(["pinned-old", "created-3", "created-2", "created-1"]);
+
+    expect(
+      sortVisiblePrompts(input, "createdAt", "asc").map((item) => item.id),
+    ).toEqual(["pinned-old", "created-1", "created-2", "created-3"]);
+
+    expect(
+      sortVisiblePrompts(input, "updatedAt", "desc").map((item) => item.id),
+    ).toEqual(["pinned-old", "created-1", "created-3", "created-2"]);
+  });
 });

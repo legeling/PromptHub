@@ -94,6 +94,11 @@ export function PromptGalleryView({
     const { t } = useTranslation();
     const folders = useFolderStore(state => state.folders);
     const galleryImageSize = (usePromptStore(state => state.galleryImageSize) ?? 'medium') as GallerySize;
+    const sortBy = usePromptStore(state => state.sortBy);
+    let dateField: 'createdAt' | 'updatedAt' = 'updatedAt';
+    if (sortBy === 'createdAt') {
+        dateField = 'createdAt';
+    }
     const uncategorizedLabel = t('folder.uncategorized');
     const videoLabel = t('prompt.videoLabel', 'Video');
     const canBatch = Boolean(onBatchTags || onBatchFavorite || onBatchMove || onBatchDelete);
@@ -281,6 +286,7 @@ export function PromptGalleryView({
                                             highlightTerms={highlightTerms}
                                             videoLabel={videoLabel}
                                             titleClassName={titleClassName}
+                                            dateField={dateField}
                                             selectable={canBatch && selection.active}
                                             selected={selection.selectedIds.has(prompt.id)}
                                             onToggleSelect={() => selection.toggle(prompt.id)}

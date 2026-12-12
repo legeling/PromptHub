@@ -584,6 +584,25 @@ export class PromptDB {
   }
 
   /**
+   * 仅原子递增指定 Prompt 的 `usage_count` 并返回最新记录，严格不修改 `updated_at`。
+   * 用于前端复制或快捷使用后同步计数，避免误刷更新时间导致排序跳动。
+   *
+   * @param id - Prompt ID
+   * @returns 更新后的完整 Prompt；若目标不存在则返回 `null`
+   * @throws {Error} 底层 SQLite 执行异常时透传
+   */
+  incrementUsageAndReturn(id: string): Prompt | null {
+    const result = this.db
+      .prepare("UPDATE prompts SET usage_count = usage_count + 1 WHERE id = ?")
+      .run(id);
+    if (result.changes === 0) {
+      return null;
+    }
+
+    return this.getById(id);
+  }
+
+  /**
    * Create version
    * 创建版本
    */

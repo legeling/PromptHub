@@ -569,6 +569,39 @@ describe("PromptDB (in-memory SQLite)", () => {
       db.incrementUsage(p.id);
       expect(db.getById(p.id)!.usageCount).toBe(3);
     });
+
+    it("incrementUsageAndReturn increments usageCount atomically without modifying updatedAt", () => {
+      const created = db.create({ title: "Stable Timestamp", userPrompt: "p" });
+      const originalUpdatedAt = created.updatedAt;
+      const originalCreatedAt = created.createdAt;
+
+      // Force an older stored updated_at so any unintended Date.now() refresh is immediately caught.
+      const fixedPastTimestampMs = Date.UTC(2025, 0, 15, 8, 30, 45, 123);
+      rawDb
+        .prepare("UPDATE prompts SET updated_at = ? WHERE id = ?")
+        .run(fixedPastTimestampMs, created.id);
+      const expectedUpdatedAt = new Date(fixedPastTimestampMs).toISOString();
+
+      const afterFirst = db.incrementUsageAndReturn(created.id);
+      expect(afterFirst).not.toBeNull();
+      expect(afterFirst!.usageCount).toBe(1);
+      expect(afterFirst!.updatedAt).toBe(expectedUpdatedAt);
+      expect(afterFirst!.createdAt).toBe(originalCreatedAt);
+
+      const afterSecond = db.incrementUsageAndReturn(created.id);
+      expect(afterSecond).not.toBeNull();
+      expect(afterSecond!.usageCount).toBe(2);
+      expect(afterSecond!.updatedAt).toBe(expectedUpdatedAt);
+      expect(afterSecond!.updatedAt).not.toBe(originalUpdatedAt);
+
+      const persisted = db.getById(created.id);
+      expect(persisted).toMatchObject({
+        usageCount: 2,
+        updatedAt: expectedUpdatedAt,
+      });
+
+      expect(db.incrementUsageAndReturn("missing-prompt-id")).toBeNull();
+    });
   });
 
   // ─────────────────────────────────────────────

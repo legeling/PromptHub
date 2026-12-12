@@ -341,4 +341,38 @@ describe("PromptKanbanView", () => {
       screen.queryByRole("button", { name: "Copy System Prompt" }),
     ).not.toBeInTheDocument();
   });
+
+  it("displays createdAt on kanban cards when sorted by createdAt and updatedAt otherwise", async () => {
+    const createdAt = "2026-01-12T12:00:00.000Z";
+    const updatedAt = "2026-06-22T12:00:00.000Z";
+
+    usePromptStore.setState({
+      sortBy: "createdAt",
+      sortOrder: "desc",
+    });
+
+    await renderKanbanView({
+      createdAt,
+      updatedAt,
+    });
+
+    const createdDateNode = screen.getByTestId("kanban-card-date");
+    expect(createdDateNode).toHaveAttribute("data-date-field", "createdAt");
+    expect(createdDateNode).toHaveTextContent(
+      new Date(createdAt).toLocaleDateString(),
+    );
+
+    act(() => {
+      usePromptStore.setState({
+        sortBy: "updatedAt",
+        sortOrder: "desc",
+      });
+    });
+
+    const updatedDateNode = screen.getByTestId("kanban-card-date");
+    expect(updatedDateNode).toHaveAttribute("data-date-field", "updatedAt");
+    expect(updatedDateNode).toHaveTextContent(
+      new Date(updatedAt).toLocaleDateString(),
+    );
+  });
 });

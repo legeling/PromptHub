@@ -86,6 +86,7 @@ async function createPrompt(
       currentVersion: number;
       isFavorite: boolean;
       isPinned: boolean;
+      updatedAt: string;
     };
     error?: { code: string; message: string };
   };
@@ -487,6 +488,73 @@ describe('web prompt routes', () => {
       expect(copyPayload.data.title).toBe('Original prompt (Copy)');
       expect(copyPayload.data.visibility).toBe('private');
       expect(copyPayload.data.ownerUserId).toBe(registerPayload.data.user.id);
+    } finally {
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  }, TEST_TIMEOUT);
+
+  it('increments usageCount via POST /api/prompts/:id/usage without modifying updatedAt across private and shared prompts', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompthub-web-prompt-usage-test-'));
+
+    try {
+      const app = await createTestApp(dataDir);
+      const { payload: adminPayload } = await registerUser(app, 'usageadmin', 'debugpass001');
+      const { payload: memberPayload } = await registerUser(app, 'usagemember', 'debugpass001');
+      const adminToken = adminPayload.data.accessToken;
+      const memberToken = memberPayload.data.accessToken;
+
+      const privateCreated = await createPrompt(app, adminToken, {
+        title: 'Private usage prompt',
+        userPrompt: 'Private body',
+      });
+      expect(privateCreated.response.status).toBe(201);
+      const privatePrompt = privateCreated.payload.data!;
+
+      const sharedCreated = await createPrompt(app, adminToken, {
+        title: 'Shared usage prompt',
+        userPrompt: 'Shared body',
+        visibility: 'shared',
+      });
+      expect(sharedCreated.response.status).toBe(201);
+      const sharedPrompt = sharedCreated.payload.data!;
+
+      await new Promise((resolve) => setTimeout(resolve, 25));
+
+      const privateUsageRes = await app.request(
+        new Request(`http://local/api/prompts/${privatePrompt.id}/usage`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${adminToken}` },
+        }),
+      );
+      expect(privateUsageRes.status).toBe(200);
+      const privateUsagePayload = (await privateUsageRes.json()) as {
+        data: { id: string; usageCount: number; updatedAt: string };
+      };
+      expect(privateUsagePayload.data.usageCount).toBe(1);
+      expect(privateUsagePayload.data.updatedAt).toBe(privatePrompt.updatedAt);
+
+      // Non-admin member cannot increment another user's private prompt.
+      const crossOwnerRes = await app.request(
+        new Request(`http://local/api/prompts/${privatePrompt.id}/usage`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${memberToken}` },
+        }),
+      );
+      expect(crossOwnerRes.status).toBe(404);
+
+      // Non-admin member can copy and increment usage on a shared prompt without altering updatedAt.
+      const sharedUsageRes = await app.request(
+        new Request(`http://local/api/prompts/${sharedPrompt.id}/usage`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${memberToken}` },
+        }),
+      );
+      expect(sharedUsageRes.status).toBe(200);
+      const sharedUsagePayload = (await sharedUsageRes.json()) as {
+        data: { id: string; usageCount: number; updatedAt: string };
+      };
+      expect(sharedUsagePayload.data.usageCount).toBe(1);
+      expect(sharedUsagePayload.data.updatedAt).toBe(sharedPrompt.updatedAt);
     } finally {
       fs.rmSync(dataDir, { recursive: true, force: true });
     }

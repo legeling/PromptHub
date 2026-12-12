@@ -38,14 +38,56 @@ export function PromptListHeader({ count }: PromptListHeaderProps) {
   // Sort options
   // 排序选项
   const sortOptions: SortOption[] = [
-    { label: t('prompt.sortNewest'), sortBy: 'updatedAt', sortOrder: 'desc' },
-    { label: t('prompt.sortOldest'), sortBy: 'updatedAt', sortOrder: 'asc' },
-    { label: t('prompt.sortTitleAsc'), sortBy: 'title', sortOrder: 'asc' },
-    { label: t('prompt.sortTitleDesc'), sortBy: 'title', sortOrder: 'desc' },
-    { label: t('prompt.sortMostUsed'), sortBy: 'usageCount', sortOrder: 'desc' },
-    { label: t('prompt.sortLeastUsed'), sortBy: 'usageCount', sortOrder: 'asc' },
-    { label: t('prompt.sortChildCountDesc'), sortBy: 'childCount', sortOrder: 'desc' },
-    { label: t('prompt.sortChildCountAsc'), sortBy: 'childCount', sortOrder: 'asc' },
+    {
+      label: t("prompt.sortNewest"),
+      sortBy: "updatedAt",
+      sortOrder: "desc",
+    },
+    {
+      label: t("prompt.sortOldest"),
+      sortBy: "updatedAt",
+      sortOrder: "asc",
+    },
+    {
+      label: t("prompt.sortCreatedNewest"),
+      sortBy: "createdAt",
+      sortOrder: "desc",
+    },
+    {
+      label: t("prompt.sortCreatedOldest"),
+      sortBy: "createdAt",
+      sortOrder: "asc",
+    },
+    {
+      label: t("prompt.sortTitleAsc"),
+      sortBy: "title",
+      sortOrder: "asc",
+    },
+    {
+      label: t("prompt.sortTitleDesc"),
+      sortBy: "title",
+      sortOrder: "desc",
+    },
+    {
+      label: t("prompt.sortMostUsed"),
+      sortBy: "usageCount",
+      sortOrder: "desc",
+    },
+    {
+      label: t("prompt.sortLeastUsed"),
+      sortBy: "usageCount",
+      sortOrder: "asc",
+    },
+    {
+      label: t("prompt.sortChildCountDesc"),
+      sortBy: "childCount",
+      sortOrder: "desc",
+    },
+    {
+      label: t("prompt.sortChildCountAsc"),
+      sortBy: "childCount",
+      sortOrder: "asc",
+    },
   ];
 
   // Get currently selected sort option

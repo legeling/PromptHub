@@ -197,6 +197,19 @@ export function registerPromptIPC(
     },
   );
 
+  // Increment Prompt usage count only without modifying updated_at
+  // 仅递增 Prompt 使用次数，严格不修改 updated_at
+  ipcMain.handle(
+    IPC_CHANNELS.PROMPT_INCREMENT_USAGE,
+    async (_, id: string): Promise<Prompt | null> => {
+      if (typeof id !== "string" || id.trim().length === 0) {
+        return null;
+      }
+
+      return db.incrementUsageAndReturn(id);
+    },
+  );
+
   ipcMain.handle(
     IPC_CHANNELS.PROMPT_INSERT_DIRECT,
     async (_, prompt: Prompt) => {

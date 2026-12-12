@@ -2,10 +2,12 @@ import { useTranslation } from 'react-i18next';
 import { StarIcon, CopyIcon, ImageIcon } from 'lucide-react';
 import type { KeyboardEvent } from 'react';
 import type { Prompt } from '@prompthub/shared/types';
+import { usePromptStore } from '../../stores/prompt.store';
 
 interface PromptListViewProps {
   prompts: Prompt[];
   selectedId: string | null;
+  dateField?: 'createdAt' | 'updatedAt';
   onSelect: (id: string) => void;
   onToggleFavorite: (id: string) => void;
   onCopy: (prompt: Prompt) => void;
@@ -15,12 +17,20 @@ interface PromptListViewProps {
 export function PromptListView({
   prompts,
   selectedId,
+  dateField,
   onSelect,
   onToggleFavorite,
   onCopy,
   onContextMenu,
 }: PromptListViewProps) {
   const { t } = useTranslation();
+  const sortBy = usePromptStore((state) => state.sortBy);
+  let effectiveDateField: 'createdAt' | 'updatedAt' = 'updatedAt';
+  if (dateField) {
+    effectiveDateField = dateField;
+  } else if (sortBy === 'createdAt') {
+    effectiveDateField = 'createdAt';
+  }
 
   const selectPrompt = (id: string) => {
     onSelect(id);
@@ -57,6 +67,10 @@ export function PromptListView({
     <div className="flex flex-col">
       {prompts.map((prompt) => {
         const isSelected = selectedId === prompt.id;
+        let displayTimestamp = prompt.updatedAt;
+        if (effectiveDateField === 'createdAt') {
+          displayTimestamp = prompt.createdAt;
+        }
         const copyLabel = t('prompt.copy', 'Copy Prompt');
         const favoriteLabel = prompt.isFavorite
           ? t('prompt.removeFromFavorites', 'Remove from Favorites')
@@ -121,11 +135,15 @@ export function PromptListView({
                 </span>
               </div>
 
-              {/* Update time */}
-              {/* 更新时间 */}
+              {/* Display timestamp: createdAt when sorted by createdAt, otherwise updatedAt */}
+              {/* 时间展示：按创建时间排序时显示创建时间，否则显示更新时间 */}
               <div className="flex-shrink-0 w-16 text-right">
-                <span className="text-xs text-muted-foreground">
-                  {formatDate(prompt.updatedAt)}
+                <span
+                  data-testid="list-row-date"
+                  data-date-field={effectiveDateField}
+                  className="text-xs text-muted-foreground"
+                >
+                  {formatDate(displayTimestamp)}
                 </span>
               </div>
             </div>

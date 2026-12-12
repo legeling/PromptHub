@@ -364,6 +364,11 @@ export function installDesktopBridge(): void {
           `/api/prompts/${encodePathSegment(id)}/copy`,
           "POST",
         ),
+      incrementUsage: (id: string) =>
+        apiJsonBody<Prompt>(
+          `/api/prompts/${encodePathSegment(id)}/usage`,
+          "POST",
+        ),
       insertDirect: (prompt: Prompt) =>
         apiJsonBody<Prompt>("/api/prompts/direct-insert", "POST", prompt).then(
           () => true,

@@ -121,6 +121,7 @@ function createWindowApiDefaults() {
       delete: vi.fn(),
       search: vi.fn(),
       copy: vi.fn(),
+      incrementUsage: vi.fn(),
       insertDirect: vi.fn(),
       syncWorkspace: vi.fn(),
       migrateIdbBatch: vi.fn(),

@@ -450,4 +450,68 @@ describe("PromptGalleryView", () => {
 
     expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
   });
+
+  it("displays createdAt on gallery cards when sorted by createdAt and updatedAt otherwise", async () => {
+    const datedPrompt: Prompt = {
+      ...basePrompt,
+      id: "gallery-dated-1",
+      createdAt: "2026-01-10T12:00:00.000Z",
+      updatedAt: "2026-06-20T12:00:00.000Z",
+    };
+
+    usePromptStore.setState({
+      galleryImageSize: "medium",
+      sortBy: "createdAt",
+      sortOrder: "desc",
+    });
+
+    const { rerender } = await renderWithI18n(
+      <PromptGalleryView
+        prompts={[datedPrompt]}
+        onSelect={vi.fn()}
+        onToggleFavorite={vi.fn()}
+        onCopy={vi.fn()}
+        onEdit={vi.fn()}
+        onDelete={vi.fn()}
+        onAiTest={vi.fn()}
+        onVersionHistory={vi.fn()}
+        onViewDetail={vi.fn()}
+        onContextMenu={vi.fn()}
+      />,
+      { language: "en" },
+    );
+
+    const createdDateNode = screen.getByTestId("gallery-card-date");
+    expect(createdDateNode).toHaveAttribute("data-date-field", "createdAt");
+    expect(createdDateNode).toHaveTextContent(
+      new Date(datedPrompt.createdAt).toLocaleDateString(),
+    );
+
+    act(() => {
+      usePromptStore.setState({
+        sortBy: "updatedAt",
+        sortOrder: "desc",
+      });
+    });
+    rerender(
+      <PromptGalleryView
+        prompts={[datedPrompt]}
+        onSelect={vi.fn()}
+        onToggleFavorite={vi.fn()}
+        onCopy={vi.fn()}
+        onEdit={vi.fn()}
+        onDelete={vi.fn()}
+        onAiTest={vi.fn()}
+        onVersionHistory={vi.fn()}
+        onViewDetail={vi.fn()}
+        onContextMenu={vi.fn()}
+      />,
+    );
+
+    const updatedDateNode = screen.getByTestId("gallery-card-date");
+    expect(updatedDateNode).toHaveAttribute("data-date-field", "updatedAt");
+    expect(updatedDateNode).toHaveTextContent(
+      new Date(datedPrompt.updatedAt).toLocaleDateString(),
+    );
+  });
 });

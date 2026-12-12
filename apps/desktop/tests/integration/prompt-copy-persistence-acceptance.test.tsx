@@ -59,9 +59,10 @@ afterEach(() => {
 });
 
 async function incrementUsageCount(id: string): Promise<void> {
-  const prompt: Prompt | null = await promptApi.get(id);
-  if (!prompt) throw new Error(`Copy source disappeared: ${id}`);
-  await promptApi.update(id, { usageCount: prompt.usageCount + 1 });
+  const updated: Prompt | null = await promptApi.incrementUsage(id);
+  if (!updated) {
+    throw new Error(`Copy source disappeared: ${id}`);
+  }
 }
 
 const triggerCopied = (): void => {
@@ -179,6 +180,7 @@ describe("#192 copy flow with real prompt persistence", () => {
       expect(await promptApi.get(source.id)).toMatchObject({
         userPrompt: "Raw source",
         usageCount: 1,
+        updatedAt: source.updatedAt,
       });
       expect(await promptApi.get(first.id)).toMatchObject({
         userPrompt: "First output",
@@ -242,6 +244,9 @@ describe("#192 copy flow with real prompt persistence", () => {
     expect(clipboardText).toBe("Retry output");
     expect(clipboardWrites).toBe(1);
     await reopen();
-    expect(await promptApi.get(source.id)).toMatchObject({ usageCount: 1 });
+    expect(await promptApi.get(source.id)).toMatchObject({
+      usageCount: 1,
+      updatedAt: source.updatedAt,
+    });
   });
 });

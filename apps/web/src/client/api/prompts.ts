@@ -151,6 +151,29 @@ export async function copyPrompt(token: string, id: string): Promise<ApiEnvelope
   );
 }
 
+/**
+ * 仅递增指定 Prompt 的使用次数并返回最新数据，严格不修改 `updatedAt`。
+ *
+ * @param token - 用户访问令牌
+ * @param id - Prompt ID
+ * @returns 更新后的 Prompt 响应包
+ * @throws {Error} 接口返回非 2xx 状态时抛出异常
+ */
+export async function incrementPromptUsage(
+  token: string,
+  id: string,
+): Promise<ApiEnvelope<PromptData>> {
+  const promptId = encodePathSegment(id);
+  return requestJson<PromptData>(
+    `/api/prompts/${promptId}/usage`,
+    {
+      method: 'POST',
+      headers: getHeaders(token),
+    },
+    'Request failed',
+  );
+}
+
 export async function getPromptVersions(token: string, id: string): Promise<ApiEnvelope<PromptVersion[]>> {
   const promptId = encodePathSegment(id);
   return requestJson<PromptVersion[]>(

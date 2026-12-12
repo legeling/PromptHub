@@ -16,6 +16,7 @@ import {
   getPromptVersionDiff,
   getPromptVersions,
   getPrompts,
+  incrementPromptUsage,
   rollbackPromptVersion,
   updatePrompt,
 } from './prompts';
@@ -110,6 +111,7 @@ describe('client prompts api', () => {
       .mockResolvedValueOnce(createJsonResponse(200, { data: { id: 'prompt/a?b#c' } }))
       .mockResolvedValueOnce(createJsonResponse(200, { data: { ok: true } }))
       .mockResolvedValueOnce(createJsonResponse(201, { data: { id: 'copy' } }))
+      .mockResolvedValueOnce(createJsonResponse(200, { data: { id: 'prompt/a?b#c', usageCount: 1 } }))
       .mockResolvedValueOnce(createJsonResponse(200, { data: [{ id: 'version-1' }] }))
       .mockResolvedValueOnce(createJsonResponse(201, { data: { id: 'version-2' } }))
       .mockResolvedValueOnce(createJsonResponse(200, { data: { id: 'rolled' } }))
@@ -118,6 +120,7 @@ describe('client prompts api', () => {
     await updatePrompt('token-1', 'prompt/a?b#c', { title: 'Safe' });
     await deletePrompt('token-1', 'prompt/a?b#c');
     await copyPrompt('token-1', 'prompt/a?b#c');
+    await incrementPromptUsage('token-1', 'prompt/a?b#c');
     await getPromptVersions('token-1', 'prompt/a?b#c');
     await createPromptVersion('token-1', 'prompt/a?b#c', 'snapshot');
     await rollbackPromptVersion('token-1', 'prompt/a?b#c', 2);
@@ -127,9 +130,10 @@ describe('client prompts api', () => {
     expect(fetchWithAuthRetryMock).toHaveBeenNthCalledWith(1, `/api/prompts/${encodedId}`, expect.any(Object));
     expect(fetchWithAuthRetryMock).toHaveBeenNthCalledWith(2, `/api/prompts/${encodedId}`, expect.any(Object));
     expect(fetchWithAuthRetryMock).toHaveBeenNthCalledWith(3, `/api/prompts/${encodedId}/copy`, expect.any(Object));
-    expect(fetchWithAuthRetryMock).toHaveBeenNthCalledWith(4, `/api/prompts/${encodedId}/versions`, expect.any(Object));
+    expect(fetchWithAuthRetryMock).toHaveBeenNthCalledWith(4, `/api/prompts/${encodedId}/usage`, expect.any(Object));
     expect(fetchWithAuthRetryMock).toHaveBeenNthCalledWith(5, `/api/prompts/${encodedId}/versions`, expect.any(Object));
-    expect(fetchWithAuthRetryMock).toHaveBeenNthCalledWith(6, `/api/prompts/${encodedId}/versions/2/rollback`, expect.any(Object));
-    expect(fetchWithAuthRetryMock).toHaveBeenNthCalledWith(7, `/api/prompts/${encodedId}/versions/diff?from=1&to=2`, expect.any(Object));
+    expect(fetchWithAuthRetryMock).toHaveBeenNthCalledWith(6, `/api/prompts/${encodedId}/versions`, expect.any(Object));
+    expect(fetchWithAuthRetryMock).toHaveBeenNthCalledWith(7, `/api/prompts/${encodedId}/versions/2/rollback`, expect.any(Object));
+    expect(fetchWithAuthRetryMock).toHaveBeenNthCalledWith(8, `/api/prompts/${encodedId}/versions/diff?from=1&to=2`, expect.any(Object));
   });
 });

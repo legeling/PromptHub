@@ -14,6 +14,7 @@ vi.mock("../../../src/renderer/services/database", async (importOriginal) => {
     ...actual,
     createPrompt: vi.fn(),
     updatePrompt: vi.fn(),
+    incrementPromptUsage: vi.fn(),
     movePrompts: vi.fn(),
     deletePrompt: vi.fn(),
     getAllPrompts: vi.fn().mockResolvedValue([]),
@@ -81,18 +82,35 @@ describe("prompt store save-sync", () => {
     expect(scheduleAllSaveSync).toHaveBeenCalledWith("prompt:create");
   });
 
-  it("does not schedule save-sync for usage-count only updates", async () => {
+  it("increments usage count via dedicated incrementPromptUsage without touching updatedAt or scheduling save-sync", async () => {
     usePromptStore.setState({
       prompts: [db.promptToSummary(prompt)],
+      promptDetailCache: {
+        [prompt.id]: prompt,
+      },
     });
-    vi.mocked(db.updatePrompt).mockResolvedValue({
+    vi.mocked(db.incrementPromptUsage).mockResolvedValue({
       ...prompt,
       usageCount: 1,
     });
 
     await usePromptStore.getState().incrementUsageCount("prompt-1");
 
+    expect(db.incrementPromptUsage).toHaveBeenCalledWith("prompt-1");
+    expect(db.updatePrompt).not.toHaveBeenCalled();
     expect(scheduleAllSaveSync).not.toHaveBeenCalled();
+    expect(usePromptStore.getState().prompts[0]).toMatchObject({
+      id: "prompt-1",
+      usageCount: 1,
+      updatedAt: prompt.updatedAt,
+    });
+    expect(usePromptStore.getState().promptDetailCache["prompt-1"]).toMatchObject(
+      {
+        id: "prompt-1",
+        usageCount: 1,
+        updatedAt: prompt.updatedAt,
+      },
+    );
   });
 
   it("keeps lastSelectedId when the current selection is cleared", () => {

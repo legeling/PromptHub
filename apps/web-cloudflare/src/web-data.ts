@@ -437,6 +437,33 @@ export async function renderPromptCopy(c: AppContext): Promise<Response> {
   return success(c, content);
 }
 
+/**
+ * 仅递增指定可读 Prompt 的 `usageCount` 并返回更新后的 Prompt，严格不修改 `updatedAt`。
+ *
+ * @param c - Hono 请求上下文
+ * @returns 更新后的 Prompt JSON 响应
+ * @throws {never} 不存在或无权限时返回 404 响应
+ */
+export async function incrementPromptUsage(c: AppContext): Promise<Response> {
+  const user = getUser(c);
+  const promptId = c.req.param("id");
+  const snapshot = await loadSnapshot(c.env.DB, user.userId);
+  const promptIndex = snapshot.prompts.findIndex((item) => item.id === promptId);
+  const prompt = snapshot.prompts[promptIndex];
+  if (!prompt || !canReadResource(prompt, user)) {
+    return notFound(c, "Prompt");
+  }
+
+  const updated: Prompt = {
+    ...prompt,
+    usageCount: (prompt.usageCount || 0) + 1,
+  };
+  snapshot.prompts[promptIndex] = updated;
+  snapshot.exportedAt = nowIso();
+  await saveSnapshot(c.env.DB, user.userId, snapshot);
+  return success(c, updated);
+}
+
 export async function listPromptVersions(c: AppContext): Promise<Response> {
   const snapshot = await getUserSnapshot(c);
   const promptId = c.req.param("id");

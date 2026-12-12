@@ -664,6 +664,7 @@ describe("installDesktopBridge media helpers", () => {
         update: (id: string, data: Record<string, unknown>) => Promise<unknown>;
         delete: (id: string) => Promise<boolean>;
         copy: (id: string) => Promise<unknown>;
+        incrementUsage: (id: string) => Promise<unknown>;
       };
       version: {
         getAll: (promptId: string) => Promise<unknown>;
@@ -702,6 +703,7 @@ describe("installDesktopBridge media helpers", () => {
     await api.prompt.update("prompt/a?b#c", { title: "safe" });
     await api.prompt.delete("prompt/a?b#c");
     await api.prompt.copy("prompt/a?b#c");
+    await api.prompt.incrementUsage("prompt/a?b#c");
     await api.version.getAll("prompt/a?b#c");
     await api.version.create("prompt/a?b#c", "snapshot");
     await api.version.rollback("prompt/a?b#c", 2);
@@ -732,6 +734,7 @@ describe("installDesktopBridge media helpers", () => {
       "/api/prompts/prompt%2Fa%3Fb%23c",
       "/api/prompts/prompt%2Fa%3Fb%23c",
       "/api/prompts/prompt%2Fa%3Fb%23c/copy",
+      "/api/prompts/prompt%2Fa%3Fb%23c/usage",
       "/api/prompts/prompt%2Fa%3Fb%23c/versions",
       "/api/prompts/prompt%2Fa%3Fb%23c/versions",
       "/api/prompts/prompt%2Fa%3Fb%23c/versions/2/rollback",

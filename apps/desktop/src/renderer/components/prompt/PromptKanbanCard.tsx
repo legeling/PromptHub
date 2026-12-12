@@ -41,6 +41,7 @@ interface KanbanCardProps {
   onToggleFavorite: () => void;
   onViewDetail: () => void;
   folderName: string;
+  dateField?: "createdAt" | "updatedAt";
 }
 
 function CardPinActions(props: KanbanCardProps) {
@@ -393,14 +394,28 @@ function CardTags({ tags }: { tags: string[] }) {
   );
 }
 
-function CardLocation({ prompt, folderName }: KanbanCardProps) {
+function CardLocation({
+  prompt,
+  folderName,
+  dateField = "updatedAt",
+}: KanbanCardProps) {
+  let displayTimestamp = prompt.updatedAt;
+  if (dateField === "createdAt") {
+    displayTimestamp = prompt.createdAt;
+  }
+
   return (
     <div className="flex min-w-0 items-center gap-2 text-[10px] text-muted-foreground">
       <FolderIcon aria-hidden="true" className="h-3 w-3 shrink-0" />
       <span className="max-w-[80px] truncate">{folderName}</span>
       <span>·</span>
-      <span className="whitespace-nowrap">
-        {new Date(prompt.updatedAt).toLocaleDateString()}
+      <span
+        data-testid="kanban-card-date"
+        data-date-field={dateField}
+        title={new Date(displayTimestamp).toLocaleString()}
+        className="whitespace-nowrap"
+      >
+        {new Date(displayTimestamp).toLocaleDateString()}
       </span>
     </div>
   );

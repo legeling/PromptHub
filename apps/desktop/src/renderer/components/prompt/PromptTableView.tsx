@@ -141,6 +141,8 @@ export function PromptTableView({
   onMovePrompt,
 }: PromptTableViewProps) {
   const { t, i18n } = useTranslation();
+  const sortBy = usePromptStore((state) => state.sortBy);
+  const isCreatedSort = sortBy === 'createdAt';
   const highlightClassName = 'bg-primary/15 text-primary rounded px-0.5';
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -502,6 +504,10 @@ export function PromptTableView({
                   // Regular columns with resizable headers
                   // 常规列，支持拖拽调整宽度
                   const isCenter = column.id === 'variables' || column.id === 'usageCount';
+                  let headerLabel = t(column.label);
+                  if (column.id === 'updatedAt' && isCreatedSort) {
+                    headerLabel = t('prompt.createdAt');
+                  }
                   return (
                     <ResizableHeader
                       key={column.id}
@@ -509,7 +515,7 @@ export function PromptTableView({
                       onResize={updateColumnWidth}
                       className={`${isCenter ? 'text-center' : 'text-left'} px-4 py-3 font-medium text-muted-foreground whitespace-nowrap`}
                     >
-                      {t(column.label)}
+                      {headerLabel}
                     </ResizableHeader>
                   );
                 })}
@@ -728,14 +734,25 @@ export function PromptTableView({
                         </td>
                       );
 
-                    case 'updatedAt':
+                    case 'updatedAt': {
+                      let displayTimestamp = prompt.updatedAt;
+                      let activeDateField: 'createdAt' | 'updatedAt' = 'updatedAt';
+                      if (isCreatedSort) {
+                        displayTimestamp = prompt.createdAt;
+                        activeDateField = 'createdAt';
+                      }
                       return (
                         <td key={column.id} className="px-4 py-3 text-xs text-muted-foreground" style={colWidth}>
-                          <span title={new Date(prompt.updatedAt).toLocaleString()}>
-                            {new Date(prompt.updatedAt).toLocaleDateString()}
+                          <span
+                            data-testid="table-row-date"
+                            data-date-field={activeDateField}
+                            title={new Date(displayTimestamp).toLocaleString()}
+                          >
+                            {new Date(displayTimestamp).toLocaleDateString()}
                           </span>
                         </td>
                       );
+                    }
 
                     case 'actions':
                       return (

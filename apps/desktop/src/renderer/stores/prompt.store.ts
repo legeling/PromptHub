@@ -49,6 +49,20 @@ export type ViewMode = ListViewMode | "graph" | "generation" | "store";
 export type GalleryImageSize = "small" | "medium" | "large";
 export type KanbanColumns = 2 | 3 | 4;
 
+function isSortBy(value: unknown): value is SortBy {
+  return (
+    value === "updatedAt" ||
+    value === "createdAt" ||
+    value === "title" ||
+    value === "usageCount" ||
+    value === "childCount"
+  );
+}
+
+function isSortOrder(value: unknown): value is SortOrder {
+  return value === "desc" || value === "asc";
+}
+
 function isViewMode(value: unknown): value is ViewMode {
   return (
     isListViewMode(value) ||
@@ -997,28 +1011,36 @@ export const usePromptStore = create<PromptState>()(
 
       incrementUsageCount: async (id) => {
         const prompt = get().prompts.find((p) => p.id === id);
-        if (prompt) {
-          invalidatePromptReads([id]);
-          set((state) => ({
-            promptDetailCache: removeCachedDetails(state.promptDetailCache, [
-              id,
-            ]),
-          }));
-          const updated = await db.updatePrompt(id, {
-            usageCount: (prompt.usageCount || 0) + 1,
-          });
-          invalidatePromptReads([id]);
-          set((state) => ({
-            prompts: state.prompts.map((p) =>
-              p.id === id ? { ...p, ...promptToSummary(updated) } : p,
-            ),
-            promptDetailCache: cacheDetail(
-              state.promptDetailCache,
-              id,
-              updated,
-            ),
-          }));
+        if (!prompt) {
+          return;
         }
+
+        invalidatePromptReads([id]);
+        set((state) => ({
+          promptDetailCache: removeCachedDetails(state.promptDetailCache, [
+            id,
+          ]),
+        }));
+
+        // 走专用 incrementUsage 通道仅递增 usage_count，绝不触碰 updated_at 导致排序乱跳
+        const updated = await db.incrementPromptUsage(id);
+        invalidatePromptReads([id]);
+        set((state) => ({
+          prompts: state.prompts.map((item) => {
+            if (item.id === id) {
+              return {
+                ...item,
+                ...promptToSummary(updated),
+              };
+            }
+            return item;
+          }),
+          promptDetailCache: cacheDetail(
+            state.promptDetailCache,
+            id,
+            updated,
+          ),
+        }));
       },
     }),
     {
@@ -1049,8 +1071,16 @@ export const usePromptStore = create<PromptState>()(
         lastSelectedId: state.lastSelectedId,
       }),
       merge: (persisted, current) => {
-        // Zustand supplies unknown persisted state; layout fields are validated below.
+        // Zustand supplies unknown persisted state; layout and sort fields are validated below.
         const persistedState = persisted as Partial<PromptState> | undefined;
+        let nextSortBy = current.sortBy;
+        if (isSortBy(persistedState?.sortBy)) {
+          nextSortBy = persistedState.sortBy;
+        }
+        let nextSortOrder = current.sortOrder;
+        if (isSortOrder(persistedState?.sortOrder)) {
+          nextSortOrder = persistedState.sortOrder;
+        }
         const lastListViewMode = isListViewMode(persistedState?.viewMode)
           ? persistedState.viewMode
           : isListViewMode(persistedState?.lastListViewMode)
@@ -1059,6 +1089,8 @@ export const usePromptStore = create<PromptState>()(
         return {
           ...current,
           ...persistedState,
+          sortBy: nextSortBy,
+          sortOrder: nextSortOrder,
           viewMode:
             current.viewModeRevision > 0
               ? current.viewMode

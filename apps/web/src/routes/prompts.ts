@@ -561,6 +561,14 @@ prompts.post('/:id/copy', async (c) => {
   }
 });
 
+prompts.post('/:id/usage', async (c) => {
+  try {
+    return success(c, promptService.incrementUsage(getAuthUser(c), c.req.param('id')));
+  } catch (routeError) {
+    return toPromptErrorResponse(c, routeError);
+  }
+});
+
 prompts.get('/:id/versions', async (c) => {
   try {
     return success(c, promptService.getVersions(getAuthUser(c), c.req.param('id')));

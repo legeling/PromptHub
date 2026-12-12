@@ -139,4 +139,47 @@ describe("Prompt list layout preference", () => {
     store.getState().setViewMode("list");
     expect((await loadStore()).getState().viewMode).toBe("list");
   });
+
+  it("persists createdAt asc/desc sort preferences across view switches and cold restarts, and sanitizes corrupt values", async () => {
+    const store = await loadStore();
+    store.getState().setSort("createdAt", "desc");
+    store.getState().setViewMode("gallery");
+    store.getState().setViewMode("kanban");
+    store.getState().setViewMode("list");
+
+    const reopenedDesc = await loadStore();
+    expect(reopenedDesc.getState()).toMatchObject({
+      sortBy: "createdAt",
+      sortOrder: "desc",
+      viewMode: "list",
+    });
+
+    reopenedDesc.getState().setSort("createdAt", "asc");
+    reopenedDesc.getState().setViewMode("card");
+
+    const reopenedAsc = await loadStore();
+    expect(reopenedAsc.getState()).toMatchObject({
+      sortBy: "createdAt",
+      sortOrder: "asc",
+      viewMode: "card",
+    });
+
+    localStorage.setItem(
+      "prompt-store",
+      JSON.stringify({
+        state: {
+          sortBy: "bogusSort",
+          sortOrder: "sideways",
+          viewMode: "gallery",
+        },
+        version: 0,
+      }),
+    );
+    const sanitized = await loadStore();
+    expect(sanitized.getState()).toMatchObject({
+      sortBy: "updatedAt",
+      sortOrder: "desc",
+      viewMode: "gallery",
+    });
+  });
 });

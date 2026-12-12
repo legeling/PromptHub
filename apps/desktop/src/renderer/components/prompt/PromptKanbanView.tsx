@@ -62,6 +62,11 @@ export function PromptKanbanView({
   const pinnedSectionId = useId();
   const folders = useFolderStore(state => state.folders);
   const kanbanColumns = usePromptStore(state => state.kanbanColumns);
+  const sortBy = usePromptStore(state => state.sortBy);
+  let dateField: 'createdAt' | 'updatedAt' = 'updatedAt';
+  if (sortBy === 'createdAt') {
+    dateField = 'createdAt';
+  }
   const scopeIds = useMemo(() => prompts.map(prompt => prompt.id), [prompts]);
   const allIdSet = useMemo(() => new Set(scopeIds), [scopeIds]);
   const selection = usePromptBatchSelection({ allIdSet, scopeIds });
@@ -257,6 +262,7 @@ export function PromptKanbanView({
                         onToggleFavorite={() => onToggleFavorite(prompt.id)}
                         onViewDetail={() => onViewDetail(prompt)}
                         folderName={prompt.folderId ? (folderNameMap.get(prompt.folderId) || uncategorizedLabel) : uncategorizedLabel}
+                        dateField={dateField}
                       />
                     </Reveal>
                   );
@@ -273,6 +279,7 @@ export function PromptKanbanView({
         kanbanColumnPreference={kanbanColumns || 3}
         folderNameMap={folderNameMap}
         uncategorizedLabel={uncategorizedLabel}
+        dateField={dateField}
         onPin={handlePin}
         onCopy={onCopy}
         onEdit={onEdit}
@@ -306,6 +313,7 @@ interface UnpinnedKanbanGridProps {
   kanbanColumnPreference: 2 | 3 | 4;
   folderNameMap: Map<string, string>;
   uncategorizedLabel: string;
+  dateField: 'createdAt' | 'updatedAt';
   onPin: (promptId: string) => void;
   onCopy: (prompt: PromptSummary) => void;
   onEdit: (prompt: PromptSummary) => void;
@@ -331,6 +339,7 @@ function UnpinnedKanbanGrid({
   kanbanColumnPreference,
   folderNameMap,
   uncategorizedLabel,
+  dateField,
   onPin,
   onCopy,
   onEdit,
@@ -455,6 +464,7 @@ function UnpinnedKanbanGrid({
                           ? folderNameMap.get(prompt.folderId) || uncategorizedLabel
                           : uncategorizedLabel
                       }
+                      dateField={dateField}
                     />
                   </div>
                 ))}

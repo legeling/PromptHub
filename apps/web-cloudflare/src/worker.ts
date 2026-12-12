@@ -44,6 +44,7 @@ import {
   getPrompt,
   getSettings,
   getSkill,
+  incrementPromptUsage,
   insertFolderDirect,
   insertPromptDirect,
   insertPromptVersionDirect,
@@ -137,6 +138,7 @@ app.post("/api/prompts/:id/versions/:version/rollback", rollbackPromptVersion);
 app.delete("/api/prompts/:id/versions/:versionId", deletePromptVersion);
 app.post("/api/prompts/:id/render-copy", renderPromptCopy);
 app.post("/api/prompts/:id/copy", copyPrompt);
+app.post("/api/prompts/:id/usage", incrementPromptUsage);
 app.get("/api/prompts/:id", getPrompt);
 app.put("/api/prompts/:id", updatePrompt);
 app.delete("/api/prompts/:id", deletePrompt);

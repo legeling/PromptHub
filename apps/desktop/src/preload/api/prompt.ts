@@ -52,6 +52,8 @@ export const promptApi = {
     ipcRenderer.invoke(IPC_CHANNELS.PROMPT_SEARCH, query),
   copy: (id: string, variables: Record<string, string>) =>
     ipcRenderer.invoke(IPC_CHANNELS.PROMPT_COPY, id, variables),
+  incrementUsage: (id: string): Promise<Prompt | null> =>
+    ipcRenderer.invoke(IPC_CHANNELS.PROMPT_INCREMENT_USAGE, id),
   insertDirect: (prompt: Prompt) =>
     ipcRenderer.invoke(IPC_CHANNELS.PROMPT_INSERT_DIRECT, prompt),
   restoreGraph: (payload: RestorePromptGraphInput) =>

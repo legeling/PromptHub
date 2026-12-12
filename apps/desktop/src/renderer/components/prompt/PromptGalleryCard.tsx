@@ -44,6 +44,8 @@ function renderHighlightedText(
   });
 }
 
+export type CardDateField = "createdAt" | "updatedAt";
+
 export interface GalleryCardProps {
   prompt: PromptSummary;
   onSelect: () => void;
@@ -52,6 +54,7 @@ export interface GalleryCardProps {
   highlightTerms: string[];
   videoLabel: string;
   titleClassName: string;
+  dateField?: CardDateField;
   /** Batch selection mode (v0.6.2). When false the card renders as before. */
   selectable: boolean;
   selected: boolean;
@@ -66,6 +69,7 @@ export const GalleryCard = memo(function GalleryCard({
   highlightTerms,
   videoLabel,
   titleClassName,
+  dateField = "updatedAt",
   selectable,
   selected,
   onToggleSelect,
@@ -102,6 +106,11 @@ export const GalleryCard = memo(function GalleryCard({
     event.preventDefault();
     onSelect();
   };
+
+  let displayTimestamp = prompt.updatedAt;
+  if (dateField === "createdAt") {
+    displayTimestamp = prompt.createdAt;
+  }
 
   return (
     <div
@@ -231,7 +240,13 @@ export const GalleryCard = memo(function GalleryCard({
             <FolderIcon aria-hidden="true" className="w-3 h-3 flex-shrink-0" />
             <span className="truncate">{folderName || "Uncategorized"}</span>
           </div>
-          <span>{new Date(prompt.updatedAt).toLocaleDateString()}</span>
+          <span
+            data-testid="gallery-card-date"
+            data-date-field={dateField}
+            title={new Date(displayTimestamp).toLocaleString()}
+          >
+            {new Date(displayTimestamp).toLocaleDateString()}
+          </span>
         </div>
       </div>
     </div>

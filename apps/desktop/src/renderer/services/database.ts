@@ -85,6 +85,22 @@ export async function updatePrompt(
   return updated;
 }
 
+/**
+ * 仅递增指定 Prompt 的使用次数并返回更新后的完整记录，严格不刷新 `updatedAt`。
+ *
+ * @param id - Prompt ID
+ * @returns 递增计数后的 Prompt 对象
+ * @throws {Error} 目标 Prompt 不存在时抛出异常
+ */
+export async function incrementPromptUsage(id: string): Promise<Prompt> {
+  const updated = await window.api.prompt.incrementUsage(id);
+  if (!updated) {
+    throw new Error(`Prompt not found: ${id}`);
+  }
+
+  return updated;
+}
+
 export async function deletePrompt(id: string): Promise<void> {
   const deleted = await window.api.prompt.delete(id);
   if (!deleted) {

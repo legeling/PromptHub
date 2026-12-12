@@ -352,6 +352,31 @@ export class PromptService {
     return this.getById(actor, duplicated.id);
   }
 
+  /**
+   * 仅递增指定可读 Prompt 的 `usage_count` 并返回最新记录，严格不修改 `updated_at` 或内容。
+   * 共享 Prompt 允许所有已认证用户复制并计数，私有 Prompt 仅归属者可读可计数。
+   *
+   * @param actor - 当前认证用户上下文
+   * @param id - Prompt ID
+   * @returns 递增计数后的完整 Prompt
+   * @throws {PromptServiceError} 当 Prompt 不存在或无可读权限时抛出 404
+   */
+  incrementUsage(actor: PromptActor, id: string): Prompt {
+    const row = this.getRequiredRow(id);
+    this.assertCanRead(actor, row);
+
+    const updated = this.promptDb.incrementUsageAndReturn(id);
+    if (!updated) {
+      throw new PromptServiceError(404, ErrorCode.NOT_FOUND, 'Prompt not found');
+    }
+
+    return {
+      ...updated,
+      ownerUserId: row.owner_user_id,
+      visibility: row.visibility,
+    };
+  }
+
   getVersions(actor: PromptActor, id: string): PromptVersion[] {
     this.getById(actor, id);
     return this.promptDb.getVersions(id);

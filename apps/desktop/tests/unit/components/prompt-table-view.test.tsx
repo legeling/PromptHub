@@ -543,4 +543,56 @@ describe("PromptTableView", () => {
       screen.getByRole("button", { name: prompt.title }),
     ).toBeInTheDocument();
   });
+
+  it("switches the table date column header and cell value to createdAt when sorted by createdAt", async () => {
+    const datedPrompt: Prompt = {
+      ...prompt,
+      id: "table-dated-1",
+      createdAt: "2026-01-15T12:00:00.000Z",
+      updatedAt: "2026-06-25T12:00:00.000Z",
+    };
+
+    usePromptStore.setState({
+      sortBy: "updatedAt",
+      sortOrder: "desc",
+    });
+
+    await renderTableView({
+      prompts: [datedPrompt],
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Column Settings" }));
+    fireEvent.click(
+      screen.getByRole("menuitemcheckbox", { name: "Updated" }),
+    );
+
+    expect(
+      screen.getByRole("columnheader", { name: "Updated" }),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("table-row-date")).toHaveAttribute(
+      "data-date-field",
+      "updatedAt",
+    );
+    expect(screen.getByTestId("table-row-date")).toHaveTextContent(
+      new Date(datedPrompt.updatedAt).toLocaleDateString(),
+    );
+
+    act(() => {
+      usePromptStore.setState({
+        sortBy: "createdAt",
+        sortOrder: "desc",
+      });
+    });
+
+    expect(
+      screen.getByRole("columnheader", { name: "Created" }),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("table-row-date")).toHaveAttribute(
+      "data-date-field",
+      "createdAt",
+    );
+    expect(screen.getByTestId("table-row-date")).toHaveTextContent(
+      new Date(datedPrompt.createdAt).toLocaleDateString(),
+    );
+  });
 });

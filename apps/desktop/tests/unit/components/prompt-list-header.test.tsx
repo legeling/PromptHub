@@ -60,7 +60,9 @@ describe("PromptListHeader", () => {
     const removeListenerSpy = vi.spyOn(document, "removeEventListener");
 
     render(<PromptListHeader count={3} />);
-    const triggerButton = screen.getByRole("button", { name: "Sort: Newest" });
+    const triggerButton = screen.getByRole("button", {
+      name: "Sort: Recently Updated",
+    });
     expect(triggerButton).toHaveAttribute("aria-expanded", "false");
 
     fireEvent.click(triggerButton);
@@ -82,11 +84,13 @@ describe("PromptListHeader", () => {
   it("opens the sort menu and selects a different option", () => {
     render(<PromptListHeader count={3} />);
     // The summary button shows the currently-selected sort label.
-    const triggerButton = screen.getByRole("button", { name: "Sort: Newest" });
+    const triggerButton = screen.getByRole("button", {
+      name: "Sort: Recently Updated",
+    });
     fireEvent.click(triggerButton);
     expect(screen.getByRole("menu")).toBeInTheDocument();
     expect(
-      screen.getByRole("menuitemradio", { name: "Newest" }),
+      screen.getByRole("menuitemradio", { name: "Recently Updated" }),
     ).toHaveAttribute("aria-checked", "true");
 
     // The "title asc" option should now be visible.
@@ -104,7 +108,9 @@ describe("PromptListHeader", () => {
 
     render(<PromptListHeader count={3} />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Sort: Newest" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Sort: Recently Updated" }),
+    );
     fireEvent.click(screen.getByRole("menuitemradio", { name: "Title Z-A" }));
 
     expect(setSortSpy).toHaveBeenCalledWith("title", "desc");
@@ -112,10 +118,60 @@ describe("PromptListHeader", () => {
     expect(usePromptStore.getState().sortOrder).toBe("desc");
   });
 
+  it("offers distinct updatedAt and createdAt sort options and preserves createdAt across view switches", () => {
+    render(<PromptListHeader count={3} />);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Sort: Recently Updated" }),
+    );
+
+    expect(
+      screen.getByRole("menuitemradio", { name: "Recently Updated" }),
+    ).toHaveAttribute("aria-checked", "true");
+    expect(
+      screen.getByRole("menuitemradio", { name: "Oldest Updated" }),
+    ).toBeInTheDocument();
+    const createdNewest = screen.getByRole("menuitemradio", {
+      name: "Newest Created",
+    });
+    const createdOldest = screen.getByRole("menuitemradio", {
+      name: "Oldest Created",
+    });
+    expect(createdNewest).toBeInTheDocument();
+    expect(createdOldest).toBeInTheDocument();
+
+    fireEvent.click(createdNewest);
+    expect(usePromptStore.getState().sortBy).toBe("createdAt");
+    expect(usePromptStore.getState().sortOrder).toBe("desc");
+    expect(
+      screen.getByRole("button", { name: "Sort: Newest Created" }),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Gallery View" }));
+    fireEvent.click(screen.getByRole("button", { name: "Kanban View" }));
+    fireEvent.click(screen.getByRole("button", { name: "List View" }));
+    expect(usePromptStore.getState().sortBy).toBe("createdAt");
+    expect(usePromptStore.getState().sortOrder).toBe("desc");
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Sort: Newest Created" }),
+    );
+    fireEvent.click(
+      screen.getByRole("menuitemradio", { name: "Oldest Created" }),
+    );
+    expect(usePromptStore.getState().sortBy).toBe("createdAt");
+    expect(usePromptStore.getState().sortOrder).toBe("asc");
+    expect(
+      screen.getByRole("button", { name: "Sort: Oldest Created" }),
+    ).toBeInTheDocument();
+  });
+
   it("offers child-count sorting options", () => {
     render(<PromptListHeader count={3} />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Sort: Newest" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Sort: Recently Updated" }),
+    );
 
     const childCountDescOption = screen.getByRole("menuitemradio", {
       name: "Node Count (High to Low)",
