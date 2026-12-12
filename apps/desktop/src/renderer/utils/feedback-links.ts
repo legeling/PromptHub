@@ -30,11 +30,13 @@ interface NavigatorLike {
   userAgentData?: NavigatorUserAgentDataLike;
 }
 
-const SAFE_VERSION_PATTERN = /^[0-9A-Za-z._+-]{1,40}$/u;
+const MAX_VERSION_LENGTH = 40;
+const SEMVER_VERSION_PATTERN =
+  /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u;
 
 /**
- * 校验并清洗应用版本号字符串，仅允许安全版本字符，
- * 拒绝任何路径分隔符、空白字符、用户名或异常文本。
+ * 校验并清洗应用版本号字符串，仅允许标准语义版本（如 `0.6.9` 或 `0.7.0-beta.1`），
+ * 拒绝任何路径分隔符、空白字符、用户名或非语义版本文本。
  */
 export function sanitizeFeedbackVersion(
   rawVersion?: string | null,
@@ -43,7 +45,11 @@ export function sanitizeFeedbackVersion(
     return "";
   }
   const trimmed = rawVersion.trim().replace(/^v(?=[0-9])/iu, "");
-  if (!SAFE_VERSION_PATTERN.test(trimmed)) {
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > MAX_VERSION_LENGTH ||
+    !SEMVER_VERSION_PATTERN.test(trimmed)
+  ) {
     return "";
   }
   return trimmed;

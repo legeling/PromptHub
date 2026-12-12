@@ -108,6 +108,46 @@ describe("feedback-links URL builder and privacy sanitization", () => {
     );
   });
 
+  it("omits non-semver version strings from prefilled issue URLs and previews", () => {
+    const invalidVersions = [
+      "example_qa",
+      "alice_dev",
+      "0.6",
+      "0.6.9.1",
+      "0.6.9-",
+      "0.6.9-beta..1",
+      "0.6.9+alice",
+      "v1.0-beta",
+    ];
+    for (const candidate of invalidVersions) {
+      expect(sanitizeFeedbackVersion(candidate)).toBe("");
+      const issueUrl = new URL(
+        buildGitHubIssueUrl("bug", {
+          version: candidate,
+          platform: "darwin",
+          arch: "arm64",
+          isWeb: false,
+        }),
+      );
+      expect(issueUrl.searchParams.has("version")).toBe(false);
+      expect(issueUrl.searchParams.get("environment")).toBe(
+        "macOS (arm64) · Desktop",
+      );
+      expect(
+        formatFeedbackPrefillPreview({
+          version: candidate,
+          platform: "darwin",
+          arch: "arm64",
+          isWeb: false,
+        }),
+      ).toBe("macOS (arm64) · Desktop");
+    }
+
+    expect(sanitizeFeedbackVersion("0.6.9")).toBe("0.6.9");
+    expect(sanitizeFeedbackVersion("v0.7.0-beta.1")).toBe("0.7.0-beta.1");
+    expect(sanitizeFeedbackVersion("1.2.3-rc.1")).toBe("1.2.3-rc.1");
+  });
+
   it("loads desktop environment from existing updater IPC and degrades safely on rejection", async () => {
     installWindowMocks({
       electron: {
@@ -253,8 +293,21 @@ describe("SidebarRail feedback popover and AboutSettings integration", () => {
     expect(discordLink).toHaveAttribute("href", PROMPTHUB_DISCORD_URL);
     expect(discordLink).toHaveAttribute("rel", "noopener noreferrer");
 
-    expect(screen.getByTestId("sidebar-feedback-env-hint")).toHaveTextContent(
-      "v0.6.9",
+    const envHint = screen.getByTestId("sidebar-feedback-env-hint");
+    expect(envHint).toHaveTextContent("v0.6.9");
+    expect(envHint.className).toContain("break-words");
+    expect(envHint.className).not.toContain("truncate");
+
+    const qqNumber = screen.getByTestId("sidebar-feedback-qq-number");
+    expect(qqNumber).toHaveTextContent(PROMPTHUB_QQ_GROUP_NUMBER);
+    expect(qqNumber.className).not.toContain("truncate");
+
+    const railNav = screen.getByTestId("sidebar-rail-nav");
+    expect(railNav.className).toContain("min-h-0");
+    expect(railNav.className).toContain("overflow-y-auto");
+    expect(railNav.className).toContain("overflow-x-hidden");
+    expect(screen.getByTestId("sidebar-rail-footer").className).toContain(
+      "shrink-0",
     );
 
     fireEvent.click(screen.getByTestId("sidebar-feedback-copy-qq"));

@@ -30,10 +30,12 @@ interface SidebarFeedbackButtonProps {
 interface PopoverCoords {
   left: number;
   bottom: number;
+  maxHeight: number;
 }
 
 const POPOVER_WIDTH_PX = 288;
 const VIEWPORT_MARGIN_PX = 12;
+const MIN_POPOVER_HEIGHT_PX = 160;
 
 /**
  * 左侧一级导航栏底部的常驻「反馈 / 提建议」轻量入口与极简气泡面板。
@@ -49,6 +51,7 @@ export function SidebarFeedbackButton({
   const [coords, setCoords] = useState<PopoverCoords>({
     left: 72,
     bottom: 16,
+    maxHeight: 560,
   });
   const [feedbackEnv, setFeedbackEnv] = useState<FeedbackEnvironmentInput>(() =>
     detectFeedbackEnvironmentFromNavigator(webRuntime),
@@ -63,16 +66,32 @@ export function SidebarFeedbackButton({
       return;
     }
     const rect = trigger.getBoundingClientRect();
+    const popover = popoverRef.current;
+    const popoverWidth = popover?.offsetWidth || POPOVER_WIDTH_PX;
     const maxLeft = Math.max(
       VIEWPORT_MARGIN_PX,
-      window.innerWidth - POPOVER_WIDTH_PX - VIEWPORT_MARGIN_PX,
+      window.innerWidth - popoverWidth - VIEWPORT_MARGIN_PX,
     );
     const left = Math.min(rect.right + 10, maxLeft);
-    const bottom = Math.max(
+    let bottom = Math.max(
       VIEWPORT_MARGIN_PX,
       window.innerHeight - rect.bottom,
     );
-    setCoords({ left, bottom });
+    const maxHeight = Math.max(
+      MIN_POPOVER_HEIGHT_PX,
+      window.innerHeight - VIEWPORT_MARGIN_PX * 2,
+    );
+    const popoverHeight = popover?.offsetHeight || 0;
+    if (
+      popoverHeight > 0 &&
+      bottom + popoverHeight > window.innerHeight - VIEWPORT_MARGIN_PX
+    ) {
+      bottom = Math.max(
+        VIEWPORT_MARGIN_PX,
+        window.innerHeight - VIEWPORT_MARGIN_PX - popoverHeight,
+      );
+    }
+    setCoords({ left, bottom, maxHeight });
   }, []);
 
   useEffect(() => {
@@ -157,6 +176,12 @@ export function SidebarFeedbackButton({
   const featureIssueUrl = buildGitHubIssueUrl("feature", feedbackEnv);
   const prefillPreview = formatFeedbackPrefillPreview(feedbackEnv);
 
+  useEffect(() => {
+    if (isOpen) {
+      updatePopoverPosition();
+    }
+  }, [isOpen, prefillPreview, updatePopoverPosition]);
+
   let triggerClass =
     "flex h-11 w-11 items-center justify-center rounded-2xl transition-colors text-sidebar-foreground/60 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground";
   if (isOpen) {
@@ -193,8 +218,12 @@ export function SidebarFeedbackButton({
             role="dialog"
             data-testid="sidebar-feedback-popover"
             aria-label={t("feedback.popoverTitle")}
-            style={{ left: `${coords.left}px`, bottom: `${coords.bottom}px` }}
-            className="fixed z-50 w-72 rounded-2xl border border-border bg-card p-3 shadow-lg"
+            style={{
+              left: `${coords.left}px`,
+              bottom: `${coords.bottom}px`,
+              maxHeight: `${coords.maxHeight}px`,
+            }}
+            className="fixed z-50 w-72 overflow-y-auto rounded-2xl border border-border bg-card p-3 shadow-lg"
           >
             <div className="px-1.5 pb-2.5">
               <div className="text-sm font-semibold text-foreground">
@@ -262,7 +291,7 @@ export function SidebarFeedbackButton({
             {prefillPreview.length > 0 && (
               <p
                 data-testid="sidebar-feedback-env-hint"
-                className="mt-2 truncate rounded-lg bg-muted/40 px-2.5 py-1.5 font-mono text-[11px] text-muted-foreground"
+                className="mt-2 break-words rounded-lg bg-muted/40 px-2.5 py-1.5 font-mono text-[11px] leading-4 text-muted-foreground"
                 title={t("feedback.prefillHint", { env: prefillPreview })}
               >
                 {t("feedback.prefillHint", { env: prefillPreview })}
@@ -292,13 +321,24 @@ export function SidebarFeedbackButton({
                   />
                 </a>
 
-                <div className="flex items-center gap-2 rounded-xl px-2.5 py-1.5">
+                <div
+                  title={t("feedback.qqGroupLabel", {
+                    group: PROMPTHUB_QQ_GROUP_NUMBER,
+                  })}
+                  className="flex items-center gap-2 rounded-xl px-2.5 py-1.5"
+                >
                   <QQBrandIcon className="h-4 w-4 shrink-0 text-muted-foreground" />
-                  <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
-                    {t("feedback.qqGroupLabel", {
-                      group: PROMPTHUB_QQ_GROUP_NUMBER,
-                    })}
-                  </span>
+                  <div className="min-w-0 flex-1">
+                    <span className="block break-words text-xs font-medium leading-4 text-foreground">
+                      {t("settings.communityQQ")}
+                    </span>
+                    <span
+                      data-testid="sidebar-feedback-qq-number"
+                      className="mt-0.5 block font-mono text-[11px] leading-4 text-muted-foreground"
+                    >
+                      {PROMPTHUB_QQ_GROUP_NUMBER}
+                    </span>
+                  </div>
                   <button
                     type="button"
                     data-testid="sidebar-feedback-copy-qq"
