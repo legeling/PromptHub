@@ -59,3 +59,15 @@
 - **原因**：`fflate 0.8.2` 写端仅支持 32 位偏移量，归档一旦超过 4 GiB 必然溢出损坏；同时在 `cache/` 下先同步全量拷贝工作区再打包会造成约 3 倍磁盘写入放大，在数 GiB 媒体库下极易写爆系统盘并触发静默失败。
 - **证据**：`packages/core/src/zip64-writer.ts`、`packages/core/src/zip64-reader.ts`、`packages/core/src/workspace-snapshot-direct.ts`、`apps/desktop/src/main/services/workspace-snapshot-service.ts`、`apps/desktop/src/main/services/workspace-snapshot-preflight.ts`、`packages/core/tests/zip64-streaming.test.ts` 及 `apps/desktop/tests/unit/main/workspace-snapshot-large-backup.test.ts`。
 - **Seen**：1
+
+---
+
+## 7. 集中备份裁剪、恢复与历史残留迁移必须坚持「实证完好再删、独立白名单再写、实时重验再执行」
+
+- **规则**：
+  1. 自动裁剪仅允许将「已实测完好且已完成」的最新副本作为安全点：明文需逐字节校验 `sha256` 与 `contentBytes`，无摘要旧明文与无可用解密器的加密目标一律标 `unverifiable` 保守跳过；Skill 冲突备份仅认根级非空、严格 UTF-8 且可通过 `parseSkillMd` 解析的 `SKILL.md`，绝不让空目录、子目录同名文件或 `.tmp` 半成品顶掉唯一完好旧备份；顶层 `dryRun: true` 必须在展开子策略后强制锁死所有分支只读。
+  2. 并发备份写入必须采用唯一随机后缀与同级独占 `.staging-*.tmp` 目录单步 `fs.rename` 原子发布；明文落盘与恢复前安全点必须全程按原始 `Buffer` 读写以无损保护非 UTF-8 配置文件；受控恢复严禁盲信元数据 `sourcePath`，必须要求调用方提供独立可信 `targetPath` 或非空 `allowedTargetPaths` 白名单。
+  3. 历史残留清理/迁移必须先预览后显式执行：执行期不得信任预览对象中的分类或路径字段，必须按磁盘实时 `lstat`、静止时间阈值与白名单根目录重新分类并核验 TOCTOU（大小/`mtime`/`sha256`），强制硬拒绝受保护归属标记与活跃临时文件；历史备份迁入集中仓库后须经完整性复验再 `unlink` 源文件。
+- **原因**：仅凭文件形态/时间戳选安全点会在最新副本损坏、截断或半成品时删光最后一份可恢复副本；共享 `mkdir({ recursive: true })` 会导致并发覆盖；UTF-8 解码会 silently 改写 UTF-16LE BOM 文件字节；盲信元数据或预览入参则会引入跨目录误覆盖与误删在用标记风险。
+- **证据**：`packages/core/src/agent-management/agent-config-backup-store.ts`、`packages/core/src/agent-management/agent-config-backup-retention.ts`、`packages/core/src/agent-management/agent-legacy-artifact-migration.ts`、`packages/core/src/skills/skill-conflict-backup-retention.ts`、`apps/desktop/src/main/services/managed-backup-retention.ts` 及对应 Core/Desktop 单元测试（`ISSUE-203` Slice 1 / Slice 2）。
+- **Seen**：2

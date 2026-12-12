@@ -9,6 +9,8 @@ export * from "./agent-services";
 export * from "./agent-config-backup-store";
 export * from "./agent-config-backup-retention";
 export * from "./agent-encrypted-config-backup";
+export * from "./agent-legacy-artifact-classification";
+export * from "./agent-legacy-artifact-migration";
 export * from "./agent-user-config-files";
 export * from "./asset-aggregation";
 export * from "./provider-activation";
