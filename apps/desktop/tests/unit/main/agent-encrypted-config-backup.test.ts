@@ -210,4 +210,41 @@ describe("encrypted Agent config backups", () => {
       '{"model":"changed"}\n',
     );
   });
+
+  it("preserves UTF-16LE BOM bytes losslessly through Desktop createBackup and restore safety points", async () => {
+    const workspace = await temporaryRoot();
+    const backupRoot = path.join(workspace, "agent-config-backups");
+    const configPath = path.join(workspace, "settings.json");
+
+    const utf16V1 = Buffer.concat([
+      Buffer.from([0xff, 0xfe]),
+      Buffer.from('{"model":"a"}\n', "utf16le"),
+    ]);
+    const utf16V2 = Buffer.concat([
+      Buffer.from([0xff, 0xfe]),
+      Buffer.from('{"model":"bb"}\n', "utf16le"),
+    ]);
+    await fs.writeFile(configPath, utf16V1);
+
+    const backupPath = await createBackup(configPath, backupRoot, "cursor");
+    expect(backupPath).not.toBeNull();
+    expect((await fs.readFile(backupPath!)).equals(utf16V1)).toBe(true);
+
+    const listed = await listManagedAgentConfigBackups({
+      backupRoot,
+      agentId: "cursor",
+    });
+    expect(listed.totalCount).toBe(1);
+    expect(listed.entries[0].contentBytes).toBe(utf16V1.length);
+
+    await fs.writeFile(configPath, utf16V2);
+    const restored = await restoreManagedAgentConfigBackup({
+      backupRoot,
+      backupId: listed.entries[0].backupId,
+    });
+    expect((await fs.readFile(configPath)).equals(utf16V1)).toBe(true);
+    expect(
+      (await fs.readFile(restored.safetyBackupPath!)).equals(utf16V2),
+    ).toBe(true);
+  });
 });

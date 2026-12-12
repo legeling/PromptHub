@@ -11,6 +11,11 @@ export const DEFAULT_SKILL_CONFLICT_MAX_TOTAL_BYTES = 128 * 1024 * 1024;
 
 const MAX_SCAN_DEPTH = 24;
 const MAX_SCAN_ENTRIES = 50_000;
+const TEMP_SUFFIX = ".tmp";
+const SKILL_MANIFEST_LOWER_NAME = "skill.md";
+const BROKEN_SYMLINK_RECORD_NAME = "symlink-target.txt";
+const ERR_SKILL_CONFLICT_PATH_INVALID = "SKILL_CONFLICT_BACKUP_PATH_INVALID";
+const ERR_SKILL_CONFLICT_IN_PROGRESS = "SKILL_CONFLICT_BACKUP_IN_PROGRESS";
 const TIMESTAMP_SUFFIX_PATTERN =
   /^(?<skill>.+)-(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})T(?<hour>\d{2})-(?<minute>\d{2})-(?<second>\d{2})-(?<ms>\d{3})Z$/u;
 
@@ -22,6 +27,7 @@ export interface SkillConflictBackupEntry {
   createdAt: string;
   sizeBytes: number;
   hasActiveTempFiles: boolean;
+  hasValidSkillPayload: boolean;
 }
 
 export interface SkillConflictBackupRetentionOptions {
@@ -38,6 +44,12 @@ export interface SkillConflictBackupRetentionResult {
   keptIds: string[];
   removedIds: string[];
   errors: string[];
+}
+
+interface MeasuredSkillBackupDirectory {
+  sizeBytes: number;
+  hasActiveTempFiles: boolean;
+  hasValidSkillPayload: boolean;
 }
 
 function requirePositiveSafeInteger(value: number, name: string): number {
@@ -61,29 +73,55 @@ async function lstatOrNull(targetPath: string): Promise<Stats | null> {
 function parseConflictDirectoryName(
   dirName: string,
   fallbackMtimeMs: number,
-): { skillName: string; createdAt: string } {
+): { skillName: string; createdAt: string } | null {
   const match = TIMESTAMP_SUFFIX_PATTERN.exec(dirName);
   if (match && match.groups) {
     const { skill, year, month, day, hour, minute, second, ms } = match.groups;
     const iso = `${year}-${month}-${day}T${hour}:${minute}:${second}.${ms}Z`;
     if (Number.isFinite(Date.parse(iso))) {
-      return { skillName: skill, createdAt: iso };
+      return {
+        skillName: skill,
+        createdAt: iso,
+      };
     }
+  }
+  if (!Number.isFinite(fallbackMtimeMs)) {
+    return null;
+  }
+  const fallbackDate = new Date(fallbackMtimeMs);
+  if (Number.isNaN(fallbackDate.getTime())) {
+    return null;
   }
   return {
     skillName: dirName,
-    createdAt: new Date(fallbackMtimeMs).toISOString(),
+    createdAt: fallbackDate.toISOString(),
   };
 }
 
+/**
+ * 递归安全盘点单个 Skill 冲突备份目录：
+ * - 发现符号链接、非常规文件或超过深度/条目上限时返回 `null`（fail-closed）；
+ * - 检测任意深度的 `.tmp` 活动文件或目录；
+ * - 仅当目录非空、无活动 `.tmp` 且包含非空 `SKILL.md`（或断链记录 `symlink-target.txt`）时，
+ *   才将 `hasValidSkillPayload` 标为 `true`，防止空目录或 `.tmp` 半成品顶掉唯一完好安全点。
+ *
+ * @param rootDir - Skill 冲突备份条目目录绝对路径
+ * @returns 盘点摘要或 `null`
+ * @throws {never} 异常路径返回 `null`
+ */
 async function measureDirectorySafe(
   rootDir: string,
-): Promise<{ sizeBytes: number; hasActiveTempFiles: boolean } | null> {
+): Promise<MeasuredSkillBackupDirectory | null> {
   let scanned = 0;
   let sizeBytes = 0;
   let hasActiveTempFiles = false;
+  let hasValidSkillManifest = false;
+  let hasBrokenSymlinkRecord = false;
 
-  const visit = async (currentPath: string, depth: number): Promise<boolean> => {
+  const visit = async (
+    currentPath: string,
+    depth: number,
+  ): Promise<boolean> => {
     if (depth > MAX_SCAN_DEPTH) {
       return false;
     }
@@ -97,17 +135,24 @@ async function measureDirectorySafe(
     }
     if (stat.isFile()) {
       sizeBytes += stat.size;
-      if (path.basename(currentPath).endsWith(".tmp")) {
+      const baseName = path.basename(currentPath);
+      if (baseName.endsWith(TEMP_SUFFIX)) {
         hasActiveTempFiles = true;
+      } else if (stat.size > 0) {
+        if (baseName.toLowerCase() === SKILL_MANIFEST_LOWER_NAME) {
+          hasValidSkillManifest = true;
+        } else if (depth === 1 && baseName === BROKEN_SYMLINK_RECORD_NAME) {
+          hasBrokenSymlinkRecord = true;
+        }
       }
       return true;
     }
     if (!stat.isDirectory()) {
-      return true;
+      return false;
     }
     const children = await fs.readdir(currentPath);
     for (const child of children) {
-      if (child.endsWith(".tmp")) {
+      if (child.endsWith(TEMP_SUFFIX)) {
         hasActiveTempFiles = true;
       }
       const ok = await visit(path.join(currentPath, child), depth + 1);
@@ -122,7 +167,15 @@ async function measureDirectorySafe(
   if (!ok) {
     return null;
   }
-  return { sizeBytes, hasActiveTempFiles };
+  const hasValidSkillPayload =
+    !hasActiveTempFiles &&
+    sizeBytes > 0 &&
+    (hasValidSkillManifest || hasBrokenSymlinkRecord);
+  return {
+    sizeBytes,
+    hasActiveTempFiles,
+    hasValidSkillPayload,
+  };
 }
 
 function entryTimeMs(entry: SkillConflictBackupEntry): number {
@@ -139,6 +192,7 @@ function entryTimeMs(entry: SkillConflictBackupEntry): number {
  *
  * @param backupsDir - PromptHub 受管 `backups/` 目录绝对路径
  * @returns 按时间倒序排列的 Skill 冲突备份条目列表
+ * @throws {Error} 冲突备份根目录存在软链逃逸或非目录时抛出 `SKILL_CONFLICT_BACKUP_PATH_INVALID`
  */
 export async function listSkillConflictBackups(
   backupsDir: string,
@@ -147,14 +201,14 @@ export async function listSkillConflictBackups(
     path.join(backupsDir, SKILL_CONFLICT_BACKUPS_DIR_NAME),
   );
   if (hasUnsafeEnvironmentRootSymlink(conflictRoot)) {
-    throw new Error("SKILL_CONFLICT_BACKUP_PATH_INVALID");
+    throw new Error(ERR_SKILL_CONFLICT_PATH_INVALID);
   }
   const rootStat = await lstatOrNull(conflictRoot);
   if (!rootStat) {
     return [];
   }
   if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
-    throw new Error("SKILL_CONFLICT_BACKUP_PATH_INVALID");
+    throw new Error(ERR_SKILL_CONFLICT_PATH_INVALID);
   }
 
   const entries: SkillConflictBackupEntry[] = [];
@@ -165,17 +219,29 @@ export async function listSkillConflictBackups(
     }
     const platformDir = path.join(conflictRoot, platformId);
     const platformStat = await lstatOrNull(platformDir);
-    if (!platformStat || platformStat.isSymbolicLink() || !platformStat.isDirectory()) {
+    if (
+      !platformStat ||
+      platformStat.isSymbolicLink() ||
+      !platformStat.isDirectory()
+    ) {
       continue;
     }
     const backupNames = await fs.readdir(platformDir);
     for (const backupName of backupNames) {
-      if (backupName === "." || backupName === ".." || backupName.endsWith(".tmp")) {
+      if (
+        backupName === "." ||
+        backupName === ".." ||
+        backupName.endsWith(TEMP_SUFFIX)
+      ) {
         continue;
       }
       const backupDir = path.join(platformDir, backupName);
       const backupStat = await lstatOrNull(backupDir);
-      if (!backupStat || backupStat.isSymbolicLink() || !backupStat.isDirectory()) {
+      if (
+        !backupStat ||
+        backupStat.isSymbolicLink() ||
+        !backupStat.isDirectory()
+      ) {
         continue;
       }
       const measured = await measureDirectorySafe(backupDir);
@@ -183,6 +249,9 @@ export async function listSkillConflictBackups(
         continue;
       }
       const parsed = parseConflictDirectoryName(backupName, backupStat.mtimeMs);
+      if (!parsed) {
+        continue;
+      }
       entries.push({
         id: `${platformId}/${backupName}`,
         platformId,
@@ -191,6 +260,7 @@ export async function listSkillConflictBackups(
         createdAt: parsed.createdAt,
         sizeBytes: measured.sizeBytes,
         hasActiveTempFiles: measured.hasActiveTempFiles,
+        hasValidSkillPayload: measured.hasValidSkillPayload,
       });
     }
   }
@@ -206,12 +276,14 @@ export async function listSkillConflictBackups(
 }
 
 /**
- * 按每目标条数、最久保留天数与总体积三道边界裁剪 `<backupsDir>/skill-conflicts`，
- * 始终保留每个 `(platformId, skillName)` 最近 1 份有效安全点，且跳过含 `.tmp` 的活跃目录。
+ * 按每目标条数、最久保留天数与总体积三道边界裁剪 `<backupsDir>/skill-conflicts`：
+ * - 只将包含已完成有效 Skill 载体（非空、无 `.tmp`、含有效 `SKILL.md`）的目录视为可保护最新安全点；
+ * - 含活动 `.tmp` 目录与不完整空目录另行 fail-closed 保护，绝不顶掉唯一完好安全点。
  *
  * @param backupsDir - PromptHub 受管 `backups/` 目录绝对路径
  * @param options - 保留上限与 `dryRun` 配置
  * @returns 裁剪前/后字节数、保留与移除 ID 列表及错误列表
+ * @throws {Error} 保留参数非正整数或根目录存在软链逃逸时抛出异常
  */
 export async function pruneSkillConflictBackups(
   backupsDir: string,
@@ -250,23 +322,33 @@ export async function pruneSkillConflictBackups(
   }
 
   const protectedIds = new Set<string>();
+  const hasValidSafetyPoint = new Set<string>();
   const perTargetCount = new Map<string, number>();
   const keptCandidates: SkillConflictBackupEntry[] = [];
   const candidateRemovals = new Set<string>();
 
   for (const entry of entries) {
     const groupKey = `${entry.platformId}\0${entry.skillName}`;
-    const seenCount = perTargetCount.get(groupKey) ?? 0;
-    if (seenCount === 0 || entry.hasActiveTempFiles) {
+    // 活动目录与不含有效 Skill 载体的空/半成品目录独立保护，绝不占用最新安全点或有效配额
+    if (entry.hasActiveTempFiles || !entry.hasValidSkillPayload) {
       protectedIds.add(entry.id);
       keptCandidates.push(entry);
-      perTargetCount.set(groupKey, seenCount + 1);
       continue;
     }
-    const ageMs = nowMs - entryTimeMs(entry);
-    if (seenCount < maxPerTarget && ageMs <= maxAgeMs) {
+
+    const seenValidCount = perTargetCount.get(groupKey) ?? 0;
+    if (!hasValidSafetyPoint.has(groupKey)) {
+      hasValidSafetyPoint.add(groupKey);
+      protectedIds.add(entry.id);
       keptCandidates.push(entry);
-      perTargetCount.set(groupKey, seenCount + 1);
+      perTargetCount.set(groupKey, seenValidCount + 1);
+      continue;
+    }
+
+    const ageMs = nowMs - entryTimeMs(entry);
+    if (seenValidCount < maxPerTarget && ageMs <= maxAgeMs) {
+      keptCandidates.push(entry);
+      perTargetCount.set(groupKey, seenValidCount + 1);
     } else {
       candidateRemovals.add(entry.id);
     }
@@ -304,14 +386,27 @@ export async function pruneSkillConflictBackups(
     }
     const resolvedDir = path.resolve(entry.dirPath);
     if (!resolvedDir.startsWith(`${conflictRoot}${path.sep}`)) {
-      errors.push(`${entry.id}: SKILL_CONFLICT_BACKUP_PATH_INVALID`);
+      errors.push(`${entry.id}: ${ERR_SKILL_CONFLICT_PATH_INVALID}`);
       keptIds.push(entry.id);
       continue;
     }
     try {
       const stat = await lstatOrNull(resolvedDir);
-      if (stat && !stat.isSymbolicLink() && stat.isDirectory()) {
-        await fs.rm(resolvedDir, { recursive: true, force: true });
+      if (stat) {
+        if (stat.isSymbolicLink() || !stat.isDirectory()) {
+          throw new Error(ERR_SKILL_CONFLICT_PATH_INVALID);
+        }
+        const rechecked = await measureDirectorySafe(resolvedDir);
+        if (!rechecked) {
+          throw new Error(ERR_SKILL_CONFLICT_PATH_INVALID);
+        }
+        if (rechecked.hasActiveTempFiles) {
+          throw new Error(ERR_SKILL_CONFLICT_IN_PROGRESS);
+        }
+        await fs.rm(resolvedDir, {
+          recursive: true,
+          force: true,
+        });
       }
       removedIds.push(entry.id);
     } catch (error) {

@@ -1269,7 +1269,7 @@ app.whenReady().then(async () => {
         markerPath: scrubPath(layoutMigration.markerPath),
       });
       const shouldRunRetention = Boolean(backupStartup.snapshot || layoutMigration.backupId || hasManagedAuxiliaryBackups(app.getPath("userData")));
-      await runManagedBackupRetentionAtStartup(app.getPath("userData"), logStartupEvent, shouldRunRetention);
+      await runManagedBackupRetentionAtStartup(app.getPath("userData"), logStartupEvent, shouldRunRetention, { encryption: safeStorage });
       if (layoutMigration.failedEntries.length > 0) {
         const residual = detectResidualLegacyEntries(app.getPath("userData"));
         if (residual.length > 0) {

@@ -576,4 +576,164 @@ describe("managed backup retention", () => {
       ),
     ).toEqual(["codex/write-2026-08-24T00-00-00-000Z"]);
   });
+
+  it("forces read-only dry-run across agentConfig and skillConflicts even when sub-options pass dryRun: false (P1-4)", async () => {
+    const { root } = createRoot();
+    const agentBackupRoot = path.join(root, "agent-config-backups");
+    const targetConfig = path.join(root, "external-claude.json");
+
+    const oldAgent = await createManagedAgentConfigBackup({
+      backupRoot: agentBackupRoot,
+      agentId: "claude",
+      sourcePath: targetConfig,
+      content: '{"model":"v1"}\n',
+      mode: "plain",
+      now: new Date("2026-06-01T00:00:00.000Z"),
+    });
+    const newAgent = await createManagedAgentConfigBackup({
+      backupRoot: agentBackupRoot,
+      agentId: "claude",
+      sourcePath: targetConfig,
+      content: '{"model":"v2"}\n',
+      mode: "plain",
+      now: new Date("2026-08-24T00:00:00.000Z"),
+    });
+
+    const conflictRoot = path.join(
+      root,
+      "backups",
+      SKILL_CONFLICT_BACKUPS_DIR_NAME,
+      "claude",
+    );
+    const oldConflictDir = path.join(
+      conflictRoot,
+      "review-2026-06-01T00-00-00-000Z",
+    );
+    const newConflictDir = path.join(
+      conflictRoot,
+      "review-2026-08-24T00-00-00-000Z",
+    );
+    fs.mkdirSync(oldConflictDir, { recursive: true });
+    fs.mkdirSync(newConflictDir, { recursive: true });
+    fs.writeFileSync(path.join(oldConflictDir, "SKILL.md"), "old-review");
+    fs.writeFileSync(path.join(newConflictDir, "SKILL.md"), "new-review");
+
+    const result = await runManagedBackupRetention(root, {
+      now: new Date("2026-08-25T00:00:00.000Z"),
+      dryRun: true,
+      agentConfigRetention: {
+        dryRun: false,
+        maxPerTarget: 1,
+        maxTotalBytes: 1,
+      },
+      skillConflictRetention: {
+        dryRun: false,
+        maxPerTarget: 1,
+        maxTotalBytes: 1,
+      },
+    });
+
+    expect(result.errors).toEqual([]);
+    expect(result.agentConfig?.removed).toEqual([oldAgent!.backupId]);
+    expect(result.skillConflicts?.removed).toEqual([
+      "claude/review-2026-06-01T00-00-00-000Z",
+    ]);
+
+    // Verify ZERO files were actually deleted on disk.
+    expect(
+      (await listManagedAgentConfigBackups({ backupRoot: agentBackupRoot }))
+        .entries.map((entry) => entry.backupId)
+        .sort(),
+    ).toEqual([newAgent!.backupId, oldAgent!.backupId].sort());
+    expect(
+      (await listSkillConflictBackups(path.join(root, "backups")))
+        .map((entry) => entry.id)
+        .sort(),
+    ).toEqual([
+      "claude/review-2026-06-01T00-00-00-000Z",
+      "claude/review-2026-08-24T00-00-00-000Z",
+    ]);
+  });
+
+  it("never deletes the sole restorable backup during default startup retention when newest entries are corrupted or unverifiable (P1-1)", async () => {
+    const { root } = createRoot();
+    const agentBackupRoot = path.join(root, "agent-config-backups");
+    const plainSource = path.join(root, "plain.json");
+    const encSource = path.join(root, "secret.toml");
+    const encryption = {
+      isEncryptionAvailable: () => true,
+      encryptString: (value: string) =>
+        Buffer.from(`enc:${Buffer.from(value, "utf8").toString("base64")}`),
+      decryptString: (value: Buffer) => {
+        const text = value.toString("utf8");
+        if (!text.startsWith("enc:")) {
+          throw new Error("corrupt ciphertext");
+        }
+        return Buffer.from(text.slice(4), "base64").toString("utf8");
+      },
+    };
+
+    const oldPlain = await createManagedAgentConfigBackup({
+      backupRoot: agentBackupRoot,
+      agentId: "claude",
+      sourcePath: plainSource,
+      content: '{"model":"ok-1"}\n',
+      mode: "plain",
+      now: new Date("2026-07-01T00:00:00.000Z"),
+    });
+    const newPlain = await createManagedAgentConfigBackup({
+      backupRoot: agentBackupRoot,
+      agentId: "claude",
+      sourcePath: plainSource,
+      content: '{"model":"ok-2"}\n',
+      mode: "plain",
+      now: new Date("2026-08-24T00:00:00.000Z"),
+    });
+    fs.writeFileSync(newPlain!.backupPath, '{"model":"NO-2"}\n', "utf8");
+
+    const oldEnc = await createManagedAgentConfigBackup({
+      backupRoot: agentBackupRoot,
+      agentId: "codex",
+      sourcePath: encSource,
+      content: 'key = "old-value"\n',
+      mode: "encrypted",
+      encryption,
+      now: new Date("2026-07-01T00:00:00.000Z"),
+    });
+    const newEnc = await createManagedAgentConfigBackup({
+      backupRoot: agentBackupRoot,
+      agentId: "codex",
+      sourcePath: encSource,
+      content: 'key = "new-value"\n',
+      mode: "encrypted",
+      encryption,
+      now: new Date("2026-08-24T00:00:00.000Z"),
+    });
+    const parsedEnc = JSON.parse(
+      fs.readFileSync(newEnc!.backupPath, "utf8"),
+    ) as { version: 1; payload: string };
+    const flipped = Buffer.from(parsedEnc.payload, "base64");
+    flipped[0] = flipped[0] ^ 0xff;
+    fs.writeFileSync(
+      newEnc!.backupPath,
+      JSON.stringify({
+        version: 1,
+        payload: flipped.toString("base64"),
+      }),
+      "utf8",
+    );
+
+    const report = vi.fn();
+    const result = await runManagedBackupRetentionAtStartup(root, report, true, {
+      now: new Date("2026-08-25T00:00:00.000Z"),
+    });
+    expect(result).not.toBeNull();
+    expect(result!.errors).toEqual([]);
+    expect(result!.agentConfig?.removed).toEqual([]);
+    expect(result!.agentConfig?.skippedCorruptCount).toBe(1);
+    expect(result!.agentConfig?.kept).toContain(oldPlain!.backupId);
+    expect(result!.agentConfig?.kept).toContain(oldEnc!.backupId);
+    expect(fs.existsSync(oldPlain!.backupPath)).toBe(true);
+    expect(fs.existsSync(oldEnc!.backupPath)).toBe(true);
+  });
 });

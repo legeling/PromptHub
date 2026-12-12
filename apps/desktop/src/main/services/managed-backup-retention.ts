@@ -8,6 +8,7 @@ import {
   pruneSkillConflictBackups,
   SKILL_CONFLICT_BACKUPS_DIR_NAME,
   type AgentConfigBackupRetentionOptions,
+  type AgentConfigEncryption,
   type SkillConflictBackupRetentionOptions,
 } from "@prompthub/core";
 import {
@@ -52,6 +53,7 @@ export interface ManagedBackupRetentionOptions {
   maxActiveScanEntries?: number;
   maxActiveScanDepth?: number;
   dryRun?: boolean;
+  encryption?: AgentConfigEncryption;
   agentConfigRetention?: AgentConfigBackupRetentionOptions;
   skillConflictRetention?: SkillConflictBackupRetentionOptions;
 }
@@ -487,6 +489,16 @@ export async function runManagedBackupRetention(
     dryRun: sharedDryRun,
     ...options.agentConfigRetention,
   };
+  // 顶层 dryRun=true 必须强制锁死所有子策略只读，防止子配置覆写导致真实删除
+  if (sharedDryRun === true) {
+    agentRetentionOptions.dryRun = true;
+  }
+  if (
+    agentRetentionOptions.encryption === undefined &&
+    options.encryption !== undefined
+  ) {
+    agentRetentionOptions.encryption = options.encryption;
+  }
   if (
     agentRetentionOptions.maxAgeMs === undefined &&
     sharedAgeMs !== undefined
@@ -530,6 +542,10 @@ export async function runManagedBackupRetention(
     dryRun: sharedDryRun,
     ...options.skillConflictRetention,
   };
+  // 顶层 dryRun=true 必须强制锁死所有子策略只读，防止子配置覆写导致真实删除
+  if (sharedDryRun === true) {
+    skillRetentionOptions.dryRun = true;
+  }
   if (
     skillRetentionOptions.maxAgeMs === undefined &&
     sharedAgeMs !== undefined

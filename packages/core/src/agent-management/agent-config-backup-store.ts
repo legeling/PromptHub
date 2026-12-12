@@ -1,18 +1,70 @@
-import { createHash, randomUUID } from "node:crypto";
-import type { Stats } from "node:fs";
+import { randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 
 import { hasUnsafeEnvironmentRootSymlink } from "../platform-paths";
+import {
+  AGENT_CONFIG_BACKUP_META_FILE,
+  assertBackupRootAndSegmentsSafe,
+  assertInsideBackupRoot,
+  assertSafePayloadFileName,
+  assertSafeSegment,
+  atomicWriteRestricted,
+  decodeStrictUtf8Buffer,
+  DEFAULT_DIR_MODE,
+  DEFAULT_FILE_MODE,
+  deriveLegacyCreatedAt,
+  ENCRYPTED_FILE_SUFFIX,
+  ERR_BACKUP_PATH_INVALID,
+  hasActiveBackupTempFiles,
+  inspectEntryDirectoryStructure,
+  isCanonicalAbsolutePath,
+  isSafeSegment,
+  isStagingEntryName,
+  lstatOrNull,
+  MAX_ENTRY_ALLOCATION_ATTEMPTS,
+  normalizeSourcePath,
+  normalizeTargetKey,
+  sha256HexBuffer,
+  STAGING_DIR_PREFIX,
+  TEMP_FILE_SUFFIX,
+  toContentBuffer,
+  writeRestrictedFile,
+} from "./agent-config-backup-fs";
+
+export {
+  AGENT_CONFIG_BACKUP_META_FILE,
+  assertInsideBackupRoot,
+  hasActiveBackupTempFiles,
+};
 
 export const AGENT_CONFIG_BACKUP_VERSION = 1;
-export const AGENT_CONFIG_BACKUP_META_FILE = "backup-meta.json";
 export const MAX_BACKUP_CONTENT_BYTES = 2 * 1024 * 1024;
 export const MAX_ENCRYPTED_BACKUP_BYTES = 4 * 1024 * 1024;
+
 const MAX_BACKUP_META_BYTES = 64 * 1024;
-const SAFE_SEGMENT_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
+const ENTRY_SUFFIX_BYTES = 6;
+const STAGING_UUID_PREFIX_LENGTH = 8;
+const FILE_MODE_MASK = 0o777;
+const JSON_INDENT_SPACES = 2;
+const MANAGED_ENTRY_EXPECTED_TOP_FILES = 2;
+const LEGACY_ENTRY_EXPECTED_TOP_FILES = 1;
 const SHA256_HEX_PATTERN = /^[a-f0-9]{64}$/u;
-const DIGITS_ONLY_PATTERN = /^\d+$/u;
+
+const ERR_BACKUP_INVALID = "AGENT_CONFIG_BACKUP_INVALID";
+const ERR_BACKUP_SIZE_INVALID = "AGENT_CONFIG_BACKUP_SIZE_INVALID";
+const ERR_BACKUP_IN_PROGRESS = "AGENT_CONFIG_BACKUP_IN_PROGRESS";
+const ERR_BACKUP_TARGET_REQUIRED = "AGENT_CONFIG_BACKUP_TARGET_REQUIRED";
+const ERR_BACKUP_ENCRYPTION_UNAVAILABLE =
+  "AGENT_CONFIG_BACKUP_ENCRYPTION_UNAVAILABLE";
+const ERR_BACKUP_ENTRY_COLLISION = "AGENT_CONFIG_BACKUP_ENTRY_COLLISION";
+
+const COLLISION_ERRNO_CODES = new Set([
+  "EEXIST",
+  "ENOTEMPTY",
+  "EPERM",
+  "EACCES",
+]);
 
 export interface AgentConfigEncryption {
   isEncryptionAvailable(): boolean;
@@ -72,7 +124,7 @@ export interface CreateManagedAgentConfigBackupOptions {
   backupRoot: string;
   agentId: string;
   sourcePath: string;
-  content: string | null;
+  content: string | Buffer | null;
   mode: "encrypted" | "plain";
   encryption?: AgentConfigEncryption;
   now?: Date;
@@ -94,6 +146,7 @@ export interface RestoreManagedAgentConfigBackupOptions {
   backupRoot: string;
   backupId: string;
   targetPath?: string;
+  allowedTargetPaths?: string[];
   encryption?: AgentConfigEncryption;
   now?: Date;
 }
@@ -108,125 +161,42 @@ export interface RestoreManagedAgentConfigBackupResult {
   sha256: string;
 }
 
-function sha256Hex(content: string): string {
-  return createHash("sha256").update(content, "utf8").digest("hex");
-}
+export type BackupEntryIntegrityStatus =
+  | "valid"
+  | "corrupt"
+  | "unverifiable"
+  | "in_progress";
 
-function normalizeSourcePath(sourcePath: string): string {
-  if (typeof sourcePath !== "string" || sourcePath.trim().length === 0) {
-    throw new Error("AGENT_CONFIG_BACKUP_PATH_INVALID");
-  }
-  if (sourcePath.includes("\0")) {
-    throw new Error("AGENT_CONFIG_BACKUP_PATH_INVALID");
-  }
-  return path.resolve(sourcePath);
-}
-
-function normalizeTargetKey(sourcePath: string): string {
-  const resolved = path.resolve(sourcePath);
-  if (process.platform === "win32") {
-    return resolved.toLowerCase();
-  }
-  return resolved;
-}
-
-function assertSafeSegment(segment: string): string {
-  if (!SAFE_SEGMENT_PATTERN.test(segment)) {
-    throw new Error("AGENT_CONFIG_BACKUP_PATH_INVALID");
-  }
-  return segment;
-}
-
-function assertSafePayloadFileName(baseName: string): string {
-  if (
-    !baseName ||
-    baseName === "." ||
-    baseName === ".." ||
-    baseName === AGENT_CONFIG_BACKUP_META_FILE ||
-    baseName.includes("/") ||
-    baseName.includes("\\") ||
-    baseName.includes("\0") ||
-    baseName.endsWith(".tmp")
-  ) {
-    throw new Error("AGENT_CONFIG_BACKUP_PATH_INVALID");
-  }
-  return baseName;
-}
-
-export function assertInsideBackupRoot(
-  rootPath: string,
-  candidatePath: string,
-): void {
-  const root = path.resolve(rootPath);
-  const candidate = path.resolve(candidatePath);
-  if (candidate !== root && !candidate.startsWith(`${root}${path.sep}`)) {
-    throw new Error("AGENT_CONFIG_BACKUP_PATH_INVALID");
-  }
-}
-
-async function lstatOrNull(targetPath: string): Promise<Stats | null> {
-  try {
-    return await fs.lstat(targetPath);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      return null;
+type EntryInspectionResult =
+  | {
+      status: "entry";
+      entry: ManagedAgentConfigBackupEntry;
     }
-    throw error;
-  }
-}
-
-async function assertBackupRootAndSegmentsSafe(
-  backupRoot: string,
-  candidatePath: string,
-): Promise<void> {
-  const resolvedRoot = path.resolve(backupRoot);
-  const resolvedCandidate = path.resolve(candidatePath);
-  assertInsideBackupRoot(resolvedRoot, resolvedCandidate);
-  if (hasUnsafeEnvironmentRootSymlink(resolvedRoot)) {
-    throw new Error("AGENT_CONFIG_BACKUP_PATH_INVALID");
-  }
-  const relative = path.relative(resolvedRoot, resolvedCandidate);
-  if (!relative) {
-    return;
-  }
-  const parts = relative.split(path.sep).filter(Boolean);
-  let cursor = resolvedRoot;
-  for (const part of parts) {
-    cursor = path.join(cursor, part);
-    const stat = await lstatOrNull(cursor);
-    if (!stat) {
-      return;
+  | {
+      status: "corrupt";
     }
-    if (stat.isSymbolicLink()) {
-      throw new Error("AGENT_CONFIG_BACKUP_PATH_INVALID");
-    }
-  }
-}
+  | {
+      status: "skip";
+    };
 
 function requireEncryption(
   encryption: AgentConfigEncryption | undefined,
 ): AgentConfigEncryption {
   if (!encryption || !encryption.isEncryptionAvailable()) {
-    throw new Error("AGENT_CONFIG_BACKUP_ENCRYPTION_UNAVAILABLE");
+    throw new Error(ERR_BACKUP_ENCRYPTION_UNAVAILABLE);
   }
   return encryption;
 }
 
-async function atomicWriteRestricted(
-  targetPath: string,
-  content: string,
-  mode = 0o600,
-): Promise<void> {
-  const tempPath = `${targetPath}.${process.pid}.${randomUUID()}.tmp`;
-  try {
-    await fs.writeFile(tempPath, content, { encoding: "utf8", mode });
-    await fs.rename(tempPath, targetPath);
-    if (process.platform !== "win32") {
-      await fs.chmod(targetPath, mode).catch(() => undefined);
-    }
-  } finally {
-    await fs.rm(tempPath, { force: true }).catch(() => undefined);
+function isRetryableCollisionError(error: unknown): boolean {
+  if (error instanceof Error && error.message === ERR_BACKUP_ENTRY_COLLISION) {
+    return true;
   }
+  const code = (error as NodeJS.ErrnoException).code;
+  if (typeof code === "string" && COLLISION_ERRNO_CODES.has(code)) {
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -253,36 +223,48 @@ export async function readEncryptedConfigBackup(options: {
     !stat.isFile() ||
     stat.size > MAX_ENCRYPTED_BACKUP_BYTES
   ) {
-    throw new Error("AGENT_CONFIG_BACKUP_INVALID");
+    throw new Error(ERR_BACKUP_INVALID);
   }
+
   let parsed: unknown;
   try {
     parsed = JSON.parse(await fs.readFile(options.backupRef, "utf8"));
   } catch {
-    throw new Error("AGENT_CONFIG_BACKUP_INVALID");
+    throw new Error(ERR_BACKUP_INVALID);
   }
+
   if (
     !parsed ||
     typeof parsed !== "object" ||
     Array.isArray(parsed) ||
-    (parsed as Record<string, unknown>).version !== AGENT_CONFIG_BACKUP_VERSION ||
+    (parsed as Record<string, unknown>).version !==
+      AGENT_CONFIG_BACKUP_VERSION ||
     typeof (parsed as Record<string, unknown>).payload !== "string"
   ) {
-    throw new Error("AGENT_CONFIG_BACKUP_INVALID");
+    throw new Error(ERR_BACKUP_INVALID);
   }
+
   try {
     return encryption.decryptString(
       Buffer.from((parsed as PersistedEncryptedBackup).payload, "base64"),
     );
   } catch {
-    throw new Error("AGENT_CONFIG_BACKUP_INVALID");
+    throw new Error(ERR_BACKUP_INVALID);
   }
 }
 
-async function readPlainConfigBackupFile(
+/**
+ * 以原始字节（`Buffer`）读取集中备份目录中的明文载体文件，防止非 UTF-8 内容被解码破坏。
+ *
+ * @param backupRoot - 集中备份根目录
+ * @param backupRef - 备份载体文件绝对路径
+ * @returns 载体原始字节缓冲区
+ * @throws {Error} 路径非法、软链或体积超限时抛出对应错误码
+ */
+async function readPlainConfigBackupBuffer(
   backupRoot: string,
   backupRef: string,
-): Promise<string> {
+): Promise<Buffer> {
   await assertBackupRootAndSegmentsSafe(backupRoot, backupRef);
   const stat = await fs.lstat(backupRef);
   if (
@@ -290,11 +272,22 @@ async function readPlainConfigBackupFile(
     !stat.isFile() ||
     stat.size > MAX_BACKUP_CONTENT_BYTES
   ) {
-    throw new Error("AGENT_CONFIG_BACKUP_INVALID");
+    throw new Error(ERR_BACKUP_INVALID);
   }
-  return fs.readFile(backupRef, "utf8");
+  return fs.readFile(backupRef);
 }
 
+/**
+ * 严格解析并校验持久化元数据：
+ * 要求 `sourcePath` 必须是无 `.` / `..` 遍历段的规范绝对路径，且 `fileName` 必须与
+ * `path.basename(sourcePath)`（加密模式附带 `.enc` 后缀）完全一致，阻断篡改元数据导向无关文件。
+ *
+ * @param raw - JSON 解析后的原始对象
+ * @param expectedAgentId - 目录路径对应的 Agent ID
+ * @param expectedEntryId - 目录路径对应的条目 ID
+ * @returns 通过全部一致性校验的元数据对象，不合规则返回 `null`
+ * @throws {never} 本函数不主动抛出异常
+ */
 function parsePersistedMetadata(
   raw: unknown,
   expectedAgentId: string,
@@ -311,8 +304,7 @@ function parsePersistedMetadata(
     record.entryId !== expectedEntryId ||
     record.backupId !== `${expectedAgentId}/${expectedEntryId}` ||
     typeof record.sourcePath !== "string" ||
-    record.sourcePath.trim().length === 0 ||
-    record.sourcePath.includes("\0") ||
+    !isCanonicalAbsolutePath(record.sourcePath) ||
     typeof record.fileName !== "string" ||
     typeof record.encrypted !== "boolean" ||
     typeof record.sha256 !== "string" ||
@@ -320,16 +312,31 @@ function parsePersistedMetadata(
     typeof record.contentBytes !== "number" ||
     !Number.isSafeInteger(record.contentBytes) ||
     record.contentBytes < 0 ||
+    record.contentBytes > MAX_BACKUP_CONTENT_BYTES ||
     typeof record.createdAt !== "string" ||
     !Number.isFinite(Date.parse(record.createdAt))
   ) {
     return null;
   }
+
+  let expectedBaseName: string;
   try {
     assertSafePayloadFileName(record.fileName);
+    expectedBaseName = assertSafePayloadFileName(
+      path.basename(record.sourcePath),
+    );
   } catch {
     return null;
   }
+
+  let expectedFileName = expectedBaseName;
+  if (record.encrypted) {
+    expectedFileName = `${expectedBaseName}${ENCRYPTED_FILE_SUFFIX}`;
+  }
+  if (record.fileName !== expectedFileName) {
+    return null;
+  }
+
   return {
     version: AGENT_CONFIG_BACKUP_VERSION,
     kind: "agent-config-backup",
@@ -345,73 +352,74 @@ function parsePersistedMetadata(
   };
 }
 
-function deriveLegacyCreatedAt(entryId: string, mtimeMs: number): string {
-  const prefix = entryId.split("-")[0] ?? "";
-  if (DIGITS_ONLY_PATTERN.test(prefix)) {
-    const parsed = Number(prefix);
-    if (Number.isFinite(parsed) && parsed > 0) {
-      return new Date(parsed).toISOString();
-    }
-  }
-  return new Date(mtimeMs).toISOString();
-}
-
-export async function hasActiveBackupTempFiles(
-  entryDir: string,
-): Promise<boolean> {
-  try {
-    const children = await fs.readdir(entryDir);
-    for (const child of children) {
-      if (child.endsWith(".tmp")) {
-        return true;
-      }
-    }
-    return false;
-  } catch {
-    return false;
-  }
-}
-
+/**
+ * 统一检查单个备份条目目录的合法性与完整性元数据：
+ * 含顶层或嵌套 `.tmp` 的活动目录统一判为 `skip`，含软链/异常子项/损坏元数据的目录判为 `corrupt`。
+ *
+ * @param backupRoot - 集中备份根目录
+ * @param agentId - Agent ID
+ * @param entryId - 条目 ID
+ * @param entryDir - 条目目录绝对路径
+ * @returns 检查结果（有效条目、`corrupt` 或 `skip`）
+ * @throws {never} 异常情况全部 fail-closed 映射为 `corrupt`
+ */
 async function inspectEntryDirectory(
   backupRoot: string,
   agentId: string,
   entryId: string,
   entryDir: string,
-): Promise<
-  | { status: "entry"; entry: ManagedAgentConfigBackupEntry }
-  | { status: "corrupt" }
-  | { status: "skip" }
-> {
+): Promise<EntryInspectionResult> {
   const dirStat = await lstatOrNull(entryDir);
   if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
     return { status: "corrupt" };
   }
+
+  const structure = await inspectEntryDirectoryStructure(entryDir);
+  if (
+    structure.hasSymlink ||
+    structure.hasNonRegularFiles ||
+    structure.exceededLimits
+  ) {
+    return { status: "corrupt" };
+  }
+  if (structure.hasTempFiles) {
+    return { status: "skip" };
+  }
+  if (structure.hasUnexpectedSubdirs) {
+    return { status: "corrupt" };
+  }
+
   const metaPath = path.join(entryDir, AGENT_CONFIG_BACKUP_META_FILE);
   const metaStat = await lstatOrNull(metaPath);
   if (metaStat) {
     if (
       metaStat.isSymbolicLink() ||
       !metaStat.isFile() ||
-      metaStat.size > MAX_BACKUP_META_BYTES
+      metaStat.size > MAX_BACKUP_META_BYTES ||
+      structure.topLevelFiles.length !== MANAGED_ENTRY_EXPECTED_TOP_FILES
     ) {
       return { status: "corrupt" };
     }
+
     let parsedRaw: unknown;
     try {
       parsedRaw = JSON.parse(await fs.readFile(metaPath, "utf8"));
     } catch {
       return { status: "corrupt" };
     }
+
     const meta = parsePersistedMetadata(parsedRaw, agentId, entryId);
     if (!meta) {
       return { status: "corrupt" };
     }
+
     const payloadPath = path.join(entryDir, meta.fileName);
     try {
       assertInsideBackupRoot(backupRoot, payloadPath);
     } catch {
       return { status: "corrupt" };
     }
+
     const payloadStat = await lstatOrNull(payloadPath);
     let maxPayloadBytes = MAX_BACKUP_CONTENT_BYTES;
     if (meta.encrypted) {
@@ -425,6 +433,10 @@ async function inspectEntryDirectory(
     ) {
       return { status: "corrupt" };
     }
+    if (!meta.encrypted && payloadStat.size !== meta.contentBytes) {
+      return { status: "corrupt" };
+    }
+
     return {
       status: "entry",
       entry: {
@@ -446,33 +458,20 @@ async function inspectEntryDirectory(
     };
   }
 
-  let children: string[];
-  try {
-    children = await fs.readdir(entryDir);
-  } catch {
+  if (structure.topLevelFiles.length !== LEGACY_ENTRY_EXPECTED_TOP_FILES) {
     return { status: "corrupt" };
   }
-  const payloadCandidates = children.filter(
-    (name) => !name.endsWith(".tmp") && name !== AGENT_CONFIG_BACKUP_META_FILE,
-  );
-  if (payloadCandidates.length === 0) {
-    if (children.length > 0) {
-      return { status: "skip" };
-    }
-    return { status: "corrupt" };
-  }
-  if (payloadCandidates.length !== 1) {
-    return { status: "corrupt" };
-  }
-  const fileName = payloadCandidates[0];
+
+  const fileName = structure.topLevelFiles[0].name;
   try {
     assertSafePayloadFileName(fileName);
   } catch {
     return { status: "corrupt" };
   }
+
   const payloadPath = path.join(entryDir, fileName);
   const payloadStat = await lstatOrNull(payloadPath);
-  const encrypted = fileName.endsWith(".enc");
+  const encrypted = fileName.endsWith(ENCRYPTED_FILE_SUFFIX);
   let maxPayloadBytes = MAX_BACKUP_CONTENT_BYTES;
   if (encrypted) {
     maxPayloadBytes = MAX_ENCRYPTED_BACKUP_BYTES;
@@ -485,10 +484,17 @@ async function inspectEntryDirectory(
   ) {
     return { status: "corrupt" };
   }
+
+  const createdAt = deriveLegacyCreatedAt(entryId, payloadStat.mtimeMs);
+  if (!createdAt) {
+    return { status: "corrupt" };
+  }
+
   let legacyContentBytes: number | null = payloadStat.size;
   if (encrypted) {
     legacyContentBytes = null;
   }
+
   return {
     status: "entry",
     entry: {
@@ -503,11 +509,102 @@ async function inspectEntryDirectory(
       sha256: null,
       contentBytes: legacyContentBytes,
       sizeBytes: payloadStat.size,
-      createdAt: deriveLegacyCreatedAt(entryId, payloadStat.mtimeMs),
+      createdAt,
       legacy: true,
       targetKey: `legacy:${fileName}`,
     },
   };
+}
+
+/**
+ * 实读验证单个集中备份条目的磁盘载体完整性，供保留裁剪在选定最新安全点前调用：
+ * - 明文备份逐字节核对 `sha256` 与 `contentBytes`；
+ * - 加密备份在提供可用加密器时真实解密并核对 `sha256` 与 `contentBytes`，无可用加密器时返回 `unverifiable`；
+ * - 存在顶层或嵌套 `.tmp` 文件时返回 `in_progress`。
+ *
+ * @param options - 备份根目录、待校验条目与可选加密器
+ * @returns 完整性状态（`valid` / `corrupt` / `unverifiable` / `in_progress`）
+ * @throws {never} 读盘与解密失败统一收敛为状态枚举
+ */
+export async function verifyManagedAgentConfigBackupIntegrity(options: {
+  backupRoot: string;
+  entry: ManagedAgentConfigBackupEntry;
+  encryption?: AgentConfigEncryption;
+}): Promise<BackupEntryIntegrityStatus> {
+  const { backupRoot, entry, encryption } = options;
+  try {
+    await assertBackupRootAndSegmentsSafe(backupRoot, entry.entryDir);
+  } catch {
+    return "corrupt";
+  }
+
+  const dirStat = await lstatOrNull(entry.entryDir);
+  if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+    return "corrupt";
+  }
+
+  const structure = await inspectEntryDirectoryStructure(entry.entryDir);
+  if (
+    structure.hasSymlink ||
+    structure.hasNonRegularFiles ||
+    structure.exceededLimits
+  ) {
+    return "corrupt";
+  }
+  if (structure.hasTempFiles) {
+    return "in_progress";
+  }
+  if (structure.hasUnexpectedSubdirs) {
+    return "corrupt";
+  }
+
+  if (entry.encrypted) {
+    if (!encryption || !encryption.isEncryptionAvailable()) {
+      return "unverifiable";
+    }
+    try {
+      const decrypted = await readEncryptedConfigBackup({
+        backupRoot,
+        backupRef: entry.backupPath,
+        encryption,
+      });
+      const decryptedBuffer = Buffer.from(decrypted, "utf8");
+      if (
+        entry.sha256 !== null &&
+        sha256HexBuffer(decryptedBuffer) !== entry.sha256
+      ) {
+        return "corrupt";
+      }
+      if (
+        entry.contentBytes !== null &&
+        decryptedBuffer.length !== entry.contentBytes
+      ) {
+        return "corrupt";
+      }
+      return "valid";
+    } catch {
+      return "corrupt";
+    }
+  }
+
+  try {
+    const rawBuffer = await readPlainConfigBackupBuffer(
+      backupRoot,
+      entry.backupPath,
+    );
+    if (
+      entry.contentBytes !== null &&
+      rawBuffer.length !== entry.contentBytes
+    ) {
+      return "corrupt";
+    }
+    if (entry.sha256 !== null && sha256HexBuffer(rawBuffer) !== entry.sha256) {
+      return "corrupt";
+    }
+    return "valid";
+  } catch {
+    return "corrupt";
+  }
 }
 
 function compareEntriesNewestFirst(
@@ -522,10 +619,11 @@ function compareEntriesNewestFirst(
 }
 
 /**
- * 只读扫描并列出集中备份目录中的所有或指定 Agent 备份条目，坏元数据安全降级跳过而不崩溃。
+ * 只读扫描并列出集中备份目录中的所有或指定 Agent 备份条目，坏元数据与超界旧时间戳单条跳过而不崩溃。
  *
  * @param options - 备份根目录与可选 Agent ID 过滤条件
  * @returns 排序后的备份清单、总条数、总字节数与已跳过的损坏条目计数
+ * @throws {Error} 根目录非法、符号链接或 `agentId` 非法时抛出 `AGENT_CONFIG_BACKUP_PATH_INVALID`
  */
 export async function listManagedAgentConfigBackups(options: {
   backupRoot: string;
@@ -536,14 +634,19 @@ export async function listManagedAgentConfigBackups(options: {
     assertSafeSegment(options.agentId);
   }
   if (hasUnsafeEnvironmentRootSymlink(resolvedRoot)) {
-    throw new Error("AGENT_CONFIG_BACKUP_PATH_INVALID");
+    throw new Error(ERR_BACKUP_PATH_INVALID);
   }
   const rootStat = await lstatOrNull(resolvedRoot);
   if (!rootStat) {
-    return { entries: [], totalCount: 0, totalBytes: 0, skippedCorruptCount: 0 };
+    return {
+      entries: [],
+      totalCount: 0,
+      totalBytes: 0,
+      skippedCorruptCount: 0,
+    };
   }
   if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
-    throw new Error("AGENT_CONFIG_BACKUP_PATH_INVALID");
+    throw new Error(ERR_BACKUP_PATH_INVALID);
   }
 
   let agentIds: string[];
@@ -557,7 +660,7 @@ export async function listManagedAgentConfigBackups(options: {
   let skippedCorruptCount = 0;
 
   for (const agentId of agentIds) {
-    if (!SAFE_SEGMENT_PATTERN.test(agentId)) {
+    if (!isSafeSegment(agentId)) {
       skippedCorruptCount += 1;
       continue;
     }
@@ -570,9 +673,14 @@ export async function listManagedAgentConfigBackups(options: {
       skippedCorruptCount += 1;
       continue;
     }
+
     const entryIds = await fs.readdir(agentDir);
     for (const entryId of entryIds) {
-      if (!SAFE_SEGMENT_PATTERN.test(entryId)) {
+      // 跳过并发写入期间尚未发布的内部暂存目录，避免误报损坏或暴露半成品
+      if (isStagingEntryName(entryId)) {
+        continue;
+      }
+      if (!isSafeSegment(entryId)) {
         skippedCorruptCount += 1;
         continue;
       }
@@ -608,55 +716,168 @@ async function verifyEntryMatchesContent(
   backupRoot: string,
   entry: ManagedAgentConfigBackupEntry,
   expectedSha256: string,
+  expectedBytes: number,
   encryption: AgentConfigEncryption | undefined,
 ): Promise<boolean> {
   if (entry.sha256 !== null && entry.sha256 !== expectedSha256) {
     return false;
   }
+  if (entry.contentBytes !== null && entry.contentBytes !== expectedBytes) {
+    return false;
+  }
+  if (await hasActiveBackupTempFiles(entry.entryDir)) {
+    return false;
+  }
+
   try {
-    let actualContent: string;
+    let actualBuffer: Buffer;
     if (entry.encrypted) {
       if (!encryption) {
         return false;
       }
-      actualContent = await readEncryptedConfigBackup({
+      const decrypted = await readEncryptedConfigBackup({
         backupRoot,
         backupRef: entry.backupPath,
         encryption,
       });
+      actualBuffer = Buffer.from(decrypted, "utf8");
     } else {
-      actualContent = await readPlainConfigBackupFile(
+      actualBuffer = await readPlainConfigBackupBuffer(
         backupRoot,
         entry.backupPath,
       );
     }
-    return sha256Hex(actualContent) === expectedSha256;
+    return (
+      actualBuffer.length === expectedBytes &&
+      sha256HexBuffer(actualBuffer) === expectedSha256
+    );
   } catch {
     return false;
   }
 }
 
-async function allocateUniqueEntryDir(
-  agentDir: string,
-  nowMs: number,
-): Promise<{ entryId: string; entryDir: string }> {
-  const baseId = String(nowMs);
-  const candidate = path.join(agentDir, baseId);
-  if (!(await lstatOrNull(candidate))) {
-    return { entryId: baseId, entryDir: candidate };
+/**
+ * 在同级独占 `.staging-*.tmp` 目录内完成载体与元数据落盘，再以单步 `fs.rename` 原子发布到
+ * 唯一 `<timestamp>-<random>` 目录；遇并发碰撞自动清理并重试，彻底消除并发撞目录与半成品暴露。
+ *
+ * @param params - 发布参数与待落盘载荷
+ * @returns 已原子发布的目录、路径与元数据标识
+ * @throws {Error} 多次分配仍碰撞或文件系统写入失败时抛出异常
+ */
+async function publishEntryAtomically(params: {
+  resolvedRoot: string;
+  agentDir: string;
+  agentId: string;
+  resolvedSourcePath: string;
+  payloadFileName: string;
+  payloadData: string | Buffer;
+  isEncrypted: boolean;
+  digest: string;
+  contentBytes: number;
+  now: Date;
+}): Promise<{
+  entryId: string;
+  entryDir: string;
+  backupId: string;
+  payloadPath: string;
+  metaPath: string;
+  createdAt: string;
+}> {
+  const nowMs = params.now.getTime();
+  if (!Number.isSafeInteger(nowMs) || Number.isNaN(nowMs)) {
+    throw new Error(ERR_BACKUP_INVALID);
   }
-  const uniqueId = `${baseId}-${randomUUID().slice(0, 8)}`;
-  return { entryId: uniqueId, entryDir: path.join(agentDir, uniqueId) };
+  const createdAt = params.now.toISOString();
+
+  for (let attempt = 0; attempt < MAX_ENTRY_ALLOCATION_ATTEMPTS; attempt += 1) {
+    const suffix = randomBytes(ENTRY_SUFFIX_BYTES).toString("hex");
+    const entryId = `${nowMs}-${suffix}`;
+    const entryDir = path.join(params.agentDir, entryId);
+    await assertBackupRootAndSegmentsSafe(params.resolvedRoot, entryDir);
+    if (await lstatOrNull(entryDir)) {
+      continue;
+    }
+
+    const stagingName = `${STAGING_DIR_PREFIX}${entryId}-${process.pid}-${randomUUID().slice(0, STAGING_UUID_PREFIX_LENGTH)}${TEMP_FILE_SUFFIX}`;
+    const stagingDir = path.join(params.agentDir, stagingName);
+    const stagingPayloadPath = path.join(stagingDir, params.payloadFileName);
+    const stagingMetaPath = path.join(
+      stagingDir,
+      AGENT_CONFIG_BACKUP_META_FILE,
+    );
+    const backupId = `${params.agentId}/${entryId}`;
+    const metadata: PersistedBackupMetadata = {
+      version: AGENT_CONFIG_BACKUP_VERSION,
+      kind: "agent-config-backup",
+      backupId,
+      agentId: params.agentId,
+      entryId,
+      sourcePath: params.resolvedSourcePath,
+      fileName: params.payloadFileName,
+      encrypted: params.isEncrypted,
+      sha256: params.digest,
+      contentBytes: params.contentBytes,
+      createdAt,
+    };
+
+    let published = false;
+    try {
+      await fs.mkdir(stagingDir, { mode: DEFAULT_DIR_MODE });
+      await writeRestrictedFile(
+        stagingPayloadPath,
+        params.payloadData,
+        DEFAULT_FILE_MODE,
+      );
+      await writeRestrictedFile(
+        stagingMetaPath,
+        JSON.stringify(metadata, null, JSON_INDENT_SPACES),
+        DEFAULT_FILE_MODE,
+      );
+      if (await lstatOrNull(entryDir)) {
+        throw new Error(ERR_BACKUP_ENTRY_COLLISION);
+      }
+      await fs.rename(stagingDir, entryDir);
+      published = true;
+      return {
+        entryId,
+        entryDir,
+        backupId,
+        payloadPath: path.join(entryDir, params.payloadFileName),
+        metaPath: path.join(entryDir, AGENT_CONFIG_BACKUP_META_FILE),
+        createdAt,
+      };
+    } catch (error) {
+      if (
+        isRetryableCollisionError(error) &&
+        attempt + 1 < MAX_ENTRY_ALLOCATION_ATTEMPTS
+      ) {
+        continue;
+      }
+      throw error;
+    } finally {
+      if (!published) {
+        await fs
+          .rm(stagingDir, {
+            recursive: true,
+            force: true,
+          })
+          .catch(() => undefined);
+      }
+    }
+  }
+
+  throw new Error(ERR_BACKUP_ENTRY_COLLISION);
 }
 
 /**
- * 统一创建集中 Agent 配置备份（支持加密与明文模式）：
- * - 对同一 `(agentId, sourcePath)` 最近一条有效同模式备份执行 `sha256` 去重并核验磁盘文件完整可读；
+ * 统一创建集中 Agent 配置备份（支持加密与明文模式，明文支持原始 `Buffer` 逐字节无损落盘）：
+ * - 对同一 `(agentId, sourcePath)` 最近一条有效同模式备份执行 `sha256` 去重并核验磁盘载体完整可读；
  * - 命中去重直接复用并返回 `deduplicated: true`，不再新建冗余目录；
- * - 未命中时原子写入载体文件与标准化 `backup-meta.json` 元数据清单。
+ * - 未命中时在独占暂存目录落盘载体与 `backup-meta.json`，再单步原子发布到唯一 `entryId` 目录。
  *
  * @param options - 备份写入配置
  * @returns 备份写入结果（含 `deduplicated` 标识），`content` 为 `null` 时返回 `null`
+ * @throws {Error} 体积超限、路径非法、加密不可用、非 UTF-8 加密输入或写入失败时抛出对应错误码
  */
 export async function createManagedAgentConfigBackup(
   options: CreateManagedAgentConfigBackupOptions,
@@ -664,27 +885,38 @@ export async function createManagedAgentConfigBackup(
   if (options.content === null) {
     return null;
   }
-  const contentBytes = Buffer.byteLength(options.content, "utf8");
+
+  const contentBuffer = toContentBuffer(options.content);
+  const contentBytes = contentBuffer.length;
   if (contentBytes > MAX_BACKUP_CONTENT_BYTES) {
-    throw new Error("AGENT_CONFIG_BACKUP_SIZE_INVALID");
+    throw new Error(ERR_BACKUP_SIZE_INVALID);
   }
+
   const agentId = assertSafeSegment(options.agentId);
   const resolvedSourcePath = normalizeSourcePath(options.sourcePath);
   const baseName = assertSafePayloadFileName(path.basename(resolvedSourcePath));
   const isEncrypted = options.mode === "encrypted";
+
   let payloadFileName = baseName;
   let encryption: AgentConfigEncryption | undefined;
+  let encryptedSourceText: string | undefined;
   if (isEncrypted) {
     encryption = requireEncryption(options.encryption);
-    payloadFileName = `${baseName}.enc`;
+    payloadFileName = `${baseName}${ENCRYPTED_FILE_SUFFIX}`;
+    if (Buffer.isBuffer(options.content)) {
+      encryptedSourceText = decodeStrictUtf8Buffer(contentBuffer);
+    } else {
+      encryptedSourceText = options.content;
+    }
   }
+
   const resolvedRoot = path.resolve(options.backupRoot);
   await assertBackupRootAndSegmentsSafe(
     resolvedRoot,
     path.join(resolvedRoot, agentId),
   );
 
-  const digest = sha256Hex(options.content);
+  const digest = sha256HexBuffer(contentBuffer);
   const targetKey = normalizeTargetKey(resolvedSourcePath);
   const existing = await listManagedAgentConfigBackups({
     backupRoot: resolvedRoot,
@@ -706,6 +938,7 @@ export async function createManagedAgentConfigBackup(
       resolvedRoot,
       latestSameTarget,
       digest,
+      contentBytes,
       encryption,
     ))
   ) {
@@ -719,64 +952,49 @@ export async function createManagedAgentConfigBackup(
 
   const now = options.now ?? new Date();
   const agentDir = path.join(resolvedRoot, agentId);
-  await fs.mkdir(agentDir, { recursive: true, mode: 0o700 });
-  const { entryId, entryDir } = await allocateUniqueEntryDir(
-    agentDir,
-    now.getTime(),
-  );
-  const payloadPath = path.join(entryDir, payloadFileName);
-  const metaPath = path.join(entryDir, AGENT_CONFIG_BACKUP_META_FILE);
-  await assertBackupRootAndSegmentsSafe(resolvedRoot, payloadPath);
-  await fs.mkdir(entryDir, { recursive: true, mode: 0o700 });
+  await fs.mkdir(agentDir, {
+    recursive: true,
+    mode: DEFAULT_DIR_MODE,
+  });
+  await assertBackupRootAndSegmentsSafe(resolvedRoot, agentDir);
 
-  let payloadText = options.content;
-  if (isEncrypted && encryption) {
+  let payloadData: string | Buffer = contentBuffer;
+  if (isEncrypted && encryption && encryptedSourceText !== undefined) {
     const persisted: PersistedEncryptedBackup = {
       version: AGENT_CONFIG_BACKUP_VERSION,
-      payload: encryption.encryptString(options.content).toString("base64"),
+      payload: encryption.encryptString(encryptedSourceText).toString("base64"),
     };
-    payloadText = JSON.stringify(persisted);
+    payloadData = JSON.stringify(persisted);
   }
 
-  const createdAt = now.toISOString();
-  const backupId = `${agentId}/${entryId}`;
-  const metadata: PersistedBackupMetadata = {
-    version: AGENT_CONFIG_BACKUP_VERSION,
-    kind: "agent-config-backup",
-    backupId,
+  const published = await publishEntryAtomically({
+    resolvedRoot,
+    agentDir,
     agentId,
-    entryId,
-    sourcePath: resolvedSourcePath,
-    fileName: payloadFileName,
-    encrypted: isEncrypted,
-    sha256: digest,
+    resolvedSourcePath,
+    payloadFileName,
+    payloadData,
+    isEncrypted,
+    digest,
     contentBytes,
-    createdAt,
-  };
+    now,
+  });
 
-  try {
-    await atomicWriteRestricted(payloadPath, payloadText, 0o600);
-    await atomicWriteRestricted(metaPath, JSON.stringify(metadata, null, 2), 0o600);
-  } catch (error) {
-    await fs.rm(entryDir, { recursive: true, force: true }).catch(() => undefined);
-    throw error;
-  }
-
-  const payloadStat = await fs.lstat(payloadPath);
-  const metaStat = await fs.lstat(metaPath);
+  const payloadStat = await fs.lstat(published.payloadPath);
+  const metaStat = await fs.lstat(published.metaPath);
   return {
-    backupId,
+    backupId: published.backupId,
     agentId,
-    entryId,
-    backupPath: payloadPath,
-    entryDir,
+    entryId: published.entryId,
+    backupPath: published.payloadPath,
+    entryDir: published.entryDir,
     sourcePath: resolvedSourcePath,
     fileName: payloadFileName,
     encrypted: isEncrypted,
     sha256: digest,
     contentBytes,
     sizeBytes: payloadStat.size + metaStat.size,
-    createdAt,
+    createdAt: published.createdAt,
     legacy: false,
     targetKey,
     deduplicated: false,
@@ -784,29 +1002,31 @@ export async function createManagedAgentConfigBackup(
 }
 
 /**
- * 从磁盘源文件读取正文并创建统一明文集中备份（拒绝符号链接源文件，不存在时返回 `null`）。
+ * 从磁盘源文件以原始字节（`Buffer`）读取内容并创建统一明文集中备份，无损保留非 UTF-8 编码与 BOM。
+ * 拒绝符号链接源文件，文件不存在时返回 `null`。
  *
  * @param options - 集中备份根目录、Agent ID 与源文件路径
  * @returns 备份写入结果或 `null`
+ * @throws {Error} 路径非法、符号链接、非常规文件或体积超限时抛出对应错误码
  */
 export async function createPlainConfigBackupFromFile(
   options: CreatePlainConfigBackupFromFileOptions,
 ): Promise<ManagedAgentConfigBackupWriteResult | null> {
   const resolvedSourcePath = normalizeSourcePath(options.sourcePath);
   if (hasUnsafeEnvironmentRootSymlink(resolvedSourcePath)) {
-    throw new Error("AGENT_CONFIG_BACKUP_PATH_INVALID");
+    throw new Error(ERR_BACKUP_PATH_INVALID);
   }
   const sourceStat = await lstatOrNull(resolvedSourcePath);
   if (!sourceStat) {
     return null;
   }
   if (sourceStat.isSymbolicLink() || !sourceStat.isFile()) {
-    throw new Error("AGENT_CONFIG_BACKUP_PATH_INVALID");
+    throw new Error(ERR_BACKUP_PATH_INVALID);
   }
   if (sourceStat.size > MAX_BACKUP_CONTENT_BYTES) {
-    throw new Error("AGENT_CONFIG_BACKUP_SIZE_INVALID");
+    throw new Error(ERR_BACKUP_SIZE_INVALID);
   }
-  const content = await fs.readFile(resolvedSourcePath, "utf8");
+  const content = await fs.readFile(resolvedSourcePath);
   return createManagedAgentConfigBackup({
     backupRoot: options.backupRoot,
     agentId: options.agentId,
@@ -819,11 +1039,11 @@ export async function createPlainConfigBackupFromFile(
 
 function parseBackupId(backupId: string): { agentId: string; entryId: string } {
   if (typeof backupId !== "string") {
-    throw new Error("AGENT_CONFIG_BACKUP_PATH_INVALID");
+    throw new Error(ERR_BACKUP_PATH_INVALID);
   }
   const parts = backupId.split("/");
   if (parts.length !== 2) {
-    throw new Error("AGENT_CONFIG_BACKUP_PATH_INVALID");
+    throw new Error(ERR_BACKUP_PATH_INVALID);
   }
   return {
     agentId: assertSafeSegment(parts[0]),
@@ -832,10 +1052,12 @@ function parseBackupId(backupId: string): { agentId: string; entryId: string } {
 }
 
 /**
- * 删除指定 `backupId` 的集中备份条目，严格拒绝越界、软链与正在写入中的活跃事务目录。
+ * 删除指定 `backupId` 的集中备份条目：
+ * 删除前复用完整目录安全检查，发现顶层/嵌套 `.tmp`、符号链接载体或异常子项时拒绝删除并报错。
  *
  * @param options - 备份根目录与目标 `backupId`
  * @returns 删除结果及释放字节数
+ * @throws {Error} 路径越界、软链、异常子项或活动事务目录时抛出对应错误码
  */
 export async function deleteManagedAgentConfigBackup(options: {
   backupRoot: string;
@@ -845,36 +1067,97 @@ export async function deleteManagedAgentConfigBackup(options: {
   const resolvedRoot = path.resolve(options.backupRoot);
   const entryDir = path.join(resolvedRoot, agentId, entryId);
   await assertBackupRootAndSegmentsSafe(resolvedRoot, entryDir);
+
   const stat = await lstatOrNull(entryDir);
   if (!stat) {
-    return { deleted: false, freedBytes: 0 };
+    return {
+      deleted: false,
+      freedBytes: 0,
+    };
   }
   if (stat.isSymbolicLink() || !stat.isDirectory()) {
-    throw new Error("AGENT_CONFIG_BACKUP_PATH_INVALID");
+    throw new Error(ERR_BACKUP_PATH_INVALID);
   }
-  if (await hasActiveBackupTempFiles(entryDir)) {
-    throw new Error("AGENT_CONFIG_BACKUP_IN_PROGRESS");
+
+  const structure = await inspectEntryDirectoryStructure(entryDir);
+  if (
+    structure.hasSymlink ||
+    structure.hasNonRegularFiles ||
+    structure.exceededLimits
+  ) {
+    throw new Error(ERR_BACKUP_PATH_INVALID);
   }
-  let freedBytes = 0;
-  const children = await fs.readdir(entryDir);
-  for (const child of children) {
-    const childStat = await lstatOrNull(path.join(entryDir, child));
-    if (childStat && childStat.isFile()) {
-      freedBytes += childStat.size;
+  if (structure.hasTempFiles) {
+    throw new Error(ERR_BACKUP_IN_PROGRESS);
+  }
+  if (structure.hasUnexpectedSubdirs) {
+    throw new Error(ERR_BACKUP_PATH_INVALID);
+  }
+
+  const inspected = await inspectEntryDirectory(
+    resolvedRoot,
+    agentId,
+    entryId,
+    entryDir,
+  );
+  if (inspected.status === "skip") {
+    throw new Error(ERR_BACKUP_IN_PROGRESS);
+  }
+  if (inspected.status !== "entry") {
+    throw new Error(ERR_BACKUP_PATH_INVALID);
+  }
+
+  await fs.rm(entryDir, {
+    recursive: true,
+    force: true,
+  });
+  return {
+    deleted: true,
+    freedBytes: structure.totalFileBytes,
+  };
+}
+
+function resolveExpectedTargetBaseName(
+  entry: ManagedAgentConfigBackupEntry,
+): string {
+  if (!entry.encrypted) {
+    return entry.fileName;
+  }
+  if (!entry.fileName.endsWith(ENCRYPTED_FILE_SUFFIX)) {
+    throw new Error(ERR_BACKUP_INVALID);
+  }
+  const stripped = entry.fileName.slice(0, -ENCRYPTED_FILE_SUFFIX.length);
+  return assertSafePayloadFileName(stripped);
+}
+
+function assertAllowedTargetPaths(
+  resolvedTarget: string,
+  allowedTargetPaths: string[] | undefined,
+): void {
+  if (allowedTargetPaths === undefined) {
+    return;
+  }
+  const allowedKeys = new Set<string>();
+  for (const candidate of allowedTargetPaths) {
+    if (!isCanonicalAbsolutePath(candidate)) {
+      throw new Error(ERR_BACKUP_PATH_INVALID);
     }
+    allowedKeys.add(normalizeTargetKey(candidate));
   }
-  await fs.rm(entryDir, { recursive: true, force: true });
-  return { deleted: true, freedBytes };
+  if (!allowedKeys.has(normalizeTargetKey(resolvedTarget))) {
+    throw new Error(ERR_BACKUP_PATH_INVALID);
+  }
 }
 
 /**
  * 受控恢复指定集中备份到目标配置文件：
- * 1. 先校验备份完整性与目标路径安全（拒软链逃逸）；
- * 2. 若目标文件当前存在，先自动创建同模式最新安全点备份，安全点失败即中止覆盖；
- * 3. 原子写回目标文件并保留既有文件权限。
+ * 1. 先校验备份完整性、规范目标路径（无路径穿越/无软链）、文件名与元数据一致性及可选白名单；
+ * 2. 若目标文件当前存在，以原始 `Buffer` 读取并自动创建同模式最新安全点备份，失败即中止覆盖；
+ * 3. 以原始 `Buffer` 原子写回目标文件并保留既有文件权限。
  *
- * @param options - 恢复参数、目标路径（存量旧目录必传）与可选加密器
+ * @param options - 恢复参数、目标路径（存量旧目录必传）、可选允许目标白名单与加密器
  * @returns 恢复结果及自动创建的安全点信息
+ * @throws {Error} 备份损坏、目标路径非法/不一致、软链逃逸、非 UTF-8 加密安全点失败或加密不可用时抛出错误码
  */
 export async function restoreManagedAgentConfigBackup(
   options: RestoreManagedAgentConfigBackupOptions,
@@ -890,52 +1173,82 @@ export async function restoreManagedAgentConfigBackup(
     entryId,
     entryDir,
   );
+  if (inspected.status === "skip") {
+    throw new Error(ERR_BACKUP_IN_PROGRESS);
+  }
   if (inspected.status !== "entry") {
-    throw new Error("AGENT_CONFIG_BACKUP_INVALID");
+    throw new Error(ERR_BACKUP_INVALID);
   }
   const entry = inspected.entry;
 
   let rawTargetPath = options.targetPath;
-  if (!rawTargetPath && entry.sourcePath) {
+  if (rawTargetPath === undefined && entry.sourcePath !== null) {
     rawTargetPath = entry.sourcePath;
   }
-  if (!rawTargetPath) {
-    throw new Error("AGENT_CONFIG_BACKUP_TARGET_REQUIRED");
+  if (rawTargetPath === undefined) {
+    throw new Error(ERR_BACKUP_TARGET_REQUIRED);
   }
-  const resolvedTarget = normalizeSourcePath(rawTargetPath);
-  if (hasUnsafeEnvironmentRootSymlink(resolvedTarget)) {
-    throw new Error("AGENT_CONFIG_BACKUP_PATH_INVALID");
+  if (!isCanonicalAbsolutePath(rawTargetPath)) {
+    throw new Error(ERR_BACKUP_PATH_INVALID);
   }
 
-  let restoredContent: string;
+  const expectedTargetBaseName = resolveExpectedTargetBaseName(entry);
+  if (path.basename(rawTargetPath) !== expectedTargetBaseName) {
+    throw new Error(ERR_BACKUP_PATH_INVALID);
+  }
+  if (
+    entry.sourcePath !== null &&
+    normalizeTargetKey(rawTargetPath) !== normalizeTargetKey(entry.sourcePath)
+  ) {
+    throw new Error(ERR_BACKUP_PATH_INVALID);
+  }
+  assertAllowedTargetPaths(rawTargetPath, options.allowedTargetPaths);
+
+  if (hasUnsafeEnvironmentRootSymlink(rawTargetPath)) {
+    throw new Error(ERR_BACKUP_PATH_INVALID);
+  }
+
+  let restoredBuffer: Buffer;
   if (entry.encrypted) {
-    restoredContent = await readEncryptedConfigBackup({
+    const decryptedText = await readEncryptedConfigBackup({
       backupRoot: resolvedRoot,
       backupRef: entry.backupPath,
       encryption: requireEncryption(options.encryption),
     });
+    restoredBuffer = Buffer.from(decryptedText, "utf8");
   } else {
-    restoredContent = await readPlainConfigBackupFile(
+    restoredBuffer = await readPlainConfigBackupBuffer(
       resolvedRoot,
       entry.backupPath,
     );
   }
-  const restoredSha256 = sha256Hex(restoredContent);
+
+  const restoredSha256 = sha256HexBuffer(restoredBuffer);
   if (entry.sha256 !== null && restoredSha256 !== entry.sha256) {
-    throw new Error("AGENT_CONFIG_BACKUP_INVALID");
+    throw new Error(ERR_BACKUP_INVALID);
+  }
+  if (
+    entry.contentBytes !== null &&
+    restoredBuffer.length !== entry.contentBytes
+  ) {
+    throw new Error(ERR_BACKUP_INVALID);
   }
 
   let safetyBackupId: string | null = null;
   let safetyBackupPath: string | null = null;
   let safetyBackupDeduplicated = false;
-  let existingMode = 0o600;
-  const targetStat = await lstatOrNull(resolvedTarget);
+  let existingMode = DEFAULT_FILE_MODE;
+
+  const targetStat = await lstatOrNull(rawTargetPath);
   if (targetStat) {
     if (targetStat.isSymbolicLink() || !targetStat.isFile()) {
-      throw new Error("AGENT_CONFIG_BACKUP_PATH_INVALID");
+      throw new Error(ERR_BACKUP_PATH_INVALID);
     }
-    existingMode = targetStat.mode & 0o777;
-    const currentContent = await fs.readFile(resolvedTarget, "utf8");
+    if (targetStat.size > MAX_BACKUP_CONTENT_BYTES) {
+      throw new Error(ERR_BACKUP_SIZE_INVALID);
+    }
+    existingMode = targetStat.mode & FILE_MODE_MASK;
+    const currentBuffer = await fs.readFile(rawTargetPath);
     let backupMode: "encrypted" | "plain" = "plain";
     if (entry.encrypted) {
       backupMode = "encrypted";
@@ -943,8 +1256,8 @@ export async function restoreManagedAgentConfigBackup(
     const safety = await createManagedAgentConfigBackup({
       backupRoot: resolvedRoot,
       agentId,
-      sourcePath: resolvedTarget,
-      content: currentContent,
+      sourcePath: rawTargetPath,
+      content: currentBuffer,
       mode: backupMode,
       encryption: options.encryption,
       now: options.now,
@@ -956,19 +1269,19 @@ export async function restoreManagedAgentConfigBackup(
     }
   }
 
-  await fs.mkdir(path.dirname(resolvedTarget), { recursive: true });
-  if (hasUnsafeEnvironmentRootSymlink(resolvedTarget)) {
-    throw new Error("AGENT_CONFIG_BACKUP_PATH_INVALID");
+  await fs.mkdir(path.dirname(rawTargetPath), { recursive: true });
+  if (hasUnsafeEnvironmentRootSymlink(rawTargetPath)) {
+    throw new Error(ERR_BACKUP_PATH_INVALID);
   }
-  await atomicWriteRestricted(resolvedTarget, restoredContent, existingMode);
+  await atomicWriteRestricted(rawTargetPath, restoredBuffer, existingMode);
 
   return {
-    restoredPath: resolvedTarget,
+    restoredPath: rawTargetPath,
     restoredBackupId: entry.backupId,
     safetyBackupId,
     safetyBackupPath,
     safetyBackupDeduplicated,
-    contentBytes: Buffer.byteLength(restoredContent, "utf8"),
+    contentBytes: restoredBuffer.length,
     sha256: restoredSha256,
   };
 }
