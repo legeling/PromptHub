@@ -97,6 +97,10 @@ const RETIRED_ZH_JARGON_CHECKS: ReadonlyArray<{
     forbiddenPattern: /\bPackage\b/,
   },
   {
+    key: "plugin.sharedDirectoryHint",
+    forbiddenPattern: /插件包/,
+  },
+  {
     key: "mcp.emptyOfficialStoreHint",
     forbiddenPattern: /MCP Registry/,
   },

@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import type {
   PluginLibraryEntry,
   PluginTargetCompatibility,
@@ -5,6 +6,7 @@ import type {
 } from "@prompthub/shared/types/plugin";
 import { buildAgentDetailPlugin } from "./agent-plugin-detail-adapter";
 import { PluginFullDetailPage } from "./PluginFullDetailPage";
+import { getTargetDisplayName } from "./plugin-manager-utils";
 
 interface AgentPluginDetailPageProps {
   isImporting?: boolean;
@@ -33,6 +35,8 @@ export function AgentPluginDetailPage({
   onOpenManagedPlugin,
   onOpenStore,
 }: AgentPluginDetailPageProps) {
+  const { t } = useTranslation();
+
   return (
     <PluginFullDetailPage
       agentActions={{
@@ -45,7 +49,7 @@ export function AgentPluginDetailPage({
       agentContext={{
         isManaged: Boolean(managedPlugin),
         platformId: target.id,
-        platformName: target.displayName,
+        platformName: getTargetDisplayName(target, t),
         sourcePath: plugin.sourcePath ?? "",
       }}
       plugin={buildAgentDetailPlugin({ managedPlugin, plugin, target })}

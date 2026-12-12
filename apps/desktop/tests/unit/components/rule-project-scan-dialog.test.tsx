@@ -381,6 +381,13 @@ describe("RuleProjectScanDialog", () => {
 
     expect(screen.getByText("导入完成")).toBeVisible();
     expect(screen.getByText("已导入 1 项，跳过 1 项")).toBeVisible();
+    const resultPanel = screen.getByRole("status");
+    const firstCandidatePath = screen.getByText("CLAUDE.md");
+    expect(
+      resultPanel.compareDocumentPosition(firstCandidatePath) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(resultPanel.closest(".max-h-80")).toBeNull();
     expect(showToastMock).toHaveBeenCalledWith(
       "已成功导入 1 条项目规则",
       "success",

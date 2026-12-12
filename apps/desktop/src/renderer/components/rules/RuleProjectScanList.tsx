@@ -285,7 +285,7 @@ export function RuleProjectScanResultPanel({
       </div>
 
       {result.skipped.length > 0 && (
-        <div className="space-y-1">
+        <div className="max-h-32 space-y-1 overflow-y-auto">
           {result.skipped.map((item) => (
             <div
               key={`${item.relativePath}-${item.reason}`}

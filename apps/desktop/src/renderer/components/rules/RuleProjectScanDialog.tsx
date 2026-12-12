@@ -233,6 +233,10 @@ export function RuleProjectScanDialog({
           </div>
         )}
 
+        {controller.importResult && (
+          <RuleProjectScanResultPanel result={controller.importResult} t={t} />
+        )}
+
         <div className="max-h-80 space-y-3 overflow-y-auto pr-1">
           {controller.isScanning && (
             <div className="flex items-center justify-center gap-2 rounded-xl border border-border bg-muted/30 py-8 text-sm text-muted-foreground">
@@ -248,10 +252,6 @@ export function RuleProjectScanDialog({
 
           {!controller.isScanning && (
             <RuleProjectScanList controller={controller} t={t} />
-          )}
-
-          {controller.importResult && (
-            <RuleProjectScanResultPanel result={controller.importResult} t={t} />
           )}
         </div>
       </div>

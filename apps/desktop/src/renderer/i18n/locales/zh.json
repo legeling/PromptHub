@@ -1662,7 +1662,7 @@
     "scanProjectRulesAction": "扫描项目规则",
     "scanProjectRulesHint": "只读扫描项目目录中的 AI 规则文件并批量纳管。",
     "projectScanDialogTitle": "扫描并导入项目规则",
-    "projectScanDialogSubtitle": "只读扫描项目目录中受支持的 AI 规则文件，勾选后批量纳管到本地规则库（不会改写原文件）。",
+    "projectScanDialogSubtitle": "只读扫描项目中的 AI 规则文件，勾选后批量纳管（不改写原文件）。",
     "projectScanPathLabel": "项目目录路径",
     "projectScanPathPlaceholder": "选择或输入代码项目根目录路径",
     "projectScanChooseFolder": "选择目录",
@@ -4855,7 +4855,7 @@
   "plugin": {
     "marketplaceFilePlaceholder": "市场 JSON 文件路径（Claude：.claude-plugin/marketplace.json；默认：.agents/plugins/marketplace.json）",
     "sharedDirectory": "共享 Plugin 目录",
-    "sharedDirectoryHint": "将完整 Plugin 能力包存放到 ~/.agents/plugins/<名称>/。使用时需要客户端支持该目录或另行注册。不参与“全选”。",
+    "sharedDirectoryHint": "将完整 Plugin 包存放到 ~/.agents/plugins/<名称>/。使用时需要客户端支持该目录或另行注册。不参与“全选”。",
     "title": "Plugins",
     "subtitle": "管理完整 Plugin 能力包及其 Agent Plugin 目标。",
     "detailRenderError": "当前无法打开这个 Plugin",

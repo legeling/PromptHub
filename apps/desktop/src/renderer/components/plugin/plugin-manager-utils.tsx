@@ -703,6 +703,8 @@ export function PluginAvatar({
   );
 }
 
+const SHARED_PLUGIN_TARGET_ID = "shared-agents";
+
 export function getTargetPlatformIconId(targetId: string): string {
   const iconIds: Record<string, string> = {
     "claude-code": "claude",
@@ -712,13 +714,43 @@ export function getTargetPlatformIconId(targetId: string): string {
   return iconIds[targetId] ?? targetId;
 }
 
+/**
+ * 解析 Agent Plugin 目标的本地化展示名称；共享目录（`shared-agents`）统一复用 7 语键 `plugin.sharedDirectory`。
+ *
+ * @param target - 目标平台元数据
+ * @param t - i18next 翻译函数
+ * @returns 本地化后的目标展示名称
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function getTargetDisplayName(
+  target: Pick<PluginTargetCompatibility, "id" | "displayName">,
+  t: ReturnType<typeof useTranslation>["t"],
+): string {
+  if (target.id === SHARED_PLUGIN_TARGET_ID) {
+    return t("plugin.sharedDirectory", target.displayName);
+  }
+  return target.displayName;
+}
+
+/**
+ * 解析 Agent Plugin 目标的本地化说明文案；共享目录（`shared-agents`）统一复用 7 语键 `plugin.sharedDirectoryHint`。
+ *
+ * @param target - 目标平台兼容性元数据
+ * @param t - i18next 翻译函数
+ * @returns 本地化后的目标说明文案
+ * @throws {never} 本函数不主动抛出异常
+ */
 export function getTargetDescription(
   target: PluginTargetCompatibility,
   t: ReturnType<typeof useTranslation>["t"],
 ): string {
+  if (target.id === SHARED_PLUGIN_TARGET_ID) {
+    return t("plugin.sharedDirectoryHint", target.description);
+  }
+  const displayName = getTargetDisplayName(target, t);
   const localizedDescription = t(`plugin.targetDescriptions.${target.id}`, {
     defaultValue: "",
-    name: target.displayName,
+    name: displayName,
   }).trim();
   if (localizedDescription) {
     return localizedDescription;
@@ -727,7 +759,7 @@ export function getTargetDescription(
     return t("plugin.targetDescriptions.unsupportedBundle", {
       defaultValue:
         "{{name}} does not expose a complete PromptHub Plugin bundle surface.",
-      name: target.displayName,
+      name: displayName,
     });
   }
   return (
@@ -744,6 +776,6 @@ export function getTargetUnsupportedTitle(
 ): string {
   return t("plugin.targetUnsupportedBundleTitle", {
     defaultValue: "{{name}} does not support PromptHub Plugin bundles",
-    name: target.displayName,
+    name: getTargetDisplayName(target, t),
   });
 }

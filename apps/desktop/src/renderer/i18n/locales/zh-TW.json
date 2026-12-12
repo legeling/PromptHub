@@ -1720,7 +1720,7 @@
     "scanProjectRulesAction": "掃描專案規則",
     "scanProjectRulesHint": "唯讀掃描專案資料夾中的 AI 規則檔案並批次納管。",
     "projectScanDialogTitle": "掃描並匯入專案規則",
-    "projectScanDialogSubtitle": "唯讀掃描專案資料夾中支援的 AI 規則檔案，勾選後批次納管至本機規則庫（不會改寫原檔案）。",
+    "projectScanDialogSubtitle": "唯讀掃描專案中的 AI 規則檔案，勾選後批次納管（不改寫原檔案）。",
     "projectScanPathLabel": "專案資料夾路徑",
     "projectScanPathPlaceholder": "選擇或輸入程式碼專案根目錄路徑",
     "projectScanChooseFolder": "選擇資料夾",
@@ -4855,7 +4855,7 @@
   "plugin": {
     "marketplaceFilePlaceholder": "市集 JSON 檔案路徑（Claude：.claude-plugin/marketplace.json；預設：.agents/plugins/marketplace.json）",
     "sharedDirectory": "共用 Plugin 目錄",
-    "sharedDirectoryHint": "將完整 Plugin 能力包存放到 ~/.agents/plugins/<名稱>/。使用時需要用戶端支援此目錄或另行註冊。不參與「全選」。",
+    "sharedDirectoryHint": "將完整 Plugin 包存放到 ~/.agents/plugins/<名稱>/。使用時需要用戶端支援此目錄或另行註冊。不參與「全選」。",
     "title": "Plugins",
     "subtitle": "管理完整 Plugin 能力包及其 Agent Plugin 目標。",
     "detailRenderError": "目前無法開啟這個 Plugin",

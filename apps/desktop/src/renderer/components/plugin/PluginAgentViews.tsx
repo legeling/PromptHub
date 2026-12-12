@@ -32,6 +32,7 @@ import {
   getPluginDisplayTags,
   getStatusLabel,
   getTargetDescription,
+  getTargetDisplayName,
   getTargetPlatformIconId,
   getTargetUnsupportedTitle,
 } from "./plugin-manager-utils";
@@ -123,12 +124,12 @@ function PluginLibraryRow({
               }}
               disabled={isRemovingDistribution}
               aria-label={t("plugin.removePluginFromAgent", {
-                agent: selectedTarget.displayName,
+                agent: getTargetDisplayName(selectedTarget, t),
                 defaultValue: "Remove {{name}} from {{agent}}",
                 name: plugin.displayName,
               })}
               title={t("plugin.removePluginFromAgent", {
-                agent: selectedTarget.displayName,
+                agent: getTargetDisplayName(selectedTarget, t),
                 defaultValue: "Remove {{name}} from {{agent}}",
                 name: plugin.displayName,
               })}
@@ -151,12 +152,12 @@ function PluginLibraryRow({
                 onDistribute();
               }}
               aria-label={t("plugin.distributePluginToAgent", {
-                agent: selectedTarget.displayName,
+                agent: getTargetDisplayName(selectedTarget, t),
                 defaultValue: "Distribute {{name}} to {{agent}}",
                 name: plugin.displayName,
               })}
               title={t("plugin.distributePluginToAgent", {
-                agent: selectedTarget.displayName,
+                agent: getTargetDisplayName(selectedTarget, t),
                 defaultValue: "Distribute {{name}} to {{agent}}",
                 name: plugin.displayName,
               })}
@@ -377,7 +378,7 @@ export function AgentPluginView(props: AgentPluginViewProps) {
             "Remove Plugin from Agent",
           )}
           message={t("plugin.removePluginFromAgentConfirmDescription", {
-            agent: selectedTarget.displayName,
+            agent: getTargetDisplayName(selectedTarget, t),
             defaultValue:
               "Remove {{name}} from {{agent}}? This only removes the distributed Agent Plugin package and keeps My Plugins unchanged.",
             name: pendingRemoveLibraryPlugin?.displayName ?? "",
@@ -393,6 +394,13 @@ export function AgentPluginView(props: AgentPluginViewProps) {
         />
       </>
     );
+  }
+
+  let selectedTargetName = "";
+  let selectedTargetTitle = t("plugin.pluginTargets", "Agent Plugin");
+  if (selectedTarget) {
+    selectedTargetName = getTargetDisplayName(selectedTarget, t);
+    selectedTargetTitle = selectedTargetName;
   }
 
   return (
@@ -469,7 +477,7 @@ export function AgentPluginView(props: AgentPluginViewProps) {
                       </div>
                       <div className="min-w-0 flex-1">
                         <div className="truncate text-sm font-medium text-foreground">
-                          {target.displayName}
+                          {getTargetDisplayName(target, t)}
                         </div>
                         <div className="mt-1 line-clamp-2 text-xs leading-5 text-muted-foreground">
                           {target.enabled
@@ -508,8 +516,7 @@ export function AgentPluginView(props: AgentPluginViewProps) {
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <h3 className="truncate text-lg font-semibold text-foreground">
-                    {selectedTarget?.displayName ??
-                      t("plugin.pluginTargets", "Agent Plugin")}
+                    {selectedTargetTitle}
                   </h3>
                   {selectedTarget?.inventoryError ? <p role="alert" className="mt-2 text-sm text-destructive">{codexPluginErrorText(selectedTarget.inventoryError, t)}</p> : null}
                   <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">
@@ -740,7 +747,7 @@ export function AgentPluginView(props: AgentPluginViewProps) {
           "Remove Plugin from Agent",
         )}
         message={t("plugin.removePluginFromAgentConfirmDescription", {
-          agent: selectedTarget?.displayName ?? "",
+          agent: selectedTargetName,
           defaultValue:
             "Remove {{name}} from {{agent}}? This only removes the distributed Agent Plugin package and keeps My Plugins unchanged.",
           name: pendingRemoveLibraryPlugin?.displayName ?? "",

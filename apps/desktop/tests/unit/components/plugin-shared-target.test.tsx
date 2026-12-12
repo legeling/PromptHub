@@ -2,6 +2,7 @@ import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 import { emptyPluginInventory, getPluginTargetMatrix } from "@prompthub/core";
+import { AgentPluginView } from "../../../src/renderer/components/plugin/PluginAgentViews";
 import { PluginPlatformPanel } from "../../../src/renderer/components/plugin/PluginPlatformPanel";
 import { filterVisiblePluginTargets } from "../../../src/renderer/components/plugin/plugin-detail-utils";
 import { renderWithI18n } from "../../helpers/i18n";
@@ -50,3 +51,55 @@ it("allows shared distribution independently and excludes it from Agent select-a
   await user.click(screen.getByRole("button", { name: "Apply changes" }));
   expect(onDistribute).toHaveBeenCalledWith(["shared-agents"], "copy");
 });
+
+it.each([
+  {
+    language: "zh" as const,
+    expectedTitle: "共享 Plugin 目录",
+    expectedHint:
+      "将完整 Plugin 包存放到 ~/.agents/plugins/<名称>/。使用时需要客户端支持该目录或另行注册。不参与“全选”。",
+  },
+  {
+    language: "zh-TW" as const,
+    expectedTitle: "共用 Plugin 目錄",
+    expectedHint:
+      "將完整 Plugin 包存放到 ~/.agents/plugins/<名稱>/。使用時需要用戶端支援此目錄或另行註冊。不參與「全選」。",
+  },
+])(
+  "localizes shared-agents card and detail header in AgentPluginView for $language",
+  async ({ language, expectedTitle, expectedHint }) => {
+    const sharedTarget = getPluginTargetMatrix().find(
+      (target) => target.id === "shared-agents",
+    );
+    expect(sharedTarget).toBeDefined();
+    if (!sharedTarget) {
+      return;
+    }
+
+    await renderWithI18n(
+      <AgentPluginView
+        importingTargetPluginId={null}
+        installedPlugins={[]}
+        isLoading={false}
+        onDistributeLibraryPlugin={vi.fn()}
+        onImportTargetPlugin={vi.fn()}
+        onOpenLibraryPlugin={vi.fn()}
+        onOpenStore={vi.fn()}
+        onRefresh={vi.fn()}
+        onRemoveLibraryPlugin={vi.fn()}
+        removingLibraryPluginId={null}
+        targets={[sharedTarget]}
+      />,
+      { language },
+    );
+
+    expect(screen.getAllByText(expectedTitle).length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText(expectedHint).length).toBeGreaterThanOrEqual(2);
+    expect(
+      screen.queryByText(/Shared Plugin directory/i),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/Store the complete package/i),
+    ).not.toBeInTheDocument();
+  },
+);
