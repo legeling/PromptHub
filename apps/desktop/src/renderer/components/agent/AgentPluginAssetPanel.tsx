@@ -851,7 +851,10 @@ export function AgentPluginAssetPanel({
             distribute(selectedPlugin, targetIds, mode)
           }
           onRemoveDistribution={(target) =>
-            removeDistribution(selectedPlugin, target)
+            removeDistribution(selectedPlugin, target).catch((actionError) => {
+              reportError(actionError);
+              throw actionError;
+            })
           }
           onToggleFavorite={async (plugin) => {
             await updatePluginMetadata(plugin.id, {

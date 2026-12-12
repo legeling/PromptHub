@@ -178,8 +178,8 @@ export function PluginPlatformPanel({
     try {
       await onRemoveDistribution(pendingRemoveTarget);
       setPendingRemoveTarget(null);
-    } catch (error) {
-      showToast(formatPluginActionErrorMessage(error, t, "remove"), "error");
+    } catch {
+      // Error feedback is handled by the caller; keep the confirm dialog open for retry.
     } finally {
       setIsRemovingTargetId(null);
     }

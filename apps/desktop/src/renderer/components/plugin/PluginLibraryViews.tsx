@@ -362,7 +362,7 @@ export function PluginCard({
                     {t(
                       distributionKnown
                         ? "plugin.notDistributed"
-                        : "resourceLibrary.statusUnknown",
+                        : "resourceLibrary.content.unverified",
                     )}
                   </span>
                 )}
@@ -653,7 +653,7 @@ export function PluginListRow({
               {t(
                 distributionKnown
                   ? "plugin.notDistributed"
-                  : "resourceLibrary.statusUnknown",
+                  : "resourceLibrary.content.unverified",
               )}
             </span>
           )}

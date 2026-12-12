@@ -49,7 +49,10 @@ import {
   PluginStoreCatalog,
   PluginStoreDetailModal,
 } from "./PluginStoreViews";
-import { hasFileItems } from "./plugin-manager-utils";
+import {
+  formatPluginActionErrorMessage,
+  hasFileItems,
+} from "./plugin-manager-utils";
 import { PluginImportDialogs } from "./PluginImportDialogs";
 import type { PluginManagerViewModel } from "./usePluginManagerController";
 
@@ -403,6 +406,15 @@ export function PluginManagerView({ model }: PluginManagerViewProps) {
     );
   }
 
+  let distributionNoticeError: string | null = null;
+  if (model.distributionError) {
+    distributionNoticeError = formatPluginActionErrorMessage(
+      model.distributionError,
+      t,
+      "generic",
+    );
+  }
+
   return (
     <div
       data-testid="plugin-manager-shell"
@@ -603,7 +615,7 @@ export function PluginManagerView({ model }: PluginManagerViewProps) {
       {selectedTab === "library" && (
         <ResourceDistributionNotice
           unknown={model.libraryFilterCounts.unknown}
-          error={model.distributionError}
+          error={distributionNoticeError}
           onRefresh={() => void model.refreshDistributionStatus()}
         />
       )}

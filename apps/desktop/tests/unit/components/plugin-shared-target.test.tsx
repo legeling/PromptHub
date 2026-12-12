@@ -581,3 +581,119 @@ it.each(["en", "zh", "zh-TW", "ja", "de", "es", "fr"] as const)(
     }
   },
 );
+
+it("sanitizes status bar hover title on conflict before and after refresh, and renders unverified card badge without literal {{count}}", async () => {
+  const user = userEvent.setup();
+  const { sharedTarget } = getSharedAndCodexTargets();
+  const plugin = createDistributedFixturePlugin([]);
+  setupPluginManagerForSharedRemoval([sharedTarget], plugin);
+  usePluginStore.setState({ selectedTab: "library", libraryViewMode: "gallery" });
+
+  const rawConflict =
+    "Shared Plugin target conflict: directory is not owned by fixture: /Users/alice/.agents/plugins/fixture";
+  window.api.plugin.getDistributionStatus = vi.fn().mockResolvedValue({
+    fixture: {
+      "shared-agents": {
+        status: "failed",
+        checkedAt: 1,
+        error: rawConflict,
+      },
+    },
+  });
+
+  await renderWithI18n(
+    <ToastProvider>
+      <PluginManager />
+    </ToastProvider>,
+    { language: "zh" },
+  );
+
+  const expectedTitle =
+    "无法确认该共享目录属于此 Plugin，已停止操作以保护现有文件，请核对目录内容后重试。";
+  const noticeText = await screen.findByText(
+    "分发状态未能完整核验，保留上次检查结果。",
+  );
+  expect(noticeText).toHaveAttribute("title", expectedTitle);
+  expect(noticeText.getAttribute("title")).not.toContain(
+    "Shared Plugin target conflict",
+  );
+  expect(noticeText.getAttribute("title")).not.toContain("/Users/alice");
+  expect(noticeText.getAttribute("title")).not.toContain("fixture");
+
+  // Gallery card renders single-item unverified badge, never literal {{count}}
+  expect(screen.getByText("待核验")).toBeInTheDocument();
+  expect(screen.queryByText(/\{\{count\}\}/)).not.toBeInTheDocument();
+
+  // Refresh keeps hover title sanitized
+  const statusBanner = noticeText.closest('[role="status"]');
+  expect(statusBanner).not.toBeNull();
+  if (statusBanner instanceof HTMLElement) {
+    await user.click(within(statusBanner).getByRole("button", { name: "刷新" }));
+  }
+  await waitFor(() => {
+    expect(window.api.plugin.getDistributionStatus).toHaveBeenCalledTimes(2);
+  });
+  expect(noticeText).toHaveAttribute("title", expectedTitle);
+  expect(noticeText.getAttribute("title")).not.toContain("/Users/alice");
+
+  // Switch to list view: list row also renders 待核验 without literal {{count}}
+  await user.click(screen.getByRole("button", { name: "列表视图" }));
+  expect(await screen.findByTestId("plugin-library-list")).toBeInTheDocument();
+  expect(screen.getByText("待核验")).toBeInTheDocument();
+  expect(screen.queryByText(/\{\{count\}\}/)).not.toBeInTheDocument();
+});
+
+it("shows only one localized error toast when removing shared target fails from Plugin detail platform panel", async () => {
+  const user = userEvent.setup();
+  const consoleErrorSpy = vi
+    .spyOn(console, "error")
+    .mockImplementation(() => undefined);
+  const { sharedTarget } = getSharedAndCodexTargets();
+  const plugin: PluginLibraryEntry = {
+    ...createDistributedFixturePlugin(["shared-agents"]),
+    localPackagePath: "/fixture",
+  };
+  setupPluginManagerForSharedRemoval([sharedTarget], plugin, async () => {
+    throw new Error(
+      "Error invoking remote method 'plugin:removeDistribution': Error: Shared Plugin target conflict: directory is not owned by fixture: /Users/alice/.agents/plugins/fixture",
+    );
+  });
+  usePluginStore.setState({ selectedTab: "library", libraryViewMode: "gallery" });
+
+  await renderWithI18n(
+    <ToastProvider>
+      <PluginManager />
+    </ToastProvider>,
+    { language: "zh" },
+  );
+
+  // Open Fixture detail view from My Plugins library
+  await user.click(await screen.findByText("Fixture"));
+
+  const advancedTargetsSection = await screen.findByRole("region", {
+    name: "高级目标",
+  });
+  await user.click(
+    within(advancedTargetsSection).getByRole("button", { name: "删除" }),
+  );
+
+  const dialog = await screen.findByRole("alertdialog", {
+    name: "从 Agent 移除 Plugin",
+  });
+  await user.click(
+    within(dialog).getByRole("button", { name: "从 Agent 移除" }),
+  );
+
+  const expectedToast =
+    "无法确认该共享目录属于此 Plugin，已停止移除，请核对目录内容后重试。";
+  await waitFor(() => {
+    expect(screen.getAllByText(expectedToast)).toHaveLength(1);
+  });
+  expect(
+    screen.queryByText(/Shared Plugin target conflict/i),
+  ).not.toBeInTheDocument();
+  expect(screen.queryByText(/\/Users\/alice/i)).not.toBeInTheDocument();
+  // Confirm dialog stays open for retry
+  expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+  expect(consoleErrorSpy).toHaveBeenCalled();
+});
