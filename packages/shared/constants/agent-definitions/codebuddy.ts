@@ -2,8 +2,9 @@ import type { AgentPlatformDefinition } from "@prompthub/shared/types/agent-plat
 
 /**
  * CodeBuddy Code 内置平台定义。
- * 支持通过 `CODEBUDDY_CONFIG_DIR` 覆盖配置目录与 `codebuddy` CLI 探测；
- * 用户级 MCP 按 `.mcp.json` → `mcp.json` → `~/.codebuddy.json` 顺序发现，避免存量配置迁移丢失。
+ * 配置根目录按 `WORKBUDDY_CONFIG_DIR` > `CODEBUDDY_CONFIG_DIR` > 默认 `~/.codebuddy` 优先级解析，
+ * 保留单变量 `rootEnvironmentVariable: "CODEBUDDY_CONFIG_DIR"` 向下兼容；
+ * 用户级 MCP 按 `.mcp.json` → `mcp.json` → `.codebuddy.json` 顺序发现，避免存量配置迁移丢失。
  */
 export const codebuddyAgentDefinition = {
   platform: {
@@ -11,6 +12,10 @@ export const codebuddyAgentDefinition = {
     name: "CodeBuddy",
     icon: "Code",
     rootEnvironmentVariable: "CODEBUDDY_CONFIG_DIR",
+    rootEnvironmentVariables: [
+      "WORKBUDDY_CONFIG_DIR",
+      "CODEBUDDY_CONFIG_DIR",
+    ],
     rootDir: {
       darwin: "~/.codebuddy",
       win32: "%USERPROFILE%\\.codebuddy",

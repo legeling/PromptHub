@@ -29,6 +29,7 @@ import {
   resolveDevecoConfigDir,
   resolveMiniMaxCodeDataDir,
   resolvePiDesktopAgentsDir,
+  resolvePlatformEnvironmentRootDir,
   resolvePlatformGlobalRuleFileName,
   resolveStepCodeConfigDir,
   resolveVibeHomeDir,
@@ -39,6 +40,7 @@ import {
   getPlatformById,
   getPlatformMcpRelativePath,
   getPlatformPluginsRelativePath,
+  getPlatformRootEnvironmentVariables,
   normalizeLegacySkillPathToRootTemplate,
   type SkillPlatform,
 } from "@prompthub/shared/constants/platforms";
@@ -572,32 +574,22 @@ export function getPlatformRootDir(
   }
   const template = platform.rootDir[osKey] || platform.rootDir.linux;
   const primaryRoot = resolvePlatformPath(template);
-  if (!platform.rootEnvironmentVariable && !platform.rootDirFallbacks) {
+  const rootEnvironmentVariables = getPlatformRootEnvironmentVariables(platform);
+  if (rootEnvironmentVariables.length === 0 && !platform.rootDirFallbacks) {
     return primaryRoot;
   }
 
   const environment = options.environment ?? process.env;
   const pathExists = options.pathExists ?? fs.existsSync;
-  const envRootEnabled =
-    Boolean(platform.rootEnvironmentVariable) &&
-    (!platform.rootEnvironmentPlatforms ||
-      platform.rootEnvironmentPlatforms.includes(osKey));
-  let currentEnvironmentRoot: string | null = null;
-  if (envRootEnabled && platform.rootEnvironmentVariable) {
-    currentEnvironmentRoot = normalizeEnvironmentRoot(
-      environment[platform.rootEnvironmentVariable],
-      platform.environmentRootRelativeToCwd,
-      options.cwd,
-    );
-  }
+  const currentEnvironmentRoot = resolvePlatformEnvironmentRootDir(
+    platform,
+    process.platform,
+    environment,
+    os.homedir(),
+    options.cwd,
+  );
   if (currentEnvironmentRoot) {
-    const candidate = path.join(
-      currentEnvironmentRoot,
-      platform.rootEnvironmentSubdirectory ?? "",
-    );
-    if (!hasUnsafeEnvironmentRootSymlink(candidate)) {
-      return candidate;
-    }
+    return currentEnvironmentRoot;
   }
   if (pathExists(primaryRoot)) return primaryRoot;
 

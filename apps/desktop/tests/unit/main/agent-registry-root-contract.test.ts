@@ -2,7 +2,10 @@
 import path from "node:path";
 import { expect, it } from "vitest";
 import { AGENT_DEFINITIONS } from "@prompthub/shared/constants/agent-definitions";
-import { getPlatformMcpRelativePath } from "@prompthub/shared/constants/platforms";
+import {
+  getPlatformMcpRelativePath,
+  getPlatformRootEnvironmentVariables,
+} from "@prompthub/shared/constants/platforms";
 import { getDefaultPlatformRootDir } from "@prompthub/core/platform-paths";
 import { resolveAgentPlatformRoot } from "@prompthub/core/agent-management/agent-inventory";
 import { getMcpTargetPresets } from "@prompthub/core/mcp-target-presets";
@@ -21,10 +24,11 @@ it.each(
   "%s preserves explicit root precedence across core discovery and presets",
   async (id, platform) => {
     const root = `/fixture/selected/${id}`;
-    const environment = {
-      HOME: home,
-      [platform.rootEnvironmentVariable || "UNUSED"]: "/fixture/environment",
-    };
+    const envVars = getPlatformRootEnvironmentVariables(platform);
+    const environment: NodeJS.ProcessEnv = { HOME: home };
+    for (const variableName of envVars) {
+      environment[variableName] = "/fixture/environment";
+    }
     expect(
       getDefaultPlatformRootDir(platform, hostPlatform, environment, home, root),
     ).toBe(root);
@@ -45,15 +49,17 @@ it.each(
 );
 
 it.each(
-  AGENT_DEFINITIONS.filter(
-    ({ platform }) => platform.rootEnvironmentVariable,
-  ).map(({ platform }) => [platform.id, platform] as const),
+  AGENT_DEFINITIONS.flatMap(({ platform }) =>
+    getPlatformRootEnvironmentVariables(platform).map(
+      (variableName) => [platform.id, variableName, platform] as const,
+    ),
+  ),
 )(
-  "%s uses the same environment root across core discovery and MCP",
-  async (id, platform) => {
+  "%s (%s) uses the same environment root across core discovery and MCP",
+  async (id, variableName, platform) => {
     const environment = {
       HOME: home,
-      [platform.rootEnvironmentVariable!]: "/fixture/environment",
+      [variableName]: "/fixture/environment",
     };
     const root = await resolveAgentPlatformRoot(platform, undefined, {
       environment,

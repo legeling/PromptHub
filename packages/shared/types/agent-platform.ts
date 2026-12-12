@@ -45,6 +45,8 @@ export interface SkillPlatform {
     linux: string;
   };
   rootEnvironmentVariable?: string;
+  /** 按优先级排列的根目录环境变量候选列表（从高到低依次回退；若声明则优先生效并向下兼容 `rootEnvironmentVariable`）。 */
+  rootEnvironmentVariables?: readonly string[];
   /** Subdirectory under an environment-owned base such as XDG_CONFIG_HOME. */
   rootEnvironmentSubdirectory?: string;
   /** 仅在指定操作系统上启用 `rootEnvironmentVariable`（如 Zed 仅 Linux 读取 `XDG_CONFIG_HOME`，macOS 固定 `~/.config/zed`）。 */

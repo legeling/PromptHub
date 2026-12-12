@@ -119,6 +119,43 @@ export function getPlatformRootTemplate(
   return platform.rootDir[osKey] || platform.rootDir.linux;
 }
 
+/**
+ * 获取平台声明的根目录环境变量候选列表（按优先级从高到低去重排列）。
+ * 若声明了 `rootEnvironmentVariables`，按其顺序优先返回并追加未包含的 `rootEnvironmentVariable`；
+ * 其余单变量平台维持原 `[rootEnvironmentVariable]` 语义不变。
+ *
+ * @param platform - 平台定义或含根目录环境变量声明的对象
+ * @returns 去重后的非空环境变量名有序列表
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function getPlatformRootEnvironmentVariables(
+  platform: Pick<
+    SkillPlatform,
+    "rootEnvironmentVariable" | "rootEnvironmentVariables"
+  >,
+): string[] {
+  const candidates: string[] = [];
+  const seen = new Set<string>();
+
+  if (platform.rootEnvironmentVariables) {
+    for (const variableName of platform.rootEnvironmentVariables) {
+      const trimmed = variableName.trim();
+      if (trimmed.length === 0 || seen.has(trimmed)) {
+        continue;
+      }
+      seen.add(trimmed);
+      candidates.push(trimmed);
+    }
+  }
+
+  const singleVariable = platform.rootEnvironmentVariable?.trim();
+  if (singleVariable && !seen.has(singleVariable)) {
+    candidates.push(singleVariable);
+  }
+
+  return candidates;
+}
+
 export function getPlatformSkillsTemplate(
   platform: SkillPlatform,
   osKey: SkillPlatformOsKey,

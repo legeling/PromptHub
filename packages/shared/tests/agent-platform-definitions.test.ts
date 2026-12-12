@@ -14,6 +14,7 @@ import {
   SKILL_PLATFORMS,
   getPlatformById,
   getPlatformGlobalRuleTemplate,
+  getPlatformRootEnvironmentVariables,
   getPlatformSearchTerms,
   getPlatformSkillsTemplate,
   joinPlatformPath,
@@ -889,4 +890,37 @@ test("preserves stable IDs and prioritizes rebranded macOS app launch paths for 
     "Devin CLI",
   ]);
   assert.deepEqual(getPlatformSearchTerms("workspace"), []);
+});
+
+test("declares CodeBuddy root environment variable precedence WORKBUDDY_CONFIG_DIR > CODEBUDDY_CONFIG_DIR while keeping single-variable platforms compatible", () => {
+  const codebuddy = getPlatformById("codebuddy");
+  const workbuddy = getPlatformById("workbuddy");
+  const claude = getPlatformById("claude");
+  const workbuddyAi = getPlatformById("workbuddy-ai");
+
+  assert.ok(codebuddy && workbuddy && claude && workbuddyAi);
+  assert.equal(codebuddy.rootEnvironmentVariable, "CODEBUDDY_CONFIG_DIR");
+  assert.deepEqual(codebuddy.rootEnvironmentVariables, [
+    "WORKBUDDY_CONFIG_DIR",
+    "CODEBUDDY_CONFIG_DIR",
+  ]);
+  assert.deepEqual(getPlatformRootEnvironmentVariables(codebuddy), [
+    "WORKBUDDY_CONFIG_DIR",
+    "CODEBUDDY_CONFIG_DIR",
+  ]);
+  assert.deepEqual(getPlatformRootEnvironmentVariables(workbuddy), [
+    "WORKBUDDY_CONFIG_DIR",
+  ]);
+  assert.deepEqual(getPlatformRootEnvironmentVariables(claude), [
+    "CLAUDE_CONFIG_DIR",
+  ]);
+  assert.deepEqual(getPlatformRootEnvironmentVariables(workbuddyAi), []);
+
+  assert.deepEqual(
+    getPlatformRootEnvironmentVariables({
+      rootEnvironmentVariable: "FALLBACK_VAR",
+      rootEnvironmentVariables: ["  PRIMARY_VAR  ", "", "PRIMARY_VAR"],
+    }),
+    ["PRIMARY_VAR", "FALLBACK_VAR"],
+  );
 });

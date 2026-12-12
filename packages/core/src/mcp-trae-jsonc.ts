@@ -8,6 +8,7 @@ import {
   type FormattingOptions,
   type ParseError,
 } from "jsonc-parser";
+import { getPlatformById } from "@prompthub/shared/constants/platforms";
 import type { McpServerConfig, McpTargetKind } from "@prompthub/shared/types/mcp";
 import { McpConfigError } from "@prompthub/shared/utils/mcp-config";
 
@@ -19,9 +20,11 @@ import {
 } from "./mcp-trae-redact";
 import { splitLeadingUtf8Bom } from "./mcp-target-projection";
 import { redactSecretStringValue } from "./mcp-yaml-redact";
+import { resolvePlatformEnvironmentRootDir } from "./platform-paths";
 
 export { redactTraeMcpJsoncContent };
 
+const CODEBUDDY_PLATFORM_ID = "codebuddy";
 const TRAE_MCP_ROOT_KEY = "mcpServers";
 const JSONC_FORMATTING_OPTIONS: FormattingOptions = {
   tabSize: 2,
@@ -84,7 +87,7 @@ export function resolveTraeMcpConfigPath(
 
 /**
  * 按 CodeBuddy Code 官方多路径优先级（`.mcp.json` → `mcp.json` → `~/.codebuddy.json`
- * 或 `$CODEBUDDY_CONFIG_DIR/.codebuddy.json`）发现现有用户级 MCP 配置文件；
+ * 或 `$WORKBUDDY_CONFIG_DIR/.codebuddy.json` / `$CODEBUDDY_CONFIG_DIR/.codebuddy.json`）发现现有用户级 MCP 配置文件；
  * 当用户显式配置了自定义根目录（`rootConfigured === true`）时，`.codebuddy.json` 仅在
  * `codebuddyRootDir` 内查找，绝不回落或串写 `homeDir/.codebuddy.json`。
  *
@@ -105,13 +108,16 @@ export function discoverCodebuddyMcpConfigPath(
   if (rootConfigured) {
     sidecarBase = codebuddyRootDir;
   } else {
-    const configuredDir = environment.CODEBUDDY_CONFIG_DIR?.trim();
-    if (configuredDir && !configuredDir.includes("\0")) {
-      const expanded = configuredDir
-        .replace(/^~/, homeDir)
-        .replace(/%USERPROFILE%/gi, homeDir);
-      if (path.isAbsolute(expanded)) {
-        sidecarBase = expanded;
+    const codebuddyPlatform = getPlatformById(CODEBUDDY_PLATFORM_ID);
+    if (codebuddyPlatform) {
+      const resolvedEnvRoot = resolvePlatformEnvironmentRootDir(
+        codebuddyPlatform,
+        process.platform,
+        environment,
+        homeDir,
+      );
+      if (resolvedEnvRoot) {
+        sidecarBase = resolvedEnvRoot;
       }
     }
   }

@@ -4,6 +4,7 @@ import path from "path";
 
 import {
   getPlatformGlobalRuleTemplate,
+  getPlatformRootEnvironmentVariables,
   getPlatformRootTemplate,
   type SkillPlatform,
   type SkillPlatformOsKey,
@@ -53,6 +54,25 @@ const MACOS_SYSTEM_SYMLINK_TARGETS: Readonly<Record<string, string>> = {
 const WINDOWS_PATH_SEPARATOR_PATTERN = /[\\/]+/;
 const POSIX_PATH_SEPARATOR_PATTERN = /\/+/;
 const HOME_PREFIX_PATTERN = /^~(?=$|[\\/])/;
+const ASCII_CONTROL_CHAR_MAX = 0x1f;
+const ASCII_DEL_CHAR_CODE = 0x7f;
+
+/**
+ * 判断字符串是否包含 ASCII 控制字符（0x00–0x1F 或 0x7F），拦截 NUL、换行等非法路径载荷。
+ *
+ * @param value - 待检查的路径字符串
+ * @returns 包含任意控制字符时返回 `true`
+ * @throws {never} 本函数不主动抛出异常
+ */
+function containsControlCharacter(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code <= ASCII_CONTROL_CHAR_MAX || code === ASCII_DEL_CHAR_CODE) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /**
  * 判断指定路径节点是否为 macOS 合法的系统根符号链接（如 `/var -> /private/var`、
@@ -247,7 +267,7 @@ function isEnvironmentRootEnabledOnPlatform(
   platform: SkillPlatform,
   targetPlatform: NodeJS.Platform,
 ): boolean {
-  if (!platform.rootEnvironmentVariable) {
+  if (getPlatformRootEnvironmentVariables(platform).length === 0) {
     return false;
   }
   if (!platform.rootEnvironmentPlatforms) {
@@ -256,6 +276,87 @@ function isEnvironmentRootEnabledOnPlatform(
   return platform.rootEnvironmentPlatforms.includes(
     getPlatformOsKey(targetPlatform),
   );
+}
+
+/**
+ * 按平台声明的有序根目录环境变量候选列表（`rootEnvironmentVariables` 优先，兼容单变量 `rootEnvironmentVariable`）
+ * 依次校验并返回首个合法且通过软链安全检查的绝对根目录路径。
+ * 空串、纯空白、含控制字符、非法相对路径（未启用 `environmentRootRelativeToCwd`）或命中不安全软链的候选
+ * 会安全跳过并降级至下一个候选；均未命中时返回 `null`。
+ *
+ * @param platform - 平台定义
+ * @param targetPlatform - 目标操作系统平台
+ * @param environment - 环境变量映射
+ * @param homeDir - 用户主目录
+ * @param cwd - 相对路径解析基准目录（仅 `environmentRootRelativeToCwd` 为真时生效）
+ * @returns 通过安全校验的环境变量根目录绝对路径；无合法候选时返回 `null`
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function resolvePlatformEnvironmentRootDir(
+  platform: SkillPlatform,
+  targetPlatform: NodeJS.Platform = process.platform,
+  environment: NodeJS.ProcessEnv = process.env,
+  homeDir = os.homedir(),
+  cwd = process.cwd(),
+): string | null {
+  if (!isEnvironmentRootEnabledOnPlatform(platform, targetPlatform)) {
+    return null;
+  }
+
+  const candidates = getPlatformRootEnvironmentVariables(platform);
+  const pathApi = getPlatformPathApi(targetPlatform);
+  const sameFilesystemFamily = isSameFilesystemFamily(targetPlatform);
+
+  for (const variableName of candidates) {
+    const rawValue = environment[variableName];
+    if (!rawValue || containsControlCharacter(rawValue)) {
+      continue;
+    }
+
+    const trimmed = rawValue.trim();
+    if (trimmed.length === 0) {
+      continue;
+    }
+
+    const expanded = resolvePlatformPath(
+      trimmed,
+      homeDir,
+      environment,
+      targetPlatform,
+    );
+    if (pathApi.isAbsolute(expanded)) {
+      let candidate = pathApi.normalize(expanded);
+      if (platform.rootEnvironmentSubdirectory) {
+        candidate = pathApi.join(
+          candidate,
+          platform.rootEnvironmentSubdirectory,
+        );
+      }
+      if (
+        !sameFilesystemFamily ||
+        !hasUnsafeEnvironmentRootSymlink(candidate)
+      ) {
+        return candidate;
+      }
+      continue;
+    }
+
+    if (platform.environmentRootRelativeToCwd) {
+      const resolvedRelative = path.resolve(
+        cwd,
+        expanded,
+        platform.rootEnvironmentSubdirectory ?? "",
+      );
+      if (
+        !sameFilesystemFamily ||
+        !hasUnsafeEnvironmentRootSymlink(resolvedRelative)
+      ) {
+        return resolvedRelative;
+      }
+    }
+  }
+
+  return null;
 }
 
 /**
@@ -430,16 +531,7 @@ export function getDefaultPlatformRootDir(
       homeDir,
     });
   }
-  let fromEnvironment = false;
-  if (
-    !configured &&
-    isEnvironmentRootEnabledOnPlatform(platform, targetPlatform) &&
-    platform.rootEnvironmentVariable
-  ) {
-    configured = environment[platform.rootEnvironmentVariable]?.trim();
-    fromEnvironment = Boolean(configured);
-  }
-  if (configured && !configured.includes("\0")) {
+  if (configured && rootOverride && !containsControlCharacter(rootOverride)) {
     const expanded = resolvePlatformPath(
       configured,
       homeDir,
@@ -448,26 +540,18 @@ export function getDefaultPlatformRootDir(
     );
     const pathApi = getPlatformPathApi(targetPlatform);
     if (pathApi.isAbsolute(expanded)) {
-      let candidate = pathApi.normalize(expanded);
-      if (fromEnvironment && platform.rootEnvironmentSubdirectory) {
-        candidate = pathApi.join(candidate, platform.rootEnvironmentSubdirectory);
-      }
-      if (
-        !fromEnvironment ||
-        !isSameFilesystemFamily(targetPlatform) ||
-        !hasUnsafeEnvironmentRootSymlink(candidate)
-      ) {
-        return candidate;
-      }
+      return pathApi.normalize(expanded);
     }
-    if (fromEnvironment && platform.environmentRootRelativeToCwd) {
-      const resolvedRelative = path.resolve(
-        expanded,
-        platform.rootEnvironmentSubdirectory ?? "",
-      );
-      if (!hasUnsafeEnvironmentRootSymlink(resolvedRelative)) {
-        return resolvedRelative;
-      }
+  }
+  if (!configured) {
+    const environmentRoot = resolvePlatformEnvironmentRootDir(
+      platform,
+      targetPlatform,
+      environment,
+      homeDir,
+    );
+    if (environmentRoot) {
+      return environmentRoot;
     }
   }
   return resolvePlatformPath(
@@ -546,43 +630,13 @@ export function isPlatformRootConfigured(
       path.normalize(rootPath) !== path.normalize(declared)
     );
   }
-  let configured: string | undefined;
-  if (
-    isEnvironmentRootEnabledOnPlatform(platform, targetPlatform) &&
-    platform.rootEnvironmentVariable
-  ) {
-    configured = environment[platform.rootEnvironmentVariable]?.trim();
-  }
-  let hasEnvironmentRoot = false;
-  if (configured && !configured.includes("\0")) {
-    const expanded = resolvePlatformPath(
-      configured,
-      homeDir,
-      environment,
+  const hasEnvironmentRoot =
+    resolvePlatformEnvironmentRootDir(
+      platform,
       targetPlatform,
-    );
-    const pathApi = getPlatformPathApi(targetPlatform);
-    if (pathApi.isAbsolute(expanded)) {
-      let candidate = pathApi.normalize(expanded);
-      if (platform.rootEnvironmentSubdirectory) {
-        candidate = pathApi.join(candidate, platform.rootEnvironmentSubdirectory);
-      }
-      if (
-        !isSameFilesystemFamily(targetPlatform) ||
-        !hasUnsafeEnvironmentRootSymlink(candidate)
-      ) {
-        hasEnvironmentRoot = true;
-      }
-    } else if (platform.environmentRootRelativeToCwd) {
-      const candidate = path.resolve(
-        expanded,
-        platform.rootEnvironmentSubdirectory ?? "",
-      );
-      if (!hasUnsafeEnvironmentRootSymlink(candidate)) {
-        hasEnvironmentRoot = true;
-      }
-    }
-  }
+      environment,
+      homeDir,
+    ) !== null;
   return (
     hasEnvironmentRoot || path.normalize(rootPath) !== path.normalize(declared)
   );
@@ -762,7 +816,10 @@ export function getDefaultPlatformGlobalRulePath(
     }
     return pathApi.join(rootDir, fileName);
   }
-  if (trimmedRootOverride || platform.rootEnvironmentVariable) {
+  if (
+    trimmedRootOverride ||
+    getPlatformRootEnvironmentVariables(platform).length > 0
+  ) {
     return pathApi.join(
       getDefaultPlatformRootDir(
         platform,

@@ -18,6 +18,7 @@ import {
   resolveDevecoConfigDir,
   resolveEnvironmentMcpFilePath,
   resolveMiniMaxCodeDataDir,
+  resolvePlatformEnvironmentRootDir,
   resolvePlatformGlobalRuleFileName,
   resolvePiDesktopAgentsDir,
   resolveStepCodeConfigDir,
@@ -199,28 +200,15 @@ export async function resolveAgentPlatformRoot(
       targetPlatform,
     ),
   );
-  const envRootAllowed =
-    Boolean(platform.rootEnvironmentVariable) &&
-    (!platform.rootEnvironmentPlatforms ||
-      platform.rootEnvironmentPlatforms.includes(platformKey));
-  let currentEnvironmentRoot: string | null = null;
-  if (envRootAllowed && platform.rootEnvironmentVariable) {
-    currentEnvironmentRoot = normalizeEnvironmentRoot(
-      environment[platform.rootEnvironmentVariable],
-      environment,
-      Boolean(platform.environmentRootRelativeToCwd),
-      cwd,
-      targetPlatform,
-    );
-  }
+  const currentEnvironmentRoot = resolvePlatformEnvironmentRootDir(
+    platform,
+    targetPlatform,
+    environment,
+    resolveInventoryHomeDir(environment, targetPlatform),
+    cwd,
+  );
   if (currentEnvironmentRoot) {
-    const candidate = path.join(
-      currentEnvironmentRoot,
-      platform.rootEnvironmentSubdirectory ?? "",
-    );
-    if (!hasUnsafeEnvironmentRootSymlink(candidate)) {
-      return candidate;
-    }
+    return currentEnvironmentRoot;
   }
   if (await pathExists(primary)) return primary;
 
