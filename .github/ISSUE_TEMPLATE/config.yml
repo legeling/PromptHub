@@ -1,8 +1,8 @@
-blank_issues_enabled: false
+blank_issues_enabled: true
 contact_links:
   - name: Documentation
     url: https://github.com/legeling/PromptHub#readme
-    about: Check the installation, sync, and self-hosted guides before opening a new issue.
+    about: Check the installation, sync, and self-hosted guides / 查看安装、同步与自托管使用指南。
   - name: Security report
     url: mailto:legeling567@gmail.com
-    about: Please report security vulnerabilities privately instead of opening a public issue.
+    about: Please report security vulnerabilities privately instead of opening a public issue. / 请通过邮件私密反馈安全漏洞，切勿公开提单。

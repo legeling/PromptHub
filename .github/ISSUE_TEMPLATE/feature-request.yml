@@ -1,80 +1,45 @@
-name: "Feature Request"
-description: "Suggest a product improvement, workflow enhancement, or new capability."
+name: "Feature Request / 功能建议"
+description: "Share an idea or workflow improvement / 提出新功能想法或体验优化建议"
 title: "[Feature]: "
 labels: ["enhancement", "needs-triage"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for sharing an idea.
-        Please explain the user problem first, then describe the solution you want.
+        欢迎提出任何想法或体验建议！只需填写核心想法即可提交，其余项均可留空。
+        Thanks for sharing an idea! Only the main description is required; all other fields are optional.
 
-  - type: dropdown
-    id: area
+  - type: textarea
+    id: idea
     attributes:
-      label: "Area"
-      description: "Which area would this improve?"
-      options:
-        - "Desktop app"
-        - "Self-hosted web"
-        - "CLI"
-        - "Sync / backup / restore"
-        - "Skill Store / Skills"
-        - "Settings / updates"
-        - "Documentation"
-        - "Other"
+      label: "想要什么功能或改进？ / What would you like to see?"
+      description: "简单描述你希望增加的能力、交互优化或解决的痛点。/ Briefly describe the feature, UX improvement, or pain point."
+      placeholder: "例如：希望在某个页面支持..."
     validations:
       required: true
+
+  - type: textarea
+    id: use_case
+    attributes:
+      label: "使用场景或参考（选填） / Use case or examples (optional)"
+      description: "可以补充你的日常使用场景、截图或参考设计。/ Optional context, workflow, or screenshots."
+    validations:
+      required: false
 
   - type: input
     id: version
     attributes:
-      label: "Target version"
-      description: "Planned version, current version you are blocked on, or the build where this request was observed. PromptHub will turn this into a version label automatically."
-      placeholder: "e.g. 0.5.5, 0.5.6-beta.1, main@abc1234"
-    validations:
-      required: true
-
-  - type: textarea
-    id: problem
-    attributes:
-      label: "Problem to solve"
-      description: "What user pain point or limitation does this address?"
-      placeholder: "Describe the current friction or missing capability."
-    validations:
-      required: true
-
-  - type: textarea
-    id: proposal
-    attributes:
-      label: "Proposed solution"
-      description: "Describe the behavior, UX, or API you want."
-      placeholder: "Explain the ideal outcome."
-    validations:
-      required: true
-
-  - type: textarea
-    id: alternatives
-    attributes:
-      label: "Alternatives considered"
-      description: "Optional. What workarounds or alternative designs did you consider?"
+      label: "Version"
+      description: "当前使用版本（从客户端反馈入口打开时会自动预填，选填）。/ Current app version (auto-filled when opened from the app, optional)."
+      placeholder: "e.g. 0.7.0"
     validations:
       required: false
 
-  - type: textarea
-    id: context
+  - type: input
+    id: environment
     attributes:
-      label: "Additional context"
-      description: "Add screenshots, examples, or references if helpful."
+      label: "运行环境（选填） / Environment (optional)"
+      description: "操作系统与运行方式（从客户端反馈入口打开时会自动预填，选填）。/ OS & runtime (auto-filled when opened from the app, optional)."
+      placeholder: "e.g. macOS (arm64) · Desktop"
     validations:
       required: false
-
-  - type: checkboxes
-    id: checks
-    attributes:
-      label: "Before submitting"
-      options:
-        - label: "I searched existing issues and did not find an obvious duplicate."
-          required: true
-        - label: "This request is focused on one user problem or product improvement."
-          required: true

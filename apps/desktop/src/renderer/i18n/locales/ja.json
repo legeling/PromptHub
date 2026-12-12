@@ -5900,5 +5900,18 @@
     "reportReason": "報告理由",
     "reportSubmitted": "報告を送信しました。ご協力ありがとうございます",
     "submitReport": "送信"
+  },
+  "feedback": {
+    "triggerLabel": "フィードバック・ご要望",
+    "popoverTitle": "フィードバックとコミュニティ",
+    "popoverSubtitle": "不具合の報告、機能要望の提案、またはコミュニティへの参加。",
+    "reportBug": "バグを報告",
+    "reportBugDesc": "バージョンと OS を自動入力して GitHub Issues を開く",
+    "requestFeature": "機能をリクエスト",
+    "requestFeatureDesc": "GitHub で改善案や新しいアイデアを提案",
+    "prefillHint": "自動入力：{{env}}",
+    "communitySection": "コミュニティに参加",
+    "qqGroupLabel": "QQ グループ {{group}}",
+    "copied": "コピー済み"
   }
 }

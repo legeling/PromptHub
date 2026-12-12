@@ -5900,5 +5900,18 @@
     "reportReason": "檢舉原因",
     "reportSubmitted": "已收到檢舉，感謝回饋",
     "submitReport": "提交檢舉"
+  },
+  "feedback": {
+    "triggerLabel": "意見回饋 / 提建議",
+    "popoverTitle": "意見回饋與社群",
+    "popoverSubtitle": "回報 Bug、提出功能建議，或加入交流社群。",
+    "reportBug": "回報 Bug",
+    "reportBugDesc": "開啟 GitHub Issues，自動預填版本與系統環境",
+    "requestFeature": "提功能建議",
+    "requestFeatureDesc": "在 GitHub 提出新功能想法或體驗最佳化建議",
+    "prefillHint": "自動附帶：{{env}}",
+    "communitySection": "加入交流社群",
+    "qqGroupLabel": "QQ 交流群 {{group}}",
+    "copied": "已複製"
   }
 }

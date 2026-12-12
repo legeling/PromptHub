@@ -5902,5 +5902,18 @@
     "reportReason": "Report reason",
     "reportSubmitted": "Report submitted",
     "submitReport": "Submit"
+  },
+  "feedback": {
+    "triggerLabel": "Feedback & Suggestions",
+    "popoverTitle": "Feedback & Community",
+    "popoverSubtitle": "Report an issue, share an idea, or join the community.",
+    "reportBug": "Report a Bug",
+    "reportBugDesc": "Open GitHub Issues with app version & OS prefilled",
+    "requestFeature": "Request a Feature",
+    "requestFeatureDesc": "Share an improvement or new idea on GitHub",
+    "prefillHint": "Auto-filled: {{env}}",
+    "communitySection": "Join Community",
+    "qqGroupLabel": "QQ Group {{group}}",
+    "copied": "Copied"
   }
 }

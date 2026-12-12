@@ -5900,5 +5900,18 @@
     "reportReason": "Motif du signalement",
     "reportSubmitted": "Signalement envoyé",
     "submitReport": "Envoyer"
+  },
+  "feedback": {
+    "triggerLabel": "Retours et suggestions",
+    "popoverTitle": "Retours et communauté",
+    "popoverSubtitle": "Signalez un bug, proposez une idée ou rejoignez la communauté.",
+    "reportBug": "Signaler un bug",
+    "reportBugDesc": "Ouvrir GitHub Issues avec version et OS préremplis",
+    "requestFeature": "Proposer une fonctionnalité",
+    "requestFeatureDesc": "Partagez une amélioration ou une idée sur GitHub",
+    "prefillHint": "Prérempli : {{env}}",
+    "communitySection": "Rejoindre la communauté",
+    "qqGroupLabel": "Groupe QQ {{group}}",
+    "copied": "Copié"
   }
 }

@@ -1,101 +1,57 @@
-name: "Bug Report"
-description: "Report a reproducible bug in PromptHub."
+name: "Bug Report / 问题反馈"
+description: "Report a bug or unexpected behavior / 反馈 Bug 或异常行为"
 title: "[Bug]: "
 labels: ["bug", "needs-triage"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for reporting a bug.
-        Please fill out the sections below so we can reproduce and triage it quickly.
-
-  - type: dropdown
-    id: area
-    attributes:
-      label: "Area"
-      description: "Which part of PromptHub is affected?"
-      options:
-        - "Desktop app"
-        - "Self-hosted web"
-        - "CLI"
-        - "Sync / backup / restore"
-        - "Skill Store / Skills"
-        - "Settings / updates"
-        - "Documentation"
-        - "Other"
-    validations:
-      required: true
-
-  - type: dropdown
-    id: platform
-    attributes:
-      label: "Platform"
-      description: "Where did you hit the problem?"
-      options:
-        - "macOS Apple Silicon"
-        - "macOS Intel"
-        - "Windows x64"
-        - "Windows ARM64"
-        - "Linux"
-        - "Browser / self-hosted web"
-        - "Multiple platforms"
-    validations:
-      required: true
-
-  - type: input
-    id: version
-    attributes:
-      label: "Version"
-      description: "App version, web tag, or commit if known. PromptHub will turn this into a version label automatically."
-      placeholder: "e.g. 0.5.5, v0.5.5, main@abc1234"
-    validations:
-      required: true
+        感谢反馈问题！只需填写下方核心描述即可提交，其余项均可留空。
+        Thanks for reporting! Only the main description is required; all other fields are optional.
 
   - type: textarea
-    id: current_behavior
+    id: summary
     attributes:
-      label: "What happened?"
-      description: "Describe the actual behavior and visible errors."
-      placeholder: "Tell us what broke."
-    validations:
-      required: true
-
-  - type: textarea
-    id: expected_behavior
-    attributes:
-      label: "What did you expect?"
-      description: "Describe the expected result."
-      placeholder: "Tell us what you expected to happen."
+      label: "遇到了什么问题？ / What happened?"
+      description: "简单描述你遇到的异常、报错或不符合预期的现象。/ Briefly describe the issue or unexpected behavior."
+      placeholder: "例如：在某个页面点击操作后没有响应，或界面显示异常..."
     validations:
       required: true
 
   - type: textarea
     id: steps
     attributes:
-      label: "Steps to reproduce"
-      description: "Provide a minimal, deterministic repro path."
+      label: "复现步骤（选填） / Steps to reproduce (optional)"
+      description: "如果方便，可以简述触发步骤，帮助我们更快定位。/ Optional steps to reproduce the issue."
       placeholder: |
-        1. Go to ...
-        2. Click ...
-        3. Observe ...
+        1. 打开 ...
+        2. 点击 ...
+        3. 看到 ...
     validations:
-      required: true
+      required: false
+
+  - type: input
+    id: version
+    attributes:
+      label: "Version"
+      description: "应用版本（从客户端反馈入口打开时会自动预填，选填）。/ App version (auto-filled when opened from the app, optional)."
+      placeholder: "e.g. 0.7.0"
+    validations:
+      required: false
+
+  - type: input
+    id: environment
+    attributes:
+      label: "运行环境（选填） / Environment (optional)"
+      description: "操作系统与架构（从客户端反馈入口打开时会自动预填，选填）。/ OS & architecture (auto-filled when opened from the app, optional)."
+      placeholder: "e.g. macOS (arm64) · Desktop"
+    validations:
+      required: false
 
   - type: textarea
     id: context
     attributes:
-      label: "Logs, screenshots, or extra context"
-      description: "Paste logs, stack traces, screenshots, or related links if available."
-      render: shell
+      label: "补充信息或截图（选填） / Screenshots or extra context (optional)"
+      description: "可直接粘贴截图或脱敏日志（请勿包含密码、密钥或本地私密路径）。/ Paste screenshots or sanitized logs (avoid secrets or private paths)."
     validations:
       required: false
-
-  - type: checkboxes
-    id: checks
-    attributes:
-      label: "Before submitting"
-      options:
-        - label: "I searched existing issues and did not find an obvious duplicate."
-          required: true
-        - label: "I can still reproduce this on the latest available build for my channel."
-          required: true

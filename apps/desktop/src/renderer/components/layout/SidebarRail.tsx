@@ -1,4 +1,5 @@
 import { SettingsIcon } from "lucide-react";
+import { SidebarFeedbackButton } from "./SidebarFeedbackButton";
 import type { SidebarController } from "./sidebar-view-types";
 
 interface SidebarRailProps {
@@ -53,7 +54,11 @@ function SidebarRailSettings({ controller }: SidebarRailProps) {
   };
   return (
     <div className="mt-auto pt-4">
-      <div className="flex items-center justify-center titlebar-no-drag">
+      <div className="flex flex-col items-center justify-center gap-1.5 titlebar-no-drag">
+        <SidebarFeedbackButton
+          t={controller.t}
+          webRuntime={controller.webRuntime}
+        />
         <button
           type="button"
           aria-label={controller.t("header.settings")}

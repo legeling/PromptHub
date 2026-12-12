@@ -5900,5 +5900,18 @@
     "reportReason": "Grund der Meldung",
     "reportSubmitted": "Meldung übermittelt",
     "submitReport": "Absenden"
+  },
+  "feedback": {
+    "triggerLabel": "Feedback & Vorschläge",
+    "popoverTitle": "Feedback & Community",
+    "popoverSubtitle": "Fehler melden, Ideen teilen oder der Community beitreten.",
+    "reportBug": "Fehler melden",
+    "reportBugDesc": "GitHub Issues mit vorausgefüllter Version & OS öffnen",
+    "requestFeature": "Funktion vorschlagen",
+    "requestFeatureDesc": "Verbesserung oder neue Idee auf GitHub teilen",
+    "prefillHint": "Automatisch ausgefüllt: {{env}}",
+    "communitySection": "Community beitreten",
+    "qqGroupLabel": "QQ-Gruppe {{group}}",
+    "copied": "Kopiert"
   }
 }

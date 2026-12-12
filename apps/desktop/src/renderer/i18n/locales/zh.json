@@ -5900,5 +5900,18 @@
     "reportReason": "举报原因",
     "reportSubmitted": "已收到举报，感谢反馈",
     "submitReport": "提交举报"
+  },
+  "feedback": {
+    "triggerLabel": "反馈 / 提建议",
+    "popoverTitle": "反馈与社区",
+    "popoverSubtitle": "提交 Bug、功能建议，或加入交流社区。",
+    "reportBug": "提交 Bug",
+    "reportBugDesc": "打开 GitHub Issues，自动预填版本与系统环境",
+    "requestFeature": "提功能建议",
+    "requestFeatureDesc": "在 GitHub 提出新功能想法或体验优化建议",
+    "prefillHint": "自动附带：{{env}}",
+    "communitySection": "加入交流社区",
+    "qqGroupLabel": "QQ 交流群 {{group}}",
+    "copied": "已复制"
   }
 }
