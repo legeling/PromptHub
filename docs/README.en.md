@@ -15,6 +15,7 @@ A local-first workspace for prompts, skills, and AI coding assets.
 
 The latest stable release is `0.6.8`, published on 2026-12-11.
 
+[Local release candidate](../CHANGELOG.md#069---2026-12-12) · `0.6.9`
 
   <br/>
 

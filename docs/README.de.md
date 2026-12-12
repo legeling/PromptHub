@@ -15,6 +15,7 @@ Ein Local-First-Arbeitsbereich für Prompts, Skills und KI-Coding-Assets.
 
 Die aktuelle stabile Version ist `0.6.8`, veröffentlicht am 2026-12-11.
 
+[Lokaler Release-Kandidat](../CHANGELOG.md#069---2026-12-12) · `0.6.9`
 
   <br/>
 

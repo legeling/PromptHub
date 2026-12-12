@@ -4,6 +4,30 @@
 
 后续改动将记录于此。 / Changes after 0.6.8 will be recorded here.
 
+## [0.6.9] - 2026-12-12
+
+### Features
+
+- **Multi-Agent Scoped Rules Auto-Discovery and One-Click Project Rules Scan & Import (#197)**: Expanded user-level rule management to automatically discover and manage multi-file rule directories for Cursor, Cline, Kilo Code, Windsurf, and other supported AI agents. Added a "Scan and Import Project Rules" dialog in Desktop supporting whitelist-based scanning across 7 major platforms, status badges (New, Already Managed, and Global Conflict), path-edit protection requiring a fresh scan before import, and full 7-language localization. Added matching `prompthub rules scan-project` and `prompthub rules import-project` CLI commands, and introduced external-modification conflict protection in `prompthub rules save` that blocks silent overwrites of out-of-sync files by default unless `--force` is explicitly provided.
+
+### Fixes
+
+- **Non-Secure HTTP LAN Image/Video Upload & Paste Fix and Controlled Media Allowlist (#107)**: Removed direct browser reliance on `crypto.randomUUID()` in non-secure HTTP contexts, fixing reference image and video uploads as well as clipboard paste failures on Docker and self-hosted Web LAN deployments. Added the opt-in `MEDIA_DOWNLOAD_ALLOWED_ORIGINS` environment variable to safely allow exact LAN media hosts, with sanitized startup validation that rejects wildcards and embedded credentials.
+- **CLI Folder Argument Validation and Confirm Dialog Button Layout**: Aligned mutual-exclusion validation between private folders and "Hide from All" in `prompthub folder create` and `prompthub folder update` with Desktop, intercepting conflicting flags before opening the database to avoid creating empty databases or triggering unintended legacy upgrades. Refined action button layout in the backup import confirmation dialog to prevent single-character orphan wrapping on long confirmation labels in Chinese locales.
+
+---
+
+<!-- lang:zh -->
+
+### 新功能
+
+- **多 AI Agent 规则目录自动发现与项目规则一键扫描导入（#197）**：用户级规则新增自动发现并托管 Cursor、Cline、Kilo Code、Windsurf 等多文件规则目录的能力。桌面端新增「扫描并导入项目规则」一键迁移弹窗，支持 7 大平台白名单路径扫描、多态状态徽章（新增、已纳管、全局冲突）、手动修改路径后需重新扫描的误操作防护以及 7 国语言本地化；CLI 同步新增 `prompthub rules scan-project` 与 `prompthub rules import-project` 命令，并在 `prompthub rules save` 新增外部修改冲突保护，默认拒绝静默覆盖外部改动，显式传入 `--force` 方可覆盖。
+
+### 问题修复
+
+- **修复 Docker 与自托管 Web 局域网 HTTP 环境上传及粘贴图片报错（#107）**：全面消除浏览器端在非安全 HTTP 上下文下对 `crypto.randomUUID()` 的直接依赖，修复局域网部署时参考图片与视频点击上传及剪贴板粘贴报错的问题；新增受控精确源白名单环境变量 `MEDIA_DOWNLOAD_ALLOWED_ORIGINS` 以安全支持指定局域网图床拉取，启动时校验脱敏并拦截通配符与内嵌凭据。
+- **命令行参数校验与界面弹窗细节修复**：`prompthub folder create` 与 `prompthub folder update` 的互斥校验与桌面端对齐，并在打开数据库前即拦截冲突参数，杜绝误建空库或误触发旧库升级；优化备份导入确认弹窗的长文案按钮排版，消除简体中文与繁体中文等语种确认按钮末字孤字换行的问题。
+
 ## [0.6.8] - 2026-12-11
 
 ### Features

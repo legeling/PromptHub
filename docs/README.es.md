@@ -15,6 +15,7 @@ Un espacio de trabajo local-first para prompts, skills y assets de codificación
 
 La última versión estable es `0.6.8`, publicada el 2026-12-11.
 
+[Candidato de lanzamiento local](../CHANGELOG.md#069---2026-12-12) · `0.6.9`
 
   <br/>
 

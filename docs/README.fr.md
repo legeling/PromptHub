@@ -15,6 +15,7 @@ Un espace de travail local-first pour les prompts, les skills et les assets de c
 
 La dernière version stable est `0.6.8`, publiée le 2026-12-11.
 
+[Version candidate locale](../CHANGELOG.md#069---2026-12-12) · `0.6.9`
 
   <br/>
 
