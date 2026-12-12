@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { app, clipboard, dialog, ipcMain, safeStorage, shell } from "electron";
 import Database from "../database/sqlite";
@@ -611,10 +612,12 @@ function registerAllIpcGroups(
       ensureOfficial: officialProfileService.ensure,
     });
     registerAgentManagementBackupIPC(runtime.backupService);
+    // 统一使用 os.homedir() 而非 app.getPath("home")，确保 macOS 自定义 HOME 沙箱下
+    // 主目录拦截口径与内置 Agent 根目录探测及核心扫描器保持一致。
     registerAgentConfigBackupIPC(
       createDesktopAgentConfigBackupService({
         userDataPath,
-        homeDir: app.getPath("home"),
+        homeDir: os.homedir(),
         encryption: safeStorage,
       }),
     );
