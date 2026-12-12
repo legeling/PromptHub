@@ -41,6 +41,10 @@ import { createReasonixSessionAdapter } from "./agent-session-reasonix";
 import { createNanoClawSessionAdapter } from "./agent-session-nanoclaw";
 import { createCoPawSessionAdapter } from "./agent-session-copaw";
 import { createQoderSessionAdapters } from "./agent-session-qoder";
+import {
+  deduplicateClaudeSessionFiles,
+  scanClaudeFiles,
+} from "./agent-session-claude";
 import { safeSessionFile } from "./agent-session-adapter-utils";
 import {
   resolveCherryStudioRoot,
@@ -195,54 +199,6 @@ async function readPrefix(
   } finally {
     await handle.close();
   }
-}
-
-async function scanClaudeFiles(
-  root: string,
-  maxFiles = MAX_SESSION_SCAN_FILES,
-  signal?: AbortSignal,
-): Promise<SessionFile[]> {
-  const files: SessionFile[] = [];
-  throwIfAborted(signal);
-  const projectEntries = await fs
-    .readdir(root, { withFileTypes: true })
-    .catch((error: unknown) => {
-      if (isMissing(error)) return null;
-      throw error;
-    });
-  if (!projectEntries) return [];
-
-  for (const projectEntry of projectEntries) {
-    throwIfAborted(signal);
-    if (!projectEntry.isDirectory() || projectEntry.isSymbolicLink()) continue;
-    const projectPath = path.join(root, projectEntry.name);
-    const entries = await fs
-      .readdir(projectPath, { withFileTypes: true })
-      .catch(() => []);
-    for (const entry of entries) {
-      throwIfAborted(signal);
-      if (
-        !entry.isFile() ||
-        entry.isSymbolicLink() ||
-        !entry.name.endsWith(".jsonl")
-      ) {
-        continue;
-      }
-      const filePath = path.join(projectPath, entry.name);
-      const stat = await fs.stat(filePath).catch(() => null);
-      if (!stat?.isFile()) continue;
-      if (files.length >= maxFiles) throw new Error("AGENT_SESSION_SCAN_LIMIT");
-      files.push({
-        id: entry.name.slice(0, -".jsonl".length),
-        path: filePath,
-        projectLabel: projectEntry.name,
-        projectPath: null,
-        size: stat.size,
-        updatedAt: Math.trunc(stat.mtimeMs),
-      });
-    }
-  }
-  return files.sort((left, right) => right.updatedAt - left.updatedAt);
 }
 
 async function readGeminiProjectRoot(
@@ -1002,12 +958,13 @@ export function createAgentSessionService(options: AgentSessionServiceOptions) {
     ): Promise<AgentSessionIndexScanResult> {
       requireSessionCapability(agentId);
       if (agentId === "claude") {
-        const files = await scanClaudeFiles(
+        const scannedFiles = await scanClaudeFiles(
           claudeProjectsRoot,
           MAX_INDEX_SCAN_FILES,
           input.signal,
         );
-        return buildIndexScan(files, input, claudeScanRecord);
+        const uniqueFiles = deduplicateClaudeSessionFiles(scannedFiles);
+        return buildIndexScan(uniqueFiles, input, claudeScanRecord);
       }
       if (agentId === "gemini") {
         const files = await scanGeminiFiles(
@@ -1029,7 +986,9 @@ export function createAgentSessionService(options: AgentSessionServiceOptions) {
       const offset = input.offset ?? 0;
       assertSessionListOffset(offset, input.limit);
       if (agentId === "claude") {
-        const files = await scanClaudeFiles(claudeProjectsRoot);
+        const files = deduplicateClaudeSessionFiles(
+          await scanClaudeFiles(claudeProjectsRoot),
+        );
         const selected = files.slice(offset, offset + input.limit);
         const sessions = await Promise.all(
           selected.map((file) =>
@@ -1264,10 +1223,21 @@ export function createAgentSessionService(options: AgentSessionServiceOptions) {
         const matches = (await scanClaudeFiles(claudeProjectsRoot)).filter(
           (candidate) => candidate.id === sessionId,
         );
-        if (matches.length === 0) throw new Error("AGENT_SESSION_NOT_FOUND");
+        if (matches.length === 0) {
+          throw new Error("AGENT_SESSION_NOT_FOUND");
+        }
+
+        // 先完成全部候选路径的边界复核再执行删除，避免部分校验失败留下半删状态。
+        const safeTargets: string[] = [];
         for (const match of matches) {
           const target = await safeSessionFile(claudeProjectsRoot, match.path);
-          if (!target) throw new Error("AGENT_SESSION_NOT_FOUND");
+          if (!target) {
+            throw new Error("AGENT_SESSION_NOT_FOUND");
+          }
+          safeTargets.push(target);
+        }
+
+        for (const target of safeTargets) {
           await fs.unlink(target);
         }
         return;
@@ -1344,9 +1314,17 @@ export function createAgentSessionService(options: AgentSessionServiceOptions) {
         const file = (await scanClaudeFiles(claudeProjectsRoot)).find(
           (candidate) => candidate.id === sessionId,
         );
-        if (!file) throw new Error("AGENT_SESSION_NOT_FOUND");
+        if (!file) {
+          throw new Error("AGENT_SESSION_NOT_FOUND");
+        }
+
+        const safePath = await safeSessionFile(claudeProjectsRoot, file.path);
+        if (!safePath) {
+          throw new Error("AGENT_SESSION_NOT_FOUND");
+        }
+
         const { raw, truncated } = await readPrefix(
-          file.path,
+          safePath,
           MAX_DETAIL_BYTES,
         );
         let parseErrors = 0;

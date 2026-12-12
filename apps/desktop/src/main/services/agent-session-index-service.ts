@@ -11,6 +11,7 @@ import type {
   AgentSessionScanCommitResult,
   AgentSessionSource,
 } from "@prompthub/shared/types";
+import { extractClaudeProjectLabel } from "./agent-session-claude";
 import type {
   AgentSessionIndexScanOptions,
   AgentSessionIndexScanProgress,
@@ -94,12 +95,16 @@ function loadPreviousRecords(
 function projectLabel(
   agentId: string,
   record: AgentSessionIndexRecord,
+  sourceRootPath: string,
 ): string | null {
   if (record.projectPath) {
     return path.basename(record.projectPath) || record.projectPath;
   }
-  if (agentId === "claude")
-    return path.basename(path.dirname(record.sourcePath));
+
+  if (agentId === "claude") {
+    return extractClaudeProjectLabel(sourceRootPath, record.sourcePath);
+  }
+
   return path.basename(path.dirname(path.dirname(record.sourcePath)));
 }
 
@@ -128,11 +133,12 @@ function toMetadata(
   record: AgentSessionIndexRecord,
   nativeDeleteSupported: boolean,
   environment: AgentResumeCommand["environment"],
+  sourceRootPath: string,
 ): AgentSessionMetadata {
   return {
     id: record.externalId,
     title: record.title,
-    projectLabel: projectLabel(agentId, record),
+    projectLabel: projectLabel(agentId, record, sourceRootPath),
     projectPath: record.projectPath,
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
@@ -277,6 +283,7 @@ export function createAgentSessionIndexService(
       limit: input.limit,
       offset: input.offset || 0,
     });
+    const sourceRootPath = state.source.rootPath;
     const resumeEnvironment =
       options.reader.getIndexSource(agentId)?.resumeEnvironment;
     return {
@@ -288,6 +295,7 @@ export function createAgentSessionIndexService(
           record,
           options.reader.canDelete(agentId),
           resumeEnvironment,
+          sourceRootPath,
         ),
       ),
       total: page.total,
