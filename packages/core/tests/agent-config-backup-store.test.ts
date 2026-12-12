@@ -19,6 +19,7 @@ import {
   readEncryptedConfigBackup,
   restoreManagedAgentConfigBackup,
   SKILL_CONFLICT_BACKUPS_DIR_NAME,
+  verifyManagedAgentConfigBackupIntegrity,
   type AgentConfigEncryption,
 } from "../src/index";
 
@@ -266,6 +267,7 @@ describe("unified agent config backup store (issue #203 slice 1)", () => {
       restoreManagedAgentConfigBackup({
         backupRoot,
         backupId: initialBackup!.backupId,
+        targetPath,
         encryption: createMockEncryption(false),
       }),
     ).rejects.toThrow("AGENT_CONFIG_BACKUP_ENCRYPTION_UNAVAILABLE");
@@ -275,6 +277,7 @@ describe("unified agent config backup store (issue #203 slice 1)", () => {
     const restored = await restoreManagedAgentConfigBackup({
       backupRoot,
       backupId: initialBackup!.backupId,
+      allowedTargetPaths: [targetPath],
       encryption,
       now: new Date("2026-12-02T00:00:00.000Z"),
     });
@@ -618,6 +621,7 @@ describe("centralized agent config & skill conflict retention (issue #203 slice 
     const restoredPlain = await restoreManagedAgentConfigBackup({
       backupRoot,
       backupId: oldPlain!.backupId,
+      targetPath: plainSource,
     });
     expect(restoredPlain.restoredPath).toBe(path.resolve(plainSource));
     expect(await fs.readFile(plainSource, "utf8")).toBe('{"model":"old-ok"}\n');
@@ -625,6 +629,7 @@ describe("centralized agent config & skill conflict retention (issue #203 slice 
     const restoredEnc = await restoreManagedAgentConfigBackup({
       backupRoot,
       backupId: oldEnc!.backupId,
+      allowedTargetPaths: [encSource],
       encryption,
     });
     expect(restoredEnc.restoredPath).toBe(path.resolve(encSource));
@@ -914,6 +919,7 @@ describe("centralized agent config & skill conflict retention (issue #203 slice 
     const restored = await restoreManagedAgentConfigBackup({
       backupRoot,
       backupId: first!.backupId,
+      targetPath,
       now: new Date("2026-12-02T00:00:00.000Z"),
     });
     expect(restored.contentBytes).toBe(30);
@@ -938,6 +944,7 @@ describe("centralized agent config & skill conflict retention (issue #203 slice 
       restoreManagedAgentConfigBackup({
         backupRoot,
         backupId: encBackup!.backupId,
+        targetPath,
         encryption,
       }),
     ).rejects.toThrow("AGENT_CONFIG_BACKUP_ENCODING_INVALID");
@@ -1077,5 +1084,285 @@ describe("centralized agent config & skill conflict retention (issue #203 slice 
       created!.backupId,
     ]);
     expect(listedAfter.skippedCorruptCount).toBe(2);
+  });
+
+  it("conservatively skips legacy metadata-less plain backups without sha256 during retention while keeping listing, dedup, and manual restore", async () => {
+    const workspace = await createTempDir("agent-backup-legacy-plain-");
+    const backupRoot = path.join(workspace, "agent-config-backups");
+    const restoreTarget = path.join(workspace, "settings.json");
+
+    const oldMs = Date.parse("2026-07-01T00:00:00.000Z");
+    const newMs = Date.parse("2026-08-24T00:00:00.000Z");
+    const oldValidDir = path.join(backupRoot, "claude", String(oldMs));
+    const newEmptyDir = path.join(backupRoot, "claude", String(newMs));
+    const truncatedOldDir = path.join(backupRoot, "cursor", String(oldMs));
+    const truncatedNewDir = path.join(backupRoot, "cursor", String(newMs));
+
+    await fs.mkdir(oldValidDir, { recursive: true });
+    await fs.mkdir(newEmptyDir, { recursive: true });
+    await fs.mkdir(truncatedOldDir, { recursive: true });
+    await fs.mkdir(truncatedNewDir, { recursive: true });
+
+    await fs.writeFile(
+      path.join(oldValidDir, "settings.json"),
+      '{"model":"good"}\n',
+      "utf8",
+    );
+    await fs.writeFile(path.join(newEmptyDir, "settings.json"), "", "utf8");
+    await fs.writeFile(
+      path.join(truncatedOldDir, "config.json"),
+      '{"model":"v1"}\n',
+      "utf8",
+    );
+    await fs.writeFile(
+      path.join(truncatedNewDir, "config.json"),
+      '{"model":',
+      "utf8",
+    );
+
+    const listed = await listManagedAgentConfigBackups({ backupRoot });
+    expect(listed.totalCount).toBe(4);
+    for (const entry of listed.entries) {
+      expect(entry.legacy).toBe(true);
+      expect(entry.sha256).toBeNull();
+      const integrity = await verifyManagedAgentConfigBackupIntegrity({
+        backupRoot,
+        entry,
+      });
+      expect(integrity).toBe("unverifiable");
+    }
+
+    // Both default and aggressive retention must conservatively skip legacy plain backups without sha256.
+    const pruned = await pruneManagedAgentConfigBackups(backupRoot, {
+      now: new Date("2026-08-25T00:00:00.000Z"),
+      maxPerTarget: 1,
+      maxTotalBytes: 1,
+    });
+    expect(pruned.errors).toEqual([]);
+    expect(pruned.removedIds).toEqual([]);
+    expect(pruned.keptIds).toHaveLength(4);
+
+    // Manual restore with explicit targetPath still restores the intact legacy backup.
+    const restored = await restoreManagedAgentConfigBackup({
+      backupRoot,
+      backupId: `claude/${oldMs}`,
+      targetPath: restoreTarget,
+    });
+    expect(restored.restoredPath).toBe(path.resolve(restoreTarget));
+    expect(await fs.readFile(restoreTarget, "utf8")).toBe('{"model":"good"}\n');
+
+    // Content deduplication against a matching intact legacy plain backup still works.
+    const dedupSource = path.join(workspace, "dedup", "config.json");
+    await fs.mkdir(path.dirname(dedupSource), { recursive: true });
+    await fs.writeFile(dedupSource, '{"model":"v1"}\n', "utf8");
+    await fs.rm(truncatedNewDir, {
+      recursive: true,
+      force: true,
+    });
+    const deduped = await createPlainConfigBackupFromFile({
+      backupRoot,
+      agentId: "cursor",
+      sourcePath: dedupSource,
+      now: new Date("2026-08-25T00:00:00.000Z"),
+    });
+    expect(deduped?.deduplicated).toBe(true);
+    expect(deduped?.legacy).toBe(true);
+  });
+
+  it("requires a readable non-empty UTF-8 root SKILL.md for skill conflict safety points", async () => {
+    const backupsDir = await createTempDir("skill-conflict-root-manifest-");
+    const conflictRoot = path.join(
+      backupsDir,
+      SKILL_CONFLICT_BACKUPS_DIR_NAME,
+      "codex",
+    );
+
+    const oldValidDir = path.join(
+      conflictRoot,
+      "write-2026-06-01T00-00-00-000Z",
+    );
+    const nestedOnlyDir = path.join(
+      conflictRoot,
+      "write-2026-08-20T00-00-00-000Z",
+    );
+    const emptyRootWithNestedDir = path.join(
+      conflictRoot,
+      "write-2026-08-21T00-00-00-000Z",
+    );
+    const invalidUtf8RootDir = path.join(
+      conflictRoot,
+      "write-2026-08-22T00-00-00-000Z",
+    );
+    const brokenFrontmatterDir = path.join(
+      conflictRoot,
+      "write-2026-08-23T00-00-00-000Z",
+    );
+    const brokenSymlinkRecordDir = path.join(
+      conflictRoot,
+      "write-2026-08-24T00-00-00-000Z",
+    );
+
+    await fs.mkdir(oldValidDir, { recursive: true });
+    await fs.writeFile(
+      path.join(oldValidDir, "SKILL.md"),
+      "---\nname: write\ndescription: valid skill\n---\n# Write\n",
+      "utf8",
+    );
+
+    await fs.mkdir(path.join(nestedOnlyDir, "examples"), { recursive: true });
+    await fs.writeFile(
+      path.join(nestedOnlyDir, "examples", "SKILL.md"),
+      "# Nested Only\n",
+      "utf8",
+    );
+
+    await fs.mkdir(path.join(emptyRootWithNestedDir, "examples"), {
+      recursive: true,
+    });
+    await fs.writeFile(path.join(emptyRootWithNestedDir, "SKILL.md"), "");
+    await fs.writeFile(
+      path.join(emptyRootWithNestedDir, "examples", "SKILL.md"),
+      "# Nested Fallback\n",
+      "utf8",
+    );
+
+    await fs.mkdir(invalidUtf8RootDir, { recursive: true });
+    await fs.writeFile(
+      path.join(invalidUtf8RootDir, "SKILL.md"),
+      Buffer.from([0xff, 0xfe, 0x80, 0x81]),
+    );
+
+    await fs.mkdir(brokenFrontmatterDir, { recursive: true });
+    await fs.writeFile(
+      path.join(brokenFrontmatterDir, "SKILL.md"),
+      "---\nname: unclosed\n",
+      "utf8",
+    );
+
+    await fs.mkdir(brokenSymlinkRecordDir, { recursive: true });
+    await fs.writeFile(
+      path.join(brokenSymlinkRecordDir, "symlink-target.txt"),
+      "/missing/target\n",
+      "utf8",
+    );
+
+    const listed = await listSkillConflictBackups(backupsDir);
+    const validIds = listed
+      .filter((entry) => entry.hasValidSkillPayload)
+      .map((entry) => entry.id);
+    expect(validIds).toEqual(["codex/write-2026-06-01T00-00-00-000Z"]);
+
+    const pruned = await pruneSkillConflictBackups(backupsDir, {
+      now: new Date("2026-08-25T00:00:00.000Z"),
+    });
+    expect(pruned.errors).toEqual([]);
+    expect(pruned.removedIds).toEqual([]);
+    expect(pruned.keptIds).toContain("codex/write-2026-06-01T00-00-00-000Z");
+    expect(await fs.readFile(path.join(oldValidDir, "SKILL.md"), "utf8")).toContain(
+      "name: write",
+    );
+  });
+
+  it("refuses automatic restore when caller omits both targetPath and a non-empty allowedTargetPaths allowlist", async () => {
+    const workspace = await createTempDir("agent-backup-restore-trust-");
+    const backupRoot = path.join(workspace, "agent-config-backups");
+    const realPlain = path.join(workspace, "external", "config.json");
+    const otherPlain = path.join(workspace, "other", "config.json");
+    const realEnc = path.join(workspace, "external", "secret.toml");
+    const otherEnc = path.join(workspace, "other", "secret.toml");
+    const encryption = createMockEncryption(true);
+
+    await fs.mkdir(path.dirname(realPlain), { recursive: true });
+    await fs.mkdir(path.dirname(otherPlain), { recursive: true });
+    await fs.writeFile(otherPlain, '{"keep":"other-plain"}\n', "utf8");
+    await fs.writeFile(otherEnc, 'keep = "other-enc"\n', "utf8");
+
+    const plainBackup = await createManagedAgentConfigBackup({
+      backupRoot,
+      agentId: "claude",
+      sourcePath: realPlain,
+      content: '{"model":"plain"}\n',
+      mode: "plain",
+    });
+    const encBackup = await createManagedAgentConfigBackup({
+      backupRoot,
+      agentId: "codex",
+      sourcePath: realEnc,
+      content: 'model = "enc"\n',
+      mode: "encrypted",
+      encryption,
+    });
+
+    // Even with untampered metadata, omitting both targetPath and allowedTargetPaths (or passing []) must fail closed.
+    await expect(
+      restoreManagedAgentConfigBackup({
+        backupRoot,
+        backupId: plainBackup!.backupId,
+      }),
+    ).rejects.toThrow("AGENT_CONFIG_BACKUP_PATH_INVALID");
+    await expect(
+      restoreManagedAgentConfigBackup({
+        backupRoot,
+        backupId: plainBackup!.backupId,
+        allowedTargetPaths: [],
+      }),
+    ).rejects.toThrow("AGENT_CONFIG_BACKUP_PATH_INVALID");
+    await expect(
+      restoreManagedAgentConfigBackup({
+        backupRoot,
+        backupId: encBackup!.backupId,
+        encryption,
+      }),
+    ).rejects.toThrow("AGENT_CONFIG_BACKUP_PATH_INVALID");
+
+    // Tamper metadata sourcePath to canonical other/config.json (same filename) and verify blind restore is blocked.
+    const plainMetaPath = path.join(
+      plainBackup!.entryDir,
+      AGENT_CONFIG_BACKUP_META_FILE,
+    );
+    const plainMeta = JSON.parse(
+      await fs.readFile(plainMetaPath, "utf8"),
+    ) as Record<string, unknown>;
+    await fs.writeFile(
+      plainMetaPath,
+      JSON.stringify({
+        ...plainMeta,
+        sourcePath: otherPlain,
+      }),
+      "utf8",
+    );
+    const encMetaPath = path.join(
+      encBackup!.entryDir,
+      AGENT_CONFIG_BACKUP_META_FILE,
+    );
+    const encMeta = JSON.parse(
+      await fs.readFile(encMetaPath, "utf8"),
+    ) as Record<string, unknown>;
+    await fs.writeFile(
+      encMetaPath,
+      JSON.stringify({
+        ...encMeta,
+        sourcePath: otherEnc,
+      }),
+      "utf8",
+    );
+
+    await expect(
+      restoreManagedAgentConfigBackup({
+        backupRoot,
+        backupId: plainBackup!.backupId,
+      }),
+    ).rejects.toThrow("AGENT_CONFIG_BACKUP_PATH_INVALID");
+    await expect(
+      restoreManagedAgentConfigBackup({
+        backupRoot,
+        backupId: encBackup!.backupId,
+        encryption,
+      }),
+    ).rejects.toThrow("AGENT_CONFIG_BACKUP_PATH_INVALID");
+    expect(await fs.readFile(otherPlain, "utf8")).toBe(
+      '{"keep":"other-plain"}\n',
+    );
+    expect(await fs.readFile(otherEnc, "utf8")).toBe('keep = "other-enc"\n');
   });
 });

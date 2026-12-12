@@ -518,7 +518,7 @@ async function inspectEntryDirectory(
 
 /**
  * 实读验证单个集中备份条目的磁盘载体完整性，供保留裁剪在选定最新安全点前调用：
- * - 明文备份逐字节核对 `sha256` 与 `contentBytes`；
+ * - 明文备份逐字节核对 `sha256` 与 `contentBytes`；无元数据/无摘要（`sha256 === null`）的旧版明文备份返回 `unverifiable` 交由裁剪器保守保留；
  * - 加密备份在提供可用加密器时真实解密并核对 `sha256` 与 `contentBytes`，无可用加密器时返回 `unverifiable`；
  * - 存在顶层或嵌套 `.tmp` 文件时返回 `in_progress`。
  *
@@ -592,13 +592,17 @@ export async function verifyManagedAgentConfigBackupIntegrity(options: {
       backupRoot,
       entry.backupPath,
     );
+    // 无元数据摘要的旧版明文备份无法区分原件是否被截断或置空，返回 unverifiable 触发保守保留
+    if (entry.legacy || entry.sha256 === null) {
+      return "unverifiable";
+    }
     if (
       entry.contentBytes !== null &&
       rawBuffer.length !== entry.contentBytes
     ) {
       return "corrupt";
     }
-    if (entry.sha256 !== null && sha256HexBuffer(rawBuffer) !== entry.sha256) {
+    if (sha256HexBuffer(rawBuffer) !== entry.sha256) {
       return "corrupt";
     }
     return "valid";
@@ -1151,13 +1155,14 @@ function assertAllowedTargetPaths(
 
 /**
  * 受控恢复指定集中备份到目标配置文件：
- * 1. 先校验备份完整性、规范目标路径（无路径穿越/无软链）、文件名与元数据一致性及可选白名单；
+ * 1. 先校验备份完整性、强制要求调用方提供独立可信 `targetPath` 或非空 `allowedTargetPaths` 白名单，
+ *    并核验规范路径（无穿越/无软链）与文件名/元数据一致性；
  * 2. 若目标文件当前存在，以原始 `Buffer` 读取并自动创建同模式最新安全点备份，失败即中止覆盖；
  * 3. 以原始 `Buffer` 原子写回目标文件并保留既有文件权限。
  *
- * @param options - 恢复参数、目标路径（存量旧目录必传）、可选允许目标白名单与加密器
+ * @param options - 恢复参数、显式目标路径或非空允许目标白名单（至少提供其一）与可选加密器
  * @returns 恢复结果及自动创建的安全点信息
- * @throws {Error} 备份损坏、目标路径非法/不一致、软链逃逸、非 UTF-8 加密安全点失败或加密不可用时抛出错误码
+ * @throws {Error} 缺少可信目标或白名单、备份损坏、路径非法/不一致、软链逃逸、非 UTF-8 加密安全点失败或加密不可用时抛出错误码
  */
 export async function restoreManagedAgentConfigBackup(
   options: RestoreManagedAgentConfigBackupOptions,
@@ -1188,6 +1193,16 @@ export async function restoreManagedAgentConfigBackup(
   if (rawTargetPath === undefined) {
     throw new Error(ERR_BACKUP_TARGET_REQUIRED);
   }
+
+  // 禁止仅凭元数据 sourcePath 自动写回，必须由调用方提供独立可信 targetPath 或非空 allowedTargetPaths
+  const hasExplicitTarget = options.targetPath !== undefined;
+  const hasNonEmptyAllowlist =
+    Array.isArray(options.allowedTargetPaths) &&
+    options.allowedTargetPaths.length > 0;
+  if (!hasExplicitTarget && !hasNonEmptyAllowlist) {
+    throw new Error(ERR_BACKUP_PATH_INVALID);
+  }
+
   if (!isCanonicalAbsolutePath(rawTargetPath)) {
     throw new Error(ERR_BACKUP_PATH_INVALID);
   }

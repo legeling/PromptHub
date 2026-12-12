@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 
 import { hasUnsafeEnvironmentRootSymlink } from "../platform-paths";
+import { parseSkillMd } from "./skill-frontmatter";
 
 export const SKILL_CONFLICT_BACKUPS_DIR_NAME = "skill-conflicts";
 export const DEFAULT_SKILL_CONFLICT_MAX_PER_TARGET = 5;
@@ -11,9 +12,10 @@ export const DEFAULT_SKILL_CONFLICT_MAX_TOTAL_BYTES = 128 * 1024 * 1024;
 
 const MAX_SCAN_DEPTH = 24;
 const MAX_SCAN_ENTRIES = 50_000;
+const MAX_SKILL_MANIFEST_BYTES = 2 * 1024 * 1024;
+const ROOT_ENTRY_DEPTH = 1;
 const TEMP_SUFFIX = ".tmp";
 const SKILL_MANIFEST_LOWER_NAME = "skill.md";
-const BROKEN_SYMLINK_RECORD_NAME = "symlink-target.txt";
 const ERR_SKILL_CONFLICT_PATH_INVALID = "SKILL_CONFLICT_BACKUP_PATH_INVALID";
 const ERR_SKILL_CONFLICT_IN_PROGRESS = "SKILL_CONFLICT_BACKUP_IN_PROGRESS";
 const TIMESTAMP_SUFFIX_PATTERN =
@@ -99,11 +101,48 @@ function parseConflictDirectoryName(
 }
 
 /**
+ * 校验 Skill 冲突备份目录的根级 `SKILL.md` 是否非空、可读、严格 UTF-8 且可通过 frontmatter 解析。
+ *
+ * @param manifestPath - 根级 `SKILL.md` 绝对路径
+ * @param fileSize - 文件字节数
+ * @returns 可被项目 Skill 读取器解析时返回 `true`
+ * @throws {never} 读盘、UTF-8 解码或解析失败均返回 `false`
+ */
+async function isValidRootSkillManifest(
+  manifestPath: string,
+  fileSize: number,
+): Promise<boolean> {
+  if (fileSize <= 0 || fileSize > MAX_SKILL_MANIFEST_BYTES) {
+    return false;
+  }
+  let rawBytes: Buffer;
+  try {
+    rawBytes = await fs.readFile(manifestPath);
+  } catch {
+    return false;
+  }
+  if (rawBytes.length === 0) {
+    return false;
+  }
+  let decoded: string;
+  try {
+    const decoder = new TextDecoder("utf-8", { fatal: true });
+    decoded = decoder.decode(rawBytes);
+  } catch {
+    return false;
+  }
+  if (decoded.trim().length === 0) {
+    return false;
+  }
+  return parseSkillMd(decoded) !== null;
+}
+
+/**
  * 递归安全盘点单个 Skill 冲突备份目录：
  * - 发现符号链接、非常规文件或超过深度/条目上限时返回 `null`（fail-closed）；
  * - 检测任意深度的 `.tmp` 活动文件或目录；
- * - 仅当目录非空、无活动 `.tmp` 且包含非空 `SKILL.md`（或断链记录 `symlink-target.txt`）时，
- *   才将 `hasValidSkillPayload` 标为 `true`，防止空目录或 `.tmp` 半成品顶掉唯一完好安全点。
+ * - 仅当目录非空、无活动 `.tmp` 且根级存在非空、严格 UTF-8 可解析的 `SKILL.md` 时，
+ *   才将 `hasValidSkillPayload` 标为 `true`，避免子目录同名文件、空根入口、非法 UTF-8 或断链记录顶掉唯一完好安全点。
  *
  * @param rootDir - Skill 冲突备份条目目录绝对路径
  * @returns 盘点摘要或 `null`
@@ -115,8 +154,7 @@ async function measureDirectorySafe(
   let scanned = 0;
   let sizeBytes = 0;
   let hasActiveTempFiles = false;
-  let hasValidSkillManifest = false;
-  let hasBrokenSymlinkRecord = false;
+  let hasValidRootSkillManifest = false;
 
   const visit = async (
     currentPath: string,
@@ -138,12 +176,14 @@ async function measureDirectorySafe(
       const baseName = path.basename(currentPath);
       if (baseName.endsWith(TEMP_SUFFIX)) {
         hasActiveTempFiles = true;
-      } else if (stat.size > 0) {
-        if (baseName.toLowerCase() === SKILL_MANIFEST_LOWER_NAME) {
-          hasValidSkillManifest = true;
-        } else if (depth === 1 && baseName === BROKEN_SYMLINK_RECORD_NAME) {
-          hasBrokenSymlinkRecord = true;
-        }
+      } else if (
+        depth === ROOT_ENTRY_DEPTH &&
+        baseName.toLowerCase() === SKILL_MANIFEST_LOWER_NAME
+      ) {
+        hasValidRootSkillManifest = await isValidRootSkillManifest(
+          currentPath,
+          stat.size,
+        );
       }
       return true;
     }
@@ -168,9 +208,7 @@ async function measureDirectorySafe(
     return null;
   }
   const hasValidSkillPayload =
-    !hasActiveTempFiles &&
-    sizeBytes > 0 &&
-    (hasValidSkillManifest || hasBrokenSymlinkRecord);
+    !hasActiveTempFiles && sizeBytes > 0 && hasValidRootSkillManifest;
   return {
     sizeBytes,
     hasActiveTempFiles,

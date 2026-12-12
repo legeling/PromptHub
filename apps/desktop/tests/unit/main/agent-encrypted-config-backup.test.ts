@@ -203,6 +203,7 @@ describe("encrypted Agent config backups", () => {
     const restored = await restoreManagedAgentConfigBackup({
       backupRoot,
       backupId: cursorEntry.backupId,
+      allowedTargetPaths: [configPath],
     });
     expect(restored.safetyBackupId).not.toBeNull();
     expect(await fs.readFile(configPath, "utf8")).toBe('{"model":"gpt-5"}\n');
@@ -241,6 +242,7 @@ describe("encrypted Agent config backups", () => {
     const restored = await restoreManagedAgentConfigBackup({
       backupRoot,
       backupId: listed.entries[0].backupId,
+      targetPath: configPath,
     });
     expect((await fs.readFile(configPath)).equals(utf16V1)).toBe(true);
     expect(
