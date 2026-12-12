@@ -62,12 +62,12 @@
 | 平台 | 作用域 | 路径模式 | 支持扩展名 / 格式 | 当前状态 | 去重与特殊语义 |
 | --- | --- | --- | --- | --- | --- |
 | Claude Code (`claude`) | 用户级多文件 | `~/.claude/rules/**/*.md` | `.md` | 已支持 | ID 保持 `custom:claude-rule:<base64url>`（100% 向后兼容存量 DB 与 `claude-scoped-<hash>` 存储目录） |
-| Cursor (`cursor`) | 用户级多文件 | `~/.cursor/rules/**/*.mdc` | `.mdc` | 已支持 | 显式跳过 `prompthub.mdc`（归 `cursor-global` 管理）；用户自建 `.mdc`（含 `globs`/`description`/`alwaysApply: false` 或纯正文）原样保留，绝不强行注入 `alwaysApply: true` |
+| Grok Build (Cursor) (`cursor`) | 用户级多文件 | `~/.cursor/rules/**/*.mdc` | `.mdc` | 已支持 | 显式跳过 `prompthub.mdc`（归 `cursor-global` 管理）；用户自建 `.mdc`（含 `globs`/`description`/`alwaysApply: false` 或纯正文）原样保留，绝不强行注入 `alwaysApply: true` |
 | Kilo Code (`kilo`) | 用户级多文件 | `~/.kilo/rules/**/*.md` | `.md` | 已支持 | 显式跳过 `global.md`（归 `kilo-global` 管理） |
 | Cline (`cline`) | 用户级多文件 | `~/.cline/data/settings/rules/**/*.md` | `.md` | 已支持 | 显式跳过 `AGENTS.md`（归 `cline-global` 管理）；按 `clineAgentDefinition` 实际全局规则目录定义 |
 | Claude Code (`claude`) | 项目级白名单 | `CLAUDE.md`、`.claude/rules/**/*.md` | `.md` (`md`) | 已支持 | 按相对路径记录 `canonicalFileName`（如 `.claude/rules/backend/api.md`），命中全局路径时标为 `global-conflict` 并拒绝重复纳管 |
-| Cursor (`cursor`) | 项目级白名单 | `.cursor/rules/**/*.mdc`、`.cursorrules` | `.mdc` (`mdc`)、无后缀 (`cursorrules`) | 已支持 | 项目扫描纳管的 `.mdc` 原样保留原有 frontmatter/纯正文语义；手工 `createProjectRule({ kind: "cursor" })` 保持既有 `prompthub.mdc` 自动补头契约 |
-| Windsurf (`windsurf`) | 项目级白名单 | `.windsurf/rules/**/*.md` | `.md` (`md`) | 已支持 | 递归扫描子目录，仅读入托管副本不改写原文件 |
+| Grok Build (Cursor) (`cursor`) | 项目级白名单 | `.cursor/rules/**/*.mdc`、`.cursorrules` | `.mdc` (`mdc`)、无后缀 (`cursorrules`) | 已支持 | 项目扫描纳管的 `.mdc` 原样保留原有 frontmatter/纯正文语义；手工 `createProjectRule({ kind: "cursor" })` 保持既有 `prompthub.mdc` 自动补头契约；Grok Build 桌面端沿用 `.cursor/`（`.grok/rules/*.md` 属独立 `grok` TUI 范围，暂不混入 `cursor`） |
+| Devin Desktop (Windsurf) (`windsurf`) | 项目级白名单 | `.devin/rules/**/*.md`、`.windsurf/rules/**/*.md`、`.windsurfrules` | `.md` (`md`)、无后缀 (`windsurfrules`) | 已支持 | 首选 `.devin/rules/**/*.md`，同时向下兼容 `.windsurf/rules/**/*.md` 与根级 `.windsurfrules`；递归扫描子目录，仅读入托管副本不改写原文件 |
 | Cline (`cline`) | 项目级白名单 | `.clinerules`（常规文件）、`.clinerules/**/*.md`（目录） | 无后缀 / `.md` (`md`) | 已支持 | 自动区分常规单文件与规则目录；软链均 fail-closed 拦截 |
 | Kilo Code (`kilo`) | 项目级白名单 | `.kilocode/rules/**/*.md` | `.md` (`md`) | 已支持 | 递归扫描子目录，只读入库 |
 | GitHub Copilot (`copilot`) | 项目级白名单 | `<project>/.github/copilot-instructions.md`、`<project>/.github/instructions/**/*.instructions.md` | `.md` (`md`)、`.instructions.md` (`instructions-md`) | 已支持 | `<project>/.github/instructions/` 下严格仅匹配 `.instructions.md` 后缀 |

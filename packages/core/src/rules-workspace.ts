@@ -427,11 +427,23 @@ export function createRulesWorkspaceService(
         fs.existsSync(base.targetPath)
       )
     ) {
-      // Deployment locations follow this device's current platform configuration.
-      if (current.targetPath !== base.targetPath) {
+      // Deployment locations and built-in platform labels follow the current device & platform registry.
+      const metadataChanged =
+        current.targetPath !== base.targetPath ||
+        current.platformName !== base.platformName ||
+        current.platformDescription !== base.platformDescription ||
+        current.description !== base.description;
+      if (metadataChanged) {
+        const refreshed: RuleRecord = {
+          ...current,
+          targetPath: base.targetPath,
+          platformName: base.platformName,
+          platformDescription: base.platformDescription,
+          description: base.description,
+        };
         assertStorageAvailable();
-        repository.upsert({ ...current, targetPath: base.targetPath });
-        return { ...current, targetPath: base.targetPath };
+        repository.upsert(refreshed);
+        return refreshed;
       }
       return current;
     }
@@ -1116,12 +1128,21 @@ export function createRulesWorkspaceService(
         `Rule project target path conflicts with global rule "${conflictingGlobalRuleId}". Manage it directly in Global Rules instead.`,
       );
     }
+    let projectPlatformName = name;
+    if (input.kind === "cursor") {
+      const cursorPlatform = getPlatformById("cursor");
+      let cursorLabel = "Grok Build (Cursor)";
+      if (cursorPlatform) {
+        cursorLabel = cursorPlatform.name;
+      }
+      projectPlatformName = `${name} / ${cursorLabel}`;
+    }
     const now = new Date().toISOString();
     const meta: StoredRuleMeta = {
       id,
       scope: "project",
       platformId: template.platformId,
-      platformName: input.kind === "cursor" ? `${name} / Cursor` : name,
+      platformName: projectPlatformName,
       platformIcon: template.platformIcon,
       platformDescription: `Project rules from ${rootPath}`,
       canonicalFileName: template.canonicalFileName,

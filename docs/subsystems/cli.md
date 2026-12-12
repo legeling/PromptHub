@@ -7,7 +7,7 @@
 ## 1. 职责与边界
 
 - **共享核心业务逻辑**：`apps/cli` 仅作薄入口壳，全部命令解析与业务执行复用 `packages/core/src/cli/*` 与 `@prompthub/db`，确保 CLI 与 Desktop 面向同一套本地数据目录与 SQLite 契约。
-- **多 Agent 统一模型**：通过 `packages/shared/constants/agent-definitions/*` 统一声明受支持的内置 Agent（Claude Code、Codex、Cursor、Windsurf、Antigravity、Antigravity CLI、Gemini、OpenCode、Kimi、Kiro、Grok、Cherry Studio 等）及其规则、Skill、MCP、Plugin 目标路径规则。
+- **多 Agent 统一模型**：通过 `packages/shared/constants/agent-definitions/*` 统一声明受支持的内置 Agent（Claude Code、Codex、Grok Build (Cursor)、Devin Desktop (Windsurf)、Devin CLI、Antigravity、Antigravity CLI、Gemini、OpenCode、Kimi、Kiro、Grok Build、Cherry Studio 等）及其规则、Skill、MCP、Plugin 目标路径规则；`cursor` / `windsurf` / `devin` 保持原内部 ID 零破坏兼容，并在 macOS 探测路径中将新版 `.app` 置于旧路径之前。
 - **非破坏式探测**：未安装的 Agent 不执行外部 CLI 探测或额度查询，空平台根目录不隐式物化托管配置或全局规则文件。
 
 ---

@@ -66,7 +66,7 @@ export const PROJECT_RULE_FILE_TEMPLATES = {
     relativePath: ".cursor/rules/prompthub.mdc",
     canonicalFileName: "prompthub.mdc",
     description:
-      "Cursor project rule managed in the project's .cursor/rules directory.",
+      "Grok Build (Cursor) project rule managed in the project's .cursor/rules directory.",
   },
 } as const;
 
@@ -169,10 +169,10 @@ export const KNOWN_RULE_FILE_TEMPLATES = {
     platformName: cursorPlatform.name,
     platformIcon: cursorPlatform.icon,
     platformDescription:
-      "User-level Cursor rule stored in ~/.cursor/rules/prompthub.mdc; applies via Cursor upward lookup to projects under the home directory (projects outside the home directory require a project-level rule). Other user .mdc rules remain unmanaged.",
+      "User-level Grok Build (Cursor) rule stored in ~/.cursor/rules/prompthub.mdc; applies via upward lookup to projects under the home directory (projects outside the home directory require a project-level rule). Other user .mdc rules remain unmanaged.",
     name: "prompthub.mdc",
     description:
-      "User-level Cursor rule loaded from ~/.cursor/rules/prompthub.mdc with alwaysApply YAML frontmatter; applies via Cursor upward lookup to projects under the home directory (use a project-level rule for projects outside it).",
+      "User-level Grok Build (Cursor) rule loaded from ~/.cursor/rules/prompthub.mdc with alwaysApply YAML frontmatter; applies via upward lookup to projects under the home directory (use a project-level rule for projects outside it).",
     group: "assistant",
   },
   "reasonix-global": {
@@ -333,10 +333,10 @@ export const KNOWN_RULE_FILE_TEMPLATES = {
     platformName: windsurfPlatform.name,
     platformIcon: windsurfPlatform.icon,
     platformDescription:
-      "Global Windsurf rules stored in the local Cascade memories directory.",
+      "Global Devin Desktop (Windsurf) rules stored in the local Cascade memories directory.",
     name: "global_rules.md",
     description:
-      "Global Windsurf rules loaded from the local Windsurf configuration.",
+      "Global Devin Desktop (Windsurf) rules loaded from the local Windsurf configuration.",
     group: "tooling",
   },
   "kiro-global": {

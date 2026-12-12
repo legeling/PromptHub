@@ -415,4 +415,108 @@ describe("RULES-197 CLI scan-project and import-project commands", () => {
       expect(detail.json.versions).toHaveLength(1);
     });
   });
+
+  it("scans and imports Devin Desktop .devin/rules, .windsurf/rules, and .windsurfrules via CLI while keeping windsurf platform ID", async () => {
+    const root = makeTempRoot(roots);
+    await withTempHome(root, async () => {
+      const projectRoot = path.join(root, "devin-desktop-cli-project");
+      fs.mkdirSync(path.join(projectRoot, ".devin", "rules", "core"), {
+        recursive: true,
+      });
+      fs.mkdirSync(path.join(projectRoot, ".windsurf", "rules"), {
+        recursive: true,
+      });
+
+      const devinRuleText = "# Devin Core Rule\n";
+      const windsurfDirText = "# Windsurf Legacy Rule\n";
+      const windsurfRootText = "# Root Windsurf Rules\n";
+
+      fs.writeFileSync(
+        path.join(projectRoot, ".devin", "rules", "core", "style.md"),
+        devinRuleText,
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(projectRoot, ".windsurf", "rules", "legacy.md"),
+        windsurfDirText,
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(projectRoot, ".windsurfrules"),
+        windsurfRootText,
+        "utf8",
+      );
+
+      const scanned = await execCli([
+        ...withDataDir(root),
+        "rules",
+        "scan-project",
+        "--root-path",
+        projectRoot,
+      ]);
+      expect(scanned.exitCode).toBe(0);
+      expect(
+        scanned.json.candidates.map(
+          (item: {
+            relativePath: string;
+            platformId: string;
+            platformName: string;
+            format: string;
+          }) => ({
+            relativePath: item.relativePath,
+            platformId: item.platformId,
+            platformName: item.platformName,
+            format: item.format,
+          }),
+        ),
+      ).toEqual([
+        {
+          relativePath: ".devin/rules/core/style.md",
+          platformId: "windsurf",
+          platformName: "Devin Desktop (Windsurf)",
+          format: "md",
+        },
+        {
+          relativePath: ".windsurf/rules/legacy.md",
+          platformId: "windsurf",
+          platformName: "Devin Desktop (Windsurf)",
+          format: "md",
+        },
+        {
+          relativePath: ".windsurfrules",
+          platformId: "windsurf",
+          platformName: "Devin Desktop (Windsurf)",
+          format: "windsurfrules",
+        },
+      ]);
+
+      const imported = await execCli([
+        ...withDataDir(root),
+        "rules",
+        "import-project",
+        "--root-path",
+        projectRoot,
+        "--all",
+      ]);
+      expect(imported.exitCode).toBe(0);
+      expect(imported.json.imported).toHaveLength(3);
+      expect(imported.json.skipped).toEqual([]);
+
+      closeDatabase();
+      const devinRuleId = imported.json.imported.find(
+        (item: { name: string }) => item.name === ".devin/rules/core/style.md",
+      )?.id;
+      expect(typeof devinRuleId).toBe("string");
+
+      const readBack = await execCli([
+        ...withDataDir(root),
+        "rules",
+        "read",
+        devinRuleId,
+      ]);
+      expect(readBack.exitCode).toBe(0);
+      expect(readBack.json.content).toBe(devinRuleText);
+      expect(readBack.json.platformId).toBe("windsurf");
+    });
+  });
 });

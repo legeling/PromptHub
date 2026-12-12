@@ -75,7 +75,8 @@ export type ScannedProjectRuleFormat =
   | "md"
   | "mdc"
   | "instructions-md"
-  | "cursorrules";
+  | "cursorrules"
+  | "windsurfrules";
 
 export type ScannedProjectRuleStatus =
   | "new"

@@ -535,7 +535,7 @@ const PLUGIN_TARGET_MATRIX: PluginTargetCompatibility[] = [
   },
   {
     id: "cursor",
-    displayName: "Cursor",
+    displayName: "Grok Build (Cursor)",
     status: "adapter",
     enabled: false,
     nativeMarker: ".cursor-plugin/plugin.json",
@@ -640,7 +640,7 @@ const PLUGIN_TARGET_MATRIX: PluginTargetCompatibility[] = [
   },
   {
     id: "windsurf",
-    displayName: "Windsurf / Devin",
+    displayName: "Devin Desktop (Windsurf)",
     status: "composite",
     enabled: false,
     installSurface: "Separate skills, workflows, hooks and MCP surfaces",

@@ -61,6 +61,7 @@ describe("project-level whitelist rules scanner and batch import (RULES-197)", (
     return {
       tempDir,
       fakeHome,
+      db,
       service,
     };
   }
@@ -962,5 +963,176 @@ describe("project-level whitelist rules scanner and batch import (RULES-197)", (
         existingRuleId: "project:lower-id",
       }),
     ]);
+  });
+
+  it("scans and imports Devin Desktop (.devin/rules/**/*.md, .windsurf/rules/**/*.md, .windsurfrules) under windsurf ID, blocks symlinks/invalid UTF-8, and refreshes legacy global labels", async () => {
+    const { tempDir, db, service } = createIsolatedWorkspace(
+      "ph-proj-devin-desktop-",
+    );
+    const projectRoot = path.join(tempDir, "devin-desktop-repo");
+    fs.mkdirSync(projectRoot, { recursive: true });
+
+    const devinRuleContent =
+      "---\ntrigger: always_on\n---\n# Devin Desktop Backend Rule\n";
+    const legacyWindsurfDirContent = "# Legacy Windsurf Dir Rule\n";
+    const legacyWindsurfRootContent = "# Legacy Root .windsurfrules\n";
+
+    writeProjectFile(
+      projectRoot,
+      ".devin/rules/backend/api.md",
+      devinRuleContent,
+    );
+    writeProjectFile(
+      projectRoot,
+      ".windsurf/rules/legacy.md",
+      legacyWindsurfDirContent,
+    );
+    writeProjectFile(projectRoot, ".windsurfrules", legacyWindsurfRootContent);
+
+    const scanResult = await service.scanProjectRules(projectRoot);
+    expect(scanResult.candidates).toEqual([
+      expect.objectContaining({
+        relativePath: ".devin/rules/backend/api.md",
+        platformId: "windsurf",
+        platformName: "Devin Desktop (Windsurf)",
+        format: "md",
+        status: "new",
+      }),
+      expect.objectContaining({
+        relativePath: ".windsurf/rules/legacy.md",
+        platformId: "windsurf",
+        platformName: "Devin Desktop (Windsurf)",
+        format: "md",
+        status: "new",
+      }),
+      expect.objectContaining({
+        relativePath: ".windsurfrules",
+        platformId: "windsurf",
+        platformName: "Devin Desktop (Windsurf)",
+        format: "windsurfrules",
+        status: "new",
+      }),
+    ]);
+
+    const imported = await service.importScannedProjectRules({
+      rootPath: projectRoot,
+      projectName: "Devin App",
+      relativePaths: [
+        ".devin/rules/backend/api.md",
+        ".windsurf/rules/legacy.md",
+        ".windsurfrules",
+      ],
+    });
+    expect(imported.imported).toHaveLength(3);
+    expect(imported.skipped).toEqual([]);
+    for (const item of imported.imported) {
+      expect(item.platformId).toBe("windsurf");
+      expect(item.platformName).toBe("Devin App / Devin Desktop (Windsurf)");
+    }
+
+    const devinImported = imported.imported.find(
+      (item) => item.name === ".devin/rules/backend/api.md",
+    );
+    const rootImported = imported.imported.find(
+      (item) => item.name === ".windsurfrules",
+    );
+    expect(devinImported).toBeDefined();
+    expect(rootImported).toBeDefined();
+    expect((await service.readRuleContent(devinImported!.id)).content).toBe(
+      devinRuleContent,
+    );
+    expect((await service.readRuleContent(rootImported!.id)).content).toBe(
+      legacyWindsurfRootContent,
+    );
+
+    // 非法 UTF-8 与软链 fail-closed 校验（.devin/rules 与 .windsurfrules）
+    const outsideFile = path.join(tempDir, "outside-secret.md");
+    fs.writeFileSync(outsideFile, "# Secret\n", "utf8");
+    const symlinkedDevinRule = path.join(
+      projectRoot,
+      ".devin",
+      "rules",
+      "linked.md",
+    );
+    fs.symlinkSync(outsideFile, symlinkedDevinRule);
+    const afterSymlinkScan = await service.scanProjectRules(projectRoot);
+    expect(
+      afterSymlinkScan.candidates.some(
+        (candidate) => candidate.relativePath === ".devin/rules/linked.md",
+      ),
+    ).toBe(false);
+    await expect(
+      service.importScannedProjectRules({
+        rootPath: projectRoot,
+        relativePaths: [".devin/rules/linked.md"],
+      }),
+    ).rejects.toThrow(/symbolic link/i);
+
+    const invalidUtf8Path = path.join(
+      projectRoot,
+      ".devin",
+      "rules",
+      "bad-encoding.md",
+    );
+    fs.writeFileSync(invalidUtf8Path, Buffer.from([0xff, 0xfe, 0x00]));
+    await expect(
+      service.importScannedProjectRules({
+        rootPath: projectRoot,
+        relativePaths: [".devin/rules/bad-encoding.md"],
+      }),
+    ).rejects.toThrow(/valid UTF-8/i);
+
+    // 存量旧库升级兼容：保留旧 global rule ID 与内容/版本，同时自动刷新展示名为新品牌名
+    const repository = new RuleDB(db);
+    await service.saveRuleContent("cursor-global", "# Preserved Cursor Rule\n");
+    await service.saveRuleContent(
+      "windsurf-global",
+      "# Preserved Windsurf Rule\n",
+    );
+    await service.saveRuleContent("devin-global", "# Preserved Devin Rule\n");
+
+    const persistedCursor = repository.getById("cursor-global");
+    const persistedWindsurf = repository.getById("windsurf-global");
+    const persistedDevin = repository.getById("devin-global");
+    expect(persistedCursor).toBeDefined();
+    expect(persistedWindsurf).toBeDefined();
+    expect(persistedDevin).toBeDefined();
+
+    repository.upsert({
+      ...persistedCursor!,
+      platformName: "Cursor",
+      platformDescription: "Legacy Cursor description",
+    });
+    repository.upsert({
+      ...persistedWindsurf!,
+      platformName: "Windsurf",
+      platformDescription: "Legacy Windsurf description",
+    });
+    repository.upsert({
+      ...persistedDevin!,
+      platformName: "Devin",
+      platformDescription: "Legacy Devin description",
+    });
+
+    const refreshedDescriptors = await service.scanRuleDescriptors();
+    const refreshedCursor = refreshedDescriptors.find(
+      (item) => item.id === "cursor-global",
+    );
+    const refreshedWindsurf = refreshedDescriptors.find(
+      (item) => item.id === "windsurf-global",
+    );
+    const refreshedDevin = refreshedDescriptors.find(
+      (item) => item.id === "devin-global",
+    );
+    expect(refreshedCursor?.platformId).toBe("cursor");
+    expect(refreshedCursor?.platformName).toBe("Grok Build (Cursor)");
+    expect(refreshedWindsurf?.platformId).toBe("windsurf");
+    expect(refreshedWindsurf?.platformName).toBe("Devin Desktop (Windsurf)");
+    expect(refreshedDevin?.platformId).toBe("devin");
+    expect(refreshedDevin?.platformName).toBe("Devin CLI");
+
+    const refreshedDetail = await service.readRuleContent("windsurf-global");
+    expect(refreshedDetail.content).toBe("# Preserved Windsurf Rule\n");
+    expect(refreshedDetail.versions.length).toBeGreaterThanOrEqual(1);
   });
 });

@@ -116,7 +116,7 @@ describe("Wave 4 Devin CLI independent built-in platform", () => {
       id: "devin",
       target: "devin",
       scope: "global",
-      label: "Devin",
+      label: "Devin CLI",
       path: path.join(fakeHome, ".config", "devin", "mcp_config.json"),
       platformId: "devin",
     });
@@ -132,7 +132,7 @@ describe("Wave 4 Devin CLI independent built-in platform", () => {
     expect(KNOWN_RULE_FILE_TEMPLATES["devin-global"]).toMatchObject({
       id: "devin-global",
       platformId: "devin",
-      platformName: "Devin",
+      platformName: "Devin CLI",
       name: "AGENTS.md",
     });
   });

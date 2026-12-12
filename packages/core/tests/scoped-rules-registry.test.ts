@@ -304,7 +304,7 @@ describe("multi-platform user-level scoped rules registry (RULES-197)", () => {
       service.readRuleContent(
         `${CURSOR_SCOPED_RULE_ID_PREFIX}${Buffer.from("prompthub.mdc", "utf8").toString("base64url")}`,
       ),
-    ).rejects.toThrow("Invalid Cursor scoped Rule identity");
+    ).rejects.toThrow("Invalid Grok Build (Cursor) scoped Rule identity");
     await expect(
       service.readRuleContent(
         `${KILO_SCOPED_RULE_ID_PREFIX}${Buffer.from("global.md", "utf8").toString("base64url")}`,
@@ -372,7 +372,7 @@ describe("multi-platform user-level scoped rules registry (RULES-197)", () => {
       service.readRuleContent(
         `${CURSOR_SCOPED_RULE_ID_PREFIX}${Buffer.from("escape.mdc", "utf8").toString("base64url")}`,
       ),
-    ).rejects.toThrow("Cursor scoped Rule escapes its directory");
+    ).rejects.toThrow("Grok Build (Cursor) scoped Rule escapes its directory");
     await expect(
       service.readRuleContent(
         `${KILO_SCOPED_RULE_ID_PREFIX}${Buffer.from("linked-dir/leaked.md", "utf8").toString("base64url")}`,

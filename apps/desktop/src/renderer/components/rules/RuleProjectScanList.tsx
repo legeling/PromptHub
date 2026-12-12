@@ -120,7 +120,7 @@ export function RuleProjectScanList({
       <div className="rounded-xl border border-border bg-muted/30 px-4 py-6 text-center text-xs leading-relaxed text-muted-foreground">
         {t(
           "rules.projectScanInitialHint",
-          "Choose or enter a project folder to run a read-only scan for Claude Code, Cursor, Windsurf, Cline, Kilo Code, GitHub Copilot, and AGENTS.md rules.",
+          "Choose or enter a project folder to run a read-only scan for Claude Code, Grok Build (Cursor), Devin Desktop (Windsurf), Cline, Kilo Code, GitHub Copilot, and AGENTS.md rules.",
         )}
       </div>
     );
@@ -135,7 +135,7 @@ export function RuleProjectScanList({
         <div className="text-xs leading-relaxed text-muted-foreground">
           {t(
             "rules.projectScanEmptyDescription",
-            "No supported rule paths were found in this directory (CLAUDE.md, .claude/rules, .cursor/rules, .cursorrules, .windsurf/rules, .clinerules, .kilocode/rules, .github/copilot-instructions.md, .github/instructions, or AGENTS.md).",
+            "No supported rule paths were found in this directory (CLAUDE.md, .claude/rules, .cursor/rules, .cursorrules, .devin/rules, .windsurf/rules, .windsurfrules, .clinerules, .kilocode/rules, .github/copilot-instructions.md, .github/instructions, or AGENTS.md).",
           )}
         </div>
       </div>

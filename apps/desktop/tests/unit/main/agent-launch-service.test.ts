@@ -1,3 +1,4 @@
+import { getPlatformById } from "@prompthub/shared/constants/platforms";
 import { describe, expect, it, vi } from "vitest";
 
 import { launchAgentPlatform } from "../../../src/main/services/agent-launch-service";
@@ -79,5 +80,68 @@ describe("Agent launch service", () => {
         openPath: vi.fn(async () => "Launch denied"),
       }),
     ).resolves.toEqual({ success: false, errorCode: "launch-failed" });
+  });
+
+  it("prioritizes Grok Build.app and Devin Desktop.app on macOS while falling back to legacy Cursor.app and Windsurf.app", async () => {
+    const cursorPlatform = getPlatformById("cursor");
+    const windsurfPlatform = getPlatformById("windsurf");
+    expect(cursorPlatform).toBeDefined();
+    expect(windsurfPlatform).toBeDefined();
+
+    const openGrok = vi.fn(async () => "");
+    const grokResult = await launchAgentPlatform(cursorPlatform!, {
+      platform: "darwin",
+      homePath: "/Users/test",
+      pathExists: vi.fn(
+        async (candidate) =>
+          candidate === "/Applications/Grok Build.app" ||
+          candidate === "/Applications/Cursor.app",
+      ),
+      openPath: openGrok,
+    });
+    expect(grokResult).toEqual({ success: true });
+    expect(openGrok).toHaveBeenCalledWith("/Applications/Grok Build.app");
+
+    const openLegacyCursor = vi.fn(async () => "");
+    const legacyCursorResult = await launchAgentPlatform(cursorPlatform!, {
+      platform: "darwin",
+      homePath: "/Users/test",
+      pathExists: vi.fn(
+        async (candidate) => candidate === "/Applications/Cursor.app",
+      ),
+      openPath: openLegacyCursor,
+    });
+    expect(legacyCursorResult).toEqual({ success: true });
+    expect(openLegacyCursor).toHaveBeenCalledWith("/Applications/Cursor.app");
+
+    const openDevinDesktop = vi.fn(async () => "");
+    const devinDesktopResult = await launchAgentPlatform(windsurfPlatform!, {
+      platform: "darwin",
+      homePath: "/Users/test",
+      pathExists: vi.fn(
+        async (candidate) =>
+          candidate === "/Applications/Devin Desktop.app" ||
+          candidate === "/Applications/Windsurf.app",
+      ),
+      openPath: openDevinDesktop,
+    });
+    expect(devinDesktopResult).toEqual({ success: true });
+    expect(openDevinDesktop).toHaveBeenCalledWith(
+      "/Applications/Devin Desktop.app",
+    );
+
+    const openLegacyWindsurf = vi.fn(async () => "");
+    const legacyWindsurfResult = await launchAgentPlatform(windsurfPlatform!, {
+      platform: "darwin",
+      homePath: "/Users/test",
+      pathExists: vi.fn(
+        async (candidate) => candidate === "/Applications/Windsurf.app",
+      ),
+      openPath: openLegacyWindsurf,
+    });
+    expect(legacyWindsurfResult).toEqual({ success: true });
+    expect(openLegacyWindsurf).toHaveBeenCalledWith(
+      "/Applications/Windsurf.app",
+    );
   });
 });

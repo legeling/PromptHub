@@ -14,7 +14,7 @@ import type { AgentPlatformDefinition } from "@prompthub/shared/types/agent-plat
 export const devinAgentDefinition = {
   platform: {
     id: "devin",
-    name: "Devin",
+    name: "Devin CLI",
     icon: "Terminal",
     rootDir: {
       darwin: "~/.config/devin",

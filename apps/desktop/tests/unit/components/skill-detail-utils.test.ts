@@ -165,7 +165,9 @@ Body`;
     );
 
     expect(github?.sourceLabel).toBe("Imported via Store");
-    expect(local?.sourceLabel).toBe("Imported from Cursor Agent Skills");
+    expect(local?.sourceLabel).toBe(
+      "Imported from Grok Build (Cursor) Agent Skills",
+    );
     expect(localSourceUrl?.kind).toBe("local");
     expect(localSourceUrl?.sourceLabel).toBe("Imported from Local Folder");
     expect(cherry?.kind).toBe("local");

@@ -3,7 +3,7 @@ import type { AgentPlatformDefinition } from "@prompthub/shared/types/agent-plat
 export const windsurfAgentDefinition = {
   platform: {
     id: "windsurf",
-    name: "Windsurf",
+    name: "Devin Desktop (Windsurf)",
     icon: "Wind",
     rootDir: {
       darwin: "~/.codeium/windsurf",
@@ -14,7 +14,14 @@ export const windsurfAgentDefinition = {
     mcpRelativePath: "mcp_config.json",
     globalRuleFile: "memories/global_rules.md",
     launchPaths: {
-      darwin: ["/Applications/Windsurf.app", "~/Applications/Windsurf.app"],
+      darwin: [
+        "/Applications/Devin Desktop.app",
+        "~/Applications/Devin Desktop.app",
+        "/Applications/Devin.app",
+        "~/Applications/Devin.app",
+        "/Applications/Windsurf.app",
+        "~/Applications/Windsurf.app",
+      ],
     },
   },
   capabilities: {

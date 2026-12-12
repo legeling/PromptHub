@@ -3,7 +3,7 @@ import type { AgentPlatformDefinition } from "@prompthub/shared/types/agent-plat
 export const cursorAgentDefinition = {
   platform: {
     id: "cursor",
-    name: "Cursor",
+    name: "Grok Build (Cursor)",
     icon: "Terminal",
     rootDir: {
       darwin: "~/.cursor",
@@ -18,7 +18,12 @@ export const cursorAgentDefinition = {
     mcpRelativePath: "mcp.json",
     pluginsRelativePath: "plugins",
     launchPaths: {
-      darwin: ["/Applications/Cursor.app", "~/Applications/Cursor.app"],
+      darwin: [
+        "/Applications/Grok Build.app",
+        "~/Applications/Grok Build.app",
+        "/Applications/Cursor.app",
+        "~/Applications/Cursor.app",
+      ],
     },
   },
   capabilities: {

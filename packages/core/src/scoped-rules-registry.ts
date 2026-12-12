@@ -85,7 +85,7 @@ export const SCOPED_RULE_DIRECTORY_SPECS: readonly ScopedRuleDirectorySpec[] = [
     extensions: [".mdc"],
     excludedRelativePaths: ["prompthub.mdc"],
     group: "assistant",
-    errorLabel: "Cursor",
+    errorLabel: "Grok Build (Cursor)",
   },
   {
     platformId: "kilo",

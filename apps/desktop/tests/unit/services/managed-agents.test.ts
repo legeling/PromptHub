@@ -522,7 +522,14 @@ describe("managed Agent projection", () => {
       mcpRelativePath: "mcp_config.json",
       globalRuleFile: "memories/global_rules.md",
       launchPaths: {
-        darwin: ["/Applications/Windsurf.app", "~/Applications/Windsurf.app"],
+        darwin: [
+          "/Applications/Devin Desktop.app",
+          "~/Applications/Devin Desktop.app",
+          "/Applications/Devin.app",
+          "~/Applications/Devin.app",
+          "/Applications/Windsurf.app",
+          "~/Applications/Windsurf.app",
+        ],
       },
     });
     expect(windsurf).not.toHaveProperty("agentsRelativePath");
@@ -559,6 +566,44 @@ describe("managed Agent projection", () => {
       },
     });
     expect(agent.launchable).toBe(true);
+  });
+
+  it("matches rebranded and legacy Agent names when searching Grok Build, Cursor, Devin Desktop, Windsurf, and Devin CLI", () => {
+    const cursor = SKILL_PLATFORMS.find((entry) => entry.id === "cursor");
+    const windsurf = SKILL_PLATFORMS.find((entry) => entry.id === "windsurf");
+    const devin = SKILL_PLATFORMS.find((entry) => entry.id === "devin");
+    expect(cursor).toBeDefined();
+    expect(windsurf).toBeDefined();
+    expect(devin).toBeDefined();
+
+    const managed = buildManagedAgents({
+      platforms: [cursor!, windsurf!, devin!],
+      detectedPlatformIds: ["cursor", "windsurf", "devin"],
+      pinnedPlatformIds: [],
+      builtinOverrides: {},
+      osKey: "darwin",
+    });
+
+    expect(
+      filterManagedAgents(managed, "Grok Build", "all").map((item) => item.id),
+    ).toEqual(["cursor"]);
+    expect(
+      filterManagedAgents(managed, "Cursor", "all").map((item) => item.id),
+    ).toEqual(["cursor"]);
+    expect(
+      filterManagedAgents(managed, "Devin Desktop", "all").map(
+        (item) => item.id,
+      ),
+    ).toEqual(["windsurf"]);
+    expect(
+      filterManagedAgents(managed, "Windsurf", "all").map((item) => item.id),
+    ).toEqual(["windsurf"]);
+    expect(
+      filterManagedAgents(managed, "Devin CLI", "all").map((item) => item.id),
+    ).toEqual(["devin"]);
+    expect(
+      filterManagedAgents(managed, "Devin", "all").map((item) => item.id),
+    ).toEqual(["windsurf", "devin"]);
   });
 
   it("projects Oh My Pi paths with model routing and read-only session support", () => {

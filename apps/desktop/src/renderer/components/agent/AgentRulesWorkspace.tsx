@@ -434,13 +434,16 @@ function ProjectRulesWorkspace({ agent }: { agent: ManagedAgentSummary }) {
     );
   }
 
+  let pendingRuleIdSuffix = "";
+  let pendingPlatformName = selectedProject.name;
+  if (ruleKind === "cursor") {
+    pendingRuleIdSuffix = ".cursor";
+    pendingPlatformName = `${selectedProject.name} / ${agent.name}`;
+  }
   const pendingRule: RuleFileDescriptor = targetRule ?? {
-    id: `project:${selectedProject.id}${ruleKind === "cursor" ? ".cursor" : ""}`,
+    id: `project:${selectedProject.id}${pendingRuleIdSuffix}`,
     platformId: rulePlatformId,
-    platformName:
-      ruleKind === "cursor"
-        ? `${selectedProject.name} / Cursor`
-        : selectedProject.name,
+    platformName: pendingPlatformName,
     platformIcon: agent.icon,
     platformDescription: `${agent.name} project rules`,
     name: ruleFileName,

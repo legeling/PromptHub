@@ -514,7 +514,7 @@ test("registers devin (Devin CLI) as an independent built-in agent with honest c
   const devin = getPlatformById("devin");
   assert.ok(devin);
 
-  assert.equal(devin.name, "Devin");
+  assert.equal(devin.name, "Devin CLI");
   assert.equal(devin.rootDir.darwin, "~/.config/devin");
   assert.equal(devin.rootDir.win32, "%APPDATA%\\devin");
   assert.equal(devin.rootDir.linux, "~/.config/devin");
@@ -826,4 +826,39 @@ test("registers pi-desktop (PI-Desktop) as an independent built-in agent with ~/
   assert.equal(inventory.usage.status, "unsupported");
   assert.equal(inventory.appearance.status, "unsupported");
   assert.equal(inventory.launch.status, "supported");
+});
+
+test("preserves stable IDs and prioritizes rebranded macOS app launch paths for cursor, windsurf, and devin", () => {
+  const cursor = getPlatformById("cursor");
+  const windsurf = getPlatformById("windsurf");
+  const devin = getPlatformById("devin");
+
+  assert.ok(cursor);
+  assert.ok(windsurf);
+  assert.ok(devin);
+
+  assert.equal(cursor.id, "cursor");
+  assert.equal(cursor.name, "Grok Build (Cursor)");
+  assert.equal(cursor.rootDir.darwin, "~/.cursor");
+  assert.deepEqual(cursor.launchPaths?.darwin, [
+    "/Applications/Grok Build.app",
+    "~/Applications/Grok Build.app",
+    "/Applications/Cursor.app",
+    "~/Applications/Cursor.app",
+  ]);
+
+  assert.equal(windsurf.id, "windsurf");
+  assert.equal(windsurf.name, "Devin Desktop (Windsurf)");
+  assert.equal(windsurf.rootDir.darwin, "~/.codeium/windsurf");
+  assert.deepEqual(windsurf.launchPaths?.darwin, [
+    "/Applications/Devin Desktop.app",
+    "~/Applications/Devin Desktop.app",
+    "/Applications/Devin.app",
+    "~/Applications/Devin.app",
+    "/Applications/Windsurf.app",
+    "~/Applications/Windsurf.app",
+  ]);
+
+  assert.equal(devin.id, "devin");
+  assert.equal(devin.name, "Devin CLI");
 });

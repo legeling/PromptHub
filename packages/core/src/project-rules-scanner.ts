@@ -83,8 +83,8 @@ export interface ValidatedProjectRoot {
 /**
  * 严格的项目级 Rules 白名单注册表（按平台确定性顺序排列）：
  * - Claude Code: `CLAUDE.md`、`.claude/rules/**\/*.md`
- * - Cursor: `.cursor/rules/**\/*.mdc`、`.cursorrules`
- * - Windsurf: `.windsurf/rules/**\/*.md`
+ * - Grok Build (Cursor): `.cursor/rules/**\/*.mdc`、`.cursorrules`
+ * - Devin Desktop (Windsurf): `.devin/rules/**\/*.md`（新首选）、`.windsurf/rules/**\/*.md`（旧目录兼容）、`.windsurfrules`（根级旧文件兼容）
  * - Cline: `.clinerules`（常规文件）、`.clinerules/**\/*.md`（目录）
  * - Kilo Code: `.kilocode/rules/**\/*.md`
  * - GitHub Copilot: `.github/copilot-instructions.md`、`.github/instructions/**\/*.instructions.md`
@@ -128,9 +128,24 @@ export const PROJECT_RULE_WHITELIST_SPECS: readonly ProjectRuleWhitelistSpec[] =
       kind: "directory",
       platformId: "windsurf",
       platformOrder: 2,
+      directoryRelativePath: ".devin/rules",
+      extension: ".md",
+      format: "md",
+    },
+    {
+      kind: "directory",
+      platformId: "windsurf",
+      platformOrder: 2,
       directoryRelativePath: ".windsurf/rules",
       extension: ".md",
       format: "md",
+    },
+    {
+      kind: "file",
+      platformId: "windsurf",
+      platformOrder: 2,
+      relativePath: ".windsurfrules",
+      format: "windsurfrules",
     },
     {
       kind: "file",
