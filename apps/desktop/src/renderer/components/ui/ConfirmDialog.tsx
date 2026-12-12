@@ -27,6 +27,7 @@ interface ConfirmDialogProps {
   variant?: 'default' | 'destructive';
   size?: ConfirmDialogSize;
   isLoading?: boolean;
+  confirmDisabled?: boolean;
 }
 
 function cycleDialogFocus(dialog: HTMLElement | null, backwards: boolean): void {
@@ -58,6 +59,7 @@ export function ConfirmDialog({
   variant = 'default',
   size = 'sm',
   isLoading = false,
+  confirmDisabled = false,
 }: ConfirmDialogProps) {
   const { t } = useTranslation();
   const confirmLabel = confirmText ?? t('common.confirm');
@@ -123,7 +125,7 @@ export function ConfirmDialog({
         onClose();
       } else if (e.key === 'Enter') {
         if (document.activeElement === cancelButtonRef.current) onClose();
-        else onConfirm();
+        else if (!confirmDisabled) onConfirm();
       } else {
         cycleDialogFocus(dialogRef.current, e.shiftKey);
       }
@@ -131,7 +133,7 @@ export function ConfirmDialog({
 
     document.addEventListener('keydown', handleKeyDown, true);
     return () => document.removeEventListener('keydown', handleKeyDown, true);
-  }, [isOpen, isLoading, onClose, onConfirm]);
+  }, [isOpen, isLoading, confirmDisabled, onClose, onConfirm]);
 
   if (!isOpen) return null;
 
@@ -196,7 +198,7 @@ export function ConfirmDialog({
             type="button"
             ref={confirmButtonRef}
             onClick={onConfirm}
-            disabled={isLoading}
+            disabled={isLoading || confirmDisabled}
             className={`grow min-h-10 min-w-0 max-w-full px-4 py-2 rounded-lg text-white text-sm font-medium leading-snug text-center break-words transition-colors disabled:opacity-60 flex items-center justify-center gap-2 ${confirmVariantClassName}`}
           >
             {isLoading && <Loader2 aria-hidden="true" className="w-4 h-4 animate-spin shrink-0" />}

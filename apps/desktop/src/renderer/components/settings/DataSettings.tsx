@@ -20,6 +20,12 @@ const DataSettingsDialogs = lazy(() =>
   })),
 );
 
+const AgentConfigBackupEntry = lazy(() =>
+  import("./data-settings/AgentConfigBackupEntry").then((module) => ({
+    default: module.AgentConfigBackupEntry,
+  })),
+);
+
 export type { DataSettingsSubsectionId };
 
 interface DataSettingsProps {
@@ -64,6 +70,12 @@ export function DataSettings({
         <S3SyncPanel />
         <AutoSyncHistoryPanel />
         <BackupPanel />
+        {!controller.webRuntime &&
+          (activeSubsection === "local" || activeSubsection === "backup") && (
+            <Suspense fallback={null}>
+              <AgentConfigBackupEntry />
+            </Suspense>
+          )}
         <DangerPanel />
       </div>
       {shouldRenderDialogs ? (
