@@ -621,10 +621,6 @@ function createDesktopHomeActions(context: SettingsActionContext) {
 function applyDesktopIntegrations(context: SettingsActionContext): void {
   const state = context.get();
   window.electron?.setMinimizeToTray?.(state.minimizeOnLaunch);
-  void window.electron?.setAutoLaunch?.(
-    state.launchAtStartup,
-    state.minimizeOnLaunch,
-  );
   if (state.debugMode) window.electron?.setDebugMode?.(true);
   if (state.closeAction) window.electron?.setCloseAction?.(state.closeAction);
 }

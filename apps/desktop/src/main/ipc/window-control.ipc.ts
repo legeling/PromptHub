@@ -68,6 +68,15 @@ export function registerWindowControlIPC(
         console.error("app:setAutoLaunch requires enabled to be a boolean");
         return { applied: false, skippedReason: "invalid-input" };
       }
+      if (
+        minimizeOnLaunch !== undefined &&
+        typeof minimizeOnLaunch !== "boolean"
+      ) {
+        console.error(
+          "app:setAutoLaunch requires minimizeOnLaunch to be a boolean when provided",
+        );
+        return { applied: false, skippedReason: "invalid-input" };
+      }
       return options.onAutoLaunch(enabled, minimizeOnLaunch === true);
     },
   );

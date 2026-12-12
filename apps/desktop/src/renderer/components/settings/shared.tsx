@@ -62,10 +62,12 @@ export function SettingSection({
 // 设置项组件
 export function SettingItem({
   label,
+  description,
   status,
   children,
 }: {
   label: string;
+  description?: string;
   status?: string;
   children: ReactNode;
 }) {
@@ -77,8 +79,13 @@ export function SettingItem({
       data-setting-target={highlighted || undefined}
       className={`flex items-center justify-between px-4 py-3 border-b border-border/70 last:border-0 transition-colors hover:bg-muted/20 ${highlighted ? "rounded-lg ring-2 ring-inset ring-primary/50 outline-none" : ""}`}
     >
-      <div>
+      <div className="pr-4">
         <div className="text-sm font-medium">{label}</div>
+        {description && (
+          <div className="text-xs text-muted-foreground mt-0.5">
+            {description}
+          </div>
+        )}
         {status && (
           <div className="text-xs text-muted-foreground mt-0.5">{status}</div>
         )}

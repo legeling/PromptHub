@@ -30,7 +30,10 @@ export function GeneralSettings() {
             onChange={settings.setLaunchAtStartup}
           />
         </SettingItem>
-        <SettingItem label={t("settings.minimizeOnLaunch")}>
+        <SettingItem
+          label={t("settings.minimizeOnLaunch")}
+          description={t("settings.minimizeOnLaunchDesc")}
+        >
           <ToggleSwitch
             ariaLabel={t("settings.minimizeOnLaunch")}
             checked={settings.minimizeOnLaunch}

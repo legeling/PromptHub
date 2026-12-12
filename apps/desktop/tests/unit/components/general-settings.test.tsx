@@ -87,15 +87,27 @@ describe("GeneralSettings", () => {
     expect(useSettingsStore.getState().launchAtStartup).toBe(true);
   });
 
-  it("toggles minimize-on-launch via the second toggle switch", async () => {
+  it("toggles minimize-on-launch via the second toggle switch and displays its startup description", async () => {
     const user = userEvent.setup();
     await renderWithI18n(<GeneralSettings />, { language: "en" });
+
+    expect(
+      screen.getByText(
+        "Minimize to system tray when launched at system startup",
+      ),
+    ).toBeVisible();
 
     await user.click(
       screen.getByRole("switch", { name: "Minimize on Launch" }),
     );
 
     expect(useSettingsStore.getState().minimizeOnLaunch).toBe(true);
+  });
+
+  it("displays localized minimize-on-launch description in zh", async () => {
+    await renderWithI18n(<GeneralSettings />, { language: "zh" });
+
+    expect(screen.getByText("开机自启动时最小化到系统托盘")).toBeVisible();
   });
 
   it("toggles auto-save independently of startup toggles", async () => {

@@ -101,7 +101,7 @@ describe("settings startup behavior sync (issue #115)", () => {
     },
   );
 
-  it("refreshes OS login-item settings on hydration and applyTheme", async () => {
+  it("does not redundantly call setAutoLaunch on hydration or applyTheme while keeping tray state synced", async () => {
     const {
       loadSettingsFromMainProcess,
       useSettingsStore,
@@ -115,14 +115,54 @@ describe("settings startup behavior sync (issue #115)", () => {
     });
 
     await loadSettingsFromMainProcess();
-    expect(setAutoLaunchSpy).toHaveBeenCalledWith(true, true);
+    expect(setAutoLaunchSpy).not.toHaveBeenCalled();
     expect(setMinimizeToTraySpy).toHaveBeenCalledWith(true);
 
-    setAutoLaunchSpy.mockClear();
     setMinimizeToTraySpy.mockClear();
     useSettingsStore.getState().applyTheme();
-    expect(setAutoLaunchSpy).toHaveBeenCalledWith(true, true);
+    expect(setAutoLaunchSpy).not.toHaveBeenCalled();
     expect(setMinimizeToTraySpy).toHaveBeenCalledWith(true);
+  });
+
+  it("falls back to false for malformed non-boolean startup values without writing true back to main", async () => {
+    const {
+      loadSettingsFromMainProcess,
+      useSettingsStore,
+      getSpy,
+      setSpy,
+      setAutoLaunchSpy,
+      setMinimizeToTraySpy,
+    } = await importStoreWithSpy();
+    getSpy.mockResolvedValueOnce({
+      launchAtStartup: "yes",
+      minimizeOnLaunch: "no",
+    });
+
+    await loadSettingsFromMainProcess();
+
+    expect(useSettingsStore.getState().launchAtStartup).toBe(false);
+    expect(useSettingsStore.getState().minimizeOnLaunch).toBe(false);
+    expect(lastPayloadWithKey(setSpy, "launchAtStartup")).toBeUndefined();
+    expect(lastPayloadWithKey(setSpy, "minimizeOnLaunch")).toBeUndefined();
+    expect(setAutoLaunchSpy).not.toHaveBeenCalled();
+    expect(setMinimizeToTraySpy).toHaveBeenCalledWith(false);
+  });
+
+  it("defaults missing minimizeOnLaunch to true while keeping launchAtStartup false on empty main settings", async () => {
+    const { loadSettingsFromMainProcess, useSettingsStore, getSpy, setSpy } =
+      await importStoreWithSpy();
+    getSpy.mockResolvedValueOnce({});
+
+    await loadSettingsFromMainProcess();
+
+    expect(useSettingsStore.getState().launchAtStartup).toBe(false);
+    expect(useSettingsStore.getState().minimizeOnLaunch).toBe(true);
+    expect(lastPayloadWithKey(setSpy, "launchAtStartup")?.launchAtStartup).toBe(
+      false,
+    );
+    expect(
+      lastPayloadWithKey(setSpy, "minimizeOnLaunch")?.minimizeOnLaunch,
+    ).toBe(true);
   });
 
   it("re-syncs setAutoLaunch when minimizeOnLaunch changes while launchAtStartup is enabled", async () => {

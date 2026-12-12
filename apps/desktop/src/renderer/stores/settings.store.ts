@@ -215,6 +215,22 @@ export const useSettingsStore = create<SettingsState>()(
 
 applyBackgroundImageVars(useSettingsStore.getState());
 
+function resolveHydratedBooleanSetting(
+  rawSettings: Record<string, unknown>,
+  key: "launchAtStartup" | "minimizeOnLaunch",
+  missingFallback: boolean,
+): { value: boolean; isMissing: boolean } {
+  const hasKey = Object.prototype.hasOwnProperty.call(rawSettings, key);
+  const rawValue = rawSettings[key];
+  if (!hasKey || rawValue === undefined) {
+    return { value: missingFallback, isMissing: true };
+  }
+  if (typeof rawValue === "boolean") {
+    return { value: rawValue, isMissing: false };
+  }
+  return { value: false, isMissing: false };
+}
+
 /** Load settings owned by the Electron main process into the renderer store. */
 export async function loadSettingsFromMainProcess(): Promise<void> {
   if (typeof window === "undefined") return;
@@ -253,14 +269,19 @@ export async function loadSettingsFromMainProcess(): Promise<void> {
     (window.api.settings.rendererPersistence
       ? mainProcessLanguage
       : (persistedRendererLanguage ?? mainProcessLanguage)) ?? state.language;
-  const launchAtStartup =
-    typeof settings.launchAtStartup === "boolean"
-      ? settings.launchAtStartup
-      : state.launchAtStartup;
-  const minimizeOnLaunch =
-    typeof settings.minimizeOnLaunch === "boolean"
-      ? settings.minimizeOnLaunch
-      : state.minimizeOnLaunch;
+  const rawSettingsRecord = settings as Record<string, unknown>;
+  const launchAtStartupResolved = resolveHydratedBooleanSetting(
+    rawSettingsRecord,
+    "launchAtStartup",
+    state.launchAtStartup,
+  );
+  const minimizeOnLaunchResolved = resolveHydratedBooleanSetting(
+    rawSettingsRecord,
+    "minimizeOnLaunch",
+    state.minimizeOnLaunch,
+  );
+  const launchAtStartup = launchAtStartupResolved.value;
+  const minimizeOnLaunch = minimizeOnLaunchResolved.value;
   const githubToken = sanitizeGithubToken(settings.githubToken ?? "");
   const gitlabHost = normalizeGitLabHost(settings.gitlabHost ?? "");
   const gitlabUsername = sanitizeGitLabCredentialField(
@@ -343,14 +364,10 @@ export async function loadSettingsFromMainProcess(): Promise<void> {
   const nextState = useSettingsStore.getState();
   window.electron?.setCloseAction?.(nextState.closeAction);
   window.electron?.setMinimizeToTray?.(nextState.minimizeOnLaunch);
-  void window.electron?.setAutoLaunch?.(
-    nextState.launchAtStartup,
-    nextState.minimizeOnLaunch,
-  );
 
-  if (typeof settings.launchAtStartup !== "boolean")
+  if (launchAtStartupResolved.isMissing)
     void syncSettingsToMain({ launchAtStartup });
-  if (typeof settings.minimizeOnLaunch !== "boolean")
+  if (minimizeOnLaunchResolved.isMissing)
     void syncSettingsToMain({ minimizeOnLaunch });
   if (settings.sync?.provider !== syncProvider)
     void syncSettingsToMain({

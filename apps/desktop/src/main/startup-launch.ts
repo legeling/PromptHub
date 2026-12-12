@@ -6,16 +6,45 @@ import {
 
 export const HIDDEN_LAUNCH_ARG = "--hidden";
 
+export type LoginItemSyncSource = "background-reconcile" | "user-action";
+
 export interface LoginItemSettingsPayload {
   openAtLogin: boolean;
   openAsHidden?: boolean;
   path?: string;
   args: string[];
+  enabled?: boolean;
+}
+
+export interface OsLaunchItemEntry {
+  name?: string;
+  path?: string;
+  args?: readonly string[];
+  scope?: string;
+  enabled?: boolean;
+}
+
+export interface OsLoginItemSnapshot {
+  openAtLogin?: boolean;
+  openAsHidden?: boolean;
+  wasOpenedAsHidden?: boolean;
+  wasOpenedAtLogin?: boolean;
+  executableWillLaunchAtLogin?: boolean;
+  launchItems?: readonly OsLaunchItemEntry[];
+}
+
+export interface LoginItemQueryOptions {
+  path?: string;
+  args?: string[];
 }
 
 export interface AutoLaunchSyncResult {
   applied: boolean;
-  skippedReason?: "non-packaged-or-e2e" | "invalid-input";
+  skippedReason?:
+    | "non-packaged-or-e2e"
+    | "packaged-smoke"
+    | "invalid-input"
+    | "already-synced";
   error?: string;
   settings?: LoginItemSettingsPayload;
 }
@@ -25,13 +54,19 @@ export interface BuildLoginItemSettingsOptions {
   minimizeOnLaunch: boolean;
   platform: NodeJS.Platform;
   execPath: string;
+  winEnabled?: boolean;
 }
 
 export interface SyncLoginItemOptions extends BuildLoginItemSettingsOptions {
   isPackaged: boolean;
   isE2E: boolean;
+  isPackagedSmoke?: boolean;
+  source?: LoginItemSyncSource;
+  getLoginItemSettings?: (
+    options?: LoginItemQueryOptions,
+  ) => OsLoginItemSnapshot;
   setLoginItemSettings: (settings: LoginItemSettingsPayload) => void;
-  logger?: Pick<Console, "error">;
+  logger?: Pick<Console, "error" | "warn">;
 }
 
 export interface OsLoginLaunchSignals {
@@ -54,9 +89,83 @@ export interface TrayLifecycleInput {
   windowHidden: boolean;
 }
 
+function normalizeWindowsPath(rawPath: string | undefined): string {
+  if (!rawPath) {
+    return "";
+  }
+  const trimmed = rawPath.trim().replace(/^"+|"+$/gu, "");
+  return trimmed.replace(/\//gu, "\\").toLowerCase();
+}
+
+function argsEqual(
+  actual: readonly string[] | undefined,
+  expected: readonly string[],
+): boolean {
+  const normalizedActual = actual ?? [];
+  if (normalizedActual.length !== expected.length) {
+    return false;
+  }
+  for (let index = 0; index < expected.length; index += 1) {
+    if (normalizedActual[index] !== expected[index]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function findMatchingWindowsLaunchItems(
+  launchItems: readonly OsLaunchItemEntry[] | undefined,
+  execPath: string,
+): OsLaunchItemEntry[] {
+  if (!Array.isArray(launchItems)) {
+    return [];
+  }
+  const normalizedTarget = normalizeWindowsPath(execPath);
+  if (!normalizedTarget) {
+    return [];
+  }
+  const matches: OsLaunchItemEntry[] = [];
+  for (const item of launchItems) {
+    if (item.scope && item.scope !== "user") {
+      continue;
+    }
+    if (normalizeWindowsPath(item.path) === normalizedTarget) {
+      matches.push(item);
+    }
+  }
+  return matches;
+}
+
+function readWindowsReconcileSnapshot(
+  getLoginItemSettings:
+    | ((options?: LoginItemQueryOptions) => OsLoginItemSnapshot)
+    | undefined,
+  execPath: string,
+  args: string[],
+  logger: Pick<Console, "warn">,
+): OsLoginItemSnapshot | null {
+  if (!getLoginItemSettings) {
+    return null;
+  }
+  try {
+    return getLoginItemSettings({ path: execPath, args });
+  } catch (error) {
+    let message = String(error);
+    if (error instanceof Error) {
+      message = error.message;
+    }
+    logger.warn(
+      "Failed to inspect existing Windows login item settings before reconcile:",
+      message,
+    );
+    return null;
+  }
+}
+
 /**
  * 构造跨平台 Electron 登录自启参数：
- * - Windows 显式传入 `path` 与 `args`（开启且勾选最小化时传 `["--hidden"]`，其余清空为 `[]`）；
+ * - Windows 显式传入 `path` 与 `args`（开启且勾选最小化时传 `["--hidden"]`，其余清空为 `[]`），
+ *   并在需要保留任务管理器禁用态或显式启用时传递 `enabled`；
  * - macOS / 其他平台保留 `openAsHidden` 与 `args`，确保各版本系统行为一致。
  *
  * @param options - 登录项配置参数
@@ -71,11 +180,15 @@ export function buildLoginItemSettings(
     args = [HIDDEN_LAUNCH_ARG];
   }
   if (options.platform === "win32") {
-    return {
+    const payload: LoginItemSettingsPayload = {
       openAtLogin: options.enabled,
       path: options.execPath,
       args,
     };
+    if (typeof options.winEnabled === "boolean") {
+      payload.enabled = options.winEnabled;
+    }
+    return payload;
   }
   return {
     openAtLogin: options.enabled,
@@ -85,21 +198,110 @@ export function buildLoginItemSettings(
 }
 
 /**
- * 同步操作系统开机自启登录项，在非打包开发态或 E2E 环境下跳过以防污染宿主机真实启动项。
+ * 同步操作系统开机自启登录项：
+ * - 非打包开发态、E2E 及打包冒烟模式自动跳过，绝不污染宿主机真实启动项；
+ * - Windows 后台冷启对账（`source: "background-reconcile"`）会先读取本应用现有登录项：
+ *   若已被用户在任务管理器禁用（`enabled: false`），绝不擅自重新启用；若现有路径/参数/状态已一致则跳过写入；
+ * - 用户显式切换设置页开关（`source: "user-action"`）按用户意图直接生效并在 Windows 开启时显式传 `enabled: true`。
  *
- * @param options - 同步选项及 OS 登录项写入函数
+ * @param options - 同步选项及 OS 登录项读写函数
  * @returns 包含执行状态、跳过原因或错误信息的回执对象
  */
 export function syncLoginItemSettings(
   options: SyncLoginItemOptions,
 ): AutoLaunchSyncResult {
+  if (options.isPackagedSmoke === true) {
+    return {
+      applied: false,
+      skippedReason: "packaged-smoke",
+    };
+  }
   if (!options.isPackaged || options.isE2E) {
     return {
       applied: false,
       skippedReason: "non-packaged-or-e2e",
     };
   }
-  const settings = buildLoginItemSettings(options);
+  const source: LoginItemSyncSource = options.source ?? "user-action";
+  const logger = options.logger ?? console;
+  let winEnabled: boolean | undefined;
+  if (options.platform === "win32" && source === "user-action" && options.enabled) {
+    winEnabled = true;
+  }
+  let settings = buildLoginItemSettings({
+    enabled: options.enabled,
+    minimizeOnLaunch: options.minimizeOnLaunch,
+    platform: options.platform,
+    execPath: options.execPath,
+    winEnabled,
+  });
+
+  if (options.platform === "win32" && source === "background-reconcile") {
+    const snapshot = readWindowsReconcileSnapshot(
+      options.getLoginItemSettings,
+      options.execPath,
+      settings.args,
+      logger,
+    );
+    if (snapshot) {
+      const matchingItems = findMatchingWindowsLaunchItems(
+        snapshot.launchItems,
+        options.execPath,
+      );
+      if (options.enabled) {
+        const disabledItem = matchingItems.find(
+          (item) => item.enabled === false,
+        );
+        const exactMatch = matchingItems.find((item) =>
+          argsEqual(item.args, settings.args),
+        );
+        if (disabledItem) {
+          settings = buildLoginItemSettings({
+            enabled: options.enabled,
+            minimizeOnLaunch: options.minimizeOnLaunch,
+            platform: options.platform,
+            execPath: options.execPath,
+            winEnabled: false,
+          });
+          if (
+            exactMatch &&
+            exactMatch.enabled === false &&
+            matchingItems.length === 1
+          ) {
+            return {
+              applied: false,
+              skippedReason: "already-synced",
+              settings,
+            };
+          }
+        } else if (
+          (exactMatch &&
+            exactMatch.enabled !== false &&
+            matchingItems.length === 1) ||
+          (matchingItems.length === 0 &&
+            snapshot.openAtLogin === true &&
+            snapshot.executableWillLaunchAtLogin === true)
+        ) {
+          return {
+            applied: false,
+            skippedReason: "already-synced",
+            settings,
+          };
+        }
+      } else if (
+        matchingItems.length === 0 &&
+        snapshot.openAtLogin !== true &&
+        snapshot.executableWillLaunchAtLogin !== true
+      ) {
+        return {
+          applied: false,
+          skippedReason: "already-synced",
+          settings,
+        };
+      }
+    }
+  }
+
   try {
     options.setLoginItemSettings(settings);
     return {
@@ -111,8 +313,10 @@ export function syncLoginItemSettings(
     if (error instanceof Error) {
       message = error.message;
     }
-    const logger = options.logger ?? console;
-    logger.error("app:setAutoLaunch failed to apply login item settings:", message);
+    logger.error(
+      "app:setAutoLaunch failed to apply login item settings:",
+      message,
+    );
     return {
       applied: false,
       error: message,
@@ -129,10 +333,7 @@ export function syncLoginItemSettings(
  * @returns OS 登录自启隐藏与自动登录信号
  */
 export function readOsLoginLaunchSignals(
-  readLoginItemSettings: () => {
-    wasOpenedAsHidden?: boolean;
-    wasOpenedAtLogin?: boolean;
-  },
+  readLoginItemSettings: () => OsLoginItemSnapshot,
   logger: Pick<Console, "warn"> = console,
 ): OsLoginLaunchSignals {
   try {
@@ -210,13 +411,13 @@ export interface StartupLaunchControllerOptions {
   destroyTray: () => void;
   execPath: string;
   getCloseAction: () => CloseAction;
-  getLoginItemSettings: () => {
-    wasOpenedAsHidden?: boolean;
-    wasOpenedAtLogin?: boolean;
-  };
+  getLoginItemSettings: (
+    options?: LoginItemQueryOptions,
+  ) => OsLoginItemSnapshot;
   getMinimizeToTray: () => boolean;
   isE2E: boolean;
   isPackaged: boolean;
+  isPackagedSmoke?: boolean;
   isWindowHidden: () => boolean;
   platform: NodeJS.Platform;
   setLoginItemSettings: (settings: LoginItemSettingsPayload) => void;
@@ -251,9 +452,10 @@ export function createStartupLaunchController(
     }
   };
 
-  const syncAutoLaunch = (
+  const syncWithSource = (
     enabled: boolean,
     shouldMinimize: boolean,
+    source: LoginItemSyncSource,
   ): AutoLaunchSyncResult => {
     launchAtStartup = enabled;
     minimizeOnLaunch = shouldMinimize;
@@ -262,19 +464,36 @@ export function createStartupLaunchController(
       minimizeOnLaunch: shouldMinimize,
       isPackaged: options.isPackaged,
       isE2E: options.isE2E,
+      isPackagedSmoke: options.isPackagedSmoke,
+      source,
       platform: options.platform,
       execPath: options.execPath,
+      getLoginItemSettings: options.getLoginItemSettings,
       setLoginItemSettings: options.setLoginItemSettings,
     });
     refreshTray();
     return result;
   };
 
+  const reconcileAutoLaunchOnStartup = (
+    enabled: boolean,
+    shouldMinimize: boolean,
+  ): AutoLaunchSyncResult =>
+    syncWithSource(enabled, shouldMinimize, "background-reconcile");
+
+  const syncAutoLaunch = (
+    enabled: boolean,
+    shouldMinimize: boolean,
+  ): AutoLaunchSyncResult =>
+    syncWithSource(enabled, shouldMinimize, "user-action");
+
   const shouldHideOnReadyToShow = (
     persistedMinimizeOnLaunch: boolean,
   ): boolean => {
     minimizeOnLaunch = persistedMinimizeOnLaunch;
-    const loginSignals = readOsLoginLaunchSignals(options.getLoginItemSettings);
+    const loginSignals = readOsLoginLaunchSignals(() =>
+      options.getLoginItemSettings(),
+    );
     return shouldHideWindowOnStartup({
       argv: options.argv,
       isE2E: options.isE2E,
@@ -286,6 +505,7 @@ export function createStartupLaunchController(
 
   return {
     getState: () => ({ launchAtStartup, minimizeOnLaunch }),
+    reconcileAutoLaunchOnStartup,
     refreshTray,
     shouldHideOnReadyToShow,
     syncAutoLaunch,

@@ -610,10 +610,11 @@ const startupLaunch = createStartupLaunchController({
   destroyTray,
   execPath: process.execPath,
   getCloseAction: () => closeAction,
-  getLoginItemSettings: () => app.getLoginItemSettings(),
+  getLoginItemSettings: (query) => app.getLoginItemSettings(query),
   getMinimizeToTray: () => minimizeToTray,
   isE2E,
   isPackaged: app.isPackaged,
+  isPackagedSmoke: packagedStartupSmoke.controller.enabled,
   isWindowHidden: () =>
     Boolean(mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()),
   platform: process.platform,
@@ -1346,7 +1347,7 @@ app.whenReady().then(async () => {
     // 初始化数据库
     const db = initDatabase();
     applyE2ESeed(db);
-    const loginSync = startupLaunch.syncAutoLaunch(
+    const loginSync = startupLaunch.reconcileAutoLaunchOnStartup(
       getLaunchAtStartupSetting(db),
       getMinimizeOnLaunchSetting(db),
     );
