@@ -9,8 +9,11 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import {
   createEncryptedConfigBackup,
+  listManagedAgentConfigBackups,
   readEncryptedConfigBackup,
+  restoreManagedAgentConfigBackup,
 } from "../../../src/main/services/agent-encrypted-config-backup";
+import { createBackup } from "../../../src/main/services/agent-model-config";
 
 const temporaryRoots: string[] = [];
 
@@ -163,5 +166,48 @@ describe("encrypted Agent config backups", () => {
         },
       }),
     ).rejects.toThrow("AGENT_CONFIG_BACKUP_INVALID");
+  });
+
+  it("deduplicates both encrypted and desktop plain model config backups and restores with an auto safety point", async () => {
+    const workspace = await temporaryRoot();
+    const backupRoot = path.join(workspace, "agent-config-backups");
+    const configPath = path.join(workspace, "settings.json");
+    await fs.writeFile(configPath, '{"model":"gpt-5"}\n', "utf8");
+
+    const plain1 = await createBackup(configPath, backupRoot, "cursor");
+    const plain2 = await createBackup(configPath, backupRoot, "cursor");
+    expect(plain1).not.toBeNull();
+    expect(plain2).toBe(plain1);
+
+    const enc1 = await createEncryptedConfigBackup({
+      backupRoot,
+      agentId: "codex",
+      sourcePath: path.join(workspace, "codex.toml"),
+      content: 'model = "gpt-5"\n',
+      encryption: encryption(),
+    });
+    const enc2 = await createEncryptedConfigBackup({
+      backupRoot,
+      agentId: "codex",
+      sourcePath: path.join(workspace, "codex.toml"),
+      content: 'model = "gpt-5"\n',
+      encryption: encryption(),
+    });
+    expect(enc2).toBe(enc1);
+
+    const listed = await listManagedAgentConfigBackups({ backupRoot });
+    expect(listed.totalCount).toBe(2);
+
+    const cursorEntry = listed.entries.find((e) => e.agentId === "cursor")!;
+    await fs.writeFile(configPath, '{"model":"changed"}\n', "utf8");
+    const restored = await restoreManagedAgentConfigBackup({
+      backupRoot,
+      backupId: cursorEntry.backupId,
+    });
+    expect(restored.safetyBackupId).not.toBeNull();
+    expect(await fs.readFile(configPath, "utf8")).toBe('{"model":"gpt-5"}\n');
+    expect(await fs.readFile(restored.safetyBackupPath!, "utf8")).toBe(
+      '{"model":"changed"}\n',
+    );
   });
 });

@@ -5,6 +5,7 @@ export * from "./cli/skill-cli-service";
 export * from "./skills/install-flow";
 export * from "./skills/git-exclude";
 export * from "./skills/distribution-self-heal";
+export * from "./skills/skill-conflict-backup-retention";
 export * from "./skills/package-operation";
 export * from "./skills/skill-frontmatter";
 export * from "./skill-distribution-targets";

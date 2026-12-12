@@ -92,7 +92,7 @@ import {
 } from "./services/data-layout-migration";
 import { listUpgradeBackups } from "./services/upgrade-backup";
 import { runUpgradeBackupStartupTasks } from "./services/upgrade-backup-startup";
-import { runManagedBackupRetentionAtStartup } from "./services/managed-backup-retention";
+import { hasManagedAuxiliaryBackups, runManagedBackupRetentionAtStartup } from "./services/managed-backup-retention";
 import * as packagedStartupSmokeProfile from "./testing/release-smoke-profile";
 import { performJournaledDatabaseRecovery } from "./services/journaled-database-recovery";
 import { registerPortableSnapshotIPC } from "./services/portable-snapshot-ipc";
@@ -1268,11 +1268,8 @@ app.whenReady().then(async () => {
         failedEntries: layoutMigration.failedEntries,
         markerPath: scrubPath(layoutMigration.markerPath),
       });
-      await runManagedBackupRetentionAtStartup(
-        app.getPath("userData"),
-        logStartupEvent,
-        Boolean(backupStartup.snapshot || layoutMigration.backupId),
-      );
+      const shouldRunRetention = Boolean(backupStartup.snapshot || layoutMigration.backupId || hasManagedAuxiliaryBackups(app.getPath("userData")));
+      await runManagedBackupRetentionAtStartup(app.getPath("userData"), logStartupEvent, shouldRunRetention);
       if (layoutMigration.failedEntries.length > 0) {
         const residual = detectResidualLegacyEntries(app.getPath("userData"));
         if (residual.length > 0) {

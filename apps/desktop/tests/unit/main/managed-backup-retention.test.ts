@@ -6,7 +6,13 @@ import os from "os";
 import path from "path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { listRecoveryArtifacts } from "@prompthub/core";
+import {
+  createManagedAgentConfigBackup,
+  listManagedAgentConfigBackups,
+  listRecoveryArtifacts,
+  listSkillConflictBackups,
+  SKILL_CONFLICT_BACKUPS_DIR_NAME,
+} from "@prompthub/core";
 import {
   createDatabaseSafetyPoint,
   listDatabaseSafetyPoints,
@@ -14,6 +20,7 @@ import {
 import Database from "../../../src/main/database/sqlite";
 import { getDataLayoutMigrationMarkerPath } from "../../../src/main/services/data-layout-migration";
 import {
+  hasManagedAuxiliaryBackups,
   runManagedBackupRetention,
   runManagedBackupRetentionAtStartup,
 } from "../../../src/main/services/managed-backup-retention";
@@ -497,5 +504,76 @@ describe("managed backup retention", () => {
       runManagedBackupRetentionAtStartup(root, report, false),
     ).resolves.toBeNull();
     expect(report).not.toHaveBeenCalled();
+  });
+
+  it("prunes centralized agent-config-backups and skill-conflicts while always keeping the newest per target", async () => {
+    const { root } = createRoot();
+    const agentBackupRoot = path.join(root, "agent-config-backups");
+    const targetConfig = path.join(root, "external-codex.toml");
+
+    expect(hasManagedAuxiliaryBackups(root)).toBe(false);
+
+    const oldAgent = await createManagedAgentConfigBackup({
+      backupRoot: agentBackupRoot,
+      agentId: "codex",
+      sourcePath: targetConfig,
+      content: 'model = "v1"\n',
+      mode: "plain",
+      now: new Date("2026-06-01T00:00:00.000Z"),
+    });
+    const newAgent = await createManagedAgentConfigBackup({
+      backupRoot: agentBackupRoot,
+      agentId: "codex",
+      sourcePath: targetConfig,
+      content: 'model = "v2"\n',
+      mode: "plain",
+      now: new Date("2026-08-24T00:00:00.000Z"),
+    });
+
+    const conflictRoot = path.join(
+      root,
+      "backups",
+      SKILL_CONFLICT_BACKUPS_DIR_NAME,
+      "codex",
+    );
+    const oldConflictDir = path.join(
+      conflictRoot,
+      "write-2026-06-01T00-00-00-000Z",
+    );
+    const newConflictDir = path.join(
+      conflictRoot,
+      "write-2026-08-24T00-00-00-000Z",
+    );
+    fs.mkdirSync(oldConflictDir, { recursive: true });
+    fs.mkdirSync(newConflictDir, { recursive: true });
+    fs.writeFileSync(path.join(oldConflictDir, "SKILL.md"), "old-skill");
+    fs.writeFileSync(path.join(newConflictDir, "SKILL.md"), "new-skill");
+
+    expect(hasManagedAuxiliaryBackups(root)).toBe(true);
+
+    const result = await runManagedBackupRetention(root, {
+      now: new Date("2026-08-25T00:00:00.000Z"),
+      agentConfigRetention: { maxPerTarget: 1, maxTotalBytes: 1 },
+      skillConflictRetention: { maxPerTarget: 1, maxTotalBytes: 1 },
+    });
+
+    expect(result.errors).toEqual([]);
+    expect(result.agentConfig?.kept).toEqual([newAgent!.backupId]);
+    expect(result.agentConfig?.removed).toEqual([oldAgent!.backupId]);
+    expect(result.skillConflicts?.kept).toEqual([
+      "codex/write-2026-08-24T00-00-00-000Z",
+    ]);
+    expect(result.skillConflicts?.removed).toEqual([
+      "codex/write-2026-06-01T00-00-00-000Z",
+    ]);
+    expect(
+      (await listManagedAgentConfigBackups({ backupRoot: agentBackupRoot }))
+        .entries.map((e) => e.backupId),
+    ).toEqual([newAgent!.backupId]);
+    expect(
+      (await listSkillConflictBackups(path.join(root, "backups"))).map(
+        (e) => e.id,
+      ),
+    ).toEqual(["codex/write-2026-08-24T00-00-00-000Z"]);
   });
 });

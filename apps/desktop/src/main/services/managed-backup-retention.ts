@@ -1,7 +1,15 @@
 import fs from "fs";
 import path from "path";
 
-import { listRecoveryArtifacts, pruneRecoveryArtifacts } from "@prompthub/core";
+import {
+  listRecoveryArtifacts,
+  pruneManagedAgentConfigBackups,
+  pruneRecoveryArtifacts,
+  pruneSkillConflictBackups,
+  SKILL_CONFLICT_BACKUPS_DIR_NAME,
+  type AgentConfigBackupRetentionOptions,
+  type SkillConflictBackupRetentionOptions,
+} from "@prompthub/core";
 import {
   listDatabaseSafetyPoints,
   pruneDatabaseSafetyPoints,
@@ -44,6 +52,16 @@ export interface ManagedBackupRetentionOptions {
   maxActiveScanEntries?: number;
   maxActiveScanDepth?: number;
   dryRun?: boolean;
+  agentConfigRetention?: AgentConfigBackupRetentionOptions;
+  skillConflictRetention?: SkillConflictBackupRetentionOptions;
+}
+
+export interface ManagedAuxiliaryRetentionSummary {
+  beforeBytes: number;
+  afterBytes: number;
+  kept: string[];
+  removed: string[];
+  skippedCorruptCount?: number;
 }
 
 export interface ManagedBackupRetentionResult {
@@ -53,6 +71,8 @@ export interface ManagedBackupRetentionResult {
   afterBytes: number;
   kept: Record<BackupFamily, string[]>;
   removed: Record<BackupFamily, string[]>;
+  agentConfig?: ManagedAuxiliaryRetentionSummary;
+  skillConflicts?: ManagedAuxiliaryRetentionSummary;
   errors: string[];
 }
 
@@ -407,6 +427,38 @@ async function applyRetentionPlan(
   return errors;
 }
 
+function hasNonEmptyDirectorySafe(dirPath: string): boolean {
+  try {
+    const stat = fs.lstatSync(dirPath);
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      return false;
+    }
+    return fs.readdirSync(dirPath).length > 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 检查 `<userData>/agent-config-backups` 或 `<userData>/backups/skill-conflicts` 是否存在待巡检条目。
+ *
+ * @param userDataPath - 应用数据根目录
+ * @returns 任一受管扩展备份目录非空时返回 `true`
+ */
+export function hasManagedAuxiliaryBackups(userDataPath: string): boolean {
+  const rootPath = path.resolve(userDataPath);
+  const agentConfigRoot = path.join(rootPath, "agent-config-backups");
+  const skillConflictRoot = path.join(
+    rootPath,
+    "backups",
+    SKILL_CONFLICT_BACKUPS_DIR_NAME,
+  );
+  return (
+    hasNonEmptyDirectorySafe(agentConfigRoot) ||
+    hasNonEmptyDirectorySafe(skillConflictRoot)
+  );
+}
+
 export async function runManagedBackupRetention(
   userDataPath: string,
   options: ManagedBackupRetentionOptions = {},
@@ -414,18 +466,120 @@ export async function runManagedBackupRetention(
   const rootPath = path.resolve(userDataPath);
   const inventory = await loadManagedInventory(rootPath, options);
   const plan = buildRetentionPlan(inventory, rootPath, options);
-  const errors = options.dryRun
-    ? []
-    : await applyRetentionPlan(rootPath, inventory, plan);
-  return {
+  let errors: string[] = [];
+  if (!options.dryRun) {
+    errors = await applyRetentionPlan(rootPath, inventory, plan);
+  }
+
+  let auxiliaryBeforeBytes = 0;
+  let auxiliaryAfterBytes = 0;
+  let agentConfigSummary: ManagedAuxiliaryRetentionSummary | undefined;
+  let skillConflictsSummary: ManagedAuxiliaryRetentionSummary | undefined;
+
+  const agentConfigRoot = path.join(rootPath, "agent-config-backups");
+  const backupsDir = path.join(rootPath, "backups");
+  const sharedNow = options.now;
+  const sharedDryRun = options.dryRun;
+  const sharedAgeMs = options.maxOptionalAgeMs;
+
+  const agentRetentionOptions: AgentConfigBackupRetentionOptions = {
+    now: sharedNow,
+    dryRun: sharedDryRun,
+    ...options.agentConfigRetention,
+  };
+  if (
+    agentRetentionOptions.maxAgeMs === undefined &&
+    sharedAgeMs !== undefined
+  ) {
+    agentRetentionOptions.maxAgeMs = sharedAgeMs;
+  }
+
+  try {
+    const agentPruned = await pruneManagedAgentConfigBackups(
+      agentConfigRoot,
+      agentRetentionOptions,
+    );
+    for (const err of agentPruned.errors) {
+      errors.push(`agentConfig: ${err}`);
+    }
+    auxiliaryBeforeBytes += agentPruned.beforeBytes;
+    auxiliaryAfterBytes += agentPruned.afterBytes;
+    if (
+      agentPruned.keptIds.length > 0 ||
+      agentPruned.removedIds.length > 0 ||
+      agentPruned.skippedCorruptCount > 0
+    ) {
+      agentConfigSummary = {
+        beforeBytes: agentPruned.beforeBytes,
+        afterBytes: agentPruned.afterBytes,
+        kept: agentPruned.keptIds,
+        removed: agentPruned.removedIds,
+        skippedCorruptCount: agentPruned.skippedCorruptCount,
+      };
+    }
+  } catch (error) {
+    let message = String(error);
+    if (error instanceof Error) {
+      message = error.message;
+    }
+    errors.push(`agentConfig: ${message}`);
+  }
+
+  const skillRetentionOptions: SkillConflictBackupRetentionOptions = {
+    now: sharedNow,
+    dryRun: sharedDryRun,
+    ...options.skillConflictRetention,
+  };
+  if (
+    skillRetentionOptions.maxAgeMs === undefined &&
+    sharedAgeMs !== undefined
+  ) {
+    skillRetentionOptions.maxAgeMs = sharedAgeMs;
+  }
+
+  try {
+    const skillPruned = await pruneSkillConflictBackups(
+      backupsDir,
+      skillRetentionOptions,
+    );
+    for (const err of skillPruned.errors) {
+      errors.push(`skillConflicts: ${err}`);
+    }
+    auxiliaryBeforeBytes += skillPruned.beforeBytes;
+    auxiliaryAfterBytes += skillPruned.afterBytes;
+    if (skillPruned.keptIds.length > 0 || skillPruned.removedIds.length > 0) {
+      skillConflictsSummary = {
+        beforeBytes: skillPruned.beforeBytes,
+        afterBytes: skillPruned.afterBytes,
+        kept: skillPruned.keptIds,
+        removed: skillPruned.removedIds,
+      };
+    }
+  } catch (error) {
+    let message = String(error);
+    if (error instanceof Error) {
+      message = error.message;
+    }
+    errors.push(`skillConflicts: ${message}`);
+  }
+
+  const result: ManagedBackupRetentionResult = {
     activeBytes: inventory.activeBytes,
     budgetBytes: plan.budgetBytes,
-    beforeBytes: sumPoints(inventory.points),
-    afterBytes: sumSelectedPoints(inventory.points, plan.kept),
+    beforeBytes: sumPoints(inventory.points) + auxiliaryBeforeBytes,
+    afterBytes:
+      sumSelectedPoints(inventory.points, plan.kept) + auxiliaryAfterBytes,
     kept: plan.kept,
     removed: plan.removed,
     errors,
   };
+  if (agentConfigSummary) {
+    result.agentConfig = agentConfigSummary;
+  }
+  if (skillConflictsSummary) {
+    result.skillConflicts = skillConflictsSummary;
+  }
+  return result;
 }
 
 export async function runManagedBackupRetentionAtStartup(

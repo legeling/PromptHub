@@ -1,40 +1,17 @@
-import fs from "node:fs/promises";
-import path from "node:path";
+import {
+  createManagedAgentConfigBackup,
+  readEncryptedConfigBackup,
+  type AgentConfigEncryption,
+} from "./agent-config-backup-store";
 
-const BACKUP_VERSION = 1;
-const MAX_BACKUP_CONTENT_BYTES = 2 * 1024 * 1024;
-const MAX_ENCRYPTED_BACKUP_BYTES = 4 * 1024 * 1024;
-
-interface PersistedEncryptedBackup {
-  version: 1;
-  payload: string;
-}
-
-export interface AgentConfigEncryption {
-  isEncryptionAvailable(): boolean;
-  encryptString(value: string): Buffer;
-  decryptString(value: Buffer): string;
-}
-
-function assertInsideRoot(rootPath: string, candidatePath: string): void {
-  const root = path.resolve(rootPath);
-  const candidate = path.resolve(candidatePath);
-  if (candidate !== root && !candidate.startsWith(`${root}${path.sep}`)) {
-    throw new Error("AGENT_CONFIG_BACKUP_PATH_INVALID");
-  }
-}
-
-function requireEncryption(encryption: AgentConfigEncryption): void {
-  if (!encryption.isEncryptionAvailable()) {
-    throw new Error("AGENT_CONFIG_BACKUP_ENCRYPTION_UNAVAILABLE");
-  }
-}
+export { readEncryptedConfigBackup, type AgentConfigEncryption };
 
 interface EncryptedConfigBackupOptions {
   backupRoot: string;
   agentId: string;
   sourcePath: string;
   encryption: AgentConfigEncryption;
+  now?: Date;
 }
 
 export function createEncryptedConfigBackup(
@@ -46,80 +23,29 @@ export function createEncryptedConfigBackup(
 export function createEncryptedConfigBackup(
   options: EncryptedConfigBackupOptions & { content: string | null },
 ): Promise<string | null>;
+/**
+ * 写入加密 Agent 配置备份并复用统一集中备份仓库（自动记录标准化元数据并执行同目标 `sha256` 去重）。
+ *
+ * @param options - 备份根目录、Agent ID、源路径、待备份正文与加密器
+ * @returns 加密备份文件绝对路径，`content` 为 `null` 时返回 `null`
+ */
 export async function createEncryptedConfigBackup(
   options: EncryptedConfigBackupOptions & { content: string | null },
 ): Promise<string | null> {
-  if (options.content === null) return null;
-  if (Buffer.byteLength(options.content, "utf8") > MAX_BACKUP_CONTENT_BYTES) {
-    throw new Error("AGENT_CONFIG_BACKUP_SIZE_INVALID");
+  if (options.content === null) {
+    return null;
   }
-  requireEncryption(options.encryption);
-  const targetDir = path.join(
-    options.backupRoot,
-    options.agentId,
-    String(Date.now()),
-  );
-  const targetPath = path.join(
-    targetDir,
-    `${path.basename(options.sourcePath)}.enc`,
-  );
-  assertInsideRoot(options.backupRoot, targetPath);
-  const persisted: PersistedEncryptedBackup = {
-    version: BACKUP_VERSION,
-    payload: options.encryption
-      .encryptString(options.content)
-      .toString("base64"),
-  };
-  await fs.mkdir(targetDir, { recursive: true, mode: 0o700 });
-  const temporaryPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
-  try {
-    await fs.writeFile(temporaryPath, JSON.stringify(persisted), {
-      encoding: "utf8",
-      mode: 0o600,
-    });
-    await fs.rename(temporaryPath, targetPath);
-    await fs.chmod(targetPath, 0o600).catch(() => undefined);
-    return targetPath;
-  } finally {
-    await fs.rm(temporaryPath, { force: true }).catch(() => undefined);
+  const written = await createManagedAgentConfigBackup({
+    backupRoot: options.backupRoot,
+    agentId: options.agentId,
+    sourcePath: options.sourcePath,
+    content: options.content,
+    mode: "encrypted",
+    encryption: options.encryption,
+    now: options.now,
+  });
+  if (!written) {
+    return null;
   }
-}
-
-export async function readEncryptedConfigBackup(options: {
-  backupRoot: string;
-  backupRef: string;
-  encryption: AgentConfigEncryption;
-}): Promise<string> {
-  assertInsideRoot(options.backupRoot, options.backupRef);
-  requireEncryption(options.encryption);
-  const stat = await fs.lstat(options.backupRef);
-  if (
-    stat.isSymbolicLink() ||
-    !stat.isFile() ||
-    stat.size > MAX_ENCRYPTED_BACKUP_BYTES
-  ) {
-    throw new Error("AGENT_CONFIG_BACKUP_INVALID");
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(await fs.readFile(options.backupRef, "utf8"));
-  } catch {
-    throw new Error("AGENT_CONFIG_BACKUP_INVALID");
-  }
-  if (
-    !parsed ||
-    typeof parsed !== "object" ||
-    Array.isArray(parsed) ||
-    (parsed as Record<string, unknown>).version !== BACKUP_VERSION ||
-    typeof (parsed as Record<string, unknown>).payload !== "string"
-  ) {
-    throw new Error("AGENT_CONFIG_BACKUP_INVALID");
-  }
-  try {
-    return options.encryption.decryptString(
-      Buffer.from((parsed as PersistedEncryptedBackup).payload, "base64"),
-    );
-  } catch {
-    throw new Error("AGENT_CONFIG_BACKUP_INVALID");
-  }
+  return written.backupPath;
 }

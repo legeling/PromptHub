@@ -6,6 +6,8 @@ export * from "./agent-root-config";
 export * from "./agent-secret-store";
 export * from "./agent-settings-repository";
 export * from "./agent-services";
+export * from "./agent-config-backup-store";
+export * from "./agent-config-backup-retention";
 export * from "./agent-encrypted-config-backup";
 export * from "./agent-user-config-files";
 export * from "./asset-aggregation";

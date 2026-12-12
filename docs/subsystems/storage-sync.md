@@ -19,7 +19,8 @@
 | SQLite 初始化与锁 | `packages/db/src/adapter.ts`、`packages/db/src/init.ts`、`packages/db/src/schema.ts`、`packages/db/src/database-client-lock.ts`、`packages/db/src/database-safety-point.ts` | 数据库初始化、FTS5 自动恢复、跨客户端锁与升级安全点 |
 | 原子文件发布与盘点 | `packages/core/src/canonical-entry-publication.ts`、`packages/core/src/canonical-storage-authority.ts`、`packages/core/src/storage-inventory.ts`、`packages/core/src/journaled-storage-restore.ts`、`packages/core/src/prompt-resource-schema.ts` | `publishCanonicalEntries`（带 `committed` 终态 journal）、清单摘要与 `validatePromptMediaReferences` |
 | 同步作用域与 URL | `packages/shared/types/causal-sync.ts`、`packages/shared/utils/generation-transfer-scope.ts`、`packages/shared/utils/self-hosted-url.ts`、`packages/core/src/renderer-persistence-policy.ts` | `generationTransferApproved`、`generationTransferTarget`、暂停状态 `paused` 与不导出字段白名单 |
-| 升级备份与恢复 | `apps/desktop/src/main/services/upgrade-backup.ts`、`apps/desktop/src/main/services/upgrade-backup-restore.ts`、`apps/desktop/src/main/services/managed-backup-retention.ts`、`apps/desktop/src/main/services/portable-snapshot-archive.ts`、`apps/desktop/src/main/services/portable-snapshot-import.ts`、`apps/desktop/src/main/services/portable-snapshot-restore.ts` | 换库前完整性与媒体引用校验、保险快照回滚、有界保留策略与 ZIP64 便携快照导入导出 |
+| 升级备份与恢复 | `apps/desktop/src/main/services/upgrade-backup.ts`、`apps/desktop/src/main/services/upgrade-backup-restore.ts`、`apps/desktop/src/main/services/managed-backup-retention.ts`、`apps/desktop/src/main/services/portable-snapshot-archive.ts`、`apps/desktop/src/main/services/portable-snapshot-import.ts`、`apps/desktop/src/main/services/portable-snapshot-restore.ts` | 换库前完整性与媒体引用校验、保险快照回滚、有界保留策略（覆盖升级/恢复/数据库、集中 Agent 配置备份与 Skill 冲突备份）与 ZIP64 便携快照导入导出 |
+| 集中 Agent 配置备份仓库 | `packages/core/src/agent-management/agent-config-backup-store.ts`、`packages/core/src/agent-management/agent-config-backup-retention.ts`、`packages/core/src/agent-management/agent-encrypted-config-backup.ts`、`packages/core/src/skills/skill-conflict-backup-retention.ts`、`apps/desktop/src/main/services/agent-encrypted-config-backup.ts`、`apps/desktop/src/main/services/agent-model-config.ts` | 统一加密（`*.enc`）与明文 Agent 配置集中备份元数据（`backup-meta.json`）、同目标 `sha256` 去重、存量无元数据旧目录兼容、只读查询/删除/恢复前自动安全点，以及按每目标条数/天数/总体积裁剪且恒保最新安全点 |
 | 大媒体库全量备份 | `packages/core/src/zip64-constants.ts`、`packages/core/src/zip64-writer.ts`、`packages/core/src/zip64-reader.ts`、`packages/core/src/workspace-snapshot.ts`、`packages/core/src/workspace-snapshot-direct.ts`、`apps/desktop/src/main/services/workspace-snapshot-service.ts`、`apps/desktop/src/main/services/workspace-snapshot-preflight.ts`、`apps/desktop/src/main/services/workspace-snapshot-log.ts`、`apps/desktop/src/main/services/workspace-snapshot-ipc.ts` | PKWARE APPNOTE ZIP64 异步流式读写（支持 >4 GiB 归档与旧版经典 ZIP 兼容）、零媒体临时拷贝直写、`statfs` 空间预检、`includeMedia` 轻量模式、进度推送与脱敏审计日志 |
 | 跨机目录直搬自愈 | `packages/shared/types/cross-device-migration.ts`、`packages/core/src/cross-device-migration.ts`、`packages/core/src/cross-device-migration-secrets.ts`、`apps/desktop/src/main/services/cross-device-migration-service.ts`、`apps/desktop/src/main/services/cross-device-migration-ipc.ts`、`apps/desktop/src/preload/api/cross-device-migration.ts` | 只读诊断跨机启动与凭据门槛（`rootIdentity` 路径漂移、不可解 `vault.enc`/`agent-secrets.json`/MCP SQLite 凭据与悬空引用），区分钥匙串暂不可用与未知新版 vault，受控全原子可回滚自愈 |
 | 因果同步主进程 | `apps/desktop/src/main/services/causal-sync-service.ts`、`apps/desktop/src/main/webdav.ts`、`apps/desktop/src/main/s3.ts`、`apps/desktop/src/main/ipc/causal-sync.ipc.ts`、`apps/desktop/src/main/ipc/backup.ipc.ts` | 不可变远端对象与条件清单发布、WebDAV/S3 原生传输与备份 IPC |
@@ -49,6 +50,12 @@
 - 未获当前目的地确认（`generationTransferApprovals` 不匹配）时，因果同步返回 `{ status: "paused" }` 并由上层归类为 `skipped: true`，不记为错误失败也不静默外传。
 - WebDAV 同步端地址须为无 `?query` / `#fragment` 的 HTTPS 集合基址（该约束仅作用于 `webdav` provider，不误拒自托管 `http://` 内网地址）。
 
+### 3.4 集中 Agent 配置备份仓库与受控保留契约（`ISSUE-203` Slice 1）
+
+- **统一清单与同目标 `sha256` 去重**：加密备份（`createEncryptedConfigBackup`）与明文模型配置备份（`createBackup` / `createPlainConfigBackupFromFile`）统一经 `createManagedAgentConfigBackup` 落盘于 `<userData>/agent-config-backups/<agentId>/<entryId>/`，原子写入载体文件（`0o600`）与不含凭据正文的 `backup-meta.json`（记录 `backupId`/`agentId`/`sourcePath`/`fileName`/`encrypted`/`sha256`/`contentBytes`/`createdAt`）。写入前对同一 `(agentId, sourcePath)` 最近一条同模式有效备份执行 `sha256` 比对并实读核验磁盘载体完整可读（损坏备份绝不复用），命中即直接复用并返回 `deduplicated: true`，平滑兼容存量无元数据旧目录（`legacy: true`）。
+- **只读查询、安全删除与受控恢复**：`listManagedAgentConfigBackups` 对损坏元数据、越界路径与软链 fail-closed 跳过并计入 `skippedCorruptCount` 而不崩溃；`deleteManagedAgentConfigBackup` 拒绝越界/软链及含 `.tmp` 活跃事务目录；`restoreManagedAgentConfigBackup` 在原子写回目标配置前自动为目标当前文件创建一份最新安全点备份（安全点创建失败即中止覆盖，存量旧目录缺省 `sourcePath` 时强制要求显式传入 `targetPath`）。
+- **统一三道边界保留裁剪**：`managed-backup-retention.ts` 正式纳入 `<userData>/agent-config-backups`（默认每目标 10 份 / 30 天 / 总量 64 MiB）与 `<userData>/backups/skill-conflicts`（默认每目标 5 份 / 30 天 / 总量 128 MiB），裁剪时始终保护每个 `(agentId, targetKey)` 与 `(platformId, skillName)` 最近 1 份有效安全点及含 `.tmp` 活跃事务目录，单家族异常隔离不阻断其他家族。
+
 ---
 
 ## 4. 重要约束与故障语义
@@ -64,8 +71,9 @@
 ```bash
 pnpm typecheck && pnpm typecheck:tests
 
-# Core 文件发布、ZIP64 流式归档、跨机直搬自愈与因果同步测试
+# Core 文件发布、ZIP64 流式归档、集中 Agent 配置备份、跨机直搬自愈与因果同步测试
 pnpm --dir packages/core exec vitest run \
+  tests/agent-config-backup-store.test.ts \
   tests/canonical-entry-publication.test.ts \
   tests/causal-sync.test.ts \
   tests/cross-device-migration.test.ts \

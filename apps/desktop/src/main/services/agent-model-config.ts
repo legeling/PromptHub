@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { createPlainConfigBackupFromFile } from "@prompthub/core";
 import {
   getClaudeConfiguredModel,
   isClaudeCloudProviderEnabled,
@@ -963,13 +964,15 @@ export async function createBackup(
   backupRoot: string,
   agentId: string,
 ): Promise<string | null> {
-  if (!(await fileExists(sourcePath))) return null;
-  const targetDir = path.join(backupRoot, agentId, String(Date.now()));
-  await fs.mkdir(targetDir, { recursive: true, mode: 0o700 });
-  const targetPath = path.join(targetDir, path.basename(sourcePath));
-  await fs.copyFile(sourcePath, targetPath);
-  await fs.chmod(targetPath, 0o600).catch(() => undefined);
-  return targetPath;
+  const written = await createPlainConfigBackupFromFile({
+    sourcePath,
+    backupRoot,
+    agentId,
+  });
+  if (!written) {
+    return null;
+  }
+  return written.backupPath;
 }
 
 export async function atomicWrite(
