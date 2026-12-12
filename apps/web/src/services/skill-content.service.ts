@@ -14,8 +14,14 @@ import {
   resolveAIProtocol,
   resolveProtocolBase,
 } from '@prompthub/shared/utils/ai-protocol';
+import { requestRemoteBuffered } from '../utils/remote-http.js';
 
 const AI_REQUEST_TIMEOUT_MS = 60_000;
+const MAX_AI_RESPONSE_BYTES = 2 * 1024 * 1024;
+const HTTPS_PROTOCOL = 'https:';
+const HTTP_STATUS_OK_MIN = 200;
+const HTTP_STATUS_OK_MAX = 299;
+const AI_URL_PROTOCOL_ERROR = 'AI API URL must use HTTPS';
 
 
 const AI_SAFETY_SYSTEM_PROMPT = `You are a security auditor for AI skill files (SKILL.md). Analyze the provided skill content and output a JSON object with this exact schema:
@@ -66,6 +72,25 @@ export interface ParsedRemoteSkill {
   raw: string;
 }
 
+/**
+ * 校验解析后的 AI 接口地址必须为合法 HTTPS URL，防止通过非安全协议或空地址发起出网请求。
+ *
+ * @param endpoint - 解析拼接后的完整目标 URL
+ * @throws {Error} 当地址无法解析或协议不是 `https:` 时抛出错误
+ */
+function assertHttpsAiEndpoint(endpoint: string): void {
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(endpoint);
+  } catch {
+    throw new Error(AI_URL_PROTOCOL_ERROR);
+  }
+
+  if (parsedUrl.protocol !== HTTPS_PROTOCOL) {
+    throw new Error(AI_URL_PROTOCOL_ERROR);
+  }
+}
+
 async function chatCompletion(
   config: SafetyScanAIConfig,
   messages: AIChatMessage[],
@@ -78,33 +103,48 @@ async function chatCompletion(
   const endpoint = buildChatEndpointFromBase(
     resolveProtocolBase(config.apiUrl, protocol),
   );
+  assertHttpsAiEndpoint(endpoint);
+
   const headers = buildHeadersForProtocol(protocol, config.apiKey, {
     accept: 'application/json',
   });
   const isGemini = protocol === 'gemini';
   const isAnthropic = protocol === 'anthropic';
-  const model = isGemini ? config.model.replace(/^models\//, '') : config.model;
+  let model = config.model;
+  if (isGemini) {
+    model = config.model.replace(/^models\//, '');
+  }
 
-  const body: Record<string, unknown> = isAnthropic
-    ? {
-        model,
-        max_tokens: 4096,
-        messages: messages
-          .filter((message) => message.role !== 'system')
-          .map((message) => ({
-            role: message.role === 'assistant' ? 'assistant' : 'user',
+  let body: Record<string, unknown>;
+  if (isAnthropic) {
+    body = {
+      model,
+      max_tokens: 4096,
+      messages: messages
+        .filter((message) => message.role !== 'system')
+        .map((message) => {
+          let role: 'assistant' | 'user' = 'user';
+          if (message.role === 'assistant') {
+            role = 'assistant';
+          }
+
+          return {
+            role,
             content: message.content,
-          })),
-        stream: false,
-      }
-    : {
-        model,
-        messages,
-        temperature: 0.2,
-        max_tokens: 4096,
-        stream: false,
-        response_format: { type: 'json_object' },
-      };
+          };
+        }),
+      stream: false,
+    };
+  } else {
+    body = {
+      model,
+      messages,
+      temperature: 0.2,
+      max_tokens: 4096,
+      stream: false,
+      response_format: { type: 'json_object' },
+    };
+  }
 
   if (isAnthropic) {
     const systemMessage = messages.find((message) => message.role === 'system');
@@ -113,56 +153,63 @@ async function chatCompletion(
     }
   }
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), AI_REQUEST_TIMEOUT_MS);
+  // 统一经由 requestRemoteBuffered 出网，强制执行 HTTPS 协议白名单、DNS 固定解析与内网/元数据 IP 及重定向防护。
+  const response = await requestRemoteBuffered({
+    url: endpoint,
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body),
+    timeoutMs: AI_REQUEST_TIMEOUT_MS,
+    maxBytes: MAX_AI_RESPONSE_BYTES,
+    allowedProtocols: [HTTPS_PROTOCOL],
+  });
 
-  try {
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(body),
-      signal: controller.signal,
-    });
-
-    if (!response.ok) {
-      const errorText = await response.text().catch(() => '');
-      let errorMessage = `AI API request failed (${response.status})`;
-      try {
-        const errorJson = JSON.parse(errorText) as Record<string, unknown>;
-        const inner = errorJson.error as Record<string, unknown> | undefined;
-        errorMessage =
-          (inner?.message as string) ??
-          (errorJson.message as string) ??
-          errorMessage;
-      } catch {
-        // keep default error message
+  const responseText = response.body.toString('utf-8');
+  if (
+    response.status < HTTP_STATUS_OK_MIN ||
+    response.status > HTTP_STATUS_OK_MAX
+  ) {
+    let errorMessage = `AI API request failed (${response.status})`;
+    try {
+      const errorJson = JSON.parse(responseText) as Record<string, unknown>;
+      const inner = errorJson.error as Record<string, unknown> | undefined;
+      if (typeof inner?.message === 'string' && inner.message.length > 0) {
+        errorMessage = inner.message;
+      } else if (
+        typeof errorJson.message === 'string' &&
+        errorJson.message.length > 0
+      ) {
+        errorMessage = errorJson.message;
       }
-      throw new Error(errorMessage);
+    } catch {
+      // keep default error message
     }
-
-    const json = (await response.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
-      content?: Array<{ type?: string; text?: string }>;
-    };
-
-    const content = isAnthropic
-      ? (json.content ?? [])
-          .filter(
-            (item): item is { type?: string; text: string } =>
-              item?.type === 'text' && typeof item.text === 'string',
-          )
-          .map((item) => item.text)
-          .join('')
-      : json.choices?.[0]?.message?.content;
-
-    if (typeof content !== 'string') {
-      throw new Error('AI API returned an unexpected response format');
-    }
-
-    return content;
-  } finally {
-    clearTimeout(timeout);
+    throw new Error(errorMessage);
   }
+
+  const json = JSON.parse(responseText) as {
+    choices?: Array<{ message?: { content?: string } }>;
+    content?: Array<{ type?: string; text?: string }>;
+  };
+
+  let content: string | undefined;
+  if (isAnthropic) {
+    content = (json.content ?? [])
+      .filter(
+        (item): item is { type?: string; text: string } =>
+          item?.type === 'text' && typeof item.text === 'string',
+      )
+      .map((item) => item.text)
+      .join('');
+  } else {
+    content = json.choices?.[0]?.message?.content;
+  }
+
+  if (typeof content !== 'string') {
+    throw new Error('AI API returned an unexpected response format');
+  }
+
+  return content;
 }
 
 function buildSummary(

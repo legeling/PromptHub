@@ -126,8 +126,8 @@ const UPSERT_SKILL_SQL = `INSERT INTO skills (
   @version_tracking_enabled, @safety_level, @safety_score, @safety_report, @safety_scanned_at,
   @created_at, @updated_at
 ) ON CONFLICT(id) DO UPDATE SET
-  owner_user_id = excluded.owner_user_id,
-  visibility = excluded.visibility,
+  owner_user_id = COALESCE(skills.owner_user_id, excluded.owner_user_id),
+  visibility = skills.visibility,
   name = excluded.name,
   description = excluded.description,
   content = excluded.content,

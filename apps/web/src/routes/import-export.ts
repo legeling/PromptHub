@@ -3,7 +3,7 @@ import { hasEncodedSkillSnapshots, skillSnapshotEnvelopeKind } from '@prompthub/
 import type { Context } from 'hono';
 import { z } from 'zod';
 import { getAuthUser } from '../middleware/auth.js';
-import { BackupService } from '../services/backup.service.js';
+import { BackupPermissionError, BackupService } from '../services/backup.service.js';
 import { validateRuleWorkspaceSnapshotPaths } from '../services/rule-workspace.js';
 import { getMediaBase64Map, validatePulledSyncMedia, writePulledSyncMedia } from '../services/sync-media.js';
 import {
@@ -205,6 +205,10 @@ importExport.post('/import', async (c) => {
 });
 
 function toRouteErrorResponse(c: Context, routeError: unknown): Response {
+  if (routeError instanceof BackupPermissionError) {
+    return error(c, 403, ErrorCode.FORBIDDEN, routeError.message);
+  }
+
   if (routeError instanceof Error) {
     if (routeError.message.startsWith('Sync snapshot is invalid:')) {
       return error(c, 422, ErrorCode.VALIDATION_ERROR, routeError.message);

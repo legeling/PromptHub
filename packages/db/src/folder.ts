@@ -120,15 +120,16 @@ export function migrateFolderHideInAll(database: Database.Database): void {
 }
 
 // Stable-ID import updates must not cascade-delete dependent records.
-// 冲突更新时若 `@hide_in_all` 为 NULL（旧客户端省略该字段），保留既有 `folders.hide_in_all`；
+// 冲突更新时保留既有记录的 owner_user_id（仅在原值为 NULL 时回填）与 visibility；
+// 若 `@hide_in_all` 为 NULL（旧客户端省略该字段），保留既有 `folders.hide_in_all`；
 // 仅在显式传入 0/1 时覆盖，新建记录缺省落为 0。
 const UPSERT_FOLDER_SQL = `INSERT INTO folders (
   id, owner_user_id, visibility, name, icon, parent_id, sort_order, is_private, hide_in_all, created_at, updated_at
 ) VALUES (
   @id, @owner_user_id, @visibility, @name, @icon, @parent_id, @sort_order, @is_private, COALESCE(@hide_in_all, 0), @created_at, @updated_at
 ) ON CONFLICT(id) DO UPDATE SET
-  owner_user_id = excluded.owner_user_id,
-  visibility = excluded.visibility,
+  owner_user_id = COALESCE(folders.owner_user_id, excluded.owner_user_id),
+  visibility = folders.visibility,
   name = excluded.name,
   icon = excluded.icon,
   parent_id = excluded.parent_id,

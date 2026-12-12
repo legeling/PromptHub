@@ -76,6 +76,30 @@ const MAX_SKILL_SAFETY_SCAN_CONTENT_LENGTH = 200000;
 const MAX_SKILL_SAFETY_SCAN_PATH_LENGTH = 1000;
 const MAX_SKILL_SAFETY_SCAN_AUDITS = 50;
 const MAX_SKILL_SAFETY_SCAN_AI_CONFIG_LENGTH = 1000;
+const HTTPS_PROTOCOL = "https:";
+const REMOTE_POLICY_ERROR_MESSAGES = new Set([
+  "AI API URL must use HTTPS",
+  "Access to local network addresses is not allowed",
+  "Access to internal network addresses is not allowed",
+  "Refusing to redirect request body across origins",
+  "Too many redirects",
+]);
+const UNSUPPORTED_PROTOCOL_PREFIX = "Unsupported protocol:";
+
+/**
+ * 校验远端 URL 使用 HTTPS 协议，防止经由明文或非 HTTP 协议发起出网请求。
+ *
+ * @param value - 待校验的 URL 字符串
+ * @returns 协议为 `https:` 时返回 `true`，否则返回 `false`
+ * @throws {never} 非法 URL 会被捕获并安全返回 `false`
+ */
+function isHttpsUrl(value: string): boolean {
+  try {
+    return new URL(value).protocol === HTTPS_PROTOCOL;
+  } catch {
+    return false;
+  }
+}
 
 const safetyFindingSchema = z.object({
   code: z.string().trim().min(1).max(MAX_SKILL_SAFETY_FIELD_LENGTH),
@@ -130,7 +154,12 @@ const safetyScanInputSchema = z.object({
       provider: z.string().trim().min(1).max(MAX_SKILL_SAFETY_FIELD_LENGTH),
       apiProtocol: z.enum(["openai", "gemini", "anthropic"]),
       apiKey: z.string().min(1).max(MAX_SKILL_SAFETY_SCAN_AI_CONFIG_LENGTH),
-      apiUrl: z.string().url().max(MAX_SKILL_SAFETY_SCAN_AI_CONFIG_LENGTH),
+      apiUrl: z
+        .string()
+        .trim()
+        .url()
+        .max(MAX_SKILL_SAFETY_SCAN_AI_CONFIG_LENGTH)
+        .refine(isHttpsUrl, "AI API URL must use HTTPS"),
       model: z.string().trim().min(1).max(MAX_SKILL_SAFETY_FIELD_LENGTH),
     })
     .optional(),
@@ -509,6 +538,12 @@ function toSkillErrorResponse(c: Context, routeError: unknown): Response {
     }
     if (routeError.message === "SAFETY_SCAN_DISABLED") {
       return error(c, 422, ErrorCode.VALIDATION_ERROR, "SAFETY_SCAN_DISABLED");
+    }
+    if (
+      REMOTE_POLICY_ERROR_MESSAGES.has(routeError.message) ||
+      routeError.message.startsWith(UNSUPPORTED_PROTOCOL_PREFIX)
+    ) {
+      return error(c, 422, ErrorCode.VALIDATION_ERROR, routeError.message);
     }
   }
 

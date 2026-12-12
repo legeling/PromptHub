@@ -133,10 +133,10 @@ export class AgentServicesService {
     if (domain === "plugins") return this.plugins(actor.userId, agent.id);
     if (domain === "rules") return this.rules(actor.userId, agent.id);
     if (domain === "definitions") return this.definitions(actor, agent);
-    if (domain === "provider") return this.providers(agent.id);
+    if (domain === "provider") return this.providers(actor, agent.id);
     if (domain === "appearance") return this.appearance(actor, agent);
     if (domain === "configFiles") return this.configFiles(actor, agent);
-    if (domain === "sessions") return this.sessions(agent);
+    if (domain === "sessions") return this.sessions(actor, agent);
     if (domain === "maintenance") return this.maintenance(agent);
     return pendingResult(agent.id, domain);
   }
@@ -195,7 +195,14 @@ export class AgentServicesService {
     });
   }
 
-  private providers(agentId: string): AgentServiceResult {
+  private providers(
+    actor: AgentServiceActor,
+    agentId: string,
+  ): AgentServiceResult {
+    if (actor.role !== "admin") {
+      return pendingResult(agentId, "provider");
+    }
+
     const items = this.dependencies
       .listProviderProfiles(agentId)
       .map((profile) =>
@@ -248,7 +255,14 @@ export class AgentServicesService {
     });
   }
 
-  private sessions(agent: AgentInventoryItem): AgentServiceResult {
+  private sessions(
+    actor: AgentServiceActor,
+    agent: AgentInventoryItem,
+  ): AgentServiceResult {
+    if (actor.role !== "admin") {
+      return pendingResult(agent.id, "sessions");
+    }
+
     const items = this.dependencies.listSessions(agent);
     return boundedResult(agent.id, "sessions", items, {
       browse: "available",

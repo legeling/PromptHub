@@ -155,14 +155,13 @@ function registerServiceRoutes(
 ): void {
   agents.get("/:agentId/services", async (c) => {
     try {
+      const agent = await requireAdminAgent(c, dependenciesInput);
+      if (agent instanceof Response) {
+        return agent;
+      }
+
       const dependencies = getRouteDependencies(dependenciesInput);
       const actor = getAuthUser(c);
-      const agent = await resolveAgent(
-        dependencies,
-        actor,
-        c.req.param("agentId"),
-      );
-      if (!agent) return error(c, 404, ErrorCode.NOT_FOUND, "Agent not found");
       return success(
         c,
         await dependencies.servicesService.getManifest(actor, agent),
@@ -173,18 +172,26 @@ function registerServiceRoutes(
   });
   agents.get("/:agentId/services/:domain", async (c) => {
     try {
+      const actor = requireAdmin(c);
+      if (actor instanceof Response) {
+        return actor;
+      }
+
       const domain = c.req.param("domain");
       if (!isServiceDomain(domain)) {
         return error(c, 404, ErrorCode.NOT_FOUND, "Agent service not found");
       }
+
       const dependencies = getRouteDependencies(dependenciesInput);
-      const actor = getAuthUser(c);
       const agent = await resolveAgent(
         dependencies,
         actor,
         c.req.param("agentId"),
       );
-      if (!agent) return error(c, 404, ErrorCode.NOT_FOUND, "Agent not found");
+      if (!agent) {
+        return error(c, 404, ErrorCode.NOT_FOUND, "Agent not found");
+      }
+
       return success(
         c,
         await dependencies.servicesService.get(actor, agent, domain),
@@ -296,6 +303,11 @@ function registerConfigReadRoutes(
   });
   agents.post("/:agentId/config-files/read", async (c) => {
     try {
+      const admin = requireAdmin(c);
+      if (admin instanceof Response) {
+        return admin;
+      }
+
       const body = await parseObjectBody(c);
       if (!isReadBody(body)) {
         return error(
@@ -306,7 +318,9 @@ function registerConfigReadRoutes(
         );
       }
       const context = await resolveAdminConfigContext(c, dependenciesInput);
-      if (context instanceof Response) return context;
+      if (context instanceof Response) {
+        return context;
+      }
       return success(
         c,
         await getConfigFilesService(dependenciesInput).read(
@@ -326,6 +340,11 @@ function registerConfigWriteRoute(
 ): void {
   agents.put("/:agentId/config-files", async (c) => {
     try {
+      const admin = requireAdmin(c);
+      if (admin instanceof Response) {
+        return admin;
+      }
+
       const body = await parseObjectBody(c);
       if (!isWriteBody(body)) {
         return error(
@@ -336,7 +355,9 @@ function registerConfigWriteRoute(
         );
       }
       const context = await resolveAdminConfigContext(c, dependenciesInput);
-      if (context instanceof Response) return context;
+      if (context instanceof Response) {
+        return context;
+      }
       return success(
         c,
         await getConfigFilesService(dependenciesInput).write(
@@ -490,6 +511,11 @@ function registerProviderMutationRoutes(
   dependenciesInput?: AgentInventoryRouteDependencies,
 ): void {
   agents.put("/:agentId/provider-profiles/:profileId", async (c) => {
+    const admin = requireAdmin(c);
+    if (admin instanceof Response) {
+      return admin;
+    }
+
     const body = await parseObjectBody(c);
     if (!body || body.id !== c.req.param("profileId")) {
       return invalidProviderRequest(c);
@@ -499,6 +525,11 @@ function registerProviderMutationRoutes(
     );
   });
   agents.post("/:agentId/provider-profiles/:profileId/archive", async (c) => {
+    const admin = requireAdmin(c);
+    if (admin instanceof Response) {
+      return admin;
+    }
+
     const body = await parseObjectBody(c);
     if (!body || typeof body.expectedUpdatedAt !== "number") {
       return invalidProviderRequest(c);
@@ -511,6 +542,11 @@ function registerProviderMutationRoutes(
     );
   });
   agents.post("/:agentId/provider-profiles/:profileId/duplicate", async (c) => {
+    const admin = requireAdmin(c);
+    if (admin instanceof Response) {
+      return admin;
+    }
+
     const body = await parseObjectBody(c);
     if (!body || typeof body.name !== "string") {
       return invalidProviderRequest(c);

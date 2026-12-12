@@ -660,4 +660,166 @@ describe("Web Agent routes", () => {
     expect(sessionsService.list).toHaveBeenCalledWith("codex", 25, 5, "deploy");
     expect(sessionsService.read).toHaveBeenCalledWith("codex", "session-1");
   });
+
+  it("blocks non-admin access to Agent services manifest, domains, and admin routes while allowing admin access", async () => {
+    const dataRoot = fs.mkdtempSync(
+      path.join(os.tmpdir(), "prompthub-web-agent-services-guard-"),
+    );
+
+    try {
+      const app = await createTestApp(dataRoot);
+      const admin = await register(app, "svc-admin");
+      const regularUser = await register(app, "svc-user");
+      expect(admin.user.role).toBe("admin");
+      expect(regularUser.user.role).toBe("user");
+
+      // 在真实 SQLite 中写入管理员宿主机索引会话与 Provider 配置，验证普通用户无法经由任何服务域读取。
+      const { getServerDatabase } = await import("../database");
+      const { AgentProviderProfileDB, AgentSessionIndexDB } = await import(
+        "@prompthub/db"
+      );
+      const database = getServerDatabase();
+      const sessionDb = new AgentSessionIndexDB(database);
+      const providerDb = new AgentProviderProfileDB(database);
+
+      const source = sessionDb.registerSource({
+        platformId: "codex",
+        rootPath: path.join(dataRoot, "codex-sessions"),
+        adapterId: "codex-sessions",
+        adapterVersion: "1",
+        enabled: true,
+      });
+      sessionDb.commitScan({
+        sourceId: source.id,
+        adapterVersion: "1",
+        mode: "full",
+        status: "ok",
+        scannedAt: Date.now(),
+        records: [
+          {
+            externalId: "admin-secret-session-1",
+            title: "Admin Private Incident Triage",
+            redactedPreview: "Internal host session preview",
+            messageCount: 3,
+            sourcePath: path.join(dataRoot, "codex-sessions", "session-1.jsonl"),
+            sourceMtimeMs: Date.now(),
+            sourceSizeBytes: 128,
+            sourceStatus: "present",
+          },
+        ],
+      });
+      providerDb.createProfile({
+        platformId: "codex",
+        name: "Admin Production Gateway",
+        providerKind: "openai",
+        protocol: "openai",
+        endpoint: "https://gateway.example.test/v1",
+        config: {},
+        source: "manual",
+      });
+
+      const userManifest = await app.request("/api/agents/codex/services", {
+        headers: headers(regularUser.accessToken),
+      });
+      expect(userManifest.status).toBe(403);
+      await expect(userManifest.json()).resolves.toEqual({
+        error: {
+          code: "FORBIDDEN",
+          message: "Admin access required",
+        },
+      });
+
+      for (const domain of [...AGENT_SERVICE_DOMAINS, "unknown-domain"]) {
+        const domainResponse = await app.request(
+          `/api/agents/codex/services/${domain}`,
+          {
+            headers: headers(regularUser.accessToken),
+          },
+        );
+        expect(domainResponse.status).toBe(403);
+        const text = await domainResponse.text();
+        expect(text).not.toContain("Admin Private Incident Triage");
+        expect(text).not.toContain("Internal host session preview");
+        expect(text).not.toContain("Admin Production Gateway");
+      }
+
+      const malformedNonAdminChecks = [
+        app.request("/api/agents/codex/config-files/read", {
+          method: "POST",
+          headers: headers(regularUser.accessToken),
+          body: JSON.stringify({ relativePath: 123 }),
+        }),
+        app.request("/api/agents/codex/config-files", {
+          method: "PUT",
+          headers: headers(regularUser.accessToken),
+          body: JSON.stringify({ relativePath: 123 }),
+        }),
+        app.request("/api/agents/codex/provider-profiles/p-1", {
+          method: "PUT",
+          headers: headers(regularUser.accessToken),
+          body: JSON.stringify({ id: "mismatch" }),
+        }),
+        app.request("/api/agents/codex/provider-profiles/p-1/archive", {
+          method: "POST",
+          headers: headers(regularUser.accessToken),
+          body: JSON.stringify({}),
+        }),
+        app.request("/api/agents/codex/provider-profiles/p-1/duplicate", {
+          method: "POST",
+          headers: headers(regularUser.accessToken),
+          body: JSON.stringify({}),
+        }),
+      ];
+      for (const response of await Promise.all(malformedNonAdminChecks)) {
+        expect(response.status).toBe(403);
+      }
+
+      const adminManifest = await app.request("/api/agents/codex/services", {
+        headers: headers(admin.accessToken),
+      });
+      expect(adminManifest.status).toBe(200);
+
+      const adminSessions = await app.request(
+        "/api/agents/codex/services/sessions",
+        {
+          headers: headers(admin.accessToken),
+        },
+      );
+      expect(adminSessions.status).toBe(200);
+      await expect(adminSessions.json()).resolves.toMatchObject({
+        data: {
+          agentId: "codex",
+          domain: "sessions",
+          items: [
+            expect.objectContaining({
+              label: "Admin Private Incident Triage",
+              description: "Internal host session preview",
+            }),
+          ],
+        },
+      });
+
+      const adminProviders = await app.request(
+        "/api/agents/codex/services/provider",
+        {
+          headers: headers(admin.accessToken),
+        },
+      );
+      expect(adminProviders.status).toBe(200);
+      await expect(adminProviders.json()).resolves.toMatchObject({
+        data: {
+          agentId: "codex",
+          domain: "provider",
+          items: [
+            expect.objectContaining({
+              label: "Admin Production Gateway",
+              description: "openai",
+            }),
+          ],
+        },
+      });
+    } finally {
+      fs.rmSync(dataRoot, { recursive: true, force: true });
+    }
+  }, 20_000);
 });

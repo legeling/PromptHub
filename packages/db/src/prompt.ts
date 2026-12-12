@@ -134,6 +134,7 @@ const INSERT_PROMPT_VERSION_SQL = `INSERT INTO prompt_versions (
 )`;
 
 // Stable-ID import updates must not cascade-delete dependent records.
+// 冲突更新时保留既有记录的 owner_user_id（仅在原值为 NULL 时回填）与 visibility，防止直接导入越权改写归属。
 const UPSERT_PROMPT_SQL = `INSERT INTO prompts (
   id, owner_user_id, visibility, title, description, prompt_type, system_prompt, system_prompt_en, user_prompt,
   user_prompt_en, variables, tags, folder_id, parent_id, sort_order, images, videos, is_favorite, is_pinned,
@@ -143,8 +144,8 @@ const UPSERT_PROMPT_SQL = `INSERT INTO prompts (
   @user_prompt_en, @variables, @tags, @folder_id, @parent_id, @sort_order, @images, @videos, @is_favorite, @is_pinned,
   @current_version, @usage_count, @source, @notes, @last_ai_response, @created_at, @updated_at
 ) ON CONFLICT(id) DO UPDATE SET
-  owner_user_id = excluded.owner_user_id,
-  visibility = excluded.visibility,
+  owner_user_id = COALESCE(prompts.owner_user_id, excluded.owner_user_id),
+  visibility = prompts.visibility,
   title = excluded.title,
   description = excluded.description,
   prompt_type = excluded.prompt_type,

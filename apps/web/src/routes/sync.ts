@@ -4,7 +4,7 @@ import { assertSkillSnapshotCapability, SKILL_SNAPSHOT_CAPABILITY_HEADER, SKILL_
 import { z } from 'zod';
 import type { Settings, SyncProviderKind, SyncSettings, SyncSnapshot } from '@prompthub/shared';
 import { getAuthUser } from '../middleware/auth.js';
-import { BackupService } from '../services/backup.service.js';
+import { BackupPermissionError, BackupService } from '../services/backup.service.js';
 import { validateRuleWorkspaceSnapshotPaths } from '../services/rule-workspace.js';
 import { validateSkillWorkspaceSnapshotPaths } from '../services/skill-workspace.js';
 import { SettingsService } from '../services/settings.service.js';
@@ -127,11 +127,20 @@ function parseRemoteSyncSnapshot(body: string): SyncSnapshot {
 }
 
 function toSyncValidationError(c: Parameters<typeof success>[0], routeError: unknown, fallbackMessage: string): Response {
+  if (routeError instanceof BackupPermissionError) {
+    return error(c, 403, ErrorCode.FORBIDDEN, routeError.message);
+  }
+
+  let message = fallbackMessage;
+  if (routeError instanceof Error) {
+    message = routeError.message;
+  }
+
   return error(
     c,
     422,
     ErrorCode.VALIDATION_ERROR,
-    routeError instanceof Error ? routeError.message : fallbackMessage,
+    message,
   );
 }
 

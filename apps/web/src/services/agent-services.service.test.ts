@@ -154,4 +154,29 @@ describe("AgentServicesService", () => {
     expect(result.items).toHaveLength(200);
     expect(result.truncated).toBe(true);
   });
+
+  it("withholds host-indexed sessions and server provider profiles from non-admin actors", async () => {
+    const service = createService();
+    const regularActor = { userId: "user-2", role: "user" as const };
+
+    await expect(
+      service.get(regularActor, agent, "provider"),
+    ).resolves.toMatchObject({
+      agentId: "qwen",
+      domain: "provider",
+      status: "partial",
+      items: [],
+      total: 0,
+    });
+
+    await expect(
+      service.get(regularActor, agent, "sessions"),
+    ).resolves.toMatchObject({
+      agentId: "qwen",
+      domain: "sessions",
+      status: "partial",
+      items: [],
+      total: 0,
+    });
+  });
 });

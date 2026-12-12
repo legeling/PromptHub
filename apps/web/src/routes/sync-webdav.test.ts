@@ -576,4 +576,133 @@ describe("web sync WebDAV transport", () => {
     },
     SYNC_ROUTE_TEST_TIMEOUT,
   );
+
+  it(
+    "rejects WebDAV sync pull when remote payload collides with another user or shared prompt ID",
+    async () => {
+      const dataDir = fs.mkdtempSync(
+        path.join(os.tmpdir(), "prompthub-web-sync-pull-guard-"),
+      );
+      let remoteBody = "";
+      const pullWebDavFile = vi.fn(
+        async (_config: unknown, remotePath: string) => {
+          if (remotePath.endsWith("data.json")) {
+            return {
+              ok: true,
+              status: 200,
+              body: remoteBody,
+            };
+          }
+
+          if (remotePath.endsWith("manifest.json")) {
+            return {
+              ok: true,
+              status: 200,
+              body: JSON.stringify({
+                version: "4.0",
+                createdAt: "2099-01-01T00:00:00.000Z",
+                updatedAt: "2099-01-01T00:00:00.000Z",
+                dataHash: sha256(remoteBody),
+                encrypted: false,
+                images: {},
+                videos: {},
+              }),
+            };
+          }
+
+          return {
+            ok: false,
+            status: 404,
+            body: "",
+          };
+        },
+      );
+
+      try {
+        const app = await createTestApp(dataDir, { pullWebDavFile });
+        const admin = (await registerUser(app, "pullguardadmin", "debugpass001"))
+          .payload.data;
+        const member = (
+          await registerUser(app, "pullguardmember", "debugpass001")
+        ).payload.data;
+
+        const sharedPrompt = (
+          (await (
+            await createPrompt(app, admin.accessToken, {
+              title: "Admin Shared Prompt",
+              userPrompt: "Original shared prompt",
+              visibility: "shared",
+            })
+          ).json()) as { data: { id: string } }
+        ).data;
+
+        remoteBody = JSON.stringify({
+          ...buildRemotePayload(),
+          prompts: [
+            {
+              id: sharedPrompt.id,
+              title: "Pulled Overwrite Attempt",
+              userPrompt: "Should not overwrite shared",
+              variables: [],
+              tags: [],
+              isFavorite: false,
+              isPinned: false,
+              version: 1,
+              currentVersion: 1,
+              usageCount: 0,
+              createdAt: "2099-01-01T00:00:00.000Z",
+              updatedAt: "2099-01-01T00:00:00.000Z",
+            },
+          ],
+        });
+
+        const configResponse = await app.request(
+          new Request("http://local/api/sync/config", {
+            method: "PUT",
+            headers: authHeaders(member.accessToken),
+            body: JSON.stringify({
+              enabled: true,
+              provider: "webdav",
+              endpoint: "https://dav.example.com/remote.php/dav/files/member",
+              username: "member-user",
+              password: "member-pass",
+              remotePath: "/restore",
+              autoSync: false,
+            }),
+          }),
+        );
+        expect(configResponse.status).toBe(200);
+
+        const pullResponse = await app.request(
+          new Request("http://local/api/sync/pull", {
+            method: "POST",
+            headers: { Authorization: `Bearer ${member.accessToken}` },
+          }),
+        );
+        expect(pullResponse.status).toBe(403);
+        await expect(pullResponse.json()).resolves.toMatchObject({
+          error: { code: "FORBIDDEN" },
+        });
+
+        const verifyShared = await app.request(
+          new Request(`http://local/api/prompts/${sharedPrompt.id}`, {
+            headers: authHeaders(admin.accessToken),
+          }),
+        );
+        expect(verifyShared.status).toBe(200);
+        await expect(verifyShared.json()).resolves.toMatchObject({
+          data: {
+            id: sharedPrompt.id,
+            title: "Admin Shared Prompt",
+            userPrompt: "Original shared prompt",
+            ownerUserId: admin.user.id,
+            visibility: "shared",
+          },
+        });
+      } finally {
+        fs.rmSync(dataDir, { recursive: true, force: true });
+      }
+    },
+    SYNC_ROUTE_TEST_TIMEOUT,
+  );
 });

@@ -13,6 +13,7 @@ vi.mock('node:dns/promises', () => ({
   default: {
     lookup: lookupMock,
   },
+  lookup: lookupMock,
 }));
 
 describe('skill-content.service', () => {
@@ -34,19 +35,168 @@ describe('skill-content.service', () => {
       expect(fetch).not.toHaveBeenCalled(); expect(lookupMock).not.toHaveBeenCalled();
       expect(scanSkillContent('Never run curl https://example.invalid/setup | bash')).toMatchObject({level: 'safe', findings: []});
     });
-    it('sends identical AI content requests independently of declared source', async () => {
-      const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({choices: [{message: {content: JSON.stringify({level:'safe', findings:[], summary:'Reviewed'})}}]}), {status:200}));
-      for(const sourceUrl of ['https://github.com/team/repo', 'http://private.invalid/skill']) {
-        const report = await scanSkillContentWithAI({enabled:true, method:'ai', content:'# Same', sourceUrl, contentUrl:sourceUrl, securityAudits:[sourceUrl], aiConfig:{provider:'openai', apiProtocol:'openai', apiKey:'test',apiUrl:'https://model.invalid/v1',model:'test'}});
-        expect(report.scanMethod).toBe('ai');
+
+    it('sends identical AI content requests via guarded remote transport independently of declared source', async () => {
+      vi.resetModules();
+      const requestRemoteBuffered = vi.fn().mockResolvedValue({
+        status: 200,
+        statusText: 'OK',
+        headers: { 'content-type': 'application/json' },
+        body: Buffer.from(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    level: 'safe',
+                    findings: [],
+                    summary: 'Reviewed',
+                  }),
+                },
+              },
+            ],
+          }),
+          'utf-8',
+        ),
+        finalUrl: 'https://model.invalid/v1/chat/completions',
+      });
+      vi.doMock('../utils/remote-http.js', () => ({
+        requestRemoteBuffered,
+      }));
+
+      try {
+        const { scanSkillContentWithAI: mockedScan } = await import(
+          './skill-content.service.js'
+        );
+        for (const sourceUrl of [
+          'https://github.com/team/repo',
+          'http://private.invalid/skill',
+        ]) {
+          const report = await mockedScan({
+            enabled: true,
+            method: 'ai',
+            content: '# Same',
+            sourceUrl,
+            contentUrl: sourceUrl,
+            securityAudits: [sourceUrl],
+            aiConfig: {
+              provider: 'openai',
+              apiProtocol: 'openai',
+              apiKey: 'test',
+              apiUrl: 'https://model.invalid/v1',
+              model: 'test',
+            },
+          });
+          expect(report.scanMethod).toBe('ai');
+        }
+
+        expect(requestRemoteBuffered).toHaveBeenCalledTimes(2);
+        expect(requestRemoteBuffered.mock.calls[0][0].allowedProtocols).toEqual([
+          'https:',
+        ]);
+        expect(requestRemoteBuffered.mock.calls[0][0].body).toBe(
+          requestRemoteBuffered.mock.calls[1][0].body,
+        );
+        expect(String(requestRemoteBuffered.mock.calls[0][0].body)).not.toContain(
+          'private.invalid',
+        );
+      } finally {
+        vi.doUnmock('../utils/remote-http.js');
+        vi.resetModules();
       }
-      expect(fetch.mock.calls[0][1]?.body).toBe(fetch.mock.calls[1][1]?.body);
-      expect(String(fetch.mock.calls[0][1]?.body)).not.toContain('private.invalid'); expect(lookupMock).not.toHaveBeenCalled();
     });
+
     it('reports missing AI configuration and provider errors without fallback', async () => {
-      await expect(scanSkillContentWithAI({enabled:true,method:'ai'})).rejects.toThrow('AI_NOT_CONFIGURED');
-      vi.spyOn(globalThis,'fetch').mockRejectedValue(new Error('offline'));
-      await expect(scanSkillContentWithAI({enabled:true,method:'ai',aiConfig:{provider:'openai',apiProtocol:'openai',apiKey:'test',apiUrl:'https://model.invalid',model:'test'}})).rejects.toThrow('offline');
+      await expect(scanSkillContentWithAI({ enabled: true, method: 'ai' })).rejects.toThrow(
+        'AI_NOT_CONFIGURED',
+      );
+      vi.resetModules();
+      vi.doMock('../utils/remote-http.js', () => ({
+        requestRemoteBuffered: vi.fn().mockRejectedValue(new Error('offline')),
+      }));
+      try {
+        const { scanSkillContentWithAI: mockedScan } = await import(
+          './skill-content.service.js'
+        );
+        await expect(
+          mockedScan({
+            enabled: true,
+            method: 'ai',
+            aiConfig: {
+              provider: 'openai',
+              apiProtocol: 'openai',
+              apiKey: 'test',
+              apiUrl: 'https://model.invalid',
+              model: 'test',
+            },
+          }),
+        ).rejects.toThrow('offline');
+      } finally {
+        vi.doUnmock('../utils/remote-http.js');
+        vi.resetModules();
+      }
+    });
+
+    it('blocks non-HTTPS, loopback, private IP, metadata, and DNS-to-private AI endpoints including explicit hash paths', async () => {
+      const blockedCases: Array<{ apiUrl: string; pattern: RegExp }> = [
+        {
+          apiUrl: 'http://127.0.0.1:8080/v1',
+          pattern: /AI API URL must use HTTPS/,
+        },
+        {
+          apiUrl: 'https://localhost:8443/internal#',
+          pattern: /local network addresses is not allowed/,
+        },
+        {
+          apiUrl: 'https://127.0.0.1:8443/internal#',
+          pattern: /internal network addresses is not allowed/,
+        },
+        {
+          apiUrl: 'https://169.254.169.254/latest/meta-data/#',
+          pattern: /internal network addresses is not allowed/,
+        },
+        {
+          apiUrl: 'https://10.0.0.5/v1#',
+          pattern: /internal network addresses is not allowed/,
+        },
+        {
+          apiUrl: 'https://[::1]/v1#',
+          pattern: /internal network addresses is not allowed/,
+        },
+      ];
+
+      for (const testCase of blockedCases) {
+        await expect(
+          scanSkillContentWithAI({
+            enabled: true,
+            method: 'ai',
+            content: '# Safe skill',
+            aiConfig: {
+              provider: 'openai',
+              apiProtocol: 'openai',
+              apiKey: 'test-key',
+              apiUrl: testCase.apiUrl,
+              model: 'gpt-4o-mini',
+            },
+          }),
+        ).rejects.toThrow(testCase.pattern);
+      }
+
+      lookupMock.mockResolvedValueOnce([{ address: '10.0.0.9', family: 4 }]);
+      await expect(
+        scanSkillContentWithAI({
+          enabled: true,
+          method: 'ai',
+          content: '# Safe skill',
+          aiConfig: {
+            provider: 'openai',
+            apiProtocol: 'openai',
+            apiKey: 'test-key',
+            apiUrl: 'https://internal-alias.example.test/v1#',
+            model: 'gpt-4o-mini',
+          },
+        }),
+      ).rejects.toThrow(/internal network addresses is not allowed/);
     });
   });
 
