@@ -9,13 +9,19 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import {
   DEFAULT_STALE_TEMP_AGE_MS,
+  ERR_LEGACY_ARTIFACT_ACTIVE_IN_PROGRESS,
   ERR_LEGACY_ARTIFACT_PATH_INVALID,
   listManagedAgentConfigBackups,
   restoreManagedAgentConfigBackup,
 } from "@prompthub/core";
+import { SKILL_PLATFORMS } from "@prompthub/shared/constants/platforms";
 import {
+  clearDesktopLegacyArtifactPreviewCache,
+  ERR_DESKTOP_LEGACY_PREVIEW_EXPIRED,
+  ERR_DESKTOP_LEGACY_PREVIEW_NOT_FOUND,
   executeDesktopLegacyPromptHubArtifactPlan,
   previewDesktopLegacyPromptHubArtifacts,
+  resolveDesktopAgentScanRoots,
 } from "../../../src/main/services/agent-legacy-artifact-service";
 
 const temporaryRoots: string[] = [];
@@ -27,6 +33,7 @@ async function createTempDir(prefix: string): Promise<string> {
 }
 
 afterEach(async () => {
+  clearDesktopLegacyArtifactPreviewCache();
   await Promise.all(
     temporaryRoots
       .splice(0)
@@ -160,5 +167,105 @@ describe("desktop legacy *.prompthub-* artifact preview & execution service (iss
     expect(await fs.readFile(externalMcpPath, "utf8")).toBe(
       '{"mcpServers":{"demo":{}}}\n',
     );
+  });
+
+  it("executes from immutable main-process previewId cache, enforces TTL, excludes custom agents, and rejects HOME as projectDir", async () => {
+    const sandbox = await createTempDir("desktop-legacy-cache-");
+    const userDataPath = path.join(sandbox, "userData");
+    const fakeHome = path.join(sandbox, "fake-home");
+    const claudeRoot = path.join(fakeHome, ".claude");
+    const customRoot = path.join(fakeHome, ".custom-agent");
+    const now = new Date("2026-12-12T12:00:00.000Z");
+    const staleTime = new Date(
+      now.getTime() - DEFAULT_STALE_TEMP_AGE_MS - 60_000,
+    );
+    const activeTime = new Date(now.getTime() - 20_000);
+
+    // 1) resolveDesktopAgentScanRoots includes only built-in platforms, never SQLite custom agents.
+    const claudePlatform = SKILL_PLATFORMS.find((p) => p.id === "claude")!;
+    const customPlatform = {
+      ...claudePlatform,
+      id: "custom-agent-from-sqlite",
+      name: "Custom Agent",
+    };
+    const resolvedRoots = resolveDesktopAgentScanRoots({
+      platforms: [claudePlatform, customPlatform],
+      rootDirOverrides: {
+        claude: claudeRoot,
+        "custom-agent-from-sqlite": customRoot,
+      },
+      homeDir: fakeHome,
+    });
+    expect(resolvedRoots.map((item) => item.agentId)).toEqual(["claude"]);
+
+    // 2) Reject HOME as projectDir.
+    await expect(
+      previewDesktopLegacyPromptHubArtifacts({
+        agentRoots: [],
+        projectDirs: [fakeHome],
+        homeDir: fakeHome,
+        now,
+      }),
+    ).rejects.toThrow(ERR_LEGACY_ARTIFACT_PATH_INVALID);
+
+    // 3) Preview caches immutable snapshot in main process; mutating caller copy cannot poison previewId execution.
+    const staleFile = path.join(claudeRoot, "old.prompthub-tmp-1-a");
+    const bystanderFile = path.join(claudeRoot, "bystander.prompthub-tmp-2-b");
+    const activeFile = path.join(claudeRoot, "recent.prompthub-tmp-3-c");
+    await writeWithMtime(staleFile, "stale-content", staleTime);
+    await writeWithMtime(bystanderFile, "stale-content", staleTime);
+    await writeWithMtime(activeFile, "active-content", activeTime);
+
+    const preview = await previewDesktopLegacyPromptHubArtifacts({
+      agentRoots: [
+        {
+          agentId: "claude",
+          rootPath: claudeRoot,
+        },
+      ],
+      homeDir: fakeHome,
+      now,
+    });
+    expect(preview.previewId).toBeTruthy();
+
+    const staleEntry = preview.entries.find((e) => e.filePath === staleFile)!;
+    const activeEntry = preview.entries.find((e) => e.filePath === activeFile)!;
+
+    // Mutate the returned preview object aggressively on the caller side.
+    preview.staleTempAgeMs = 0;
+    staleEntry.filePath = bystanderFile;
+    activeEntry.actionable = true;
+
+    const executed = await executeDesktopLegacyPromptHubArtifactPlan({
+      userDataPath,
+      previewId: preview.previewId,
+      selectedItemIds: [staleEntry.entryId, activeEntry.entryId],
+      now,
+    });
+    expect(executed.deletedCount).toBe(1);
+    expect(executed.rejectedCount).toBe(1);
+    expect(
+      executed.results.find((r) => r.entryId === activeEntry.entryId)
+        ?.errorCode,
+    ).toBe(ERR_LEGACY_ARTIFACT_ACTIVE_IN_PROGRESS);
+    await expect(fs.stat(staleFile)).rejects.toThrow();
+    await expect(fs.stat(bystanderFile)).resolves.toBeDefined();
+    await expect(fs.stat(activeFile)).resolves.toBeDefined();
+
+    // 4) Unknown or expired previewId throws explicit error codes.
+    await expect(
+      executeDesktopLegacyPromptHubArtifactPlan({
+        userDataPath,
+        previewId: "missing-preview-id",
+        now,
+      }),
+    ).rejects.toThrow(ERR_DESKTOP_LEGACY_PREVIEW_NOT_FOUND);
+    await expect(
+      executeDesktopLegacyPromptHubArtifactPlan({
+        userDataPath,
+        previewId: preview.previewId,
+        now: new Date(now.getTime() + 11 * 60 * 1000),
+      }),
+    ).rejects.toThrow(ERR_DESKTOP_LEGACY_PREVIEW_EXPIRED);
   });
 });

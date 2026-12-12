@@ -1,8 +1,11 @@
+import { randomUUID } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 
 import {
+  DEFAULT_STALE_TEMP_AGE_MS,
   executeLegacyPromptHubArtifactPlan,
+  getDefaultPlatformRootDir,
   previewLegacyPromptHubArtifacts,
   type AgentConfigEncryption,
   type AgentLegacyScanRootInput,
@@ -11,8 +14,10 @@ import {
 } from "@prompthub/core";
 import {
   getPlatformMcpRelativePath,
+  SKILL_PLATFORMS,
   type SkillPlatform,
 } from "@prompthub/shared/constants/platforms";
+import type { BuiltinAgentOverrideConfig } from "@prompthub/shared/types";
 
 import { SkillInstaller } from "./skill-installer";
 import {
@@ -21,6 +26,34 @@ import {
 } from "./skill-installer-utils";
 
 const AGENT_CONFIG_BACKUPS_DIR_NAME = "agent-config-backups";
+const PREVIEW_SNAPSHOT_TTL_MS = 10 * 60 * 1000;
+const MAX_CACHED_PREVIEW_SNAPSHOTS = 16;
+
+export const ERR_DESKTOP_LEGACY_PREVIEW_NOT_FOUND =
+  "LEGACY_ARTIFACT_PREVIEW_NOT_FOUND";
+export const ERR_DESKTOP_LEGACY_PREVIEW_EXPIRED =
+  "LEGACY_ARTIFACT_PREVIEW_EXPIRED";
+
+const BUILTIN_AGENT_PLATFORM_IDS = new Set(
+  SKILL_PLATFORMS.map((platform) => platform.id),
+);
+
+interface CachedDesktopLegacyPreview {
+  previewId: string;
+  expiresAtMs: number;
+  preview: LegacyPromptHubArtifactPreviewResult;
+  allowedScanRoots: string[];
+  allowedExternalMcpPaths: string[];
+  staleTempAgeMs: number;
+}
+
+const previewSnapshotCache = new Map<string, CachedDesktopLegacyPreview>();
+
+export interface DesktopLegacyArtifactPreviewResult
+  extends LegacyPromptHubArtifactPreviewResult {
+  previewId: string;
+  expiresAt: string;
+}
 
 export interface ResolveDesktopAgentScanRootsOptions {
   platforms?: SkillPlatform[];
@@ -31,6 +64,7 @@ export interface ResolveDesktopAgentScanRootsOptions {
 export interface PreviewDesktopLegacyArtifactsOptions {
   agentRoots?: AgentLegacyScanRootInput[];
   projectDirs?: string[];
+  homeDir?: string;
   staleTempAgeMs?: number;
   maxDepth?: number;
   maxEntries?: number;
@@ -39,8 +73,13 @@ export interface PreviewDesktopLegacyArtifactsOptions {
 
 export interface ExecuteDesktopLegacyArtifactsOptions {
   userDataPath: string;
-  preview: LegacyPromptHubArtifactPreviewResult;
+  /** 主进程内部缓存的不可变预览快照 ID（推荐，彻底阻断渲染层/IPC 篡改预览内容）。 */
+  previewId?: string;
+  /** 兼容直接传入预览快照对象的调用方式（仍受 Core 独立白名单、entryId 绑定与阈值护栏约束）。 */
+  preview?: LegacyPromptHubArtifactPreviewResult;
   selectedEntryIds?: string[];
+  /** `selectedEntryIds` 的等价别名，便于上层 IPC/UI 传参。 */
+  selectedItemIds?: string[];
   allowedScanRoots?: string[];
   allowedExternalMcpPaths?: string[];
   agentRoots?: AgentLegacyScanRootInput[];
@@ -55,6 +94,59 @@ export interface ExecuteDesktopLegacyArtifactsOptions {
 function isFilesystemRoot(candidate: string): boolean {
   const resolved = path.resolve(candidate);
   return path.dirname(resolved) === resolved;
+}
+
+function normalizeComparePath(candidate: string): string {
+  const resolved = path.resolve(candidate);
+  if (process.platform === "win32") {
+    return resolved.toLowerCase();
+  }
+  return resolved;
+}
+
+function isHomeOrAncestorPath(candidatePath: string, homeDir: string): boolean {
+  const candidateKey = normalizeComparePath(candidatePath);
+  const homeKey = normalizeComparePath(homeDir);
+  if (candidateKey === homeKey) {
+    return true;
+  }
+  let prefix = candidateKey;
+  if (!prefix.endsWith(path.sep)) {
+    prefix = `${prefix}${path.sep}`;
+  }
+  return homeKey.startsWith(prefix);
+}
+
+function clonePreviewSnapshot(
+  preview: LegacyPromptHubArtifactPreviewResult,
+): LegacyPromptHubArtifactPreviewResult {
+  return {
+    scannedAt: preview.scannedAt,
+    staleTempAgeMs: preview.staleTempAgeMs,
+    scannedRootCount: preview.scannedRootCount,
+    scannedEntryCount: preview.scannedEntryCount,
+    truncated: preview.truncated,
+    skippedUnsafeCount: preview.skippedUnsafeCount,
+    entries: preview.entries.map((entry) => ({ ...entry })),
+    summary: {
+      totalCount: preview.summary.totalCount,
+      totalBytes: preview.summary.totalBytes,
+      byCategory: {
+        "protected-marker": {
+          ...preview.summary.byCategory["protected-marker"],
+        },
+        "migrate-to-central": {
+          ...preview.summary.byCategory["migrate-to-central"],
+        },
+        "cleanup-stale-temp": {
+          ...preview.summary.byCategory["cleanup-stale-temp"],
+        },
+        "active-in-progress": {
+          ...preview.summary.byCategory["active-in-progress"],
+        },
+      },
+    },
+  };
 }
 
 function collectAllowedScanScope(
@@ -91,29 +183,109 @@ function collectAllowedScanScope(
   };
 }
 
+function prunePreviewCache(nowMs: number): void {
+  for (const [key, snapshot] of previewSnapshotCache.entries()) {
+    if (nowMs > snapshot.expiresAtMs) {
+      previewSnapshotCache.delete(key);
+    }
+  }
+  while (previewSnapshotCache.size >= MAX_CACHED_PREVIEW_SNAPSHOTS) {
+    const oldestKey = previewSnapshotCache.keys().next().value;
+    if (oldestKey === undefined) {
+      break;
+    }
+    previewSnapshotCache.delete(oldestKey);
+  }
+}
+
 /**
- * 按 Desktop 当前启用的内置 Agent 平台及用户覆盖配置解析受控白名单扫描目录。
- * 忽略指向文件系统根目录或用户主目录本身的异常覆盖，防止触发全盘递归。
+ * 清空主进程历史残留预览快照缓存（供测试隔离或生命周期清理使用）。
+ *
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function clearDesktopLegacyArtifactPreviewCache(): void {
+  previewSnapshotCache.clear();
+}
+
+function isDatabaseUninitializedError(error: unknown): boolean {
+  return (
+    error instanceof Error && error.message === "Database not initialized"
+  );
+}
+
+function readOptionalBuiltinAgentOverride(
+  platformId: string,
+): BuiltinAgentOverrideConfig | undefined {
+  try {
+    return getBuiltinAgentOverride(platformId);
+  } catch (error) {
+    if (isDatabaseUninitializedError(error)) {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
+function resolveBuiltinPlatformRootDir(
+  platform: SkillPlatform,
+  rootDirOverrides: Record<string, string> | undefined,
+  homeDir: string,
+): string {
+  const explicitOverride = rootDirOverrides?.[platform.id]?.trim();
+  if (explicitOverride) {
+    return path.resolve(explicitOverride);
+  }
+  try {
+    return path.resolve(getPlatformRootDir(platform, rootDirOverrides));
+  } catch (error) {
+    if (isDatabaseUninitializedError(error)) {
+      return path.resolve(
+        getDefaultPlatformRootDir(
+          platform,
+          process.platform,
+          process.env,
+          homeDir,
+        ),
+      );
+    }
+    throw error;
+  }
+}
+
+/**
+ * 按 Desktop 当前内置 Agent 平台及用户覆盖配置解析受控白名单扫描目录：
+ * - 严格按内置平台 ID 过滤，绝不将 SQLite 中的自定义 Agent 混标为 `builtin-agent`；
+ * - 忽略指向文件系统根目录或用户 `HOME`（及其祖先）的异常覆盖，防止触发全盘递归。
  *
  * @param options - 可选平台列表、根目录覆盖与主目录（供测试隔离注入）
  * @returns 内置 Agent 白名单扫描根目录列表
- * @throws {never} 本函数不主动抛出异常
+ * @throws {Error} 除数据库未初始化外的意外底层存储错误
  */
 export function resolveDesktopAgentScanRoots(
   options: ResolveDesktopAgentScanRootsOptions = {},
 ): AgentLegacyScanRootInput[] {
-  const platforms = options.platforms ?? SkillInstaller.getSupportedPlatforms();
+  const candidatePlatforms =
+    options.platforms ?? SkillInstaller.getSupportedPlatforms();
+  const platforms = candidatePlatforms.filter((platform) =>
+    BUILTIN_AGENT_PLATFORM_IDS.has(platform.id),
+  );
   const homeDir = path.resolve(options.homeDir ?? os.homedir());
   const roots: AgentLegacyScanRootInput[] = [];
 
   for (const platform of platforms) {
-    const rawRoot = getPlatformRootDir(platform, options.rootDirOverrides);
-    const resolvedRoot = path.resolve(rawRoot);
-    if (isFilesystemRoot(resolvedRoot) || resolvedRoot === homeDir) {
+    const resolvedRoot = resolveBuiltinPlatformRootDir(
+      platform,
+      options.rootDirOverrides,
+      homeDir,
+    );
+    if (
+      isFilesystemRoot(resolvedRoot) ||
+      isHomeOrAncestorPath(resolvedRoot, homeDir)
+    ) {
       continue;
     }
 
-    const override = getBuiltinAgentOverride(platform.id);
+    const override = readOptionalBuiltinAgentOverride(platform.id);
     const hasRootOverride = Boolean(
       options.rootDirOverrides?.[platform.id] ?? override?.rootPath,
     );
@@ -156,41 +328,101 @@ export function resolveDesktopAgentScanRoots(
 }
 
 /**
- * 桌面主进程只读预览历史 `*.prompthub-*` 残留文件（默认仅扫描受控内置 Agent 平台目录与显式项目目录）。
+ * 桌面主进程只读预览历史 `*.prompthub-*` 残留文件，并在主进程内部缓存不可变快照返回 `previewId`：
+ * - 默认仅扫描内置 Agent 平台目录与显式项目目录；
+ * - 返回的快照对象为独立深拷贝，调用方修改返回体绝不影响主进程缓存的权威快照。
  *
  * @param options - 预览扫描选项
- * @returns 四态分类只读预览清单与统计汇总
- * @throws {Error} 传入非法项目目录或越界扫描上限时抛出异常
+ * @returns 带 `previewId` 与 `expiresAt` 的四态分类只读预览清单与统计汇总
+ * @throws {Error} 传入非法项目目录（如 `HOME`）或越界扫描上限时抛出异常
  */
 export async function previewDesktopLegacyPromptHubArtifacts(
   options: PreviewDesktopLegacyArtifactsOptions = {},
-): Promise<LegacyPromptHubArtifactPreviewResult> {
-  const agentRoots = options.agentRoots ?? resolveDesktopAgentScanRoots();
-  return previewLegacyPromptHubArtifacts({
+): Promise<DesktopLegacyArtifactPreviewResult> {
+  const now = options.now ?? new Date();
+  const nowMs = now.getTime();
+  const agentRoots =
+    options.agentRoots ??
+    resolveDesktopAgentScanRoots({
+      homeDir: options.homeDir,
+    });
+  const preview = await previewLegacyPromptHubArtifacts({
     agentRoots,
     projectDirs: options.projectDirs,
+    homeDir: options.homeDir,
     staleTempAgeMs: options.staleTempAgeMs,
     maxDepth: options.maxDepth,
     maxEntries: options.maxEntries,
-    now: options.now,
+    now,
   });
+
+  const scope = collectAllowedScanScope(agentRoots, options.projectDirs);
+  const previewId = randomUUID();
+  const expiresAtMs = nowMs + PREVIEW_SNAPSHOT_TTL_MS;
+  prunePreviewCache(nowMs);
+  previewSnapshotCache.set(previewId, {
+    previewId,
+    expiresAtMs,
+    preview: clonePreviewSnapshot(preview),
+    allowedScanRoots: [...scope.allowedScanRoots],
+    allowedExternalMcpPaths: [...scope.allowedExternalMcpPaths],
+    staleTempAgeMs: options.staleTempAgeMs ?? DEFAULT_STALE_TEMP_AGE_MS,
+  });
+
+  return {
+    ...clonePreviewSnapshot(preview),
+    previewId,
+    expiresAt: new Date(expiresAtMs).toISOString(),
+  };
 }
 
 /**
  * 桌面主进程显式执行历史残留迁移/清理计划：
- * 自动绑定 `<userData>/agent-config-backups` 集中备份仓库，并强制校验目标文件位于受控白名单目录内。
+ * - 优先按 `previewId` 从主进程不可变快照缓存取出原始清单与权威白名单，彻底杜绝渲染层/IPC 篡改路径、摘要或阈值；
+ * - 自动绑定 `<userData>/agent-config-backups` 集中备份仓库并透传独立可信白名单至 Core 执行层。
  *
- * @param options - 用户数据目录、预览快照、勾选条目、可选加密器与 `dryRun` 开关
+ * @param options - 用户数据目录、`previewId`（或直接预览对象）、勾选条目 ID、可选加密器与 `dryRun` 开关
  * @returns 逐条执行回执与汇总统计
- * @throws {Error} 路径或配置参数非法时抛出异常
+ * @throws {Error} 预览快照不存在/已过期、白名单缺失或路径非法时抛出异常
  */
 export async function executeDesktopLegacyPromptHubArtifactPlan(
   options: ExecuteDesktopLegacyArtifactsOptions,
 ): Promise<ExecuteLegacyPromptHubArtifactPlanResult> {
+  const now = options.now ?? new Date();
+  const nowMs = now.getTime();
   const backupRoot = path.join(
     path.resolve(options.userDataPath),
     AGENT_CONFIG_BACKUPS_DIR_NAME,
   );
+  const selectedIds = options.selectedEntryIds ?? options.selectedItemIds;
+
+  if (options.previewId !== undefined) {
+    const cached = previewSnapshotCache.get(options.previewId);
+    if (!cached) {
+      throw new Error(ERR_DESKTOP_LEGACY_PREVIEW_NOT_FOUND);
+    }
+    if (nowMs > cached.expiresAtMs) {
+      previewSnapshotCache.delete(options.previewId);
+      throw new Error(ERR_DESKTOP_LEGACY_PREVIEW_EXPIRED);
+    }
+    return executeLegacyPromptHubArtifactPlan({
+      preview: cached.preview,
+      backupRoot,
+      selectedEntryIds: selectedIds,
+      allowedScanRoots: cached.allowedScanRoots,
+      allowedExternalMcpPaths: cached.allowedExternalMcpPaths,
+      migrationBackupMode: options.migrationBackupMode,
+      encryption: options.encryption,
+      staleTempAgeMs: options.staleTempAgeMs ?? cached.staleTempAgeMs,
+      dryRun: options.dryRun,
+      now,
+    });
+  }
+
+  if (!options.preview) {
+    throw new Error(ERR_DESKTOP_LEGACY_PREVIEW_NOT_FOUND);
+  }
+
   let allowedScanRoots = options.allowedScanRoots;
   let allowedExternalMcpPaths = options.allowedExternalMcpPaths;
   if (allowedScanRoots === undefined) {
@@ -209,13 +441,13 @@ export async function executeDesktopLegacyPromptHubArtifactPlan(
   return executeLegacyPromptHubArtifactPlan({
     preview: options.preview,
     backupRoot,
-    selectedEntryIds: options.selectedEntryIds,
+    selectedEntryIds: selectedIds,
     allowedScanRoots,
     allowedExternalMcpPaths,
     migrationBackupMode: options.migrationBackupMode,
     encryption: options.encryption,
     staleTempAgeMs: options.staleTempAgeMs,
     dryRun: options.dryRun,
-    now: options.now,
+    now,
   });
 }

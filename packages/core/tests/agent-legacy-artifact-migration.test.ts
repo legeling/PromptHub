@@ -1,3 +1,4 @@
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -632,5 +633,289 @@ describe("legacy *.prompthub-* residual scanner & safe migration preview engine 
     });
     expect(truncatedPreview.truncated).toBe(true);
     expect(truncatedPreview.scannedEntryCount).toBe(2);
+  });
+
+  it("enforces mandatory allowlist, ignores tampered preview thresholds, rejects path/excluded-dir tampering, and guards mid-migration rewrites", async () => {
+    const sandbox = await createTempDir("legacy-artifact-hardening-");
+    const fakeHome = path.join(sandbox, "fake-home");
+    const claudeRoot = path.join(fakeHome, ".claude");
+    const backupRoot = path.join(sandbox, "agent-config-backups");
+    const now = new Date("2026-12-12T12:00:00.000Z");
+    const staleTime = new Date(
+      now.getTime() - DEFAULT_STALE_TEMP_AGE_MS - 60_000,
+    );
+    const activeTime = new Date(now.getTime() - 30_000);
+
+    const fileA = path.join(claudeRoot, "subA", "x.prompthub-tmp-1-a");
+    const fileB = path.join(claudeRoot, "subB", "x.prompthub-tmp-1-a");
+    const gitTemp = path.join(claudeRoot, ".git", "x.prompthub-tmp-1-a");
+    const nodeModulesTemp = path.join(
+      claudeRoot,
+      "node_modules",
+      "x.prompthub-tmp-1-a",
+    );
+    const activeTemp = path.join(claudeRoot, "active.prompthub-tmp-9-z");
+    const staleTemp = path.join(claudeRoot, "stale.prompthub-tmp-2-b");
+    const legacyBackup = path.join(
+      claudeRoot,
+      "mcp.json.prompthub-mcp-backup-1700000000777",
+    );
+
+    await writeFileWithMtime(fileA, "same-len-a", staleTime);
+    await writeFileWithMtime(fileB, "same-len-b", staleTime);
+    await writeFileWithMtime(gitTemp, "same-len-g", staleTime);
+    await writeFileWithMtime(nodeModulesTemp, "same-len-n", staleTime);
+    await writeFileWithMtime(activeTemp, "busy-now", activeTime);
+    await writeFileWithMtime(staleTemp, "temp-v1", staleTime);
+    await writeFileWithMtime(legacyBackup, '{"val":"first"}\n', staleTime);
+
+    // 1) Reject HOME and ancestor of HOME as projectDirs or recursive agentRoots.
+    await expect(
+      previewLegacyPromptHubArtifacts({
+        agentRoots: [],
+        projectDirs: [fakeHome],
+        homeDir: fakeHome,
+        now,
+      }),
+    ).rejects.toThrow(ERR_LEGACY_ARTIFACT_PATH_INVALID);
+    await expect(
+      previewLegacyPromptHubArtifacts({
+        agentRoots: [],
+        projectDirs: [sandbox],
+        homeDir: fakeHome,
+        now,
+      }),
+    ).rejects.toThrow(ERR_LEGACY_ARTIFACT_PATH_INVALID);
+    await expect(
+      previewLegacyPromptHubArtifacts({
+        agentRoots: [
+          {
+            agentId: "claude",
+            rootPath: fakeHome,
+          },
+        ],
+        homeDir: fakeHome,
+        now,
+      }),
+    ).rejects.toThrow(ERR_LEGACY_ARTIFACT_PATH_INVALID);
+
+    const preview = await previewLegacyPromptHubArtifacts({
+      agentRoots: [
+        {
+          agentId: "claude",
+          rootPath: claudeRoot,
+        },
+      ],
+      homeDir: fakeHome,
+      now,
+    });
+
+    // 2) Core execute rejects missing or empty allowedScanRoots.
+    await expect(
+      executeLegacyPromptHubArtifactPlan({
+        preview,
+        backupRoot,
+        now,
+      }),
+    ).rejects.toThrow(ERR_LEGACY_ARTIFACT_PATH_INVALID);
+    await expect(
+      executeLegacyPromptHubArtifactPlan({
+        preview,
+        backupRoot,
+        allowedScanRoots: [],
+        now,
+      }),
+    ).rejects.toThrow(ERR_LEGACY_ARTIFACT_PATH_INVALID);
+
+    // 3) Tampering preview.staleTempAgeMs = 0 must NOT unlock active-in-progress deletion.
+    const activeEntry = preview.entries.find(
+      (entry) => entry.filePath === activeTemp,
+    )!;
+    const tamperedThresholdRes = await executeLegacyPromptHubArtifactPlan({
+      preview: {
+        ...preview,
+        staleTempAgeMs: 0,
+      },
+      backupRoot,
+      selectedEntryIds: [activeEntry.entryId],
+      allowedScanRoots: [claudeRoot],
+      now,
+    });
+    expect(tamperedThresholdRes.deletedCount).toBe(0);
+    expect(tamperedThresholdRes.rejectedCount).toBe(1);
+    expect(tamperedThresholdRes.results[0].errorCode).toBe(
+      ERR_LEGACY_ARTIFACT_ACTIVE_IN_PROGRESS,
+    );
+    await expect(fs.stat(activeTemp)).resolves.toBeDefined();
+
+    // 4) Keeping A's entryId while swapping filePath to B / .git / node_modules is rejected.
+    const entryA = preview.entries.find((entry) => entry.filePath === fileA)!;
+    for (const swappedPath of [fileB, gitTemp, nodeModulesTemp]) {
+      const swappedRes = await executeLegacyPromptHubArtifactPlan({
+        preview: {
+          ...preview,
+          entries: [
+            {
+              ...entryA,
+              filePath: swappedPath,
+            },
+          ],
+        },
+        backupRoot,
+        selectedEntryIds: [entryA.entryId],
+        allowedScanRoots: [claudeRoot],
+        now,
+      });
+      expect(swappedRes.deletedCount).toBe(0);
+      expect(swappedRes.rejectedCount).toBe(1);
+      expect(swappedRes.results[0].errorCode).toBe(
+        ERR_LEGACY_ARTIFACT_PATH_INVALID,
+      );
+      await expect(fs.stat(swappedPath)).resolves.toBeDefined();
+    }
+    await expect(fs.stat(fileA)).resolves.toBeDefined();
+
+    // 5) Tampering migrate-to-central entry.sha256 to null is refused; equal-length same-mtime rewrite on staleTemp is refused.
+    const legacyEntry = preview.entries.find(
+      (entry) => entry.filePath === legacyBackup,
+    )!;
+    const nullHashRes = await executeLegacyPromptHubArtifactPlan({
+      preview: {
+        ...preview,
+        entries: [
+          {
+            ...legacyEntry,
+            sha256: null,
+          },
+        ],
+      },
+      backupRoot,
+      selectedEntryIds: [legacyEntry.entryId],
+      allowedScanRoots: [claudeRoot],
+      now,
+    });
+    expect(nullHashRes.migratedCount).toBe(0);
+    expect(nullHashRes.failedCount).toBe(1);
+    expect(nullHashRes.results[0].errorCode).toBe(ERR_LEGACY_ARTIFACT_MODIFIED);
+
+    const staleEntry = preview.entries.find(
+      (entry) => entry.filePath === staleTemp,
+    )!;
+    await writeFileWithMtime(staleTemp, "temp-v2", staleTime);
+    const modifiedTempRes = await executeLegacyPromptHubArtifactPlan({
+      preview,
+      backupRoot,
+      selectedEntryIds: [staleEntry.entryId],
+      allowedScanRoots: [claudeRoot],
+      now,
+    });
+    expect(modifiedTempRes.deletedCount).toBe(0);
+    expect(modifiedTempRes.failedCount).toBe(1);
+    expect(modifiedTempRes.results[0].errorCode).toBe(
+      ERR_LEGACY_ARTIFACT_MODIFIED,
+    );
+    expect(await fs.readFile(staleTemp, "utf8")).toBe("temp-v2");
+
+    // 6) Mid-migration window equal-length same-mtime rewrite (first -> later during decrypt verification) preserves source!
+    const baseEnc = createMockEncryption(true);
+    let mutatedMidWindow = false;
+    const syncRacingEncryption: AgentConfigEncryption = {
+      isEncryptionAvailable: () => true,
+      encryptString: (value: string) => baseEnc.encryptString(value),
+      decryptString: (value: Buffer) => {
+        const plain = baseEnc.decryptString(value);
+        if (!mutatedMidWindow) {
+          mutatedMidWindow = true;
+          fsSync.writeFileSync(legacyBackup, '{"val":"later"}\n', "utf8");
+          fsSync.utimesSync(legacyBackup, staleTime, staleTime);
+        }
+        return plain;
+      },
+    };
+    const midWindowRes = await executeLegacyPromptHubArtifactPlan({
+      preview,
+      backupRoot,
+      selectedEntryIds: [legacyEntry.entryId],
+      allowedScanRoots: [claudeRoot],
+      migrationBackupMode: "encrypted",
+      encryption: syncRacingEncryption,
+      now,
+    });
+    expect(midWindowRes.migratedCount).toBe(0);
+    expect(midWindowRes.failedCount).toBe(1);
+    expect(midWindowRes.results[0].errorCode).toBe(
+      ERR_LEGACY_ARTIFACT_MODIFIED,
+    );
+    expect(await fs.readFile(legacyBackup, "utf8")).toBe('{"val":"later"}\n');
+  });
+
+  it("skips legacy metadata-less plain deduplication during migration and sets truncated=true when maxDepth is reached", async () => {
+    const sandbox = await createTempDir("legacy-artifact-compat-depth-");
+    const claudeRoot = path.join(sandbox, ".claude");
+    const backupRoot = path.join(sandbox, "agent-config-backups");
+    const now = new Date("2026-12-12T12:00:00.000Z");
+    const staleTime = new Date(
+      now.getTime() - DEFAULT_STALE_TEMP_AGE_MS - 60_000,
+    );
+
+    const payload = '{"mcpServers":{"legacy":true}}\n';
+    const legacyResidual = path.join(
+      claudeRoot,
+      "mcp.json.prompthub-mcp-backup-1700000000500",
+    );
+    const deepFile = path.join(
+      claudeRoot,
+      "level1",
+      "level2",
+      "deep.prompthub-tmp-1-2",
+    );
+    await writeFileWithMtime(legacyResidual, payload, staleTime);
+    await writeFileWithMtime(deepFile, "deep-temp", staleTime);
+
+    // Pre-seed a metadata-less legacy plain backup with identical content in central backupRoot.
+    const existingLegacyDir = path.join(backupRoot, "claude", "1700000000100");
+    await fs.mkdir(existingLegacyDir, { recursive: true });
+    await fs.writeFile(
+      path.join(existingLegacyDir, "mcp.json"),
+      payload,
+      "utf8",
+    );
+
+    // 1) Depth limit hit sets truncated: true while still returning depth-0 sibling entries.
+    const depthPreview = await previewLegacyPromptHubArtifacts({
+      agentRoots: [
+        {
+          agentId: "claude",
+          rootPath: claudeRoot,
+        },
+      ],
+      maxDepth: 0,
+      now,
+    });
+    expect(depthPreview.truncated).toBe(true);
+    expect(depthPreview.entries.map((e) => e.filePath)).toEqual([
+      legacyResidual,
+    ]);
+
+    // 2) Migration bypasses the unverifiable legacy plain backup, creates a new verified entry with sha256, and unlinks source.
+    const migrated = await executeLegacyPromptHubArtifactPlan({
+      preview: depthPreview,
+      backupRoot,
+      allowedScanRoots: [claudeRoot],
+      now,
+    });
+    expect(migrated.migratedCount).toBe(1);
+    expect(migrated.failedCount).toBe(0);
+    expect(migrated.results[0].centralBackupDeduplicated).toBe(false);
+    await expect(fs.stat(legacyResidual)).rejects.toThrow();
+
+    const listed = await listManagedAgentConfigBackups({
+      backupRoot,
+      agentId: "claude",
+    });
+    expect(listed.totalCount).toBe(2);
+    expect(listed.entries.some((entry) => !entry.legacy && entry.sha256 !== null)).toBe(
+      true,
+    );
   });
 });

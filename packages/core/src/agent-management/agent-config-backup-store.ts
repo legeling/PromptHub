@@ -127,6 +127,7 @@ export interface CreateManagedAgentConfigBackupOptions {
   content: string | Buffer | null;
   mode: "encrypted" | "plain";
   encryption?: AgentConfigEncryption;
+  allowLegacyDeduplication?: boolean;
   now?: Date;
 }
 
@@ -922,6 +923,7 @@ export async function createManagedAgentConfigBackup(
 
   const digest = sha256HexBuffer(contentBuffer);
   const targetKey = normalizeTargetKey(resolvedSourcePath);
+  const allowLegacyDeduplication = options.allowLegacyDeduplication !== false;
   const existing = await listManagedAgentConfigBackups({
     backupRoot: resolvedRoot,
     agentId,
@@ -932,6 +934,9 @@ export async function createManagedAgentConfigBackup(
     }
     if (!entry.legacy) {
       return entry.targetKey === targetKey;
+    }
+    if (!allowLegacyDeduplication) {
+      return false;
     }
     return entry.fileName === payloadFileName;
   });

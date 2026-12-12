@@ -1,17 +1,8 @@
-import { createHash } from "node:crypto";
+import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 
-import {
-  getPlatformMcpRelativePath,
-  SKILL_PLATFORMS,
-} from "@prompthub/shared/constants/platforms";
-
-import {
-  getDefaultPlatformRootDir,
-  hasUnsafeEnvironmentRootSymlink,
-} from "../platform-paths";
+import { hasUnsafeEnvironmentRootSymlink } from "../platform-paths";
 import {
   assertInsideBackupRoot,
   assertSafeSegment,
@@ -28,108 +19,54 @@ import {
 } from "./agent-config-backup-store";
 import {
   classifyPromptHubArtifactFile,
-  DEFAULT_LEGACY_SCAN_MAX_DEPTH,
-  DEFAULT_LEGACY_SCAN_MAX_ENTRIES,
   DEFAULT_STALE_TEMP_AGE_MS,
-  EXCLUDED_LEGACY_SCAN_DIR_NAMES,
-  MAX_LEGACY_SCAN_DEPTH,
-  MAX_LEGACY_SCAN_ENTRIES,
   MAX_MIGRATABLE_ARTIFACT_BYTES,
-  type LegacyPromptHubArtifactAction,
   type LegacyPromptHubArtifactCategory,
-  type LegacyPromptHubArtifactReason,
 } from "./agent-legacy-artifact-classification";
+import {
+  assertValidScanDirectoryPath,
+  buildLegacyArtifactEntryId,
+  ERR_LEGACY_ARTIFACT_ACTIVE_IN_PROGRESS,
+  ERR_LEGACY_ARTIFACT_BACKUP_VERIFY_FAILED,
+  ERR_LEGACY_ARTIFACT_CATEGORY_MISMATCH,
+  ERR_LEGACY_ARTIFACT_DELETE_FAILED,
+  ERR_LEGACY_ARTIFACT_MISSING,
+  ERR_LEGACY_ARTIFACT_MODIFIED,
+  ERR_LEGACY_ARTIFACT_NOT_FOUND,
+  ERR_LEGACY_ARTIFACT_PATH_INVALID,
+  ERR_LEGACY_ARTIFACT_PROTECTED,
+  ERR_LEGACY_ARTIFACT_SIZE_INVALID,
+  hasExcludedDirectorySegment,
+  isFilesystemRootPath,
+  requireNonNegativeSafeInteger,
+  SIBLING_PREFIX_CONNECTOR,
+  type LegacyPromptHubArtifactEntry,
+  type LegacyPromptHubArtifactPreviewResult,
+} from "./agent-legacy-artifact-scan";
 
-const PROJECT_SCOPE_AGENT_ID = "project";
-const ENTRY_ID_HEX_LENGTH = 24;
-const SIBLING_PREFIX_CONNECTOR = ".prompthub-";
+export {
+  ERR_LEGACY_ARTIFACT_ACTIVE_IN_PROGRESS,
+  ERR_LEGACY_ARTIFACT_BACKUP_VERIFY_FAILED,
+  ERR_LEGACY_ARTIFACT_CATEGORY_MISMATCH,
+  ERR_LEGACY_ARTIFACT_DELETE_FAILED,
+  ERR_LEGACY_ARTIFACT_MISSING,
+  ERR_LEGACY_ARTIFACT_MODIFIED,
+  ERR_LEGACY_ARTIFACT_NOT_FOUND,
+  ERR_LEGACY_ARTIFACT_PATH_INVALID,
+  ERR_LEGACY_ARTIFACT_PROTECTED,
+  ERR_LEGACY_ARTIFACT_SIZE_INVALID,
+  previewLegacyPromptHubArtifacts,
+  resolveDefaultBuiltinAgentScanTargets,
+  type AgentLegacyScanRootInput,
+  type LegacyArtifactScanTarget,
+  type LegacyArtifactScopeKind,
+  type LegacyPromptHubArtifactCategorySummary,
+  type LegacyPromptHubArtifactEntry,
+  type LegacyPromptHubArtifactPreviewResult,
+  type ScanLegacyPromptHubArtifactsOptions,
+} from "./agent-legacy-artifact-scan";
 
-export const ERR_LEGACY_ARTIFACT_PATH_INVALID =
-  "LEGACY_ARTIFACT_PATH_INVALID";
-export const ERR_LEGACY_ARTIFACT_PROTECTED = "LEGACY_ARTIFACT_PROTECTED";
-export const ERR_LEGACY_ARTIFACT_ACTIVE_IN_PROGRESS =
-  "LEGACY_ARTIFACT_ACTIVE_IN_PROGRESS";
-export const ERR_LEGACY_ARTIFACT_NOT_FOUND = "LEGACY_ARTIFACT_NOT_FOUND";
-export const ERR_LEGACY_ARTIFACT_MISSING = "LEGACY_ARTIFACT_MISSING";
-export const ERR_LEGACY_ARTIFACT_MODIFIED = "LEGACY_ARTIFACT_MODIFIED";
-export const ERR_LEGACY_ARTIFACT_SIZE_INVALID =
-  "LEGACY_ARTIFACT_SIZE_INVALID";
-export const ERR_LEGACY_ARTIFACT_BACKUP_VERIFY_FAILED =
-  "LEGACY_ARTIFACT_BACKUP_VERIFY_FAILED";
-export const ERR_LEGACY_ARTIFACT_DELETE_FAILED =
-  "LEGACY_ARTIFACT_DELETE_FAILED";
-export const ERR_LEGACY_ARTIFACT_CATEGORY_MISMATCH =
-  "LEGACY_ARTIFACT_CATEGORY_MISMATCH";
-
-export type LegacyArtifactScopeKind = "builtin-agent" | "project";
-
-export interface AgentLegacyScanRootInput {
-  agentId: string;
-  rootPath: string;
-  externalMcpPaths?: string[];
-}
-
-export interface LegacyArtifactScanTarget {
-  agentId: string;
-  rootPath: string;
-  scopeKind: LegacyArtifactScopeKind;
-  siblingFilePrefix?: string;
-}
-
-export interface ScanLegacyPromptHubArtifactsOptions {
-  agentRoots?: AgentLegacyScanRootInput[];
-  projectDirs?: string[];
-  homeDir?: string;
-  environment?: NodeJS.ProcessEnv;
-  targetPlatform?: NodeJS.Platform;
-  staleTempAgeMs?: number;
-  maxDepth?: number;
-  maxEntries?: number;
-  now?: Date;
-}
-
-export interface LegacyPromptHubArtifactEntry {
-  entryId: string;
-  agentId: string;
-  scopeKind: LegacyArtifactScopeKind;
-  filePath: string;
-  scanRoot: string;
-  fileName: string;
-  category: LegacyPromptHubArtifactCategory;
-  recommendedAction: LegacyPromptHubArtifactAction;
-  actionable: boolean;
-  reason: LegacyPromptHubArtifactReason;
-  sizeBytes: number;
-  mtimeMs: number;
-  modifiedAt: string;
-  sha256: string | null;
-  derivedSourcePath: string | null;
-}
-
-export interface LegacyPromptHubArtifactCategorySummary {
-  count: number;
-  totalBytes: number;
-  actionableCount: number;
-  actionableBytes: number;
-}
-
-export interface LegacyPromptHubArtifactPreviewResult {
-  scannedAt: string;
-  staleTempAgeMs: number;
-  scannedRootCount: number;
-  scannedEntryCount: number;
-  truncated: boolean;
-  skippedUnsafeCount: number;
-  entries: LegacyPromptHubArtifactEntry[];
-  summary: {
-    totalCount: number;
-    totalBytes: number;
-    byCategory: Record<
-      LegacyPromptHubArtifactCategory,
-      LegacyPromptHubArtifactCategorySummary
-    >;
-  };
-}
+const SHA256_HEX_PATTERN = /^[a-f0-9]{64}$/u;
 
 export interface ExecuteLegacyPromptHubArtifactPlanOptions {
   preview: LegacyPromptHubArtifactPreviewResult;
@@ -180,497 +117,13 @@ export interface ExecuteLegacyPromptHubArtifactPlanResult {
   results: LegacyArtifactExecutionItemResult[];
 }
 
-function requireBoundedNonNegativeInteger(
-  value: number,
-  name: string,
-  maxValue: number,
-): number {
-  if (!Number.isSafeInteger(value) || value < 0 || value > maxValue) {
-    throw new Error(`${name} must be a safe integer between 0 and ${maxValue}`);
-  }
-  return value;
-}
-
-function requireBoundedPositiveInteger(
-  value: number,
-  name: string,
-  maxValue: number,
-): number {
-  if (!Number.isSafeInteger(value) || value < 1 || value > maxValue) {
-    throw new Error(`${name} must be a safe integer between 1 and ${maxValue}`);
-  }
-  return value;
-}
-
-function requireNonNegativeSafeInteger(value: number, name: string): number {
-  if (!Number.isSafeInteger(value) || value < 0) {
-    throw new Error(`${name} must be a non-negative safe integer`);
-  }
-  return value;
-}
-
-function isFilesystemRootPath(candidate: string): boolean {
-  const resolved = path.resolve(candidate);
-  return path.dirname(resolved) === resolved;
-}
-
-function assertValidScanDirectoryPath(candidate: string): string {
-  if (!isCanonicalAbsolutePath(candidate) || isFilesystemRootPath(candidate)) {
-    throw new Error(ERR_LEGACY_ARTIFACT_PATH_INVALID);
-  }
-  return candidate;
-}
-
-function buildEntryId(agentId: string, canonicalFilePath: string): string {
-  const normalizedKey = `${agentId}\0${normalizeTargetKey(canonicalFilePath)}`;
-  return createHash("sha256")
-    .update(normalizedKey, "utf8")
-    .digest("hex")
-    .slice(0, ENTRY_ID_HEX_LENGTH);
-}
-
-function emptyCategorySummary(): LegacyPromptHubArtifactCategorySummary {
-  return {
-    count: 0,
-    totalBytes: 0,
-    actionableCount: 0,
-    actionableBytes: 0,
-  };
-}
-
-function buildSummary(entries: LegacyPromptHubArtifactEntry[]): {
-  totalCount: number;
-  totalBytes: number;
-  byCategory: Record<
-    LegacyPromptHubArtifactCategory,
-    LegacyPromptHubArtifactCategorySummary
-  >;
-} {
-  const byCategory: Record<
-    LegacyPromptHubArtifactCategory,
-    LegacyPromptHubArtifactCategorySummary
-  > = {
-    "protected-marker": emptyCategorySummary(),
-    "migrate-to-central": emptyCategorySummary(),
-    "cleanup-stale-temp": emptyCategorySummary(),
-    "active-in-progress": emptyCategorySummary(),
-  };
-
-  let totalBytes = 0;
-  for (const entry of entries) {
-    totalBytes += entry.sizeBytes;
-    const bucket = byCategory[entry.category];
-    bucket.count += 1;
-    bucket.totalBytes += entry.sizeBytes;
-    if (entry.actionable) {
-      bucket.actionableCount += 1;
-      bucket.actionableBytes += entry.sizeBytes;
-    }
-  }
-
-  return {
-    totalCount: entries.length,
-    totalBytes,
-    byCategory,
-  };
-}
-
-function formatIsoFromMs(timeMs: number): string {
-  if (!Number.isFinite(timeMs)) {
-    return new Date(0).toISOString();
-  }
-  const date = new Date(timeMs);
-  if (Number.isNaN(date.getTime())) {
-    return new Date(0).toISOString();
-  }
-  return date.toISOString();
-}
-
-function addExternalMcpSiblingTargets(
-  targets: LegacyArtifactScanTarget[],
-  agentId: string,
-  rootPath: string,
-  externalMcpPaths: string[] | undefined,
-): void {
-  if (!externalMcpPaths || externalMcpPaths.length === 0) {
-    return;
-  }
-  for (const mcpPath of externalMcpPaths) {
-    if (!isCanonicalAbsolutePath(mcpPath)) {
-      throw new Error(ERR_LEGACY_ARTIFACT_PATH_INVALID);
-    }
-    const mcpDir = path.dirname(mcpPath);
-    if (isFilesystemRootPath(mcpDir)) {
-      continue;
-    }
-    // 已经包含在平台根目录内部的路径无需另建同级扫描目标
-    if (
-      mcpDir === rootPath ||
-      mcpDir.startsWith(`${rootPath}${path.sep}`)
-    ) {
-      continue;
-    }
-    const mcpBaseName = path.basename(mcpPath);
-    if (!mcpBaseName || mcpBaseName === "." || mcpBaseName === "..") {
-      continue;
-    }
-    // 对位于平台目录之外的 MCP 配置文件（如 ~/.claude.json），仅做非递归同级前缀扫描，绝不递归扫描主目录
-    targets.push({
-      agentId,
-      rootPath: mcpDir,
-      scopeKind: "builtin-agent",
-      siblingFilePrefix: `${mcpBaseName}${SIBLING_PREFIX_CONNECTOR}`,
-    });
-  }
-}
-
-/**
- * 解析内置 Agent 平台的默认受控白名单扫描目标集合：
- * - 为每个内置平台加入其专属根目录；
- * - 若平台 MCP 配置文件落在根目录之外（例如 `~/.claude.json`），仅添加非递归同级前缀目标，绝不递归扫描用户主目录。
- *
- * @param options - 可选主目录、环境变量与目标操作系统
- * @returns 白名单扫描目标列表
- * @throws {never} 非法外部路径自动跳过
- */
-export function resolveDefaultBuiltinAgentScanTargets(options?: {
-  homeDir?: string;
-  environment?: NodeJS.ProcessEnv;
-  targetPlatform?: NodeJS.Platform;
-}): LegacyArtifactScanTarget[] {
-  const homeDir = path.resolve(options?.homeDir ?? os.homedir());
-  const environment = options?.environment ?? process.env;
-  const targetPlatform = options?.targetPlatform ?? process.platform;
-  const targets: LegacyArtifactScanTarget[] = [];
-
-  for (const platform of SKILL_PLATFORMS) {
-    const rawRoot = getDefaultPlatformRootDir(
-      platform,
-      targetPlatform,
-      environment,
-      homeDir,
-    );
-    const resolvedRoot = path.resolve(rawRoot);
-    if (
-      !isCanonicalAbsolutePath(resolvedRoot) ||
-      isFilesystemRootPath(resolvedRoot) ||
-      normalizeTargetKey(resolvedRoot) === normalizeTargetKey(homeDir)
-    ) {
-      continue;
-    }
-    targets.push({
-      agentId: platform.id,
-      rootPath: resolvedRoot,
-      scopeKind: "builtin-agent",
-    });
-
-    const mcpRelative = getPlatformMcpRelativePath(platform, false);
-    if (mcpRelative) {
-      const resolvedMcp = path.resolve(resolvedRoot, mcpRelative);
-      if (isCanonicalAbsolutePath(resolvedMcp)) {
-        addExternalMcpSiblingTargets(targets, platform.id, resolvedRoot, [
-          resolvedMcp,
-        ]);
-      }
-    }
-  }
-
-  return targets;
-}
-
-function buildScanTargets(
-  options: ScanLegacyPromptHubArtifactsOptions,
-): LegacyArtifactScanTarget[] {
-  const targets: LegacyArtifactScanTarget[] = [];
-
-  if (options.agentRoots !== undefined) {
-    for (const rootInput of options.agentRoots) {
-      const agentId = assertSafeSegment(rootInput.agentId);
-      const validRoot = assertValidScanDirectoryPath(rootInput.rootPath);
-      targets.push({
-        agentId,
-        rootPath: validRoot,
-        scopeKind: "builtin-agent",
-      });
-      addExternalMcpSiblingTargets(
-        targets,
-        agentId,
-        validRoot,
-        rootInput.externalMcpPaths,
-      );
-    }
-  } else {
-    targets.push(
-      ...resolveDefaultBuiltinAgentScanTargets({
-        homeDir: options.homeDir,
-        environment: options.environment,
-        targetPlatform: options.targetPlatform,
-      }),
-    );
-  }
-
-  if (options.projectDirs !== undefined) {
-    for (const projectDir of options.projectDirs) {
-      const validDir = assertValidScanDirectoryPath(projectDir);
-      if (hasUnsafeEnvironmentRootSymlink(validDir)) {
-        throw new Error(ERR_LEGACY_ARTIFACT_PATH_INVALID);
-      }
-      targets.push({
-        agentId: PROJECT_SCOPE_AGENT_ID,
-        rootPath: validDir,
-        scopeKind: "project",
-      });
-    }
-  }
-
-  return targets;
-}
-
-function comparePreviewEntries(
-  left: LegacyPromptHubArtifactEntry,
-  right: LegacyPromptHubArtifactEntry,
-): number {
-  const agentDiff = left.agentId.localeCompare(right.agentId);
-  if (agentDiff !== 0) {
-    return agentDiff;
-  }
-  return left.filePath.localeCompare(right.filePath);
-}
-
-/**
- * 严格只读扫描受控白名单目录中的历史 `*.prompthub-*` 残留文件并产出四态分类预览：
- * - 仅扫描已知内置 Agent 平台目录及调用方显式提供的受控项目目录，绝不执行全盘无界递归；
- * - 固定跳过 `node_modules`、`.git` 及所有符号链接文件/目录，受 `maxDepth` 与 `maxEntries` 双重边界保护；
- * - 预览过程零写盘、零删文件。
- *
- * @param options - 扫描范围、深度/数量上限、静止时间阈值与参考时钟
- * @returns 结构化只读预览清单与分类统计汇总
- * @throws {Error} 参数越界或调用方显式传入非规范/根路径/含软链的项目目录时抛出异常
- */
-export async function previewLegacyPromptHubArtifacts(
-  options: ScanLegacyPromptHubArtifactsOptions = {},
-): Promise<LegacyPromptHubArtifactPreviewResult> {
-  const now = options.now ?? new Date();
-  const nowMs = now.getTime();
-  if (!Number.isSafeInteger(nowMs) || Number.isNaN(nowMs)) {
-    throw new Error(ERR_LEGACY_ARTIFACT_PATH_INVALID);
-  }
-
-  const staleTempAgeMs = requireNonNegativeSafeInteger(
-    options.staleTempAgeMs ?? DEFAULT_STALE_TEMP_AGE_MS,
-    "staleTempAgeMs",
-  );
-  const maxDepth = requireBoundedNonNegativeInteger(
-    options.maxDepth ?? DEFAULT_LEGACY_SCAN_MAX_DEPTH,
-    "maxDepth",
-    MAX_LEGACY_SCAN_DEPTH,
-  );
-  const maxEntries = requireBoundedPositiveInteger(
-    options.maxEntries ?? DEFAULT_LEGACY_SCAN_MAX_ENTRIES,
-    "maxEntries",
-    MAX_LEGACY_SCAN_ENTRIES,
-  );
-
-  const targets = buildScanTargets(options);
-  const entries: LegacyPromptHubArtifactEntry[] = [];
-  const seenFileKeys = new Set<string>();
-  let scannedRootCount = 0;
-  let scannedEntryCount = 0;
-  let truncated = false;
-  let skippedUnsafeCount = 0;
-
-  const inspectFile = async (
-    target: LegacyArtifactScanTarget,
-    filePath: string,
-    fileName: string,
-  ): Promise<void> => {
-    const fileKey = normalizeTargetKey(filePath);
-    if (seenFileKeys.has(fileKey)) {
-      return;
-    }
-
-    const stat = await lstatOrNull(filePath);
-    if (!stat) {
-      return;
-    }
-    if (stat.isSymbolicLink()) {
-      skippedUnsafeCount += 1;
-      return;
-    }
-    if (!stat.isFile()) {
-      return;
-    }
-
-    const classified = classifyPromptHubArtifactFile({
-      fileName,
-      sizeBytes: stat.size,
-      mtimeMs: stat.mtimeMs,
-      nowMs,
-      staleTempAgeMs,
-    });
-    if (!classified) {
-      return;
-    }
-
-    let derivedSourcePath: string | null = null;
-    let fileSha256: string | null = null;
-    if (
-      classified.category === "migrate-to-central" &&
-      classified.derivedSourceFileName !== null
-    ) {
-      const candidateSource = path.join(
-        path.dirname(filePath),
-        classified.derivedSourceFileName,
-      );
-      if (!isCanonicalAbsolutePath(candidateSource)) {
-        skippedUnsafeCount += 1;
-        return;
-      }
-      derivedSourcePath = candidateSource;
-      if (classified.actionable && stat.size <= MAX_MIGRATABLE_ARTIFACT_BYTES) {
-        try {
-          const rawBuffer = await fs.readFile(filePath);
-          if (rawBuffer.length !== stat.size) {
-            skippedUnsafeCount += 1;
-            return;
-          }
-          fileSha256 = sha256HexBuffer(rawBuffer);
-        } catch {
-          skippedUnsafeCount += 1;
-          return;
-        }
-      }
-    }
-
-    seenFileKeys.add(fileKey);
-    entries.push({
-      entryId: buildEntryId(target.agentId, filePath),
-      agentId: target.agentId,
-      scopeKind: target.scopeKind,
-      filePath,
-      scanRoot: target.rootPath,
-      fileName,
-      category: classified.category,
-      recommendedAction: classified.recommendedAction,
-      actionable: classified.actionable,
-      reason: classified.reason,
-      sizeBytes: stat.size,
-      mtimeMs: stat.mtimeMs,
-      modifiedAt: formatIsoFromMs(stat.mtimeMs),
-      sha256: fileSha256,
-      derivedSourcePath,
-    });
-  };
-
-  const scanDirectory = async (
-    target: LegacyArtifactScanTarget,
-    currentDir: string,
-    depth: number,
-  ): Promise<void> => {
-    if (truncated || depth > maxDepth) {
-      return;
-    }
-    let children: string[];
-    try {
-      children = await fs.readdir(currentDir);
-    } catch {
-      skippedUnsafeCount += 1;
-      return;
-    }
-
-    for (const child of children) {
-      if (scannedEntryCount >= maxEntries) {
-        truncated = true;
-        return;
-      }
-      scannedEntryCount += 1;
-
-      if (child === "." || child === "..") {
-        continue;
-      }
-      if (
-        target.siblingFilePrefix !== undefined &&
-        !child.startsWith(target.siblingFilePrefix)
-      ) {
-        continue;
-      }
-
-      const childPath = path.join(currentDir, child);
-      let stat;
-      try {
-        stat = await lstatOrNull(childPath);
-      } catch {
-        skippedUnsafeCount += 1;
-        continue;
-      }
-      if (!stat) {
-        continue;
-      }
-      if (stat.isSymbolicLink()) {
-        if (
-          child.includes("prompthub-") ||
-          target.siblingFilePrefix !== undefined
-        ) {
-          skippedUnsafeCount += 1;
-        }
-        continue;
-      }
-      if (stat.isDirectory()) {
-        if (target.siblingFilePrefix !== undefined) {
-          continue;
-        }
-        if (EXCLUDED_LEGACY_SCAN_DIR_NAMES.has(child.toLowerCase())) {
-          continue;
-        }
-        await scanDirectory(target, childPath, depth + 1);
-        continue;
-      }
-      if (stat.isFile()) {
-        await inspectFile(target, childPath, child);
-      }
-    }
-  };
-
-  for (const target of targets) {
-    if (truncated) {
-      break;
-    }
-    if (hasUnsafeEnvironmentRootSymlink(target.rootPath)) {
-      skippedUnsafeCount += 1;
-      continue;
-    }
-    const rootStat = await lstatOrNull(target.rootPath);
-    if (!rootStat) {
-      continue;
-    }
-    if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
-      skippedUnsafeCount += 1;
-      continue;
-    }
-    scannedRootCount += 1;
-    await scanDirectory(target, target.rootPath, 0);
-  }
-
-  entries.sort(comparePreviewEntries);
-  return {
-    scannedAt: now.toISOString(),
-    staleTempAgeMs,
-    scannedRootCount,
-    scannedEntryCount,
-    truncated,
-    skippedUnsafeCount,
-    entries,
-    summary: buildSummary(entries),
-  };
-}
-
 function buildAllowedScanRootKeys(
   allowedScanRoots: string[] | undefined,
-): Set<string> | null {
-  if (allowedScanRoots === undefined) {
-    return null;
-  }
+): Set<string> {
   const keys = new Set<string>();
+  if (!allowedScanRoots) {
+    return keys;
+  }
   for (const root of allowedScanRoots) {
     const valid = assertValidScanDirectoryPath(root);
     keys.add(normalizeTargetKey(valid));
@@ -709,7 +162,7 @@ function buildAllowedExternalMcpScopes(
 
 function isPathAuthorizedByScanRoots(
   entry: LegacyPromptHubArtifactEntry,
-  allowedRootKeys: Set<string> | null,
+  allowedRootKeys: Set<string>,
   allowedExternalMcpScopes: AuthorizedExternalMcpScope[],
 ): boolean {
   if (
@@ -720,6 +173,10 @@ function isPathAuthorizedByScanRoots(
   ) {
     return false;
   }
+  // 校验 entryId 与 (agentId, filePath) 绑定关系，阻断保留原 ID 篡改目标路径的替换攻击
+  if (entry.entryId !== buildLegacyArtifactEntryId(entry.agentId, entry.filePath)) {
+    return false;
+  }
   try {
     assertInsideBackupRoot(entry.scanRoot, entry.filePath);
   } catch {
@@ -728,34 +185,104 @@ function isPathAuthorizedByScanRoots(
   if (entry.filePath === entry.scanRoot) {
     return false;
   }
+  if (hasExcludedDirectorySegment(entry.scanRoot, entry.filePath)) {
+    return false;
+  }
 
-  if (allowedRootKeys !== null) {
-    const scanRootKey = normalizeTargetKey(entry.scanRoot);
-    let authorized = allowedRootKeys.has(scanRootKey);
-    if (!authorized && allowedExternalMcpScopes.length > 0) {
-      const parentDirKey = normalizeTargetKey(path.dirname(entry.filePath));
-      const baseName = path.basename(entry.filePath);
-      if (parentDirKey === scanRootKey) {
-        for (const scope of allowedExternalMcpScopes) {
-          if (
-            scope.dirKey === parentDirKey &&
-            baseName.startsWith(scope.filePrefix)
-          ) {
-            authorized = true;
-            break;
-          }
+  const scanRootKey = normalizeTargetKey(entry.scanRoot);
+  let authorized = allowedRootKeys.has(scanRootKey);
+  if (!authorized && allowedExternalMcpScopes.length > 0) {
+    const parentDirKey = normalizeTargetKey(path.dirname(entry.filePath));
+    const baseName = path.basename(entry.filePath);
+    if (parentDirKey === scanRootKey) {
+      for (const scope of allowedExternalMcpScopes) {
+        if (
+          scope.dirKey === parentDirKey &&
+          baseName.startsWith(scope.filePrefix)
+        ) {
+          authorized = true;
+          break;
         }
       }
     }
-    if (!authorized) {
-      return false;
-    }
+  }
+  if (!authorized) {
+    return false;
   }
 
   if (hasUnsafeEnvironmentRootSymlink(entry.filePath)) {
     return false;
   }
   return true;
+}
+
+/**
+ * 校验并按句柄实读原文件，确认非软链、文件身份（`dev:ino`）、大小、`mtimeMs` 与内容 `sha256` 均与预期一致。
+ *
+ * @param filePath - 待核对的原文件绝对路径
+ * @param expected - 预期的文件身份、大小、时间戳与内容摘要（可选）
+ * @returns 校验通过时返回读取到的字节缓冲区与实时状态；任一项不符返回 `null`
+ * @throws {never} 读盘或身份校验失败均返回 `null`
+ */
+async function readAndVerifyFileIdentityAndHash(
+  filePath: string,
+  expected: {
+    sizeBytes: number;
+    mtimeMs: number;
+    fileDev: number;
+    fileIno: number;
+    sha256: string | null;
+  },
+): Promise<{ buffer: Buffer; sha256: string } | null> {
+  const pathStat = await lstatOrNull(filePath);
+  if (
+    !pathStat ||
+    pathStat.isSymbolicLink() ||
+    !pathStat.isFile() ||
+    pathStat.dev !== expected.fileDev ||
+    pathStat.ino !== expected.fileIno ||
+    pathStat.size !== expected.sizeBytes ||
+    pathStat.mtimeMs !== expected.mtimeMs
+  ) {
+    return null;
+  }
+
+  let openFlags = fsConstants.O_RDONLY;
+  if (typeof fsConstants.O_NOFOLLOW === "number") {
+    openFlags = openFlags | fsConstants.O_NOFOLLOW;
+  }
+  let handle: fs.FileHandle | null = null;
+  try {
+    handle = await fs.open(filePath, openFlags);
+    const fdStat = await handle.stat();
+    if (
+      !fdStat.isFile() ||
+      fdStat.dev !== expected.fileDev ||
+      fdStat.ino !== expected.fileIno ||
+      fdStat.size !== expected.sizeBytes ||
+      fdStat.mtimeMs !== expected.mtimeMs
+    ) {
+      return null;
+    }
+    const buffer = await handle.readFile();
+    if (buffer.length !== expected.sizeBytes) {
+      return null;
+    }
+    const digest = sha256HexBuffer(buffer);
+    if (expected.sha256 !== null && digest !== expected.sha256) {
+      return null;
+    }
+    return {
+      buffer,
+      sha256: digest,
+    };
+  } catch {
+    return null;
+  } finally {
+    if (handle !== null) {
+      await handle.close().catch(() => undefined);
+    }
+  }
 }
 
 function makeItemResult(
@@ -860,8 +387,9 @@ export async function executeLegacyPromptHubArtifactPlan(
   if (!Number.isSafeInteger(nowMs) || Number.isNaN(nowMs)) {
     throw new Error(ERR_LEGACY_ARTIFACT_PATH_INVALID);
   }
+  // 静止时间阈值仅取可信执行选项或默认 15 分钟安全下限，绝不信任预览对象里被压低的阈值
   const staleTempAgeMs = requireNonNegativeSafeInteger(
-    options.staleTempAgeMs ?? options.preview.staleTempAgeMs,
+    options.staleTempAgeMs ?? DEFAULT_STALE_TEMP_AGE_MS,
     "staleTempAgeMs",
   );
   const dryRun = options.dryRun === true;
@@ -870,6 +398,10 @@ export async function executeLegacyPromptHubArtifactPlan(
   const allowedExternalMcpScopes = buildAllowedExternalMcpScopes(
     options.allowedExternalMcpPaths,
   );
+  // 强制要求调用方提供独立非空的可信扫描白名单，缺省或为空一律拒绝执行
+  if (allowedRootKeys.size === 0 && allowedExternalMcpScopes.length === 0) {
+    throw new Error(ERR_LEGACY_ARTIFACT_PATH_INVALID);
+  }
   const resolvedBackupRoot = path.resolve(options.backupRoot);
   if (hasUnsafeEnvironmentRootSymlink(resolvedBackupRoot)) {
     throw new Error(ERR_LEGACY_ARTIFACT_PATH_INVALID);
@@ -1016,7 +548,36 @@ export async function executeLegacyPromptHubArtifactPlan(
       continue;
     }
 
+    // 硬拒绝原预览中不可操作的条目，防止强传受限条目绕过预览约束
+    if (entry.actionable !== true) {
+      let rejectCode = ERR_LEGACY_ARTIFACT_CATEGORY_MISMATCH;
+      if (entry.category === "protected-marker") {
+        rejectCode = ERR_LEGACY_ARTIFACT_PROTECTED;
+      } else if (entry.category === "active-in-progress") {
+        rejectCode = ERR_LEGACY_ARTIFACT_ACTIVE_IN_PROGRESS;
+      } else if (entry.reason === "exceeds_size_limit") {
+        rejectCode = ERR_LEGACY_ARTIFACT_SIZE_INVALID;
+      }
+      rejectedCount += 1;
+      results.push(
+        makeItemResult({
+          entryId: entry.entryId,
+          filePath: entry.filePath,
+          agentId: entry.agentId,
+          category: entry.category,
+          status: "rejected",
+          errorCode: rejectCode,
+          errorMessage: rejectCode,
+        }),
+      );
+      continue;
+    }
+
     if (
+      typeof entry.fileDev !== "number" ||
+      typeof entry.fileIno !== "number" ||
+      liveStat.dev !== entry.fileDev ||
+      liveStat.ino !== entry.fileIno ||
       liveStat.size !== entry.sizeBytes ||
       liveStat.mtimeMs !== entry.mtimeMs
     ) {
@@ -1056,6 +617,26 @@ export async function executeLegacyPromptHubArtifactPlan(
         continue;
       }
 
+      // migrate-to-central 强制要求存在合法非空 sha256，禁止 null 绕过完整性核验
+      if (
+        typeof entry.sha256 !== "string" ||
+        !SHA256_HEX_PATTERN.test(entry.sha256)
+      ) {
+        failedCount += 1;
+        results.push(
+          makeItemResult({
+            entryId: entry.entryId,
+            filePath: entry.filePath,
+            agentId: entry.agentId,
+            category: "migrate-to-central",
+            status: "failed",
+            errorCode: ERR_LEGACY_ARTIFACT_MODIFIED,
+            errorMessage: ERR_LEGACY_ARTIFACT_MODIFIED,
+          }),
+        );
+        continue;
+      }
+
       const derivedSourcePath = path.join(
         path.dirname(entry.filePath),
         liveClassification.derivedSourceFileName,
@@ -1079,31 +660,17 @@ export async function executeLegacyPromptHubArtifactPlan(
         continue;
       }
 
-      let rawBuffer: Buffer;
-      try {
-        rawBuffer = await fs.readFile(entry.filePath);
-      } catch (error) {
-        const sanitized = sanitizeExecutionError(error);
-        failedCount += 1;
-        results.push(
-          makeItemResult({
-            entryId: entry.entryId,
-            filePath: entry.filePath,
-            agentId: entry.agentId,
-            category: "migrate-to-central",
-            status: "failed",
-            errorCode: sanitized.code,
-            errorMessage: sanitized.message,
-          }),
-        );
-        continue;
-      }
-
-      const liveSha256 = sha256HexBuffer(rawBuffer);
-      if (
-        rawBuffer.length !== entry.sizeBytes ||
-        (entry.sha256 !== null && liveSha256 !== entry.sha256)
-      ) {
+      const verifiedSource = await readAndVerifyFileIdentityAndHash(
+        entry.filePath,
+        {
+          sizeBytes: entry.sizeBytes,
+          mtimeMs: entry.mtimeMs,
+          fileDev: entry.fileDev,
+          fileIno: entry.fileIno,
+          sha256: entry.sha256,
+        },
+      );
+      if (!verifiedSource) {
         failedCount += 1;
         results.push(
           makeItemResult({
@@ -1118,6 +685,8 @@ export async function executeLegacyPromptHubArtifactPlan(
         );
         continue;
       }
+      const rawBuffer = verifiedSource.buffer;
+      const liveSha256 = verifiedSource.sha256;
 
       if (dryRun) {
         if (
@@ -1155,6 +724,7 @@ export async function executeLegacyPromptHubArtifactPlan(
 
       try {
         const safeAgentId = assertSafeSegment(entry.agentId);
+        // 跳过集中仓库中无元数据摘要的旧版明文去重，确保迁入产出带完整 sha256 的可验证副本
         const written = await createManagedAgentConfigBackup({
           backupRoot: options.backupRoot,
           agentId: safeAgentId,
@@ -1162,6 +732,7 @@ export async function executeLegacyPromptHubArtifactPlan(
           content: rawBuffer,
           mode: migrationMode,
           encryption: options.encryption,
+          allowLegacyDeduplication: false,
           now,
         });
         if (!written) {
@@ -1182,15 +753,18 @@ export async function executeLegacyPromptHubArtifactPlan(
           throw new Error(ERR_LEGACY_ARTIFACT_BACKUP_VERIFY_FAILED);
         }
 
-        // 删除源文件前最后一次复验非软链且未在迁入窗口中被外部改写
-        const preDeleteStat = await lstatOrNull(entry.filePath);
-        if (
-          !preDeleteStat ||
-          preDeleteStat.isSymbolicLink() ||
-          !preDeleteStat.isFile() ||
-          preDeleteStat.size !== entry.sizeBytes ||
-          preDeleteStat.mtimeMs !== entry.mtimeMs
-        ) {
+        // 删除源文件前再次核对原文件身份（dev:ino、非软链）与当前字节 sha256，防止窗口期等长同时间改写丢数
+        const preDeleteVerified = await readAndVerifyFileIdentityAndHash(
+          entry.filePath,
+          {
+            sizeBytes: entry.sizeBytes,
+            mtimeMs: entry.mtimeMs,
+            fileDev: entry.fileDev,
+            fileIno: entry.fileIno,
+            sha256: liveSha256,
+          },
+        );
+        if (!preDeleteVerified) {
           throw new Error(ERR_LEGACY_ARTIFACT_MODIFIED);
         }
 
@@ -1229,7 +803,50 @@ export async function executeLegacyPromptHubArtifactPlan(
       continue;
     }
 
-    // cleanup-stale-temp：仅在复验静止时间、非软链与白名单无误后执行删除
+    // cleanup-stale-temp：删除前复核文件身份、内容摘要（若有）与静止时间阈值
+    if (entry.sha256 !== null) {
+      if (!SHA256_HEX_PATTERN.test(entry.sha256)) {
+        failedCount += 1;
+        results.push(
+          makeItemResult({
+            entryId: entry.entryId,
+            filePath: entry.filePath,
+            agentId: entry.agentId,
+            category: "cleanup-stale-temp",
+            status: "failed",
+            errorCode: ERR_LEGACY_ARTIFACT_MODIFIED,
+            errorMessage: ERR_LEGACY_ARTIFACT_MODIFIED,
+          }),
+        );
+        continue;
+      }
+      const verifiedTemp = await readAndVerifyFileIdentityAndHash(
+        entry.filePath,
+        {
+          sizeBytes: entry.sizeBytes,
+          mtimeMs: entry.mtimeMs,
+          fileDev: entry.fileDev,
+          fileIno: entry.fileIno,
+          sha256: entry.sha256,
+        },
+      );
+      if (!verifiedTemp) {
+        failedCount += 1;
+        results.push(
+          makeItemResult({
+            entryId: entry.entryId,
+            filePath: entry.filePath,
+            agentId: entry.agentId,
+            category: "cleanup-stale-temp",
+            status: "failed",
+            errorCode: ERR_LEGACY_ARTIFACT_MODIFIED,
+            errorMessage: ERR_LEGACY_ARTIFACT_MODIFIED,
+          }),
+        );
+        continue;
+      }
+    }
+
     if (dryRun) {
       plannedCount += 1;
       results.push(
@@ -1246,6 +863,19 @@ export async function executeLegacyPromptHubArtifactPlan(
     }
 
     try {
+      const preUnlinkStat = await lstatOrNull(entry.filePath);
+      if (
+        !preUnlinkStat ||
+        preUnlinkStat.isSymbolicLink() ||
+        !preUnlinkStat.isFile() ||
+        preUnlinkStat.dev !== entry.fileDev ||
+        preUnlinkStat.ino !== entry.fileIno ||
+        preUnlinkStat.size !== entry.sizeBytes ||
+        preUnlinkStat.mtimeMs !== entry.mtimeMs ||
+        nowMs - preUnlinkStat.mtimeMs < staleTempAgeMs
+      ) {
+        throw new Error(ERR_LEGACY_ARTIFACT_MODIFIED);
+      }
       await fs.unlink(entry.filePath);
       deletedCount += 1;
       freedBytes += liveStat.size;
