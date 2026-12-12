@@ -55,6 +55,8 @@ export {
   ERR_LEGACY_ARTIFACT_PATH_INVALID,
   ERR_LEGACY_ARTIFACT_PROTECTED,
   ERR_LEGACY_ARTIFACT_SIZE_INVALID,
+  isFilesystemRootPath,
+  isHomeOrAncestorPath,
   previewLegacyPromptHubArtifacts,
   resolveDefaultBuiltinAgentScanTargets,
   type AgentLegacyScanRootInput,
@@ -803,48 +805,69 @@ export async function executeLegacyPromptHubArtifactPlan(
       continue;
     }
 
-    // cleanup-stale-temp：删除前复核文件身份、内容摘要（若有）与静止时间阈值
-    if (entry.sha256 !== null) {
-      if (!SHA256_HEX_PATTERN.test(entry.sha256)) {
-        failedCount += 1;
-        results.push(
-          makeItemResult({
-            entryId: entry.entryId,
-            filePath: entry.filePath,
-            agentId: entry.agentId,
-            category: "cleanup-stale-temp",
-            status: "failed",
-            errorCode: ERR_LEGACY_ARTIFACT_MODIFIED,
-            errorMessage: ERR_LEGACY_ARTIFACT_MODIFIED,
-          }),
-        );
-        continue;
-      }
-      const verifiedTemp = await readAndVerifyFileIdentityAndHash(
-        entry.filePath,
-        {
-          sizeBytes: entry.sizeBytes,
-          mtimeMs: entry.mtimeMs,
-          fileDev: entry.fileDev,
-          fileIno: entry.fileIno,
-          sha256: entry.sha256,
-        },
+    // cleanup-stale-temp：超限或缺少合法 sha256 一律硬拒绝删除，彻底封死无摘要删源风险
+    if (
+      !liveClassification.actionable ||
+      liveStat.size > MAX_MIGRATABLE_ARTIFACT_BYTES
+    ) {
+      rejectedCount += 1;
+      results.push(
+        makeItemResult({
+          entryId: entry.entryId,
+          filePath: entry.filePath,
+          agentId: entry.agentId,
+          category: "cleanup-stale-temp",
+          status: "rejected",
+          errorCode: ERR_LEGACY_ARTIFACT_SIZE_INVALID,
+          errorMessage: ERR_LEGACY_ARTIFACT_SIZE_INVALID,
+        }),
       );
-      if (!verifiedTemp) {
-        failedCount += 1;
-        results.push(
-          makeItemResult({
-            entryId: entry.entryId,
-            filePath: entry.filePath,
-            agentId: entry.agentId,
-            category: "cleanup-stale-temp",
-            status: "failed",
-            errorCode: ERR_LEGACY_ARTIFACT_MODIFIED,
-            errorMessage: ERR_LEGACY_ARTIFACT_MODIFIED,
-          }),
-        );
-        continue;
-      }
+      continue;
+    }
+
+    if (
+      typeof entry.sha256 !== "string" ||
+      !SHA256_HEX_PATTERN.test(entry.sha256)
+    ) {
+      rejectedCount += 1;
+      results.push(
+        makeItemResult({
+          entryId: entry.entryId,
+          filePath: entry.filePath,
+          agentId: entry.agentId,
+          category: "cleanup-stale-temp",
+          status: "rejected",
+          errorCode: ERR_LEGACY_ARTIFACT_MODIFIED,
+          errorMessage: ERR_LEGACY_ARTIFACT_MODIFIED,
+        }),
+      );
+      continue;
+    }
+
+    const verifiedTemp = await readAndVerifyFileIdentityAndHash(
+      entry.filePath,
+      {
+        sizeBytes: entry.sizeBytes,
+        mtimeMs: entry.mtimeMs,
+        fileDev: entry.fileDev,
+        fileIno: entry.fileIno,
+        sha256: entry.sha256,
+      },
+    );
+    if (!verifiedTemp) {
+      failedCount += 1;
+      results.push(
+        makeItemResult({
+          entryId: entry.entryId,
+          filePath: entry.filePath,
+          agentId: entry.agentId,
+          category: "cleanup-stale-temp",
+          status: "failed",
+          errorCode: ERR_LEGACY_ARTIFACT_MODIFIED,
+          errorMessage: ERR_LEGACY_ARTIFACT_MODIFIED,
+        }),
+      );
+      continue;
     }
 
     if (dryRun) {
@@ -857,6 +880,7 @@ export async function executeLegacyPromptHubArtifactPlan(
           category: "cleanup-stale-temp",
           status: "planned",
           freedBytes: liveStat.size,
+          sha256: verifiedTemp.sha256,
         }),
       );
       continue;
@@ -887,6 +911,7 @@ export async function executeLegacyPromptHubArtifactPlan(
           category: "cleanup-stale-temp",
           status: "deleted",
           freedBytes: liveStat.size,
+          sha256: verifiedTemp.sha256,
         }),
       );
     } catch (error) {

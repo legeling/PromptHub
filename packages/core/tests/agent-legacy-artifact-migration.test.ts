@@ -12,8 +12,10 @@ import {
   ERR_LEGACY_ARTIFACT_NOT_FOUND,
   ERR_LEGACY_ARTIFACT_PATH_INVALID,
   ERR_LEGACY_ARTIFACT_PROTECTED,
+  ERR_LEGACY_ARTIFACT_SIZE_INVALID,
   executeLegacyPromptHubArtifactPlan,
   listManagedAgentConfigBackups,
+  MAX_MIGRATABLE_ARTIFACT_BYTES,
   previewLegacyPromptHubArtifacts,
   readEncryptedConfigBackup,
   restoreManagedAgentConfigBackup,
@@ -917,5 +919,123 @@ describe("legacy *.prompthub-* residual scanner & safe migration preview engine 
     expect(listed.entries.some((entry) => !entry.legacy && entry.sha256 !== null)).toBe(
       true,
     );
+  });
+
+  it("marks >2 MiB stale temp files non-actionable and hard-refuses deleting temp files without a valid digest", async () => {
+    const sandbox = await createTempDir("prompthub-legacy-oversize-temp-");
+    const claudeRoot = path.join(sandbox, ".claude");
+    const backupRoot = path.join(sandbox, "agent-config-backups");
+    const now = new Date("2026-12-12T12:00:00.000Z");
+    const staleTime = new Date(now.getTime() - DEFAULT_STALE_TEMP_AGE_MS - 60_000);
+
+    const exactLimitTemp = path.join(claudeRoot, "exact.prompthub-tmp-1-a");
+    const oversizeTemp = path.join(claudeRoot, "oversize.prompthub-tmp-2-b");
+    await fs.mkdir(claudeRoot, { recursive: true });
+    await fs.writeFile(
+      exactLimitTemp,
+      Buffer.alloc(MAX_MIGRATABLE_ARTIFACT_BYTES, 0x61),
+    );
+    await fs.utimes(exactLimitTemp, staleTime, staleTime);
+    await fs.writeFile(
+      oversizeTemp,
+      Buffer.alloc(MAX_MIGRATABLE_ARTIFACT_BYTES + 1, 0x62),
+    );
+    await fs.utimes(oversizeTemp, staleTime, staleTime);
+
+    const preview = await previewLegacyPromptHubArtifacts({
+      agentRoots: [
+        {
+          agentId: "claude",
+          rootPath: claudeRoot,
+        },
+      ],
+      now,
+    });
+
+    const exactEntry = preview.entries.find(
+      (entry) => entry.filePath === exactLimitTemp,
+    );
+    const oversizeEntry = preview.entries.find(
+      (entry) => entry.filePath === oversizeTemp,
+    );
+    expect(exactEntry?.actionable).toBe(true);
+    expect(exactEntry?.sha256).toMatch(/^[a-f0-9]{64}$/u);
+    expect(oversizeEntry?.category).toBe("cleanup-stale-temp");
+    expect(oversizeEntry?.actionable).toBe(false);
+    expect(oversizeEntry?.recommendedAction).toBe("skip");
+    expect(oversizeEntry?.reason).toBe("exceeds_size_limit");
+    expect(oversizeEntry?.sha256).toBeNull();
+    expect(preview.summary.byCategory["cleanup-stale-temp"].count).toBe(2);
+    expect(preview.summary.byCategory["cleanup-stale-temp"].actionableCount).toBe(
+      1,
+    );
+
+    // 1) Force-selecting oversize entry is rejected and preserves the file.
+    const forceOversize = await executeLegacyPromptHubArtifactPlan({
+      preview,
+      backupRoot,
+      selectedEntryIds: [oversizeEntry!.entryId],
+      allowedScanRoots: [claudeRoot],
+      now,
+    });
+    expect(forceOversize.deletedCount).toBe(0);
+    expect(forceOversize.rejectedCount).toBe(1);
+    expect(forceOversize.results[0].errorCode).toBe(
+      ERR_LEGACY_ARTIFACT_SIZE_INVALID,
+    );
+    await expect(fs.stat(oversizeTemp)).resolves.toBeDefined();
+
+    // 2) Tampering oversize entry to actionable: true still refuses deletion.
+    const tamperedOversize = await executeLegacyPromptHubArtifactPlan({
+      preview: {
+        ...preview,
+        entries: preview.entries.map((entry) => {
+          if (entry.entryId === oversizeEntry!.entryId) {
+            return {
+              ...entry,
+              actionable: true,
+              recommendedAction: "delete" as const,
+            };
+          }
+          return entry;
+        }),
+      },
+      backupRoot,
+      selectedEntryIds: [oversizeEntry!.entryId],
+      allowedScanRoots: [claudeRoot],
+      now,
+    });
+    expect(tamperedOversize.deletedCount).toBe(0);
+    expect(tamperedOversize.rejectedCount).toBe(1);
+    expect(tamperedOversize.results[0].errorCode).toBe(
+      ERR_LEGACY_ARTIFACT_SIZE_INVALID,
+    );
+    await expect(fs.stat(oversizeTemp)).resolves.toBeDefined();
+
+    // 3) Tampering <=2 MiB stale temp entry to sha256: null is also hard-refused.
+    const nullDigestTemp = await executeLegacyPromptHubArtifactPlan({
+      preview: {
+        ...preview,
+        entries: preview.entries.map((entry) => {
+          if (entry.entryId === exactEntry!.entryId) {
+            return {
+              ...entry,
+              sha256: null,
+            };
+          }
+          return entry;
+        }),
+      },
+      backupRoot,
+      selectedEntryIds: [exactEntry!.entryId],
+      allowedScanRoots: [claudeRoot],
+      now,
+    });
+    expect(nullDigestTemp.deletedCount).toBe(0);
+    expect(nullDigestTemp.rejectedCount).toBe(1);
+    expect(nullDigestTemp.results[0].errorCode).toBe(
+      ERR_LEGACY_ARTIFACT_MODIFIED,
+    );
+    await expect(fs.stat(exactLimitTemp)).resolves.toBeDefined();
   });
 });

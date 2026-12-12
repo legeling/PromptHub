@@ -25,6 +25,8 @@ import { registerAgentProviderProfileIPC } from "./agent-provider-profile.ipc";
 import { registerAgentCodexAccountIPC } from "./agent-codex-account.ipc";
 import { registerAgentProviderSourceIPC } from "./agent-provider-source.ipc";
 import { registerAgentManagementBackupIPC } from "./agent-management-backup.ipc";
+import { registerAgentConfigBackupIPC } from "./agent-config-backup.ipc";
+import { createDesktopAgentConfigBackupService } from "../services/agent-config-backup-service";
 import { registerAgentProviderActivationIPC } from "./agent-provider-activation.ipc";
 import { registerAgentProviderCurrentStateIPC } from "./agent-provider-current-state.ipc";
 import { registerAgentProviderMigrationIPC } from "./agent-provider-migration.ipc";
@@ -374,6 +376,11 @@ const REBINDABLE_DB_CHANNELS = [
   IPC_CHANNELS.AGENT_USAGE_GET,
   IPC_CHANNELS.AGENT_MANAGEMENT_BACKUP_EXPORT,
   IPC_CHANNELS.AGENT_MANAGEMENT_BACKUP_RESTORE,
+  IPC_CHANNELS.AGENT_CONFIG_BACKUPS_LIST,
+  IPC_CHANNELS.AGENT_CONFIG_BACKUP_RESTORE,
+  IPC_CHANNELS.AGENT_CONFIG_BACKUP_DELETE,
+  IPC_CHANNELS.AGENT_LEGACY_ARTIFACTS_PREVIEW,
+  IPC_CHANNELS.AGENT_LEGACY_ARTIFACTS_EXECUTE,
   IPC_CHANNELS.AGENT_APPEARANCE_UPDATE_PET,
   IPC_CHANNELS.AGENT_APPEARANCE_PET_STORE_LIST,
   IPC_CHANNELS.AGENT_APPEARANCE_PET_STORE_INSTALL,
@@ -604,6 +611,13 @@ function registerAllIpcGroups(
       ensureOfficial: officialProfileService.ensure,
     });
     registerAgentManagementBackupIPC(runtime.backupService);
+    registerAgentConfigBackupIPC(
+      createDesktopAgentConfigBackupService({
+        userDataPath,
+        homeDir: app.getPath("home"),
+        encryption: safeStorage,
+      }),
+    );
     registerAgentProviderMigrationIPC(
       createAgentCodexProviderMigrationService({
         sourceReader: {

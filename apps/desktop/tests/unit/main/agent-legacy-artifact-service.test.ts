@@ -11,7 +11,9 @@ import {
   DEFAULT_STALE_TEMP_AGE_MS,
   ERR_LEGACY_ARTIFACT_ACTIVE_IN_PROGRESS,
   ERR_LEGACY_ARTIFACT_PATH_INVALID,
+  ERR_LEGACY_ARTIFACT_SIZE_INVALID,
   listManagedAgentConfigBackups,
+  MAX_MIGRATABLE_ARTIFACT_BYTES,
   restoreManagedAgentConfigBackup,
 } from "@prompthub/core";
 import { SKILL_PLATFORMS } from "@prompthub/shared/constants/platforms";
@@ -267,5 +269,41 @@ describe("desktop legacy *.prompthub-* artifact preview & execution service (iss
         now: new Date(now.getTime() + 11 * 60 * 1000),
       }),
     ).rejects.toThrow(ERR_DESKTOP_LEGACY_PREVIEW_EXPIRED);
+
+    // 5) Oversize (>2 MiB) stale temp files are displayed as non-actionable and rejected even when explicitly selected by previewId.
+    const oversizeTemp = path.join(claudeRoot, "huge.prompthub-tmp-9-z");
+    await fs.writeFile(
+      oversizeTemp,
+      Buffer.alloc(MAX_MIGRATABLE_ARTIFACT_BYTES + 1, 0x78),
+    );
+    await fs.utimes(oversizeTemp, staleTime, staleTime);
+    const oversizePreview = await previewDesktopLegacyPromptHubArtifacts({
+      agentRoots: [
+        {
+          agentId: "claude",
+          rootPath: claudeRoot,
+        },
+      ],
+      homeDir: fakeHome,
+      now,
+    });
+    const oversizeEntry = oversizePreview.entries.find(
+      (entry) => entry.filePath === oversizeTemp,
+    );
+    expect(oversizeEntry?.actionable).toBe(false);
+    expect(oversizeEntry?.sha256).toBeNull();
+
+    const oversizeExec = await executeDesktopLegacyPromptHubArtifactPlan({
+      userDataPath,
+      previewId: oversizePreview.previewId,
+      selectedItemIds: [oversizeEntry!.entryId],
+      now,
+    });
+    expect(oversizeExec.deletedCount).toBe(0);
+    expect(oversizeExec.rejectedCount).toBe(1);
+    expect(oversizeExec.results[0].errorCode).toBe(
+      ERR_LEGACY_ARTIFACT_SIZE_INVALID,
+    );
+    await expect(fs.stat(oversizeTemp)).resolves.toBeDefined();
   });
 });

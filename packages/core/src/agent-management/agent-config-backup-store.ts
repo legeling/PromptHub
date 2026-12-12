@@ -35,7 +35,11 @@ import {
 export {
   AGENT_CONFIG_BACKUP_META_FILE,
   assertInsideBackupRoot,
+  assertSafePayloadFileName,
+  ENCRYPTED_FILE_SUFFIX,
   hasActiveBackupTempFiles,
+  isCanonicalAbsolutePath,
+  isSafeSegment,
 };
 
 export const AGENT_CONFIG_BACKUP_VERSION = 1;

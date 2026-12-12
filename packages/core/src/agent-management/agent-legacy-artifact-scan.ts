@@ -596,6 +596,18 @@ export async function previewLegacyPromptHubArtifacts(
       }
     }
 
+    let finalActionable = classified.actionable;
+    let finalRecommendedAction = classified.recommendedAction;
+    // 兜底不变量：任何缺少 sha256 的可迁移或可清理条目均强制降为不可勾选，防止无摘要进入执行层
+    if (
+      (classified.category === "migrate-to-central" ||
+        classified.category === "cleanup-stale-temp") &&
+      fileSha256 === null
+    ) {
+      finalActionable = false;
+      finalRecommendedAction = "skip";
+    }
+
     seenFileKeys.add(fileKey);
     entries.push({
       entryId: buildLegacyArtifactEntryId(target.agentId, filePath),
@@ -605,8 +617,8 @@ export async function previewLegacyPromptHubArtifacts(
       scanRoot: target.rootPath,
       fileName,
       category: classified.category,
-      recommendedAction: classified.recommendedAction,
-      actionable: classified.actionable,
+      recommendedAction: finalRecommendedAction,
+      actionable: finalActionable,
       reason: classified.reason,
       sizeBytes: stat.size,
       mtimeMs: stat.mtimeMs,

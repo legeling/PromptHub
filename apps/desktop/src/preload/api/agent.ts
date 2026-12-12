@@ -14,6 +14,16 @@ import type {
   AgentLaunchResult,
   AgentManagementBackup,
   AgentManagementBackupRestoreResult,
+  AgentConfigBackupDeleteRequest,
+  AgentConfigBackupDeleteResponse,
+  AgentConfigBackupListRequest,
+  AgentConfigBackupListResponse,
+  AgentConfigBackupRestoreRequest,
+  AgentConfigBackupRestoreResponse,
+  AgentLegacyArtifactExecuteRequest,
+  AgentLegacyArtifactExecuteResponse,
+  AgentLegacyArtifactPreviewRequest,
+  AgentLegacyArtifactPreviewResponse,
   AgentAppearanceOverview,
   AgentDesktopThemeSummary,
   AgentDefinitionListRequest,
@@ -369,6 +379,26 @@ export const agentApi = {
     backup: AgentManagementBackup,
   ): Promise<AgentManagementBackupRestoreResult> =>
     ipcRenderer.invoke(IPC_CHANNELS.AGENT_MANAGEMENT_BACKUP_RESTORE, backup),
+  listConfigBackups: (
+    request?: AgentConfigBackupListRequest,
+  ): Promise<AgentConfigBackupListResponse> =>
+    ipcRenderer.invoke(IPC_CHANNELS.AGENT_CONFIG_BACKUPS_LIST, request),
+  restoreConfigBackup: (
+    request: AgentConfigBackupRestoreRequest,
+  ): Promise<AgentConfigBackupRestoreResponse> =>
+    ipcRenderer.invoke(IPC_CHANNELS.AGENT_CONFIG_BACKUP_RESTORE, request),
+  deleteConfigBackup: (
+    request: AgentConfigBackupDeleteRequest,
+  ): Promise<AgentConfigBackupDeleteResponse> =>
+    ipcRenderer.invoke(IPC_CHANNELS.AGENT_CONFIG_BACKUP_DELETE, request),
+  previewLegacyArtifacts: (
+    request?: AgentLegacyArtifactPreviewRequest,
+  ): Promise<AgentLegacyArtifactPreviewResponse> =>
+    ipcRenderer.invoke(IPC_CHANNELS.AGENT_LEGACY_ARTIFACTS_PREVIEW, request),
+  executeLegacyArtifacts: (
+    request: AgentLegacyArtifactExecuteRequest,
+  ): Promise<AgentLegacyArtifactExecuteResponse> =>
+    ipcRenderer.invoke(IPC_CHANNELS.AGENT_LEGACY_ARTIFACTS_EXECUTE, request),
   previewProviderMigration: (
     agentId: string,
   ): Promise<AgentProviderMigrationPreview> =>

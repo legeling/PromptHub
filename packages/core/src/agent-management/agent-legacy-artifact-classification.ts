@@ -150,7 +150,7 @@ export function isPromptHubTempArtifactName(fileName: string): boolean {
  * 对单个常规文件的名称、体积与修改时间进行四态精准分类：
  * 1. `protected-marker`：受保护在用归属/状态标记，最高优先级永不可删或迁移；
  * 2. `migrate-to-central`：历史遗留配置备份文件（超 2 MiB 时标 `actionable: false` 拒绝自动迁移）；
- * 3. `cleanup-stale-temp`：静止时长达到 `staleTempAgeMs` 的孤儿临时文件；
+ * 3. `cleanup-stale-temp`：静止时长达到 `staleTempAgeMs` 的孤儿临时文件（超 2 MiB 无摘要时标 `actionable: false` 仅展示不可自动删除）；
  * 4. `active-in-progress`：静止时长不足阈值（含未来时钟偏移）的活跃临时文件，跳过不操作。
  * 普通非 PromptHub 文件返回 `null`。
  *
@@ -202,6 +202,16 @@ export function classifyPromptHubArtifactFile(
   if (isPromptHubTempArtifactName(fileName)) {
     const ageMs = nowMs - mtimeMs;
     if (Number.isFinite(ageMs) && ageMs >= staleTempAgeMs) {
+      // 超 2 MiB 的临时文件不计算内容摘要，标为不可自动删除仅作展示，彻底封死无摘要删源风险
+      if (sizeBytes > MAX_MIGRATABLE_ARTIFACT_BYTES) {
+        return {
+          category: "cleanup-stale-temp",
+          recommendedAction: "skip",
+          actionable: false,
+          reason: "exceeds_size_limit",
+          derivedSourceFileName: null,
+        };
+      }
       return {
         category: "cleanup-stale-temp",
         recommendedAction: "delete",
