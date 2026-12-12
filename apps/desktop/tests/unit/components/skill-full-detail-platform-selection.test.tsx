@@ -177,10 +177,9 @@ it("retains select-all through a metadata reload and clears it when switching Sk
     "aria-pressed",
     "true",
   );
-  expect(screen.getByRole("button", { name: "Cursor" })).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  );
+  expect(
+    screen.getByRole("button", { name: "Grok Build (Cursor)" }),
+  ).toHaveAttribute("aria-pressed", "true");
   expect(
     screen.getByRole("button", { name: "Shared Skill directory" }),
   ).toHaveAttribute("aria-pressed", "false");

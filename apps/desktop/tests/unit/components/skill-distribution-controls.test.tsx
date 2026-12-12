@@ -61,7 +61,7 @@ describe("Skill distribution controls", () => {
     ).toBeVisible();
     expect(screen.getByRole("button", { name: "Redistribute" })).toBeEnabled();
     await user.click(screen.getByRole("button", { name: "Claude Code" }));
-    await user.click(screen.getByRole("button", { name: "Cursor" }));
+    await user.click(screen.getByRole("button", { name: "Grok Build (Cursor)" }));
     expect(
       screen.getByText("Pending install 1 · Pending uninstall 1"),
     ).toBeVisible();
@@ -79,7 +79,9 @@ describe("Skill distribution controls", () => {
       screen.getByRole("button", { name: "Shared Skill directory" }),
     );
     expect(screen.getByRole("status")).toHaveTextContent("may discover both");
-    await user.click(screen.getByRole("button", { name: "Windsurf" }));
+    await user.click(
+      screen.getByRole("button", { name: "Devin Desktop (Windsurf)" }),
+    );
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
 
