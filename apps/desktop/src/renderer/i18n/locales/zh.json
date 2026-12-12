@@ -4951,6 +4951,8 @@
     "marketplaceFilePlaceholder": "市场 JSON 文件路径（Claude：.claude-plugin/marketplace.json；默认：.agents/plugins/marketplace.json）",
     "sharedDirectory": "共享 Plugin 目录",
     "sharedDirectoryHint": "将完整 Plugin 包存放到 ~/.agents/plugins/<名称>/。使用时需要客户端支持该目录或另行注册。不参与“全选”。",
+    "sharedTargetRemoveConflictError": "无法确认该共享目录属于此 Plugin，已停止移除，请核对目录内容后重试。",
+    "sharedTargetConflictError": "无法确认该共享目录属于此 Plugin，已停止操作以保护现有文件，请核对目录内容后重试。",
     "title": "Plugins",
     "subtitle": "管理完整 Plugin 能力包及其 Agent Plugin 目标。",
     "detailRenderError": "当前无法打开这个 Plugin",

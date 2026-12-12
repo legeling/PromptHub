@@ -421,7 +421,13 @@ describe("skills-only lightweight agent detection and badges", () => {
     const zhStatus = screen.getByTestId("agent-sidebar-status-autoclaw");
     const zhBadge = screen.getByTestId("agent-sidebar-skills-only-autoclaw");
     expect(zhContainer.className).toMatch(/sidebarContainer/);
-    expect(zhButton).toHaveClass("gap-2.5", "pl-2.5", "pr-10");
+    expect(zhButton).toHaveClass(
+      "gap-2",
+      "pl-2",
+      "pr-6",
+      "group-hover:pr-10",
+      "group-focus-within:pr-10",
+    );
     expect(screen.getByTestId("agent-sidebar-name-autoclaw")).toHaveTextContent(
       "AutoClaw",
     );
@@ -563,9 +569,53 @@ describe("skills-only lightweight agent detection and badges", () => {
       "title",
       "Grok Build CLI",
     );
-    expect(screen.getByTestId("agent-sidebar-name-windsurf")).toHaveAttribute(
-      "title",
-      "Devin Desktop (Windsurf)",
+    const windsurfName = screen.getByTestId("agent-sidebar-name-windsurf");
+    expect(windsurfName).toHaveAttribute("title", "Devin Desktop (Windsurf)");
+    expect(windsurfName).toHaveClass("min-w-0", "truncate");
+    const windsurfButton = screen.getByRole("button", {
+      name: "Devin Desktop (Windsurf)",
+    });
+    expect(windsurfButton).toHaveClass(
+      "gap-2",
+      "pl-2",
+      "pr-6",
+      "group-hover:pr-10",
+      "group-focus-within:pr-10",
     );
+  });
+
+  it("reserves right padding for pinned agents so the visible pin button never overlaps long names", async () => {
+    const pinnedWindsurf = buildAgent({
+      id: "windsurf",
+      name: "Devin Desktop (Windsurf)",
+      isPinned: true,
+      paths: {
+        root: "~/.codeium/windsurf",
+        skills: "~/.codeium/windsurf/skills",
+        rules: "~/.devin/rules",
+        configFiles: [],
+        configFileRelativePaths: [],
+      },
+    });
+
+    useAgentStore.setState({
+      agents: [pinnedWindsurf],
+      selectedAgentId: pinnedWindsurf.id,
+      searchQuery: "",
+      isLoading: false,
+      ensureLoaded: vi.fn().mockResolvedValue(undefined),
+      refresh: vi.fn().mockResolvedValue(undefined),
+    });
+
+    await renderWithI18n(<AgentsSidebarPanel />, { language: "zh" });
+
+    const pinnedButton = screen.getByRole("button", {
+      name: "Devin Desktop (Windsurf)",
+    });
+    expect(pinnedButton).toHaveClass("gap-2", "pl-2", "pr-10");
+    expect(pinnedButton).not.toHaveClass("pr-6");
+    expect(
+      screen.getByTestId("agent-sidebar-name-windsurf"),
+    ).toHaveAttribute("title", "Devin Desktop (Windsurf)");
   });
 });

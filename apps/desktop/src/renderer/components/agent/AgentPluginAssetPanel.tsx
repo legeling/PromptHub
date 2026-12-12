@@ -26,6 +26,7 @@ import { PluginLibraryDeployDialog } from "../plugin/PluginLibraryDeployDialog";
 import { PluginFullDetailPage } from "../plugin/PluginFullDetailPage";
 import {
   type AgentPluginFilter,
+  formatPluginActionErrorMessage,
   getPluginCategoryLabel,
   getPluginDisplayTags,
   getPluginTrustLabel,
@@ -55,10 +56,6 @@ function isAgentPluginTarget(
   agent: ManagedAgentSummary,
 ): boolean {
   return matchesManagedAgentTarget([target.id], agent);
-}
-
-function getErrorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 type AgentPluginTargetCard = {
@@ -629,7 +626,7 @@ export function AgentPluginAssetPanel({
   }
 
   const reportError = (actionError: unknown): void => {
-    showToast(getErrorMessage(actionError), "error");
+    showToast(formatPluginActionErrorMessage(actionError, t, "remove"), "error");
   };
 
   const refresh = (): void => {

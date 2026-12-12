@@ -8,6 +8,7 @@ import { useToast } from "../ui/Toast";
 import type { PluginManagerBindings } from "./usePluginManagerBindings";
 import type { PluginManagerState } from "./usePluginManagerState";
 import {
+  formatPluginActionErrorMessage,
   getErrorMessage,
   getPluginLocalPackagePath,
   getTargetDisplayName,
@@ -114,7 +115,7 @@ function useRemovePluginDistributionAction(
       );
     } catch (error) {
       console.error("Failed to remove Plugin distribution:", error);
-      showToast(getErrorMessage(error), "error");
+      showToast(formatPluginActionErrorMessage(error, t, "remove"), "error");
       throw error;
     } finally {
       state.setRemovingLibraryPluginId(null);
@@ -169,7 +170,7 @@ function useDeletePluginAction(options: PluginManagerLibraryActionOptions) {
       state.setDeleteTarget(null);
       state.setRemoveDistributedOnDelete(false);
     } catch (error) {
-      showToast(getErrorMessage(error), "error");
+      showToast(formatPluginActionErrorMessage(error, t, "remove"), "error");
     } finally {
       state.setIsDeleting(false);
     }

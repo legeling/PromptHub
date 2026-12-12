@@ -4951,6 +4951,8 @@
     "marketplaceFilePlaceholder": "Marktplatz-JSON-Datei (Claude: .claude-plugin/marketplace.json; Standard: .agents/plugins/marketplace.json)",
     "sharedDirectory": "Gemeinsames Plugin-Verzeichnis",
     "sharedDirectoryHint": "Speichert das gesamte Paket unter ~/.agents/plugins/<Name>/. Ein kompatibler Client oder eine separate Registrierung ist erforderlich. Von „Alle auswählen“ ausgeschlossen.",
+    "sharedTargetRemoveConflictError": "Es konnte nicht bestätigt werden, dass dieses gemeinsame Verzeichnis zu diesem Plugin gehört. Das Entfernen wurde gestoppt. Bitte prüfen Sie den Ordnerinhalt und versuchen Sie es erneut.",
+    "sharedTargetConflictError": "Es konnte nicht bestätigt werden, dass dieses gemeinsame Verzeichnis zu diesem Plugin gehört. Der Vorgang wurde zum Schutz vorhandener Dateien gestoppt. Bitte prüfen Sie den Ordnerinhalt und versuchen Sie es erneut.",
     "title": "Plugins",
     "subtitle": "Vollständige Fähigkeitspakete und ihre Agent-Ziele verwalten.",
     "detailRenderError": "Dieses Plugin kann gerade nicht geöffnet werden",

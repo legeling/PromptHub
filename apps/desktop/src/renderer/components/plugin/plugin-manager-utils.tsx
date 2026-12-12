@@ -41,8 +41,45 @@ export const MARKET_CATALOG_VIRTUALIZE_THRESHOLD = 240;
 export const PLUGIN_LIBRARY_GALLERY_MANUAL_MIN_WIDTH_PX = 240;
 export const PLUGIN_LIBRARY_GALLERY_COLUMNS: PluginLibraryGalleryColumnMode[] =
   [...RESOURCE_GALLERY_COLUMNS];
+const SHARED_PLUGIN_TARGET_CONFLICT_PATTERN =
+  /Shared Plugin target conflict/i;
+
+export type PluginActionErrorOperation = "remove" | "distribute" | "generic";
+
 export function getErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * 将 Plugin 分发/移除操作中的错误转换为面向用户的本地化提示。
+ * 当命中共享目录归属冲突（`Shared Plugin target conflict`）时返回 7 语友好文案，
+ * 避免向界面裸露英文错误前缀或本机完整绝对路径。
+ *
+ * @param error - 捕获到的异常对象
+ * @param t - i18next 翻译函数
+ * @param operation - 当前操作类型（移除、分发或通用）
+ * @returns 可直接展示给用户的错误提示文案
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function formatPluginActionErrorMessage(
+  error: unknown,
+  t: ReturnType<typeof useTranslation>["t"],
+  operation: PluginActionErrorOperation = "generic",
+): string {
+  const rawMessage = getErrorMessage(error);
+  if (SHARED_PLUGIN_TARGET_CONFLICT_PATTERN.test(rawMessage)) {
+    if (operation === "remove") {
+      return t("plugin.sharedTargetRemoveConflictError", {
+        defaultValue:
+          "Could not confirm that this shared directory belongs to this Plugin. Removal was stopped; please check the directory contents and try again.",
+      });
+    }
+    return t("plugin.sharedTargetConflictError", {
+      defaultValue:
+        "Could not confirm that this shared directory belongs to this Plugin. The operation was stopped to protect existing files; please check the directory contents and try again.",
+    });
+  }
+  return rawMessage;
 }
 
 function isPluginDownloadNetworkError(message: string): boolean {
@@ -145,6 +182,9 @@ export function getPluginInstallErrorMessage(
   t: ReturnType<typeof useTranslation>["t"],
 ): string {
   const message = getErrorMessage(error);
+  if (SHARED_PLUGIN_TARGET_CONFLICT_PATTERN.test(message)) {
+    return formatPluginActionErrorMessage(error, t, "distribute");
+  }
   const kind = classifyPluginInstallFailure(message);
   if (kind !== "unexpected") {
     const [key, defaultValue] = PLUGIN_INSTALL_ERROR_COPY[kind];

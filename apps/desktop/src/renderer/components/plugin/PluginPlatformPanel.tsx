@@ -24,6 +24,7 @@ import {
   getPluginTargetMatrixForEntry,
   getPluginTargetPlatformId,
 } from "./plugin-detail-utils";
+import { formatPluginActionErrorMessage } from "./plugin-manager-utils";
 
 export function PluginPlatformPanel({
   plugin,
@@ -161,7 +162,7 @@ export function PluginPlatformPanel({
       );
     } catch (error) {
       showToast(
-        error instanceof Error ? error.message : String(error),
+        formatPluginActionErrorMessage(error, t, "distribute"),
         "error",
       );
     } finally {
@@ -178,10 +179,7 @@ export function PluginPlatformPanel({
       await onRemoveDistribution(pendingRemoveTarget);
       setPendingRemoveTarget(null);
     } catch (error) {
-      showToast(
-        error instanceof Error ? error.message : String(error),
-        "error",
-      );
+      showToast(formatPluginActionErrorMessage(error, t, "remove"), "error");
     } finally {
       setIsRemovingTargetId(null);
     }

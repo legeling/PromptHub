@@ -4951,6 +4951,8 @@
     "marketplaceFilePlaceholder": "Archivo JSON del mercado (Claude: .claude-plugin/marketplace.json; predeterminado: .agents/plugins/marketplace.json)",
     "sharedDirectory": "Directorio compartido de Plugins",
     "sharedDirectoryHint": "Guarda el paquete completo en ~/.agents/plugins/<nombre>/. Requiere un cliente compatible o un registro independiente. Se excluye de « Seleccionar todo ».",
+    "sharedTargetRemoveConflictError": "No se pudo confirmar que este directorio compartido pertenezca a este Plugin. Se detuvo la eliminación; revisa el contenido del directorio e inténtalo de nuevo.",
+    "sharedTargetConflictError": "No se pudo confirmar que este directorio compartido pertenezca a este Plugin. Se detuvo la operación para proteger los archivos existentes; revisa el contenido del directorio e inténtalo de nuevo.",
     "title": "Plugins",
     "subtitle": "Gestiona paquetes completos de capacidades y sus destinos de agentes.",
     "detailRenderError": "Este plugin no se puede abrir ahora",

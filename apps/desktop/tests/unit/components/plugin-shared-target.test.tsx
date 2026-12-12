@@ -12,6 +12,7 @@ import { AgentPluginView } from "../../../src/renderer/components/plugin/PluginA
 import { PluginManager } from "../../../src/renderer/components/plugin/PluginManager";
 import { PluginPlatformPanel } from "../../../src/renderer/components/plugin/PluginPlatformPanel";
 import { filterVisiblePluginTargets } from "../../../src/renderer/components/plugin/plugin-detail-utils";
+import { formatPluginActionErrorMessage } from "../../../src/renderer/components/plugin/plugin-manager-utils";
 import { ToastProvider } from "../../../src/renderer/components/ui/Toast";
 import { useMcpStore } from "../../../src/renderer/stores/mcp.store";
 import { usePluginStore } from "../../../src/renderer/stores/plugin.store";
@@ -442,3 +443,141 @@ it("keeps confirm dialog open for retry when PluginManager removal fails", async
   expect(screen.getByRole("alertdialog")).toBeInTheDocument();
   expect(consoleErrorSpy).toHaveBeenCalled();
 });
+
+it.each([
+  {
+    language: "zh" as const,
+    removeButtonName: "从 共享 Plugin 目录 移除 Fixture",
+    confirmTitle: "从 Agent 移除 Plugin",
+    confirmButtonName: "从 Agent 移除",
+    expectedToast:
+      "无法确认该共享目录属于此 Plugin，已停止移除，请核对目录内容后重试。",
+  },
+  {
+    language: "zh-TW" as const,
+    removeButtonName: "從 共用 Plugin 目錄 移除 Fixture",
+    confirmTitle: "從 Agent 移除 Plugin",
+    confirmButtonName: "從 Agent 移除",
+    expectedToast:
+      "無法確認此共用目錄屬於此 Plugin，已停止移除，請核對目錄內容後重試。",
+  },
+  {
+    language: "en" as const,
+    removeButtonName: "Remove Fixture from Shared Plugin directory",
+    confirmTitle: "Remove Plugin from Agent",
+    confirmButtonName: "Remove from Agent",
+    expectedToast:
+      "Could not confirm that this shared directory belongs to this Plugin. Removal was stopped; please check the directory contents and try again.",
+  },
+])(
+  "localizes Shared Plugin target conflict without leaking raw prefix or absolute path in PluginManager for $language",
+  async ({
+    language,
+    removeButtonName,
+    confirmTitle,
+    confirmButtonName,
+    expectedToast,
+  }) => {
+    const user = userEvent.setup();
+    const consoleErrorSpy = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
+    const { sharedTarget } = getSharedAndCodexTargets();
+    const plugin = createDistributedFixturePlugin(["shared-agents"]);
+    setupPluginManagerForSharedRemoval([sharedTarget], plugin, async () => {
+      throw new Error(
+        "Error invoking remote method 'plugin:removeDistribution': Error: Shared Plugin target conflict: directory is not owned by fixture: /Users/alice/.agents/plugins/fixture",
+      );
+    });
+
+    await renderWithI18n(
+      <ToastProvider>
+        <PluginManager />
+      </ToastProvider>,
+      { language },
+    );
+
+    await user.click(
+      await screen.findByRole("button", { name: removeButtonName }),
+    );
+    const dialog = await screen.findByRole("alertdialog", {
+      name: confirmTitle,
+    });
+    await user.click(
+      within(dialog).getByRole("button", { name: confirmButtonName }),
+    );
+
+    expect(await screen.findByText(expectedToast)).toBeInTheDocument();
+    expect(
+      screen.queryByText(/Shared Plugin target conflict/i),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText(/\/Users\/alice/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/插件|外掛|プラグイン/)).not.toBeInTheDocument();
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+    expect(consoleErrorSpy).toHaveBeenCalled();
+  },
+);
+
+it("localizes Shared Plugin target conflict on distribution failure without leaking raw path", async () => {
+  const user = userEvent.setup();
+  const { sharedTarget } = getSharedAndCodexTargets();
+  const onDistribute = vi
+    .fn()
+    .mockRejectedValue(
+      new Error(
+        "Shared Plugin target conflict: directory is not owned by fixture: /Users/alice/.agents/plugins/fixture",
+      ),
+    );
+
+  await renderWithI18n(
+    <ToastProvider>
+      <PluginPlatformPanel
+        plugin={createDistributedFixturePlugin([])}
+        localPackagePath="/fixture"
+        onDistribute={onDistribute}
+        targetMatrix={[sharedTarget]}
+      />
+    </ToastProvider>,
+    { language: "zh" },
+  );
+
+  await user.click(screen.getByRole("button", { name: "共享 Plugin 目录" }));
+  await user.click(screen.getByRole("button", { name: "应用变更" }));
+
+  expect(
+    await screen.findByText(
+      "无法确认该共享目录属于此 Plugin，已停止操作以保护现有文件，请核对目录内容后重试。",
+    ),
+  ).toBeInTheDocument();
+  expect(
+    screen.queryByText(/Shared Plugin target conflict/i),
+  ).not.toBeInTheDocument();
+  expect(screen.queryByText(/\/Users\/alice/i)).not.toBeInTheDocument();
+});
+
+it.each(["en", "zh", "zh-TW", "ja", "de", "es", "fr"] as const)(
+  "maps Shared Plugin target conflict cleanly in all 7 locales for %s",
+  async (language) => {
+    const rendered = await renderWithI18n(<div />, { language });
+    const rawError = new Error(
+      "Shared Plugin target conflict: directory is not owned by demo: /Users/alice/.agents/plugins/demo",
+    );
+    const removeMessage = formatPluginActionErrorMessage(
+      rawError,
+      rendered.i18n.t,
+      "remove",
+    );
+    const distributeMessage = formatPluginActionErrorMessage(
+      rawError,
+      rendered.i18n.t,
+      "distribute",
+    );
+
+    for (const message of [removeMessage, distributeMessage]) {
+      expect(message).toContain("Plugin");
+      expect(message).not.toContain("Shared Plugin target conflict");
+      expect(message).not.toContain("/Users/alice");
+      expect(message).not.toMatch(/插件|外掛|プラグイン/);
+    }
+  },
+);

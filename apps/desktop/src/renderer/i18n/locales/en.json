@@ -4953,6 +4953,8 @@
     "marketplaceFilePlaceholder": "Marketplace JSON file (Claude: .claude-plugin/marketplace.json; default: .agents/plugins/marketplace.json)",
     "sharedDirectory": "Shared Plugin directory",
     "sharedDirectoryHint": "Store the complete package in ~/.agents/plugins/<name>/. A compatible client or separate registration is required to use it. Excluded from Select all.",
+    "sharedTargetRemoveConflictError": "Could not confirm that this shared directory belongs to this Plugin. Removal was stopped; please check the directory contents and try again.",
+    "sharedTargetConflictError": "Could not confirm that this shared directory belongs to this Plugin. The operation was stopped to protect existing files; please check the directory contents and try again.",
     "title": "Plugins",
     "subtitle": "Manage complete Plugin bundles and their Agent Plugin targets.",
     "detailRenderError": "This plugin cannot be opened right now",

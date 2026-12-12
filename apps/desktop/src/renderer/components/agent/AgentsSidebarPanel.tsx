@@ -110,7 +110,10 @@ export function AgentsSidebarPanel() {
         </label>
       </div>
 
-      <div ref={scrollParentRef} className="min-h-0 flex-1 overflow-y-auto p-3">
+      <div
+        ref={scrollParentRef}
+        className="min-h-0 flex-1 overflow-y-auto px-2.5 py-3"
+      >
         {visibleAgents.length === 0 ? (
           <div className="px-4 py-10 text-center text-sm text-muted-foreground">
             {t("agents.noAgentsFound", "No Agents match this view.")}
@@ -144,6 +147,18 @@ export function AgentsSidebarPanel() {
               if (skillsOnly) {
                 metaTooltip = `${statusLabel} · ${skillsOnlyLabel}`;
               }
+              let buttonRightPaddingClass =
+                "pr-6 group-hover:pr-10 group-focus-within:pr-10";
+              let chevronVisibilityClass =
+                "group-hover:opacity-0 group-focus-within:opacity-0";
+              if (agent.isPinned) {
+                buttonRightPaddingClass = "pr-10";
+                chevronVisibilityClass = "opacity-0";
+              }
+              let chevronColorClass = "text-muted-foreground/60";
+              if (selected) {
+                chevronColorClass = "text-primary";
+              }
               return (
                 <div
                   key={agent.id}
@@ -172,12 +187,12 @@ export function AgentsSidebarPanel() {
                         if (!(await confirmLeaveDirtySkillEditor())) return;
                         selectAgent(agent.id);
                       }}
-                      className="flex h-full w-full items-center gap-2.5 py-2.5 pl-2.5 pr-10 text-left"
+                      className={`flex h-full w-full items-center gap-2 py-2.5 pl-2 text-left transition-[padding] ${buttonRightPaddingClass}`}
                     >
-                      <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-md bg-muted/60">
+                      <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-md bg-muted/60">
                         <PlatformIcon
                           platformId={agent.displayIconId || agent.id}
-                          size={34}
+                          size={30}
                         />
                       </span>
                       <span className="min-w-0 flex-1">
@@ -222,7 +237,7 @@ export function AgentsSidebarPanel() {
                       </span>
                       <ChevronRightIcon
                         aria-hidden="true"
-                        className={`h-4 w-4 shrink-0 ${selected ? "text-primary" : "text-muted-foreground/60"}`}
+                        className={`pointer-events-none absolute right-1.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 transition-opacity ${chevronColorClass} ${chevronVisibilityClass}`}
                       />
                     </button>
                     <button

@@ -17,6 +17,7 @@ import type {
   PluginTargetStatus,
 } from "@prompthub/shared/types/plugin";
 import { getPluginTargetMatrixForEntry } from "./plugin-detail-utils";
+import { formatPluginActionErrorMessage } from "./plugin-manager-utils";
 import { Modal } from "../ui/Modal";
 import { PlatformIcon } from "../ui/PlatformIcon";
 import { useToast } from "../ui/Toast";
@@ -530,19 +531,20 @@ export function PluginAgentTargetPicker({
         return;
       }
 
-      showToast(
-        isBatchDistribution
-          ? t("plugin.batchDistributionResult", {
-              defaultValue:
-                "Batch distribution finished: {{succeeded}} succeeded, {{failed}} failed",
-              failed,
-              succeeded,
-            })
-          : firstError instanceof Error
-            ? firstError.message
-            : String(firstError),
-        "error",
+      let errorToastMessage = formatPluginActionErrorMessage(
+        firstError,
+        t,
+        "distribute",
       );
+      if (isBatchDistribution) {
+        errorToastMessage = t("plugin.batchDistributionResult", {
+          defaultValue:
+            "Batch distribution finished: {{succeeded}} succeeded, {{failed}} failed",
+          failed,
+          succeeded,
+        });
+      }
+      showToast(errorToastMessage, "error");
     } finally {
       isDistributingRef.current = false;
       setIsDistributing(false);
