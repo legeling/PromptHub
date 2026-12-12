@@ -373,14 +373,17 @@ function createDesktopIntegrationActions(context: SettingsActionContext) {
   return {
     setLaunchAtStartup: (launchAtStartup) => {
       setTouched({ launchAtStartup });
-      window.electron?.setAutoLaunch?.(launchAtStartup, get().minimizeOnLaunch);
+      void window.electron?.setAutoLaunch?.(
+        launchAtStartup,
+        get().minimizeOnLaunch,
+      );
       void syncSettingsToMain({ launchAtStartup });
     },
     setMinimizeOnLaunch: (minimizeOnLaunch) => {
       setTouched({ minimizeOnLaunch });
       window.electron?.setMinimizeToTray?.(minimizeOnLaunch);
       if (get().launchAtStartup) {
-        window.electron?.setAutoLaunch?.(true, minimizeOnLaunch);
+        void window.electron?.setAutoLaunch?.(true, minimizeOnLaunch);
       }
       void syncSettingsToMain({ minimizeOnLaunch });
     },
@@ -617,7 +620,11 @@ function createDesktopHomeActions(context: SettingsActionContext) {
 
 function applyDesktopIntegrations(context: SettingsActionContext): void {
   const state = context.get();
-  if (state.minimizeOnLaunch) window.electron?.setMinimizeToTray?.(true);
+  window.electron?.setMinimizeToTray?.(state.minimizeOnLaunch);
+  void window.electron?.setAutoLaunch?.(
+    state.launchAtStartup,
+    state.minimizeOnLaunch,
+  );
   if (state.debugMode) window.electron?.setDebugMode?.(true);
   if (state.closeAction) window.electron?.setCloseAction?.(state.closeAction);
 }

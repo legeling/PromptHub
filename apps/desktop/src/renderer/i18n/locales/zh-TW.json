@@ -1867,7 +1867,7 @@
     "launchAtStartup": "開機自動啟動",
     "launchAtStartupDesc": "系統啟動時自動執行 PromptHub",
     "minimizeOnLaunch": "啟動時最小化",
-    "minimizeOnLaunchDesc": "啟動後最小化到系統匣",
+    "minimizeOnLaunchDesc": "開機自動啟動時最小化到系統匣",
     "startupFolder": "啟動資料夾",
     "startupFolderRestored": "已開啟啟動資料夾「{{name}}」",
     "startupFolderMissing": "啟動資料夾已不存在",

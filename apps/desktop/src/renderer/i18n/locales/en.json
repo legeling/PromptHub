@@ -1867,7 +1867,7 @@
     "launchAtStartup": "Launch at Startup",
     "launchAtStartupDesc": "Automatically run PromptHub when system starts",
     "minimizeOnLaunch": "Minimize on Launch",
-    "minimizeOnLaunchDesc": "Minimize to tray on startup",
+    "minimizeOnLaunchDesc": "Minimize to system tray when launched at system startup",
     "startupFolder": "Startup folder",
     "startupFolderRestored": "Opened startup folder “{{name}}”",
     "startupFolderMissing": "The startup folder no longer exists",

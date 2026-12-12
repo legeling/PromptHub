@@ -1867,7 +1867,7 @@
     "launchAtStartup": "Iniciar con el sistema",
     "launchAtStartupDesc": "Ejecutar PromptHub al iniciar el sistema",
     "minimizeOnLaunch": "Minimizar al iniciar",
-    "minimizeOnLaunchDesc": "Minimizar a la bandeja del sistema al iniciar",
+    "minimizeOnLaunchDesc": "Minimizar a la bandeja del sistema al iniciar automáticamente con el sistema",
     "startupFolder": "Carpeta de inicio",
     "startupFolderRestored": "Carpeta de inicio «{{name}}» abierta",
     "startupFolderMissing": "La carpeta de inicio ya no existe",

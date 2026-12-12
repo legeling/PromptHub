@@ -1867,7 +1867,7 @@
     "launchAtStartup": "Mit System starten",
     "launchAtStartupDesc": "PromptHub beim Systemstart ausführen",
     "minimizeOnLaunch": "Beim Start minimieren",
-    "minimizeOnLaunchDesc": "Beim Start in die Taskleiste minimieren",
+    "minimizeOnLaunchDesc": "Beim automatischen Systemstart in die Taskleiste minimieren",
     "startupFolder": "Startordner",
     "startupFolderRestored": "Startordner „{{name}}“ geöffnet",
     "startupFolderMissing": "Der Startordner existiert nicht mehr",

@@ -1,13 +1,18 @@
-import { app, ipcMain, type BrowserWindow } from "electron";
+import { ipcMain, type BrowserWindow } from "electron";
 
 import { IPC_CHANNELS } from "@prompthub/shared/constants/ipc-channels";
 import { toggleWindowForShowApp } from "../shortcuts";
+import type { AutoLaunchSyncResult } from "../startup-launch";
 
 type CloseAction = "ask" | "minimize" | "exit";
 
 export interface WindowControlIpcOptions {
   emitVisibility: (isVisible: boolean) => void;
   getWindow: () => BrowserWindow | null;
+  onAutoLaunch: (
+    enabled: boolean,
+    minimizeOnLaunch: boolean,
+  ) => AutoLaunchSyncResult;
   onCloseAction: (action: CloseAction) => void;
   onCloseDialogCancel: () => void;
   onCloseDialogResult: (data: {
@@ -52,26 +57,18 @@ export function registerWindowControlIPC(
     if (window) window.setFullScreen(!window.isFullScreen());
   });
 
-  ipcMain.on(
+  ipcMain.handle(
     "app:setAutoLaunch",
-    (_event, enabled: boolean, minimizeOnLaunch?: boolean) => {
+    (
+      _event,
+      enabled: boolean,
+      minimizeOnLaunch?: boolean,
+    ): AutoLaunchSyncResult => {
       if (typeof enabled !== "boolean") {
         console.error("app:setAutoLaunch requires enabled to be a boolean");
-        return;
+        return { applied: false, skippedReason: "invalid-input" };
       }
-      const startHidden = enabled && minimizeOnLaunch === true;
-      try {
-        app.setLoginItemSettings({
-          openAtLogin: enabled,
-          openAsHidden: startHidden,
-          args: startHidden ? ["--hidden"] : [],
-        });
-      } catch (error) {
-        console.error(
-          "app:setAutoLaunch failed to apply login item settings:",
-          error instanceof Error ? error.message : error,
-        );
-      }
+      return options.onAutoLaunch(enabled, minimizeOnLaunch === true);
     },
   );
   ipcMain.handle(IPC_CHANNELS.APP_RELAUNCH, () => {

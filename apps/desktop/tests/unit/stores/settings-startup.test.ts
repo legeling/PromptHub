@@ -18,11 +18,27 @@ async function importStoreWithSpy() {
   vi.resetModules();
   localStorage.clear();
   const setSpy = vi.fn().mockResolvedValue(undefined);
+  const getSpy = vi.fn().mockResolvedValue({});
+  const setAutoLaunchSpy = vi.fn().mockResolvedValue({ applied: true });
+  const setMinimizeToTraySpy = vi.fn();
   window.api.settings.set = setSpy;
+  window.api.settings.get = getSpy;
+  window.electron = {
+    ...window.electron,
+    setAutoLaunch: setAutoLaunchSpy,
+    setMinimizeToTray: setMinimizeToTraySpy,
+  };
   const mod = await import("../../../src/renderer/stores/settings.store");
   // Wait one microtask so any async rehydration callback can settle.
   await Promise.resolve();
-  return { useSettingsStore: mod.useSettingsStore, setSpy };
+  return {
+    loadSettingsFromMainProcess: mod.loadSettingsFromMainProcess,
+    useSettingsStore: mod.useSettingsStore,
+    setSpy,
+    getSpy,
+    setAutoLaunchSpy,
+    setMinimizeToTraySpy,
+  };
 }
 
 function lastPayloadWithKey(
@@ -84,4 +100,46 @@ describe("settings startup behavior sync (issue #115)", () => {
       ).toBe(value);
     },
   );
+
+  it("refreshes OS login-item settings on hydration and applyTheme", async () => {
+    const {
+      loadSettingsFromMainProcess,
+      useSettingsStore,
+      getSpy,
+      setAutoLaunchSpy,
+      setMinimizeToTraySpy,
+    } = await importStoreWithSpy();
+    getSpy.mockResolvedValueOnce({
+      launchAtStartup: true,
+      minimizeOnLaunch: true,
+    });
+
+    await loadSettingsFromMainProcess();
+    expect(setAutoLaunchSpy).toHaveBeenCalledWith(true, true);
+    expect(setMinimizeToTraySpy).toHaveBeenCalledWith(true);
+
+    setAutoLaunchSpy.mockClear();
+    setMinimizeToTraySpy.mockClear();
+    useSettingsStore.getState().applyTheme();
+    expect(setAutoLaunchSpy).toHaveBeenCalledWith(true, true);
+    expect(setMinimizeToTraySpy).toHaveBeenCalledWith(true);
+  });
+
+  it("re-syncs setAutoLaunch when minimizeOnLaunch changes while launchAtStartup is enabled", async () => {
+    const { useSettingsStore, setAutoLaunchSpy } = await importStoreWithSpy();
+
+    useSettingsStore.getState().setLaunchAtStartup(true);
+    expect(setAutoLaunchSpy).toHaveBeenLastCalledWith(true, true);
+
+    useSettingsStore.getState().setMinimizeOnLaunch(false);
+    expect(setAutoLaunchSpy).toHaveBeenLastCalledWith(true, false);
+
+    setAutoLaunchSpy.mockClear();
+    useSettingsStore.getState().setLaunchAtStartup(false);
+    expect(setAutoLaunchSpy).toHaveBeenLastCalledWith(false, false);
+
+    setAutoLaunchSpy.mockClear();
+    useSettingsStore.getState().setMinimizeOnLaunch(true);
+    expect(setAutoLaunchSpy).not.toHaveBeenCalled();
+  });
 });

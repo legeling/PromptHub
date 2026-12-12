@@ -340,7 +340,13 @@ export async function loadSettingsFromMainProcess(): Promise<void> {
     ),
     networkProxy,
   });
-  window.electron?.setCloseAction?.(useSettingsStore.getState().closeAction);
+  const nextState = useSettingsStore.getState();
+  window.electron?.setCloseAction?.(nextState.closeAction);
+  window.electron?.setMinimizeToTray?.(nextState.minimizeOnLaunch);
+  void window.electron?.setAutoLaunch?.(
+    nextState.launchAtStartup,
+    nextState.minimizeOnLaunch,
+  );
 
   if (typeof settings.launchAtStartup !== "boolean")
     void syncSettingsToMain({ launchAtStartup });

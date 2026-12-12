@@ -168,6 +168,9 @@ export type Theme = "light" | "dark" | "system";
 export type Language = "en" | "zh" | "zh-TW" | "ja" | "fr" | "de" | "es";
 export type UpdateChannel = "stable" | "preview";
 
+export const DEFAULT_LAUNCH_AT_STARTUP = false;
+export const DEFAULT_MINIMIZE_ON_LAUNCH = true;
+
 export const DEFAULT_NETWORK_PROXY_SETTINGS: NetworkProxySettings = {
   mode: "system",
   protocol: "http",

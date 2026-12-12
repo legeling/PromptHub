@@ -207,7 +207,11 @@ contextBridge.exposeInMainWorld("electron", {
   isFullscreen: () => ipcRenderer.invoke("window:isFullscreen"),
   isVisible: () => ipcRenderer.invoke("window:isVisible"),
   setAutoLaunch: (enabled: boolean, minimizeOnLaunch?: boolean) =>
-    ipcRenderer.send("app:setAutoLaunch", enabled, minimizeOnLaunch),
+    ipcRenderer.invoke("app:setAutoLaunch", enabled, minimizeOnLaunch) as Promise<{
+      applied: boolean;
+      skippedReason?: string;
+      error?: string;
+    }>,
   relaunchApp: () => ipcRenderer.invoke(IPC_CHANNELS.APP_RELAUNCH),
   getCacheSize: () =>
     ipcRenderer.invoke(IPC_CHANNELS.APP_GET_CACHE_SIZE) as Promise<{
@@ -600,7 +604,16 @@ declare global {
       isFullscreen?: () => Promise<boolean>;
       isVisible?: () => Promise<boolean>;
       toggleFullscreen?: () => void;
-      setAutoLaunch?: (enabled: boolean, minimizeOnLaunch?: boolean) => void;
+      setAutoLaunch?: (
+        enabled: boolean,
+        minimizeOnLaunch?: boolean,
+      ) =>
+        | void
+        | Promise<{
+            applied: boolean;
+            skippedReason?: string;
+            error?: string;
+          }>;
       relaunchApp?: () => Promise<{ success: boolean }>;
       getCacheSize?: () => Promise<{ size: number }>;
       clearCache?: () => Promise<{ success: boolean }>;

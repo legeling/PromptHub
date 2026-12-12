@@ -2,32 +2,74 @@ import { safeStorage } from "electron";
 import { CoreSettingsStore } from "@prompthub/core/settings-store";
 import { getUserDataPath } from "@prompthub/core/runtime-paths";
 import {
+  DEFAULT_LAUNCH_AT_STARTUP,
+  DEFAULT_MINIMIZE_ON_LAUNCH,
+} from "@prompthub/shared/types";
+import {
   normalizeGitLabHost,
   resolveGitLabAuthConfig,
   type GitLabAuthConfig,
 } from "@prompthub/shared/utils/gitlab-auth";
 import type Database from "../database/sqlite";
 
-export function readBooleanSetting(
+type BooleanSettingReadResult =
+  | { status: "missing" }
+  | { status: "valid"; value: boolean }
+  | { status: "invalid" };
+
+function inspectBooleanSetting(
   db: Database.Database,
   key: string,
-): boolean | null {
+): BooleanSettingReadResult {
   try {
     const row = db
       .prepare("SELECT value FROM settings WHERE key = ?")
       .get(key) as { value: string } | undefined;
     if (!row) {
-      return null;
+      return { status: "missing" };
     }
-    return JSON.parse(row.value) === true;
+    const parsed: unknown = JSON.parse(row.value);
+    if (typeof parsed !== "boolean") {
+      return { status: "invalid" };
+    }
+    return { status: "valid", value: parsed };
   } catch (error) {
     console.error(`Failed to read ${key} setting:`, error);
-    return null;
+    return { status: "invalid" };
   }
 }
 
+export function readBooleanSetting(
+  db: Database.Database,
+  key: string,
+): boolean | null {
+  const result = inspectBooleanSetting(db, key);
+  if (result.status === "valid") {
+    return result.value;
+  }
+  return null;
+}
+
+export function getLaunchAtStartupSetting(db: Database.Database): boolean {
+  const result = inspectBooleanSetting(db, "launchAtStartup");
+  if (result.status === "valid") {
+    return result.value;
+  }
+  if (result.status === "missing") {
+    return DEFAULT_LAUNCH_AT_STARTUP;
+  }
+  return false;
+}
+
 export function getMinimizeOnLaunchSetting(db: Database.Database): boolean {
-  return readBooleanSetting(db, "minimizeOnLaunch") ?? false;
+  const result = inspectBooleanSetting(db, "minimizeOnLaunch");
+  if (result.status === "valid") {
+    return result.value;
+  }
+  if (result.status === "missing") {
+    return DEFAULT_MINIMIZE_ON_LAUNCH;
+  }
+  return false;
 }
 
 export function readGithubTokenSetting(db: Database.Database): string | null {

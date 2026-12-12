@@ -21,10 +21,11 @@ import {
 import { IPC_CHANNELS } from "@prompthub/shared/constants/ipc-channels";
 import path from "path";
 import fs from "fs";
-import type {
-  AppCommand,
-  RecoveryCandidate,
-  RecoveryScanOptions,
+import {
+  DEFAULT_MINIMIZE_ON_LAUNCH,
+  type AppCommand,
+  type RecoveryCandidate,
+  type RecoveryScanOptions,
 } from "@prompthub/shared/types";
 import Database from "./database/sqlite";
 import { initDatabase, closeDatabase, getDatabase } from "./database";
@@ -35,7 +36,11 @@ import {
 } from "./database";
 import { registerAllIPC } from "./ipc";
 import { resumeCanonicalStorageAfterRendererMigration } from "./services/renderer-storage-startup";
-import { getMinimizeOnLaunchSetting } from "./settings/settings-readers";
+import {
+  getLaunchAtStartupSetting,
+  getMinimizeOnLaunchSetting,
+} from "./settings/settings-readers";
+import { createStartupLaunchController } from "./startup-launch";
 import { bindWindowState, readWindowState } from "./window-state";
 import { readLanguageSetting } from "./settings/language-setting";
 import { createMenu } from "./menu";
@@ -466,53 +471,18 @@ async function createWindow() {
         mainWindow?.show();
         return;
       }
-    // OS-level signals that the app was auto-launched hidden:
-    //   - Windows: the registered Run entry passes `--hidden`
-    //   - macOS:   `wasOpenedAsHidden` reflects the `openAsHidden` flag
-    const launchArgs = Array.isArray(process.argv) ? process.argv : [];
-    const hasHiddenArg = launchArgs.includes("--hidden");
-    let openedAsHiddenByOs = false;
-    try {
-      openedAsHiddenByOs =
-        app.getLoginItemSettings().wasOpenedAsHidden === true;
-    } catch (error) {
-      // Electron may throw on systems without an accessible login-items
-      // service (some Linux distros, locked-down corporate macOS). Falling
-      // back to false is the right behavior here, but we log so the
-      // failure is not completely invisible in support logs.
-      console.warn(
-        "Failed to read login item settings; assuming not opened-as-hidden:",
-        error instanceof Error ? error.message : error,
-      );
-      openedAsHiddenByOs = false;
-    }
-    const osRequestedHidden = hasHiddenArg || openedAsHiddenByOs;
-
-    // Fall back to the persisted setting only if the OS didn't already
-    // tell us to start hidden. This also covers users who haven't yet had
-    // the renderer sync their preference to the main DB.
-    const shouldMinimize =
-      osRequestedHidden || (appDb ? getMinimizeOnLaunchSetting(appDb) : false);
-
-    if (!appDb && !osRequestedHidden) {
-      // No database available and OS didn't request hidden — show normally.
-      mainWindow?.show();
-      emitWindowVisibility(true);
-      return;
-    }
-
-    if (shouldMinimize) {
-      // Minimize to tray on launch — ensure tray exists so the user can
-      // bring the window back.
-      createTray();
-      emitWindowVisibility(false);
-      // Don't show window, just keep it hidden
-    } else {
-      // Show window normally
-      mainWindow?.show();
-      emitWindowVisibility(true);
-    }
-  });
+      let persistedMinimizeOnLaunch = DEFAULT_MINIMIZE_ON_LAUNCH;
+      if (appDb) {
+        persistedMinimizeOnLaunch = getMinimizeOnLaunchSetting(appDb);
+      }
+      if (startupLaunch.shouldHideOnReadyToShow(persistedMinimizeOnLaunch)) {
+        createTray();
+        emitWindowVisibility(false);
+      } else {
+        mainWindow?.show();
+        emitWindowVisibility(true);
+      }
+    });
 
   mainWindow.on("show", () => emitWindowVisibility(true));
   mainWindow.on("hide", () => emitWindowVisibility(false));
@@ -634,12 +604,30 @@ async function createWindow() {
   });
 }
 
+const startupLaunch = createStartupLaunchController({
+  argv: process.argv,
+  createTray,
+  destroyTray,
+  execPath: process.execPath,
+  getCloseAction: () => closeAction,
+  getLoginItemSettings: () => app.getLoginItemSettings(),
+  getMinimizeToTray: () => minimizeToTray,
+  isE2E,
+  isPackaged: app.isPackaged,
+  isWindowHidden: () =>
+    Boolean(mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()),
+  platform: process.platform,
+  setLoginItemSettings: (settings) => app.setLoginItemSettings(settings),
+});
+
 registerWindowControlIPC({
   emitVisibility: emitWindowVisibility,
   getWindow: () => mainWindow,
+  onAutoLaunch: (enabled, shouldMinimize) =>
+    startupLaunch.syncAutoLaunch(enabled, shouldMinimize),
   onCloseAction: (action) => {
     closeAction = action;
-    if (action === "minimize" && process.platform === "win32") createTray();
+    startupLaunch.refreshTray();
   },
   onCloseDialogCancel: () => {
     pendingCloseAction = false;
@@ -660,8 +648,7 @@ registerWindowControlIPC({
   },
   onMinimizeToTray: (enabled) => {
     minimizeToTray = enabled;
-    if (enabled) createTray();
-    else destroyTray();
+    startupLaunch.refreshTray();
   },
   scheduleRelaunch: () => scheduleAppRelaunch(),
 });
@@ -1359,6 +1346,17 @@ app.whenReady().then(async () => {
     // 初始化数据库
     const db = initDatabase();
     applyE2ESeed(db);
+    const loginSync = startupLaunch.syncAutoLaunch(
+      getLaunchAtStartupSetting(db),
+      getMinimizeOnLaunchSetting(db),
+    );
+    logStartupEvent({
+      event: "startup:login_item_synced",
+      applied: loginSync.applied,
+      skippedReason: loginSync.skippedReason ?? null,
+      ...startupLaunch.getState(),
+      error: loginSync.error ?? null,
+    });
     const migratedSkillLinks = upgradeSkillPlatformDataOnStartup(db);
     logStartupEvent({
       event: "startup:skill_platform_data_upgrade",

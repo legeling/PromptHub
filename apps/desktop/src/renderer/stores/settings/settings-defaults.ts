@@ -1,5 +1,7 @@
 import {
   DEFAULT_DISABLED_PLATFORM_IDS,
+  DEFAULT_LAUNCH_AT_STARTUP,
+  DEFAULT_MINIMIZE_ON_LAUNCH,
   DEFAULT_NETWORK_PROXY_SETTINGS,
 } from "@prompthub/shared/types";
 import i18n from "../../i18n";
@@ -37,8 +39,8 @@ function createDefaultAppearanceValues() {
     editorMarkdownPreview: false,
     autoSave: true,
     showLineNumbers: false,
-    launchAtStartup: false,
-    minimizeOnLaunch: true,
+    launchAtStartup: DEFAULT_LAUNCH_AT_STARTUP,
+    minimizeOnLaunch: DEFAULT_MINIMIZE_ON_LAUNCH,
     debugMode: false,
     closeAction: "ask",
     startupFolderMode: "default",

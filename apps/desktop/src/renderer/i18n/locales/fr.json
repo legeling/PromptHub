@@ -1867,7 +1867,7 @@
     "launchAtStartup": "Lancer au démarrage",
     "launchAtStartupDesc": "Exécuter PromptHub au démarrage du système",
     "minimizeOnLaunch": "Minimiser au lancement",
-    "minimizeOnLaunchDesc": "Minimiser dans la barre des tâches au lancement",
+    "minimizeOnLaunchDesc": "Minimiser dans la barre des tâches lors du lancement automatique au démarrage",
     "startupFolder": "Dossier au démarrage",
     "startupFolderRestored": "Dossier de démarrage « {{name}} » ouvert",
     "startupFolderMissing": "Le dossier de démarrage n’existe plus",

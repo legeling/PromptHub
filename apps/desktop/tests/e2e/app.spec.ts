@@ -273,7 +273,9 @@ test.describe("E2E: Skill smoke", () => {
       const remote = await createWebDAVFixture();
       let active: LaunchedElectronApp | undefined;
       try {
-        active = await launchPromptHub("background-sync.seed.json");
+        active = await launchPromptHub("background-sync.seed.json", {
+          headed: false,
+        });
         const { app, page } = active;
         await expect(page).toHaveTitle(/PromptHub/);
         await expect.poll(() => isAppWindowVisible(app)).toBe(false);

@@ -8,13 +8,20 @@
  */
 
 import {
+  DEFAULT_LAUNCH_AT_STARTUP,
+  DEFAULT_MINIMIZE_ON_LAUNCH,
+} from "@prompthub/shared/types";
+import {
   SCHEMA_TABLES,
   SCHEMA_INDEXES,
 } from "../../../src/main/database/schema";
 import DatabaseAdapter from "../../../src/main/database/sqlite";
-import { getMinimizeOnLaunchSetting } from "../../../src/main/settings/settings-readers";
+import {
+  getLaunchAtStartupSetting,
+  getMinimizeOnLaunchSetting,
+} from "../../../src/main/settings/settings-readers";
 
-describe("getMinimizeOnLaunchSetting (issue #115)", () => {
+describe("startup settings readers (issues #44 & #115)", () => {
   let rawDb: DatabaseAdapter.Database;
 
   beforeEach(() => {
@@ -35,38 +42,50 @@ describe("getMinimizeOnLaunchSetting (issue #115)", () => {
       .run(key, JSON.stringify(value));
   };
 
-  it("returns false when the setting has never been written", () => {
-    expect(getMinimizeOnLaunchSetting(rawDb)).toBe(false);
+  it("matches shared defaults when settings have never been written", () => {
+    expect(getLaunchAtStartupSetting(rawDb)).toBe(DEFAULT_LAUNCH_AT_STARTUP);
+    expect(getMinimizeOnLaunchSetting(rawDb)).toBe(DEFAULT_MINIMIZE_ON_LAUNCH);
   });
 
   it("returns true when the renderer has persisted true", () => {
+    writeSetting("launchAtStartup", true);
     writeSetting("minimizeOnLaunch", true);
+    expect(getLaunchAtStartupSetting(rawDb)).toBe(true);
     expect(getMinimizeOnLaunchSetting(rawDb)).toBe(true);
   });
 
   it("returns false when the renderer has persisted false", () => {
+    writeSetting("launchAtStartup", false);
     writeSetting("minimizeOnLaunch", false);
+    expect(getLaunchAtStartupSetting(rawDb)).toBe(false);
     expect(getMinimizeOnLaunchSetting(rawDb)).toBe(false);
   });
 
   it("returns false for non-boolean persisted values (defensive)", () => {
     // Defensive: the column stores JSON-encoded text; a corrupted row should
-    // not cause the window to silently stay hidden.
+    // not cause the window to silently stay hidden or auto-launch unexpectedly.
+    writeSetting("launchAtStartup", "yes");
     writeSetting("minimizeOnLaunch", "maybe");
+    expect(getLaunchAtStartupSetting(rawDb)).toBe(false);
     expect(getMinimizeOnLaunchSetting(rawDb)).toBe(false);
   });
 
-  it("survives a malformed JSON value without throwing", () => {
+  it("survives malformed JSON values without throwing", () => {
+    rawDb
+      .prepare("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)")
+      .run("launchAtStartup", "{not-json");
     rawDb
       .prepare("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)")
       .run("minimizeOnLaunch", "{not-json");
+    expect(getLaunchAtStartupSetting(rawDb)).toBe(false);
     expect(getMinimizeOnLaunchSetting(rawDb)).toBe(false);
   });
 
   it("is independent from other setting keys", () => {
     writeSetting("launchAtStartup", true);
-    writeSetting("minimizeOnLaunch", true);
+    writeSetting("minimizeOnLaunch", false);
     writeSetting("autoSave", false);
-    expect(getMinimizeOnLaunchSetting(rawDb)).toBe(true);
+    expect(getLaunchAtStartupSetting(rawDb)).toBe(true);
+    expect(getMinimizeOnLaunchSetting(rawDb)).toBe(false);
   });
 });

@@ -1867,7 +1867,7 @@
     "launchAtStartup": "开机自启动",
     "launchAtStartupDesc": "系统启动时自动运行 PromptHub",
     "minimizeOnLaunch": "启动时最小化",
-    "minimizeOnLaunchDesc": "启动后最小化到系统托盘",
+    "minimizeOnLaunchDesc": "开机自启动时最小化到系统托盘",
     "startupFolder": "启动文件夹",
     "startupFolderRestored": "已打开启动文件夹「{{name}}」",
     "startupFolderMissing": "启动文件夹已不存在",

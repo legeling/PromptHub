@@ -1867,7 +1867,7 @@
     "launchAtStartup": "起動時に自動実行",
     "launchAtStartupDesc": "システム起動時に PromptHub を自動実行",
     "minimizeOnLaunch": "起動時に最小化",
-    "minimizeOnLaunchDesc": "起動後にシステムトレイに最小化",
+    "minimizeOnLaunchDesc": "システム起動時の自動実行でシステムトレイに最小化",
     "startupFolder": "起動時フォルダー",
     "startupFolderRestored": "起動時フォルダー「{{name}}」を開きました",
     "startupFolderMissing": "起動時フォルダーはもう存在しません",
