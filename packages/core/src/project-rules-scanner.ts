@@ -832,11 +832,27 @@ export function classifyScannedProjectCandidates(
 }
 
 /**
+ * 读取目标常规文件的底层物理身份（`dev:ino`），用于在同一导入批次中识别大小写不敏感卷别名或硬链接指向的同一文件。
+ * 当底层文件系统不提供有效 inode（`ino === 0n`）时返回 `null`，交由 `pathsEqual` 兜底比对。
+ *
+ * @param targetPath - 已通过安全校验的目标文件绝对路径
+ * @returns `<dev>:<ino>` 物理标识；不可用时返回 `null`
+ * @throws {Error} 当目标文件元数据无法读取时抛出异常
+ */
+function resolvePhysicalFileIdentity(targetPath: string): string | null {
+  const stat = fs.statSync(targetPath, { bigint: true });
+  if (stat.ino === 0n) {
+    return null;
+  }
+  return `${stat.dev.toString()}:${stat.ino.toString()}`;
+}
+
+/**
  * 批量校验待纳管项目规则的相对路径清单：
  * 1. 二次校验项目根目录、相对路径安全与严格白名单；
  * 2. 校验每条路径无符号链接且物理路径未逃逸项目根；
  * 3. 命中全局规则同路径冲突时直接 fail-closed 抛错拒绝重复纳管；
- * 4. 已被项目规则托管的条目去重记入 `skipped`；
+ * 4. 已被项目规则托管或与本批次先前项指向同一物理文件（`dev:ino` / `pathsEqual`）的条目去重记入 `skipped`；
  * 5. 以严格 UTF-8 只读读取待入库文件正文（绝不改写磁盘原文件）。
  *
  * @param input - 批量纳管输入参数
@@ -870,6 +886,7 @@ export function prepareScannedProjectImportItems(
   }
 
   const seenRelativePaths = new Set<string>();
+  const seenPhysicalIdentities = new Set<string>();
   const itemsToImport: PreparedScannedProjectRuleImportItem[] = [];
   const skipped: ImportScannedProjectRulesSkippedItem[] = [];
 
@@ -916,7 +933,25 @@ export function prepareScannedProjectImportItems(
       continue;
     }
 
+    // 同一导入批次内按物理文件身份（dev:ino）与规范路径去重，防止大小写不敏感卷（如 macOS/Windows）
+    // 上以不同大小写传入同一文件时重复建档，同时保持大小写敏感卷上不同 inode 文件各自独立导入。
+    const physicalIdentity = resolvePhysicalFileIdentity(targetPath);
+    const isSameBatchDuplicate =
+      (physicalIdentity !== null &&
+        seenPhysicalIdentities.has(physicalIdentity)) ||
+      itemsToImport.some((item) => pathsEqual(item.targetPath, targetPath));
+    if (isSameBatchDuplicate) {
+      skipped.push({
+        relativePath,
+        reason: "already-managed",
+      });
+      continue;
+    }
+
     const content = readProjectRuleFileStrictUtf8(targetPath);
+    if (physicalIdentity !== null) {
+      seenPhysicalIdentities.add(physicalIdentity);
+    }
     itemsToImport.push({
       relativePath,
       targetPath,

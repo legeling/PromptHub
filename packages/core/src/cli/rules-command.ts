@@ -3,6 +3,7 @@ import path from "path";
 import type { ImportScannedProjectRulesSkippedItem } from "@prompthub/shared/types";
 
 import { rewriteRuleWithAi } from "../rules-rewrite";
+import { RuleOutOfSyncError } from "../rules-workspace";
 import { coreRulesWorkspaceService } from "../rules-workspace-default";
 import { CliError, EXIT_CODES, type CliContext } from "./types";
 import { RULES_HELP } from "./help";
@@ -129,6 +130,7 @@ export async function handleRulesCommand(
     );
     const saveArgs = args.slice(2);
     const content = readTextOption(saveArgs, "--content", "--content-file");
+    const force = takeFlag(saveArgs, "--force");
     ensureNoUnknownOptions(saveArgs);
 
     if (content === undefined) {
@@ -139,10 +141,28 @@ export async function handleRulesCommand(
       );
     }
 
-    emitSuccess(
-      context,
-      await coreRulesWorkspaceService.saveRuleContent(ruleId, content),
-    );
+    try {
+      const saved = await coreRulesWorkspaceService.saveRuleContent(
+        ruleId,
+        content,
+        {
+          rejectOutOfSync: !force,
+        },
+      );
+      emitSuccess(context, saved);
+    } catch (error) {
+      if (error instanceof RuleOutOfSyncError) {
+        throw new CliError(
+          "CONFLICT",
+          `Rule "${ruleId}" 的外部目标文件已发生外部修改（out-of-sync），已拒绝静默覆盖。请先执行 "prompthub rules read ${ruleId}" 查看差异，或显式传入 --force 覆盖外部文件。`,
+          EXIT_CODES.CONFLICT,
+          {
+            ruleId: error.ruleId,
+          },
+        );
+      }
+      throw error;
+    }
     return;
   }
 

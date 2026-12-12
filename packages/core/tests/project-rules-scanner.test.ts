@@ -600,4 +600,96 @@ describe("project-level whitelist rules scanner and batch import (RULES-197)", (
       }),
     ).rejects.toThrow(/conflicts with global rule "cursor-global"/i);
   });
+
+  it("deduplicates same-batch physical file aliases (case-variant on case-insensitive volumes and hard links) while keeping distinct files separate", async () => {
+    const { tempDir, service } = createIsolatedWorkspace(
+      "ph-proj-batch-dedup-",
+    );
+    const projectRoot = path.join(tempDir, "dedup-repo");
+    fs.mkdirSync(projectRoot, { recursive: true });
+
+    const teamPath = writeProjectFile(
+      projectRoot,
+      ".cursor/rules/Team.mdc",
+      "---\ndescription: Team rule\nalwaysApply: false\n---\n# Team\n",
+    );
+    const otherPath = writeProjectFile(
+      projectRoot,
+      ".cursor/rules/other.mdc",
+      "# Distinct rule\n",
+    );
+    expect(fs.existsSync(otherPath)).toBe(true);
+
+    // 探测当前测试卷是否大小写不敏感
+    const lowerTeamPath = path.join(projectRoot, ".cursor", "rules", "team.mdc");
+    let isCaseInsensitiveVolume = false;
+    try {
+      const upperStat = fs.statSync(teamPath, { bigint: true });
+      const lowerStat = fs.statSync(lowerTeamPath, { bigint: true });
+      if (upperStat.dev === lowerStat.dev && upperStat.ino === lowerStat.ino) {
+        isCaseInsensitiveVolume = true;
+      }
+    } catch {
+      isCaseInsensitiveVolume = false;
+    }
+
+    if (isCaseInsensitiveVolume) {
+      const caseBatchResult = await service.importScannedProjectRules({
+        rootPath: projectRoot,
+        projectName: "Dedup Repo",
+        relativePaths: [
+          ".cursor/rules/Team.mdc",
+          ".cursor/rules/team.mdc",
+          ".cursor/rules/other.mdc",
+        ],
+      });
+      expect(caseBatchResult.imported).toHaveLength(2);
+      expect(caseBatchResult.skipped).toEqual([
+        {
+          relativePath: ".cursor/rules/team.mdc",
+          reason: "already-managed",
+        },
+      ]);
+
+      const projectRules = (await service.scanRuleDescriptors()).filter(
+        (item) => item.id.startsWith("project:"),
+      );
+      expect(projectRules).toHaveLength(2);
+      const importedTeam = projectRules.find(
+        (item) => item.name === ".cursor/rules/Team.mdc",
+      );
+      if (!importedTeam) {
+        throw new Error("Expected imported Team.mdc rule");
+      }
+      const teamDetail = await service.readRuleContent(importedTeam.id);
+      expect(teamDetail.versions).toHaveLength(1);
+    } else {
+      // 在大小写敏感卷上分别创建两个不同 inode 的文件，验证均可独立导入；同时用硬链接验证物理身份去重
+      writeProjectFile(
+        projectRoot,
+        ".cursor/rules/team.mdc",
+        "# Distinct lowercase team rule\n",
+      );
+      fs.linkSync(
+        teamPath,
+        path.join(projectRoot, ".cursor", "rules", "team-hardlink.mdc"),
+      );
+      const sensitiveBatchResult = await service.importScannedProjectRules({
+        rootPath: projectRoot,
+        projectName: "Dedup Repo",
+        relativePaths: [
+          ".cursor/rules/Team.mdc",
+          ".cursor/rules/team.mdc",
+          ".cursor/rules/team-hardlink.mdc",
+        ],
+      });
+      expect(sensitiveBatchResult.imported).toHaveLength(2);
+      expect(sensitiveBatchResult.skipped).toEqual([
+        {
+          relativePath: ".cursor/rules/team-hardlink.mdc",
+          reason: "already-managed",
+        },
+      ]);
+    }
+  });
 });

@@ -77,7 +77,8 @@
 **统一安全与重扫约束**：
 - **严格排除非白名单目录**：项目扫描仅访问上述白名单路径，绝不扫描 `<project>/docs/rules/`、`<project>/rules/`、`node_modules/`、`.git/` 或未声明目录。
 - **只读与软链/越界 fail-closed**：发现与扫描阶段绝不自动建目录或改写磁盘文件；全链路拒绝目录/文件软链，使用 `realpathSync` 校验物理路径未逃逸根目录，递归深度上限 `16`、候选上限 `500`。
-- **严格 UTF-8 与全局冲突拦截**：纳管与读取对非法 UTF-8 字节立即 fail-closed 拒读；当项目根落在用户主目录导致候选与任意全局规则（含用户级多文件作用域规则）同路径时，扫描标注 `global-conflict` 且批量纳管拒绝重复纳管；同路径已纳管项目规则标注 `already-managed` 并在批量纳管时去重跳过。
+- **严格 UTF-8 与全局冲突拦截**：纳管与读取对非法 UTF-8 字节立即 fail-closed 拒读；当项目根落在用户主目录导致候选与任意全局规则（含用户级多文件作用域规则）同路径时，扫描标注 `global-conflict` 且批量纳管拒绝重复纳管；同路径已纳管项目规则以及同一导入批次内指向同一物理文件（基于 `dev:ino` 与规范路径 `pathsEqual`）的别名路径（如大小写不敏感卷上的 `Team.mdc` 与 `team.mdc`）均自动去重归入 `skipped`，不产生重复项目记录与重复历史。
+- **CLI 保存冲突保护**：`saveRuleContent` 支持可选 `rejectOutOfSync` 保护开关（默认 `false` 保持桌面端既有冲突确认流程兼容）；CLI `prompthub rules save` 默认开启该保护，当外部目标文件已偏离上次托管副本（`out-of-sync`）时以退出码 `4`（`CONFLICT`）拒绝静默覆盖并保持磁盘原文、托管副本与版本历史不变，仅在用户显式传入 `--force` 时覆盖写回。
 - **删除/改名重扫语义**：磁盘文件删除或改名后，既有已纳管记录刷新保持 `target-missing`（可由 `removeMissingProjectRules` 清理），新路径在下次 `rules:scanProject` / `prompthub rules scan-project` 中以 `new` 暴露，不留幽灵候选。
 
 ### 3.2 MCP 贴址即装、真实协议握手、全局暂停与版本历史

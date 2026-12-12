@@ -64,7 +64,9 @@ import {
   writeAlmaProfileRuleTarget,
 } from "./rules-alma-profile";
 import {
+  RULE_OUT_OF_SYNC_ERROR_CODE,
   RULE_VERSION_LIMIT,
+  RuleOutOfSyncError,
   SAFE_PROJECT_ID_PATTERN,
   assertSafeProjectId,
   fileExists,
@@ -78,6 +80,7 @@ import {
   type RuleSyncInspection,
   type RulesWorkspaceService,
   type RulesWorkspaceServiceDeps,
+  type SaveRuleContentOptions,
   type StoredRuleMeta,
 } from "./rules-workspace-support";
 import {
@@ -92,8 +95,11 @@ export type {
   ExtraGlobalRuleTemplate,
   RulesWorkspaceService,
   RulesWorkspaceServiceDeps,
+  SaveRuleContentOptions,
 } from "./rules-workspace-support";
 export {
+  RULE_OUT_OF_SYNC_ERROR_CODE,
+  RuleOutOfSyncError,
   resolveDisplayedRuleFileName,
   ruleGroupForKnownId,
 } from "./rules-workspace-support";
@@ -700,19 +706,42 @@ export function createRulesWorkspaceService(
       return "sync-error";
     }
   }
+  /**
+   * 保存规则托管正文并同步写回外部目标文件。
+   * 当 `options?.rejectOutOfSync === true` 且既有托管副本与当前磁盘外部文件已偏离（`out-of-sync`）时，
+   * 在写入任何新版本或触碰磁盘文件前抛出 `RuleOutOfSyncError`，保护外部手工修改不被静默覆盖。
+   *
+   * @param ruleId - 规则 ID
+   * @param content - 待保存的规则正文
+   * @param options - 可选冲突保护选项（默认不拒绝以保持桌面端既有冲突确认流程兼容）
+   * @returns 保存后的规则详情与最新同步状态
+   * @throws {RuleOutOfSyncError} 当启用冲突保护且外部文件已偏离托管副本时抛出
+   * @throws {Error} 当规则不存在、托管读取失败或存储不可用时抛出
+   */
   async function saveRuleContent(
     ruleId: RuleFileId,
     content: string,
+    options?: SaveRuleContentOptions,
   ): Promise<RuleFileContent> {
     const meta = await resolveRuleMeta(ruleId);
     const existed = fs.existsSync(meta.managedPath);
     // Read the existing files before committing, so missing history cannot be silently discarded.
-    readManaged(meta);
-    const versions = nextVersions(
-      ruleId,
-      content,
-      existed ? "manual-save" : "create",
-    );
+    const previousManagedContent = readManaged(meta);
+    if (options?.rejectOutOfSync === true && existed) {
+      const currentSyncState = inspectRuleSyncState(
+        meta,
+        previousManagedContent,
+      );
+      if (currentSyncState.syncStatus === "out-of-sync") {
+        throw new RuleOutOfSyncError(meta.id, meta.targetPath);
+      }
+    }
+
+    let versionSource: RuleVersionSnapshot["source"] = "create";
+    if (existed) {
+      versionSource = "manual-save";
+    }
+    const versions = nextVersions(ruleId, content, versionSource);
     const next = {
       ...meta,
       updatedAt: new Date().toISOString(),

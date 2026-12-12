@@ -27,8 +27,35 @@ import type { RuleDB } from "./database";
 export const RULE_VERSION_LIMIT = 20;
 export const LEGACY_RULE_HISTORY_DIR_NAME = "rule-history";
 export const SAFE_PROJECT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u;
+export const RULE_OUT_OF_SYNC_ERROR_CODE = "RULE_OUT_OF_SYNC";
 
 export type ProjectRuleId = `project:${string}`;
+
+/**
+ * 保存规则内容时的冲突保护选项。
+ */
+export interface SaveRuleContentOptions {
+  /** 为 `true` 时，若外部目标文件已偏离上次托管副本（`out-of-sync`），拒绝静默覆写并抛出 `RuleOutOfSyncError`。 */
+  rejectOutOfSync?: boolean;
+}
+
+/**
+ * 当外部规则目标文件已发生外部修改（`out-of-sync`）且调用方启用冲突保护时抛出的结构化异常。
+ */
+export class RuleOutOfSyncError extends Error {
+  readonly code = RULE_OUT_OF_SYNC_ERROR_CODE;
+  readonly ruleId: RuleFileId;
+  readonly targetPath: string;
+
+  constructor(ruleId: RuleFileId, targetPath: string) {
+    super(
+      `Rule "${ruleId}" target file has external changes (out-of-sync) and cannot be overwritten without explicit confirmation`,
+    );
+    this.name = "RuleOutOfSyncError";
+    this.ruleId = ruleId;
+    this.targetPath = targetPath;
+  }
+}
 
 export interface StoredRuleMeta {
   id: RuleFileId;
@@ -96,6 +123,7 @@ export interface RulesWorkspaceService {
   saveRuleContent: (
     ruleId: RuleFileId,
     content: string,
+    options?: SaveRuleContentOptions,
   ) => Promise<RuleFileContent>;
   resolveRuleConflict: (
     ruleId: RuleFileId,

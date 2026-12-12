@@ -16,7 +16,10 @@ import {
   DEFAULT_CURSOR_MDC_FRONTMATTER,
   isCursorMdcRuleTarget,
 } from "../src/rules-cursor-mdc";
-import { createRulesWorkspaceService } from "../src/rules-workspace";
+import {
+  createRulesWorkspaceService,
+  RuleOutOfSyncError,
+} from "../src/rules-workspace";
 import {
   CLAUDE_SCOPED_RULE_ID_PREFIX,
   CLINE_SCOPED_RULE_ID_PREFIX,
@@ -412,5 +415,57 @@ describe("multi-platform user-level scoped rules registry (RULES-197)", () => {
     expect(fs.readFileSync(restoredCursorPath, "utf8")).toBe(
       validCursorContent,
     );
+  });
+
+  it("rejects out-of-sync saves when rejectOutOfSync is enabled without mutating disk, managed copy, or version history", async () => {
+    const { fakeHome, service } = createIsolatedWorkspace("ph-scoped-oos-");
+    const cursorRulePath = path.join(
+      fakeHome,
+      ".cursor",
+      "rules",
+      "team-style.mdc",
+    );
+    fs.mkdirSync(path.dirname(cursorRulePath), { recursive: true });
+    const initialContent = "# Initial team style\n";
+    fs.writeFileSync(cursorRulePath, initialContent, "utf8");
+
+    const scanned = await service.scanRuleDescriptors();
+    const ruleId: RuleFileId = `${CURSOR_SCOPED_RULE_ID_PREFIX}${Buffer.from("team-style.mdc", "utf8").toString("base64url")}`;
+    expect(scanned.find((item) => item.id === ruleId)?.syncStatus).toBe(
+      "synced",
+    );
+
+    const beforeConflict = await service.readRuleContent(ruleId);
+    expect(beforeConflict.versions).toHaveLength(1);
+
+    const externalEdit =
+      "---\ndescription: Scoped external edit\nglobs: src/**/*.ts\nalwaysApply: false\n---\nKeep external edit.\n";
+    fs.writeFileSync(cursorRulePath, externalEdit, "utf8");
+
+    await expect(
+      service.saveRuleContent(ruleId, "# Stale draft overwrite\n", {
+        rejectOutOfSync: true,
+      }),
+    ).rejects.toThrow(RuleOutOfSyncError);
+
+    expect(fs.readFileSync(cursorRulePath, "utf8")).toBe(externalEdit);
+    const afterRejected = await service.readRuleContent(ruleId);
+    expect(afterRejected.syncStatus).toBe("out-of-sync");
+    expect(afterRejected.content).toBe(initialContent);
+    expect(afterRejected.targetContent).toBe(externalEdit);
+    expect(afterRejected.versions).toEqual(beforeConflict.versions);
+
+    const forcedSave = await service.saveRuleContent(
+      ruleId,
+      "# Explicit overwrite\n",
+      {
+        rejectOutOfSync: false,
+      },
+    );
+    expect(forcedSave.syncStatus).toBe("synced");
+    expect(fs.readFileSync(cursorRulePath, "utf8")).toBe(
+      "# Explicit overwrite\n",
+    );
+    expect(forcedSave.versions).toHaveLength(2);
   });
 });

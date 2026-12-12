@@ -236,4 +236,183 @@ describe("RULES-197 CLI scan-project and import-project commands", () => {
       expect(homeConflictImport.exitCode).not.toBe(0);
     });
   });
+
+  it("blocks plain CLI rules save with exit code 4 when external file is out-of-sync and allows explicit --force overwrite", async () => {
+    const root = makeTempRoot(roots);
+    await withTempHome(root, async (homeDir) => {
+      const cursorRulePath = path.join(
+        homeDir,
+        ".cursor",
+        "rules",
+        "scoped.mdc",
+      );
+      fs.mkdirSync(path.dirname(cursorRulePath), { recursive: true });
+      const initialManagedContent = "# Initial Cursor Scoped Rule\n";
+      fs.writeFileSync(cursorRulePath, initialManagedContent, "utf8");
+
+      const scanResult = await execCli([...withDataDir(root), "rules", "scan"]);
+      expect(scanResult.exitCode).toBe(0);
+      const cursorScoped = scanResult.json.find(
+        (item: { path: string }) => item.path === cursorRulePath,
+      );
+      expect(cursorScoped).toBeDefined();
+
+      const beforeRead = await execCli([
+        ...withDataDir(root),
+        "rules",
+        "read",
+        cursorScoped.id,
+      ]);
+      expect(beforeRead.exitCode).toBe(0);
+      expect(beforeRead.json.versions).toHaveLength(1);
+
+      // 外部手工改写磁盘文件，加入 globs 与 alwaysApply: false
+      const externalEdit =
+        "---\ndescription: External scoped override\nglobs: packages/**/*.ts\nalwaysApply: false\n---\nExternal body must be preserved.\n";
+      fs.writeFileSync(cursorRulePath, externalEdit, "utf8");
+
+      const conflictRead = await execCli([
+        ...withDataDir(root),
+        "rules",
+        "read",
+        cursorScoped.id,
+      ]);
+      expect(conflictRead.exitCode).toBe(0);
+      expect(conflictRead.json.syncStatus).toBe("out-of-sync");
+      expect(conflictRead.json.targetContent).toBe(externalEdit);
+
+      // 普通 rules save 必须以退出码 4 (CONFLICT) 拒绝，且磁盘原文、托管副本与历史均保持原状
+      const blockedSave = await execCli([
+        ...withDataDir(root),
+        "rules",
+        "save",
+        cursorScoped.id,
+        "--content",
+        "# Stale draft should not overwrite\n",
+      ]);
+      expect(blockedSave.exitCode).toBe(4);
+      expect(fs.readFileSync(cursorRulePath, "utf8")).toBe(externalEdit);
+
+      closeDatabase();
+      const afterBlockedRead = await execCli([
+        ...withDataDir(root),
+        "rules",
+        "read",
+        cursorScoped.id,
+      ]);
+      expect(afterBlockedRead.exitCode).toBe(0);
+      expect(afterBlockedRead.json.syncStatus).toBe("out-of-sync");
+      expect(afterBlockedRead.json.content).toBe(initialManagedContent);
+      expect(afterBlockedRead.json.versions).toEqual(beforeRead.json.versions);
+
+      // 显式传入 --force 允许覆盖写回并新增版本记录
+      const forcedContent = "# Explicitly forced update\n";
+      const forcedSave = await execCli([
+        ...withDataDir(root),
+        "rules",
+        "save",
+        cursorScoped.id,
+        "--content",
+        forcedContent,
+        "--force",
+      ]);
+      expect(forcedSave.exitCode).toBe(0);
+      expect(forcedSave.json.syncStatus).toBe("synced");
+      expect(fs.readFileSync(cursorRulePath, "utf8")).toBe(forcedContent);
+
+      closeDatabase();
+      const afterForcedRead = await execCli([
+        ...withDataDir(root),
+        "rules",
+        "read",
+        cursorScoped.id,
+      ]);
+      expect(afterForcedRead.exitCode).toBe(0);
+      expect(afterForcedRead.json.syncStatus).toBe("synced");
+      expect(afterForcedRead.json.content).toBe(forcedContent);
+      expect(afterForcedRead.json.versions).toHaveLength(2);
+    });
+  });
+
+  it("deduplicates same-batch case-variant paths in rules import-project on case-insensitive volumes", async () => {
+    const root = makeTempRoot(roots);
+    await withTempHome(root, async () => {
+      const projectRoot = path.join(root, "case-dedup-project");
+      const teamRulePath = path.join(
+        projectRoot,
+        ".cursor",
+        "rules",
+        "Team.mdc",
+      );
+      fs.mkdirSync(path.dirname(teamRulePath), { recursive: true });
+      fs.writeFileSync(
+        teamRulePath,
+        "---\ndescription: Team rule\nalwaysApply: false\n---\n# Team\n",
+        "utf8",
+      );
+
+      const lowerTeamPath = path.join(
+        projectRoot,
+        ".cursor",
+        "rules",
+        "team.mdc",
+      );
+      let isCaseInsensitiveVolume = false;
+      try {
+        const upperStat = fs.statSync(teamRulePath, { bigint: true });
+        const lowerStat = fs.statSync(lowerTeamPath, { bigint: true });
+        if (
+          upperStat.dev === lowerStat.dev &&
+          upperStat.ino === lowerStat.ino
+        ) {
+          isCaseInsensitiveVolume = true;
+        }
+      } catch {
+        isCaseInsensitiveVolume = false;
+      }
+
+      if (!isCaseInsensitiveVolume) {
+        return;
+      }
+
+      const imported = await execCli([
+        ...withDataDir(root),
+        "rules",
+        "import-project",
+        "--root-path",
+        projectRoot,
+        "--name",
+        "Case Dedup",
+        "--path",
+        ".cursor/rules/Team.mdc",
+        "--path",
+        ".cursor/rules/team.mdc",
+      ]);
+      expect(imported.exitCode).toBe(0);
+      expect(imported.json.imported).toHaveLength(1);
+      expect(imported.json.skipped).toEqual([
+        {
+          relativePath: ".cursor/rules/team.mdc",
+          reason: "already-managed",
+        },
+      ]);
+
+      closeDatabase();
+      const listed = await execCli([...withDataDir(root), "rules", "list"]);
+      expect(listed.exitCode).toBe(0);
+      const projectRules = listed.json.filter((item: { id: string }) =>
+        item.id.startsWith("project:"),
+      );
+      expect(projectRules).toHaveLength(1);
+
+      const detail = await execCli([
+        ...withDataDir(root),
+        "rules",
+        "read",
+        projectRules[0].id,
+      ]);
+      expect(detail.exitCode).toBe(0);
+      expect(detail.json.versions).toHaveLength(1);
+    });
+  });
 });
