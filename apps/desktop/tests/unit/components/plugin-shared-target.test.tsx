@@ -1,15 +1,180 @@
-import { screen } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { emptyPluginInventory, getPluginTargetMatrix } from "@prompthub/core";
+import type {
+  PluginLibraryEntry,
+  PluginLibraryFile,
+  PluginTargetCompatibility,
+} from "@prompthub/shared/types/plugin";
+import { SKILL_PLATFORMS } from "@prompthub/shared/constants/platforms";
 import { AgentPluginView } from "../../../src/renderer/components/plugin/PluginAgentViews";
+import { PluginManager } from "../../../src/renderer/components/plugin/PluginManager";
 import { PluginPlatformPanel } from "../../../src/renderer/components/plugin/PluginPlatformPanel";
 import { filterVisiblePluginTargets } from "../../../src/renderer/components/plugin/plugin-detail-utils";
+import { ToastProvider } from "../../../src/renderer/components/ui/Toast";
+import { useMcpStore } from "../../../src/renderer/stores/mcp.store";
+import { usePluginStore } from "../../../src/renderer/stores/plugin.store";
+import { useSettingsStore } from "../../../src/renderer/stores/settings.store";
+import { useSkillStore } from "../../../src/renderer/stores/skill.store";
+import { useUIStore } from "../../../src/renderer/stores/ui.store";
 import { renderWithI18n } from "../../helpers/i18n";
 
-vi.mock("../../../src/renderer/components/ui/Toast", () => ({
-  useToast: () => ({ showToast: vi.fn() }),
-}));
+function createDeferredPromise() {
+  let resolve!: () => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<void>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function createDistributedFixturePlugin(
+  distributedTargetIds: string[],
+): PluginLibraryEntry {
+  return {
+    id: "fixture",
+    name: "fixture",
+    displayName: "Fixture",
+    trustLevel: "custom",
+    inventory: emptyPluginInventory(),
+    classification: "bundle",
+    source: { kind: "local" },
+    distributedTargetIds,
+    installedAt: 1,
+    updatedAt: 1,
+  };
+}
+
+function getSharedAndCodexTargets(): {
+  sharedTarget: PluginTargetCompatibility;
+  codexTarget: PluginTargetCompatibility;
+} {
+  const matrix = getPluginTargetMatrix();
+  const sharedTarget = matrix.find((target) => target.id === "shared-agents");
+  const codexTarget = matrix.find((target) => target.id === "codex");
+  if (!sharedTarget || !codexTarget) {
+    throw new Error("Expected shared-agents and codex in plugin target matrix");
+  }
+  return { sharedTarget, codexTarget };
+}
+
+function setupPluginManagerForSharedRemoval(
+  targets: PluginTargetCompatibility[],
+  initialPlugin: PluginLibraryEntry,
+  removeImpl?: (params: {
+    pluginId: string;
+    targetIds: string[];
+  }) => Promise<unknown>,
+) {
+  let currentLibrary: PluginLibraryFile = {
+    kind: "prompthub-plugin-library",
+    version: 1,
+    updatedAt: "2026-12-12T00:00:00.000Z",
+    plugins: [initialPlugin],
+  };
+
+  usePluginStore.setState({
+    library: null,
+    distributionSnapshot: {},
+    distributionError: null,
+    isLoadingMarkets: false,
+    marketErrors: {},
+    marketEntries: [],
+    marketPreviews: {},
+    marketSources: [],
+    sourceUpdateChecks: {},
+    packageHealthChecks: {},
+    targetMatrix: [],
+    selectedTab: "targets",
+    selectedMarketSourceId: "prompthub-official",
+    libraryViewMode: "gallery",
+    libraryGalleryColumns: "auto",
+    filterTags: [],
+    searchQuery: "",
+    isLoading: false,
+    error: null,
+  });
+  useSkillStore.setState({
+    skills: [],
+    translationCache: {},
+    scanLocalPreview: vi.fn().mockResolvedValue([]),
+    importScannedSkills: vi.fn().mockResolvedValue({
+      importedCount: 0,
+      importedSkills: [],
+      skipped: [],
+      failed: [],
+    }),
+    loadSkills: vi.fn().mockResolvedValue(undefined),
+  });
+  useMcpStore.setState({
+    library: null,
+    selectedServerId: null,
+    selectedTab: "library",
+    importFile: vi.fn().mockResolvedValue(undefined),
+    load: vi.fn().mockResolvedValue(undefined),
+  });
+  useUIStore.setState({
+    appModule: "plugin",
+    viewMode: "prompt",
+  });
+  useSettingsStore.setState({
+    skillListPageSize: 10,
+    disabledPlatformIds: [],
+  });
+
+  window.api.skill.getSupportedPlatforms = vi
+    .fn()
+    .mockResolvedValue(SKILL_PLATFORMS);
+  window.api.skill.detectPlatforms = vi.fn().mockResolvedValue(["codex"]);
+
+  const defaultRemoveImpl = async ({
+    pluginId,
+    targetIds,
+  }: {
+    pluginId: string;
+    targetIds: string[];
+  }) => {
+    const nextLibrary: PluginLibraryFile = {
+      ...currentLibrary,
+      plugins: currentLibrary.plugins.map((plugin) => {
+        if (plugin.id !== pluginId) {
+          return plugin;
+        }
+        return {
+          ...plugin,
+          distributedTargetIds: (plugin.distributedTargetIds ?? []).filter(
+            (id) => !targetIds.includes(id),
+          ),
+        };
+      }),
+    };
+    currentLibrary = nextLibrary;
+    return {
+      plugin: nextLibrary.plugins.find((plugin) => plugin.id === pluginId),
+      library: nextLibrary,
+      removedTargetIds: targetIds,
+      skippedTargetIds: [],
+    };
+  };
+
+  window.api.plugin = {
+    ...window.api.plugin,
+    getLibrary: vi.fn().mockImplementation(async () => currentLibrary),
+    getDistributionStatus: vi.fn().mockResolvedValue({}),
+    listMarket: vi.fn().mockResolvedValue([]),
+    listMarketSources: vi.fn().mockResolvedValue([]),
+    getTargetMatrix: vi.fn().mockResolvedValue(targets),
+    removePluginDistribution: vi
+      .fn()
+      .mockImplementation(removeImpl ?? defaultRemoveImpl),
+  };
+}
+
+beforeEach(() => {
+  vi.restoreAllMocks();
+});
 
 it("allows shared distribution independently and excludes it from Agent select-all", async () => {
   const user = userEvent.setup();
@@ -23,22 +188,14 @@ it("allows shared distribution independently and excludes it from Agent select-a
     ),
   ).toEqual(["shared-agents"]);
   await renderWithI18n(
-    <PluginPlatformPanel
-      plugin={{
-        id: "fixture",
-        name: "fixture",
-        displayName: "Fixture",
-        trustLevel: "custom",
-        inventory: emptyPluginInventory(),
-        classification: "bundle",
-        source: { kind: "local" },
-        installedAt: 1,
-        updatedAt: 1,
-      }}
-      localPackagePath="/fixture"
-      onDistribute={onDistribute}
-      targetMatrix={targetMatrix}
-    />,
+    <ToastProvider>
+      <PluginPlatformPanel
+        plugin={createDistributedFixturePlugin([])}
+        localPackagePath="/fixture"
+        onDistribute={onDistribute}
+        targetMatrix={targetMatrix}
+      />
+    </ToastProvider>,
   );
   const shared = screen.getByRole("button", {
     name: "Shared Plugin directory",
@@ -58,23 +215,33 @@ it.each([
     expectedTitle: "共享 Plugin 目录",
     expectedHint:
       "将完整 Plugin 包存放到 ~/.agents/plugins/<名称>/。使用时需要客户端支持该目录或另行注册。不参与“全选”。",
+    expectedCodexBadge: "原生",
   },
   {
     language: "zh-TW" as const,
     expectedTitle: "共用 Plugin 目錄",
     expectedHint:
       "將完整 Plugin 包存放到 ~/.agents/plugins/<名稱>/。使用時需要用戶端支援此目錄或另行註冊。不參與「全選」。",
+    expectedCodexBadge: "原生",
+  },
+  {
+    language: "de" as const,
+    expectedTitle: "Gemeinsames Plugin-Verzeichnis",
+    expectedHint:
+      "Speichert das gesamte Paket unter ~/.agents/plugins/<Name>/. Ein kompatibler Client oder eine separate Registrierung ist erforderlich. Von „Alle auswählen“ ausgeschlossen.",
+    expectedCodexBadge: "Nativ",
+  },
+  {
+    language: "es" as const,
+    expectedTitle: "Directorio compartido de Plugins",
+    expectedHint:
+      "Guarda el paquete completo en ~/.agents/plugins/<nombre>/. Requiere un cliente compatible o un registro independiente. Se excluye de « Seleccionar todo ».",
+    expectedCodexBadge: "Nativo",
   },
 ])(
-  "localizes shared-agents card and detail header in AgentPluginView for $language",
-  async ({ language, expectedTitle, expectedHint }) => {
-    const sharedTarget = getPluginTargetMatrix().find(
-      (target) => target.id === "shared-agents",
-    );
-    expect(sharedTarget).toBeDefined();
-    if (!sharedTarget) {
-      return;
-    }
+  "omits duplicate badge on shared-agents card while keeping tooltip and other agent badges for $language",
+  async ({ language, expectedTitle, expectedHint, expectedCodexBadge }) => {
+    const { sharedTarget, codexTarget } = getSharedAndCodexTargets();
 
     await renderWithI18n(
       <AgentPluginView
@@ -88,13 +255,34 @@ it.each([
         onRefresh={vi.fn()}
         onRemoveLibraryPlugin={vi.fn()}
         removingLibraryPluginId={null}
-        targets={[sharedTarget]}
+        targets={[sharedTarget, codexTarget]}
       />,
       { language },
     );
 
-    expect(screen.getAllByText(expectedTitle).length).toBeGreaterThanOrEqual(2);
-    expect(screen.getAllByText(expectedHint).length).toBeGreaterThanOrEqual(2);
+    const rows = screen.getAllByTestId("agent-plugin-target-row");
+    expect(rows).toHaveLength(2);
+
+    const sharedRow = rows[0];
+    const sharedCardTitle = within(sharedRow).getByText(expectedTitle);
+    expect(sharedCardTitle).toHaveAttribute("title", expectedTitle);
+    expect(within(sharedRow).getAllByText(expectedTitle)).toHaveLength(1);
+    expect(within(sharedRow).getByText(expectedHint)).toBeInTheDocument();
+    expect(
+      within(sharedRow).queryByTestId("agent-plugin-target-badge"),
+    ).not.toBeInTheDocument();
+
+    const codexRow = rows[1];
+    expect(within(codexRow).getByText("Codex")).toHaveAttribute(
+      "title",
+      "Codex",
+    );
+    expect(
+      within(codexRow).getByTestId("agent-plugin-target-badge"),
+    ).toHaveTextContent(expectedCodexBadge);
+
+    expect(screen.getAllByText(expectedTitle)).toHaveLength(2);
+    expect(screen.getAllByText(expectedHint)).toHaveLength(2);
     expect(
       screen.queryByText(/Shared Plugin directory/i),
     ).not.toBeInTheDocument();
@@ -103,3 +291,154 @@ it.each([
     ).not.toBeInTheDocument();
   },
 );
+
+it("auto-closes remove confirm dialog on success and keeps it open for retry on failure", async () => {
+  const user = userEvent.setup();
+  const { sharedTarget } = getSharedAndCodexTargets();
+  const plugin = createDistributedFixturePlugin(["shared-agents"]);
+
+  const firstAttempt = createDeferredPromise();
+  const secondAttempt = createDeferredPromise();
+  const onRemoveLibraryPlugin = vi
+    .fn()
+    .mockImplementationOnce(() => firstAttempt.promise)
+    .mockImplementationOnce(() => secondAttempt.promise);
+
+  await renderWithI18n(
+    <AgentPluginView
+      importingTargetPluginId={null}
+      installedPlugins={[plugin]}
+      isLoading={false}
+      onDistributeLibraryPlugin={vi.fn()}
+      onImportTargetPlugin={vi.fn()}
+      onOpenLibraryPlugin={vi.fn()}
+      onOpenStore={vi.fn()}
+      onRefresh={vi.fn()}
+      onRemoveLibraryPlugin={onRemoveLibraryPlugin}
+      removingLibraryPluginId={null}
+      targets={[sharedTarget]}
+    />,
+    { language: "zh" },
+  );
+
+  await user.click(
+    screen.getByRole("button", { name: "从 共享 Plugin 目录 移除 Fixture" }),
+  );
+  const dialog = await screen.findByRole("alertdialog", {
+    name: "从 Agent 移除 Plugin",
+  });
+  const confirmButton = within(dialog).getByRole("button", {
+    name: "从 Agent 移除",
+  });
+
+  await user.click(confirmButton);
+  expect(onRemoveLibraryPlugin).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+
+  firstAttempt.reject(new Error("remove failed"));
+  await waitFor(() => {
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+  });
+
+  await user.click(confirmButton);
+  expect(onRemoveLibraryPlugin).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+
+  secondAttempt.resolve();
+  await waitFor(() => {
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  });
+});
+
+it.each([
+  {
+    language: "zh" as const,
+    removeButtonName: "从 共享 Plugin 目录 移除 Fixture",
+    confirmTitle: "从 Agent 移除 Plugin",
+    confirmButtonName: "从 Agent 移除",
+    expectedToast: "已从 共享 Plugin 目录 移除 Plugin",
+  },
+  {
+    language: "zh-TW" as const,
+    removeButtonName: "從 共用 Plugin 目錄 移除 Fixture",
+    confirmTitle: "從 Agent 移除 Plugin",
+    confirmButtonName: "從 Agent 移除",
+    expectedToast: "已從 共用 Plugin 目錄 移除 Plugin",
+  },
+])(
+  "shows localized shared directory toast and auto-closes confirm dialog in PluginManager for $language",
+  async ({
+    language,
+    removeButtonName,
+    confirmTitle,
+    confirmButtonName,
+    expectedToast,
+  }) => {
+    const user = userEvent.setup();
+    const { sharedTarget } = getSharedAndCodexTargets();
+    const plugin = createDistributedFixturePlugin(["shared-agents"]);
+    setupPluginManagerForSharedRemoval([sharedTarget], plugin);
+
+    await renderWithI18n(
+      <ToastProvider>
+        <PluginManager />
+      </ToastProvider>,
+      { language },
+    );
+
+    const removeButton = await screen.findByRole("button", {
+      name: removeButtonName,
+    });
+    await user.click(removeButton);
+
+    const dialog = await screen.findByRole("alertdialog", {
+      name: confirmTitle,
+    });
+    await user.click(
+      within(dialog).getByRole("button", { name: confirmButtonName }),
+    );
+
+    expect(await screen.findByText(expectedToast)).toBeInTheDocument();
+    expect(
+      screen.queryByText(/Shared Plugin directory/i),
+    ).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    });
+  },
+);
+
+it("keeps confirm dialog open for retry when PluginManager removal fails", async () => {
+  const user = userEvent.setup();
+  const consoleErrorSpy = vi
+    .spyOn(console, "error")
+    .mockImplementation(() => undefined);
+  const { sharedTarget } = getSharedAndCodexTargets();
+  const plugin = createDistributedFixturePlugin(["shared-agents"]);
+  setupPluginManagerForSharedRemoval([sharedTarget], plugin, async () => {
+    throw new Error("permission denied");
+  });
+
+  await renderWithI18n(
+    <ToastProvider>
+      <PluginManager />
+    </ToastProvider>,
+    { language: "zh" },
+  );
+
+  const removeButton = await screen.findByRole("button", {
+    name: "从 共享 Plugin 目录 移除 Fixture",
+  });
+  await user.click(removeButton);
+
+  const dialog = await screen.findByRole("alertdialog", {
+    name: "从 Agent 移除 Plugin",
+  });
+  await user.click(
+    within(dialog).getByRole("button", { name: "从 Agent 移除" }),
+  );
+
+  expect(await screen.findByText("permission denied")).toBeInTheDocument();
+  expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+  expect(consoleErrorSpy).toHaveBeenCalled();
+});

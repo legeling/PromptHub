@@ -27,7 +27,7 @@ export interface AgentPluginViewProps {
   onRemoveLibraryPlugin: (
     plugin: PluginLibraryEntry,
     target: PluginTargetCompatibility,
-  ) => void;
+  ) => void | Promise<void>;
 }
 
 function useAgentPluginSelectionState() {

@@ -10,6 +10,7 @@ import type { PluginManagerState } from "./usePluginManagerState";
 import {
   getErrorMessage,
   getPluginLocalPackagePath,
+  getTargetDisplayName,
 } from "./plugin-manager-utils";
 
 interface PluginManagerLibraryActionOptions {
@@ -106,7 +107,7 @@ function useRemovePluginDistributionAction(
       if (updatedPlugin) replaceLibraryPluginInLocalViews(updatedPlugin, state);
       showToast(
         t("plugin.removePluginFromAgentSuccess", {
-          agent: target.displayName,
+          agent: getTargetDisplayName(target, t),
           defaultValue: "Removed Plugin from {{agent}}",
         }),
         "success",

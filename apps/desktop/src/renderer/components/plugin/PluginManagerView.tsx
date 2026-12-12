@@ -375,7 +375,7 @@ export function PluginManagerView({ model }: PluginManagerViewProps) {
             setAgentTargetPicker({ plugins: [plugin], targetIds: [target.id] })
           }
           onRemoveLibraryPlugin={(plugin, target) =>
-            void handleRemovePluginDistribution(plugin, target)
+            handleRemovePluginDistribution(plugin, target)
           }
           onImportTargetPlugin={(target, plugin) =>
             void handleImportTargetPlugin(target, plugin)

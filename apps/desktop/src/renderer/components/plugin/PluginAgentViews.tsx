@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import {
   BotIcon,
   CheckCircleIcon,
@@ -332,6 +333,42 @@ export function AgentPluginView(props: AgentPluginViewProps) {
     visibleLibraryPlugins,
     visibleTargetInstalledPlugins,
   } = useAgentPluginViewModel(props);
+  const isMountedRef = useRef(true);
+  const isConfirmingRemoveRef = useRef(false);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  const handleConfirmRemoveLibraryPlugin = async () => {
+    if (
+      !pendingRemoveLibraryPlugin ||
+      !selectedTarget ||
+      isConfirmingRemoveRef.current
+    ) {
+      return;
+    }
+    const targetPlugin = pendingRemoveLibraryPlugin;
+    isConfirmingRemoveRef.current = true;
+    try {
+      await onRemoveLibraryPlugin(targetPlugin, selectedTarget);
+      if (isMountedRef.current) {
+        setPendingRemoveLibraryPlugin((current) => {
+          if (current?.id === targetPlugin.id) {
+            return null;
+          }
+          return current;
+        });
+      }
+    } catch {
+      // Error feedback is handled by the caller; keep the confirm dialog open for retry.
+    } finally {
+      isConfirmingRemoveRef.current = false;
+    }
+  };
 
   if (
     selectedTarget &&
@@ -369,9 +406,7 @@ export function AgentPluginView(props: AgentPluginViewProps) {
           isOpen={Boolean(pendingRemoveLibraryPlugin)}
           onClose={() => setPendingRemoveLibraryPlugin(null)}
           onConfirm={() => {
-            if (pendingRemoveLibraryPlugin && selectedTarget) {
-              onRemoveLibraryPlugin(pendingRemoveLibraryPlugin, selectedTarget);
-            }
+            void handleConfirmRemoveLibraryPlugin();
           }}
           title={t(
             "plugin.removePluginFromAgentConfirmTitle",
@@ -449,6 +484,24 @@ export function AgentPluginView(props: AgentPluginViewProps) {
             ) : (
               targets.map((target) => {
                 const isActive = target.id === selectedTarget?.id;
+                const targetDisplayName = getTargetDisplayName(target, t);
+                let statusBadge = null;
+                if (target.id !== "shared-agents") {
+                  let badgeClassName =
+                    "ml-2 shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-medium border-border bg-background/50 text-muted-foreground";
+                  if (target.enabled) {
+                    badgeClassName =
+                      "ml-2 shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-medium border-primary/20 bg-background/70 text-primary";
+                  }
+                  statusBadge = (
+                    <span
+                      data-testid="agent-plugin-target-badge"
+                      className={badgeClassName}
+                    >
+                      {getStatusLabel(target.status, t)}
+                    </span>
+                  );
+                }
                 return (
                   <button
                     key={target.id}
@@ -476,8 +529,11 @@ export function AgentPluginView(props: AgentPluginViewProps) {
                         />
                       </div>
                       <div className="min-w-0 flex-1">
-                        <div className="truncate text-sm font-medium text-foreground">
-                          {getTargetDisplayName(target, t)}
+                        <div
+                          className="truncate text-sm font-medium text-foreground"
+                          title={targetDisplayName}
+                        >
+                          {targetDisplayName}
                         </div>
                         <div className="mt-1 line-clamp-2 text-xs leading-5 text-muted-foreground">
                           {target.enabled
@@ -485,15 +541,7 @@ export function AgentPluginView(props: AgentPluginViewProps) {
                             : getStatusLabel(target.status, t)}
                         </div>
                       </div>
-                      <span
-                        className={`ml-2 shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-medium ${
-                          target.enabled
-                            ? "border-primary/20 bg-background/70 text-primary"
-                            : "border-border bg-background/50 text-muted-foreground"
-                        }`}
-                      >
-                        {getStatusLabel(target.status, t)}
-                      </span>
+                      {statusBadge}
                     </div>
                   </button>
                 );
@@ -738,9 +786,7 @@ export function AgentPluginView(props: AgentPluginViewProps) {
         isOpen={Boolean(pendingRemoveLibraryPlugin)}
         onClose={() => setPendingRemoveLibraryPlugin(null)}
         onConfirm={() => {
-          if (pendingRemoveLibraryPlugin && selectedTarget) {
-            onRemoveLibraryPlugin(pendingRemoveLibraryPlugin, selectedTarget);
-          }
+          void handleConfirmRemoveLibraryPlugin();
         }}
         title={t(
           "plugin.removePluginFromAgentConfirmTitle",
