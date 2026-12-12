@@ -560,8 +560,13 @@ describe("agent CLI", () => {
         "get",
         "Team",
       ]);
-      expect(ambiguous.exitCode).toBe(2);
-      expect(ambiguous.errorJson.error.code).toBe("AMBIGUOUS_AGENT");
+      expect(ambiguous.exitCode).toBe(4);
+      expect(ambiguous.errorJson.error.code).toBe("CONFLICT");
+      expect(
+        ambiguous.errorJson.error.details.candidates.map(
+          (candidate: { id: string }) => candidate.id,
+        ),
+      ).toEqual(expect.arrayContaining(["team-one", "team-two"]));
 
       const unsafe = await execCli([
         ...withDataDir(root),
@@ -758,5 +763,63 @@ describe("agent CLI", () => {
       "get",
     ]);
     expect(identity.json).toEqual({ name: "codex", icon: "codex" });
+  });
+
+  it("returns 4/CONFLICT with candidates for ambiguous agent get Grok Build and resolves explicit IDs and full names", async () => {
+    const root = makeTempRoot(tempDirs);
+
+    await withTempHome(root, async () => {
+      const ambiguous = await execCli([
+        ...withDataDir(root),
+        "agent",
+        "get",
+        "Grok Build",
+      ]);
+      expect(ambiguous.exitCode).toBe(4);
+      expect(ambiguous.errorJson.error.code).toBe("CONFLICT");
+      expect(
+        ambiguous.errorJson.error.details.candidates.map(
+          (candidate: { id: string }) => candidate.id,
+        ),
+      ).toEqual(expect.arrayContaining(["cursor", "grok"]));
+
+      const cursorById = await execCli([
+        ...withDataDir(root),
+        "agent",
+        "get",
+        "cursor",
+      ]);
+      expect(cursorById.exitCode).toBe(0);
+      expect(cursorById.json.id).toBe("cursor");
+      expect(cursorById.json.name).toBe("Grok Build (Cursor)");
+
+      const grokById = await execCli([
+        ...withDataDir(root),
+        "agent",
+        "get",
+        "grok",
+      ]);
+      expect(grokById.exitCode).toBe(0);
+      expect(grokById.json.id).toBe("grok");
+      expect(grokById.json.name).toBe("Grok Build CLI");
+
+      const cursorByFullName = await execCli([
+        ...withDataDir(root),
+        "agent",
+        "get",
+        "Grok Build (Cursor)",
+      ]);
+      expect(cursorByFullName.exitCode).toBe(0);
+      expect(cursorByFullName.json.id).toBe("cursor");
+
+      const grokByFullName = await execCli([
+        ...withDataDir(root),
+        "agent",
+        "get",
+        "Grok Build CLI",
+      ]);
+      expect(grokByFullName.exitCode).toBe(0);
+      expect(grokByFullName.json.id).toBe("grok");
+    });
   });
 });

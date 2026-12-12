@@ -30,7 +30,11 @@ import {
   ruleVersionTableRows,
   scannedProjectRuleTableRows,
 } from "./rules-utils";
-import { resolveRuleIdentifier } from "./select";
+import {
+  findRankedMatches,
+  resolveRuleIdentifier,
+  ruleSearchValues,
+} from "./select";
 
 export async function handleRulesCommand(
   args: string[],
@@ -45,9 +49,22 @@ export async function handleRulesCommand(
   const action = requirePositional(args, 0, "rules 子命令");
 
   if (action === "list") {
-    ensureNoUnknownOptions(args.slice(1));
+    const listArgs = args.slice(1);
+    const searchQuery = takeOption(listArgs, "--search");
+    ensureNoUnknownOptions(listArgs);
+
     const rules = await coreRulesWorkspaceService.listCachedRuleDescriptors();
-    emitSuccess(context, rules, ruleTableRows(rules));
+    let matchedRules = rules;
+    if (searchQuery !== undefined && searchQuery.trim().length > 0) {
+      matchedRules = findRankedMatches(
+        rules,
+        searchQuery,
+        ruleSearchValues,
+        (rule) => rule.name,
+      );
+    }
+
+    emitSuccess(context, matchedRules, ruleTableRows(matchedRules));
     return;
   }
 

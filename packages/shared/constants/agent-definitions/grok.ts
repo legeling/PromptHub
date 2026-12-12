@@ -3,7 +3,10 @@ import type { AgentPlatformDefinition } from "@prompthub/shared/types/agent-plat
 export const grokAgentDefinition = {
   platform: {
     id: "grok",
-    name: "Grok Build",
+    name: "Grok Build CLI",
+    searchAliases: [
+      "Grok Build",
+    ],
     icon: "Terminal",
     rootDir: {
       darwin: "~/.grok",

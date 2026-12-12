@@ -15,6 +15,9 @@ export const devinAgentDefinition = {
   platform: {
     id: "devin",
     name: "Devin CLI",
+    searchAliases: [
+      "Devin",
+    ],
     icon: "Terminal",
     rootDir: {
       darwin: "~/.config/devin",

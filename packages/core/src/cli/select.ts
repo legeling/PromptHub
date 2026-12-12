@@ -2,7 +2,10 @@ import path from "path";
 import type { Readable } from "stream";
 
 import { PromptDB, SkillDB } from "../database";
-import type { SkillPlatform } from "@prompthub/shared/constants/platforms";
+import {
+  getPlatformSearchTerms,
+  type SkillPlatform,
+} from "@prompthub/shared/constants/platforms";
 import type {
   Prompt,
   RuleFileDescriptor,
@@ -420,16 +423,32 @@ export function ruleChoice(
   };
 }
 
+/**
+ * 汇总规则在 CLI 检索与名称解析时参与匹配的全部文本字段：
+ * 除规则自身 ID、名称、平台名、描述与项目根目录外，复用共享平台定义补充当前平台名称及历史别名，
+ * 使升级自旧版本的项目规则无需改写数据库即可按新品牌名或历史名准确命中。
+ *
+ * @param rule - 规则描述符
+ * @returns 参与模糊排序匹配的候选字段列表
+ * @throws {never} 本函数不主动抛出异常
+ */
 export function ruleSearchValues(
   rule: RuleFileDescriptor,
 ): Array<string | undefined> {
+  let projectFolderName: string | undefined;
+  if (rule.projectRootPath) {
+    projectFolderName = path.basename(rule.projectRootPath);
+  }
+
   return [
     rule.id,
     rule.name,
+    rule.platformId,
     rule.platformName,
     rule.description,
     rule.projectRootPath ?? undefined,
-    rule.projectRootPath ? path.basename(rule.projectRootPath) : undefined,
+    projectFolderName,
+    ...getPlatformSearchTerms(rule.platformId),
   ];
 }
 

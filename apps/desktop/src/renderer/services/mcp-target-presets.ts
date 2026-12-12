@@ -162,7 +162,7 @@ export function deriveProjectMcpTargetPresets(
         id: `project:${project.id}:grok`,
         target: "grok",
         scope: "workspace",
-        label: `${project.name} / Grok Build`,
+        label: `${project.name} / Grok Build CLI`,
         path: joinProjectPath(rootPath, ".grok/config.toml"),
         platformId: "grok",
       },

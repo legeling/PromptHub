@@ -2,7 +2,10 @@ import type {
   SkillPlatform,
   SkillPlatformOsKey,
 } from "@prompthub/shared/constants/platforms";
-import { getPlatformMcpRelativePath } from "@prompthub/shared/constants/platforms";
+import {
+  getPlatformMcpRelativePath,
+  getPlatformSearchTerms,
+} from "@prompthub/shared/constants/platforms";
 import { getAgentPlatformCapabilityInventory } from "@prompthub/shared/constants/agent-platform-capabilities";
 import type {
   AgentIdentityChoice,
@@ -572,6 +575,7 @@ export function filterManagedAgents(
     return [
       agent.name,
       agent.id,
+      ...getPlatformSearchTerms(agent.id),
       agent.paths.root,
       agent.paths.skills,
       agent.paths.mcp,

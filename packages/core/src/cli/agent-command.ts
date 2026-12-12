@@ -1,4 +1,5 @@
 import path from "node:path";
+import { getPlatformSearchTerms } from "@prompthub/shared/constants/platforms";
 import type {
   BuiltinAgentOverrideConfig,
   CustomAgentConfig,
@@ -155,34 +156,71 @@ function compactUndefined<T extends object>(value: T): Partial<T> {
   ) as Partial<T>;
 }
 
+const CLI_ERROR_CODE_NOT_FOUND = "NOT_FOUND";
+const CLI_ERROR_CODE_CONFLICT = "CONFLICT";
+
+/**
+ * 按标识符解析唯一受管 Agent：
+ * - 优先匹配唯一精确 `id` 或展示名 `name`（不将共享别名视为精确命中，防止双品牌入口并存时误写目标）；
+ * - 其次在 `id`、`name` 与共享平台检索别名中做子串匹配；
+ * - 命中多个候选时统一抛出 `CONFLICT`（退出码 `4`）并附带候选 ID 与名称清单。
+ *
+ * @param agents - 当前可见的受管 Agent 列表
+ * @param identifier - 用户传入的 Agent ID、名称或查询词
+ * @returns 唯一命中的受管 Agent
+ * @throws {CliError} 未命中时抛出 `NOT_FOUND`（3），命中多个候选时抛出 `CONFLICT`（4）
+ */
 function resolveAgent(
   agents: CliManagedAgent[],
   identifier: string,
 ): CliManagedAgent {
   const normalized = identifier.trim().toLocaleLowerCase();
-  const exact = agents.find(
-    (agent) =>
-      agent.id.toLocaleLowerCase() === normalized ||
-      agent.name.toLocaleLowerCase() === normalized,
-  );
-  if (exact) return exact;
-  const matches = agents.filter(
-    (agent) =>
-      agent.id.toLocaleLowerCase().includes(normalized) ||
-      agent.name.toLocaleLowerCase().includes(normalized),
-  );
-  if (matches.length === 1) return matches[0];
+  const exactMatches = agents.filter((agent) => {
+    const matchesId = agent.id.toLocaleLowerCase() === normalized;
+    const matchesName = agent.name.toLocaleLowerCase() === normalized;
+    return matchesId || matchesName;
+  });
+
+  if (exactMatches.length === 1) {
+    return exactMatches[0];
+  }
+
+  const matches = agents.filter((agent) => {
+    const candidates = [
+      agent.id,
+      agent.name,
+      ...getPlatformSearchTerms(agent.id),
+    ];
+    return candidates.some((candidate) =>
+      candidate.toLocaleLowerCase().includes(normalized),
+    );
+  });
+
+  if (matches.length === 1) {
+    return matches[0];
+  }
+
   if (matches.length === 0) {
     throw new CliError(
-      "NOT_FOUND",
+      CLI_ERROR_CODE_NOT_FOUND,
       `Agent 不存在: ${identifier}`,
       EXIT_CODES.NOT_FOUND,
     );
   }
+
+  const candidateIds = matches.map((agent) => agent.id).join(", ");
+  const candidates = matches.map((agent) => ({
+    id: agent.id,
+    name: agent.name,
+  }));
+
   throw new CliError(
-    "AMBIGUOUS_AGENT",
-    `Agent 匹配不唯一: ${identifier}（${matches.map((agent) => agent.id).join(", ")}）`,
-    EXIT_CODES.USAGE,
+    CLI_ERROR_CODE_CONFLICT,
+    `Agent 匹配不唯一: ${identifier}（${candidateIds}）`,
+    EXIT_CODES.CONFLICT,
+    {
+      candidates,
+    },
   );
 }
 

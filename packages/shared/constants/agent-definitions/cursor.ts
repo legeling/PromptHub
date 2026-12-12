@@ -4,6 +4,10 @@ export const cursorAgentDefinition = {
   platform: {
     id: "cursor",
     name: "Grok Build (Cursor)",
+    searchAliases: [
+      "Cursor",
+      "Grok Build",
+    ],
     icon: "Terminal",
     rootDir: {
       darwin: "~/.cursor",

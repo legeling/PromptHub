@@ -13,6 +13,7 @@ import {
   useState,
 } from "react";
 import { useTranslation } from "react-i18next";
+import { matchesRuleSearchQuery } from "../../services/rule-platform-order";
 import { useRulesStore } from "../../stores/rules.store";
 
 interface TopBarRulesSearchProps {
@@ -28,25 +29,13 @@ export function TopBarRulesSearch({ searchInputRef }: TopBarRulesSearchProps) {
   const [currentResultIndex, setCurrentResultIndex] = useState(0);
 
   const ruleSearchResults = useMemo(() => {
-    const query = rulesSearchQuery.trim().toLowerCase();
-    if (!query) {
+    if (rulesSearchQuery.trim().length === 0) {
       return ruleFiles;
     }
 
-    return ruleFiles.filter((file) => {
-      const haystack = [
-        file.platformName,
-        file.platformDescription,
-        file.name,
-        file.description,
-        file.path,
-        file.projectRootPath || "",
-      ]
-        .join(" ")
-        .toLowerCase();
-
-      return haystack.includes(query);
-    });
+    return ruleFiles.filter((file) =>
+      matchesRuleSearchQuery(file, rulesSearchQuery),
+    );
   }, [ruleFiles, rulesSearchQuery]);
 
   const searchResultCount = ruleSearchResults.length;

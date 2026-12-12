@@ -4,6 +4,10 @@ export const windsurfAgentDefinition = {
   platform: {
     id: "windsurf",
     name: "Devin Desktop (Windsurf)",
+    searchAliases: [
+      "Windsurf",
+      "Devin Desktop",
+    ],
     icon: "Wind",
     rootDir: {
       darwin: "~/.codeium/windsurf",

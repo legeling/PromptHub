@@ -283,4 +283,88 @@ describe("RulesSidebarPanel", () => {
       }),
     ).toBeVisible();
   });
+
+  it("matches legacy project rules by rebranded platform names and historical aliases in sidebar search", async () => {
+    const files: RuleFileDescriptor[] = [
+      {
+        id: "cursor-global",
+        platformId: "cursor",
+        platformName: "Grok Build (Cursor)",
+        platformIcon: "Terminal",
+        platformDescription: "User-level Grok Build (Cursor) rule",
+        name: "prompthub.mdc",
+        description: "User-level Grok Build (Cursor) rule",
+        path: "/Users/test/.cursor/rules/prompthub.mdc",
+        exists: true,
+        group: "assistant",
+      },
+      {
+        id: "windsurf-global",
+        platformId: "windsurf",
+        platformName: "Devin Desktop (Windsurf)",
+        platformIcon: "Wind",
+        platformDescription: "Global Devin Desktop (Windsurf) rules",
+        name: "global_rules.md",
+        description: "Global Devin Desktop (Windsurf) rules",
+        path: "/Users/test/.codeium/windsurf/memories/global_rules.md",
+        exists: true,
+        group: "tooling",
+      },
+      {
+        id: "project:legacy-cursor",
+        platformId: "cursor",
+        platformName: "prev / Cursor",
+        platformIcon: "Terminal",
+        platformDescription: "Project rules from /tmp/prev",
+        name: ".cursor/rules/api.mdc",
+        description: "Project rule imported from .cursor/rules/api.mdc (Cursor).",
+        path: "/tmp/prev/.cursor/rules/api.mdc",
+        projectRootPath: "/tmp/prev",
+        exists: true,
+        group: "workspace",
+      },
+      {
+        id: "project:legacy-windsurf",
+        platformId: "windsurf",
+        platformName: "prev / Windsurf",
+        platformIcon: "Wind",
+        platformDescription: "Project rules from /tmp/prev",
+        name: ".windsurf/rules/style.md",
+        description:
+          "Project rule imported from .windsurf/rules/style.md (Windsurf).",
+        path: "/tmp/prev/.windsurf/rules/style.md",
+        projectRootPath: "/tmp/prev",
+        exists: true,
+        group: "workspace",
+      },
+    ];
+
+    useRulesStore.setState({ files, selectedRuleId: "cursor-global" });
+    await renderWithI18n(
+      <RulesSidebarPanel currentPage="home" onNavigate={vi.fn()} />,
+      { language: "en" },
+    );
+
+    act(() => useRulesStore.setState({ searchQuery: "Grok Build" }));
+    expect(screen.getByText("Grok Build (Cursor)")).toBeVisible();
+    expect(screen.getByText("prev / Cursor")).toBeVisible();
+    expect(
+      screen.queryByText("Devin Desktop (Windsurf)"),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("prev / Windsurf")).not.toBeInTheDocument();
+
+    act(() => useRulesStore.setState({ searchQuery: "Devin Desktop" }));
+    expect(screen.getByText("Devin Desktop (Windsurf)")).toBeVisible();
+    expect(screen.getByText("prev / Windsurf")).toBeVisible();
+    expect(screen.queryByText("Grok Build (Cursor)")).not.toBeInTheDocument();
+    expect(screen.queryByText("prev / Cursor")).not.toBeInTheDocument();
+
+    act(() => useRulesStore.setState({ searchQuery: "Cursor" }));
+    expect(screen.getByText("Grok Build (Cursor)")).toBeVisible();
+    expect(screen.getByText("prev / Cursor")).toBeVisible();
+
+    act(() => useRulesStore.setState({ searchQuery: "Windsurf" }));
+    expect(screen.getByText("Devin Desktop (Windsurf)")).toBeVisible();
+    expect(screen.getByText("prev / Windsurf")).toBeVisible();
+  });
 });

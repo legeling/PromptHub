@@ -381,6 +381,7 @@ describe("skills-only lightweight agent detection and badges", () => {
     expect(statusRow).toHaveTextContent("已安装");
     expect(statusRow).toHaveClass("shrink-0", "whitespace-nowrap");
     expect(nameRow).toHaveTextContent("Doubao Work");
+    expect(nameRow).toHaveAttribute("title", "Doubao Work");
     expect(nameRow).not.toContainElement(badge);
     expect(metaRow).toContainElement(statusRow);
     expect(metaRow).toContainElement(badge);
@@ -506,5 +507,65 @@ describe("skills-only lightweight agent detection and badges", () => {
     expect(
       screen.queryByTestId("agent-overview-skills-only-banner"),
     ).not.toBeInTheDocument();
+  });
+
+  it("exposes full agent names via title tooltip on truncated sidebar name spans", async () => {
+    const cursorAgent = buildAgent({
+      id: "cursor",
+      name: "Grok Build (Cursor)",
+      paths: {
+        root: "~/.cursor",
+        skills: "~/.cursor/skills",
+        rules: "~/.cursor/rules/prompthub.mdc",
+        configFiles: [],
+        configFileRelativePaths: [],
+      },
+    });
+    const grokAgent = buildAgent({
+      id: "grok",
+      name: "Grok Build CLI",
+      paths: {
+        root: "~/.grok",
+        skills: "~/.grok/skills",
+        rules: "~/.grok/AGENTS.md",
+        configFiles: [],
+        configFileRelativePaths: [],
+      },
+    });
+    const windsurfAgent = buildAgent({
+      id: "windsurf",
+      name: "Devin Desktop (Windsurf)",
+      paths: {
+        root: "~/.codeium/windsurf",
+        skills: "~/.codeium/windsurf/skills",
+        rules: "~/.codeium/windsurf/memories/global_rules.md",
+        configFiles: [],
+        configFileRelativePaths: [],
+      },
+    });
+
+    useAgentStore.setState({
+      agents: [cursorAgent, grokAgent, windsurfAgent],
+      selectedAgentId: cursorAgent.id,
+      searchQuery: "",
+      isLoading: false,
+      ensureLoaded: vi.fn().mockResolvedValue(undefined),
+      refresh: vi.fn().mockResolvedValue(undefined),
+    });
+
+    await renderWithI18n(<AgentsSidebarPanel />, { language: "zh" });
+
+    expect(screen.getByTestId("agent-sidebar-name-cursor")).toHaveAttribute(
+      "title",
+      "Grok Build (Cursor)",
+    );
+    expect(screen.getByTestId("agent-sidebar-name-grok")).toHaveAttribute(
+      "title",
+      "Grok Build CLI",
+    );
+    expect(screen.getByTestId("agent-sidebar-name-windsurf")).toHaveAttribute(
+      "title",
+      "Devin Desktop (Windsurf)",
+    );
   });
 });

@@ -1,7 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { closeDatabase, resetRuntimePaths } from "@prompthub/core";
+import {
+  closeDatabase,
+  configureRuntimePaths,
+  initDatabase,
+  resetRuntimePaths,
+} from "@prompthub/core";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
@@ -517,6 +522,243 @@ describe("RULES-197 CLI scan-project and import-project commands", () => {
       expect(readBack.exitCode).toBe(0);
       expect(readBack.json.content).toBe(devinRuleText);
       expect(readBack.json.platformId).toBe("windsurf");
+    });
+  });
+
+  it("rejects ambiguous rules save Grok Build with 4/CONFLICT when cursor-global and grok-global coexist without altering either side", async () => {
+    const root = makeTempRoot(roots);
+    await withTempHome(root, async (homeDir) => {
+      const cursorRulePath = path.join(
+        homeDir,
+        ".cursor",
+        "rules",
+        "prompthub.mdc",
+      );
+      const grokRulePath = path.join(homeDir, ".grok", "AGENTS.md");
+      fs.mkdirSync(path.dirname(cursorRulePath), { recursive: true });
+      fs.mkdirSync(path.dirname(grokRulePath), { recursive: true });
+
+      const cursorInitial = "---\nalwaysApply: true\n---\n# Cursor Desk A\n";
+      const grokInitial = "# Grok CLI A\n";
+      fs.writeFileSync(cursorRulePath, cursorInitial, "utf8");
+      fs.writeFileSync(grokRulePath, grokInitial, "utf8");
+
+      const scanned = await execCli([...withDataDir(root), "rules", "scan"]);
+      expect(scanned.exitCode).toBe(0);
+
+      const ambiguousSave = await execCli([
+        ...withDataDir(root),
+        "rules",
+        "save",
+        "Grok Build",
+        "--content",
+        "# Must Not Overwrite Either\n",
+      ]);
+      expect(ambiguousSave.exitCode).toBe(4);
+      expect(ambiguousSave.errorJson.error.code).toBe("CONFLICT");
+      expect(
+        ambiguousSave.errorJson.error.details.candidates.map(
+          (candidate: { id: string }) => candidate.id,
+        ),
+      ).toEqual(expect.arrayContaining(["cursor-global", "grok-global"]));
+
+      expect(fs.readFileSync(cursorRulePath, "utf8")).toBe(cursorInitial);
+      expect(fs.readFileSync(grokRulePath, "utf8")).toBe(grokInitial);
+
+      closeDatabase();
+      const cursorBefore = await execCli([
+        ...withDataDir(root),
+        "rules",
+        "read",
+        "cursor-global",
+      ]);
+      const grokBefore = await execCli([
+        ...withDataDir(root),
+        "rules",
+        "read",
+        "grok-global",
+      ]);
+      expect(cursorBefore.exitCode).toBe(0);
+      expect(cursorBefore.json.versions).toHaveLength(1);
+      expect(grokBefore.exitCode).toBe(0);
+      expect(grokBefore.json.platformName).toBe("Grok Build CLI");
+      expect(grokBefore.json.versions).toHaveLength(1);
+
+      const cursorUpdated = "---\nalwaysApply: true\n---\n# Cursor Desk B\n";
+      const saveCursor = await execCli([
+        ...withDataDir(root),
+        "rules",
+        "save",
+        "cursor-global",
+        "--content",
+        cursorUpdated,
+      ]);
+      expect(saveCursor.exitCode).toBe(0);
+      expect(fs.readFileSync(cursorRulePath, "utf8")).toBe(cursorUpdated);
+      expect(fs.readFileSync(grokRulePath, "utf8")).toBe(grokInitial);
+
+      const grokUpdated = "# Grok CLI B\n";
+      const saveGrokByName = await execCli([
+        ...withDataDir(root),
+        "rules",
+        "save",
+        "Grok Build CLI",
+        "--content",
+        grokUpdated,
+      ]);
+      expect(saveGrokByName.exitCode).toBe(0);
+      expect(fs.readFileSync(grokRulePath, "utf8")).toBe(grokUpdated);
+      expect(fs.readFileSync(cursorRulePath, "utf8")).toBe(cursorUpdated);
+
+      closeDatabase();
+      const cursorAfter = await execCli([
+        ...withDataDir(root),
+        "rules",
+        "read",
+        "Grok Build (Cursor)",
+      ]);
+      const grokAfter = await execCli([
+        ...withDataDir(root),
+        "rules",
+        "read",
+        "grok-global",
+      ]);
+      expect(cursorAfter.exitCode).toBe(0);
+      expect(cursorAfter.json.id).toBe("cursor-global");
+      expect(cursorAfter.json.versions).toHaveLength(2);
+      expect(grokAfter.exitCode).toBe(0);
+      expect(grokAfter.json.id).toBe("grok-global");
+      expect(grokAfter.json.versions).toHaveLength(2);
+    });
+  });
+
+  it("matches legacy v0.6.9 project rules by rebranded platform names and aliases without mutating stored names", async () => {
+    const root = makeTempRoot(roots);
+    await withTempHome(root, async () => {
+      const projectRoot = path.join(root, "prev");
+      const cursorProjectFile = path.join(
+        projectRoot,
+        ".cursor",
+        "rules",
+        "api.mdc",
+      );
+      const windsurfProjectFile = path.join(
+        projectRoot,
+        ".windsurf",
+        "rules",
+        "style.md",
+      );
+      fs.mkdirSync(path.dirname(cursorProjectFile), { recursive: true });
+      fs.mkdirSync(path.dirname(windsurfProjectFile), { recursive: true });
+      fs.writeFileSync(cursorProjectFile, "# Legacy Cursor Project\n", "utf8");
+      fs.writeFileSync(
+        windsurfProjectFile,
+        "# Legacy Windsurf Project\n",
+        "utf8",
+      );
+
+      const imported = await execCli([
+        ...withDataDir(root),
+        "rules",
+        "import-project",
+        "--root-path",
+        projectRoot,
+        "--name",
+        "prev",
+        "--all",
+      ]);
+      expect(imported.exitCode).toBe(0);
+      expect(imported.json.imported).toHaveLength(2);
+
+      // 模拟从 v0.6.9 升级而来的存量项目规则名称，验证不篡改数据库即可按新旧品牌检索
+      closeDatabase();
+      resetRuntimePaths();
+      configureRuntimePaths({
+        userDataPath: path.join(root, "user-data"),
+      });
+      const db = initDatabase();
+      db.prepare(
+        "UPDATE rules SET platform_name = ? WHERE scope = 'project' AND platform_id = 'cursor'",
+      ).run("prev / Cursor");
+      db.prepare(
+        "UPDATE rules SET platform_name = ? WHERE scope = 'project' AND platform_id = 'windsurf'",
+      ).run("prev / Windsurf");
+      closeDatabase();
+      resetRuntimePaths();
+
+      const listed = await execCli([...withDataDir(root), "rules", "list"]);
+      expect(listed.exitCode).toBe(0);
+      expect(
+        listed.json.map((item: { platformName: string }) => item.platformName),
+      ).toEqual(expect.arrayContaining(["prev / Cursor", "prev / Windsurf"]));
+
+      const searchGrok = await execCli([
+        ...withDataDir(root),
+        "rules",
+        "list",
+        "--search",
+        "Grok Build",
+      ]);
+      expect(searchGrok.exitCode).toBe(0);
+      expect(
+        searchGrok.json.map(
+          (item: { platformName: string }) => item.platformName,
+        ),
+      ).toEqual(["prev / Cursor"]);
+
+      const searchDevinDesktop = await execCli([
+        ...withDataDir(root),
+        "rules",
+        "list",
+        "--search",
+        "Devin Desktop",
+      ]);
+      expect(searchDevinDesktop.exitCode).toBe(0);
+      expect(
+        searchDevinDesktop.json.map(
+          (item: { platformName: string }) => item.platformName,
+        ),
+      ).toEqual(["prev / Windsurf"]);
+
+      const readGrok = await execCli([
+        ...withDataDir(root),
+        "rules",
+        "read",
+        "Grok Build",
+      ]);
+      expect(readGrok.exitCode).toBe(0);
+      expect(readGrok.json.platformId).toBe("cursor");
+      expect(readGrok.json.platformName).toBe("prev / Cursor");
+      expect(readGrok.json.content).toBe("# Legacy Cursor Project\n");
+
+      const readDevinDesktop = await execCli([
+        ...withDataDir(root),
+        "rules",
+        "read",
+        "Devin Desktop",
+      ]);
+      expect(readDevinDesktop.exitCode).toBe(0);
+      expect(readDevinDesktop.json.platformId).toBe("windsurf");
+      expect(readDevinDesktop.json.platformName).toBe("prev / Windsurf");
+      expect(readDevinDesktop.json.content).toBe("# Legacy Windsurf Project\n");
+
+      const readLegacyCursor = await execCli([
+        ...withDataDir(root),
+        "rules",
+        "read",
+        "Cursor",
+      ]);
+      expect(readLegacyCursor.exitCode).toBe(0);
+      expect(readLegacyCursor.json.platformName).toBe("prev / Cursor");
+
+      const readLegacyWindsurf = await execCli([
+        ...withDataDir(root),
+        "rules",
+        "read",
+        "Windsurf",
+      ]);
+      expect(readLegacyWindsurf.exitCode).toBe(0);
+      expect(readLegacyWindsurf.json.platformName).toBe("prev / Windsurf");
     });
   });
 });

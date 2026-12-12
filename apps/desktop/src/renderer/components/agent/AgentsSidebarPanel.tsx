@@ -183,6 +183,7 @@ export function AgentsSidebarPanel() {
                       <span className="min-w-0 flex-1">
                         <span
                           data-testid={`agent-sidebar-name-${agent.id}`}
+                          title={agent.name}
                           className="block min-w-0 truncate text-sm font-semibold text-foreground"
                         >
                           {agent.name}

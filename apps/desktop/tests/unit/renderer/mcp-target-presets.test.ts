@@ -153,7 +153,7 @@ describe("mcp target presets", () => {
         id: "project:project_docs:grok",
         target: "grok",
         scope: "workspace",
-        label: "Docs / Grok Build",
+        label: "Docs / Grok Build CLI",
         path: "/workspace/docs/.grok/config.toml",
         platformId: "grok",
       },

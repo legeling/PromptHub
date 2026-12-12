@@ -568,17 +568,20 @@ describe("managed Agent projection", () => {
     expect(agent.launchable).toBe(true);
   });
 
-  it("matches rebranded and legacy Agent names when searching Grok Build, Cursor, Devin Desktop, Windsurf, and Devin CLI", () => {
+  it("matches rebranded and legacy Agent names when searching Grok Build, Grok Build CLI, Cursor, Devin Desktop, Windsurf, and Devin CLI", () => {
     const cursor = SKILL_PLATFORMS.find((entry) => entry.id === "cursor");
+    const grok = SKILL_PLATFORMS.find((entry) => entry.id === "grok");
     const windsurf = SKILL_PLATFORMS.find((entry) => entry.id === "windsurf");
     const devin = SKILL_PLATFORMS.find((entry) => entry.id === "devin");
     expect(cursor).toBeDefined();
+    expect(grok).toBeDefined();
     expect(windsurf).toBeDefined();
     expect(devin).toBeDefined();
+    expect(grok?.name).toBe("Grok Build CLI");
 
     const managed = buildManagedAgents({
-      platforms: [cursor!, windsurf!, devin!],
-      detectedPlatformIds: ["cursor", "windsurf", "devin"],
+      platforms: [cursor!, grok!, windsurf!, devin!],
+      detectedPlatformIds: ["cursor", "grok", "windsurf", "devin"],
       pinnedPlatformIds: [],
       builtinOverrides: {},
       osKey: "darwin",
@@ -586,7 +589,17 @@ describe("managed Agent projection", () => {
 
     expect(
       filterManagedAgents(managed, "Grok Build", "all").map((item) => item.id),
+    ).toEqual(["cursor", "grok"]);
+    expect(
+      filterManagedAgents(managed, "Grok Build (Cursor)", "all").map(
+        (item) => item.id,
+      ),
     ).toEqual(["cursor"]);
+    expect(
+      filterManagedAgents(managed, "Grok Build CLI", "all").map(
+        (item) => item.id,
+      ),
+    ).toEqual(["grok"]);
     expect(
       filterManagedAgents(managed, "Cursor", "all").map((item) => item.id),
     ).toEqual(["cursor"]);

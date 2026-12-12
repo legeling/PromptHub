@@ -14,6 +14,7 @@ import {
   SKILL_PLATFORMS,
   getPlatformById,
   getPlatformGlobalRuleTemplate,
+  getPlatformSearchTerms,
   getPlatformSkillsTemplate,
   joinPlatformPath,
   normalizeLegacySkillPathToRootTemplate,
@@ -861,4 +862,31 @@ test("preserves stable IDs and prioritizes rebranded macOS app launch paths for 
 
   assert.equal(devin.id, "devin");
   assert.equal(devin.name, "Devin CLI");
+
+  const grok = getPlatformById("grok");
+  assert.ok(grok);
+  assert.equal(grok.id, "grok");
+  assert.equal(grok.name, "Grok Build CLI");
+  assert.deepEqual(grok.searchAliases, ["Grok Build"]);
+
+  assert.deepEqual(getPlatformSearchTerms("cursor"), [
+    "cursor",
+    "Grok Build (Cursor)",
+    "Grok Build",
+  ]);
+  assert.deepEqual(getPlatformSearchTerms("grok"), [
+    "grok",
+    "Grok Build CLI",
+    "Grok Build",
+  ]);
+  assert.deepEqual(getPlatformSearchTerms("windsurf"), [
+    "windsurf",
+    "Devin Desktop (Windsurf)",
+    "Devin Desktop",
+  ]);
+  assert.deepEqual(getPlatformSearchTerms("devin"), [
+    "devin",
+    "Devin CLI",
+  ]);
+  assert.deepEqual(getPlatformSearchTerms("workspace"), []);
 });

@@ -1335,4 +1335,69 @@ describe("TopBar", () => {
     act(() => window.dispatchEvent(new Event("shortcut:search")));
     expect(screen.getByRole("textbox")).toHaveFocus();
   });
+
+  it("matches legacy project rules by rebranded platform names in TopBarRulesSearch", async () => {
+    const selectRule = vi.fn().mockResolvedValue(undefined);
+    useUIStore.setState({
+      appModule: "rules",
+      viewMode: "prompt",
+    });
+    useRulesStore.setState({
+      files: [
+        {
+          id: "cursor-global",
+          platformId: "cursor",
+          platformName: "Grok Build (Cursor)",
+          platformIcon: "Terminal",
+          platformDescription: "User-level Grok Build (Cursor) rule",
+          name: "prompthub.mdc",
+          description: "User-level Grok Build (Cursor) rule",
+          path: "/Users/test/.cursor/rules/prompthub.mdc",
+          exists: true,
+          group: "assistant",
+        },
+        {
+          id: "project:legacy-cursor",
+          platformId: "cursor",
+          platformName: "prev / Cursor",
+          platformIcon: "Terminal",
+          platformDescription: "Project rules from /tmp/prev",
+          name: ".cursor/rules/api.mdc",
+          description: "Project rule imported from .cursor/rules/api.mdc.",
+          path: "/tmp/prev/.cursor/rules/api.mdc",
+          projectRootPath: "/tmp/prev",
+          exists: true,
+          group: "workspace",
+        },
+        {
+          id: "project:legacy-windsurf",
+          platformId: "windsurf",
+          platformName: "prev / Windsurf",
+          platformIcon: "Wind",
+          platformDescription: "Project rules from /tmp/prev",
+          name: ".windsurf/rules/style.md",
+          description: "Project rule imported from .windsurf/rules/style.md.",
+          path: "/tmp/prev/.windsurf/rules/style.md",
+          projectRootPath: "/tmp/prev",
+          exists: true,
+          group: "workspace",
+        },
+      ],
+      searchQuery: "Grok Build",
+      selectRule,
+    } as Partial<ReturnType<typeof useRulesStore.getState>>);
+
+    await act(async () => {
+      await renderWithI18n(
+        <TopBar onOpenSettings={vi.fn()} updateAvailable={null} />,
+        { language: "en" },
+      );
+    });
+
+    expect(screen.getByText("1/2")).toBeInTheDocument();
+
+    act(() => useRulesStore.setState({ searchQuery: "Devin Desktop" }));
+    expect(screen.getByText("1/1")).toBeInTheDocument();
+    expect(selectRule).toHaveBeenLastCalledWith("project:legacy-windsurf");
+  });
 });

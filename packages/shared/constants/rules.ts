@@ -205,9 +205,10 @@ export const KNOWN_RULE_FILE_TEMPLATES = {
     platformName: grokPlatform.name,
     platformIcon: grokPlatform.icon,
     platformDescription:
-      "Global Grok Build instructions stored in the local Grok configuration directory.",
+      "Global Grok Build CLI instructions stored in the local Grok configuration directory.",
     name: "AGENTS.md",
-    description: "Global Grok Build instructions loaded for every project.",
+    description:
+      "Global Grok Build CLI instructions loaded for every project.",
     group: "assistant",
   },
   "grok-app-global": {

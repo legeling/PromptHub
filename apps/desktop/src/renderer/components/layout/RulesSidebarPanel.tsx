@@ -17,7 +17,10 @@ import {
   useState,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { getOrderedGlobalRuleFiles } from "../../services/rule-platform-order";
+import {
+  getOrderedGlobalRuleFiles,
+  matchesRuleSearchQuery,
+} from "../../services/rule-platform-order";
 import { isWebRuntime } from "../../runtime";
 import { useSettingsStore } from "../../stores/settings.store";
 import { useRulesStore } from "../../stores/rules.store";
@@ -141,29 +144,9 @@ export function RulesSidebarPanel({
 
 
   const ruleSidebarSections = useMemo(() => {
-    const normalizedQuery = rulesSearchQuery.trim().toLowerCase();
-    const matchesRuleSearch = (file: (typeof ruleFiles)[number]) => {
-      if (!normalizedQuery) {
-        return true;
-      }
-
-      const haystack = [
-        file.platformName,
-        file.platformDescription,
-        file.name,
-        file.description,
-        file.path,
-        file.projectRootPath || "",
-      ]
-        .join(" ")
-        .toLowerCase();
-
-      return haystack.includes(normalizedQuery);
-    };
-
     // Order follows Agent management's skillPlatformOrder (shared source of truth).
     const globalItems = getOrderedGlobalRuleFiles(ruleFiles, skillPlatformOrder)
-      .filter((file) => matchesRuleSearch(file))
+      .filter((file) => matchesRuleSearchQuery(file, rulesSearchQuery))
       .map((file) => ({
         id: file.id,
         type: "global" as const,
@@ -179,7 +162,9 @@ export function RulesSidebarPanel({
 
     const projectItems = ruleFiles
       .filter(
-        (file) => file.id.startsWith("project:") && matchesRuleSearch(file),
+        (file) =>
+          file.id.startsWith("project:") &&
+          matchesRuleSearchQuery(file, rulesSearchQuery),
       )
       .map((file) => ({
         id: file.id,

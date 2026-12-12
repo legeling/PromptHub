@@ -36,6 +36,8 @@ export interface AgentCliUpdateDescriptor {
 export interface SkillPlatform {
   id: string;
   name: string;
+  /** 可选检索别名（如历史品牌名或通用简称），供 CLI 与桌面端统一复用检索匹配。 */
+  searchAliases?: string[];
   icon: string; // lucide icon name
   rootDir: {
     darwin: string;

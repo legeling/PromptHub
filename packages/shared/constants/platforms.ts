@@ -391,3 +391,47 @@ export function isPlatformSkillsSupported(platform: SkillPlatform): boolean {
 export function getPlatformById(id: string): SkillPlatform | undefined {
   return SKILL_PLATFORMS.find((p) => p.id === id);
 }
+
+/**
+ * 返回指定内置平台 ID 对应的共享检索词集合（包含平台 ID、当前展示名及声明的历史/品牌别名），
+ * 供 CLI 与桌面端规则/Agent 搜索过滤统一复用，避免各端维护散落的硬编码映射表。
+ *
+ * @param platformId - 平台标识（如 `cursor`、`windsurf`、`grok`、`devin`）
+ * @returns 去重后的非空检索词列表；未知平台或自定义工作区返回空数组
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function getPlatformSearchTerms(platformId: string): string[] {
+  const platform = getPlatformById(platformId);
+  if (!platform) {
+    return [];
+  }
+
+  const candidates: string[] = [
+    platform.id,
+    platform.name,
+  ];
+  if (platform.searchAliases) {
+    for (const alias of platform.searchAliases) {
+      candidates.push(alias);
+    }
+  }
+
+  const seen = new Set<string>();
+  const terms: string[] = [];
+  for (const candidate of candidates) {
+    const trimmed = candidate.trim();
+    if (trimmed.length === 0) {
+      continue;
+    }
+
+    const normalized = trimmed.toLowerCase();
+    if (seen.has(normalized)) {
+      continue;
+    }
+
+    seen.add(normalized);
+    terms.push(trimmed);
+  }
+
+  return terms;
+}
