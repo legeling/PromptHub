@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 
 import { safeSessionFile } from "./agent-session-adapter-utils";
-import { MAX_SESSION_SCAN_FILES } from "./agent-session-storage";
+import { isSessionId, MAX_SESSION_SCAN_FILES } from "./agent-session-storage";
 
 export const CLAUDE_SESSION_MAX_DEPTH = 8;
 
@@ -123,11 +123,13 @@ function isClaudeSessionUuid(name: string): boolean {
 }
 
 /**
- * 收集当前目录下合法的同级 `.jsonl` 会话文件名集合，用于识别同名会话伴生目录。
+ * 收集当前目录下所有非软链同级 `.jsonl` 文件名集合，用于识别同名伴生目录。
+ * 刻意不排除 `journal.jsonl` 等非会话文件，确保 `box/journal/` 与 `box/journal.jsonl`
+ * 同级共存时仍按伴生目录跳过，避免误扫或误删伴生子树内的文件。
  *
  * @throws {never} 仅遍历内存中的目录项，不会抛出异常。
  */
-function collectSiblingSessionFileNames(entries: Dirent[]): Set<string> {
+function collectSiblingJsonlFileNames(entries: Dirent[]): Set<string> {
   const fileNames = new Set<string>();
 
   for (const entry of entries) {
@@ -135,10 +137,7 @@ function collectSiblingSessionFileNames(entries: Dirent[]): Set<string> {
       continue;
     }
 
-    if (
-      !entry.name.endsWith(CLAUDE_SESSION_FILE_EXTENSION) ||
-      CLAUDE_EXCLUDED_FILE_NAMES.has(entry.name)
-    ) {
+    if (!entry.name.endsWith(CLAUDE_SESSION_FILE_EXTENSION)) {
       continue;
     }
 
@@ -161,7 +160,7 @@ function collectSiblingSessionFileNames(entries: Dirent[]): Set<string> {
  */
 function shouldSkipClaudeDirectory(
   dirName: string,
-  siblingSessionFileNames: Set<string>,
+  siblingJsonlFileNames: Set<string>,
 ): boolean {
   if (CLAUDE_EXCLUDED_DIR_NAMES.has(dirName)) {
     return true;
@@ -172,13 +171,13 @@ function shouldSkipClaudeDirectory(
   }
 
   const companionFileName = `${dirName}${CLAUDE_SESSION_FILE_EXTENSION}`;
-  return siblingSessionFileNames.has(companionFileName);
+  return siblingJsonlFileNames.has(companionFileName);
 }
 
 /**
- * 从文件名提取合法的顶层 Claude 会话 ID；不符合后缀或属于排除文件时返回 `null`。
+ * 从文件名提取合法的顶层 Claude 会话 ID；不符合后缀、属于排除文件或不满足会话 ID 契约时返回 `null`。
  *
- * @throws {never} 仅做字符串校验，不会抛出异常。
+ * @throws {never} 仅做字符串与格式校验，不会抛出异常。
  */
 function extractClaudeSessionId(fileName: string): string | null {
   if (!fileName.endsWith(CLAUDE_SESSION_FILE_EXTENSION)) {
@@ -190,11 +189,28 @@ function extractClaudeSessionId(fileName: string): string | null {
   }
 
   const sessionId = fileName.slice(0, -CLAUDE_SESSION_FILE_EXTENSION.length);
-  if (!sessionId) {
+  if (!isSessionId(sessionId)) {
     return null;
   }
 
   return sessionId;
+}
+
+/**
+ * 校验 Claude `projects` 扫描根本身非符号链接，并确认候选会话文件真实路径位于该根目录边界内。
+ *
+ * @throws {never} 根目录不存在、为符号链接或候选文件越界时统一返回 `null`。
+ */
+export async function safeClaudeSessionFile(
+  claudeProjectsRoot: string,
+  candidatePath: string,
+): Promise<string | null> {
+  const rootStat = await fs.lstat(claudeProjectsRoot).catch(() => null);
+  if (!rootStat || rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    return null;
+  }
+
+  return safeSessionFile(claudeProjectsRoot, candidatePath);
 }
 
 /**
@@ -214,7 +230,7 @@ async function walkClaudeProjectDirectory(
     .catch(() => []);
   entries.sort(compareEntryNames);
 
-  const siblingSessionFileNames = collectSiblingSessionFileNames(entries);
+  const siblingJsonlFileNames = collectSiblingJsonlFileNames(entries);
 
   for (const entry of entries) {
     throwIfScanAborted(context.signal);
@@ -225,7 +241,7 @@ async function walkClaudeProjectDirectory(
     }
 
     if (entry.isDirectory()) {
-      if (shouldSkipClaudeDirectory(entry.name, siblingSessionFileNames)) {
+      if (shouldSkipClaudeDirectory(entry.name, siblingJsonlFileNames)) {
         continue;
       }
 
@@ -256,7 +272,7 @@ async function walkClaudeProjectDirectory(
       continue;
     }
 
-    const verifiedPath = await safeSessionFile(context.root, filePath);
+    const verifiedPath = await safeClaudeSessionFile(context.root, filePath);
     if (!verifiedPath) {
       continue;
     }
@@ -290,6 +306,19 @@ export async function scanClaudeFiles(
 ): Promise<ClaudeSessionFile[]> {
   throwIfScanAborted(signal);
 
+  // 先对 `projects` 扫描根本身执行 lstat，若为符号链接直接拒绝跟随，与子目录软链防线一致。
+  const rootStat = await fs.lstat(root).catch((error: unknown) => {
+    if (isMissingPathError(error)) {
+      return null;
+    }
+
+    throw error;
+  });
+
+  if (!rootStat || rootStat.isSymbolicLink()) {
+    return [];
+  }
+
   const projectEntries = await fs
     .readdir(root, { withFileTypes: true })
     .catch((error: unknown) => {
@@ -306,12 +335,17 @@ export async function scanClaudeFiles(
 
   projectEntries.sort(compareEntryNames);
 
+  const rootSiblingJsonlFileNames = collectSiblingJsonlFileNames(projectEntries);
   const files: ClaudeSessionFile[] = [];
 
   for (const projectEntry of projectEntries) {
     throwIfScanAborted(signal);
 
     if (!projectEntry.isDirectory() || projectEntry.isSymbolicLink()) {
+      continue;
+    }
+
+    if (shouldSkipClaudeDirectory(projectEntry.name, rootSiblingJsonlFileNames)) {
       continue;
     }
 

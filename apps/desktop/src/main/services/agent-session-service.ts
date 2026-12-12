@@ -43,6 +43,7 @@ import { createCoPawSessionAdapter } from "./agent-session-copaw";
 import { createQoderSessionAdapters } from "./agent-session-qoder";
 import {
   deduplicateClaudeSessionFiles,
+  safeClaudeSessionFile,
   scanClaudeFiles,
 } from "./agent-session-claude";
 import { safeSessionFile } from "./agent-session-adapter-utils";
@@ -1230,7 +1231,10 @@ export function createAgentSessionService(options: AgentSessionServiceOptions) {
         // 先完成全部候选路径的边界复核再执行删除，避免部分校验失败留下半删状态。
         const safeTargets: string[] = [];
         for (const match of matches) {
-          const target = await safeSessionFile(claudeProjectsRoot, match.path);
+          const target = await safeClaudeSessionFile(
+            claudeProjectsRoot,
+            match.path,
+          );
           if (!target) {
             throw new Error("AGENT_SESSION_NOT_FOUND");
           }
@@ -1318,7 +1322,10 @@ export function createAgentSessionService(options: AgentSessionServiceOptions) {
           throw new Error("AGENT_SESSION_NOT_FOUND");
         }
 
-        const safePath = await safeSessionFile(claudeProjectsRoot, file.path);
+        const safePath = await safeClaudeSessionFile(
+          claudeProjectsRoot,
+          file.path,
+        );
         if (!safePath) {
           throw new Error("AGENT_SESSION_NOT_FOUND");
         }

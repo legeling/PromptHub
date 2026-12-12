@@ -13,6 +13,7 @@ import {
   CLAUDE_SESSION_MAX_DEPTH,
   deduplicateClaudeSessionFiles,
   extractClaudeProjectLabel,
+  safeClaudeSessionFile,
   scanClaudeFiles,
 } from "../../../src/main/services/agent-session-claude";
 import { createAgentSessionIndexService } from "../../../src/main/services/agent-session-index-service";
@@ -800,5 +801,237 @@ describe("Claude Code nested session scanning", () => {
     ]);
     expect(deduplicated).toHaveLength(1);
     expect(deduplicated[0]?.updatedAt).toBe(200);
+  });
+
+  it("protects companion subtree beside journal.jsonl from being scanned, read, or deleted", async () => {
+    const userRealPath = await writeClaudeProjectFile(
+      homeDir,
+      [PROJECT_ALPHA, "real.jsonl"],
+      buildClaudeUserLine("real", "User real session"),
+      OLDER_MTIME,
+    );
+    await writeClaudeProjectFile(
+      homeDir,
+      [PROJECT_ALPHA, "box", "journal.jsonl"],
+      buildClaudeUserLine("journal", "Workflow journal marker"),
+      OLDER_MTIME,
+    );
+    const companionRealPath = await writeClaudeProjectFile(
+      homeDir,
+      [PROJECT_ALPHA, "box", "journal", "real.jsonl"],
+      buildClaudeUserLine("real", "Journal companion child"),
+      NEWER_MTIME,
+    );
+
+    const liveList = await sessionService.list(CLAUDE_AGENT_ID, {
+      limit: LIST_LIMIT,
+    });
+    expect(liveList.total).toBe(1);
+    expect(liveList.sessions[0]).toMatchObject({
+      id: "real",
+      title: "User real session",
+      sourcePath: userRealPath,
+      projectLabel: PROJECT_ALPHA,
+    });
+
+    const detail = await sessionService.read(CLAUDE_AGENT_ID, "real");
+    expect(detail.entries[0]?.text).toBe("User real session");
+
+    indexService.setEnabled(CLAUDE_AGENT_ID, true);
+    const commitResult = await indexService.refresh(CLAUDE_AGENT_ID);
+    expect(commitResult.changedCount).toBe(1);
+    const indexedList = await indexService.list(CLAUDE_AGENT_ID, {
+      limit: LIST_LIMIT,
+      offset: 0,
+    });
+    expect(indexedList.sessions[0]).toMatchObject({
+      id: "real",
+      title: "User real session",
+      sourcePath: userRealPath,
+    });
+
+    await indexService.delete(CLAUDE_AGENT_ID, "real");
+    await expect(fs.access(userRealPath)).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    await expect(fs.access(companionRealPath)).resolves.toBeUndefined();
+    await expect(
+      sessionService.read(CLAUDE_AGENT_ID, "real"),
+    ).rejects.toThrow("AGENT_SESSION_NOT_FOUND");
+  });
+
+  it("excludes direct subagents, tool-results, UUID, and companion directories directly under projects root", async () => {
+    const legitPath = await writeClaudeProjectFile(
+      homeDir,
+      [PROJECT_ALPHA, "legit-session.jsonl"],
+      buildClaudeUserLine("legit-session", "Legitimate project session"),
+    );
+    const rootSubagentPath = await writeClaudeProjectFile(
+      homeDir,
+      ["subagents", "workflows", "run-2", "agent-test.jsonl"],
+      buildClaudeUserLine("agent-test", "Root level subagent"),
+    );
+    const rootToolResultPath = await writeClaudeProjectFile(
+      homeDir,
+      ["tool-results", "result.jsonl"],
+      buildClaudeUserLine("result", "Root level tool result"),
+    );
+    const rootUuidChildPath = await writeClaudeProjectFile(
+      homeDir,
+      [UUID_SESSION_ID, "direct-uuid-child.jsonl"],
+      buildClaudeUserLine("direct-uuid-child", "Root level UUID companion"),
+    );
+    await writeClaudeProjectFile(
+      homeDir,
+      ["direct-companion.jsonl"],
+      buildClaudeUserLine("direct-companion", "Root level sibling marker"),
+    );
+    const rootCompanionChildPath = await writeClaudeProjectFile(
+      homeDir,
+      ["direct-companion", "hidden-child.jsonl"],
+      buildClaudeUserLine("hidden-child", "Root level sibling companion"),
+    );
+
+    const liveList = await sessionService.list(CLAUDE_AGENT_ID, {
+      limit: LIST_LIMIT,
+    });
+    expect(liveList.total).toBe(1);
+    expect(liveList.sessions[0]).toMatchObject({
+      id: "legit-session",
+      sourcePath: legitPath,
+    });
+
+    indexService.setEnabled(CLAUDE_AGENT_ID, true);
+    await indexService.refresh(CLAUDE_AGENT_ID);
+    const indexedList = await indexService.list(CLAUDE_AGENT_ID, {
+      limit: LIST_LIMIT,
+      offset: 0,
+    });
+    expect(indexedList.total).toBe(1);
+    expect(indexedList.sessions[0]?.id).toBe("legit-session");
+
+    const excludedRootIds = [
+      "agent-test",
+      "result",
+      "direct-uuid-child",
+      "hidden-child",
+    ];
+    for (const excludedId of excludedRootIds) {
+      await expect(
+        sessionService.read(CLAUDE_AGENT_ID, excludedId),
+      ).rejects.toThrow("AGENT_SESSION_NOT_FOUND");
+      await expect(
+        sessionService.delete(CLAUDE_AGENT_ID, excludedId),
+      ).rejects.toThrow("AGENT_SESSION_NOT_FOUND");
+    }
+
+    await expect(fs.access(rootSubagentPath)).resolves.toBeUndefined();
+    await expect(fs.access(rootToolResultPath)).resolves.toBeUndefined();
+    await expect(fs.access(rootUuidChildPath)).resolves.toBeUndefined();
+    await expect(fs.access(rootCompanionChildPath)).resolves.toBeUndefined();
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "refuses to scan, read, index, or delete when projects root itself is a symlink",
+    async () => {
+      const externalProjectsDir = path.join(homeDir, "external-projects-root");
+      const externalTopFile = path.join(
+        externalProjectsDir,
+        PROJECT_ALPHA,
+        "ext-top.jsonl",
+      );
+      const externalNestedFile = path.join(
+        externalProjectsDir,
+        PROJECT_ALPHA,
+        "nested",
+        "ext-nested.jsonl",
+      );
+      await fs.mkdir(path.dirname(externalNestedFile), { recursive: true });
+      await fs.writeFile(
+        externalTopFile,
+        buildClaudeUserLine("ext-top", "External top session"),
+        "utf8",
+      );
+      await fs.writeFile(
+        externalNestedFile,
+        buildClaudeUserLine("ext-nested", "External nested session"),
+        "utf8",
+      );
+
+      const claudeConfigDir = path.join(homeDir, ".claude");
+      const symlinkedProjectsRoot = path.join(claudeConfigDir, "projects");
+      await fs.mkdir(claudeConfigDir, { recursive: true });
+      await fs.symlink(externalProjectsDir, symlinkedProjectsRoot);
+
+      const liveList = await sessionService.list(CLAUDE_AGENT_ID, {
+        limit: LIST_LIMIT,
+      });
+      expect(liveList.total).toBe(0);
+      expect(liveList.sessions).toEqual([]);
+
+      await expect(
+        safeClaudeSessionFile(
+          symlinkedProjectsRoot,
+          path.join(symlinkedProjectsRoot, PROJECT_ALPHA, "ext-top.jsonl"),
+        ),
+      ).resolves.toBeNull();
+
+      indexService.setEnabled(CLAUDE_AGENT_ID, true);
+      const commitResult = await indexService.refresh(CLAUDE_AGENT_ID);
+      expect(commitResult.changedCount).toBe(0);
+
+      await expect(
+        sessionService.read(CLAUDE_AGENT_ID, "ext-top"),
+      ).rejects.toThrow("AGENT_SESSION_NOT_FOUND");
+      await expect(
+        sessionService.read(CLAUDE_AGENT_ID, "ext-nested"),
+      ).rejects.toThrow("AGENT_SESSION_NOT_FOUND");
+      await expect(
+        sessionService.delete(CLAUDE_AGENT_ID, "ext-top"),
+      ).rejects.toThrow("AGENT_SESSION_NOT_FOUND");
+      await expect(
+        sessionService.delete(CLAUDE_AGENT_ID, "ext-nested"),
+      ).rejects.toThrow("AGENT_SESSION_NOT_FOUND");
+
+      await expect(fs.access(externalTopFile)).resolves.toBeUndefined();
+      await expect(fs.access(externalNestedFile)).resolves.toBeUndefined();
+    },
+  );
+
+  it("filters out jsonl files whose stem does not match isSessionId contract", async () => {
+    const validPath = await writeClaudeProjectFile(
+      homeDir,
+      [PROJECT_ALPHA, "nested", "valid-nested.jsonl"],
+      buildClaudeUserLine("valid-nested", "Valid nested session"),
+    );
+    await writeClaudeProjectFile(
+      homeDir,
+      [PROJECT_ALPHA, "nested", "log.1.jsonl"],
+      buildClaudeUserLine("log-1", "Dotted log file must be ignored"),
+    );
+    await writeClaudeProjectFile(
+      homeDir,
+      [PROJECT_ALPHA, "nested", "bad space.jsonl"],
+      buildClaudeUserLine("bad-space", "Spaced filename must be ignored"),
+    );
+
+    const liveList = await sessionService.list(CLAUDE_AGENT_ID, {
+      limit: LIST_LIMIT,
+    });
+    expect(liveList.total).toBe(1);
+    expect(liveList.sessions[0]).toMatchObject({
+      id: "valid-nested",
+      sourcePath: validPath,
+    });
+
+    indexService.setEnabled(CLAUDE_AGENT_ID, true);
+    const commitResult = await indexService.refresh(CLAUDE_AGENT_ID);
+    expect(commitResult.changedCount).toBe(1);
+    const indexedList = await indexService.list(CLAUDE_AGENT_ID, {
+      limit: LIST_LIMIT,
+      offset: 0,
+    });
+    expect(indexedList.total).toBe(1);
+    expect(indexedList.sessions[0]?.id).toBe("valid-nested");
   });
 });
