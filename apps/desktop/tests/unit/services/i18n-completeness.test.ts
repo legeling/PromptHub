@@ -106,6 +106,65 @@ const RETIRED_ZH_JARGON_CHECKS: ReadonlyArray<{
   },
 ];
 
+/**
+ * 最左侧一级模块导航栏的 6 个固定英文标签，全部 7 种语言必须严格一致，防止文案润色误译。
+ */
+const PRIMARY_NAV_MODULE_LABELS: ReadonlyArray<{
+  readonly key: string;
+  readonly expected: string;
+}> = [
+  {
+    key: "common.prompts",
+    expected: "Prompts",
+  },
+  {
+    key: "agents.title",
+    expected: "Agents",
+  },
+  {
+    key: "common.skills",
+    expected: "Skills",
+  },
+  {
+    key: "mcp.title",
+    expected: "MCP",
+  },
+  {
+    key: "plugin.title",
+    expected: "Plugins",
+  },
+  {
+    key: "rules.title",
+    expected: "Rules",
+  },
+];
+
+/**
+ * 简/繁中 Plugin 模块核心导航与社区分享入口词条守卫，防止再次回退为「插件 / 外掛」混用。
+ */
+const ZH_PLUGIN_TERM_GUARDS: ReadonlyArray<{
+  readonly key: string;
+  readonly expected: string;
+}> = [
+  {
+    key: "plugin.myPlugins",
+    expected: "我的 Plugin",
+  },
+  {
+    key: "plugin.pluginStore",
+    expected: "Plugin 商店",
+  },
+  {
+    key: "communityShare.storeEntry.sharePlugin",
+    expected: "分享我的 Plugin",
+  },
+];
+
+const ZH_PLUGIN_GUARD_LOCALES: readonly SupportedLocale[] = [
+  "zh",
+  "zh-TW",
+];
+
 const RAW_LOCALES: Record<SupportedLocale, { agents: object }> = {
   zh,
   en,
@@ -516,5 +575,51 @@ describe("i18n completeness static guard", () => {
     }
 
     expect(regressions).toEqual([]);
+  });
+
+  it("locks the six primary left-rail navigation module labels to English across all seven locales", () => {
+    const mismatches: string[] = [];
+
+    for (const locale of SUPPORTED_LOCALES) {
+      const leaves = runtimeLeavesByLocale.get(locale);
+      expect(leaves, locale).toBeDefined();
+      if (!leaves) {
+        continue;
+      }
+
+      for (const entry of PRIMARY_NAV_MODULE_LABELS) {
+        const actual = leaves.get(entry.key);
+        if (actual !== entry.expected) {
+          mismatches.push(
+            `${locale}:${entry.key} expected "${entry.expected}" got "${String(actual)}"`,
+          );
+        }
+      }
+    }
+
+    expect(mismatches).toEqual([]);
+  });
+
+  it("keeps Plugin terminology unified in zh and zh-TW navigation and community share entries", () => {
+    const mismatches: string[] = [];
+
+    for (const locale of ZH_PLUGIN_GUARD_LOCALES) {
+      const leaves = rawLeavesByLocale.get(locale);
+      expect(leaves, locale).toBeDefined();
+      if (!leaves) {
+        continue;
+      }
+
+      for (const entry of ZH_PLUGIN_TERM_GUARDS) {
+        const actual = leaves.get(entry.key);
+        if (actual !== entry.expected) {
+          mismatches.push(
+            `${locale}:${entry.key} expected "${entry.expected}" got "${String(actual)}"`,
+          );
+        }
+      }
+    }
+
+    expect(mismatches).toEqual([]);
   });
 });

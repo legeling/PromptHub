@@ -390,9 +390,12 @@ describe("Sidebar", () => {
     });
 
     const pluginsStoreButton = screen.getByRole("button", {
-      name: /插件商店/i,
+      name: /Plugin 商店/i,
     });
 
+    expect(
+      screen.getByRole("button", { name: /^Plugins$/ }),
+    ).toBeInTheDocument();
     expect(within(pluginsStoreButton).queryByText("173")).toBeNull();
     expect(
       screen
