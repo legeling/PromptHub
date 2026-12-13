@@ -235,7 +235,7 @@ test("prepare rejects mismatched tarball version inside a published release and 
   }
 });
 
-test("queryNpmPackageVersionStatus distinguishes exists, E404 not_found, and transient registry failures", () => {
+test("queryNpmPackageVersionStatus distinguishes exists, E404 not_found, and transient registry failures including E503 mentioning 404", () => {
   assert.equal(
     queryNpmPackageVersionStatus("prompthub-cli", "0.7.0", {
       runCommand: () => ({ status: 0, stdout: '"0.7.0"\n', stderr: "" }),
@@ -253,6 +253,53 @@ test("queryNpmPackageVersionStatus distinguishes exists, E404 not_found, and tra
     }),
     "not_found",
   );
+
+  assert.equal(
+    queryNpmPackageVersionStatus("prompthub-cli", "0.7.0", {
+      runCommand: () => ({
+        status: 1,
+        stdout: "",
+        stderr: "npm error code E404\nnpm error 404 Not Found",
+      }),
+    }),
+    "not_found",
+  );
+
+  assert.throws(() => {
+    queryNpmPackageVersionStatus("prompthub-cli", "0.7.0", {
+      runCommand: () => ({
+        status: 1,
+        stdout: JSON.stringify({
+          error: {
+            code: "E503",
+            summary: "Upstream returned 404 Not Found",
+            detail: "Upstream E404 while gateway was unavailable",
+          },
+        }),
+        stderr: "npm error code E503\nnpm error 503 Upstream returned 404 Not Found",
+      }),
+    });
+  }, /npm registry check failed.*E503/);
+
+  assert.throws(() => {
+    queryNpmPackageVersionStatus("prompthub-cli", "0.7.0", {
+      runCommand: () => ({
+        status: 1,
+        stdout: "",
+        stderr: "npm error code E503\nnpm error Upstream returned E404",
+      }),
+    });
+  }, /npm registry check failed.*E503/);
+
+  assert.throws(() => {
+    queryNpmPackageVersionStatus("prompthub-cli", "0.7.0", {
+      runCommand: () => ({
+        status: 1,
+        stdout: "",
+        stderr: "npm error code E503\nnpm error code E404",
+      }),
+    });
+  }, /npm registry check failed.*E503/);
 
   assert.throws(() => {
     queryNpmPackageVersionStatus("prompthub-cli", "0.7.0", {

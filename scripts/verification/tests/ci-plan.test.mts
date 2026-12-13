@@ -227,11 +227,16 @@ test("release workflow wires release.published distribution with npm provenance,
   assert.match(workflow, /github\.event_name != 'release'/);
   assert.match(workflow, /pnpm --filter prompthub-cli verify:package/);
 
-  // Draft release creation uses IS_PRERELEASE (covers alpha/beta/rc) and never overwrites on release.published.
+  // Draft release creation uses IS_PRERELEASE (covers alpha/beta/rc), while updating an existing
+  // release preserves its existing draft/prerelease flags and never overwrites on release.published.
   assert.match(releaseSection, /--prerelease=\$\{IS_PRERELEASE\}/);
+  assert.match(releaseSection, /--prerelease=\$\{EXISTING_IS_PRERELEASE\}/);
   assert.doesNotMatch(releaseSection, /contains\(github\.ref, 'beta'\)/);
 
-  // Post-release distribution job downloads verified release assets read-only and uses unified script.
+  // Post-release distribution job runs only on release.published or explicit publish_tag dispatch,
+  // never automatically chained onto tag-push builds, and downloads verified assets read-only.
+  assert.doesNotMatch(distributionSection, /needs:\s*\[release\]/);
+  assert.doesNotMatch(distributionSection, /needs\.release\.result/);
   assert.match(distributionSection, /contents: read/);
   assert.match(distributionSection, /id-token: write/);
   assert.doesNotMatch(distributionSection, /gh release upload/);

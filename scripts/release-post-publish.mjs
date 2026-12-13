@@ -16,7 +16,8 @@ const NPMRC_FILE_MODE = 0o600;
 const CHILD_MAX_BUFFER_BYTES = 10 * 1024 * 1024;
 const CHILD_TIMEOUT_MS = 120_000;
 const DISPATCH_REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
-const NPM_NOT_FOUND_PATTERN = /\bE404\b|404 Not Found/i;
+const NPM_ERROR_CODE_LINE_PATTERN = /^npm\s+(?:ERR!|error)\s+code\s+([A-Z0-9_]+)\s*$/i;
+const NPM_NOT_FOUND_ERROR_CODE = "E404";
 
 /**
  * 解析纯稳定版发布标签并返回对应 SemVer 版本号。
@@ -266,16 +267,68 @@ function defaultRunCommand(command, args, options = {}) {
 }
 
 /**
- * 查询 npm registry 中指定包版本是否已存在，并严格区分 404 与网络/鉴权/服务异常。
+ * 严格判定 `npm view --json` 的失败输出是否明确为 `E404`（目标版本不存在）。
  *
- * 仅当 registry 明确返回 `E404` / `404 Not Found` 时判定为未发布；任何超时、
- * 网络抖动或非 404 错误直接抛出异常中断发布，避免在未知状态下盲目重复推送。
+ * 优先解析 stdout 中的结构化 JSON `error.code`：一旦存在结构化错误码，
+ * 仅当 `error.code === "E404"` 才放行，绝不被 `E503` 等错误的描述文本中
+ * 偶然包含的 `"404 Not Found"` 或 `"E404"` 字样误导；缺少结构化错误时，
+ * 仅认可 stderr 中明确的 `npm error code E404` 错误码行且不得与其它错误码冲突。
+ *
+ * @param {string} stdout 子进程标准输出
+ * @param {string} stderr 子进程标准错误
+ * @returns {boolean} 是否明确为 npm `E404`
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function isExplicitNpmNotFound(stdout, stderr) {
+  const trimmedStdout = stdout.trim();
+  if (trimmedStdout.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmedStdout);
+      if (
+        typeof parsed === "object" &&
+        parsed !== null &&
+        typeof parsed.error === "object" &&
+        parsed.error !== null
+      ) {
+        if (typeof parsed.error.code === "string") {
+          return parsed.error.code.toUpperCase() === NPM_NOT_FOUND_ERROR_CODE;
+        }
+        return false;
+      }
+    } catch {
+      // Fall through to strict stderr code line inspection only when stdout is not JSON.
+    }
+  }
+
+  const matchedCodes = [];
+  for (const line of stderr.split(/\r?\n/)) {
+    const codeMatch = line.trim().match(NPM_ERROR_CODE_LINE_PATTERN);
+    if (codeMatch) {
+      matchedCodes.push(codeMatch[1].toUpperCase());
+    }
+  }
+
+  if (matchedCodes.length === 0) {
+    return false;
+  }
+
+  return matchedCodes.every((code) => {
+    return code === NPM_NOT_FOUND_ERROR_CODE;
+  });
+}
+
+/**
+ * 查询 npm registry 中指定包版本是否已存在，并严格区分 E404 与网络/鉴权/服务异常。
+ *
+ * 仅当 registry 明确返回结构化 `error.code === "E404"` 或唯一明确的
+ * `npm error code E404` 行时判定为未发布；任何超时、5xx（即使错误文案提及 404）
+ * 或冲突错误码直接抛出异常中断发布，避免在未知状态下盲目重复推送。
  *
  * @param {string} packageName npm 包名
  * @param {string} version 目标版本号
  * @param {{ registryUrl?: string, runCommand?: typeof defaultRunCommand, env?: NodeJS.ProcessEnv }} [options] 查询选项
  * @returns {"exists" | "not_found"} 版本存在状态
- * @throws {Error} 当查询返回意外输出或发生非 404 错误时抛出异常
+ * @throws {Error} 当查询返回意外输出或发生非 E404 错误时抛出异常
  */
 export function queryNpmPackageVersionStatus(
   packageName,
@@ -323,11 +376,11 @@ export function queryNpmPackageVersionStatus(
     );
   }
 
-  const combinedOutput = `${result.stdout}\n${result.stderr}`;
-  if (NPM_NOT_FOUND_PATTERN.test(combinedOutput)) {
+  if (isExplicitNpmNotFound(result.stdout, result.stderr)) {
     return "not_found";
   }
 
+  const combinedOutput = `${result.stdout}\n${result.stderr}`;
   throw new Error(
     `npm registry check failed for ${packageName}@${version} (exit ${result.status}); aborting publish to avoid blind retry. Output: ${combinedOutput.trim()}`,
   );

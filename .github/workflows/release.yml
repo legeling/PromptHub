@@ -811,12 +811,13 @@ jobs:
             echo "Release ${GITHUB_REF_NAME} already exists. Updating assets in place (remains draft if currently draft)..."
             # 保留当前 draft 状态：如果 release 已经是 draft 就保持 draft，
             # 如果已经发布过就不再退回 draft（避免误伤已发布版本）。
-            IS_DRAFT=$(gh release view "${GITHUB_REF_NAME}" --json isDraft -q .isDraft)
+            EXISTING_IS_DRAFT=$(gh release view "${GITHUB_REF_NAME}" --json isDraft -q .isDraft)
+            EXISTING_IS_PRERELEASE=$(gh release view "${GITHUB_REF_NAME}" --json isPrerelease -q .isPrerelease)
             gh release edit "${GITHUB_REF_NAME}" \
               --title "PromptHub ${VERSION}" \
               --notes-file release_notes.md \
-              --draft=${IS_DRAFT} \
-              --prerelease=${IS_PRERELEASE}
+              --draft=${EXISTING_IS_DRAFT} \
+              --prerelease=${EXISTING_IS_PRERELEASE}
 
             gh release upload "${GITHUB_REF_NAME}" \
               release_assets/* \
@@ -996,17 +997,13 @@ jobs:
           fi
 
   # ─── Post-release stable distribution (npm + website rebuild) ─────────
-  # 监听 GitHub Release 正式发布事件（release.published），并支持通过
-  # workflow_dispatch 传入 publish_tag 按标签手动重试；直接下载并校验已验收
-  # Release 上的原始 CLI 包，不重建、不覆盖已有 Release 附件。
+  # 仅监听 GitHub Release 正式发布事件（release.published）与 workflow_dispatch
+  # 显式传入 publish_tag 的手动重试；普通标签构建与留空重跑不会进入本任务。
+  # 直接只读下载并校验已验收 Release 上的原始 CLI 包，不重建、不覆盖远端附件。
   publish-distribution:
-    needs: [release]
     if: >-
-      always() && (
-        github.event_name == 'release' ||
-        (github.event_name == 'workflow_dispatch' && inputs.publish_tag != '') ||
-        (needs.release.result == 'success' && startsWith(github.ref, 'refs/tags/'))
-      )
+      github.event_name == 'release' ||
+      (github.event_name == 'workflow_dispatch' && inputs.publish_tag != '')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -1028,7 +1025,6 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           RELEASE_EVENT_TAG: ${{ github.event.release.tag_name }}
           DISPATCH_TAG: ${{ inputs.publish_tag }}
-          REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           if [ "${EVENT_NAME}" = "release" ]; then
@@ -1036,7 +1032,8 @@ jobs:
           elif [ "${EVENT_NAME}" = "workflow_dispatch" ] && [ -n "${DISPATCH_TAG}" ]; then
             TARGET_TAG="${DISPATCH_TAG}"
           else
-            TARGET_TAG="${REF_NAME}"
+            echo "Unsupported trigger or missing target release tag for publish-distribution."
+            exit 1
           fi
           echo "tag=${TARGET_TAG}" >> "$GITHUB_OUTPUT"
           echo "Resolved target release tag: ${TARGET_TAG}"
