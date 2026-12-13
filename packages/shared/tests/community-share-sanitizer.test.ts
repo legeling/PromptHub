@@ -266,4 +266,64 @@ describe("community-share-sanitizer", () => {
       false,
     );
   });
+
+  it("blocks Prompt and Rule submissions containing local absolute paths in content, systemPrompt, or description", () => {
+    const promptWithPath = validateCommunityShareSubmission({
+      kind: "prompt",
+      title: "Code Helper",
+      description: "Read notes from /Users/alice/Documents/notes.md",
+      author: "alice",
+      license: "CC-BY-4.0",
+      payload: {
+        kind: "prompt",
+        promptType: "text",
+        content: "Inspect /Users/alice/private-project/config.json before answering.",
+        systemPrompt: "Fallback dir: C:\\Users\\Alice\\Desktop\\secret.txt",
+        tags: ["code"],
+      },
+    });
+    assert.equal(promptWithPath.blocked, true);
+    const promptPathIssues = promptWithPath.issues.filter(
+      (item) => item.code === "LOCAL_ABSOLUTE_PATH" && item.severity === "error",
+    );
+    assert.equal(promptPathIssues.length, 3);
+
+    const ruleWithPath = validateCommunityShareSubmission({
+      kind: "rule",
+      title: "CLAUDE.md",
+      description: "",
+      author: "",
+      license: "CC-BY-4.0",
+      payload: {
+        kind: "rule",
+        content: "Always load tokens from /home/bob/workspace/env.txt",
+        tags: [],
+      },
+    });
+    assert.equal(ruleWithPath.blocked, true);
+    assert.equal(
+      ruleWithPath.issues.some(
+        (item) =>
+          item.code === "LOCAL_ABSOLUTE_PATH" &&
+          item.field === "payload.content" &&
+          item.severity === "error",
+      ),
+      true,
+    );
+
+    // Passes cleanly once local paths are replaced with relative paths / placeholders
+    const cleanRule = validateCommunityShareSubmission({
+      kind: "rule",
+      title: "CLAUDE.md",
+      description: "",
+      author: "",
+      license: "CC-BY-4.0",
+      payload: {
+        kind: "rule",
+        content: "Always load settings from ./config/settings.json",
+        tags: [],
+      },
+    });
+    assert.equal(cleanRule.blocked, false);
+  });
 });

@@ -588,6 +588,40 @@ describe("prompt store production empty L0 and core service", () => {
 
       const poster = listed.items.find((item) => item.id === "fixture-image-poster");
       expect(poster?.coverUrl).toBe(
+        `${MARKET_DEFAULTS.DEFAULT_STATIC_DIST_RAW_BASE_URL}/media/prompts/fixture-image-poster/media/cover.png`,
+      );
+      const posterDetail = await defaultService.getDetail("fixture-image-poster");
+      expect(posterDetail?.coverUrl).toBe(
+        `${MARKET_DEFAULTS.DEFAULT_STATIC_DIST_RAW_BASE_URL}/media/prompts/fixture-image-poster/media/cover.png`,
+      );
+
+      // When official Edge succeeds, cover URLs point to Edge /v1/media
+      const officialFetchMock = vi.fn(async (url: string) => {
+        if (url === `${MARKET_DEFAULTS.DEFAULT_EDGE_BASE_URL}/v1/index/prompts`) {
+          return createJsonResponse(remoteIndex);
+        }
+        if (url.includes("/v1/stats/popular")) {
+          return createJsonResponse({
+            domain: "prompt",
+            updatedAt: "2026-12-13T00:00:00.000Z",
+            counts: {},
+          });
+        }
+        return createJsonResponse({ error: "not found" }, 404);
+      });
+      const officialService = createPromptStoreService({
+        promptDb: fixture.promptDb,
+        cacheDir: path.join(fixture.root, "cache-official"),
+        configDir: fixture.configDir,
+        imagesDir: fixture.imagesDir,
+        videosDir: fixture.videosDir,
+        fetchFn: officialFetchMock,
+      });
+      const officialListed = await officialService.list({ forceRefresh: true });
+      const officialPoster = officialListed.items.find(
+        (item) => item.id === "fixture-image-poster",
+      );
+      expect(officialPoster?.coverUrl).toBe(
         `${MARKET_DEFAULTS.DEFAULT_EDGE_BASE_URL}/v1/media/prompts/fixture-image-poster/media/cover.png`,
       );
 

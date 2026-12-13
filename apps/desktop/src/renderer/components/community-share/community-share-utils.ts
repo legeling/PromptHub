@@ -185,6 +185,10 @@ export function isShareServiceUnavailableError(error: unknown): boolean {
   }
 
   const lower = message.toLowerCase();
+  if (/\b(?:http|status)\s*5\d\d\b|\(\s*5\d\d\s*\)/u.test(lower)) {
+    return true;
+  }
+
   const patterns = [
     "not configured",
     "edgebaseurl",
@@ -196,15 +200,10 @@ export function isShareServiceUnavailableError(error: unknown): boolean {
     "etimedout",
     "econnreset",
     "timeout",
+    "internal server error",
     "service unavailable",
     "bad gateway",
     "gateway timeout",
-    "status 502",
-    "status 503",
-    "status 504",
-    "(502)",
-    "(503)",
-    "(504)",
   ];
 
   for (const pattern of patterns) {

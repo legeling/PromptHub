@@ -94,19 +94,28 @@ export function computeShareContentDigest(
 export async function readRemoteErrorMessage(
   response: Response,
 ): Promise<string> {
+  const statusTag = `HTTP ${response.status}`;
+  const isServerError = response.status >= 500 && response.status < 600;
   try {
     const body = (await response.json()) as {
       error?: string;
       reasons?: string[];
     };
     if (Array.isArray(body.reasons) && body.reasons.length > 0) {
-      return `${body.error ?? "Validation failed"}: ${body.reasons.join("; ")}`;
+      const base = `${body.error ?? "Validation failed"}: ${body.reasons.join("; ")}`;
+      if (isServerError && !base.includes(statusTag)) {
+        return `${base} (${statusTag})`;
+      }
+      return base;
     }
     if (typeof body.error === "string" && body.error.trim().length > 0) {
+      if (isServerError && !body.error.includes(statusTag)) {
+        return `${body.error} (${statusTag})`;
+      }
       return body.error;
     }
   } catch {
     // 非 JSON 错误体直接回落状态码提示
   }
-  return `Community share request failed with HTTP ${response.status}`;
+  return `Community share request failed with ${statusTag}`;
 }

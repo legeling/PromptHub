@@ -208,12 +208,16 @@ export function useCommunityShareModalController({
         tags: parseShareTagsInput(form.tagsText),
         includeMedia: kind === "prompt",
       });
-      upsertRecord(result.record);
+      const syncedRecord: CommunityShareLocalRecord = {
+        ...result.record,
+        hasPendingChanges: false,
+      };
+      upsertRecord(syncedRecord);
       saveRememberedShareAuthor(trimmedAuthor);
       if (sessionRef.current !== currentSession) {
         return;
       }
-      setManagedRecord(result.record);
+      setManagedRecord(syncedRecord);
 
       let copied = false;
       try {
@@ -346,11 +350,15 @@ export function useCommunityShareModalController({
         tags: parseShareTagsInput(form.tagsText),
         includeMedia: kind === "prompt",
       });
-      upsertRecord(result.record);
+      const syncedRecord: CommunityShareLocalRecord = {
+        ...result.record,
+        hasPendingChanges: false,
+      };
+      upsertRecord(syncedRecord);
       if (sessionRef.current !== currentSession) {
         return;
       }
-      setManagedRecord(result.record);
+      setManagedRecord(syncedRecord);
       showToast(
         t("communityShare.managed.updateSuccess", {
           version: result.version,
@@ -424,12 +432,18 @@ export function useCommunityShareModalController({
     }
   };
 
-  const hasLocalChanges = Boolean(
-    managedRecord &&
+  let hasLocalChanges = false;
+  if (managedRecord) {
+    if (typeof managedRecord.hasPendingChanges === "boolean") {
+      hasLocalChanges = managedRecord.hasPendingChanges;
+    } else if (
+      !managedRecord.sourceDigest &&
       preview &&
-      preview.contentDigest.length > 0 &&
-      managedRecord.contentDigest !== preview.contentDigest,
-  );
+      preview.contentDigest.length > 0
+    ) {
+      hasLocalChanges = managedRecord.contentDigest !== preview.contentDigest;
+    }
+  }
   const isServiceUnconfigured = preview?.serviceConfigured === false;
   const isOfflineFallback = Boolean(
     preview &&

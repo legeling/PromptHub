@@ -62,16 +62,29 @@ function buildMinimalCompliantRepoFiles(overrides = {}) {
   };
 }
 
-function makeResponse(body, status = 200, contentType = "application/json") {
+function makeResponse(
+  body,
+  status = 200,
+  contentType = "application/json",
+  onRelease = undefined,
+) {
   const text = typeof body === "string" ? body : JSON.stringify(body);
+  const bytes = Buffer.from(text, "utf8");
   return {
     status,
     ok: status >= 200 && status < 300,
     headers: {
       get: (name) => (name.toLowerCase() === "content-type" ? contentType : null),
     },
+    arrayBuffer: async () => {
+      if (onRelease) onRelease();
+      return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+    },
     json: async () => JSON.parse(text),
-    text: async () => text,
+    text: async () => {
+      if (onRelease) onRelease();
+      return text;
+    },
   };
 }
 
@@ -212,6 +225,53 @@ test("fails closed in live mode on 404 link, missing anchor, empty prompt index,
     assert.ok(report.errors.some((e) => e.includes("Missing expected anchor #contributing")));
     assert.ok(report.errors.some((e) => e.includes("Expected HTTP 200") && e.includes("docs.anthropic.com")));
     assert.ok(report.errors.some((e) => e.includes("broken-cover") && e.includes("HTTP 404")));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("rejects pages that only link to #anchor via href without a real target id/name and always drains bodies", async () => {
+  const root = createTempRepo(buildMinimalCompliantRepoFiles());
+  let totalRequests = 0;
+  let releasedBodies = 0;
+
+  try {
+    const report = await runPublicLinkGuard(root, {
+      live: true,
+      fetchFn: async (url) => {
+        totalRequests += 1;
+        const markReleased = () => {
+          releasedBodies += 1;
+        };
+        if (url.endsWith("/health")) {
+          return makeResponse({ ok: true }, 200, "application/json", markReleased);
+        }
+        if (url.endsWith("/v1/index/prompts") || url.endsWith("prompts-index.json") || url.endsWith("prompts/index.json")) {
+          return makeResponse({ schemaVersion: 1, items: [{ id: "ok" }] }, 200, "application/json", markReleased);
+        }
+        if (url.endsWith("/v1/community/shares/prompt")) {
+          return makeResponse({ kind: "prompt", items: [] }, 200, "application/json", markReleased);
+        }
+        if (url === "https://github.com/legeling/prompthub-market") {
+          return makeResponse(
+            '<nav><a href="#contributing">Jump to Contributing</a></nav><h1>No heading id here</h1>',
+            200,
+            "text/html",
+            markReleased,
+          );
+        }
+        if (url.endsWith("marketplace.json")) {
+          return makeResponse({ plugins: [] }, 200, "application/json", markReleased);
+        }
+        return makeResponse("ok", 200, "text/html", markReleased);
+      },
+    });
+
+    assert.ok(
+      report.errors.some((e) => e.includes("Missing expected anchor #contributing")),
+      `expected href-only anchor to fail, got: ${JSON.stringify(report.errors)}`,
+    );
+    assert.equal(releasedBodies, totalRequests);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

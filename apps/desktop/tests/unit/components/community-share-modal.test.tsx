@@ -488,4 +488,72 @@ describe("CommunityShareModal", () => {
       expect(unpublishShare).toHaveBeenCalledWith("shr_mcp_01ab");
     });
   });
+
+  it("switches to offline copy/export fallback on HTTP 500/502/503 server errors and does not falsely flag drift after auto-filled description publish", async () => {
+    const promptPreview = createPromptPreview({
+      description: "",
+      contentDigest: "1".repeat(64),
+    });
+    const publishShare = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new Error(
+          "Error invoking remote method 'communityShare:publish': Error: Community share request failed with HTTP 503",
+        ),
+      )
+      .mockResolvedValueOnce({
+        record: createShareRecord({
+          shareId: "shr_prompt_v1",
+          kind: "prompt",
+          assetId: "prompt-review",
+          title: "Code Review Assistant",
+          version: 1,
+          contentDigest: "2".repeat(64),
+          sourceDigest: "1".repeat(64),
+        }),
+        shareUrl: "https://prompthub-market-edge.legeling.workers.dev/s/prompt/shr_prompt_v1",
+        deepLinkUrl: "prompthub://share/prompt/shr_prompt_v1",
+        version: 1,
+        redactions: [],
+      });
+
+    installCommunityShareApi({
+      prepareShare: vi.fn().mockResolvedValue(promptPreview),
+      publishShare,
+    });
+
+    await renderWithI18n(
+      <ToastProvider>
+        <CommunityShareModal
+          isOpen
+          kind="prompt"
+          assetId="prompt-review"
+          assetTitle="Code Review Assistant"
+          onClose={vi.fn()}
+        />
+      </ToastProvider>,
+      { language: "en" },
+    );
+
+    const publishBtn = await screen.findByTestId(
+      "community-share-publish-button",
+    );
+    fireEvent.click(publishBtn);
+
+    // HTTP 503 switches cleanly to offline fallback actions + retry button
+    expect(
+      await screen.findByTestId("community-share-offline-fallback"),
+    ).toBeVisible();
+    const retryBtn = screen.getByRole("button", { name: /Try link again/i });
+    expect(retryBtn).toBeVisible();
+
+    // Retry succeeds with auto-filled description; drift banner must NOT falsely appear
+    fireEvent.click(retryBtn);
+    expect(
+      await screen.findByTestId("community-share-managed-pane"),
+    ).toBeVisible();
+    expect(
+      screen.queryByTestId("community-share-drift-banner"),
+    ).not.toBeInTheDocument();
+  });
 });

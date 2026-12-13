@@ -337,21 +337,53 @@ export function collectPublicLinkTargets(repoRoot) {
 }
 
 /**
- * 发起带超时与有限瞬态重试的 HTTP GET 请求（绝不对 404/410 做静默降级）。
+ * 释放或消费 HTTP 响应体，避免 Node 26 / undici 未消费流长期挂起事件循环。
+ *
+ * @param {Response} response 待释放的响应对象
+ * @returns {Promise<void>}
+ */
+async function releaseResponseBody(response) {
+  try {
+    if (typeof response.arrayBuffer === "function") {
+      await response.arrayBuffer();
+      return;
+    }
+    if (response.body && typeof response.body.cancel === "function") {
+      await response.body.cancel();
+      return;
+    }
+    if (typeof response.text === "function") {
+      await response.text();
+    }
+  } catch {
+    try {
+      if (response.body && typeof response.body.cancel === "function") {
+        await response.body.cancel();
+      }
+    } catch {
+      // Ignore secondary cleanup failure
+    }
+  }
+}
+
+/**
+ * 发起带全阶段超时（含响应体读取/释放）与有限瞬态重试的 HTTP GET 请求（绝不对 404/410 做静默降级）。
  *
  * @param {string} url 目标 URL
+ * @param {"discard" | "text" | "json"} readMode 响应体读取模式
  * @param {typeof fetch} fetchFn HTTP 请求实现
- * @param {number} timeoutMs 单次超时毫秒数
+ * @param {number} timeoutMs 单次总超时毫秒数（覆盖建连与响应体读取）
  * @param {number} maxAttempts 最大尝试次数
- * @returns {Promise<Response>} 响应对象
+ * @returns {Promise<{ status: number; contentType: string; text?: string; json?: unknown; jsonError?: boolean }>} 读取完成的响应摘要
  */
-async function fetchWithRetry(url, fetchFn, timeoutMs, maxAttempts) {
+async function fetchTargetPayload(url, readMode, fetchFn, timeoutMs, maxAttempts) {
   let lastError = null;
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let response = null;
     try {
-      const response = await fetchFn(url, {
+      response = await fetchFn(url, {
         method: "GET",
         redirect: "follow",
         headers: {
@@ -360,35 +392,60 @@ async function fetchWithRetry(url, fetchFn, timeoutMs, maxAttempts) {
         },
         signal: controller.signal,
       });
-      clearTimeout(timer);
-      if (RETRYABLE_STATUS_CODES.has(response.status) && attempt < maxAttempts) {
+
+      const status = response.status;
+      const contentType = response.headers?.get("content-type") ?? "";
+
+      if (RETRYABLE_STATUS_CODES.has(status) && attempt < maxAttempts) {
+        await releaseResponseBody(response);
         continue;
       }
-      return response;
+
+      if (status !== 200 || readMode === "discard") {
+        await releaseResponseBody(response);
+        return { status, contentType };
+      }
+
+      if (readMode === "text") {
+        const text = await response.text();
+        return { status, contentType, text };
+      }
+
+      const rawText = await response.text();
+      try {
+        return { status, contentType, json: JSON.parse(rawText) };
+      } catch {
+        return { status, contentType, jsonError: true };
+      }
     } catch (error) {
-      clearTimeout(timer);
+      if (response !== null) {
+        await releaseResponseBody(response);
+      }
       lastError = error;
       if (attempt === maxAttempts) {
         throw error;
       }
+    } finally {
+      clearTimeout(timer);
     }
   }
   throw lastError ?? new Error(`Failed to fetch ${url}`);
 }
 
 /**
- * 检查 HTML 文本中是否包含目标锚点（兼容 GitHub Markdown `user-content-<anchor>` 与标准 `id`/`href` 锚点）。
+ * 检查 HTML 文本中是否包含真实目标锚点元素（兼容 GitHub Markdown `id="user-content-<anchor>"`、标准 `id` 与 `name`，
+ * 拒绝仅有 `<a href="#<anchor>">` 指向链接却缺少真实目标锚点的页面）。
  *
  * @param {string} html HTML 正文
  * @param {string} anchor 锚点名（不含 `#`）
- * @returns {boolean} 是否命中锚点
+ * @returns {boolean} 是否命中真实目标锚点
  */
 function hasHtmlAnchor(html, anchor) {
   const escaped = anchor.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const patterns = [
-    new RegExp(`id=["']user-content-${escaped}["']`, "i"),
-    new RegExp(`id=["']${escaped}["']`, "i"),
-    new RegExp(`href=["']#${escaped}["']`, "i"),
+    new RegExp(`\\bid=["']user-content-${escaped}["']`, "i"),
+    new RegExp(`\\bid=["']${escaped}["']`, "i"),
+    new RegExp(`\\bname=["']${escaped}["']`, "i"),
   ];
   return patterns.some((pattern) => pattern.test(html));
 }
@@ -420,9 +477,27 @@ export async function runPublicLinkGuard(repoRoot, options = {}) {
 
   for (const target of targets) {
     const requestUrl = target.url.split("#")[0];
-    let response;
+    let readMode = "discard";
+    if (target.checkType === "html-anchor") {
+      readMode = "text";
+    } else if (
+      target.checkType === "edge-health" ||
+      target.checkType === "community-shares" ||
+      target.checkType === "json" ||
+      target.checkType === "prompt-index"
+    ) {
+      readMode = "json";
+    }
+
+    let payload;
     try {
-      response = await fetchWithRetry(requestUrl, fetchFn, timeoutMs, maxAttempts);
+      payload = await fetchTargetPayload(
+        requestUrl,
+        readMode,
+        fetchFn,
+        timeoutMs,
+        maxAttempts,
+      );
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       errors.push(`[${target.id}] Network failure for ${target.url}: ${detail}`);
@@ -430,16 +505,15 @@ export async function runPublicLinkGuard(repoRoot, options = {}) {
     }
 
     checkedCount += 1;
-    if (response.status !== 200) {
+    if (payload.status !== 200) {
       errors.push(
-        `[${target.id}] Expected HTTP 200 for ${target.url}, got HTTP ${response.status}`,
+        `[${target.id}] Expected HTTP 200 for ${target.url}, got HTTP ${payload.status}`,
       );
       continue;
     }
 
     if (target.checkType === "html-anchor" && target.anchor) {
-      const html = await response.text();
-      if (!hasHtmlAnchor(html, target.anchor)) {
+      if (!hasHtmlAnchor(payload.text ?? "", target.anchor)) {
         errors.push(
           `[${target.id}] Missing expected anchor #${target.anchor} in ${target.url}`,
         );
@@ -448,49 +522,43 @@ export async function runPublicLinkGuard(repoRoot, options = {}) {
     }
 
     if (target.checkType === "edge-health") {
-      try {
-        const body = await response.json();
-        if (!body || body.ok !== true) {
-          errors.push(`[${target.id}] Health endpoint did not return { ok: true }: ${target.url}`);
-        }
-      } catch {
+      if (payload.jsonError) {
         errors.push(`[${target.id}] Health endpoint returned invalid JSON: ${target.url}`);
+      } else if (!payload.json || payload.json.ok !== true) {
+        errors.push(`[${target.id}] Health endpoint did not return { ok: true }: ${target.url}`);
       }
       continue;
     }
 
     if (target.checkType === "community-shares") {
-      try {
-        const body = await response.json();
-        if (!body || body.kind !== "prompt" || !Array.isArray(body.items)) {
-          errors.push(
-            `[${target.id}] Community shares endpoint returned unexpected payload: ${target.url}`,
-          );
-        }
-      } catch {
+      if (payload.jsonError) {
         errors.push(`[${target.id}] Community shares endpoint returned invalid JSON: ${target.url}`);
+      } else if (
+        !payload.json ||
+        payload.json.kind !== "prompt" ||
+        !Array.isArray(payload.json.items)
+      ) {
+        errors.push(
+          `[${target.id}] Community shares endpoint returned unexpected payload: ${target.url}`,
+        );
       }
       continue;
     }
 
     if (target.checkType === "json") {
-      try {
-        await response.json();
-      } catch {
+      if (payload.jsonError) {
         errors.push(`[${target.id}] Expected valid JSON from ${target.url}`);
       }
       continue;
     }
 
     if (target.checkType === "prompt-index") {
-      let body;
-      try {
-        body = await response.json();
-      } catch {
+      if (payload.jsonError) {
         errors.push(`[${target.id}] Prompt index returned invalid JSON: ${target.url}`);
         continue;
       }
 
+      const body = payload.json;
       if (!body || body.schemaVersion !== 1 || !Array.isArray(body.items) || body.items.length === 0) {
         errors.push(
           `[${target.id}] Default prompt store index must be non-empty (schemaVersion=1, items.length > 0): ${target.url}`,
@@ -512,21 +580,21 @@ export async function runPublicLinkGuard(repoRoot, options = {}) {
             ? coverPath
             : `${cleanMediaBase}/${coverPath.replace(/^\/+/, "")}`;
           try {
-            const mediaRes = await fetchWithRetry(
+            const mediaPayload = await fetchTargetPayload(
               mediaUrl,
+              "discard",
               fetchFn,
               timeoutMs,
               maxAttempts,
             );
             mediaCheckedCount += 1;
-            const contentType = mediaRes.headers?.get("content-type") ?? "";
-            if (mediaRes.status !== 200) {
+            if (mediaPayload.status !== 200) {
               errors.push(
-                `[${target.id}:media:${item.id}] Expected HTTP 200 for cover ${mediaUrl}, got HTTP ${mediaRes.status}`,
+                `[${target.id}:media:${item.id}] Expected HTTP 200 for cover ${mediaUrl}, got HTTP ${mediaPayload.status}`,
               );
-            } else if (!/^(?:image|video)\//i.test(contentType)) {
+            } else if (!/^(?:image|video)\//i.test(mediaPayload.contentType)) {
               errors.push(
-                `[${target.id}:media:${item.id}] Unexpected Content-Type "${contentType}" for cover ${mediaUrl}`,
+                `[${target.id}:media:${item.id}] Unexpected Content-Type "${mediaPayload.contentType}" for cover ${mediaUrl}`,
               );
             }
           } catch (error) {

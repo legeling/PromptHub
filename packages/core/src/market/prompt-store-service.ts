@@ -999,7 +999,12 @@ export function createPromptStoreService(
       }
     }
 
-    const primaryMediaBaseUrl = resolveMediaBaseUrls(prefs)[0];
+    const preferMirrorMedia =
+      loaded.status.mirrorUsed || prefs.mirrorMode === "mirror";
+    const primaryMediaBaseUrl = resolveMediaBaseUrls(
+      prefs,
+      preferMirrorMedia,
+    )[0];
     const normalizedQuery = (query.query ?? "").trim().toLowerCase();
     const normalizedTag = (query.tag ?? "").trim().toLowerCase();
     const summaries = [];
@@ -1058,7 +1063,7 @@ export function createPromptStoreService(
 
   const findRawEntryWithSafety = async (
     safeId: string,
-  ): Promise<PromptStoreEntryDetail | null> => {
+  ): Promise<{ entry: PromptStoreEntryDetail; mirrorUsed: boolean } | null> => {
     const loaded = await loadPromptCatalog(false);
     const found = loaded.data.items.find((entry) => entry.id === safeId);
 
@@ -1067,8 +1072,11 @@ export function createPromptStoreService(
     }
 
     return {
-      ...found,
-      safetyWarnings: mergeSafetyWarnings(found),
+      entry: {
+        ...found,
+        safetyWarnings: mergeSafetyWarnings(found),
+      },
+      mirrorUsed: loaded.status.mirrorUsed,
     };
   };
 
@@ -1076,18 +1084,26 @@ export function createPromptStoreService(
     id: string,
   ): Promise<PromptStoreEntryDetail | null> => {
     const safeId = assertValidMarketSlug(id);
-    const rawDetail = await findRawEntryWithSafety(safeId);
+    const found = await findRawEntryWithSafety(safeId);
 
-    if (rawDetail === null) {
+    if (found === null) {
       return null;
     }
 
     const prefs = getPreferences();
-    const primaryMediaBaseUrl = resolveMediaBaseUrls(prefs)[0];
-    return resolveEntryMediaForDisplay(rawDetail, primaryMediaBaseUrl);
+    const preferMirrorMedia =
+      found.mirrorUsed || prefs.mirrorMode === "mirror";
+    const primaryMediaBaseUrl = resolveMediaBaseUrls(
+      prefs,
+      preferMirrorMedia,
+    )[0];
+    return resolveEntryMediaForDisplay(found.entry, primaryMediaBaseUrl);
   };
 
-  const resolveMediaBaseUrls = (prefs: MarketMirrorPreferences): string[] => {
+  const resolveMediaBaseUrls = (
+    prefs: MarketMirrorPreferences,
+    preferMirror = false,
+  ): string[] => {
     const bases: string[] = [];
 
     if (options.mediaBaseUrls !== undefined) {
@@ -1097,11 +1113,21 @@ export function createPromptStoreService(
     }
 
     if (prefs.edgeBaseUrl !== undefined) {
-      bases.push(`${prefs.edgeBaseUrl}/v1/media`);
+      const edgeMediaBase = `${prefs.edgeBaseUrl}/v1/media`;
+      let staticMediaBase: string | undefined;
       if (prefs.edgeBaseUrl === MARKET_DEFAULTS.DEFAULT_EDGE_BASE_URL) {
         const staticBase = resolveDefaultStaticDistBaseUrl();
         if (staticBase !== undefined) {
-          bases.push(`${staticBase}/media`);
+          staticMediaBase = `${staticBase}/media`;
+        }
+      }
+
+      if (preferMirror && staticMediaBase !== undefined) {
+        bases.push(staticMediaBase, edgeMediaBase);
+      } else {
+        bases.push(edgeMediaBase);
+        if (staticMediaBase !== undefined) {
+          bases.push(staticMediaBase);
         }
       }
     }
@@ -1166,11 +1192,13 @@ export function createPromptStoreService(
     safeId: string,
     request: PromptStoreInstallRequest,
   ): Promise<PromptStoreInstallResult> => {
-    const detail = await findRawEntryWithSafety(safeId);
+    const found = await findRawEntryWithSafety(safeId);
 
-    if (detail === null) {
+    if (found === null) {
       throw new Error(`Prompt store entry not found: ${safeId}`);
     }
+
+    const detail = found.entry;
 
     const blockedWarning = detail.safetyWarnings.find(
       (warning) => warning.severity === "blocked",

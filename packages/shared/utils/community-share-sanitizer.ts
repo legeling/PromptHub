@@ -55,6 +55,31 @@ export interface ValidateCommunityShareResult {
 }
 
 /**
+ * 检查文本字段是否包含本机绝对路径（可能泄露用户名或本地目录结构），命中时写入阻断级问题。
+ *
+ * @param text - 待检查文本
+ * @param field - 字段标识
+ * @param issues - 问题收集数组
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function checkLocalAbsolutePathIssue(
+  text: string,
+  field: string,
+  issues: CommunityShareScanIssue[],
+): void {
+  if (text.length === 0 || !containsLocalAbsolutePath(text)) {
+    return;
+  }
+  issues.push({
+    code: "LOCAL_ABSOLUTE_PATH",
+    severity: "error",
+    field,
+    message: "检测到疑似本机隐私路径（如用户主目录绝对路径），禁止上传分享",
+    suggestion: "请移除或将本机绝对路径替换为相对路径或占位变量后再重新检查",
+  });
+}
+
+/**
  * 校验社区分享提交的元信息、协议、文本体积、外链广告、密钥/隐藏字符/高危命令与 MCP 脱敏完整性。
  *
  * @param input - 待校验的分享提交内容
@@ -136,6 +161,9 @@ export function validateCommunityShareSubmission(
   issues.push(...scanTextForShareSecurityIssues(title, "title"));
   issues.push(...scanTextForShareSecurityIssues(description, "description"));
   issues.push(...scanTextForShareSecurityIssues(author, "author"));
+  checkLocalAbsolutePathIssue(title, "title", issues);
+  checkLocalAbsolutePathIssue(description, "description", issues);
+  checkLocalAbsolutePathIssue(author, "author", issues);
 
   if (input.payload.kind !== input.kind) {
     issues.push({
@@ -183,12 +211,18 @@ export function validateCommunityShareSubmission(
     issues.push(
       ...scanTextForShareSecurityIssues(input.payload.content, "payload.content"),
     );
+    checkLocalAbsolutePathIssue(input.payload.content, "payload.content", issues);
     if (typeof input.payload.systemPrompt === "string") {
       issues.push(
         ...scanTextForShareSecurityIssues(
           input.payload.systemPrompt,
           "payload.systemPrompt",
         ),
+      );
+      checkLocalAbsolutePathIssue(
+        input.payload.systemPrompt,
+        "payload.systemPrompt",
+        issues,
       );
     }
   } else if (input.payload.kind === "rule") {
@@ -203,6 +237,7 @@ export function validateCommunityShareSubmission(
     issues.push(
       ...scanTextForShareSecurityIssues(input.payload.content, "payload.content"),
     );
+    checkLocalAbsolutePathIssue(input.payload.content, "payload.content", issues);
   } else if (input.payload.kind === "mcp") {
     validateMcpPayloadSecurity(input.payload, issues);
   }
