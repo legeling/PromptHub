@@ -14,17 +14,33 @@ import {
   buildCliManagedAgentInventory,
   buildManagedAgents,
   configureRuntimePaths,
+  CoreMcpLibraryService,
   coreRulesWorkspaceService,
   extractMiniMaxDesktopDataParentDir,
   getDatabasePath,
   getDefaultPlatformGlobalRulePath,
   getDefaultPlatformRootDir,
   getMcpTargetPresets,
+  redactMiniMaxMcpJsonContent,
   resetRuntimePaths,
   resolveMiniMaxCodeDataDir,
   resolveMiniMaxCodeDataDirWithGuard,
 } from "../src";
+import {
+  readMcpImportServers,
+  readMcpTargetServers,
+} from "../src/mcp-import";
 import { createSkillPlatformService } from "../src/skills/platform-service";
+
+function createInMemoryMasterKeyStore() {
+  const keys = new Map<string, Buffer>();
+  return {
+    read: (id: string) => keys.get(id) ?? null,
+    write: (id: string, key: Buffer) => {
+      keys.set(id, Buffer.from(key));
+    },
+  };
+}
 
 const tempDirs: string[] = [];
 
@@ -227,11 +243,37 @@ describe("Wave 5 MiniMax Code independent built-in platform", () => {
       }),
     ).toBe("D:\\MovedMiniMax\\.minimax");
 
-    // 7. 严禁伪造 MCP 预设，仅注册 Rules 与 Skills
-    const presets = getMcpTargetPresets(fakeHome, "darwin", {});
-    expect(presets.some((item) => item.id === "minimax-code")).toBe(false);
-    expect(presets.some((item) => item.platformId === "minimax-code")).toBe(
-      false,
+    // 7. 注册 minimax-code 全局 MCP 预设并遵循数据目录优先级（$MINIMAX_DATA_DIR > $MAVIS_DATA_DIR > Desktop 迁移目录 > ~/.minimax）
+    const movedPresets = getMcpTargetPresets(fakeHome, "darwin", {});
+    expect(movedPresets.find((item) => item.id === "minimax-code")).toMatchObject({
+      id: "minimax-code",
+      target: "minimax-code",
+      scope: "global",
+      label: "MiniMax Code",
+      platformId: "minimax-code",
+      path: path.join(movedGlobalParent, ".minimax", "mcp.json"),
+    });
+    const envPresets = getMcpTargetPresets(fakeHome, "darwin", {
+      MINIMAX_DATA_DIR: envDir,
+      MAVIS_DATA_DIR: mavisDir,
+    });
+    expect(envPresets.find((item) => item.id === "minimax-code")?.path).toBe(
+      path.join(envDir, "mcp.json"),
+    );
+    const mavisPresets = getMcpTargetPresets(fakeHome, "darwin", {
+      MAVIS_DATA_DIR: mavisDir,
+    });
+    expect(mavisPresets.find((item) => item.id === "minimax-code")?.path).toBe(
+      path.join(mavisDir, "mcp.json"),
+    );
+    const defaultHomeSandbox = createTempDir("minimax-default-home-");
+    const defaultPresets = getMcpTargetPresets(
+      defaultHomeSandbox,
+      "darwin",
+      {},
+    );
+    expect(defaultPresets.find((item) => item.id === "minimax-code")?.path).toBe(
+      path.join(defaultHomeSandbox, ".minimax", "mcp.json"),
     );
 
     expect(RULE_PLATFORM_ORDER).toContain("minimax-code");
@@ -350,7 +392,7 @@ describe("Wave 5 MiniMax Code independent built-in platform", () => {
     ).toBe(true);
   });
 
-  it("exposes aligned paths (no fake mcp path) across agent inventory and agent query", async () => {
+  it("exposes aligned paths (including <dataDir>/mcp.json and mcpRelativePath override) across agent inventory and agent query", async () => {
     const minimax = getPlatformById("minimax-code")!;
     const sandbox = createTempDir("minimax-inventory-");
     const envDir = path.join(sandbox, "custom-minimax");
@@ -378,10 +420,11 @@ describe("Wave 5 MiniMax Code independent built-in platform", () => {
     expect(inventory).toHaveLength(1);
     expect(inventory[0]?.paths.root).toBe(envDir);
     expect(inventory[0]?.paths.skills).toBe(path.join(envDir, "skills"));
+    expect(inventory[0]?.paths.mcp).toBe(path.join(envDir, "mcp.json"));
     expect(inventory[0]?.paths.rules).toBe(path.join(envDir, "AGENTS.md"));
-    expect(inventory[0]?.paths.mcp).toBeUndefined();
     expect(inventory[0]?.paths.configFiles).toEqual([
       path.join(envDir, "config.yaml"),
+      path.join(envDir, "mcp.json"),
       path.join(envDir, "AGENTS.md"),
     ]);
 
@@ -393,13 +436,14 @@ describe("Wave 5 MiniMax Code independent built-in platform", () => {
       osKey: "win32",
     });
     expect(directSummary[0]?.paths.root).toBe("%USERPROFILE%\\.minimax");
-    expect(directSummary[0]?.paths.mcp).toBeUndefined();
+    expect(directSummary[0]?.paths.mcp).toBe(
+      "%USERPROFILE%\\.minimax\\mcp.json",
+    );
     expect(directSummary[0]?.paths.rules).toBe(
       "%USERPROFILE%\\.minimax\\AGENTS.md",
     );
 
-    // 即使 override 中强制携带 mcpRelativePath，对 mcpSupported: false 平台也绝不输出伪造 mcp 路径
-    const summaryWithStaleOverride = buildManagedAgents({
+    const summaryWithCustomMcp = buildManagedAgents({
       platforms: [minimax],
       detectedPlatformIds: ["minimax-code"],
       pinnedPlatformIds: [],
@@ -408,9 +452,9 @@ describe("Wave 5 MiniMax Code independent built-in platform", () => {
       },
       osKey: "darwin",
     });
-    expect(summaryWithStaleOverride[0]?.paths.mcp).toBeUndefined();
+    expect(summaryWithCustomMcp[0]?.paths.mcp).toBe("~/.minimax/custom.json");
 
-    const inventoryWithStaleOverride = await buildCliManagedAgentInventory(
+    const inventoryWithCustomMcp = await buildCliManagedAgentInventory(
       [minimax],
       {
         ...baseSettings,
@@ -424,9 +468,11 @@ describe("Wave 5 MiniMax Code independent built-in platform", () => {
         pathExists: async (candidate) => candidate === envDir,
       },
     );
-    expect(inventoryWithStaleOverride[0]?.paths.mcp).toBeUndefined();
+    expect(inventoryWithCustomMcp[0]?.paths.mcp).toBe(
+      path.join(envDir, "custom.json"),
+    );
 
-    // Repository 层直接拦截对 mcpSupported: false 平台写入 mcpRelativePath
+    // Repository 层允许为 minimax-code 写入合法的 mcpRelativePath 覆盖
     const dataDir = path.join(sandbox, "repo-data");
     fs.mkdirSync(dataDir, { recursive: true });
     configureRuntimePaths({ userDataPath: dataDir });
@@ -434,13 +480,14 @@ describe("Wave 5 MiniMax Code independent built-in platform", () => {
     fs.mkdirSync(path.dirname(dbPath), { recursive: true });
     const database = initDatabase(dbPath);
     const settingsRepo = new AgentSettingsRepository(database);
-    expect(() =>
-      settingsRepo.setBuiltinOverride(
-        "minimax-code",
-        { mcpRelativePath: "custom.json" },
-        new Set(["minimax-code"]),
-      ),
-    ).toThrow(/MCP/i);
+    const updated = settingsRepo.setBuiltinOverride(
+      "minimax-code",
+      { mcpRelativePath: "custom.json" },
+      new Set(["minimax-code"]),
+    );
+    expect(updated.builtinAgentOverrides["minimax-code"]?.mcpRelativePath).toBe(
+      "custom.json",
+    );
   });
 
   it("rejects POSIX ~\\ backslash-tilde prefix and existing regular-file env candidates with fallback to MAVIS_DATA_DIR or default", () => {
@@ -532,5 +579,367 @@ describe("Wave 5 MiniMax Code independent built-in platform", () => {
           }),
       }),
     ).toBe("C:\\Users\\demo\\.minimax");
+  });
+
+  it("supports MiniMax Code mcp.json (stdio/http/sse, ms timeout), losslessly preserves Desktop enabled/configured/builtin and user entries across apply/sync/pause/resume/remove, and rejects ${NAME} refs and symlinks fail-closed", () => {
+    const sandbox = createTempDir("minimax-mcp-full-");
+    const dataDir = path.join(sandbox, "user-data");
+    const minimaxRoot = path.join(sandbox, "home", ".minimax");
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.mkdirSync(minimaxRoot, { recursive: true });
+
+    const mcpPath = path.join(minimaxRoot, "mcp.json");
+    const envSecret = "sk-minimax-env-secret-111";
+    const headerSecret = "Bearer sk-minimax-header-secret-222";
+    const argSecret = "sk-minimax-arg-secret-333";
+    const topSecret = "sk-minimax-top-secret-444";
+
+    const initialContent = `\uFEFF${JSON.stringify(
+      {
+        version: 1,
+        desktopMeta: { apiKey: topSecret, theme: "dark" },
+        mcpServers: {
+          mine: {
+            type: "stdio",
+            enabled: false,
+            configured: true,
+            builtin: false,
+            timeout: 30000,
+            command: "uvx",
+            args: ["mine"],
+          },
+        },
+      },
+      null,
+      2,
+    )}\n`;
+    fs.writeFileSync(mcpPath, initialContent, "utf8");
+
+    configureRuntimePaths({ userDataPath: dataDir });
+    const dbPath = getDatabasePath();
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    const database = initDatabase(dbPath);
+    const masterKeyStore = createInMemoryMasterKeyStore();
+    const service = new CoreMcpLibraryService({
+      database,
+      masterKeyStore,
+    });
+
+    const stdioServer = service.createServer({
+      name: "fs_local",
+      displayName: "FS Local",
+      transport: "stdio",
+      command: "npx",
+      args: ["-y", "mcp-fs", "--token", argSecret],
+      env: { MINIMAX_TOOL_KEY: envSecret },
+      toolTimeoutSec: 45,
+      enabled: true,
+    });
+    const httpServer = service.createServer({
+      name: "web_http",
+      displayName: "Web HTTP",
+      transport: "streamable-http",
+      url: "https://mcp.minimax.example/v1",
+      headers: { Authorization: headerSecret },
+      toolTimeoutSec: 15,
+      enabled: true,
+    });
+    const sseServer = service.createServer({
+      name: "events_sse",
+      displayName: "Events SSE",
+      transport: "sse",
+      url: "https://mcp.minimax.example/sse",
+      enabled: true,
+    });
+
+    // 1. 预览零明文泄露
+    const preview = service.preview("minimax-code", [
+      stdioServer.id,
+      httpServer.id,
+      sseServer.id,
+    ]);
+    expect(preview).not.toContain(envSecret);
+    expect(preview).not.toContain(headerSecret);
+    expect(preview).not.toContain(argSecret);
+    expect(JSON.parse(preview)).toMatchObject({
+      mcpServers: {
+        fs_local: {
+          type: "stdio",
+          command: "npx",
+          timeout: 45000,
+          env: { MINIMAX_TOOL_KEY: "[REDACTED]" },
+        },
+        web_http: {
+          type: "http",
+          timeout: 15000,
+          headers: { Authorization: "[REDACTED]" },
+        },
+        events_sse: {
+          type: "sse",
+          url: "https://mcp.minimax.example/sse",
+        },
+      },
+    });
+
+    // 2. 分发落盘：保留 BOM、顶层字段与用户自有条目
+    const applied = service.apply({
+      target: "minimax-code",
+      scope: "global",
+      path: mcpPath,
+      serverIds: [stdioServer.id, httpServer.id, sseServer.id],
+    });
+    expect(applied.appliedServerNames.sort()).toEqual([
+      "events_sse",
+      "fs_local",
+      "web_http",
+    ]);
+    expect(applied.content).not.toContain(envSecret);
+    expect(applied.content).not.toContain(headerSecret);
+    expect(applied.content).not.toContain(topSecret);
+
+    const rawOnDisk = fs.readFileSync(mcpPath, "utf8");
+    expect(rawOnDisk.startsWith("\uFEFF")).toBe(true);
+    const parsedOnDisk = JSON.parse(rawOnDisk.slice(1)) as {
+      version: number;
+      desktopMeta: { apiKey: string; theme: string };
+      mcpServers: Record<string, Record<string, unknown>>;
+    };
+    expect(parsedOnDisk.version).toBe(1);
+    expect(parsedOnDisk.desktopMeta).toEqual({
+      apiKey: topSecret,
+      theme: "dark",
+    });
+    expect(parsedOnDisk.mcpServers.mine).toEqual({
+      type: "stdio",
+      enabled: false,
+      configured: true,
+      builtin: false,
+      timeout: 30000,
+      command: "uvx",
+      args: ["mine"],
+    });
+    expect(parsedOnDisk.mcpServers.fs_local).toEqual({
+      type: "stdio",
+      command: "npx",
+      args: ["-y", "mcp-fs", "--token", argSecret],
+      env: { MINIMAX_TOOL_KEY: envSecret },
+      timeout: 45000,
+    });
+    expect(parsedOnDisk.mcpServers.web_http).toEqual({
+      type: "http",
+      url: "https://mcp.minimax.example/v1",
+      headers: { Authorization: headerSecret },
+      timeout: 15000,
+    });
+    expect(parsedOnDisk.mcpServers.events_sse).toEqual({
+      type: "sse",
+      url: "https://mcp.minimax.example/sse",
+    });
+
+    // 3. 模拟 MiniMax Code Desktop 改写所有条目并关闭 fs_local（写入 enabled/configured/builtin）
+    parsedOnDisk.mcpServers.fs_local = {
+      ...parsedOnDisk.mcpServers.fs_local,
+      enabled: false,
+      configured: true,
+      builtin: false,
+    };
+    parsedOnDisk.mcpServers.web_http = {
+      ...parsedOnDisk.mcpServers.web_http,
+      enabled: true,
+      configured: true,
+      builtin: false,
+    };
+    fs.writeFileSync(
+      mcpPath,
+      `\uFEFF${JSON.stringify(parsedOnDisk, null, 2)}\n`,
+      "utf8",
+    );
+
+    // 同步检查仍为 synced（不因桌面端自写开关误报冲突）
+    const checksAfterDesktopToggle = service.checkServerTargetSync(
+      stdioServer.id,
+    );
+    const fsCheck = checksAfterDesktopToggle.find(
+      (item) => item.serverName === "fs_local",
+    );
+    expect(fsCheck?.status).toBe("synced");
+
+    // 更新 fs_local 参数后再次同步，桌面端关闭的 enabled: false / configured / builtin 无损保留
+    service.updateServer(stdioServer.id, {
+      args: ["-y", "mcp-fs@2", "--token", argSecret],
+    });
+    const syncApply = service.syncServerToBoundTargets(stdioServer.id);
+    expect(syncApply.failed).toHaveLength(0);
+    const afterUpdate = JSON.parse(fs.readFileSync(mcpPath, "utf8").slice(1)) as {
+      mcpServers: Record<string, Record<string, unknown>>;
+    };
+    expect(afterUpdate.mcpServers.fs_local).toEqual({
+      enabled: false,
+      configured: true,
+      builtin: false,
+      type: "stdio",
+      command: "npx",
+      args: ["-y", "mcp-fs@2", "--token", argSecret],
+      env: { MINIMAX_TOOL_KEY: envSecret },
+      timeout: 45000,
+    });
+
+    // 4. 两轮全局暂停/恢复：暂停撤回时加密留存 enabled/configured/builtin，恢复后完整还原
+    for (let round = 0; round < 2; round += 1) {
+      const paused = service.setServerPaused(stdioServer.id, true);
+      expect(paused.affectedTargets[0]?.action).toBe("withdrawn");
+      const duringPause = JSON.parse(
+        fs.readFileSync(mcpPath, "utf8").slice(1),
+      ) as { mcpServers: Record<string, Record<string, unknown>> };
+      expect(duringPause.mcpServers.fs_local).toBeUndefined();
+      expect(duringPause.mcpServers.mine).toBeDefined();
+
+      const resumed = service.setServerPaused(stdioServer.id, false);
+      expect(resumed.affectedTargets[0]?.action).toBe("restored");
+      const afterResume = JSON.parse(
+        fs.readFileSync(mcpPath, "utf8").slice(1),
+      ) as { mcpServers: Record<string, Record<string, unknown>> };
+      expect(afterResume.mcpServers.fs_local).toMatchObject({
+        enabled: false,
+        configured: true,
+        builtin: false,
+        type: "stdio",
+        command: "npx",
+        timeout: 45000,
+      });
+    }
+
+    // 5. 导入器一致性：定向 target 与基于 `.minimax/mcp.json` 自动识别均正确还原 timeout(ms)->toolTimeoutSec 与 enabled
+    const importedByTarget = readMcpTargetServers(
+      mcpPath,
+      "minimax-code",
+      Date.now(),
+    );
+    expect(importedByTarget.find((s) => s.name === "mine")).toMatchObject({
+      name: "mine",
+      transport: "stdio",
+      command: "uvx",
+      args: ["mine"],
+      enabled: false,
+      toolTimeoutSec: 30,
+    });
+    expect(importedByTarget.find((s) => s.name === "web_http")).toMatchObject({
+      name: "web_http",
+      transport: "streamable-http",
+      toolTimeoutSec: 15,
+    });
+    const importedByAutoPath = readMcpImportServers(mcpPath, Date.now());
+    expect(importedByAutoPath.find((s) => s.name === "mine")?.toolTimeoutSec).toBe(
+      30,
+    );
+
+    // 6. 脱敏器零明文泄露（含 URL 凭据与顶层旁项密钥）
+    const redactedContent = redactMiniMaxMcpJsonContent(
+      fs.readFileSync(mcpPath, "utf8"),
+    );
+    expect(redactedContent.startsWith("\uFEFF")).toBe(true);
+    expect(redactedContent).not.toContain(envSecret);
+    expect(redactedContent).not.toContain(headerSecret);
+    expect(redactedContent).not.toContain(argSecret);
+    expect(redactedContent).not.toContain(topSecret);
+    const redactedWithUrlSecret = redactMiniMaxMcpJsonContent(
+      JSON.stringify({
+        mcpServers: {
+          remote: {
+            type: "http",
+            url: "https://mcp.minimax.example/v1?token=query-secret-555",
+          },
+        },
+      }),
+    );
+    expect(redactedWithUrlSecret).not.toContain("query-secret-555");
+
+    // 7. 移除托管项仅移除 PromptHub 托管条目，保留用户条目 mine
+    service.removeFromTarget({
+      target: "minimax-code",
+      scope: "global",
+      path: mcpPath,
+      serverIds: [stdioServer.id, httpServer.id, sseServer.id],
+    });
+    const afterRemove = JSON.parse(
+      fs.readFileSync(mcpPath, "utf8").slice(1),
+    ) as { mcpServers: Record<string, Record<string, unknown>> };
+    expect(Object.keys(afterRemove.mcpServers)).toEqual(["mine"]);
+    expect(afterRemove.mcpServers.mine).toEqual({
+      type: "stdio",
+      enabled: false,
+      configured: true,
+      builtin: false,
+      timeout: 30000,
+      command: "uvx",
+      args: ["mine"],
+    });
+
+    // 8. @minimax-ai/code 0.8.8 不展开 ${NAME}：含环境变量引用的服务 fail-closed 拒写且不泄露值
+    const headerRefServer = service.createServer({
+      name: "docs_header_ref",
+      displayName: "Docs Header Ref",
+      transport: "streamable-http",
+      url: "https://docs.example.com/mcp",
+      headers: { Authorization: "Bearer ${DOCS_TOKEN}" },
+      enabled: true,
+    });
+    const envRefServer = service.createServer({
+      name: "tool_env_ref",
+      displayName: "Tool Env Ref",
+      transport: "stdio",
+      command: "npx",
+      args: ["tool"],
+      envRefs: { API_TOKEN: "${MY_API_TOKEN}" },
+      enabled: true,
+    });
+    const argRefServer = service.createServer({
+      name: "arg_home_ref",
+      displayName: "Arg Home Ref",
+      transport: "stdio",
+      command: "npx",
+      args: ["${HOME}/workspace"],
+      enabled: true,
+    });
+    for (const refServer of [headerRefServer, envRefServer, argRefServer]) {
+      expect(() =>
+        service.apply({
+          target: "minimax-code",
+          scope: "global",
+          path: mcpPath,
+          serverIds: [refServer.id],
+        }),
+      ).toThrow(/环境变量引用/);
+      expect(fs.readFileSync(mcpPath, "utf8")).not.toContain(refServer.name);
+    }
+
+    // 9. 损坏 JSON 拒绝覆写保护原文件；软链路径 fail-closed 拒写
+    const corruptPath = path.join(minimaxRoot, "corrupt-mcp.json");
+    fs.writeFileSync(corruptPath, "{broken json", "utf8");
+    expect(() =>
+      service.apply({
+        target: "minimax-code",
+        scope: "global",
+        path: corruptPath,
+        serverIds: [sseServer.id],
+      }),
+    ).toThrow(/JSON 语法损坏/);
+    expect(fs.readFileSync(corruptPath, "utf8")).toBe("{broken json");
+
+    if (process.platform !== "win32") {
+      const outsideMcp = path.join(sandbox, "outside-mcp.json");
+      fs.writeFileSync(outsideMcp, '{"mcpServers":{}}\n', "utf8");
+      const symlinkMcp = path.join(minimaxRoot, "linked-mcp.json");
+      fs.symlinkSync(outsideMcp, symlinkMcp);
+      expect(() =>
+        service.apply({
+          target: "minimax-code",
+          scope: "global",
+          path: symlinkMcp,
+          serverIds: [sseServer.id],
+        }),
+      ).toThrow(/符号链接/);
+      expect(fs.readFileSync(outsideMcp, "utf8")).toBe('{"mcpServers":{}}\n');
+    }
   });
 });

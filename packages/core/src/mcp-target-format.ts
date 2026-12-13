@@ -35,6 +35,16 @@ import {
   toCrushMcpEntryObject,
 } from "./mcp-crush-json";
 import {
+  buildMiniMaxMcpPreview,
+  isMiniMaxCodeMcpTarget,
+  listMcpServerNamesInMiniMaxJson,
+  mergeMiniMaxMcpJson,
+  readMiniMaxMcpEntryObject,
+  redactMiniMaxMcpJsonContent,
+  removeMiniMaxMcpJsonServers,
+  toMiniMaxMcpEntryObject,
+} from "./mcp-minimax-json";
+import {
   buildPiDesktopMcpPreview,
   isPiDesktopMcpTarget,
   toPiDesktopMcpEntryObject,
@@ -225,6 +235,9 @@ export function listTargetMcpServerNames(
   if (isCrushMcpTarget(target)) {
     return listMcpServerNamesInCrushJson(existingContent);
   }
+  if (isMiniMaxCodeMcpTarget(target)) {
+    return listMcpServerNamesInMiniMaxJson(existingContent);
+  }
   if (isDevecoMcpTarget(target)) {
     return listMcpServerNamesInDevecoJson(existingContent);
   }
@@ -279,6 +292,9 @@ export function getTargetMcpEntryObject(
   if (isCrushMcpTarget(target)) {
     return toCrushMcpEntryObject(server, false);
   }
+  if (isMiniMaxCodeMcpTarget(target)) {
+    return toMiniMaxMcpEntryObject(server, false);
+  }
   if (isDevecoMcpTarget(target)) {
     return toDevecoMcpEntryObject(server, false);
   }
@@ -329,6 +345,9 @@ export function readYamlTargetMcpEntryObject(
   if (isCrushMcpTarget(target)) {
     return readCrushMcpEntryObject(content, serverName);
   }
+  if (isMiniMaxCodeMcpTarget(target)) {
+    return readMiniMaxMcpEntryObject(content, serverName);
+  }
   if (isDevecoMcpTarget(target)) {
     return readDevecoMcpEntryObject(content, serverName);
   }
@@ -373,6 +392,9 @@ export function buildTargetMcpPreview(
   }
   if (isCrushMcpTarget(target)) {
     return buildCrushMcpPreview(servers);
+  }
+  if (isMiniMaxCodeMcpTarget(target)) {
+    return buildMiniMaxMcpPreview(servers);
   }
   if (isDevecoMcpTarget(target)) {
     return buildDevecoMcpPreview(servers);
@@ -442,6 +464,13 @@ export function mergeTargetMcpContent(
   }
   if (isCrushMcpTarget(target)) {
     return mergeCrushMcpJson(
+      existingContent,
+      servers,
+      restoredExtraFieldsByServerName,
+    );
+  }
+  if (isMiniMaxCodeMcpTarget(target)) {
+    return mergeMiniMaxMcpJson(
       existingContent,
       servers,
       restoredExtraFieldsByServerName,
@@ -523,6 +552,9 @@ export function removeTargetMcpServers(
   if (isCrushMcpTarget(target)) {
     return removeCrushMcpJsonServers(existingContent, serverNames);
   }
+  if (isMiniMaxCodeMcpTarget(target)) {
+    return removeMiniMaxMcpJsonServers(existingContent, serverNames);
+  }
   if (isDevecoMcpTarget(target)) {
     return removeDevecoMcpJsonServers(existingContent, serverNames);
   }
@@ -582,6 +614,9 @@ export function redactTargetMcpContent(
   }
   if (isCrushMcpTarget(target)) {
     return redactCrushMcpJsonContent(content);
+  }
+  if (isMiniMaxCodeMcpTarget(target)) {
+    return redactMiniMaxMcpJsonContent(content);
   }
   if (isDevecoMcpTarget(target)) {
     return redactDevecoMcpJsonContent(content);

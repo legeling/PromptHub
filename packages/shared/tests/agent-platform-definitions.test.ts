@@ -646,7 +646,7 @@ test("registers crush (Charmbracelet Crush) as an independent built-in agent wit
   assert.equal(inventory.maintenanceCli.status, "partial");
 });
 
-test("registers minimax-code (MiniMax Code) as an independent built-in agent with Skills + AGENTS.md Rules and honest mcpSupported: false", () => {
+test("registers minimax-code (MiniMax Code) as an independent built-in agent with Skills + mcp.json MCP + AGENTS.md Rules", () => {
   const minimax = getPlatformById("minimax-code");
   assert.ok(minimax);
 
@@ -658,17 +658,20 @@ test("registers minimax-code (MiniMax Code) as an independent built-in agent wit
   assert.equal(minimax.legacyRootEnvironmentVariable, "MAVIS_DATA_DIR");
   assert.equal(minimax.skillsRelativePath, "skills");
   assert.equal(minimax.skillsSupported, true);
-  assert.equal(minimax.mcpSupported, false);
-  assert.equal(minimax.mcpRelativePath, undefined);
+  assert.equal(minimax.mcpSupported, true);
+  assert.equal(minimax.mcpRelativePath, "mcp.json");
   assert.equal(minimax.globalRuleFile, "AGENTS.md");
   assert.equal(minimax.projectRuleFile, "AGENTS.md");
-  assert.deepEqual(minimax.configFiles, ["config.yaml", "AGENTS.md"]);
+  assert.deepEqual(minimax.configFiles, [
+    "config.yaml",
+    "mcp.json",
+    "AGENTS.md",
+  ]);
   assert.deepEqual(minimax.cli?.executableCandidates, ["mcode"]);
 
   const inventory = getAgentPlatformCapabilityInventory(minimax);
   assert.equal(inventory.skills.status, "partial");
-  assert.equal(inventory.mcp.status, "unsupported");
-  assert.equal(inventory.mcp.evidence, "no-user-wide-mcp-config-file");
+  assert.equal(inventory.mcp.status, "partial");
   assert.equal(inventory.rules.status, "partial");
   assert.equal(inventory.providerModel.status, "unsupported");
   assert.equal(inventory.sessions.status, "planned");

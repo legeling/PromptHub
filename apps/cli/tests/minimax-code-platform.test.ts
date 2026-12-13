@@ -20,17 +20,39 @@ afterEach(() => {
   }
 });
 
-it("handles minimax-code (MiniMax Code) end-to-end across CLI agent, AGENTS.md Rules, and Skills without fabricating MCP presets", async () => {
+it("handles minimax-code (MiniMax Code) end-to-end across CLI agent, mcp.json MCP, AGENTS.md Rules, and Skills", async () => {
   const root = makeTempRoot(roots);
   await withTempHome(root, async (home) => {
     const prefix = withDataDir(root);
     const minimaxRoot = path.join(home, ".minimax");
     fs.mkdirSync(minimaxRoot, { recursive: true });
     const rulePath = path.join(minimaxRoot, "AGENTS.md");
+    const mcpPath = path.join(minimaxRoot, "mcp.json");
     fs.writeFileSync(rulePath, "# Initial MiniMax CLI Rules\n", "utf8");
     fs.writeFileSync(
       path.join(minimaxRoot, "config.yaml"),
       "defaultModel: minimax/MiniMax-M1\n",
+      "utf8",
+    );
+    fs.writeFileSync(
+      mcpPath,
+      `${JSON.stringify(
+        {
+          mcpServers: {
+            user_disabled: {
+              type: "stdio",
+              command: "uvx",
+              args: ["user-tool"],
+              enabled: false,
+              configured: true,
+              builtin: false,
+              timeout: 30000,
+            },
+          },
+        },
+        null,
+        2,
+      )}\n`,
       "utf8",
     );
 
@@ -57,14 +79,15 @@ it("handles minimax-code (MiniMax Code) end-to-end across CLI agent, AGENTS.md R
     expect(agentGet.json.id).toBe("minimax-code");
     expect(agentGet.json.paths.root).toBe(minimaxRoot);
     expect(agentGet.json.paths.skills).toBe(path.join(minimaxRoot, "skills"));
+    expect(agentGet.json.paths.mcp).toBe(mcpPath);
     expect(agentGet.json.paths.rules).toBe(rulePath);
-    expect(agentGet.json.paths.mcp).toBeUndefined();
     expect(agentGet.json.paths.configFiles).toEqual([
       path.join(minimaxRoot, "config.yaml"),
+      mcpPath,
       rulePath,
     ]);
 
-    // 确认 CLI mcp apply --preset minimax-code 拒绝未知预设，绝不伪造 MCP 目标
+    // CLI mcp create / apply / remove --preset minimax-code 闭环 + 保留桌面端用户条目
     expect(
       (
         await execCli([
@@ -75,10 +98,12 @@ it("handles minimax-code (MiniMax Code) end-to-end across CLI agent, AGENTS.md R
           "sample-mcp",
           "--command",
           "node",
+          "--args",
+          "server.js",
         ])
       ).exitCode,
     ).toBe(0);
-    const rejectedApply = await execCli([
+    const applyRes = await execCli([
       ...prefix,
       "mcp",
       "apply",
@@ -87,7 +112,135 @@ it("handles minimax-code (MiniMax Code) end-to-end across CLI agent, AGENTS.md R
       "--servers",
       "sample-mcp",
     ]);
-    expect(rejectedApply.exitCode).not.toBe(0);
+    expect(applyRes.exitCode, applyRes.joinedStderr).toBe(0);
+
+    const afterApply = JSON.parse(fs.readFileSync(mcpPath, "utf8")) as {
+      mcpServers: Record<string, Record<string, unknown>>;
+    };
+    expect(afterApply.mcpServers["sample-mcp"]).toEqual({
+      type: "stdio",
+      command: "node",
+      args: ["server.js"],
+    });
+    expect(afterApply.mcpServers.user_disabled).toEqual({
+      type: "stdio",
+      command: "uvx",
+      args: ["user-tool"],
+      enabled: false,
+      configured: true,
+      builtin: false,
+      timeout: 30000,
+    });
+
+    // 模拟桌面端改写托管条目开关（enabled: false, configured: true, builtin: false），再更新仍无损保留
+    afterApply.mcpServers["sample-mcp"] = {
+      ...afterApply.mcpServers["sample-mcp"],
+      enabled: false,
+      configured: true,
+      builtin: false,
+    };
+    fs.writeFileSync(mcpPath, `${JSON.stringify(afterApply, null, 2)}\n`, "utf8");
+    expect(
+      (
+        await execCli([
+          ...prefix,
+          "mcp",
+          "update",
+          "sample-mcp",
+          "--args",
+          "server-v2.js",
+        ])
+      ).exitCode,
+    ).toBe(0);
+    const reapplyRes = await execCli([
+      ...prefix,
+      "mcp",
+      "apply",
+      "--preset",
+      "minimax-code",
+      "--servers",
+      "sample-mcp",
+    ]);
+    expect(reapplyRes.exitCode, reapplyRes.joinedStderr).toBe(0);
+    const afterReapply = JSON.parse(fs.readFileSync(mcpPath, "utf8")) as {
+      mcpServers: Record<string, Record<string, unknown>>;
+    };
+    expect(afterReapply.mcpServers["sample-mcp"]).toEqual({
+      type: "stdio",
+      command: "node",
+      args: ["server-v2.js"],
+      enabled: false,
+      configured: true,
+      builtin: false,
+    });
+
+    // 含 ${NAME} 环境变量引用的服务在 CLI apply --preset minimax-code 下 fail-closed 拒写
+    expect(
+      (
+        await execCli([
+          ...prefix,
+          "mcp",
+          "create",
+          "--name",
+          "envref-mcp",
+          "--transport",
+          "streamable-http",
+          "--url",
+          "https://mcp.example.com/v1",
+          "--headers",
+          JSON.stringify({ Authorization: "Bearer ${MINIMAX_DOCS_TOKEN}" }),
+        ])
+      ).exitCode,
+    ).toBe(0);
+    const rejectedEnvRef = await execCli([
+      ...prefix,
+      "mcp",
+      "apply",
+      "--preset",
+      "minimax-code",
+      "--servers",
+      "envref-mcp",
+    ]);
+    expect(rejectedEnvRef.exitCode).not.toBe(0);
+    expect(fs.readFileSync(mcpPath, "utf8")).not.toContain("envref-mcp");
+
+    // CLI mcp import 识别 MiniMax Code mcp.json（含用户条目与 timeout 毫秒换算）
+    const importRes = await execCli([...prefix, "mcp", "import", mcpPath]);
+    expect(importRes.exitCode, importRes.joinedStderr).toBe(0);
+    expect(
+      (importRes.json.imported as Array<{ name: string; enabled: boolean; toolTimeoutSec?: number }>).find(
+        (item) => item.name === "user_disabled",
+      ),
+    ).toMatchObject({
+      name: "user_disabled",
+      enabled: false,
+      toolTimeoutSec: 30,
+    });
+
+    // CLI mcp remove --preset minimax-code 仅移除托管条目，保留用户条目
+    const removeRes = await execCli([
+      ...prefix,
+      "mcp",
+      "remove",
+      "--preset",
+      "minimax-code",
+      "--servers",
+      "sample-mcp",
+    ]);
+    expect(removeRes.exitCode, removeRes.joinedStderr).toBe(0);
+    const afterRemove = JSON.parse(fs.readFileSync(mcpPath, "utf8")) as {
+      mcpServers: Record<string, Record<string, unknown>>;
+    };
+    expect(afterRemove.mcpServers["sample-mcp"]).toBeUndefined();
+    expect(afterRemove.mcpServers.user_disabled).toEqual({
+      type: "stdio",
+      command: "uvx",
+      args: ["user-tool"],
+      enabled: false,
+      configured: true,
+      builtin: false,
+      timeout: 30000,
+    });
 
     const rulesSave = await execCli([
       ...prefix,
@@ -218,27 +371,26 @@ it("honors absolute $MINIMAX_DATA_DIR and ignores relative $MINIMAX_DATA_DIR in 
       fs.readFileSync(path.join(validMavisDir, "AGENTS.md"), "utf8"),
     ).toBe("# Saved via MAVIS fallback\n");
 
-    // 3. 对 mcpSupported: false 的 minimax-code 拒绝 --mcp-path 配置且不污染 agent get
-    const rejectMcpConfigure = await execCli([
+    // 3. 支持为 minimax-code 配置 --mcp-path 并在 agent get 中反映新路径
+    const configureMcpRes = await execCli([
       ...prefix,
       "agent",
       "configure",
       "minimax-code",
       "--mcp-path",
-      "custom.json",
+      "custom-mcp.json",
     ]);
-    expect(rejectMcpConfigure.exitCode).toBe(2);
-    expect(rejectMcpConfigure.joinedStderr).toContain(
-      "UNSUPPORTED_AGENT_OPTION",
-    );
+    expect(configureMcpRes.exitCode, configureMcpRes.joinedStderr).toBe(0);
 
-    const afterRejectGet = await execCli([
+    const afterConfigureGet = await execCli([
       ...prefix,
       "agent",
       "get",
       "minimax-code",
     ]);
-    expect(afterRejectGet.exitCode, afterRejectGet.joinedStderr).toBe(0);
-    expect(afterRejectGet.json.paths.mcp).toBeUndefined();
+    expect(afterConfigureGet.exitCode, afterConfigureGet.joinedStderr).toBe(0);
+    expect(afterConfigureGet.json.paths.mcp).toBe(
+      path.join(validMavisDir, "custom-mcp.json"),
+    );
   });
 });

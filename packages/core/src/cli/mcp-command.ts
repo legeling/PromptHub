@@ -170,6 +170,7 @@ export async function handleMcpCommand(
       matchedPreset &&
       (matchedPreset.target === "alma" ||
         matchedPreset.target === "crush" ||
+        matchedPreset.target === "minimax-code" ||
         matchedPreset.target === "deveco" ||
         matchedPreset.target === "pi-desktop")
     ) {

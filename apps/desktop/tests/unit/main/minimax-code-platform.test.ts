@@ -137,6 +137,17 @@ describe("Wave 5 Desktop minimax-code anti-false-positive detection", () => {
       });
       expect(linkedMdState["minimax-code"]?.installState).toBe("not-installed");
       await fs.rm(linkedMd);
+
+      const outsideMcp = path.join(sandbox, "outside-mcp.json");
+      await fs.writeFile(outsideMcp, '{"mcpServers":{}}\n', "utf8");
+      const linkedMcp = path.join(minimaxRoot, "mcp.json");
+      await fs.symlink(outsideMcp, linkedMcp);
+      const linkedMcpState = await detectInstalledPlatformStates({
+        targetPlatform: "linux",
+        resolveExecutable: async () => null,
+      });
+      expect(linkedMcpState["minimax-code"]?.installState).toBe("not-installed");
+      await fs.rm(linkedMcp);
     }
 
     // 4. 非软链 config.yaml -> installed
@@ -148,6 +159,16 @@ describe("Wave 5 Desktop minimax-code anti-false-positive detection", () => {
     });
     expect(withConfigState["minimax-code"]?.installState).toBe("installed");
     await fs.rm(configPath);
+
+    // 4b. 非软链 mcp.json -> installed
+    const mcpPath = path.join(minimaxRoot, "mcp.json");
+    await fs.writeFile(mcpPath, '{"mcpServers":{}}\n', "utf8");
+    const withMcpState = await detectInstalledPlatformStates({
+      targetPlatform: "linux",
+      resolveExecutable: async () => null,
+    });
+    expect(withMcpState["minimax-code"]?.installState).toBe("installed");
+    await fs.rm(mcpPath);
 
     // 5. 非软链 AGENTS.md -> installed
     const rulePath = path.join(minimaxRoot, "AGENTS.md");

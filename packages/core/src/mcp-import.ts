@@ -32,6 +32,10 @@ import {
   readAllCrushMcpEntries,
 } from "./mcp-crush-json";
 import {
+  isMiniMaxCodeMcpTarget,
+  readAllMiniMaxMcpEntries,
+} from "./mcp-minimax-json";
+import {
   isDevecoMcpTarget,
   readAllDevecoMcpEntries,
 } from "./mcp-deveco-json";
@@ -67,7 +71,9 @@ function resolveImportedTransport(
   }
   if (
     target &&
-    (isAlmaMcpTarget(target) || isCrushMcpTarget(target)) &&
+    (isAlmaMcpTarget(target) ||
+      isCrushMcpTarget(target) ||
+      isMiniMaxCodeMcpTarget(target)) &&
     typeof url === "string" &&
     url.trim().length > 0
   ) {
@@ -128,6 +134,22 @@ function isAlmaMcpConfigFilePath(filePath: string): boolean {
 function isCrushMcpConfigFilePath(filePath: string): boolean {
   const resolved = path.resolve(filePath);
   return path.basename(resolved).toLowerCase() === "crush.json";
+}
+
+/**
+ * 判断外部导入文件路径是否指向 MiniMax Code `mcp.json`（如 `~/.minimax/mcp.json` 或迁移目录 `<parent>/.minimax/mcp.json`），
+ * 确保通用 CLI/文件导入与定向 MiniMax Code 适配器保持一致的 `timeout` 毫秒换算与远程传输识别语义。
+ *
+ * @param filePath - 待导入配置文件路径
+ * @returns 路径指向 `.minimax/mcp.json` 时返回 `true`
+ * @throws {never} 本函数不主动抛出异常
+ */
+function isMiniMaxMcpConfigFilePath(filePath: string): boolean {
+  const resolved = path.resolve(filePath);
+  if (path.basename(resolved).toLowerCase() !== "mcp.json") {
+    return false;
+  }
+  return path.basename(path.dirname(resolved)).toLowerCase() === ".minimax";
 }
 
 function importServerEntry(
@@ -216,7 +238,10 @@ function importServerEntry(
   let effectiveCommand: string | undefined = command;
   let effectiveArgs: string[] | undefined = args;
   if (
-    ((target && (isAlmaMcpTarget(target) || isCrushMcpTarget(target))) ||
+    ((target &&
+      (isAlmaMcpTarget(target) ||
+        isCrushMcpTarget(target) ||
+        isMiniMaxCodeMcpTarget(target))) ||
       record.type === "remote") &&
     typeof url === "string" &&
     url.trim().length > 0
@@ -743,6 +768,17 @@ export function readMcpImportServers(
       .map(([name, entry]) => importServerEntry(name, entry, now, "crush"))
       .filter((server): server is McpServerConfig => Boolean(server));
   }
+  if (
+    (target && isMiniMaxCodeMcpTarget(target)) ||
+    (!target && ext === ".json" && isMiniMaxMcpConfigFilePath(filePath))
+  ) {
+    const miniMaxEntries = readAllMiniMaxMcpEntries(content);
+    return Object.entries(miniMaxEntries)
+      .map(([name, entry]) =>
+        importServerEntry(name, entry, now, "minimax-code"),
+      )
+      .filter((server): server is McpServerConfig => Boolean(server));
+  }
   if (target && isDevecoMcpTarget(target)) {
     const devecoEntries = readAllDevecoMcpEntries(content);
     return Object.entries(devecoEntries)
@@ -815,6 +851,7 @@ export function readMcpTargetServers(
     isDroidMcpTarget(target) ||
     isAlmaMcpTarget(target) ||
     isCrushMcpTarget(target) ||
+    isMiniMaxCodeMcpTarget(target) ||
     isDevecoMcpTarget(target) ||
     isTraeMcpTarget(target) ||
     isZedMcpTarget(target)
@@ -834,6 +871,8 @@ export function readMcpTargetServers(
       entries = readAllAlmaMcpEntries(content);
     } else if (isCrushMcpTarget(target)) {
       entries = readAllCrushMcpEntries(content);
+    } else if (isMiniMaxCodeMcpTarget(target)) {
+      entries = readAllMiniMaxMcpEntries(content);
     } else if (isDevecoMcpTarget(target)) {
       entries = readAllDevecoMcpEntries(content);
     } else if (isZedMcpTarget(target)) {

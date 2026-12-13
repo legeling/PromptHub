@@ -37,6 +37,7 @@ export * from "./mcp-devin-json";
 export * from "./mcp-droid-json";
 export * from "./mcp-alma-json";
 export * from "./mcp-crush-json";
+export * from "./mcp-minimax-json";
 export * from "./mcp-deveco-json";
 export * from "./mcp-pi-desktop-dir";
 export * from "./mcp-address-resolver";

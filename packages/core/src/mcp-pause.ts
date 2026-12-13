@@ -39,6 +39,10 @@ import {
   readCrushMcpEntryExtraFields,
 } from "./mcp-crush-json";
 import {
+  isMiniMaxCodeMcpTarget,
+  readMiniMaxMcpEntryExtraFields,
+} from "./mcp-minimax-json";
+import {
   isDevecoMcpTarget,
   readDevecoMcpEntryExtraFields,
 } from "./mcp-deveco-json";
@@ -70,6 +74,7 @@ function supportsEncryptedPausedTargetExtras(target: McpTargetKind): boolean {
     isDroidMcpTarget(target) ||
     isAlmaMcpTarget(target) ||
     isCrushMcpTarget(target) ||
+    isMiniMaxCodeMcpTarget(target) ||
     isDevecoMcpTarget(target) ||
     isPiDesktopMcpTarget(target)
   );
@@ -180,6 +185,11 @@ export function withdrawPausedServerFromTarget(
       );
     } else if (isCrushMcpTarget(binding.target)) {
       pausedExtraFields = readCrushMcpEntryExtraFields(
+        existingContent,
+        serverName,
+      );
+    } else if (isMiniMaxCodeMcpTarget(binding.target)) {
+      pausedExtraFields = readMiniMaxMcpEntryExtraFields(
         existingContent,
         serverName,
       );

@@ -16,7 +16,7 @@ import {
 /** MiniMax Code 内置平台唯一标识。 */
 export const MINIMAX_CODE_PLATFORM_ID = "minimax-code";
 
-const MINIMAX_CONFIG_FILES = ["config.yaml", "AGENTS.md"] as const;
+const MINIMAX_CONFIG_FILES = ["config.yaml", "mcp.json", "AGENTS.md"] as const;
 const MINIMAX_MAC_BUNDLE_IDS: ReadonlySet<string> = new Set([
   "com.minimax.agent.cn",
   "com.minimax.agent",
@@ -264,7 +264,7 @@ async function isSubstantiveCliExecutable(
  * 防止空目录、空 `skills/`、`logs`/`cache`/`.DS_Store`、软链与不可执行 `0644` 文件误报：
  * 1. macOS 核验非软链 `MiniMax Code.app`（`Contents/Info.plist` 非软链且 Bundle ID 属于
  *    `com.minimax.agent.cn` 或 `com.minimax.agent`），Windows 核验非软链非空 `MiniMax Code.exe`；
- * 2. 任一系统若解析后的数据目录及祖先无符号链接，且存在非软链常规 `config.yaml` / `AGENTS.md`
+ * 2. 任一系统若解析后的数据目录及祖先无符号链接，且存在非软链常规 `config.yaml` / `mcp.json` / `AGENTS.md`
  *    或含实质 `SKILL.md` 的非软链 `skills/`，判 `installed`；
  * 3. 仅当以上均不满足但 PATH 解析到真实非软链、非空、具可执行权限的 `mcode` CLI 时判 `cli-only`；
  *    其余返回 `not-installed`。
