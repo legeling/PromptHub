@@ -259,6 +259,16 @@ export function useCommunityShareModalController({
       if (sessionRef.current !== currentSession) {
         return;
       }
+      setPreview({
+        ...effectivePreview,
+        title: trimmedTitle,
+        description: form.description.trim(),
+        author: trimmedAuthor,
+        license: form.license,
+        visibility: form.visibility,
+        contentDigest: syncedRecord.contentDigest,
+        existingShare: syncedRecord,
+      });
       setManagedRecord(syncedRecord);
 
       let copied = false;
@@ -399,6 +409,18 @@ export function useCommunityShareModalController({
       upsertRecord(syncedRecord);
       if (sessionRef.current !== currentSession) {
         return;
+      }
+      if (effectivePreview) {
+        setPreview({
+          ...effectivePreview,
+          title: form.title.trim() || syncedRecord.title,
+          description: form.description.trim(),
+          author: form.author.trim(),
+          license: form.license,
+          visibility: form.visibility,
+          contentDigest: syncedRecord.contentDigest,
+          existingShare: syncedRecord,
+        });
       }
       setManagedRecord(syncedRecord);
       showToast(

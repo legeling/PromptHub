@@ -387,6 +387,10 @@ async function readResponseBytesStrict(response) {
     }
   }
 
+  if (byteLength <= 0) {
+    throw new Error("Empty HTTP 200 response body");
+  }
+
   return byteLength;
 }
 
@@ -437,6 +441,9 @@ async function fetchTargetPayload(url, readMode, fetchFn, timeoutMs, maxAttempts
 
       if (readMode === "text") {
         const text = await response.text();
+        if (text.length === 0) {
+          throw new Error("Empty HTTP 200 response body");
+        }
         return { status, contentType, text };
       }
 

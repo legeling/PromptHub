@@ -711,4 +711,105 @@ describe("CommunityShareModal", () => {
       );
     });
   });
+
+  it("clears stale blocked preview state on managed pane after rescanning risky title, fixing to relative path, and publishing directly", async () => {
+    const initialCleanPrompt = createPromptPreview({
+      title: "Prompt Clean Title",
+      description: "Clean summary",
+      contentDigest: "1".repeat(64),
+    });
+    const blockedAfterRiskyRescan = createPromptPreview({
+      title: "Draft from /Users/alice/private/prompt.md",
+      description: "Clean summary",
+      blocked: true,
+      blockingReasons: [
+        "检测到疑似本机隐私路径（如用户主目录绝对路径），禁止上传分享",
+      ],
+      issues: [
+        {
+          code: "LOCAL_ABSOLUTE_PATH",
+          severity: "error",
+          field: "title",
+          message:
+            "检测到疑似本机隐私路径（如用户主目录绝对路径），禁止上传分享",
+          suggestion: "请移除或将本机绝对路径替换为相对路径或占位变量后再重新检查",
+        },
+      ],
+      contentDigest: "2".repeat(64),
+    });
+
+    const prepareShare = vi
+      .fn()
+      .mockResolvedValueOnce(initialCleanPrompt)
+      .mockResolvedValueOnce(blockedAfterRiskyRescan);
+    const publishedRecord = createShareRecord({
+      shareId: "shr_prompt_clean_v1",
+      kind: "prompt",
+      assetId: "prompt-review",
+      title: "docs/guide",
+      version: 1,
+      contentDigest: "3".repeat(64),
+      sourceDigest: "1".repeat(64),
+    });
+    const publishShare = vi.fn().mockResolvedValue({
+      record: publishedRecord,
+      shareUrl: publishedRecord.shareUrl,
+      deepLinkUrl: publishedRecord.deepLinkUrl,
+      version: 1,
+      redactions: [],
+    });
+
+    installCommunityShareApi({ prepareShare, publishShare });
+
+    await renderWithI18n(
+      <ToastProvider>
+        <CommunityShareModal
+          isOpen
+          kind="prompt"
+          assetId="prompt-review"
+          assetTitle="Prompt Clean Title"
+          onClose={vi.fn()}
+        />
+      </ToastProvider>,
+      { language: "en" },
+    );
+
+    const titleInput = await screen.findByLabelText(/^Title$/i);
+    const publishButton = screen.getByTestId("community-share-publish-button");
+
+    // 1. Enter risky local path and trigger rescan so main-process preview becomes blocked
+    fireEvent.change(titleInput, {
+      target: { value: "Draft from /Users/alice/private/prompt.md" },
+    });
+    expect(screen.getByTestId("community-share-blocked-issues")).toBeVisible();
+
+    const rescanButtons = screen.getAllByRole("button", { name: /Scan again/i });
+    fireEvent.click(rescanButtons[0]);
+    await waitFor(() => {
+      expect(prepareShare).toHaveBeenCalledTimes(2);
+    });
+    expect(screen.getByTestId("community-share-blocked-issues")).toBeVisible();
+    expect(publishButton).toBeDisabled();
+
+    // 2. Fix to safe relative path and publish directly without rescanning again
+    fireEvent.change(titleInput, { target: { value: "docs/guide" } });
+    expect(
+      screen.queryByTestId("community-share-blocked-issues"),
+    ).not.toBeInTheDocument();
+    expect(publishButton).not.toBeDisabled();
+
+    fireEvent.click(publishButton);
+    expect(
+      await screen.findByTestId("community-share-managed-pane"),
+    ).toBeVisible();
+
+    // 3. Managed pane must NOT show stale blocked warning from the earlier risky rescan
+    expect(
+      screen.queryByTestId("community-share-blocked-issues"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/检测到疑似本机隐私路径/u),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText(/Safety check passed/i)).toBeInTheDocument();
+  });
 });

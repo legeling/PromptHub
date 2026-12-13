@@ -483,3 +483,127 @@ test("retries and fails when cover image body stalls mid-stream after HTTP 200",
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("retries and fails on HTTP 200 zero-byte responses for both cover images and http200 pages, and recovers when retry succeeds", async () => {
+  const root = createTempRepo(buildMinimalCompliantRepoFiles());
+  let emptyCoverAttempts = 0;
+  let emptyPageAttempts = 0;
+  let flakyPageAttempts = 0;
+
+  const server = http.createServer((req, res) => {
+    if (req.url === "/empty-cover.png") {
+      emptyCoverAttempts += 1;
+      res.writeHead(200, {
+        "Content-Type": "image/png",
+        "Content-Length": "0",
+      });
+      res.end();
+      return;
+    }
+    if (req.url === "/empty-page") {
+      emptyPageAttempts += 1;
+      res.writeHead(200, {
+        "Content-Type": "text/html",
+        "Content-Length": "0",
+      });
+      res.end();
+      return;
+    }
+    if (req.url === "/flaky-page") {
+      flakyPageAttempts += 1;
+      if (flakyPageAttempts === 1) {
+        res.writeHead(200, {
+          "Content-Type": "text/html",
+          "Content-Length": "0",
+        });
+        res.end();
+        return;
+      }
+      const body = "<html><body>recovered</body></html>";
+      res.writeHead(200, {
+        "Content-Type": "text/html",
+        "Content-Length": String(Buffer.byteLength(body)),
+      });
+      res.end(body);
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+
+  try {
+    const sampleIndex = {
+      schemaVersion: 1,
+      items: [
+        {
+          id: "empty-cover-item",
+          coverUrl: "prompts/empty-cover-item/media/cover.png",
+        },
+      ],
+    };
+
+    const report = await runPublicLinkGuard(root, {
+      live: true,
+      timeoutMs: 1000,
+      maxAttempts: 2,
+      fetchFn: async (url, init) => {
+        if (url.endsWith("/cover.png")) {
+          return fetch(`${baseUrl}/empty-cover.png`, init);
+        }
+        if (url.includes("docs.anthropic.com")) {
+          return fetch(`${baseUrl}/empty-page`, init);
+        }
+        if (url.includes("discord.gg")) {
+          return fetch(`${baseUrl}/flaky-page`, init);
+        }
+        if (url.endsWith("/health")) {
+          return makeResponse({ ok: true });
+        }
+        if (
+          url.endsWith("/v1/index/prompts") ||
+          url.endsWith("prompts-index.json") ||
+          url.endsWith("prompts/index.json")
+        ) {
+          return makeResponse(sampleIndex);
+        }
+        if (url.endsWith("/v1/community/shares/prompt")) {
+          return makeResponse({ kind: "prompt", items: [] });
+        }
+        if (url === "https://github.com/legeling/prompthub-market") {
+          return makeResponse(
+            '<h2 id="user-content-contributing">Contributing</h2>',
+            200,
+            "text/html",
+          );
+        }
+        if (url.endsWith("marketplace.json")) {
+          return makeResponse({ plugins: [] });
+        }
+        return makeResponse("ok", 200, "text/html");
+      },
+    });
+
+    assert.equal(emptyCoverAttempts, 4, `expected 2 covers × 2 retries = 4, got ${emptyCoverAttempts}`);
+    assert.equal(emptyPageAttempts, 2, `expected 1 empty http200 page × 2 retries = 2, got ${emptyPageAttempts}`);
+    assert.equal(flakyPageAttempts, 2, `expected flaky http200 page to retry once and recover, got ${flakyPageAttempts}`);
+
+    const coverErrors = report.errors.filter((e) => e.includes("empty-cover-item"));
+    assert.equal(coverErrors.length, 2, `expected 2 empty cover errors, got: ${JSON.stringify(report.errors)}`);
+    assert.ok(
+      report.errors.some((e) => e.includes("docs.anthropic.com") && e.includes("Empty HTTP 200 response body")),
+      `expected empty http200 page error, got: ${JSON.stringify(report.errors)}`,
+    );
+    assert.equal(
+      report.errors.some((e) => e.includes("discord.gg")),
+      false,
+      `expected flaky http200 page to recover on retry, got: ${JSON.stringify(report.errors)}`,
+    );
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
