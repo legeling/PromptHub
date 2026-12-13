@@ -4,10 +4,19 @@ on:
   push:
     tags:
       - "v*"
+  release:
+    types:
+      - published
   workflow_dispatch:
+    inputs:
+      publish_tag:
+        description: "Optional published stable tag (e.g. v0.7.0) to run post-release npm & website distribution without rebuilding"
+        required: false
+        type: string
 
 jobs:
   verify-plan:
+    if: ${{ github.event_name != 'release' && (github.event_name != 'workflow_dispatch' || inputs.publish_tag == '') }}
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
@@ -105,7 +114,7 @@ jobs:
 
   verify:
     needs: [verify-plan, verify-group]
-    if: ${{ always() }}
+    if: ${{ always() && needs.verify-plan.result != 'skipped' }}
     runs-on: ubuntu-latest
     steps:
       - name: Require all verification jobs
@@ -132,6 +141,7 @@ jobs:
           if-no-files-found: error
 
   build:
+    if: ${{ github.event_name != 'release' && (github.event_name != 'workflow_dispatch' || inputs.publish_tag == '') }}
     strategy:
       fail-fast: false
       matrix:
@@ -596,10 +606,9 @@ jobs:
   release:
     needs: [verify, build]
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/')
+    if: ${{ github.event_name != 'release' && startsWith(github.ref, 'refs/tags/') }}
     permissions:
       contents: write
-      id-token: write
 
     steps:
       - name: Checkout repository
@@ -646,8 +655,6 @@ jobs:
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-          INTERNAL_WEBSITE_DISPATCH_TOKEN: ${{ secrets.INTERNAL_WEBSITE_DISPATCH_TOKEN }}
         run: |
           set -euo pipefail
 
@@ -658,20 +665,8 @@ jobs:
 
           r2_ready=$([ -n "${CLOUDFLARE_API_TOKEN:-}" ] && [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ] && echo true || echo false)
 
-          npm_ready=${NPM_TOKEN:+true}
-          if [ "${npm_ready}" != "true" ]; then
-            npm_ready=false
-          fi
-
-          website_dispatch_ready=${INTERNAL_WEBSITE_DISPATCH_TOKEN:+true}
-          if [ "${website_dispatch_ready}" != "true" ]; then
-            website_dispatch_ready=false
-          fi
-
           echo "homebrew_ready=${homebrew_ready}" >> "$GITHUB_OUTPUT"
           echo "r2_ready=${r2_ready}" >> "$GITHUB_OUTPUT"
-          echo "npm_ready=${npm_ready}" >> "$GITHUB_OUTPUT"
-          echo "website_dispatch_ready=${website_dispatch_ready}" >> "$GITHUB_OUTPUT"
 
           if [ "${homebrew_ready}" = "true" ]; then
             echo "Homebrew cask publishing is configured."
@@ -683,18 +678,6 @@ jobs:
             echo "Cloudflare R2 mirror publishing is configured."
           else
             echo "CLOUDFLARE_API_TOKEN and/or CLOUDFLARE_ACCOUNT_ID is not configured; R2 mirror publishing will be skipped."
-          fi
-
-          if [ "${npm_ready}" = "true" ]; then
-            echo "npm CLI publishing is configured."
-          else
-            echo "NPM_TOKEN is not configured; npm CLI publishing will be skipped."
-          fi
-
-          if [ "${website_dispatch_ready}" = "true" ]; then
-            echo "Website rebuild dispatch is configured."
-          else
-            echo "INTERNAL_WEBSITE_DISPATCH_TOKEN is not configured; website rebuild dispatch will be skipped."
           fi
 
       - name: Create Release with gh CLI
@@ -833,7 +816,7 @@ jobs:
               --title "PromptHub ${VERSION}" \
               --notes-file release_notes.md \
               --draft=${IS_DRAFT} \
-              --prerelease=${{ contains(github.ref, 'beta') || contains(github.ref, 'alpha') }}
+              --prerelease=${IS_PRERELEASE}
 
             gh release upload "${GITHUB_REF_NAME}" \
               release_assets/* \
@@ -845,17 +828,17 @@ jobs:
               --title "PromptHub ${VERSION}" \
               --notes-file release_notes.md \
               --draft=true \
-              --prerelease=${{ contains(github.ref, 'beta') || contains(github.ref, 'alpha') }}
+              --prerelease=${IS_PRERELEASE}
           fi
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Update Homebrew Cask
         # Homebrew 只有当 release 已经 promote 为非 draft 时才更新。
-        # 对于 draft release（默认新建时状态），跳过；对 beta/alpha 也跳过。
+        # 对于 draft release（默认新建时状态），跳过；对 beta/alpha/rc 也跳过。
         # 验证通过后执行 `gh release edit <tag> --draft=false --latest` 再手动
         # 重跑该 workflow（workflow_dispatch）或重打 tag 即可触发 Homebrew 更新。
-        if: ${{ !contains(github.ref, 'beta') && !contains(github.ref, 'alpha') && steps.publish_secrets.outputs.homebrew_ready == 'true' }}
+        if: ${{ !contains(github.ref, '-beta') && !contains(github.ref, '-alpha') && !contains(github.ref, '-rc') && steps.publish_secrets.outputs.homebrew_ready == 'true' }}
         shell: bash
         run: |
           # 检查 release 是否仍为 draft；是则跳过 Homebrew 更新
@@ -874,7 +857,7 @@ jobs:
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
 
       - name: Skip Homebrew Cask update
-        if: ${{ !contains(github.ref, 'beta') && !contains(github.ref, 'alpha') && steps.publish_secrets.outputs.homebrew_ready != 'true' }}
+        if: ${{ !contains(github.ref, '-beta') && !contains(github.ref, '-alpha') && !contains(github.ref, '-rc') && steps.publish_secrets.outputs.homebrew_ready != 'true' }}
         shell: bash
         run: |
           echo "HOMEBREW_TAP_TOKEN is not configured; skipping Homebrew cask publish."
@@ -1012,151 +995,138 @@ jobs:
             echo "Tag ${GITHUB_REF_NAME} looks like a prerelease; R2 mirror is stable-only."
           fi
 
-      # ─── npm public CLI publishing (prompthub-cli) ─────────────────────
-      # 仅对已发布的正式稳定版（非 draft、非 -beta/-alpha/-rc 预发布）且配置了
-      # NPM_TOKEN 时，基于经校验的 apps/cli tarball 发布到 npm 公开源。
-      - name: Publish CLI package to npm
-        if: ${{ !contains(github.ref, '-beta') && !contains(github.ref, '-alpha') && !contains(github.ref, '-rc') && steps.publish_secrets.outputs.npm_ready == 'true' }}
+  # ─── Post-release stable distribution (npm + website rebuild) ─────────
+  # 监听 GitHub Release 正式发布事件（release.published），并支持通过
+  # workflow_dispatch 传入 publish_tag 按标签手动重试；直接下载并校验已验收
+  # Release 上的原始 CLI 包，不重建、不覆盖已有 Release 附件。
+  publish-distribution:
+    needs: [release]
+    if: >-
+      always() && (
+        github.event_name == 'release' ||
+        (github.event_name == 'workflow_dispatch' && inputs.publish_tag != '') ||
+        (needs.release.result == 'success' && startsWith(github.ref, 'refs/tags/'))
+      )
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+
+      - name: Resolve target release tag
+        id: target
         shell: bash
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_EVENT_TAG: ${{ github.event.release.tag_name }}
+          DISPATCH_TAG: ${{ inputs.publish_tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ "${EVENT_NAME}" = "release" ]; then
+            TARGET_TAG="${RELEASE_EVENT_TAG}"
+          elif [ "${EVENT_NAME}" = "workflow_dispatch" ] && [ -n "${DISPATCH_TAG}" ]; then
+            TARGET_TAG="${DISPATCH_TAG}"
+          else
+            TARGET_TAG="${REF_NAME}"
+          fi
+          echo "tag=${TARGET_TAG}" >> "$GITHUB_OUTPUT"
+          echo "Resolved target release tag: ${TARGET_TAG}"
+
+      - name: Check optional post-release publisher secrets
+        id: publish_secrets
+        shell: bash
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          INTERNAL_WEBSITE_DISPATCH_TOKEN: ${{ secrets.INTERNAL_WEBSITE_DISPATCH_TOKEN }}
         run: |
           set -euo pipefail
 
-          if [ "${IS_PRERELEASE}" = "true" ]; then
-            echo "Tag ${RELEASE_TAG} is a prerelease; skipping npm publish."
-            exit 0
+          npm_ready=false
+          if [ -n "${NPM_TOKEN:-}" ]; then
+            npm_ready=true
+            echo "npm CLI publishing is configured."
+          else
+            echo "NPM_TOKEN is not configured; npm CLI publishing will be skipped."
           fi
 
-          IS_DRAFT=$(gh release view "${RELEASE_TAG}" --json isDraft -q .isDraft 2>/dev/null || echo "true")
-          if [ "${IS_DRAFT}" = "true" ]; then
-            echo "Release ${RELEASE_TAG} is still a draft; skipping npm publish."
-            echo "Promote via: gh release edit ${RELEASE_TAG} --draft=false --latest"
-            exit 0
+          website_dispatch_ready=false
+          if [ -n "${INTERNAL_WEBSITE_DISPATCH_TOKEN:-}" ]; then
+            website_dispatch_ready=true
+            echo "Website rebuild dispatch is configured."
+          else
+            echo "INTERNAL_WEBSITE_DISPATCH_TOKEN is not configured; website rebuild dispatch will be skipped."
           fi
 
-          CLI_TARBALL="release_assets/prompthub-cli-${VERSION}.tgz"
-          if [ ! -f "${CLI_TARBALL}" ]; then
-            echo "Expected verified CLI tarball not found: ${CLI_TARBALL}"
-            exit 1
-          fi
+          echo "npm_ready=${npm_ready}" >> "$GITHUB_OUTPUT"
+          echo "website_dispatch_ready=${website_dispatch_ready}" >> "$GITHUB_OUTPUT"
 
-          INSPECT_DIR=$(mktemp -d)
-          NPMRC_FILE=$(mktemp)
-          cleanup() {
-            rm -rf "${INSPECT_DIR}" "${NPMRC_FILE}"
-          }
-          trap cleanup EXIT
+      - name: Verify published stable release and stage CLI tarball
+        id: verify_release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_TAG: ${{ steps.target.outputs.tag }}
+        run: |
+          set -euo pipefail
+          node scripts/release-post-publish.mjs prepare \
+            --tag "${TARGET_TAG}" \
+            --assets-dir "./release_assets" \
+            --github-output "${GITHUB_OUTPUT}"
 
-          tar -xzf "${CLI_TARBALL}" -C "${INSPECT_DIR}" package/package.json
-          node -e '
-            const fs = require("node:fs");
-            const pkg = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-            if (pkg.name !== "prompthub-cli") {
-              throw new Error(`Unexpected CLI package name: ${pkg.name}`);
-            }
-            if (pkg.version !== process.argv[2]) {
-              throw new Error(`CLI package version mismatch: expected ${process.argv[2]}, got ${pkg.version}`);
-            }
-            if (!pkg.publishConfig || pkg.publishConfig.access !== "public") {
-              throw new Error("CLI package publishConfig.access must be public");
-            }
-          ' "${INSPECT_DIR}/package/package.json" "${VERSION}"
+      - name: Publish verified CLI tarball to npm
+        if: ${{ steps.verify_release.outputs.eligible == 'true' && steps.publish_secrets.outputs.npm_ready == 'true' }}
+        shell: bash
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          VERSION: ${{ steps.verify_release.outputs.version }}
+          CLI_TARBALL: ${{ steps.verify_release.outputs.cli_tarball }}
+        run: |
+          set -euo pipefail
+          node scripts/release-post-publish.mjs publish-npm \
+            --version "${VERSION}" \
+            --tarball "${CLI_TARBALL}"
 
-          PUBLISHED_VERSION=$(npm view "prompthub-cli@${VERSION}" version --registry=https://registry.npmjs.org 2>/dev/null | tr -d '[:space:]' || true)
-          if [ "${PUBLISHED_VERSION}" = "${VERSION}" ]; then
-            echo "prompthub-cli@${VERSION} is already published on npm; skipping idempotently."
-            exit 0
-          fi
-
-          chmod 600 "${NPMRC_FILE}"
-          printf '%s\n' \
-            'registry=https://registry.npmjs.org/' \
-            '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' \
-            > "${NPMRC_FILE}"
-
-          NPM_CONFIG_USERCONFIG="${NPMRC_FILE}" npm publish "${CLI_TARBALL}" --provenance --access public
-          echo "Published prompthub-cli@${VERSION} to npm."
-
-      - name: Skip npm publish (preview or missing config)
-        if: ${{ contains(github.ref, '-beta') || contains(github.ref, '-alpha') || contains(github.ref, '-rc') || steps.publish_secrets.outputs.npm_ready != 'true' }}
+      - name: Skip npm publish (ineligible release or missing config)
+        if: ${{ steps.verify_release.outputs.eligible != 'true' || steps.publish_secrets.outputs.npm_ready != 'true' }}
         shell: bash
         run: |
           if [ "${{ steps.publish_secrets.outputs.npm_ready }}" != "true" ]; then
             echo "NPM_TOKEN is not configured; skipping npm publish for prompthub-cli."
           else
-            echo "Tag ${GITHUB_REF_NAME} looks like a prerelease; npm publish is stable-only."
+            echo "Release is not eligible for stable post-release publishing (${{ steps.verify_release.outputs.skip_reason }}); skipping npm publish."
           fi
 
-      # ─── Trigger Cloudflare website rebuild on stable release ──────────
-      # 稳定版正式发布完成后，向独立官网仓库发送 repository_dispatch 事件，
-      # 触发 Cloudflare Workers 官网拉取最新 Release 元数据与 CHANGELOG 并自动重建。
       - name: Trigger website rebuild dispatch
-        if: ${{ !contains(github.ref, '-beta') && !contains(github.ref, '-alpha') && !contains(github.ref, '-rc') && steps.publish_secrets.outputs.website_dispatch_ready == 'true' }}
+        if: ${{ steps.verify_release.outputs.eligible == 'true' && steps.publish_secrets.outputs.website_dispatch_ready == 'true' }}
         shell: bash
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INTERNAL_WEBSITE_DISPATCH_TOKEN: ${{ secrets.INTERNAL_WEBSITE_DISPATCH_TOKEN }}
           INTERNAL_WEBSITE_DISPATCH_REPO: ${{ vars.INTERNAL_WEBSITE_DISPATCH_REPO }}
+          RELEASE_TAG: ${{ steps.verify_release.outputs.tag }}
+          VERSION: ${{ steps.verify_release.outputs.version }}
         run: |
           set -euo pipefail
-
-          if [ "${IS_PRERELEASE}" = "true" ]; then
-            echo "Tag ${RELEASE_TAG} is a prerelease; skipping website rebuild dispatch."
-            exit 0
-          fi
-
-          IS_DRAFT=$(gh release view "${RELEASE_TAG}" --json isDraft -q .isDraft 2>/dev/null || echo "true")
-          if [ "${IS_DRAFT}" = "true" ]; then
-            echo "Release ${RELEASE_TAG} is still a draft; skipping website rebuild dispatch."
-            echo "Promote via: gh release edit ${RELEASE_TAG} --draft=false --latest"
-            exit 0
-          fi
-
-          if [[ ! "${RELEASE_TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "Release tag ${RELEASE_TAG} is not a plain stable semver tag; skipping website rebuild dispatch."
-            exit 0
-          fi
-
           DISPATCH_REPO="${INTERNAL_WEBSITE_DISPATCH_REPO:-legeling/prompthub-internal}"
-          PAYLOAD=$(node -e '
-            const payload = {
-              event_type: "prompthub-release-published",
-              client_payload: {
-                tag: process.argv[1],
-                version: process.argv[2],
-              },
-            };
-            process.stdout.write(JSON.stringify(payload));
-          ' "${RELEASE_TAG}" "${VERSION}")
+          node scripts/release-post-publish.mjs dispatch-website \
+            --repo "${DISPATCH_REPO}" \
+            --tag "${RELEASE_TAG}" \
+            --version "${VERSION}"
 
-          RESPONSE_BODY=$(mktemp)
-          trap 'rm -f "${RESPONSE_BODY}"' EXIT
-
-          HTTP_STATUS=$(curl -sS -o "${RESPONSE_BODY}" -w "%{http_code}" \
-            -X POST \
-            -H "Accept: application/vnd.github+json" \
-            -H "Authorization: Bearer ${INTERNAL_WEBSITE_DISPATCH_TOKEN}" \
-            -H "X-GitHub-Api-Version: 2022-11-28" \
-            -H "Content-Type: application/json" \
-            "https://api.github.com/repos/${DISPATCH_REPO}/dispatches" \
-            -d "${PAYLOAD}")
-
-          if [ "${HTTP_STATUS}" != "204" ]; then
-            echo "Failed to dispatch website rebuild (HTTP ${HTTP_STATUS}):"
-            cat "${RESPONSE_BODY}"
-            exit 1
-          fi
-
-          echo "Triggered website rebuild dispatch (prompthub-release-published) for ${RELEASE_TAG} (${VERSION})."
-
-      - name: Skip website rebuild dispatch (preview or missing config)
-        if: ${{ contains(github.ref, '-beta') || contains(github.ref, '-alpha') || contains(github.ref, '-rc') || steps.publish_secrets.outputs.website_dispatch_ready != 'true' }}
+      - name: Skip website rebuild dispatch (ineligible release or missing config)
+        if: ${{ steps.verify_release.outputs.eligible != 'true' || steps.publish_secrets.outputs.website_dispatch_ready != 'true' }}
         shell: bash
         run: |
           if [ "${{ steps.publish_secrets.outputs.website_dispatch_ready }}" != "true" ]; then
             echo "INTERNAL_WEBSITE_DISPATCH_TOKEN is not configured; skipping website rebuild dispatch."
           else
-            echo "Tag ${GITHUB_REF_NAME} looks like a prerelease; website rebuild dispatch is stable-only."
+            echo "Release is not eligible for stable post-release publishing (${{ steps.verify_release.outputs.skip_reason }}); skipping website rebuild dispatch."
           fi

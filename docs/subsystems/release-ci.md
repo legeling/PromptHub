@@ -18,7 +18,7 @@
 | --- | --- | --- |
 | 显式发布状态源 | `release-channels.json`、`CHANGELOG.md` | 声明已公开 `stable` / `preview` 渠道元数据与公开变更日志正文 |
 | 版本对齐门禁 | `scripts/version-alignment.test.mjs`、`packages/core/src/cli/types.ts`、`apps/mobile/app.json` | 校验根与各应用 `package.json`、`CLI_VERSION`、`CHANGELOG.md` 与 7 语言 README 版本一致性 |
-| 发布元数据解析 | `scripts/release-metadata.mjs`、`scripts/release-metadata.test.mjs` | 解析 `release-channels.json` 与 `CHANGELOG.md` 中的显式已发布稳定版元数据（旧仓内站点已下线，由独立官网托管并通过稳定版发布事件同步重建） |
+| 发布元数据与发布后分发 | `scripts/release-metadata.mjs`、`scripts/release-metadata.test.mjs`、`scripts/release-post-publish.mjs`、`scripts/release-post-publish.test.mjs` | 解析 `release-channels.json` 与 `CHANGELOG.md` 中的显式已发布稳定版元数据；在 `release.published` 或手动 `publish_tag` 触发后统一校验正式发布态与原包版本，幂等发布 `prompthub-cli` 并通知独立官网重建 |
 | 风险感知验证框架 | `scripts/verify-release.mts`、`scripts/verification/checks.mts`、`scripts/verification/surface-graph.mjs`、`scripts/verification/ci-plan.mts`、`scripts/check-file-line-limits.mjs` | 按改动面选择检查集、`--profile quick` / `--profile changed` / 全量发布门禁与文件行数限制 |
 | 核心 CI 工作流 | `.github/workflows/quality.yml`、`.github/workflows/release.yml`、`.github/workflows/windows-installer-acceptance.yml`、`.github/workflows/web-self-hosted.yml`、`.github/workflows/web-cloudflare.yml`、`.github/workflows/signpath-test.yml`、`.github/workflows/threatcrush-scan.yml` | PR 质量门禁、跨平台构建与签名发布、Windows NSIS 真实安装验收、容器与 Worker 部署、SignPath 测试签名与安全扫描 |
 | Windows 签名验签 | `scripts/verify-signpath-test.ps1` | 校验 SignPath 返回文件名、字节变化、Authenticode 摘要与时间戳（仅在 GitHub-hosted Windows runner 执行） |
@@ -89,8 +89,9 @@
 
 - `.github/workflows/release.yml` 的 `verify-group` 矩阵（`web` 组）将 `apps/web-cloudflare` 的 lint、typecheck、test 与依赖 `web-build` 的 Wrangler dry-run 构建纳入发版阻断门禁。
 - **Cloudflare R2 稳定直链镜像**：仅在配置好 R2 Secrets 后于非草稿稳定版发布时同步 6 平台安装包、`prompthub-cli-<ver>.tgz`、`checksums.txt` 与 `latest/latest.json`。
-- **npm 公开 CLI 发包**：`apps/cli` 以无作用域公开包名 `prompthub-cli` 发布；仅在非草稿稳定版且配置 `NPM_TOKEN` 时，对打包校验通过的 `prompthub-cli-<ver>.tgz` 执行幂等检查后运行 `npm publish --provenance --access public`（同版本已存在或未配 Secret 时安全跳过）。
-- **独立官网重建联动**：稳定版正式发布完成后，若配置了 `INTERNAL_WEBSITE_DISPATCH_TOKEN`，发送 `repository_dispatch` 事件 `prompthub-release-published`（`client_payload: { tag, version }`）触发官网自动重建；未配置 Secret 时打印提示并安全跳过，不阻塞发布。
+- **正式发布后分发入口（`publish-distribution`）**：`.github/workflows/release.yml` 监听 `release.published` 并支持 `workflow_dispatch` 传入 `publish_tag` 按标签手动重试；触发时跳过跨平台重建与 `--clobber` 上传，只读拉取已验收 Release 附件，统一校验非草稿、非预发布、标签严格匹配 `v<major>.<minor>.<patch>` 且原包 `package.json` 版本一致。
+- **npm 公开 CLI 发包**：`apps/cli` 以无作用域公开包名 `prompthub-cli` 发布；仅在统一校验通过且配置 `NPM_TOKEN` 时，以规范化 `./` 本地路径执行 `npm publish --provenance --access public`（同版本已在 npm 存在则跳过，非 `E404` 查询异常明确报错中止，无 Secret 安全跳过）。
+- **独立官网重建联动**：稳定版统一校验通过且配置 `INTERNAL_WEBSITE_DISPATCH_TOKEN` 时，发送 `repository_dispatch` 事件 `prompthub-release-published`（`client_payload: { tag, version }`，要求 HTTP 204）触发官网自动重建；未配置 Secret 时打印提示并安全跳过，不阻塞发布。
 
 ---
 

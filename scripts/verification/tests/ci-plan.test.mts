@@ -207,33 +207,58 @@ test("release verification gate includes all web-cloudflare checks with web-buil
   );
 });
 
-test("release workflow wires prompthub-cli npm provenance publish and website dispatch with safe skips", () => {
+test("release workflow wires release.published distribution with npm provenance, website dispatch, and safe skips", () => {
   const workflow = readFileSync(
     new URL("../../../.github/workflows/release.yml", import.meta.url),
     "utf8",
   ).replaceAll("\r\n", "\n");
-  const releaseSection = workflow.split("\n  release:\n")[1];
+  const jobsSection = workflow.split("\njobs:\n")[1];
+  assert.ok(jobsSection);
+  const releaseSection = jobsSection
+    .split("\n  release:\n")[1]
+    ?.split("\n  publish-distribution:\n")[0];
+  const distributionSection = jobsSection.split("\n  publish-distribution:\n")[1];
   assert.ok(releaseSection);
+  assert.ok(distributionSection);
 
+  // Trigger entries: release.published + manual publish_tag retry without rebuilding/clobbering.
+  assert.match(workflow, /release:\s+types:\s+- published/);
+  assert.match(workflow, /publish_tag:/);
+  assert.match(workflow, /github\.event_name != 'release'/);
   assert.match(workflow, /pnpm --filter prompthub-cli verify:package/);
-  assert.match(releaseSection, /id-token: write/);
-  assert.match(releaseSection, /NPM_TOKEN: \$\{\{ secrets\.NPM_TOKEN \}\}/);
-  assert.match(releaseSection, /npm view "prompthub-cli@\$\{VERSION\}" version/);
-  assert.match(
-    releaseSection,
-    /npm publish "\$\{CLI_TARBALL\}" --provenance --access public/,
-  );
-  assert.match(releaseSection, /NPM_TOKEN is not configured; skipping npm publish/);
 
+  // Draft release creation uses IS_PRERELEASE (covers alpha/beta/rc) and never overwrites on release.published.
+  assert.match(releaseSection, /--prerelease=\$\{IS_PRERELEASE\}/);
+  assert.doesNotMatch(releaseSection, /contains\(github\.ref, 'beta'\)/);
+
+  // Post-release distribution job downloads verified release assets read-only and uses unified script.
+  assert.match(distributionSection, /contents: read/);
+  assert.match(distributionSection, /id-token: write/);
+  assert.doesNotMatch(distributionSection, /gh release upload/);
+  assert.match(distributionSection, /NPM_TOKEN: \$\{\{ secrets\.NPM_TOKEN \}\}/);
   assert.match(
-    releaseSection,
+    distributionSection,
+    /node scripts\/release-post-publish\.mjs prepare/,
+  );
+  assert.match(distributionSection, /--assets-dir "\.\/release_assets"/);
+  assert.match(
+    distributionSection,
+    /node scripts\/release-post-publish\.mjs publish-npm/,
+  );
+  assert.match(
+    distributionSection,
+    /NPM_TOKEN is not configured; skipping npm publish/,
+  );
+  assert.match(
+    distributionSection,
     /INTERNAL_WEBSITE_DISPATCH_TOKEN: \$\{\{ secrets\.INTERNAL_WEBSITE_DISPATCH_TOKEN \}\}/,
   );
-  assert.match(releaseSection, /event_type: "prompthub-release-published"/);
-  assert.match(releaseSection, /tag: process\.argv\[1\]/);
-  assert.match(releaseSection, /version: process\.argv\[2\]/);
   assert.match(
-    releaseSection,
+    distributionSection,
+    /node scripts\/release-post-publish\.mjs dispatch-website/,
+  );
+  assert.match(
+    distributionSection,
     /INTERNAL_WEBSITE_DISPATCH_TOKEN is not configured; skipping website rebuild dispatch/,
   );
 });
