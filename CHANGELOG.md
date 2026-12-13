@@ -4,6 +4,62 @@
 
 后续改动将记录于此。 / Changes after 0.6.9 will be recorded here.
 
+## [0.7.0] - 2026-12-13
+
+### Features
+
+- **Live Community Store & One-Click Streamlined Sharing**: Connects out-of-the-box to the live community catalog with 9 curated starter prompts and verified cover artwork, backed by automatic static fallback when the edge endpoint is unreachable. Streamlines Prompt, Rules, and MCP sharing into single-column one-click publishing with live safety checks (blocking local paths and credentials) and offline copy/export fallback, while replacing the two-step Skill and Plugin share wizard with one-click copy or ZIP export.
+- **Centralized Agent Config Backup & Safe Legacy Migration (#203)**: Consolidates Agent configuration backups into a centralized managed store with content deduplication, retention pruning, payload integrity verification, and atomic restore protection. Adds an on-demand Agent backup and legacy `*.prompthub-*` residual migration panel with safe previews, masked home paths, and strict restore trust boundaries.
+- **Prompt Creation-Time Sorting**: Adds "Newest Created" and "Oldest Created" sort options to the Prompt workspace alongside synchronized table column date labels and monotonic usage-count merging.
+- **One-Click System Prompt Copy (#44)**: Adds a quick-copy action for System Prompts directly in the Prompt detail pane and Kanban cards.
+- **Persistent Feedback & Community Entry**: Adds a persistent feedback and community group entry in the Desktop sidebar footer with short-viewport layout protection and prefilled version reporting, paired with streamlined bilingual GitHub issue templates.
+- **Multi-Agent Adapters & MiniMax Code MCP Support**: Rebrands Cursor to Grok Build (with Grok Build CLI alias matching) and Windsurf to Devin Desktop (adding `.devin/rules/` discovery alongside `.windsurf` compatibility), and adds user-wide MiniMax Code `mcp.json` MCP management with lossless preservation of Desktop extension fields (including millisecond `timeout` on active preset import).
+
+### Improvements
+
+- **7-Language Plugin Navigation & Conflict Copy**: Locks the primary sidebar navigation label `Plugins` across all 7 interface languages, unifies Chinese `Plugin` terminology, prevents Devin Desktop label truncation in the `288px` Agents sidebar, and localizes shared Plugin target conflict messages and tooltips.
+- **CLI & Distribution Infrastructure**: Renames the standalone CLI package to `prompthub-cli` with automated npm publishing for stable releases, retires the legacy in-repo `website/` directory, and introduces live HTTP 200 public-link verification into release gates.
+
+### Fixes
+
+- **Windows 11 & macOS Minimized Auto-Start (#44)**: Fixes login-item startup minimization on Windows 11 and macOS while keeping manual launches unaffected and preserving disabled auto-start settings when toggling minimize-on-startup.
+- **Prompt Copy Stability**: Stops copying a prompt from modifying `updated_at`, preventing cards from jumping unexpectedly when sorted by last modified time.
+- **Community Store Submission & Narrow-Viewport Layout**: Fixes community submission 404 failures, refreshes managed share previews cleanly on publish or update, retries empty HTTP 200 cover responses, and eliminates card flex overflow and badge clipping on narrow viewports.
+- **Nested Claude Code Sessions & CodeBuddy Config Root Precedence**: Recursively scans nested Claude Code session directories with symlink and session ID validation, aligns CodeBuddy environment variable precedence (`WORKBUDDY_CONFIG_DIR` > `CODEBUDDY_CONFIG_DIR`), and disambiguates shared-root legacy backups.
+
+### Security
+
+- **Self-Hosted Web Authorization & SSRF Hardening**: Strengthens backup import ownership and administrator permission checks, enforces SSRF protections on remote Skill AI security scan requests, and tightens tenant and administrator permission boundaries on Agent Services endpoints. Special thanks to `@tsurutanmen` and `@qedix` for responsibly reporting these issues.
+
+---
+
+<!-- lang:zh -->
+
+### 新功能
+
+- **社区商店正式上线与极简一键分享**：开箱即连真实在线社区源，内置 9 条精选提示词与真实封面图，并提供边缘接口异常时的静态源自动兜底。将 Prompt、Rules 与 MCP 分享收口为单栏一键发布，内置敏感凭据与本机路径实时安全拦截及离线复制/导出兜底；Skill 与 Plugin 取消两步向导，改为一键复制或导出 ZIP 分享包。
+- **Agent 配置备份集中管理与历史残留安全迁移（#203）**：将各 AI Agent 的配置备份统一收拢至集中托管目录，支持内容去重、保留策略裁剪、备份列表完整性校验与原子恢复保护；桌面端新增按需加载的 Agent 配置备份与历史 `*.prompthub-*` 残留扫描迁移界面，支持安全预览、主目录路径脱敏与严格恢复边界校验。
+- **Prompt 新增创建时间排序**：列表与看板新增「最新创建」与「最早创建」排序选项，同步校准表格列日期标签与使用次数单调合并策略。
+- **系统提示词一键复制（#44）**：在 Prompt 详情面板与看板卡片上新增一键复制系统提示词快捷操作。
+- **桌面端常驻反馈与交流群入口**：在桌面端侧栏底部新增常驻问题反馈与交流群入口，兼容矮屏视口不裁切并加固版本号自动预填，同时精简双语 GitHub Issue 模板。
+- **多 Agent 适配升级与 MiniMax Code MCP 支持**：同步完成 Cursor → Grok Build（含 Grok Build CLI 别名匹配）与 Windsurf → Devin Desktop 更名及 `.devin/rules/` 扫描兼容（保留 `.windsurf` 兼容）；新增 MiniMax Code 用户级 `mcp.json` MCP 管理支持，在导入与部署往返中无损保留桌面端扩展字段（含按当前预设路径导入时的毫秒 `timeout`）。
+
+### 改进
+
+- **7 语一级导航与 Plugin 术语统一**：全 7 种界面语言统一锁定一级侧栏导航名称 `Plugins` 并统一中繁体 `Plugin` 术语，修复 `288px` 侧栏下 Devin Desktop 名称截断，并本地化共享目标 Plugin 冲突提示与状态提示文案。
+- **独立 CLI 与分发底座升级**：独立命令行包正式更名为 `prompthub-cli` 并接入稳定版 npm 自动化发包流程，清理仓库内旧 `website/` 目录，并新增公开外链真网 `HTTP 200` 发版活检门禁。
+
+### 问题修复
+
+- **修复 Windows 11 与 macOS 开机自启最小化无效（#44）**：修复系统登录项开机自启时未按设置最小化的问题，确保手动启动不受影响，且切换自启最小化开关时不会意外改写已关闭的开机自启状态。
+- **修复复制 Prompt 误刷新修改时间导致卡片乱跳**：复制 Prompt 内容时不再改动 `updated_at`，按修改时间排序时卡片位置保持稳定。
+- **修复社区投稿 404 与窄屏卡片裁切**：修复社区商店投稿链接 404、发布/更新后托管预览同步与封面空响应重试问题，并消除窄视口下社区商店卡片弹性溢出与徽章裁切。
+- **Claude Code 嵌套会话扫描与 CodeBuddy 环境变量优先级校准**：支持递归扫描嵌套目录中的 Claude Code 历史会话并加固符号链接与会话 ID 校验；校准 CodeBuddy 配置根目录环境变量优先级（`WORKBUDDY_CONFIG_DIR` 优先于 `CODEBUDDY_CONFIG_DIR`）并消除共享根目录下的历史备份归属歧义。
+
+### 安全
+
+- **Self-Hosted Web 权限与远端请求安全加固**：加固备份导入的数据归属与管理员权限校验，为 Skill AI 安全扫描远端请求补充 SSRF 防护，并收紧 Agent Services 接口的租户与管理员权限门禁。特别感谢 `@tsurutanmen` 与 `@qedix` 的负责任反馈。
+
 ## [0.6.9] - 2026-12-12
 
 ### Features
