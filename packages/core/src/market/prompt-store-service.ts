@@ -92,6 +92,7 @@ export interface PromptStoreServiceOptions {
   builtInIndex?: PromptStoreIndexDocument;
   builtInAggregateIndex?: MarketAggregateIndexDocument;
   defaultEdgeBaseUrl?: string;
+  defaultStaticDistRawBaseUrl?: string;
 }
 
 /** Prompt Store 与四合一市场共享核心服务接口。 */
@@ -722,9 +723,30 @@ export function createPromptStoreService(
     return path.join(resolveConfigDir(), PREFERENCES_FILE_NAME);
   };
 
+  const resolveDefaultStaticDistBaseUrl = (): string | undefined => {
+    const rawFallback =
+      options.defaultStaticDistRawBaseUrl ??
+      MARKET_DEFAULTS.DEFAULT_STATIC_DIST_RAW_BASE_URL;
+    if (rawFallback.trim().length === 0) {
+      return undefined;
+    }
+    try {
+      return normalizeOptionalEdgeBaseUrl(rawFallback);
+    } catch {
+      return undefined;
+    }
+  };
+
   const getDefaultPreferences = (): MarketMirrorPreferences => {
-    const envEdge =
-      options.defaultEdgeBaseUrl ?? process.env.PROMPTHUB_MARKET_EDGE_URL;
+    let envEdge: string | undefined;
+    if (options.defaultEdgeBaseUrl !== undefined) {
+      envEdge = options.defaultEdgeBaseUrl;
+    } else if (process.env.PROMPTHUB_MARKET_EDGE_URL !== undefined) {
+      envEdge = process.env.PROMPTHUB_MARKET_EDGE_URL;
+    } else {
+      envEdge = MARKET_DEFAULTS.DEFAULT_EDGE_BASE_URL;
+    }
+
     let edgeBaseUrl: string | undefined;
 
     if (envEdge !== undefined && envEdge.trim().length > 0) {
@@ -845,9 +867,16 @@ export function createPromptStoreService(
     }
 
     if (prefs.edgeBaseUrl !== undefined) {
+      const mirrorUrls: string[] = [];
+      if (prefs.edgeBaseUrl === MARKET_DEFAULTS.DEFAULT_EDGE_BASE_URL) {
+        const staticBase = resolveDefaultStaticDistBaseUrl();
+        if (staticBase !== undefined) {
+          mirrorUrls.push(`${staticBase}/prompts-index.json`);
+        }
+      }
       return {
         officialUrl: `${prefs.edgeBaseUrl}/v1/index/prompts`,
-        mirrorUrls: [],
+        mirrorUrls,
       };
     }
 
@@ -875,9 +904,16 @@ export function createPromptStoreService(
     }
 
     if (prefs.edgeBaseUrl !== undefined) {
+      const mirrorUrls: string[] = [];
+      if (prefs.edgeBaseUrl === MARKET_DEFAULTS.DEFAULT_EDGE_BASE_URL) {
+        const staticBase = resolveDefaultStaticDistBaseUrl();
+        if (staticBase !== undefined) {
+          mirrorUrls.push(`${staticBase}/aggregate-index.json`);
+        }
+      }
       return {
         officialUrl: `${prefs.edgeBaseUrl}/v1/index/aggregate`,
-        mirrorUrls: [],
+        mirrorUrls,
       };
     }
 
@@ -1062,6 +1098,12 @@ export function createPromptStoreService(
 
     if (prefs.edgeBaseUrl !== undefined) {
       bases.push(`${prefs.edgeBaseUrl}/v1/media`);
+      if (prefs.edgeBaseUrl === MARKET_DEFAULTS.DEFAULT_EDGE_BASE_URL) {
+        const staticBase = resolveDefaultStaticDistBaseUrl();
+        if (staticBase !== undefined) {
+          bases.push(`${staticBase}/media`);
+        }
+      }
     }
 
     return bases;

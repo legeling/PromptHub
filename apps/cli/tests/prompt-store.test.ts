@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   closeDatabase,
   computeSha256Hex,
@@ -17,6 +17,12 @@ import {
 import { execCli, makeTempRoot, withDataDir } from "./helpers/cli-harness";
 
 const tempDirs: string[] = [];
+let previousMarketEdgeUrl: string | undefined;
+
+beforeEach(() => {
+  previousMarketEdgeUrl = process.env.PROMPTHUB_MARKET_EDGE_URL;
+  process.env.PROMPTHUB_MARKET_EDGE_URL = "";
+});
 const TEST_PNG_BYTES = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
   "base64",
@@ -25,6 +31,11 @@ const TEST_PNG_SHA256 = computeSha256Hex(TEST_PNG_BYTES);
 const TEST_PNG_DATA_URI = `data:image/png;base64,${TEST_PNG_BYTES.toString("base64")}`;
 
 afterEach(() => {
+  if (previousMarketEdgeUrl === undefined) {
+    delete process.env.PROMPTHUB_MARKET_EDGE_URL;
+  } else {
+    process.env.PROMPTHUB_MARKET_EDGE_URL = previousMarketEdgeUrl;
+  }
   closeDatabase();
   resetRuntimePaths();
   for (const directory of tempDirs.splice(0)) {

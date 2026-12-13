@@ -33,6 +33,9 @@ export const MARKET_DEFAULTS = {
   MAX_VIDEO_PREVIEW_BYTES: 8 * 1024 * 1024,
   PROMPT_STORE_SCHEMA_VERSION: 1,
   PROMPT_STORE_SOURCE_PREFIX: "prompthub-store:",
+  DEFAULT_EDGE_BASE_URL: "https://prompthub-market-edge.legeling.workers.dev",
+  DEFAULT_STATIC_DIST_RAW_BASE_URL:
+    "https://raw.githubusercontent.com/legeling/prompthub-market/dist",
 } as const;
 
 /** 中英双语文案结构。 */

@@ -19,7 +19,7 @@ const RESOURCES = [
       },
       {
         name: "OpenAI Prompt Engineering",
-        url: "https://platform.openai.com/docs/guides/prompt-engineering/strategies-to-improve-reliability",
+        url: "https://platform.openai.com/docs/guides/prompt-engineering",
         descKey: "openaiPromptEngineeringDesc",
       },
       {

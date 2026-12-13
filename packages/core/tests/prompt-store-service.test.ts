@@ -4,10 +4,11 @@ import path from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { closeDatabase, initDatabase, PromptDB } from "@prompthub/db";
-import type {
-  MarketAggregateIndexDocument,
-  PromptStoreEntryDetail,
-  PromptStoreIndexDocument,
+import {
+  MARKET_DEFAULTS,
+  type MarketAggregateIndexDocument,
+  type PromptStoreEntryDetail,
+  type PromptStoreIndexDocument,
 } from "@prompthub/shared/types";
 import { parseMarketIntegrityError } from "@prompthub/shared/utils/market-security";
 
@@ -96,6 +97,7 @@ describe("prompt store production empty L0 and core service", () => {
       configDir: fixture.configDir,
       imagesDir: fixture.imagesDir,
       videosDir: fixture.videosDir,
+      defaultEdgeBaseUrl: "",
     });
 
     const emptyList = await service.list();
@@ -138,6 +140,7 @@ describe("prompt store production empty L0 and core service", () => {
       configDir: fixture.configDir,
       imagesDir: fixture.imagesDir,
       videosDir: fixture.videosDir,
+      defaultEdgeBaseUrl: "",
       mediaBaseUrls: ["https://market.prompthub.dev/v1/media/"],
       builtInIndex: indexWithBoth,
       fetchFn: vi.fn(async () => ({
@@ -197,6 +200,7 @@ describe("prompt store production empty L0 and core service", () => {
       configDir: fixture.configDir,
       imagesDir: fixture.imagesDir,
       videosDir: fixture.videosDir,
+      defaultEdgeBaseUrl: "",
       builtInIndex: remoteFixtureIndex,
     });
     const noBaseList = await serviceWithoutBase.list({
@@ -218,6 +222,7 @@ describe("prompt store production empty L0 and core service", () => {
       configDir: fixture.configDir,
       imagesDir: fixture.imagesDir,
       videosDir: fixture.videosDir,
+      defaultEdgeBaseUrl: "",
       builtInIndex: buildTestPromptStoreFixtureIndex({ inlineDataUri: true }),
     });
 
@@ -295,6 +300,7 @@ describe("prompt store production empty L0 and core service", () => {
       configDir: fixture.configDir,
       imagesDir: fixture.imagesDir,
       videosDir: fixture.videosDir,
+      defaultEdgeBaseUrl: "",
       builtInIndex: {
         ...baseIndex,
         items: [tamperedSeed],
@@ -355,6 +361,7 @@ describe("prompt store production empty L0 and core service", () => {
       configDir: fixture.configDir,
       imagesDir: fixture.imagesDir,
       videosDir: fixture.videosDir,
+      defaultEdgeBaseUrl: "",
       mediaBaseUrls: ["https://market.prompthub.dev/v1/media"],
       builtInIndex: {
         ...remoteIndex,
@@ -395,6 +402,7 @@ describe("prompt store production empty L0 and core service", () => {
       configDir: fixture.configDir,
       imagesDir: fixture.imagesDir,
       videosDir: fixture.videosDir,
+      defaultEdgeBaseUrl: "",
       builtInIndex: {
         ...baseIndex,
         items: [unsafeSeed],
@@ -521,5 +529,83 @@ describe("prompt store production empty L0 and core service", () => {
     });
     expect(upstreamDisabled.status.sourceLayer).toBe("l0");
     expect(upstreamDisabled.items).toEqual([]);
+  });
+
+  it("defaults to official edge endpoint with GitHub dist static fallback and honors PROMPTHUB_MARKET_EDGE_URL override", async () => {
+    const fixture = createIsolatedFixture();
+    const remoteIndex = buildTestPromptStoreFixtureIndex({
+      inlineDataUri: false,
+    });
+    const prevEnv = process.env.PROMPTHUB_MARKET_EDGE_URL;
+    delete process.env.PROMPTHUB_MARKET_EDGE_URL;
+
+    try {
+      const requestedUrls: string[] = [];
+      const fallbackFetchMock = vi.fn(async (url: string) => {
+        requestedUrls.push(url);
+        if (url === `${MARKET_DEFAULTS.DEFAULT_EDGE_BASE_URL}/v1/index/prompts`) {
+          return createJsonResponse({ error: "edge temporary unavailable" }, 503);
+        }
+        if (
+          url ===
+          `${MARKET_DEFAULTS.DEFAULT_STATIC_DIST_RAW_BASE_URL}/prompts-index.json`
+        ) {
+          return createJsonResponse(remoteIndex);
+        }
+        if (url.includes("/v1/stats/popular")) {
+          return createJsonResponse({
+            domain: "prompt",
+            updatedAt: "2026-12-13T00:00:00.000Z",
+            counts: {},
+          });
+        }
+        return createJsonResponse({ error: "not found" }, 404);
+      });
+
+      const defaultService = createPromptStoreService({
+        promptDb: fixture.promptDb,
+        cacheDir: fixture.cacheDir,
+        configDir: fixture.configDir,
+        imagesDir: fixture.imagesDir,
+        videosDir: fixture.videosDir,
+        fetchFn: fallbackFetchMock,
+      });
+
+      expect(defaultService.getPreferences().edgeBaseUrl).toBe(
+        MARKET_DEFAULTS.DEFAULT_EDGE_BASE_URL,
+      );
+
+      const listed = await defaultService.list({ forceRefresh: true });
+      expect(listed.items.length).toBeGreaterThan(0);
+      expect(listed.status.sourceLayer).toBe("mirror");
+      expect(listed.status.mirrorUsed).toBe(true);
+      expect(requestedUrls).toContain(
+        `${MARKET_DEFAULTS.DEFAULT_EDGE_BASE_URL}/v1/index/prompts`,
+      );
+      expect(requestedUrls).toContain(
+        `${MARKET_DEFAULTS.DEFAULT_STATIC_DIST_RAW_BASE_URL}/prompts-index.json`,
+      );
+
+      const poster = listed.items.find((item) => item.id === "fixture-image-poster");
+      expect(poster?.coverUrl).toBe(
+        `${MARKET_DEFAULTS.DEFAULT_EDGE_BASE_URL}/v1/media/prompts/fixture-image-poster/media/cover.png`,
+      );
+
+      // Setting PROMPTHUB_MARKET_EDGE_URL="" explicitly disables default online edge
+      process.env.PROMPTHUB_MARKET_EDGE_URL = "";
+      expect(defaultService.getPreferences().edgeBaseUrl).toBeUndefined();
+
+      // Setting custom PROMPTHUB_MARKET_EDGE_URL overrides the default endpoint
+      process.env.PROMPTHUB_MARKET_EDGE_URL = "https://selfhosted.example.com/";
+      expect(defaultService.getPreferences().edgeBaseUrl).toBe(
+        "https://selfhosted.example.com",
+      );
+    } finally {
+      if (prevEnv === undefined) {
+        delete process.env.PROMPTHUB_MARKET_EDGE_URL;
+      } else {
+        process.env.PROMPTHUB_MARKET_EDGE_URL = prevEnv;
+      }
+    }
   });
 });

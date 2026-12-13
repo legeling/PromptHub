@@ -605,4 +605,52 @@ describe("communityShare 9-method IPC contract", () => {
     ).rejects.toThrow(/HTTP 500/i);
     expect(fs.readdirSync(rollbackImagesDir)).toEqual([]);
   });
+
+  it("marks share service as configured by default via official edge endpoint and respects explicit offline disable", async () => {
+    const prevShareEnv = process.env.PROMPTHUB_COMMUNITY_SHARE_API_URL;
+    const prevMarketEnv = process.env.PROMPTHUB_MARKET_EDGE_URL;
+    delete process.env.PROMPTHUB_COMMUNITY_SHARE_API_URL;
+    delete process.env.PROMPTHUB_MARKET_EDGE_URL;
+
+    try {
+      const prompt = promptDB.create({
+        title: "Default Online Share Check",
+        description: "Default online share check prompt",
+        userPrompt: "Summarize key takeaways from {{notes}}.",
+        tags: ["summary"],
+      });
+
+      const defaultService = createCommunityShareDesktopService({
+        promptDB,
+        skillDB,
+        localStore: createCommunityShareLocalStore({
+          secretsDir: path.join(tempRoot, "default-share-store"),
+        }),
+      });
+
+      const onlinePreview = await defaultService.prepareShare({
+        kind: "prompt",
+        assetId: prompt.id,
+      });
+      expect(onlinePreview.serviceConfigured).toBe(true);
+
+      process.env.PROMPTHUB_MARKET_EDGE_URL = "";
+      const offlinePreview = await defaultService.prepareShare({
+        kind: "prompt",
+        assetId: prompt.id,
+      });
+      expect(offlinePreview.serviceConfigured).toBe(false);
+    } finally {
+      if (prevShareEnv === undefined) {
+        delete process.env.PROMPTHUB_COMMUNITY_SHARE_API_URL;
+      } else {
+        process.env.PROMPTHUB_COMMUNITY_SHARE_API_URL = prevShareEnv;
+      }
+      if (prevMarketEnv === undefined) {
+        delete process.env.PROMPTHUB_MARKET_EDGE_URL;
+      } else {
+        process.env.PROMPTHUB_MARKET_EDGE_URL = prevMarketEnv;
+      }
+    }
+  });
 });

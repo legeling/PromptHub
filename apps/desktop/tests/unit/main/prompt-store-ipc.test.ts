@@ -137,18 +137,42 @@ describe("prompt-store IPC handlers", () => {
     fs.rmSync(tempRoot, { recursive: true, force: true });
   });
 
-  it("returns empty L0 catalog by default when registered with production defaults", async () => {
-    registerPromptStoreIPC(promptDb);
+  it("exposes default online edge endpoint in production preferences and falls back to empty L0 when edge is disabled", async () => {
+    const prevEnv = process.env.PROMPTHUB_MARKET_EDGE_URL;
+    delete process.env.PROMPTHUB_MARKET_EDGE_URL;
+    try {
+      registerPromptStoreIPC(promptDb);
+      const getPrefsHandler = ipcMocks.handlers.get(
+        IPC_CHANNELS.MARKET_PREFERENCES_GET,
+      );
+      const defaultPrefs = (await getPrefsHandler?.(
+        null,
+      )) as MarketMirrorPreferences;
+      expect(defaultPrefs.edgeBaseUrl).toBe(
+        MARKET_DEFAULTS.DEFAULT_EDGE_BASE_URL,
+      );
 
-    const listHandler = ipcMocks.handlers.get(IPC_CHANNELS.PROMPT_STORE_LIST);
-    const listResult = (await listHandler?.(null, {})) as PromptStoreListResponse;
-    expect(listResult.items).toEqual([]);
-    expect(listResult.status.sourceLayer).toBe("l0");
+      process.env.PROMPTHUB_MARKET_EDGE_URL = "";
+      const listHandler = ipcMocks.handlers.get(IPC_CHANNELS.PROMPT_STORE_LIST);
+      const listResult = (await listHandler?.(
+        null,
+        {},
+      )) as PromptStoreListResponse;
+      expect(listResult.items).toEqual([]);
+      expect(listResult.status.sourceLayer).toBe("l0");
+    } finally {
+      if (prevEnv === undefined) {
+        delete process.env.PROMPTHUB_MARKET_EDGE_URL;
+      } else {
+        process.env.PROMPTHUB_MARKET_EDGE_URL = prevEnv;
+      }
+    }
   });
 
   it("registers all 7 prompt store and market IPC channels and serves list/detail/install with test fixtures", async () => {
     const fixtureService = createPromptStoreService({
       promptDb,
+      defaultEdgeBaseUrl: "",
       builtInIndex: buildIpcTestFixtureIndex(),
     });
     registerPromptStoreIPC(promptDb, fixtureService);
