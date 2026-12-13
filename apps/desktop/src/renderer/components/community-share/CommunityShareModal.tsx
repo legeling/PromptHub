@@ -1,5 +1,12 @@
 import { useState } from "react";
-import { Loader2Icon, Trash2Icon, UploadCloudIcon } from "lucide-react";
+import {
+  CheckIcon,
+  CopyIcon,
+  DownloadIcon,
+  Loader2Icon,
+  Trash2Icon,
+  UploadCloudIcon,
+} from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { CommunityShareKind } from "@prompthub/shared/types";
 
@@ -20,7 +27,8 @@ export interface CommunityShareModalProps {
 }
 
 /**
- * 轨道 B（Prompt / Rules / 脱敏 MCP）一键分享主弹窗：采用固定顶栏 + 可滚动双栏内容区 + 固定吸底操作栏三段式布局。
+ * 轨道 B（Prompt / Rules / 脱敏 MCP）极简单栏一键分享弹窗：
+ * 默认一键生成并复制分享短链，离线或未连上社区服务时直接切换脱敏 Markdown 复制与文件导出。
  *
  * @param {CommunityShareModalProps} props 弹窗入参
  * @returns {JSX.Element | null} 分享弹窗
@@ -80,7 +88,7 @@ function CommunityShareModalContent({
           <Trash2Icon aria-hidden="true" className="h-3.5 w-3.5" />
           <span>
             {t("communityShare.managed.unpublish", {
-              defaultValue: "Stop sharing & remove",
+              defaultValue: "Stop sharing",
             })}
           </span>
         </Button>
@@ -94,6 +102,62 @@ function CommunityShareModalContent({
         </Button>
       </div>
     );
+  } else if (controller.isOfflineFallback) {
+    modalFooter = (
+      <div
+        className={styles.stickyFooter}
+        data-testid="community-share-sticky-footer"
+      >
+        <Button
+          variant="secondary"
+          size="sm"
+          className="whitespace-nowrap shrink-0"
+          onClick={onClose}
+        >
+          {t("common.close", { defaultValue: "Close" })}
+        </Button>
+        <div className={styles.footerActions}>
+          <Button
+            variant="secondary"
+            size="sm"
+            data-testid="community-share-export-file"
+            className="whitespace-nowrap shrink-0"
+            onClick={controller.handleExportShareFile}
+          >
+            <DownloadIcon aria-hidden="true" className="h-3.5 w-3.5" />
+            <span>
+              {t("communityShare.offline.exportFile", {
+                defaultValue: "Export share file",
+              })}
+            </span>
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
+            data-testid="community-share-copy-markdown"
+            className="whitespace-nowrap shrink-0"
+            onClick={() => {
+              void controller.handleCopySanitizedMarkdown();
+            }}
+          >
+            {controller.markdownCopied && (
+              <CheckIcon aria-hidden="true" className="h-3.5 w-3.5" />
+            )}
+            {!controller.markdownCopied && (
+              <CopyIcon aria-hidden="true" className="h-3.5 w-3.5" />
+            )}
+            <span>
+              {controller.markdownCopied &&
+                t("common.copied", { defaultValue: "Copied" })}
+              {!controller.markdownCopied &&
+                t("communityShare.offline.copyMarkdown", {
+                  defaultValue: "Copy sanitized Markdown",
+                })}
+            </span>
+          </Button>
+        </div>
+      </div>
+    );
   } else {
     modalFooter = (
       <div
@@ -102,8 +166,7 @@ function CommunityShareModalContent({
       >
         <span className={styles.hint}>
           {t("communityShare.form.disclaimer", {
-            defaultValue:
-              "You can update or stop sharing at any time from this device.",
+            defaultValue: "Update or stop sharing anytime.",
           })}
         </span>
         <div className={styles.footerActions}>
@@ -136,7 +199,7 @@ function CommunityShareModalContent({
             )}
             <span>
               {t("communityShare.form.publishAction", {
-                defaultValue: "Publish & get link",
+                defaultValue: "Create share link",
               })}
             </span>
           </Button>
@@ -151,11 +214,11 @@ function CommunityShareModalContent({
         isOpen={isOpen}
         onClose={onClose}
         title={t("communityShare.modalTitle", {
-          defaultValue: "Share to Community Store",
+          defaultValue: "Share",
         })}
         subtitle={assetTitle || controller.preview?.title}
         footer={modalFooter}
-        size="xl"
+        size="md"
       >
         {controller.managedRecord && (
           <CommunityShareManagedPane
@@ -166,6 +229,9 @@ function CommunityShareModalContent({
             isUpdating={controller.isUpdating}
             isUnpublishing={controller.isUnpublishing}
             actionError={controller.actionError}
+            autoCopied={
+              controller.autoCopiedShareId === controller.managedRecord.shareId
+            }
             onRescan={() => {
               void controller.runPrepare();
             }}
@@ -187,6 +253,8 @@ function CommunityShareModalContent({
             isScanning={controller.isScanning}
             scanError={controller.scanError}
             actionError={controller.actionError}
+            isOfflineFallback={controller.isOfflineFallback}
+            isServiceUnconfigured={controller.isServiceUnconfigured}
             onTitleChange={controller.setTitle}
             onDescriptionChange={controller.setDescription}
             onTagsTextChange={controller.setTagsText}
@@ -195,6 +263,9 @@ function CommunityShareModalContent({
             onVisibilityChange={controller.setVisibility}
             onRescan={() => {
               void controller.runPrepare();
+            }}
+            onRetryOnline={() => {
+              void controller.handlePublish();
             }}
           />
         )}
@@ -214,7 +285,7 @@ function CommunityShareModalContent({
         })}
         message={t("communityShare.managed.unpublishConfirmMessage", {
           defaultValue:
-            "The share link and community store listing will stop working immediately. Your local copy stays untouched.",
+            "The share link will stop working right away. Your local copy stays untouched.",
         })}
         confirmText={t("communityShare.managed.unpublishConfirmAction", {
           defaultValue: "Stop sharing",

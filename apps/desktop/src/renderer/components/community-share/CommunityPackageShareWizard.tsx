@@ -1,4 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  CheckIcon,
+  CopyIcon,
+  DownloadIcon,
+  Loader2Icon,
+  RefreshCwIcon,
+} from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type {
   CommunityPackageShareKind,
@@ -6,11 +13,16 @@ import type {
   PackageShareInspectionResult,
 } from "@prompthub/shared/types";
 
+import { Button } from "../ui/Button";
 import { Modal } from "../ui/Modal";
 import { useToast } from "../ui/Toast";
-import { CommunityPackageShareStep1 } from "./CommunityPackageShareStep1";
-import { CommunityPackageShareStep2 } from "./CommunityPackageShareStep2";
-import { getShareErrorMessage } from "./community-share-utils";
+import { CommunityPackageShareBody } from "./CommunityPackageShareBody";
+import {
+  buildPackageShareLink,
+  getShareErrorMessage,
+  isSafeHttpUrl,
+} from "./community-share-utils";
+import { useShareCopyFeedback } from "./useShareCopyFeedback";
 import styles from "./CommunityPackageShareWizard.module.css";
 
 export interface CommunityPackageShareWizardProps {
@@ -22,11 +34,13 @@ export interface CommunityPackageShareWizardProps {
 }
 
 /**
- * 轨道 A（Skill / Plugin）社区分享向导弹窗：编排第 1 步预检与第 2 步提交指引。
+ * 轨道 A（Skill / Plugin）极简一键分享弹窗：
+ * 打开即在后台自动完成安全与体积检查；GitHub 来源一键复制安装/分享链接，
+ * 纯本地包检查通过后一键导出可分享 ZIP 并提供打开所在文件夹。
  *
- * @param {CommunityPackageShareWizardProps} props 向导入参
- * @returns {JSX.Element | null} 向导弹窗
- * @throws {never} 异步异常均在步骤视图内联呈现
+ * @param {CommunityPackageShareWizardProps} props 弹窗入参
+ * @returns {JSX.Element | null} 极简分享卡片弹窗
+ * @throws {never} 异步异常均在卡片内联呈现
  */
 export function CommunityPackageShareWizard(
   props: CommunityPackageShareWizardProps,
@@ -36,11 +50,11 @@ export function CommunityPackageShareWizard(
   }
 
   return (
-    <CommunityPackageShareWizardContent {...props} assetId={props.assetId} />
+    <CommunityPackageShareCardContent {...props} assetId={props.assetId} />
   );
 }
 
-function CommunityPackageShareWizardContent({
+function CommunityPackageShareCardContent({
   isOpen,
   kind,
   assetId,
@@ -49,9 +63,8 @@ function CommunityPackageShareWizardContent({
 }: CommunityPackageShareWizardProps & { assetId: string }): JSX.Element {
   const { t } = useTranslation();
   const { showToast } = useToast();
+  const { copiedKey, copyText } = useShareCopyFeedback();
 
-  const [step, setStep] = useState<1 | 2>(1);
-  const [branch, setBranch] = useState<"github" | "local">("github");
   const [inspection, setInspection] =
     useState<PackageShareInspectionResult | null>(null);
   const [isInspecting, setIsInspecting] = useState(false);
@@ -90,11 +103,6 @@ function CommunityPackageShareWizardContent({
           return;
         }
         setInspection(result);
-        if (result.github) {
-          setBranch("github");
-        } else {
-          setBranch("local");
-        }
       } catch (error) {
         if (
           sessionRef.current !== currentSession ||
@@ -126,8 +134,6 @@ function CommunityPackageShareWizardContent({
     const nextSession = sessionRef.current + 1;
     sessionRef.current = nextSession;
     inspectSeqRef.current += 1;
-    setStep(1);
-    setBranch("github");
     setInspection(null);
     setInspectError(null);
     setExportResult(null);
@@ -145,9 +151,17 @@ function CommunityPackageShareWizardContent({
     };
   }, [assetId, isOpen, kind, runInspection]);
 
-  if (!isOpen || !assetId) {
-    return null;
-  }
+  const handleCopyShareLink = async (url: string) => {
+    const ok = await copyText("package-link", url);
+    if (ok) {
+      showToast(
+        t("communityShare.wizard.linkCopied", {
+          defaultValue: "Install link copied to clipboard.",
+        }),
+        "success",
+      );
+    }
+  };
 
   const handleExportZip = async () => {
     if (isExporting || !inspection || inspection.blocked) {
@@ -168,7 +182,7 @@ function CommunityPackageShareWizardContent({
       setExportResult(result);
       showToast(
         t("communityShare.wizard.exportSuccess", {
-          defaultValue: "Submission bundle exported.",
+          defaultValue: "Shareable ZIP exported.",
         }),
         "success",
       );
@@ -180,7 +194,7 @@ function CommunityPackageShareWizardContent({
         getShareErrorMessage(
           error,
           t("communityShare.wizard.exportFailed", {
-            defaultValue: "Could not export submission bundle.",
+            defaultValue: "Could not export ZIP package.",
           }),
         ),
       );
@@ -207,16 +221,168 @@ function CommunityPackageShareWizardContent({
     }
   };
 
-  let step1Class = styles.stepItem;
-  let step2Class = styles.stepItem;
-  let step1BadgeClass = styles.stepBadge;
-  let step2BadgeClass = styles.stepBadge;
-  if (step === 1) {
-    step1Class = `${styles.stepItem} ${styles.stepItemActive}`;
-    step1BadgeClass = `${styles.stepBadge} ${styles.stepBadgeActive}`;
+  let githubShareUrl = "";
+  let curatedUrl = "";
+  if (inspection) {
+    githubShareUrl = buildPackageShareLink(inspection);
+    if (isSafeHttpUrl(inspection.prefilledSubmissionUrl)) {
+      curatedUrl = inspection.prefilledSubmissionUrl;
+    } else if (isSafeHttpUrl(inspection.submissionGuideUrl)) {
+      curatedUrl = inspection.submissionGuideUrl;
+    }
+  }
+
+  const isBlocked = Boolean(inspection?.blocked);
+  const isReadyGithub = Boolean(
+    inspection && !isBlocked && githubShareUrl.length > 0,
+  );
+  const isReadyLocal = Boolean(
+    inspection && !isBlocked && githubShareUrl.length === 0,
+  );
+
+  let modalFooter: JSX.Element;
+  if (isReadyGithub) {
+    modalFooter = (
+      <div className={styles.footer} data-testid="community-package-footer">
+        <Button
+          variant="secondary"
+          size="sm"
+          className="whitespace-nowrap shrink-0"
+          onClick={onClose}
+        >
+          {t("common.close", { defaultValue: "Close" })}
+        </Button>
+        <Button
+          variant="primary"
+          size="sm"
+          data-testid="community-package-copy-link"
+          className="whitespace-nowrap shrink-0"
+          onClick={() => {
+            void handleCopyShareLink(githubShareUrl);
+          }}
+        >
+          {copiedKey === "package-link" && (
+            <CheckIcon aria-hidden="true" className="h-3.5 w-3.5" />
+          )}
+          {copiedKey !== "package-link" && (
+            <CopyIcon aria-hidden="true" className="h-3.5 w-3.5" />
+          )}
+          <span>
+            {copiedKey === "package-link" &&
+              t("common.copied", { defaultValue: "Copied" })}
+            {copiedKey !== "package-link" &&
+              t("communityShare.wizard.copyShareLink", {
+                defaultValue: "Copy install/share link",
+              })}
+          </span>
+        </Button>
+      </div>
+    );
+  } else if (isReadyLocal && exportResult) {
+    modalFooter = (
+      <div className={styles.footer} data-testid="community-package-footer">
+        <Button
+          variant="secondary"
+          size="sm"
+          data-testid="community-package-export-zip"
+          disabled={isExporting}
+          className="whitespace-nowrap shrink-0"
+          onClick={() => {
+            void handleExportZip();
+          }}
+        >
+          {isExporting && (
+            <Loader2Icon
+              aria-hidden="true"
+              className="h-3.5 w-3.5 animate-spin"
+            />
+          )}
+          {!isExporting && (
+            <DownloadIcon aria-hidden="true" className="h-3.5 w-3.5" />
+          )}
+          <span>
+            {t("communityShare.wizard.exportZipAgain", {
+              defaultValue: "Export ZIP again",
+            })}
+          </span>
+        </Button>
+        <Button
+          variant="primary"
+          size="sm"
+          className="whitespace-nowrap shrink-0"
+          onClick={onClose}
+        >
+          {t("common.done", { defaultValue: "Done" })}
+        </Button>
+      </div>
+    );
+  } else if (isReadyLocal) {
+    modalFooter = (
+      <div className={styles.footer} data-testid="community-package-footer">
+        <Button
+          variant="secondary"
+          size="sm"
+          className="whitespace-nowrap shrink-0"
+          onClick={onClose}
+        >
+          {t("common.cancel", { defaultValue: "Cancel" })}
+        </Button>
+        <Button
+          variant="primary"
+          size="sm"
+          data-testid="community-package-export-zip"
+          disabled={isExporting}
+          className="whitespace-nowrap shrink-0"
+          onClick={() => {
+            void handleExportZip();
+          }}
+        >
+          {isExporting && (
+            <Loader2Icon
+              aria-hidden="true"
+              className="h-3.5 w-3.5 animate-spin"
+            />
+          )}
+          {!isExporting && (
+            <DownloadIcon aria-hidden="true" className="h-3.5 w-3.5" />
+          )}
+          <span>
+            {t("communityShare.wizard.exportZip", {
+              defaultValue: "Export shareable ZIP",
+            })}
+          </span>
+        </Button>
+      </div>
+    );
   } else {
-    step2Class = `${styles.stepItem} ${styles.stepItemActive}`;
-    step2BadgeClass = `${styles.stepBadge} ${styles.stepBadgeActive}`;
+    modalFooter = (
+      <div className={styles.footer} data-testid="community-package-footer">
+        <Button
+          variant="secondary"
+          size="sm"
+          className="whitespace-nowrap shrink-0"
+          onClick={onClose}
+        >
+          {t("common.close", { defaultValue: "Close" })}
+        </Button>
+        {(isBlocked || inspectError) && (
+          <Button
+            variant="primary"
+            size="sm"
+            disabled={isInspecting}
+            className="whitespace-nowrap shrink-0"
+            onClick={() => {
+              void runInspection();
+            }}
+          >
+            <RefreshCwIcon aria-hidden="true" className="h-3.5 w-3.5" />
+            <span>
+              {t("communityShare.scan.rescan", { defaultValue: "Scan again" })}
+            </span>
+          </Button>
+        )}
+      </div>
+    );
   }
 
   return (
@@ -224,67 +390,24 @@ function CommunityPackageShareWizardContent({
       isOpen={isOpen}
       onClose={onClose}
       title={t("communityShare.wizard.title", {
-        defaultValue: "Share Package to Community Store",
+        defaultValue: "Share package",
       })}
       subtitle={assetTitle || inspection?.name}
-      size="lg"
+      footer={modalFooter}
+      size="md"
     >
-      <div className={styles.wrapper} data-testid="community-package-wizard">
-        <div className={styles.steps}>
-          <div className={step1Class}>
-            <span className={step1BadgeClass}>1</span>
-            <span>
-              {t("communityShare.wizard.step1", {
-                defaultValue: "Safety & manifest check",
-              })}
-            </span>
-          </div>
-          <div className={step2Class}>
-            <span className={step2BadgeClass}>2</span>
-            <span>
-              {t("communityShare.wizard.step2", {
-                defaultValue: "Submit to community store",
-              })}
-            </span>
-          </div>
-        </div>
-
-        {step === 1 && (
-          <CommunityPackageShareStep1
-            inspection={inspection}
-            isInspecting={isInspecting}
-            inspectError={inspectError}
-            onRescan={() => {
-              void runInspection();
-            }}
-            onNext={() => {
-              setStep(2);
-            }}
-            onClose={onClose}
-          />
-        )}
-
-        {step === 2 && inspection && (
-          <CommunityPackageShareStep2
-            inspection={inspection}
-            branch={branch}
-            isExporting={isExporting}
-            exportResult={exportResult}
-            exportError={exportError}
-            onBranchChange={setBranch}
-            onExportZip={() => {
-              void handleExportZip();
-            }}
-            onRevealBundle={() => {
-              void handleRevealBundle();
-            }}
-            onBack={() => {
-              setStep(1);
-            }}
-            onClose={onClose}
-          />
-        )}
-      </div>
+      <CommunityPackageShareBody
+        inspection={inspection}
+        isInspecting={isInspecting}
+        inspectError={inspectError}
+        githubShareUrl={githubShareUrl}
+        curatedUrl={curatedUrl}
+        exportResult={exportResult}
+        exportError={exportError}
+        onRevealBundle={() => {
+          void handleRevealBundle();
+        }}
+      />
     </Modal>
   );
 }

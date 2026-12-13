@@ -223,6 +223,8 @@ export interface PreparedCommunitySharePreview {
   blockingReasons: string[];
   textBytes: number;
   contentDigest: string;
+  /** 当前环境是否已配置社区分享边缘服务地址（未配置时前端直接进入离线兜底模式）。 */
+  serviceConfigured?: boolean;
   existingShare?: CommunityShareLocalRecord;
 }
 

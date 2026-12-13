@@ -199,6 +199,9 @@ describe("Community share P1 races, Rule targets, and P2 fixes", () => {
     });
     expect(onClose).not.toHaveBeenCalled();
 
+    fireEvent.click(
+      screen.getByRole("button", { name: /Advanced options & content to send/i }),
+    );
     fireEvent.click(screen.getByRole("button", { name: /Scan again/i }));
     expect(await screen.findByTestId("community-share-scan-error")).toBeInTheDocument();
     expect(screen.getByTestId("community-share-publish-button")).toBeDisabled();
@@ -261,8 +264,7 @@ describe("Community share P1 races, Rule targets, and P2 fixes", () => {
       </ToastProvider>,
       { language: "en" },
     );
-    fireEvent.click(await screen.findByTestId("community-package-next-step"));
-    fireEvent.click(screen.getByTestId("community-package-export-zip"));
+    fireEvent.click(await screen.findByTestId("community-package-export-zip"));
     expect(await screen.findByTestId("community-package-export-result")).toBeInTheDocument();
 
     wizard.rerender(
@@ -270,7 +272,7 @@ describe("Community share P1 races, Rule targets, and P2 fixes", () => {
         <CommunityPackageShareWizard isOpen kind="skill" assetId="skill-b" onClose={vi.fn()} />
       </ToastProvider>,
     );
-    expect(await screen.findByTestId("community-package-step1")).toBeInTheDocument();
+    expect(await screen.findByTestId("community-package-local-card")).toBeInTheDocument();
     expect(screen.queryByTestId("community-package-export-result")).not.toBeInTheDocument();
     wizard.unmount();
 

@@ -19,6 +19,7 @@ export interface CommunitySharePreviewPaneProps {
   preview: PreparedCommunitySharePreview | null;
   isScanning: boolean;
   scanError: string | null;
+  showBlockingIssues?: boolean;
   onRescan: () => void;
 }
 
@@ -56,6 +57,7 @@ export function CommunitySharePreviewPane({
   preview,
   isScanning,
   scanError,
+  showBlockingIssues = true,
   onRescan,
 }: CommunitySharePreviewPaneProps): JSX.Element {
   const { t } = useTranslation();
@@ -162,7 +164,7 @@ export function CommunitySharePreviewPane({
         </Button>
       </div>
 
-      {isBlocked && (
+      {isBlocked && showBlockingIssues && (
         <div
           role="alert"
           className={styles.issueList}

@@ -1,4 +1,4 @@
-import { screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   CommunityShareLocalRecord,
@@ -277,6 +277,14 @@ describe("Community share live pending-changes status and sticky modal layout", 
       </ToastProvider>,
       { language: "zh" },
     );
+
+    const advancedToggle = await screen.findByRole("button", {
+      name: /高级选项/,
+    });
+    expect(
+      screen.getByTestId("community-share-advanced-section").parentElement,
+    ).toHaveAttribute("hidden");
+    fireEvent.click(advancedToggle);
 
     const rescanButton = await screen.findByRole("button", { name: /重新扫描/ });
     expect(rescanButton.className).toContain("whitespace-nowrap");

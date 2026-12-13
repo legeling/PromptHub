@@ -27,12 +27,13 @@ export interface CommunityShareManagedPaneProps {
   isUpdating: boolean;
   isUnpublishing: boolean;
   actionError: string | null;
+  autoCopied?: boolean;
   onRescan: () => void;
   onUpdateShare: () => void;
 }
 
 /**
- * 轨道 B 已分享管理面板：提供短链与深链复制、本地变更一键同步更新以及脱敏预览展开。
+ * 轨道 B 已分享管理面板：展示短链（发布后自动复制）、深链复制、本地变更一键更新与可折叠脱敏预览。
  *
  * @param {CommunityShareManagedPaneProps} props 管理面板参数
  * @returns {JSX.Element} 已分享管理视图
@@ -46,6 +47,7 @@ export function CommunityShareManagedPane({
   isUpdating,
   isUnpublishing,
   actionError,
+  autoCopied = false,
   onRescan,
   onUpdateShare,
 }: CommunityShareManagedPaneProps): JSX.Element {
@@ -61,20 +63,29 @@ export function CommunityShareManagedPane({
 
   const canOpenShareUrl = isSafeHttpUrl(record.shareUrl);
   const isBlockedForUpdate = Boolean(preview?.blocked);
+  const showWebCopied = copiedKey === "web" || (copiedKey === null && autoCopied);
 
   return (
     <div className={styles.column} data-testid="community-share-managed-pane">
       <div className={styles.statusBar}>
         <div className="flex flex-wrap items-center gap-2">
-          <CommunityShareStatusBadge status={badgeStatus} version={record.version} />
+          <CommunityShareStatusBadge
+            status={badgeStatus}
+            version={record.version}
+          />
           <span className="text-xs text-muted-foreground">{record.license}</span>
         </div>
-        <span className="truncate text-xs text-muted-foreground">{record.title}</span>
+        <span className="truncate text-xs text-muted-foreground">
+          {record.title}
+        </span>
       </div>
 
       {hasLocalChanges && (
-        <div className={styles.statusBar} data-testid="community-share-drift-banner">
-          <span className="flex items-center gap-2 text-xs text-foreground">
+        <div
+          className={styles.statusBar}
+          data-testid="community-share-drift-banner"
+        >
+          <span className="flex min-w-0 flex-1 items-center gap-2 text-xs text-foreground">
             <ArrowUpCircleIcon
               aria-hidden="true"
               className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400"
@@ -83,7 +94,7 @@ export function CommunityShareManagedPane({
               {t("communityShare.managed.localChangedHint", {
                 version: record.version,
                 defaultValue:
-                  "Your local content changed. Community still shows v{{version}}.",
+                  "Local copy changed. Shared link still shows v{{version}}.",
               })}
             </span>
           </span>
@@ -92,14 +103,18 @@ export function CommunityShareManagedPane({
             size="sm"
             data-testid="community-share-update-button"
             disabled={isUpdating || isUnpublishing || isBlockedForUpdate}
+            className="whitespace-nowrap shrink-0"
             onClick={onUpdateShare}
           >
             {isUpdating && (
-              <Loader2Icon aria-hidden="true" className="h-3.5 w-3.5 animate-spin" />
+              <Loader2Icon
+                aria-hidden="true"
+                className="h-3.5 w-3.5 animate-spin"
+              />
             )}
             <span>
               {t("communityShare.managed.updateVersion", {
-                defaultValue: "Update shared version",
+                defaultValue: "Update link",
               })}
             </span>
           </Button>
@@ -108,7 +123,9 @@ export function CommunityShareManagedPane({
 
       <div className={styles.field}>
         <label className={styles.label}>
-          {t("communityShare.managed.webLinkLabel", { defaultValue: "Share link" })}
+          {t("communityShare.managed.webLinkLabel", {
+            defaultValue: "Share link",
+          })}
         </label>
         <div className={styles.linkBox}>
           <input
@@ -128,25 +145,32 @@ export function CommunityShareManagedPane({
               aria-label={t("communityShare.managed.openWebLink", {
                 defaultValue: "Open share link",
               })}
-              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
             >
               <ExternalLinkIcon aria-hidden="true" className="h-4 w-4" />
             </a>
           )}
           <Button
-            variant="secondary"
+            variant="primary"
             size="sm"
             data-testid="community-share-copy-web-link"
+            className="whitespace-nowrap shrink-0"
             onClick={() => {
               void copyText("web", record.shareUrl);
             }}
           >
-            {copiedKey === "web" && <CheckIcon aria-hidden="true" className="h-3.5 w-3.5" />}
-            {copiedKey !== "web" && <CopyIcon aria-hidden="true" className="h-3.5 w-3.5" />}
+            {showWebCopied && (
+              <CheckIcon aria-hidden="true" className="h-3.5 w-3.5" />
+            )}
+            {!showWebCopied && (
+              <CopyIcon aria-hidden="true" className="h-3.5 w-3.5" />
+            )}
             <span>
-              {copiedKey === "web" && t("common.copied", { defaultValue: "Copied" })}
-              {copiedKey !== "web" &&
-                t("communityShare.managed.copyLink", { defaultValue: "Copy" })}
+              {showWebCopied && t("common.copied", { defaultValue: "Copied" })}
+              {!showWebCopied &&
+                t("communityShare.managed.copyLink", {
+                  defaultValue: "Copy link",
+                })}
             </span>
           </Button>
         </div>
@@ -172,36 +196,41 @@ export function CommunityShareManagedPane({
             variant="secondary"
             size="sm"
             data-testid="community-share-copy-deep-link"
+            className="whitespace-nowrap shrink-0"
             onClick={() => {
               void copyText("deep", record.deepLinkUrl);
             }}
           >
-            {copiedKey === "deep" && <CheckIcon aria-hidden="true" className="h-3.5 w-3.5" />}
-            {copiedKey !== "deep" && <CopyIcon aria-hidden="true" className="h-3.5 w-3.5" />}
+            {copiedKey === "deep" && (
+              <CheckIcon aria-hidden="true" className="h-3.5 w-3.5" />
+            )}
+            {copiedKey !== "deep" && (
+              <CopyIcon aria-hidden="true" className="h-3.5 w-3.5" />
+            )}
             <span>
-              {copiedKey === "deep" && t("common.copied", { defaultValue: "Copied" })}
+              {copiedKey === "deep" &&
+                t("common.copied", { defaultValue: "Copied" })}
               {copiedKey !== "deep" &&
-                t("communityShare.managed.copyLink", { defaultValue: "Copy" })}
+                t("communityShare.managed.copyLink", {
+                  defaultValue: "Copy link",
+                })}
             </span>
           </Button>
         </div>
-        <span className={styles.hint}>
-          {t("communityShare.managed.deepLinkHint", {
-            defaultValue:
-              "Opens directly in PromptHub for preview and one-click import.",
-          })}
-        </span>
       </div>
 
       {actionError && (
-        <div role="alert" className={`${styles.statusBar} ${styles.statusBarBlocked}`}>
+        <div
+          role="alert"
+          className={`${styles.statusBar} ${styles.statusBarBlocked}`}
+        >
           <span>{actionError}</span>
         </div>
       )}
 
       <CollapsibleSection
         title={t("communityShare.managed.inspectPreview", {
-          defaultValue: "View sanitized preview",
+          defaultValue: "View content to send",
         })}
         defaultOpen={isBlockedForUpdate}
       >

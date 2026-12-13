@@ -8,12 +8,17 @@ import type {
   PreparedCommunitySharePreview,
 } from "@prompthub/shared/types";
 
+import { copyTextToClipboard } from "../../utils/clipboard";
 import { useToast } from "../ui/Toast";
 import {
   buildShareFormFieldsFromPreview,
+  downloadSanitizedShareFile,
+  formatSanitizedShareMarkdown,
   getShareErrorMessage,
   INITIAL_SHARE_FORM_FIELDS,
+  isShareServiceUnavailableError,
   parseShareTagsInput,
+  saveRememberedShareAuthor,
   type ShareFormFields,
 } from "./community-share-utils";
 import { useCommunityShareStore } from "./useCommunityShareState";
@@ -26,7 +31,7 @@ interface UseCommunityShareModalControllerOptions {
 }
 
 /**
- * 轨道 B 分享弹窗控制器：管理会话代次隔离、预检扫描竞态、表单状态、发布、版本更新与下架流程。
+ * 轨道 B 分享弹窗控制器：管理会话代次隔离、预检扫描竞态、极简表单、自动复制短链与离线兜底导出。
  *
  * @param {UseCommunityShareModalControllerOptions} options 控制器入参
  * @returns 弹窗状态与事件处理器集合
@@ -41,10 +46,14 @@ export function useCommunityShareModalController({
   const { t } = useTranslation();
   const { showToast } = useToast();
   const upsertRecord = useCommunityShareStore((state) => state.upsertRecord);
-  const removeRecordByShareId = useCommunityShareStore((state) => state.removeRecordByShareId);
+  const removeRecordByShareId = useCommunityShareStore(
+    (state) => state.removeRecordByShareId,
+  );
 
-  const [preview, setPreview] = useState<PreparedCommunitySharePreview | null>(null);
-  const [managedRecord, setManagedRecord] = useState<CommunityShareLocalRecord | null>(null);
+  const [preview, setPreview] =
+    useState<PreparedCommunitySharePreview | null>(null);
+  const [managedRecord, setManagedRecord] =
+    useState<CommunityShareLocalRecord | null>(null);
   const [form, setForm] = useState<ShareFormFields>(INITIAL_SHARE_FORM_FIELDS);
   const [isScanning, setIsScanning] = useState(false);
   const [isPublishing, setIsPublishing] = useState(false);
@@ -52,13 +61,30 @@ export function useCommunityShareModalController({
   const [isUnpublishing, setIsUnpublishing] = useState(false);
   const [scanError, setScanError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [isServiceUnavailable, setIsServiceUnavailable] = useState(false);
+  const [autoCopiedShareId, setAutoCopiedShareId] = useState<string | null>(
+    null,
+  );
+  const [markdownCopied, setMarkdownCopied] = useState(false);
 
   const sessionRef = useRef(0);
   const prepareSeqRef = useRef(0);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const runPrepare = useCallback(
     async (explicitSession?: number) => {
-      if (!assetId || typeof window.api?.communityShare?.prepareShare !== "function") {
+      if (
+        !assetId ||
+        typeof window.api?.communityShare?.prepareShare !== "function"
+      ) {
         return;
       }
 
@@ -67,13 +93,17 @@ export function useCommunityShareModalController({
       setIsScanning(true);
       setScanError(null);
       setActionError(null);
+      setIsServiceUnavailable(false);
       try {
         const result = await window.api.communityShare.prepareShare({
           kind,
           assetId,
           includeMedia: kind === "prompt",
         });
-        if (sessionRef.current !== currentSession || prepareSeqRef.current !== requestSeq) {
+        if (
+          sessionRef.current !== currentSession ||
+          prepareSeqRef.current !== requestSeq
+        ) {
           return;
         }
         setPreview(result);
@@ -85,19 +115,26 @@ export function useCommunityShareModalController({
           setManagedRecord(null);
         }
       } catch (error) {
-        if (sessionRef.current !== currentSession || prepareSeqRef.current !== requestSeq) {
+        if (
+          sessionRef.current !== currentSession ||
+          prepareSeqRef.current !== requestSeq
+        ) {
           return;
         }
         setScanError(
           getShareErrorMessage(
             error,
             t("communityShare.scan.failed", {
-              defaultValue: "Could not prepare share preview. Please try again.",
+              defaultValue:
+                "Could not prepare share preview. Please try again.",
             }),
           ),
         );
       } finally {
-        if (sessionRef.current === currentSession && prepareSeqRef.current === requestSeq) {
+        if (
+          sessionRef.current === currentSession &&
+          prepareSeqRef.current === requestSeq
+        ) {
           setIsScanning(false);
         }
       }
@@ -118,6 +155,9 @@ export function useCommunityShareModalController({
     setIsUnpublishing(false);
     setScanError(null);
     setActionError(null);
+    setIsServiceUnavailable(false);
+    setAutoCopiedShareId(null);
+    setMarkdownCopied(false);
 
     if (isOpen && assetId) {
       void runPrepare(nextSession);
@@ -131,48 +171,93 @@ export function useCommunityShareModalController({
 
   const handlePublish = async () => {
     if (
-      !assetId || isPublishing || !preview || preview.blocked ||
-      scanError !== null || preview.assetId !== assetId || preview.kind !== kind
+      !assetId ||
+      isPublishing ||
+      !preview ||
+      preview.blocked ||
+      scanError !== null ||
+      preview.assetId !== assetId ||
+      preview.kind !== kind
     ) {
       return;
     }
     const trimmedTitle = form.title.trim();
     if (trimmedTitle.length === 0) {
       setActionError(
-        t("communityShare.form.titleRequired", { defaultValue: "Please enter a title before sharing." }),
+        t("communityShare.form.titleRequired", {
+          defaultValue: "Please enter a title before sharing.",
+        }),
       );
       return;
     }
 
     const currentSession = sessionRef.current;
+    const trimmedAuthor = form.author.trim();
     setIsPublishing(true);
     setActionError(null);
+    setIsServiceUnavailable(false);
     try {
       const result = await window.api.communityShare.publishShare({
         kind,
         assetId,
         title: trimmedTitle,
         description: form.description.trim(),
-        author: form.author.trim(),
+        author: trimmedAuthor,
         license: form.license,
         visibility: form.visibility,
         tags: parseShareTagsInput(form.tagsText),
         includeMedia: kind === "prompt",
       });
       upsertRecord(result.record);
+      saveRememberedShareAuthor(trimmedAuthor);
       if (sessionRef.current !== currentSession) {
         return;
       }
       setManagedRecord(result.record);
-      showToast(t("communityShare.publishSuccess", { defaultValue: "Shared to the community store." }), "success");
+
+      let copied = false;
+      try {
+        await copyTextToClipboard(result.record.shareUrl);
+        copied = true;
+      } catch {
+        copied = false;
+      }
+
+      if (sessionRef.current !== currentSession) {
+        return;
+      }
+      if (copied) {
+        setAutoCopiedShareId(result.record.shareId);
+        showToast(
+          t("communityShare.publishSuccessCopied", {
+            defaultValue: "Share link created and copied to clipboard.",
+          }),
+          "success",
+        );
+      } else {
+        setAutoCopiedShareId(null);
+        showToast(
+          t("communityShare.publishSuccess", {
+            defaultValue: "Share link created.",
+          }),
+          "success",
+        );
+      }
     } catch (error) {
       if (sessionRef.current !== currentSession) {
+        return;
+      }
+      if (isShareServiceUnavailableError(error)) {
+        setIsServiceUnavailable(true);
+        setActionError(null);
         return;
       }
       setActionError(
         getShareErrorMessage(
           error,
-          t("communityShare.publishFailed", { defaultValue: "Failed to publish share. Please try again." }),
+          t("communityShare.publishFailed", {
+            defaultValue: "Could not create a share link. Please try again.",
+          }),
         ),
       );
     } finally {
@@ -182,10 +267,67 @@ export function useCommunityShareModalController({
     }
   };
 
+  const handleCopySanitizedMarkdown = async () => {
+    if (!preview || preview.blocked || scanError !== null) {
+      return;
+    }
+    try {
+      const markdown = formatSanitizedShareMarkdown(preview, form);
+      await copyTextToClipboard(markdown);
+      setMarkdownCopied(true);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setMarkdownCopied(false);
+      }, 2000);
+      showToast(
+        t("communityShare.offline.copiedMarkdown", {
+          defaultValue: "Sanitized Markdown copied to clipboard.",
+        }),
+        "success",
+      );
+    } catch {
+      showToast(
+        t("communityShare.copyFailed", {
+          defaultValue: "Could not copy to clipboard.",
+        }),
+        "error",
+      );
+    }
+  };
+
+  const handleExportShareFile = () => {
+    if (!preview || preview.blocked || scanError !== null) {
+      return;
+    }
+    try {
+      const fileName = downloadSanitizedShareFile(preview, form);
+      showToast(
+        t("communityShare.offline.exportedFile", {
+          fileName,
+          defaultValue: "Exported {{fileName}}.",
+        }),
+        "success",
+      );
+    } catch {
+      showToast(
+        t("communityShare.offline.exportFailed", {
+          defaultValue: "Could not export share file.",
+        }),
+        "error",
+      );
+    }
+  };
+
   const handleUpdate = async () => {
     if (
-      !managedRecord || isUpdating || preview?.blocked ||
-      scanError !== null || managedRecord.assetId !== assetId || managedRecord.kind !== kind
+      !managedRecord ||
+      isUpdating ||
+      preview?.blocked ||
+      scanError !== null ||
+      managedRecord.assetId !== assetId ||
+      managedRecord.kind !== kind
     ) {
       return;
     }
@@ -223,7 +365,9 @@ export function useCommunityShareModalController({
       setActionError(
         getShareErrorMessage(
           error,
-          t("communityShare.managed.updateFailed", { defaultValue: "Could not update shared version." }),
+          t("communityShare.managed.updateFailed", {
+            defaultValue: "Could not update shared version.",
+          }),
         ),
       );
     } finally {
@@ -235,8 +379,10 @@ export function useCommunityShareModalController({
 
   const handleUnpublish = async () => {
     if (
-      !managedRecord || isUnpublishing ||
-      managedRecord.assetId !== assetId || managedRecord.kind !== kind
+      !managedRecord ||
+      isUnpublishing ||
+      managedRecord.assetId !== assetId ||
+      managedRecord.kind !== kind
     ) {
       return;
     }
@@ -253,7 +399,9 @@ export function useCommunityShareModalController({
       }
       setManagedRecord(null);
       showToast(
-        t("communityShare.managed.unpublishSuccess", { defaultValue: "Stopped sharing and removed the listing." }),
+        t("communityShare.managed.unpublishSuccess", {
+          defaultValue: "Stopped sharing and removed the link.",
+        }),
         "success",
       );
       onClose();
@@ -264,7 +412,9 @@ export function useCommunityShareModalController({
       setActionError(
         getShareErrorMessage(
           error,
-          t("communityShare.managed.unpublishFailed", { defaultValue: "Could not stop sharing. Please try again." }),
+          t("communityShare.managed.unpublishFailed", {
+            defaultValue: "Could not stop sharing. Please try again.",
+          }),
         ),
       );
     } finally {
@@ -280,16 +430,45 @@ export function useCommunityShareModalController({
       preview.contentDigest.length > 0 &&
       managedRecord.contentDigest !== preview.contentDigest,
   );
+  const isServiceUnconfigured = preview?.serviceConfigured === false;
+  const isOfflineFallback = Boolean(
+    preview &&
+      !preview.blocked &&
+      scanError === null &&
+      (isServiceUnconfigured || isServiceUnavailable),
+  );
 
   return {
-    preview, managedRecord, isScanning, isPublishing, isUpdating, isUnpublishing,
-    scanError, actionError, hasLocalChanges, ...form,
+    preview,
+    managedRecord,
+    isScanning,
+    isPublishing,
+    isUpdating,
+    isUnpublishing,
+    scanError,
+    actionError,
+    hasLocalChanges,
+    isServiceUnconfigured,
+    isServiceUnavailable,
+    isOfflineFallback,
+    autoCopiedShareId,
+    markdownCopied,
+    ...form,
     setTitle: (title: string) => setForm((prev) => ({ ...prev, title })),
-    setDescription: (description: string) => setForm((prev) => ({ ...prev, description })),
-    setTagsText: (tagsText: string) => setForm((prev) => ({ ...prev, tagsText })),
+    setDescription: (description: string) =>
+      setForm((prev) => ({ ...prev, description })),
+    setTagsText: (tagsText: string) =>
+      setForm((prev) => ({ ...prev, tagsText })),
     setAuthor: (author: string) => setForm((prev) => ({ ...prev, author })),
-    setLicense: (license: CommunityShareLicense) => setForm((prev) => ({ ...prev, license })),
-    setVisibility: (visibility: CommunityShareVisibility) => setForm((prev) => ({ ...prev, visibility })),
-    runPrepare, handlePublish, handleUpdate, handleUnpublish,
+    setLicense: (license: CommunityShareLicense) =>
+      setForm((prev) => ({ ...prev, license })),
+    setVisibility: (visibility: CommunityShareVisibility) =>
+      setForm((prev) => ({ ...prev, visibility })),
+    runPrepare,
+    handlePublish,
+    handleUpdate,
+    handleUnpublish,
+    handleCopySanitizedMarkdown,
+    handleExportShareFile,
   };
 }

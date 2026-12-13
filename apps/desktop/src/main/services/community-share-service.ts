@@ -258,6 +258,7 @@ export function createCommunityShareDesktopService(
 
     return {
       ...snapshot,
+      serviceConfigured: resolveEdgeBaseUrl().trim().length > 0,
       existingShare,
     };
   };

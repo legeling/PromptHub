@@ -18,8 +18,9 @@ function createBlockedPreview(): PreparedCommunitySharePreview {
     title: "GitHub MCP",
     description: "GitHub tools",
     author: "Alice",
-    license: "MIT",
+    license: "CC-BY-4.0",
     visibility: "public",
+    serviceConfigured: true,
     payload: {
       kind: "mcp",
       name: "github",
@@ -57,8 +58,9 @@ function createCleanMcpPreview(
     title: "GitHub MCP",
     description: "GitHub tools",
     author: "Alice",
-    license: "MIT",
+    license: "CC-BY-4.0",
     visibility: "public",
+    serviceConfigured: true,
     payload: {
       kind: "mcp",
       name: "github",
@@ -96,6 +98,36 @@ function createCleanMcpPreview(
   };
 }
 
+function createPromptPreview(
+  overrides: Partial<PreparedCommunitySharePreview> = {},
+): PreparedCommunitySharePreview {
+  return {
+    kind: "prompt",
+    assetId: "prompt-review",
+    title: "Code Review Assistant",
+    description: "",
+    author: "",
+    license: "CC-BY-4.0",
+    visibility: "public",
+    serviceConfigured: true,
+    payload: {
+      kind: "prompt",
+      promptType: "text",
+      content:
+        "# Code Reviewer\n\nReview pull requests with concrete, actionable feedback.\n\nSecond paragraph details.",
+      tags: ["code", "review"],
+    },
+    media: [],
+    redactions: [],
+    issues: [],
+    blocked: false,
+    blockingReasons: [],
+    textBytes: 120,
+    contentDigest: "d".repeat(64),
+    ...overrides,
+  };
+}
+
 function createShareRecord(
   overrides: Partial<CommunityShareLocalRecord> = {},
 ): CommunityShareLocalRecord {
@@ -107,7 +139,7 @@ function createShareRecord(
     visibility: "public",
     title: "GitHub MCP",
     author: "Alice",
-    license: "MIT",
+    license: "CC-BY-4.0",
     shareUrl: "https://share.prompthub.cc/s/mcp/shr_mcp_01ab",
     deepLinkUrl: "prompthub://share/mcp/shr_mcp_01ab",
     contentDigest: "b".repeat(64),
@@ -156,11 +188,12 @@ function installCommunityShareApi(
 describe("CommunityShareModal", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    window.localStorage.clear();
     useCommunityShareStore.getState().reset();
     useCommunityShareStore.setState({ records: [], hasLoaded: true });
   });
 
-  it("blocks publish on safety issues, allows rescan with MCP redactions, and publishes to managed view", async () => {
+  it("blocks publish with visible red risk banner, rescans, publishes and auto-copies share link", async () => {
     const prepareShare = vi
       .fn()
       .mockResolvedValueOnce(createBlockedPreview())
@@ -194,18 +227,30 @@ describe("CommunityShareModal", () => {
       { language: "en" },
     );
 
-    const publishButton = await screen.findByTestId("community-share-publish-button");
+    const publishButton = await screen.findByTestId(
+      "community-share-publish-button",
+    );
     await waitFor(() => {
       expect(publishButton).toBeDisabled();
     });
-    expect(screen.getByTestId("community-share-blocked-issues")).toBeInTheDocument();
-    expect(screen.getByText(/ghp_\*\*\*\*9999/)).toBeInTheDocument();
+
+    // Blocked alert must be immediately visible outside collapsed section
+    const blockedBanner = screen.getByTestId("community-share-blocked-issues");
+    expect(blockedBanner).toBeVisible();
+    expect(screen.getByText(/ghp_\*\*\*\*9999/)).toBeVisible();
 
     fireEvent.click(screen.getByRole("button", { name: /Scan again/i }));
     await waitFor(() => {
       expect(publishButton).not.toBeDisabled();
     });
-    expect(screen.getByTestId("community-share-redactions")).toHaveTextContent("GITHUB_TOKEN");
+
+    // Expand advanced section to verify MCP redactions are still inspectable
+    fireEvent.click(
+      screen.getByRole("button", { name: /Advanced options & content to send/i }),
+    );
+    expect(screen.getByTestId("community-share-redactions")).toHaveTextContent(
+      "GITHUB_TOKEN",
+    );
 
     fireEvent.click(publishButton);
     await waitFor(() => {
@@ -215,19 +260,166 @@ describe("CommunityShareModal", () => {
           assetId: "mcp-github",
           title: "GitHub MCP",
           visibility: "public",
-          license: "MIT",
+          license: "CC-BY-4.0",
         }),
       );
     });
 
-    expect(await screen.findByTestId("community-share-managed-pane")).toBeInTheDocument();
-    expect(screen.getByDisplayValue("https://share.prompthub.cc/s/mcp/shr_mcp_01ab")).toBeInTheDocument();
-    expect(screen.getByDisplayValue("prompthub://share/mcp/shr_mcp_01ab")).toBeInTheDocument();
+    expect(
+      await screen.findByTestId("community-share-managed-pane"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByDisplayValue("https://share.prompthub.cc/s/mcp/shr_mcp_01ab"),
+    ).toBeInTheDocument();
 
-    fireEvent.click(screen.getByTestId("community-share-copy-web-link"));
+    // Auto-copied on publish
     await waitFor(() => {
-      expect(writeText).toHaveBeenCalledWith("https://share.prompthub.cc/s/mcp/shr_mcp_01ab");
+      expect(writeText).toHaveBeenCalledWith(
+        "https://share.prompthub.cc/s/mcp/shr_mcp_01ab",
+      );
     });
+  });
+
+  it("auto-extracts first paragraph summary, defaults CC-BY-4.0, and folds advanced fields", async () => {
+    installCommunityShareApi({
+      prepareShare: vi.fn().mockResolvedValue(createPromptPreview()),
+    });
+
+    await renderWithI18n(
+      <ToastProvider>
+        <CommunityShareModal
+          isOpen
+          kind="prompt"
+          assetId="prompt-review"
+          assetTitle="Code Review Assistant"
+          onClose={vi.fn()}
+        />
+      </ToastProvider>,
+      { language: "en" },
+    );
+
+    expect(
+      await screen.findByDisplayValue("Code Review Assistant"),
+    ).toBeVisible();
+    expect(screen.getByDisplayValue("Code Reviewer")).toBeVisible();
+
+    const advancedSection = screen.getByTestId(
+      "community-share-advanced-section",
+    );
+    expect(advancedSection.parentElement).toHaveAttribute("hidden");
+    expect(screen.getByTestId("community-share-license-select")).toHaveValue(
+      "CC-BY-4.0",
+    );
+  });
+
+  it("falls back to sanitized Markdown copy and file export when share service is unconfigured or unreachable", async () => {
+    installCommunityShareApi({
+      prepareShare: vi
+        .fn()
+        .mockResolvedValue(createPromptPreview({ serviceConfigured: false })),
+    });
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    const createObjectURL = vi.fn().mockReturnValue("blob:mock-share");
+    const revokeObjectURL = vi.fn();
+    const originalCreate = URL.createObjectURL;
+    const originalRevoke = URL.revokeObjectURL;
+    Object.defineProperty(URL, "createObjectURL", {
+      value: createObjectURL,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(URL, "revokeObjectURL", {
+      value: revokeObjectURL,
+      configurable: true,
+      writable: true,
+    });
+
+    try {
+      await renderWithI18n(
+        <ToastProvider>
+          <CommunityShareModal
+            isOpen
+            kind="prompt"
+            assetId="prompt-review"
+            assetTitle="Code Review Assistant"
+            onClose={vi.fn()}
+          />
+        </ToastProvider>,
+        { language: "en" },
+      );
+
+      expect(
+        await screen.findByTestId("community-share-offline-fallback"),
+      ).toBeVisible();
+      expect(
+        screen.queryByTestId("community-share-publish-button"),
+      ).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByTestId("community-share-copy-markdown"));
+      await waitFor(() => {
+        expect(writeText).toHaveBeenCalledWith(
+          expect.stringContaining("# Code Review Assistant"),
+        );
+      });
+
+      fireEvent.click(screen.getByTestId("community-share-export-file"));
+      expect(createObjectURL).toHaveBeenCalledTimes(1);
+      expect(revokeObjectURL).toHaveBeenCalledWith("blob:mock-share");
+    } finally {
+      Object.defineProperty(URL, "createObjectURL", {
+        value: originalCreate,
+        configurable: true,
+        writable: true,
+      });
+      Object.defineProperty(URL, "revokeObjectURL", {
+        value: originalRevoke,
+        configurable: true,
+        writable: true,
+      });
+    }
+  });
+
+  it("switches into offline fallback with retry when publish fails due to network outage", async () => {
+    installCommunityShareApi({
+      prepareShare: vi
+        .fn()
+        .mockResolvedValue(createPromptPreview({ serviceConfigured: true })),
+      publishShare: vi.fn().mockRejectedValue(new Error("Failed to fetch")),
+    });
+
+    await renderWithI18n(
+      <ToastProvider>
+        <CommunityShareModal
+          isOpen
+          kind="prompt"
+          assetId="prompt-review"
+          assetTitle="Code Review Assistant"
+          onClose={vi.fn()}
+        />
+      </ToastProvider>,
+      { language: "en" },
+    );
+
+    const publishButton = await screen.findByTestId(
+      "community-share-publish-button",
+    );
+    fireEvent.click(publishButton);
+
+    expect(
+      await screen.findByTestId("community-share-offline-fallback"),
+    ).toBeVisible();
+    expect(
+      screen.getByTestId("community-share-copy-markdown"),
+    ).toBeVisible();
+    expect(screen.getByTestId("community-share-export-file")).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: /Try link again/i }),
+    ).toBeVisible();
   });
 
   it("shows local drift update flow and requires ConfirmDialog before unpublishing", async () => {
