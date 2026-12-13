@@ -556,4 +556,159 @@ describe("CommunityShareModal", () => {
       screen.queryByTestId("community-share-drift-banner"),
     ).not.toBeInTheDocument();
   });
+
+  it("immediately revokes passed safety status when user edits title/description/author with local paths, passes current form on rescan without wiping edits, and recovers with relative path", async () => {
+    const rulePreview: PreparedCommunitySharePreview = {
+      kind: "rule",
+      assetId: "claude-md",
+      title: "Team Coding Rules",
+      description: "Clean summary",
+      author: "Alice",
+      license: "CC-BY-4.0",
+      visibility: "public",
+      serviceConfigured: true,
+      payload: {
+        kind: "rule",
+        content: "Always write clear tests before merging.",
+        fileName: "CLAUDE.md",
+        tags: ["rules"],
+      },
+      media: [],
+      redactions: [],
+      issues: [],
+      blocked: false,
+      blockingReasons: [],
+      textBytes: 96,
+      contentDigest: "e".repeat(64),
+    };
+
+    const prepareShare = vi.fn().mockResolvedValue(rulePreview);
+    const publishShare = vi.fn().mockResolvedValue({
+      record: createShareRecord({
+        shareId: "shr_rule_ok01",
+        kind: "rule",
+        assetId: "claude-md",
+        title: "Guide ./docs/rules.md",
+      }),
+      shareUrl: "https://prompthub-market-edge.legeling.workers.dev/s/rule/shr_rule_ok01",
+      deepLinkUrl: "prompthub://share/rule/shr_rule_ok01",
+      version: 1,
+      redactions: [],
+    });
+
+    installCommunityShareApi({ prepareShare, publishShare });
+
+    await renderWithI18n(
+      <ToastProvider>
+        <CommunityShareModal
+          isOpen
+          kind="rule"
+          assetId="claude-md"
+          assetTitle="Team Coding Rules"
+          onClose={vi.fn()}
+        />
+      </ToastProvider>,
+      { language: "en" },
+    );
+
+    const publishButton = await screen.findByTestId(
+      "community-share-publish-button",
+    );
+    await waitFor(() => {
+      expect(publishButton).not.toBeDisabled();
+    });
+
+    // Open advanced/preview section so the safety status bar is rendered
+    fireEvent.click(
+      screen.getByRole("button", { name: /Advanced options & content to send/i }),
+    );
+    expect(screen.getByText(/Safety check passed/i)).toBeVisible();
+
+    const titleInput = screen.getByLabelText(/^Title$/i);
+    const descInput = screen.getByLabelText(/One-line summary/i);
+    const authorInput = screen.getByLabelText(/Author/i);
+    const tagsInput = screen.getByLabelText(/^Tags$/i);
+
+    // Edit another field first to verify rescan preserves all user edits
+    fireEvent.change(tagsInput, { target: { value: "custom-tag, clean" } });
+
+    // 1. Title with macOS local path -> immediately blocked, passed badge revoked
+    fireEvent.change(titleInput, {
+      target: { value: "Rules from /Users/alice/private/CLAUDE.md" },
+    });
+    expect(screen.getByTestId("community-share-blocked-issues")).toBeVisible();
+    expect(screen.queryByText(/Safety check passed/i)).not.toBeInTheDocument();
+    expect(publishButton).toBeDisabled();
+
+    // Clicking "Scan again" passes current form fields to prepareShare and preserves edits
+    const rescanButtons = screen.getAllByRole("button", { name: /Scan again/i });
+    fireEvent.click(rescanButtons[0]);
+    await waitFor(() => {
+      expect(prepareShare).toHaveBeenCalledTimes(2);
+    });
+    expect(prepareShare).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        kind: "rule",
+        assetId: "claude-md",
+        title: "Rules from /Users/alice/private/CLAUDE.md",
+        description: "Clean summary",
+        author: "Alice",
+        tags: ["custom-tag", "clean"],
+      }),
+    );
+    expect(titleInput).toHaveValue("Rules from /Users/alice/private/CLAUDE.md");
+    expect(tagsInput).toHaveValue("custom-tag, clean");
+    expect(screen.queryByText(/Safety check passed/i)).not.toBeInTheDocument();
+    expect(publishButton).toBeDisabled();
+
+    // Fix title to relative path -> recovers immediately
+    fireEvent.change(titleInput, {
+      target: { value: "Guide ./docs/rules.md" },
+    });
+    expect(
+      screen.queryByTestId("community-share-blocked-issues"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText(/Safety check passed/i)).toBeVisible();
+    expect(publishButton).not.toBeDisabled();
+
+    // 2. Description with Windows local path -> immediately blocked
+    fireEvent.change(descInput, {
+      target: { value: "Exported from C:\\Users\\bob\\notes.md" },
+    });
+    expect(screen.getByTestId("community-share-blocked-issues")).toBeVisible();
+    expect(screen.queryByText(/Safety check passed/i)).not.toBeInTheDocument();
+    expect(publishButton).toBeDisabled();
+
+    fireEvent.change(descInput, {
+      target: { value: "Exported from ./notes.md" },
+    });
+    expect(screen.getByText(/Safety check passed/i)).toBeVisible();
+
+    // 3. Author with Linux local path -> immediately blocked
+    fireEvent.change(authorInput, {
+      target: { value: "/home/dev/alice" },
+    });
+    expect(screen.getByTestId("community-share-blocked-issues")).toBeVisible();
+    expect(screen.queryByText(/Safety check passed/i)).not.toBeInTheDocument();
+    expect(publishButton).toBeDisabled();
+
+    // Restore clean author -> publish works cleanly
+    fireEvent.change(authorInput, { target: { value: "Alice" } });
+    expect(screen.getByText(/Safety check passed/i)).toBeVisible();
+    expect(publishButton).not.toBeDisabled();
+
+    fireEvent.click(publishButton);
+    await waitFor(() => {
+      expect(publishShare).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: "rule",
+          assetId: "claude-md",
+          title: "Guide ./docs/rules.md",
+          description: "Exported from ./notes.md",
+          author: "Alice",
+          tags: ["custom-tag", "clean"],
+        }),
+      );
+    });
+  });
 });

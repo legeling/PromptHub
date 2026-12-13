@@ -337,44 +337,68 @@ export function collectPublicLinkTargets(repoRoot) {
 }
 
 /**
- * 释放或消费 HTTP 响应体，避免 Node 26 / undici 未消费流长期挂起事件循环。
+ * 静默取消或释放非 200 / 异常分支的 HTTP 响应体，避免 Node 26 / undici 残留连接阻塞退出，且不遮蔽原始异常。
  *
  * @param {Response} response 待释放的响应对象
  * @returns {Promise<void>}
  */
-async function releaseResponseBody(response) {
+async function cancelResponseBodyQuietly(response) {
   try {
-    if (typeof response.arrayBuffer === "function") {
-      await response.arrayBuffer();
-      return;
-    }
     if (response.body && typeof response.body.cancel === "function") {
       await response.body.cancel();
+      return;
+    }
+    if (typeof response.arrayBuffer === "function") {
+      await response.arrayBuffer();
       return;
     }
     if (typeof response.text === "function") {
       await response.text();
     }
   } catch {
-    try {
-      if (response.body && typeof response.body.cancel === "function") {
-        await response.body.cancel();
-      }
-    } catch {
-      // Ignore secondary cleanup failure
-    }
+    // Ignore cleanup errors on non-200 or already-aborted responses
   }
 }
 
 /**
- * 发起带全阶段超时（含响应体读取/释放）与有限瞬态重试的 HTTP GET 请求（绝不对 404/410 做静默降级）。
+ * 完整读取 HTTP 200 响应体字节，绝不吞掉超时或流中断异常，并校验未压缩响应未被截断。
+ *
+ * @param {Response} response HTTP 200 响应对象
+ * @returns {Promise<number>} 实际读取的字节数
+ */
+async function readResponseBytesStrict(response) {
+  let byteLength = 0;
+  if (typeof response.arrayBuffer === "function") {
+    const buffer = await response.arrayBuffer();
+    byteLength = buffer.byteLength;
+  } else if (typeof response.text === "function") {
+    const text = await response.text();
+    byteLength = Buffer.byteLength(text, "utf8");
+  }
+
+  const contentEncoding = (response.headers?.get("content-encoding") ?? "").trim();
+  const rawContentLength = (response.headers?.get("content-length") ?? "").trim();
+  if (contentEncoding.length === 0 && /^\d+$/.test(rawContentLength)) {
+    const declaredLength = Number.parseInt(rawContentLength, 10);
+    if (Number.isSafeInteger(declaredLength) && byteLength < declaredLength) {
+      throw new Error(
+        `Truncated response body (expected ${declaredLength} bytes, received ${byteLength} bytes)`,
+      );
+    }
+  }
+
+  return byteLength;
+}
+
+/**
+ * 发起带全阶段超时（含响应体读取与完整性验证）与有限瞬态重试的 HTTP GET 请求（绝不对 404/410 做静默降级）。
  *
  * @param {string} url 目标 URL
- * @param {"discard" | "text" | "json"} readMode 响应体读取模式
+ * @param {"bytes" | "text" | "json"} readMode 响应体读取模式
  * @param {typeof fetch} fetchFn HTTP 请求实现
  * @param {number} timeoutMs 单次总超时毫秒数（覆盖建连与响应体读取）
  * @param {number} maxAttempts 最大尝试次数
- * @returns {Promise<{ status: number; contentType: string; text?: string; json?: unknown; jsonError?: boolean }>} 读取完成的响应摘要
+ * @returns {Promise<{ status: number; contentType: string; byteLength?: number; text?: string; json?: unknown; jsonError?: boolean }>} 读取完成的响应摘要
  */
 async function fetchTargetPayload(url, readMode, fetchFn, timeoutMs, maxAttempts) {
   let lastError = null;
@@ -397,13 +421,18 @@ async function fetchTargetPayload(url, readMode, fetchFn, timeoutMs, maxAttempts
       const contentType = response.headers?.get("content-type") ?? "";
 
       if (RETRYABLE_STATUS_CODES.has(status) && attempt < maxAttempts) {
-        await releaseResponseBody(response);
+        await cancelResponseBodyQuietly(response);
         continue;
       }
 
-      if (status !== 200 || readMode === "discard") {
-        await releaseResponseBody(response);
+      if (status !== 200) {
+        await cancelResponseBodyQuietly(response);
         return { status, contentType };
+      }
+
+      if (readMode === "bytes") {
+        const byteLength = await readResponseBytesStrict(response);
+        return { status, contentType, byteLength };
       }
 
       if (readMode === "text") {
@@ -419,7 +448,7 @@ async function fetchTargetPayload(url, readMode, fetchFn, timeoutMs, maxAttempts
       }
     } catch (error) {
       if (response !== null) {
-        await releaseResponseBody(response);
+        await cancelResponseBodyQuietly(response);
       }
       lastError = error;
       if (attempt === maxAttempts) {
@@ -432,22 +461,229 @@ async function fetchTargetPayload(url, readMode, fetchFn, timeoutMs, maxAttempts
   throw lastError ?? new Error(`Failed to fetch ${url}`);
 }
 
+const RAW_TEXT_HTML_TAGS = new Set([
+  "script",
+  "style",
+  "textarea",
+  "title",
+  "xmp",
+  "iframe",
+  "noembed",
+  "noframes",
+]);
+
 /**
- * 检查 HTML 文本中是否包含真实目标锚点元素（兼容 GitHub Markdown `id="user-content-<anchor>"`、标准 `id` 与 `name`，
- * 拒绝仅有 `<a href="#<anchor>">` 指向链接却缺少真实目标锚点的页面）。
+ * 判断属性值是否命中目标锚点（支持标准 `id`、`user-content-<anchor>` 与 URL 解码）。
+ *
+ * @param {string} attrValue 元素的属性值
+ * @param {string} anchor 目标锚点（不含 `#`）
+ * @param {boolean} allowGitHubUserContentPrefix 是否允许 GitHub Markdown 的 `user-content-` 前缀
+ * @returns {boolean} 是否匹配目标锚点
+ */
+function matchesAnchorValue(attrValue, anchor, allowGitHubUserContentPrefix) {
+  const normalizedExpected = anchor.trim().toLowerCase();
+  if (normalizedExpected.length === 0) {
+    return false;
+  }
+  const candidates = new Set([attrValue.trim().toLowerCase()]);
+  try {
+    candidates.add(decodeURIComponent(attrValue.trim()).toLowerCase());
+  } catch {
+    // Keep raw value when attrValue contains malformed percent sequences
+  }
+
+  for (const candidate of candidates) {
+    if (candidate === normalizedExpected) {
+      return true;
+    }
+    if (
+      allowGitHubUserContentPrefix &&
+      candidate === `user-content-${normalizedExpected}`
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 词法扫描 HTML 开始标签与实际属性，检查是否存在真实可跳转的锚点目标：
+ * 任意真实元素的 `id`（含 GitHub `user-content-<anchor>`）或 `<a>` 元素的 `name`。
+ * 跳过 HTML 注释、`<script>`/`<style>` 等原始文本块，拒绝 `data-id` 或仅 `<a href="#...">` 误判，
+ * 并正确支持属性等号两侧空白（如 `id = "contributing"`）及单双引号/无引号值。
  *
  * @param {string} html HTML 正文
  * @param {string} anchor 锚点名（不含 `#`）
  * @returns {boolean} 是否命中真实目标锚点
  */
-function hasHtmlAnchor(html, anchor) {
-  const escaped = anchor.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const patterns = [
-    new RegExp(`\\bid=["']user-content-${escaped}["']`, "i"),
-    new RegExp(`\\bid=["']${escaped}["']`, "i"),
-    new RegExp(`\\bname=["']${escaped}["']`, "i"),
-  ];
-  return patterns.some((pattern) => pattern.test(html));
+export function hasHtmlAnchor(html, anchor) {
+  const len = html.length;
+  let i = 0;
+
+  const isSpace = (ch) =>
+    ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f";
+  const isAsciiAlpha = (code) =>
+    (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+
+  while (i < len) {
+    const lt = html.indexOf("<", i);
+    if (lt === -1) {
+      return false;
+    }
+    i = lt;
+
+    if (html.startsWith("<!--", i)) {
+      const commentEnd = html.indexOf("-->", i + 4);
+      if (commentEnd === -1) {
+        return false;
+      }
+      i = commentEnd + 3;
+      continue;
+    }
+
+    if (html.startsWith("<![CDATA[", i)) {
+      const cdataEnd = html.indexOf("]]>", i + 9);
+      if (cdataEnd === -1) {
+        return false;
+      }
+      i = cdataEnd + 3;
+      continue;
+    }
+
+    if (html.startsWith("<!", i) || html.startsWith("<?", i)) {
+      const declEnd = html.indexOf(">", i + 2);
+      if (declEnd === -1) {
+        return false;
+      }
+      i = declEnd + 1;
+      continue;
+    }
+
+    if (html.startsWith("</", i)) {
+      const closeEnd = html.indexOf(">", i + 2);
+      if (closeEnd === -1) {
+        return false;
+      }
+      i = closeEnd + 1;
+      continue;
+    }
+
+    if (i + 1 >= len || !isAsciiAlpha(html.charCodeAt(i + 1))) {
+      i += 1;
+      continue;
+    }
+
+    // Parse start tag name
+    let cursor = i + 1;
+    while (
+      cursor < len &&
+      !isSpace(html[cursor]) &&
+      html[cursor] !== ">" &&
+      html[cursor] !== "/"
+    ) {
+      cursor += 1;
+    }
+    const tagName = html.slice(i + 1, cursor).toLowerCase();
+    let selfClosing = false;
+
+    // Parse attributes on start tag
+    while (cursor < len) {
+      while (cursor < len && isSpace(html[cursor])) {
+        cursor += 1;
+      }
+      if (cursor >= len) {
+        return false;
+      }
+      if (html[cursor] === ">") {
+        cursor += 1;
+        break;
+      }
+      if (html[cursor] === "/") {
+        if (cursor + 1 < len && html[cursor + 1] === ">") {
+          selfClosing = true;
+          cursor += 2;
+          break;
+        }
+        cursor += 1;
+        continue;
+      }
+
+      const nameStart = cursor;
+      while (
+        cursor < len &&
+        !isSpace(html[cursor]) &&
+        html[cursor] !== "=" &&
+        html[cursor] !== ">" &&
+        html[cursor] !== "/"
+      ) {
+        cursor += 1;
+      }
+      const attrName = html.slice(nameStart, cursor).toLowerCase();
+
+      while (cursor < len && isSpace(html[cursor])) {
+        cursor += 1;
+      }
+
+      let attrValue = "";
+      if (cursor < len && html[cursor] === "=") {
+        cursor += 1;
+        while (cursor < len && isSpace(html[cursor])) {
+          cursor += 1;
+        }
+        if (cursor < len && (html[cursor] === '"' || html[cursor] === "'")) {
+          const quote = html[cursor];
+          cursor += 1;
+          const valStart = cursor;
+          const quoteEnd = html.indexOf(quote, cursor);
+          if (quoteEnd === -1) {
+            return false;
+          }
+          attrValue = html.slice(valStart, quoteEnd);
+          cursor = quoteEnd + 1;
+        } else {
+          const valStart = cursor;
+          while (
+            cursor < len &&
+            !isSpace(html[cursor]) &&
+            html[cursor] !== ">"
+          ) {
+            cursor += 1;
+          }
+          attrValue = html.slice(valStart, cursor);
+        }
+      }
+
+      if (attrName === "id" && matchesAnchorValue(attrValue, anchor, true)) {
+        return true;
+      }
+      if (
+        tagName === "a" &&
+        attrName === "name" &&
+        matchesAnchorValue(attrValue, anchor, false)
+      ) {
+        return true;
+      }
+    }
+
+    i = cursor;
+
+    // Skip raw text container elements (<script>, <style>, etc.) so string literals inside cannot false-match
+    if (!selfClosing && RAW_TEXT_HTML_TAGS.has(tagName)) {
+      const closingPattern = new RegExp(`</${tagName}(?:[\\s/>]|$)`, "i");
+      const tail = html.slice(i);
+      const match = closingPattern.exec(tail);
+      if (match === null) {
+        return false;
+      }
+      const closeTagEnd = html.indexOf(">", i + match.index + 2);
+      if (closeTagEnd === -1) {
+        return false;
+      }
+      i = closeTagEnd + 1;
+    }
+  }
+
+  return false;
 }
 
 /**
@@ -477,7 +713,7 @@ export async function runPublicLinkGuard(repoRoot, options = {}) {
 
   for (const target of targets) {
     const requestUrl = target.url.split("#")[0];
-    let readMode = "discard";
+    let readMode = "bytes";
     if (target.checkType === "html-anchor") {
       readMode = "text";
     } else if (
@@ -582,7 +818,7 @@ export async function runPublicLinkGuard(repoRoot, options = {}) {
           try {
             const mediaPayload = await fetchTargetPayload(
               mediaUrl,
-              "discard",
+              "bytes",
               fetchFn,
               timeoutMs,
               maxAttempts,
@@ -595,6 +831,10 @@ export async function runPublicLinkGuard(repoRoot, options = {}) {
             } else if (!/^(?:image|video)\//i.test(mediaPayload.contentType)) {
               errors.push(
                 `[${target.id}:media:${item.id}] Unexpected Content-Type "${mediaPayload.contentType}" for cover ${mediaUrl}`,
+              );
+            } else if ((mediaPayload.byteLength ?? 0) <= 0) {
+              errors.push(
+                `[${target.id}:media:${item.id}] Empty cover response body for ${mediaUrl}`,
               );
             }
           } catch (error) {

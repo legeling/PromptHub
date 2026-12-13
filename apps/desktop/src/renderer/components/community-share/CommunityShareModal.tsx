@@ -262,7 +262,7 @@ function CommunityShareModalContent({
             onLicenseChange={controller.setLicense}
             onVisibilityChange={controller.setVisibility}
             onRescan={() => {
-              void controller.runPrepare();
+              void controller.runPrepare({ preserveForm: true });
             }}
             onRetryOnline={() => {
               void controller.handlePublish();

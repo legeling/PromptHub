@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type {
   CommunityShareKind,
   CommunityShareLicense,
   CommunityShareLocalRecord,
   CommunityShareVisibility,
+  PrepareCommunityShareRequest,
   PreparedCommunitySharePreview,
 } from "@prompthub/shared/types";
 
@@ -13,6 +14,7 @@ import { useToast } from "../ui/Toast";
 import {
   buildShareFormFieldsFromPreview,
   downloadSanitizedShareFile,
+  evaluateCommunitySharePreviewWithForm,
   formatSanitizedShareMarkdown,
   getShareErrorMessage,
   INITIAL_SHARE_FORM_FIELDS,
@@ -22,6 +24,11 @@ import {
   type ShareFormFields,
 } from "./community-share-utils";
 import { useCommunityShareStore } from "./useCommunityShareState";
+
+interface RunPrepareOptions {
+  explicitSession?: number;
+  preserveForm?: boolean;
+}
 
 interface UseCommunityShareModalControllerOptions {
   isOpen: boolean;
@@ -70,6 +77,12 @@ export function useCommunityShareModalController({
   const sessionRef = useRef(0);
   const prepareSeqRef = useRef(0);
   const copyTimerRef = useRef<number | null>(null);
+  const formRef = useRef<ShareFormFields>(form);
+  formRef.current = form;
+  const managedRecordRef = useRef<CommunityShareLocalRecord | null>(
+    managedRecord,
+  );
+  managedRecordRef.current = managedRecord;
 
   useEffect(() => {
     return () => {
@@ -80,7 +93,7 @@ export function useCommunityShareModalController({
   }, []);
 
   const runPrepare = useCallback(
-    async (explicitSession?: number) => {
+    async (options?: RunPrepareOptions) => {
       if (
         !assetId ||
         typeof window.api?.communityShare?.prepareShare !== "function"
@@ -88,18 +101,29 @@ export function useCommunityShareModalController({
         return;
       }
 
-      const currentSession = explicitSession ?? sessionRef.current;
+      const currentSession = options?.explicitSession ?? sessionRef.current;
+      const preserveForm = options?.preserveForm === true;
       const requestSeq = ++prepareSeqRef.current;
       setIsScanning(true);
       setScanError(null);
       setActionError(null);
       setIsServiceUnavailable(false);
       try {
-        const result = await window.api.communityShare.prepareShare({
+        const request: PrepareCommunityShareRequest = {
           kind,
           assetId,
           includeMedia: kind === "prompt",
-        });
+        };
+        if (preserveForm && managedRecordRef.current === null) {
+          const currentForm = formRef.current;
+          request.title = currentForm.title;
+          request.description = currentForm.description;
+          request.author = currentForm.author;
+          request.license = currentForm.license;
+          request.visibility = currentForm.visibility;
+          request.tags = parseShareTagsInput(currentForm.tagsText);
+        }
+        const result = await window.api.communityShare.prepareShare(request);
         if (
           sessionRef.current !== currentSession ||
           prepareSeqRef.current !== requestSeq
@@ -107,7 +131,9 @@ export function useCommunityShareModalController({
           return;
         }
         setPreview(result);
-        setForm(buildShareFormFieldsFromPreview(result));
+        if (!preserveForm) {
+          setForm(buildShareFormFieldsFromPreview(result));
+        }
         if (result.existingShare) {
           setManagedRecord(result.existingShare);
           upsertRecord(result.existingShare);
@@ -160,7 +186,7 @@ export function useCommunityShareModalController({
     setMarkdownCopied(false);
 
     if (isOpen && assetId) {
-      void runPrepare(nextSession);
+      void runPrepare({ explicitSession: nextSession, preserveForm: false });
     }
 
     return () => {
@@ -169,15 +195,31 @@ export function useCommunityShareModalController({
     };
   }, [assetId, isOpen, kind, runPrepare]);
 
+  const effectivePreview = useMemo(
+    () =>
+      managedRecord
+        ? preview
+        : evaluateCommunitySharePreviewWithForm(preview, form),
+    [form, managedRecord, preview],
+  );
+
+  const updateFormField = useCallback(
+    <K extends keyof ShareFormFields>(field: K, value: ShareFormFields[K]) => {
+      setForm((prev) => ({ ...prev, [field]: value }));
+      setActionError(null);
+    },
+    [],
+  );
+
   const handlePublish = async () => {
     if (
       !assetId ||
       isPublishing ||
-      !preview ||
-      preview.blocked ||
+      !effectivePreview ||
+      effectivePreview.blocked ||
       scanError !== null ||
-      preview.assetId !== assetId ||
-      preview.kind !== kind
+      effectivePreview.assetId !== assetId ||
+      effectivePreview.kind !== kind
     ) {
       return;
     }
@@ -272,11 +314,11 @@ export function useCommunityShareModalController({
   };
 
   const handleCopySanitizedMarkdown = async () => {
-    if (!preview || preview.blocked || scanError !== null) {
+    if (!effectivePreview || effectivePreview.blocked || scanError !== null) {
       return;
     }
     try {
-      const markdown = formatSanitizedShareMarkdown(preview, form);
+      const markdown = formatSanitizedShareMarkdown(effectivePreview, form);
       await copyTextToClipboard(markdown);
       setMarkdownCopied(true);
       if (copyTimerRef.current !== null) {
@@ -302,11 +344,11 @@ export function useCommunityShareModalController({
   };
 
   const handleExportShareFile = () => {
-    if (!preview || preview.blocked || scanError !== null) {
+    if (!effectivePreview || effectivePreview.blocked || scanError !== null) {
       return;
     }
     try {
-      const fileName = downloadSanitizedShareFile(preview, form);
+      const fileName = downloadSanitizedShareFile(effectivePreview, form);
       showToast(
         t("communityShare.offline.exportedFile", {
           fileName,
@@ -328,7 +370,7 @@ export function useCommunityShareModalController({
     if (
       !managedRecord ||
       isUpdating ||
-      preview?.blocked ||
+      effectivePreview?.blocked ||
       scanError !== null ||
       managedRecord.assetId !== assetId ||
       managedRecord.kind !== kind
@@ -444,16 +486,16 @@ export function useCommunityShareModalController({
       hasLocalChanges = managedRecord.contentDigest !== preview.contentDigest;
     }
   }
-  const isServiceUnconfigured = preview?.serviceConfigured === false;
+  const isServiceUnconfigured = effectivePreview?.serviceConfigured === false;
   const isOfflineFallback = Boolean(
-    preview &&
-      !preview.blocked &&
+    effectivePreview &&
+      !effectivePreview.blocked &&
       scanError === null &&
       (isServiceUnconfigured || isServiceUnavailable),
   );
 
   return {
-    preview,
+    preview: effectivePreview,
     managedRecord,
     isScanning,
     isPublishing,
@@ -468,16 +510,15 @@ export function useCommunityShareModalController({
     autoCopiedShareId,
     markdownCopied,
     ...form,
-    setTitle: (title: string) => setForm((prev) => ({ ...prev, title })),
+    setTitle: (title: string) => updateFormField("title", title),
     setDescription: (description: string) =>
-      setForm((prev) => ({ ...prev, description })),
-    setTagsText: (tagsText: string) =>
-      setForm((prev) => ({ ...prev, tagsText })),
-    setAuthor: (author: string) => setForm((prev) => ({ ...prev, author })),
+      updateFormField("description", description),
+    setTagsText: (tagsText: string) => updateFormField("tagsText", tagsText),
+    setAuthor: (author: string) => updateFormField("author", author),
     setLicense: (license: CommunityShareLicense) =>
-      setForm((prev) => ({ ...prev, license })),
+      updateFormField("license", license),
     setVisibility: (visibility: CommunityShareVisibility) =>
-      setForm((prev) => ({ ...prev, visibility })),
+      updateFormField("visibility", visibility),
     runPrepare,
     handlePublish,
     handleUpdate,

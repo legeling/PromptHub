@@ -3,11 +3,17 @@ import {
   type CommunityShareLicense,
   type CommunityShareMcpInputSpec,
   type CommunitySharePayload,
+  type CommunityShareScanIssue,
   type CommunityShareVisibility,
   type PackageShareInspectionResult,
   type PreparedCommunitySharePreview,
 } from "@prompthub/shared/types";
 import type { McpResolvedEnvVariable } from "@prompthub/shared/types/mcp";
+import {
+  deduplicateCommunityShareIssues,
+  measureUtf8Bytes,
+  validateCommunityShareMetadata,
+} from "@prompthub/shared/utils/community-share-rules";
 
 /** 复制链接成功反馈持续时间（毫秒）。 */
 export const COMMUNITY_SHARE_COPY_FEEDBACK_MS = 2000;
@@ -579,4 +585,98 @@ export function formatShareLicenseLabel(license: CommunityShareLicense): string 
     return "Apache-2.0";
   }
   return "MIT";
+}
+
+const EDITABLE_METADATA_ISSUE_FIELDS = new Set([
+  "title",
+  "description",
+  "author",
+  "license",
+]);
+
+/**
+ * 基于当前实时编辑的表单元数据重新评估脱敏预览的安全扫描状态，
+ * 保留载荷/媒体/MCP 脱敏阶段发现的非元数据问题，并即时反映标题、简介、作者与协议的新增风险或修复。
+ *
+ * @param {PreparedCommunitySharePreview | null} preview 主进程返回的脱敏预览
+ * @param {ShareFormFields} form 当前表单实时输入
+ * @returns {PreparedCommunitySharePreview | null} 与当前表单保持一致的有效预览状态
+ * @throws {never} 纯函数不抛出异常
+ */
+export function evaluateCommunitySharePreviewWithForm(
+  preview: PreparedCommunitySharePreview | null,
+  form: ShareFormFields,
+): PreparedCommunitySharePreview | null {
+  if (preview === null) {
+    return null;
+  }
+
+  const trimmedTitle = form.title.trim();
+  const trimmedDescription = form.description.trim();
+  const trimmedAuthor = form.author.trim();
+  const tags = parseShareTagsInput(form.tagsText);
+  const effectivePayload: CommunitySharePayload = {
+    ...preview.payload,
+    tags,
+  };
+
+  const preservedIssues = preview.issues.filter(
+    (issue) =>
+      issue.code !== "TEXT_SIZE_EXCEEDED" &&
+      !EDITABLE_METADATA_ISSUE_FIELDS.has(issue.field ?? ""),
+  );
+
+  const metadataIssues = validateCommunityShareMetadata({
+    title: trimmedTitle,
+    description: trimmedDescription,
+    author: trimmedAuthor,
+    license: form.license,
+    allowEmptyTitle: true,
+  });
+
+  const textBytes =
+    measureUtf8Bytes(trimmedTitle) +
+    measureUtf8Bytes(trimmedDescription) +
+    measureUtf8Bytes(trimmedAuthor) +
+    measureUtf8Bytes(JSON.stringify(effectivePayload));
+
+  const sizeIssues: CommunityShareScanIssue[] = [];
+  if (textBytes > COMMUNITY_SHARE_LIMITS.MAX_TEXT_BYTES) {
+    sizeIssues.push({
+      code: "TEXT_SIZE_EXCEEDED",
+      severity: "error",
+      field: "payload",
+      message: `纯文本总大小超过 100KB 上限（当前 ${textBytes} 字节）`,
+    });
+  }
+
+  const mergedIssues = deduplicateCommunityShareIssues([
+    ...preservedIssues,
+    ...metadataIssues,
+    ...sizeIssues,
+  ]);
+  const issueBlockingReasons = mergedIssues
+    .filter((issue) => issue.severity === "error")
+    .map((issue) => issue.message);
+  const legacyOnlyReasons =
+    preview.issues.length === 0 && preview.blocked
+      ? preview.blockingReasons
+      : [];
+  const blockingReasons = Array.from(
+    new Set([...legacyOnlyReasons, ...issueBlockingReasons]),
+  );
+
+  return {
+    ...preview,
+    title: trimmedTitle || preview.title,
+    description: trimmedDescription,
+    author: trimmedAuthor,
+    license: form.license,
+    visibility: form.visibility,
+    payload: effectivePayload,
+    issues: mergedIssues,
+    blockingReasons,
+    blocked: blockingReasons.length > 0,
+    textBytes,
+  };
 }

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -7,6 +8,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   collectPublicLinkTargets,
+  hasHtmlAnchor,
   runPublicLinkGuard,
 } from "./check-public-links.mjs";
 
@@ -273,6 +275,211 @@ test("rejects pages that only link to #anchor via href without a real target id/
     );
     assert.equal(releasedBodies, totalRequests);
   } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("hasHtmlAnchor parses real element id and anchor name attributes while rejecting data-id, comments, scripts, and meta name", () => {
+  assert.equal(
+    hasHtmlAnchor('<div data-id="contributing">Not an anchor</div>', "contributing"),
+    false,
+  );
+  assert.equal(
+    hasHtmlAnchor('<!-- <h2 id="contributing">Commented heading</h2> --><p>Body</p>', "contributing"),
+    false,
+  );
+  assert.equal(
+    hasHtmlAnchor('<script>const s = \'<h2 id="contributing">Fake</h2>\';</script>', "contributing"),
+    false,
+  );
+  assert.equal(
+    hasHtmlAnchor('<meta name="contributing" content="1">', "contributing"),
+    false,
+  );
+  assert.equal(
+    hasHtmlAnchor('<a href="#contributing">Link only</a>', "contributing"),
+    false,
+  );
+
+  assert.equal(
+    hasHtmlAnchor('<h2 id = "contributing">Contributing</h2>', "contributing"),
+    true,
+  );
+  assert.equal(
+    hasHtmlAnchor("<h2 id = 'user-content-contributing'>Contributing</h2>", "contributing"),
+    true,
+  );
+  assert.equal(
+    hasHtmlAnchor("<h2 id = contributing>Contributing</h2>", "contributing"),
+    true,
+  );
+  assert.equal(
+    hasHtmlAnchor('<a name = "contributing"></a>', "contributing"),
+    true,
+  );
+  assert.equal(
+    hasHtmlAnchor('<div title="a > b" id="contributing">Quoted gt</div>', "contributing"),
+    true,
+  );
+});
+
+test("live anchor guard rejects data-id and commented headings while accepting spaced id attribute", async () => {
+  const scenarios = [
+    {
+      name: "data-id only",
+      html: '<div data-id="contributing">Data attribute only</div>',
+      shouldPass: false,
+    },
+    {
+      name: "commented heading only",
+      html: '<!-- <h2 id="contributing">Old heading</h2> --><h1>Current</h1>',
+      shouldPass: false,
+    },
+    {
+      name: "valid spaced id attribute",
+      html: '<section><h2 class="heading" id = "contributing">How to contribute</h2></section>',
+      shouldPass: true,
+    },
+  ];
+
+  for (const scenario of scenarios) {
+    const root = createTempRepo(buildMinimalCompliantRepoFiles());
+    try {
+      const report = await runPublicLinkGuard(root, {
+        live: true,
+        fetchFn: async (url) => {
+          if (url.endsWith("/health")) {
+            return makeResponse({ ok: true });
+          }
+          if (
+            url.endsWith("/v1/index/prompts") ||
+            url.endsWith("prompts-index.json") ||
+            url.endsWith("prompts/index.json")
+          ) {
+            return makeResponse({ schemaVersion: 1, items: [{ id: "ok" }] });
+          }
+          if (url.endsWith("/v1/community/shares/prompt")) {
+            return makeResponse({ kind: "prompt", items: [] });
+          }
+          if (url === "https://github.com/legeling/prompthub-market") {
+            return makeResponse(scenario.html, 200, "text/html");
+          }
+          if (url.endsWith("marketplace.json")) {
+            return makeResponse({ plugins: [] });
+          }
+          return makeResponse("ok", 200, "text/html");
+        },
+      });
+
+      const hasAnchorError = report.errors.some((e) =>
+        e.includes("Missing expected anchor #contributing"),
+      );
+      if (scenario.shouldPass) {
+        assert.deepEqual(
+          report.errors,
+          [],
+          `expected ${scenario.name} to pass, got: ${JSON.stringify(report.errors)}`,
+        );
+      } else {
+        assert.equal(
+          hasAnchorError,
+          true,
+          `expected ${scenario.name} to fail anchor check, got: ${JSON.stringify(report.errors)}`,
+        );
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
+test("retries and fails when cover image body stalls mid-stream after HTTP 200", async () => {
+  const root = createTempRepo(buildMinimalCompliantRepoFiles());
+  const openSockets = new Set();
+  let coverRequests = 0;
+
+  const server = http.createServer((req, res) => {
+    if (req.url === "/stall-cover.png") {
+      coverRequests += 1;
+      res.writeHead(200, {
+        "Content-Type": "image/png",
+        "Content-Length": "800",
+      });
+      res.write(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+      // Intentionally keep response open after 8 bytes to simulate mid-stream stall
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  server.on("connection", (socket) => {
+    openSockets.add(socket);
+    socket.on("close", () => openSockets.delete(socket));
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+
+  try {
+    const sampleIndex = {
+      schemaVersion: 1,
+      items: [
+        {
+          id: "stalled-cover-item",
+          coverUrl: "prompts/stalled-cover-item/media/cover.png",
+        },
+      ],
+    };
+
+    const report = await runPublicLinkGuard(root, {
+      live: true,
+      timeoutMs: 150,
+      maxAttempts: 2,
+      fetchFn: async (url, init) => {
+        if (url.endsWith("/cover.png")) {
+          return fetch(`${baseUrl}/stall-cover.png`, init);
+        }
+        if (url.endsWith("/health")) {
+          return makeResponse({ ok: true });
+        }
+        if (
+          url.endsWith("/v1/index/prompts") ||
+          url.endsWith("prompts-index.json") ||
+          url.endsWith("prompts/index.json")
+        ) {
+          return makeResponse(sampleIndex);
+        }
+        if (url.endsWith("/v1/community/shares/prompt")) {
+          return makeResponse({ kind: "prompt", items: [] });
+        }
+        if (url === "https://github.com/legeling/prompthub-market") {
+          return makeResponse(
+            '<h2 id="user-content-contributing">Contributing</h2>',
+            200,
+            "text/html",
+          );
+        }
+        if (url.endsWith("marketplace.json")) {
+          return makeResponse({ plugins: [] });
+        }
+        return makeResponse("ok", 200, "text/html");
+      },
+    });
+
+    // Two prompt indices with mediaBaseUrl × 2 maxAttempts = 4 cover requests
+    assert.equal(coverRequests, 4, `expected 4 cover attempts (2 covers × 2 retries), got ${coverRequests}`);
+    const coverErrors = report.errors.filter((e) => e.includes("stalled-cover-item"));
+    assert.equal(
+      coverErrors.length,
+      2,
+      `expected 2 cover errors for stalled streams, got: ${JSON.stringify(report.errors)}`,
+    );
+  } finally {
+    for (const socket of openSockets) {
+      socket.destroy();
+    }
+    await new Promise((resolve) => server.close(resolve));
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
