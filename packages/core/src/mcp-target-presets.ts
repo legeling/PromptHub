@@ -85,77 +85,133 @@ function toPlatformOsKey(targetPlatform: NodeJS.Platform): SkillPlatformOsKey {
   return "linux";
 }
 
+type PrimaryMcpTargetId = (typeof PRIMARY_TARGET_IDS)[number];
+
+/**
+ * 构建单个内置主平台目标的 MCP 预设配置（供全量预设列举与单目标精准查询共用单一实现）。
+ *
+ * @param id - 内置主平台标识
+ * @param homeDir - 用户主目录
+ * @param targetPlatform - 目标操作系统
+ * @param environment - 环境变量映射
+ * @param builtinOverrides - 内置平台覆盖设置
+ * @returns 该平台对应的 MCP 目标预设
+ * @throws {Error} 平台定义或 MCP 相对路径缺失时抛出异常
+ */
+function buildPrimaryMcpTargetPreset(
+  id: PrimaryMcpTargetId,
+  homeDir: string,
+  targetPlatform: NodeJS.Platform,
+  environment: NodeJS.ProcessEnv,
+  builtinOverrides: Record<string, BuiltinAgentOverrideConfig>,
+): McpTargetPreset {
+  const platform = getPlatformById(id);
+  if (!platform) throw new Error(`Missing built-in MCP platform: ${id}`);
+  const override = builtinOverrides[id];
+  const root = getDefaultPlatformRootDir(
+    platform,
+    targetPlatform,
+    environment,
+    homeDir,
+    override?.rootPath,
+  );
+  const osKey = toPlatformOsKey(targetPlatform);
+  const rootConfigured = isPlatformRootConfigured(platform, root, {
+    rootOverride: override?.rootPath,
+    environment,
+    homeDir,
+    targetPlatform,
+  });
+  let targetPath: string;
+  const environmentMcpPath = resolveEnvironmentMcpFilePath(
+    platform,
+    environment,
+    homeDir,
+    targetPlatform,
+  );
+  if (override?.mcpRelativePath) {
+    targetPath = path.join(root, override.mcpRelativePath);
+  } else if (environmentMcpPath) {
+    targetPath = environmentMcpPath;
+  } else if (id === "deepseek-harness") {
+    targetPath = discoverDshMcpConfigPath(root);
+  } else if (id === "codebuddy") {
+    targetPath = discoverCodebuddyMcpConfigPath(
+      root,
+      homeDir,
+      environment,
+      rootConfigured,
+    );
+  } else if ((id === "trae" || id === "trae-cn") && !rootConfigured) {
+    targetPath = resolveTraeMcpConfigPath(
+      id,
+      homeDir,
+      targetPlatform,
+      environment,
+    );
+  } else {
+    const relativePath = getPlatformMcpRelativePath(
+      platform,
+      rootConfigured,
+      osKey,
+    );
+    if (!relativePath) {
+      throw new Error(`Missing MCP configuration path: ${id}`);
+    }
+    targetPath = path.join(root, relativePath);
+  }
+  return {
+    id,
+    target: id,
+    scope: "global",
+    label: platform.name,
+    path: targetPath,
+    platformId: id,
+  };
+}
+
+/**
+ * 解析指定内置主平台目标的当前 MCP 预设配置，避免在仅需单一平台路径时扫描其余平台。
+ *
+ * @param id - 内置主平台标识
+ * @param homeDir - 用户主目录
+ * @param targetPlatform - 目标操作系统
+ * @param environment - 环境变量映射
+ * @param builtinOverrides - 内置平台覆盖设置
+ * @returns 该平台对应的 MCP 目标预设
+ * @throws {Error} 平台定义或 MCP 相对路径缺失时抛出异常
+ */
+export function getMcpTargetPresetById(
+  id: PrimaryMcpTargetId,
+  homeDir = os.homedir(),
+  targetPlatform: NodeJS.Platform = process.platform,
+  environment: NodeJS.ProcessEnv = process.env,
+  builtinOverrides: Record<string, BuiltinAgentOverrideConfig> = {},
+): McpTargetPreset {
+  return buildPrimaryMcpTargetPreset(
+    id,
+    homeDir,
+    targetPlatform,
+    environment,
+    builtinOverrides,
+  );
+}
+
 export function getMcpTargetPresets(
   homeDir = os.homedir(),
   targetPlatform: NodeJS.Platform = process.platform,
   environment: NodeJS.ProcessEnv = process.env,
   builtinOverrides: Record<string, BuiltinAgentOverrideConfig> = {},
 ): McpTargetPreset[] {
-  const primary = PRIMARY_TARGET_IDS.map((id): McpTargetPreset => {
-    const platform = getPlatformById(id);
-    if (!platform) throw new Error(`Missing built-in MCP platform: ${id}`);
-    const override = builtinOverrides[id];
-    const root = getDefaultPlatformRootDir(
-      platform,
-      targetPlatform,
-      environment,
-      homeDir,
-      override?.rootPath,
-    );
-    const osKey = toPlatformOsKey(targetPlatform);
-    const rootConfigured = isPlatformRootConfigured(platform, root, {
-      rootOverride: override?.rootPath,
-      environment,
-      homeDir,
-      targetPlatform,
-    });
-    let targetPath: string;
-    const environmentMcpPath = resolveEnvironmentMcpFilePath(
-      platform,
-      environment,
-      homeDir,
-      targetPlatform,
-    );
-    if (override?.mcpRelativePath) {
-      targetPath = path.join(root, override.mcpRelativePath);
-    } else if (environmentMcpPath) {
-      targetPath = environmentMcpPath;
-    } else if (id === "deepseek-harness") {
-      targetPath = discoverDshMcpConfigPath(root);
-    } else if (id === "codebuddy") {
-      targetPath = discoverCodebuddyMcpConfigPath(
-        root,
-        homeDir,
-        environment,
-        rootConfigured,
-      );
-    } else if ((id === "trae" || id === "trae-cn") && !rootConfigured) {
-      targetPath = resolveTraeMcpConfigPath(
-        id,
-        homeDir,
-        targetPlatform,
-        environment,
-      );
-    } else {
-      const relativePath = getPlatformMcpRelativePath(
-        platform,
-        rootConfigured,
-        osKey,
-      );
-      if (!relativePath) {
-        throw new Error(`Missing MCP configuration path: ${id}`);
-      }
-      targetPath = path.join(root, relativePath);
-    }
-    return {
+  const primary = PRIMARY_TARGET_IDS.map((id) =>
+    buildPrimaryMcpTargetPreset(
       id,
-      target: id,
-      scope: "global",
-      label: platform.name,
-      path: targetPath,
-      platformId: id,
-    };
-  });
+      homeDir,
+      targetPlatform,
+      environment,
+      builtinOverrides,
+    ),
+  );
   const applications = applicationTargets(homeDir, targetPlatform);
   return primary.flatMap((preset) => {
     if (preset.id === "pi") return [sharedCompatibilityTarget(homeDir), preset];

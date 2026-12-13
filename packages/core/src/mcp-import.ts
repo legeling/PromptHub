@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "path";
 import { parse as parseToml } from "smol-toml";
 import { normalizeMcpNativeOptions } from "@prompthub/shared/utils/mcp-native-options";
@@ -55,6 +56,7 @@ import {
   normalizeZedLegacyEntryRecord,
   readAllZedMcpEntries,
 } from "./mcp-zed-jsonc";
+import { getMcpTargetPresetById } from "./mcp-target-presets";
 import { readMcpTargetFileStrictUtf8 } from "./mcp-target-projection";
 
 function resolveImportedTransport(
@@ -136,20 +138,150 @@ function isCrushMcpConfigFilePath(filePath: string): boolean {
   return path.basename(resolved).toLowerCase() === "crush.json";
 }
 
+/** MiniMax Code 配置文件路径识别可选上下文（便于跨平台单测注入）。 */
+export interface MiniMaxMcpConfigPathMatchOptions {
+  homeDir?: string;
+  targetPlatform?: NodeJS.Platform;
+  environment?: NodeJS.ProcessEnv;
+}
+
 /**
- * 判断外部导入文件路径是否指向 MiniMax Code `mcp.json`（如 `~/.minimax/mcp.json` 或迁移目录 `<parent>/.minimax/mcp.json`），
- * 确保通用 CLI/文件导入与定向 MiniMax Code 适配器保持一致的 `timeout` 毫秒换算与远程传输识别语义。
+ * 按目标平台选择对应的 Node `path` 模块。
  *
- * @param filePath - 待导入配置文件路径
- * @returns 路径指向 `.minimax/mcp.json` 时返回 `true`
+ * @param targetPlatform - 目标操作系统平台
+ * @returns 对应平台的路径操作实现
  * @throws {never} 本函数不主动抛出异常
  */
-function isMiniMaxMcpConfigFilePath(filePath: string): boolean {
-  const resolved = path.resolve(filePath);
-  if (path.basename(resolved).toLowerCase() !== "mcp.json") {
+function getComparablePathApi(
+  targetPlatform: NodeJS.Platform,
+): path.PlatformPath {
+  if (targetPlatform === process.platform) {
+    return path;
+  }
+  if (targetPlatform === "win32") {
+    return path.win32;
+  }
+  return path.posix;
+}
+
+/**
+ * 规范化待比较的配置文件路径：Windows 与 macOS 按大小写不敏感归一，Linux 保留大小写。
+ *
+ * @param targetPath - 待规范化的路径
+ * @param targetPlatform - 目标操作系统平台
+ * @returns 可直接做等价比较的规范化路径
+ * @throws {never} 本函数不主动抛出异常
+ */
+function normalizeComparableConfigPath(
+  targetPath: string,
+  targetPlatform: NodeJS.Platform,
+): string {
+  const pathApi = getComparablePathApi(targetPlatform);
+  const resolved = pathApi.resolve(targetPath);
+  if (targetPlatform === "win32" || targetPlatform === "darwin") {
+    return resolved.toLowerCase();
+  }
+  return resolved;
+}
+
+/**
+ * 仅在同一 POSIX 宿主机下解析父目录真实路径（如 macOS `/var` 与 `/private/var`），
+ * 绝不追踪目标文件自身的符号链接，避免因系统目录别名误判或绕过软链保护。
+ *
+ * @param resolvedFilePath - 已解析的绝对文件路径
+ * @param targetPlatform - 目标操作系统平台
+ * @returns 父目录真实路径拼回原文件名后的规范化路径；文件自身为软链或父目录不可读时返回 `null`
+ * @throws {never} 本函数不主动抛出异常
+ */
+function tryNormalizeParentRealpath(
+  resolvedFilePath: string,
+  targetPlatform: NodeJS.Platform,
+): string | null {
+  if (targetPlatform !== process.platform || targetPlatform === "win32") {
+    return null;
+  }
+  try {
+    const fileStat = fs.lstatSync(resolvedFilePath, { throwIfNoEntry: false });
+    if (fileStat?.isSymbolicLink()) {
+      return null;
+    }
+    const parentDir = path.dirname(resolvedFilePath);
+    const parentStat = fs.statSync(parentDir, { throwIfNoEntry: false });
+    if (!parentStat?.isDirectory()) {
+      return null;
+    }
+    const realParent = fs.realpathSync(parentDir);
+    const combined = path.join(realParent, path.basename(resolvedFilePath));
+    return targetPlatform === "darwin" ? combined.toLowerCase() : combined;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 判断外部导入文件路径是否指向 MiniMax Code `mcp.json`：
+ * 1. 优先匹配当前 `minimax-code` 预设解析出的实际配置文件路径（覆盖 `$MINIMAX_DATA_DIR`、`$MAVIS_DATA_DIR` 指向任意自定义目录名及 Desktop 迁移目录）；
+ * 2. 兜底保留 `*.minimax/mcp.json`（如默认 `~/.minimax/mcp.json` 或备份迁移目录）识别；
+ * 确保桌面端按路径导入与定向 MiniMax Code 适配器保持一致的 `timeout` 毫秒换算与远程传输识别语义。
+ *
+ * @param filePath - 待导入配置文件路径
+ * @param options - 可选主目录、目标平台与环境变量覆盖
+ * @returns 路径匹配当前 MiniMax 预设或 `.minimax/mcp.json` 时返回 `true`
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function isMiniMaxMcpConfigFilePath(
+  filePath: string,
+  options: MiniMaxMcpConfigPathMatchOptions = {},
+): boolean {
+  if (
+    typeof filePath !== "string" ||
+    filePath.trim().length === 0 ||
+    filePath.includes("\0")
+  ) {
     return false;
   }
-  return path.basename(path.dirname(resolved)).toLowerCase() === ".minimax";
+  const targetPlatform = options.targetPlatform ?? process.platform;
+  const environment = options.environment ?? process.env;
+  const homeDir = options.homeDir ?? os.homedir();
+  const pathApi = getComparablePathApi(targetPlatform);
+  const resolvedFilePath = pathApi.resolve(filePath);
+
+  const presetPath = getMcpTargetPresetById(
+    "minimax-code",
+    homeDir,
+    targetPlatform,
+    environment,
+  ).path;
+  if (
+    normalizeComparableConfigPath(resolvedFilePath, targetPlatform) ===
+    normalizeComparableConfigPath(presetPath, targetPlatform)
+  ) {
+    return true;
+  }
+  const resolvedPresetPath = pathApi.resolve(presetPath);
+  const fileParentReal = tryNormalizeParentRealpath(
+    resolvedFilePath,
+    targetPlatform,
+  );
+  const presetParentReal = tryNormalizeParentRealpath(
+    resolvedPresetPath,
+    targetPlatform,
+  );
+  if (
+    fileParentReal !== null &&
+    presetParentReal !== null &&
+    fileParentReal === presetParentReal
+  ) {
+    return true;
+  }
+
+  if (pathApi.basename(resolvedFilePath).toLowerCase() !== "mcp.json") {
+    return false;
+  }
+  return (
+    pathApi.basename(pathApi.dirname(resolvedFilePath)).toLowerCase() ===
+    ".minimax"
+  );
 }
 
 function importServerEntry(

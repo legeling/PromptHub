@@ -27,6 +27,7 @@ import {
   resolveMiniMaxCodeDataDirWithGuard,
 } from "../src";
 import {
+  isMiniMaxMcpConfigFilePath,
   readMcpImportServers,
   readMcpTargetServers,
 } from "../src/mcp-import";
@@ -940,6 +941,268 @@ describe("Wave 5 MiniMax Code independent built-in platform", () => {
         }),
       ).toThrow(/符号链接/);
       expect(fs.readFileSync(outsideMcp, "utf8")).toBe('{"mcpServers":{}}\n');
+    }
+  });
+
+  it("recognizes MiniMax mcp.json under custom $MINIMAX_DATA_DIR and $MAVIS_DATA_DIR during path-based import and preserves ms timeout across re-apply", () => {
+    const sandbox = createTempDir("minimax-custom-env-import-");
+    const fakeHome = path.join(sandbox, "home");
+    const customMiniMaxDir = path.join(sandbox, "custom-minimax-runtime");
+    const customMavisDir = path.join(sandbox, "custom-mavis-runtime");
+    const unrelatedDir = path.join(sandbox, "other-agent-dir");
+    const dataDir = path.join(sandbox, "user-data");
+    fs.mkdirSync(fakeHome, { recursive: true });
+    fs.mkdirSync(customMiniMaxDir, { recursive: true });
+    fs.mkdirSync(customMavisDir, { recursive: true });
+    fs.mkdirSync(unrelatedDir, { recursive: true });
+    fs.mkdirSync(dataDir, { recursive: true });
+
+    const customMiniMaxMcp = path.join(customMiniMaxDir, "mcp.json");
+    const customMavisMcp = path.join(customMavisDir, "mcp.json");
+    const unrelatedMcp = path.join(unrelatedDir, "mcp.json");
+
+    // 1. 纯路径识别矩阵：自定义环境变量目录、优先级、.minimax 兜底、跨平台大小写及非法路径边界
+    expect(
+      isMiniMaxMcpConfigFilePath(customMiniMaxMcp, {
+        homeDir: fakeHome,
+        targetPlatform: "darwin",
+        environment: { MINIMAX_DATA_DIR: customMiniMaxDir },
+      }),
+    ).toBe(true);
+    expect(
+      isMiniMaxMcpConfigFilePath(path.join(customMiniMaxDir, ".", "MCP.JSON"), {
+        homeDir: fakeHome,
+        targetPlatform: "darwin",
+        environment: { MINIMAX_DATA_DIR: `${customMiniMaxDir}/` },
+      }),
+    ).toBe(true);
+    expect(
+      isMiniMaxMcpConfigFilePath(customMavisMcp, {
+        homeDir: fakeHome,
+        targetPlatform: "darwin",
+        environment: { MAVIS_DATA_DIR: customMavisDir },
+      }),
+    ).toBe(true);
+    // MINIMAX_DATA_DIR 生效时优先于 MAVIS_DATA_DIR，未匹配的 MAVIS_DATA_DIR 不被误认
+    expect(
+      isMiniMaxMcpConfigFilePath(customMavisMcp, {
+        homeDir: fakeHome,
+        targetPlatform: "darwin",
+        environment: {
+          MINIMAX_DATA_DIR: customMiniMaxDir,
+          MAVIS_DATA_DIR: customMavisDir,
+        },
+      }),
+    ).toBe(false);
+    // 兜底保留 .minimax/mcp.json 识别（即便当前环境变量指向其他目录）
+    expect(
+      isMiniMaxMcpConfigFilePath(path.join(fakeHome, ".minimax", "mcp.json"), {
+        homeDir: fakeHome,
+        targetPlatform: "darwin",
+        environment: { MINIMAX_DATA_DIR: customMiniMaxDir },
+      }),
+    ).toBe(true);
+    // 未配置环境变量或无关目录 mcp.json 绝不误认
+    expect(
+      isMiniMaxMcpConfigFilePath(unrelatedMcp, {
+        homeDir: fakeHome,
+        targetPlatform: "darwin",
+        environment: {},
+      }),
+    ).toBe(false);
+    // 非法路径与非法环境变量安全返回 false 且不抛错
+    expect(
+      isMiniMaxMcpConfigFilePath("", {
+        homeDir: fakeHome,
+        targetPlatform: "darwin",
+        environment: { MINIMAX_DATA_DIR: customMiniMaxDir },
+      }),
+    ).toBe(false);
+    expect(
+      isMiniMaxMcpConfigFilePath(`${customMiniMaxMcp}\0bad`, {
+        homeDir: fakeHome,
+        targetPlatform: "darwin",
+        environment: { MINIMAX_DATA_DIR: customMiniMaxDir },
+      }),
+    ).toBe(false);
+    expect(
+      isMiniMaxMcpConfigFilePath(path.resolve("relative-dir/mcp.json"), {
+        homeDir: fakeHome,
+        targetPlatform: "darwin",
+        environment: { MINIMAX_DATA_DIR: "relative-dir" },
+      }),
+    ).toBe(false);
+
+    // 跨平台大小写：Windows 大小写不敏感，Linux 大小写敏感
+    expect(
+      isMiniMaxMcpConfigFilePath("D:\\CustomMiniMax\\MCP.JSON", {
+        homeDir: "C:\\Users\\demo",
+        targetPlatform: "win32",
+        environment: { MINIMAX_DATA_DIR: "d:\\customminimax" },
+      }),
+    ).toBe(true);
+    expect(
+      isMiniMaxMcpConfigFilePath("/opt/CustomMiniMax/mcp.json", {
+        homeDir: "/home/demo",
+        targetPlatform: "linux",
+        environment: { MINIMAX_DATA_DIR: "/opt/CustomMiniMax" },
+      }),
+    ).toBe(true);
+    expect(
+      isMiniMaxMcpConfigFilePath("/opt/customminimax/mcp.json", {
+        homeDir: "/home/demo",
+        targetPlatform: "linux",
+        environment: { MINIMAX_DATA_DIR: "/opt/CustomMiniMax" },
+      }),
+    ).toBe(false);
+
+    // 2. 端到端桌面路径导入（service.importFromFile 不传 target）验证 $MINIMAX_DATA_DIR 与 $MAVIS_DATA_DIR 均保留毫秒 timeout
+    fs.writeFileSync(
+      customMiniMaxMcp,
+      `${JSON.stringify(
+        {
+          mcpServers: {
+            mm_env_srv: {
+              type: "stdio",
+              command: "npx",
+              args: ["-y", "mcp-mm"],
+              timeout: 12345,
+              enabled: false,
+              configured: true,
+              builtin: false,
+            },
+          },
+        },
+        null,
+        2,
+      )}\n`,
+      "utf8",
+    );
+    fs.writeFileSync(
+      customMavisMcp,
+      `${JSON.stringify(
+        {
+          mcpServers: {
+            mavis_env_srv: {
+              type: "http",
+              url: "https://mcp.mavis.example/v1",
+              timeout: 12345,
+            },
+          },
+        },
+        null,
+        2,
+      )}\n`,
+      "utf8",
+    );
+    fs.writeFileSync(
+      unrelatedMcp,
+      `${JSON.stringify(
+        {
+          mcpServers: {
+            generic_srv: {
+              command: "npx",
+              args: ["-y", "mcp-generic"],
+              timeout: 12345,
+            },
+          },
+        },
+        null,
+        2,
+      )}\n`,
+      "utf8",
+    );
+
+    configureRuntimePaths({ userDataPath: dataDir });
+    const dbPath = getDatabasePath();
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    const database = initDatabase(dbPath);
+    const service = new CoreMcpLibraryService({
+      database,
+      masterKeyStore: createInMemoryMasterKeyStore(),
+    });
+
+    const prevMiniMaxEnv = process.env.MINIMAX_DATA_DIR;
+    const prevMavisEnv = process.env.MAVIS_DATA_DIR;
+    try {
+      // Case A: $MINIMAX_DATA_DIR 指向非 .minimax 目录
+      process.env.MINIMAX_DATA_DIR = customMiniMaxDir;
+      delete process.env.MAVIS_DATA_DIR;
+
+      const miniMaxImported = service.importFromFile(customMiniMaxMcp);
+      expect(miniMaxImported.imported).toHaveLength(1);
+      expect(miniMaxImported.imported[0]).toMatchObject({
+        name: "mm_env_srv",
+        transport: "stdio",
+        enabled: false,
+        toolTimeoutSec: 12.345,
+      });
+
+      // 在库内启用该服务并确认覆盖写回后，文件仍完整保留 timeout: 12345 与桌面端原 enabled: false/configured/builtin 字段
+      service.setServerEnabled(miniMaxImported.imported[0]!.id, true);
+      service.apply({
+        target: "minimax-code",
+        scope: "global",
+        path: customMiniMaxMcp,
+        serverIds: [miniMaxImported.imported[0]!.id],
+        force: true,
+      });
+      const writtenMiniMax = JSON.parse(
+        fs.readFileSync(customMiniMaxMcp, "utf8"),
+      ) as { mcpServers: Record<string, Record<string, unknown>> };
+      expect(writtenMiniMax.mcpServers.mm_env_srv).toMatchObject({
+        type: "stdio",
+        command: "npx",
+        timeout: 12345,
+        enabled: false,
+        configured: true,
+        builtin: false,
+      });
+
+      // Case B: $MAVIS_DATA_DIR 指向非 .minimax 目录（MINIMAX_DATA_DIR 未设置）
+      delete process.env.MINIMAX_DATA_DIR;
+      process.env.MAVIS_DATA_DIR = customMavisDir;
+
+      const mavisImported = service.importFromFile(customMavisMcp);
+      expect(mavisImported.imported).toHaveLength(1);
+      expect(mavisImported.imported[0]).toMatchObject({
+        name: "mavis_env_srv",
+        transport: "streamable-http",
+        url: "https://mcp.mavis.example/v1",
+        toolTimeoutSec: 12.345,
+      });
+
+      service.apply({
+        target: "minimax-code",
+        scope: "global",
+        path: customMavisMcp,
+        serverIds: [mavisImported.imported[0]!.id],
+        force: true,
+      });
+      const writtenMavis = JSON.parse(
+        fs.readFileSync(customMavisMcp, "utf8"),
+      ) as { mcpServers: Record<string, Record<string, unknown>> };
+      expect(writtenMavis.mcpServers.mavis_env_srv).toMatchObject({
+        type: "http",
+        url: "https://mcp.mavis.example/v1",
+        timeout: 12345,
+      });
+
+      // Case C: 无关目录 mcp.json 不应触发 MiniMax 毫秒 timeout 换算
+      const genericImported = service.importFromFile(unrelatedMcp);
+      expect(genericImported.imported).toHaveLength(1);
+      expect(genericImported.imported[0]?.toolTimeoutSec).toBeUndefined();
+    } finally {
+      if (prevMiniMaxEnv === undefined) {
+        delete process.env.MINIMAX_DATA_DIR;
+      } else {
+        process.env.MINIMAX_DATA_DIR = prevMiniMaxEnv;
+      }
+      if (prevMavisEnv === undefined) {
+        delete process.env.MAVIS_DATA_DIR;
+      } else {
+        process.env.MAVIS_DATA_DIR = prevMavisEnv;
+      }
     }
   });
 });
