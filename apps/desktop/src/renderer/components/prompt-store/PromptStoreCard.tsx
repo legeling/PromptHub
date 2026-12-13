@@ -94,7 +94,10 @@ export function PromptStoreCard({
               </span>
             )}
             {entry.recommendedModels[0] && (
-              <span className={styles.modelChip}>
+              <span
+                className={styles.modelChip}
+                title={entry.recommendedModels[0]}
+              >
                 {entry.recommendedModels[0]}
               </span>
             )}
@@ -123,6 +126,11 @@ export function PromptStoreCard({
       coverElement = renderMediaFallback(isVideo);
     }
 
+    let overlayPillClass = styles.mediaOverlayPill;
+    if (isVideo && durationLabel) {
+      overlayPillClass = `${styles.mediaOverlayPill} ${styles.mediaOverlayPillWithDuration}`;
+    }
+
     return (
       <>
         {coverElement}
@@ -140,7 +148,8 @@ export function PromptStoreCard({
 
         {overlayLabel && (
           <span
-            className={styles.mediaOverlayPill}
+            className={overlayPillClass}
+            title={overlayLabel}
             data-testid={`prompt-store-media-pill-${entry.id}`}
           >
             {overlayLabel}
@@ -209,7 +218,7 @@ export function PromptStoreCard({
               testId={`prompt-store-card-trust-${entry.id}`}
             />
             {visibleTags.map((tag) => (
-              <span key={tag} className={styles.tagPill}>
+              <span key={tag} className={styles.tagPill} title={`#${tag}`}>
                 #{tag}
               </span>
             ))}

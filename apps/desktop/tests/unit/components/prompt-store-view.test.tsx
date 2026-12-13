@@ -566,4 +566,33 @@ describe("PromptStoreView", () => {
       expect(lastCall?.forceRefresh).toBe(true);
     });
   });
+
+  it("reserves duration pill width only on video cards and preserves full hover titles for truncated badges", async () => {
+    api.list.mockResolvedValue({
+      items: [TEXT_SUMMARY, IMAGE_SUMMARY, VIDEO_UNREVIEWED_SUMMARY],
+      installedIds: [],
+      availableTags: ["code", "photo", "drone"],
+      status: SAMPLE_STATUS,
+    });
+
+    await renderWithI18n(
+      <ToastProvider>
+        <PromptStoreView />
+      </ToastProvider>,
+      { language: "en" },
+    );
+
+    const imagePill = await screen.findByTestId(
+      "prompt-store-media-pill-studio-bottle",
+    );
+    expect(imagePill).toHaveAttribute("title", "gpt-image-1 · 4:5");
+    expect(imagePill.className).not.toContain("mediaOverlayPillWithDuration");
+
+    fireEvent.click(screen.getByTestId("prompt-store-unreviewed-toggle"));
+    const videoPill = await screen.findByTestId(
+      "prompt-store-media-pill-community-drone",
+    );
+    expect(videoPill).toHaveAttribute("title", "veo-3 · slow orbit");
+    expect(videoPill.className).toContain("mediaOverlayPillWithDuration");
+  });
 });
