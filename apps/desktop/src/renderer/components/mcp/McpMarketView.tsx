@@ -37,10 +37,7 @@ import {
   MarketTrustBadge,
   normalizeMcpTrustLevel,
 } from "../ui/MarketTrustBadge";
-import {
-  MarketUnreviewedBanner,
-  MarketUnreviewedDisclosure,
-} from "../ui/MarketUnreviewedBanner";
+import { MarketUnreviewedBanner } from "../ui/MarketUnreviewedBanner";
 import {
   getMcpMarketSourceDescription,
   getMcpMarketSourceLabel,
@@ -147,7 +144,6 @@ export function McpMarketView({
   const [selectedTemplate, setSelectedTemplate] =
     useState<McpMarketTemplate | null>(null);
   const [searchDraft, setSearchDraft] = useState(searchQuery);
-  const [showUnreviewed, setShowUnreviewed] = useState(false);
   const [isSharePickerOpen, setIsSharePickerOpen] = useState(false);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const shouldContinueLoadingRef = useRef(false);
@@ -165,12 +161,10 @@ export function McpMarketView({
 
   useEffect(() => {
     setSearchDraft(searchQuery);
-    setShowUnreviewed(false);
     shouldContinueLoadingRef.current = false;
   }, [searchQuery]);
 
   useEffect(() => {
-    setShowUnreviewed(false);
     shouldContinueLoadingRef.current = false;
   }, [selectedSourceId]);
 
@@ -200,31 +194,6 @@ export function McpMarketView({
   const visibleTemplates = isOfficialSource
     ? localVisibleTemplates
     : remoteTemplates;
-  const partitionedTemplates = useMemo(() => {
-    const trusted: McpMarketTemplate[] = [];
-    const unreviewed: McpMarketTemplate[] = [];
-    for (const template of visibleTemplates) {
-      const trust = normalizeMcpTrustLevel(
-        template.source?.trustLevel ?? selectedSource?.trustLevel,
-        isOfficialSource,
-        template.source?.id ?? selectedSource?.id,
-      );
-      if (trust === "unreviewed") {
-        unreviewed.push(template);
-      } else {
-        trusted.push(template);
-      }
-    }
-    return {
-      trusted,
-      unreviewed,
-    };
-  }, [
-    isOfficialSource,
-    selectedSource?.id,
-    selectedSource?.trustLevel,
-    visibleTemplates,
-  ]);
   useLayoutEffect(() => {
     const container = scrollContainerRef.current;
     if (!container || !scrollPosition) return;
@@ -556,54 +525,18 @@ export function McpMarketView({
             </Button>
           </div>
         ) : (
-          <div className="space-y-8">
-            {partitionedTemplates.trusted.length > 0 && (
-              <section data-testid="mcp-store-trusted-section">
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-                  {partitionedTemplates.trusted.map((template, index) =>
-                    renderTemplateCard(template, index),
-                  )}
-                </div>
-              </section>
-            )}
-
-            {partitionedTemplates.unreviewed.length > 0 && (
-              <section
-                className="space-y-3"
-                data-testid="mcp-store-unreviewed-section"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-2">
-                    <h3 className="text-sm font-bold uppercase tracking-wider text-foreground">
-                      {t("marketTrust.unreviewedSectionTitle", {
-                        defaultValue: "Community Unreviewed",
-                      })}
-                    </h3>
-                    <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-bold text-muted-foreground">
-                      {partitionedTemplates.unreviewed.length}
-                    </span>
-                  </div>
-                  <MarketUnreviewedDisclosure
-                    count={partitionedTemplates.unreviewed.length}
-                    expanded={showUnreviewed}
-                    onToggle={() => {
-                      setShowUnreviewed((previous) => !previous);
-                    }}
-                    testId="mcp-store-unreviewed-toggle"
-                  />
-                </div>
-                {showUnreviewed && (
-                  <>
-                    <MarketUnreviewedBanner testId="mcp-store-unreviewed-banner" />
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-                      {partitionedTemplates.unreviewed.map((template, index) =>
-                        renderTemplateCard(template, index),
-                      )}
-                    </div>
-                  </>
+          <div className="space-y-6">
+            <MarketUnreviewedBanner
+              variant="executable"
+              testId="mcp-store-risk-banner"
+            />
+            <section data-testid="mcp-store-catalog-section">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                {visibleTemplates.map((template, index) =>
+                  renderTemplateCard(template, index),
                 )}
-              </section>
-            )}
+              </div>
+            </section>
           </div>
         )}
         {visibleTemplates.length > 0 && (hasMore || isLoadingMore) ? (

@@ -238,7 +238,7 @@ export function PromptStoreFilterBar({
 
           <div
             role="group"
-            aria-label={t("promptStore.filterTrustGroup", { defaultValue: "Source trust" })}
+            aria-label={t("promptStore.filterTrustGroup", { defaultValue: "Collection" })}
             className={styles.pillGroup}
           >
             {TRUST_FILTER_OPTIONS.map((option) => {

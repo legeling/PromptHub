@@ -8,7 +8,7 @@
 
 ### Features
 
-- **Live Community Store & One-Click Streamlined Sharing**: Connects out-of-the-box to the live community catalog with 9 curated starter prompts and verified cover artwork, backed by automatic static fallback when the edge endpoint is unreachable. Streamlines Prompt, Rules, and MCP sharing into single-column one-click publishing with live safety checks (blocking local paths and credentials) and offline copy/export fallback, while replacing the two-step Skill and Plugin share wizard with one-click copy or ZIP export.
+- **Live Community Store & One-Click Streamlined Sharing**: Connects out-of-the-box to the live community catalog with 9 curated starter prompts and verified cover artwork, backed by automatic static fallback when the edge endpoint is unreachable. Simplifies Community Store filtering into All and Curated tiers with clear community risk and self-verification reminders before downloading or using items. Streamlines Prompt, Rules, and MCP sharing into single-column one-click publishing with live safety checks (blocking local paths and credentials) and offline copy/export fallback, while replacing the two-step Skill and Plugin share wizard with one-click copy or ZIP export.
 - **Centralized Agent Config Backup & Safe Legacy Migration (#203)**: Consolidates Agent configuration backups into a centralized managed store with content deduplication, retention pruning, payload integrity verification, and atomic restore protection. Adds an on-demand Agent backup and legacy `*.prompthub-*` residual migration panel with safe previews, masked home paths, and strict restore trust boundaries.
 - **Prompt Creation-Time Sorting**: Adds "Newest Created" and "Oldest Created" sort options to the Prompt workspace alongside synchronized table column date labels and monotonic usage-count merging.
 - **One-Click System Prompt Copy (#44)**: Adds a quick-copy action for System Prompts directly in the Prompt detail pane and Kanban cards.
@@ -37,7 +37,7 @@
 
 ### 新功能
 
-- **社区商店正式上线与极简一键分享**：开箱即连真实在线社区源，内置 9 条精选提示词与真实封面图，并提供边缘接口异常时的静态源自动兜底。将 Prompt、Rules 与 MCP 分享收口为单栏一键发布，内置敏感凭据与本机路径实时安全拦截及离线复制/导出兜底；Skill 与 Plugin 取消两步向导，改为一键复制或导出 ZIP 分享包。
+- **社区商店正式上线与极简一键分享**：开箱即连真实在线社区源，内置 9 条精选提示词与真实封面图，并提供边缘接口异常时的静态源自动兜底；社区商店筛选精简为「全部 / 精选」两档，并在浏览与安装前补充清晰的社区内容风险与自行核验提醒。将 Prompt、Rules 与 MCP 分享收口为单栏一键发布，内置敏感凭据与本机路径实时安全拦截及离线复制/导出兜底；Skill 与 Plugin 取消两步向导，改为一键复制或导出 ZIP 分享包。
 - **Agent 配置备份集中管理与历史残留安全迁移（#203）**：将各 AI Agent 的配置备份统一收拢至集中托管目录，支持内容去重、保留策略裁剪、备份列表完整性校验与原子恢复保护；桌面端新增按需加载的 Agent 配置备份与历史 `*.prompthub-*` 残留扫描迁移界面，支持安全预览、主目录路径脱敏与严格恢复边界校验。
 - **Prompt 新增创建时间排序**：列表与看板新增「最新创建」与「最早创建」排序选项，同步校准表格列日期标签与使用次数单调合并策略。
 - **系统提示词一键复制（#44）**：在 Prompt 详情面板与看板卡片上新增一键复制系统提示词快捷操作。

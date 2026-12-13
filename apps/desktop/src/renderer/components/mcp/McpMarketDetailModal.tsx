@@ -217,6 +217,11 @@ export function McpMarketDetailModal({
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [copyStatus, setCopyStatus] = useState(false);
   const isInstalled = Boolean(installedServer);
+  const templateTrust = normalizeMcpTrustLevel(
+    template.source?.trustLevel,
+    template.source?.id === OFFICIAL_MCP_SOURCE_ID,
+    template.source?.id,
+  );
   const configContent = useMemo(
     () => buildTemplateConfig(template),
     [template],
@@ -406,6 +411,11 @@ export function McpMarketDetailModal({
 
         <div className="min-h-0 flex-1 overflow-y-auto p-6">
           <div data-testid="mcp-market-detail-content" className="space-y-5">
+            <MarketUnreviewedBanner
+              variant="executable"
+              compact
+              testId="mcp-detail-risk-banner"
+            />
             <section className="space-y-3">
               <h3 className="flex items-center gap-2 text-xs font-bold uppercase tracking-[0.2em] text-muted-foreground">
                 <BookOpenIcon className="h-4 w-4" aria-hidden="true" />
@@ -579,30 +589,17 @@ export function McpMarketDetailModal({
                   <div className="break-words font-mono text-xs text-foreground/80">
                     {template.source?.url || template.homepage || template.id}
                   </div>
-                  <div className="mt-2">
-                    <MarketTrustBadge
-                      trust={normalizeMcpTrustLevel(
-                        template.source?.trustLevel,
-                        template.source?.id === OFFICIAL_MCP_SOURCE_ID,
-                        template.source?.id,
-                      )}
-                      sourceLabel={getMcpTemplateSourceLabel(template, null, t)}
-                      size="md"
-                      testId="mcp-detail-trust-badge"
-                    />
-                  </div>
+                  {templateTrust === "curated" && (
+                    <div className="mt-2">
+                      <MarketTrustBadge
+                        trust={templateTrust}
+                        sourceLabel={getMcpTemplateSourceLabel(template, null, t)}
+                        size="md"
+                        testId="mcp-detail-trust-badge"
+                      />
+                    </div>
+                  )}
                 </div>
-                {normalizeMcpTrustLevel(
-                  template.source?.trustLevel,
-                  template.source?.id === OFFICIAL_MCP_SOURCE_ID,
-                  template.source?.id,
-                ) === "unreviewed" && (
-                  <MarketUnreviewedBanner
-                    compact
-                    className="mt-3"
-                    testId="mcp-detail-unreviewed-banner"
-                  />
-                )}
               </div>
             </section>
 

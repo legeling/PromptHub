@@ -2,7 +2,6 @@ import type {
   LocalizedText,
   MarketFetchStatus,
   MarketMirrorMode,
-  MarketTrustLevel,
   PromptStoreEntrySummary,
   PromptType,
 } from "@prompthub/shared/types";
@@ -22,7 +21,7 @@ const MIRROR_MODE_CYCLE: readonly MarketMirrorMode[] = [
 ];
 
 export type PromptStoreTypeFilter = typeof DEFAULT_FILTER_ALL | PromptType;
-export type PromptStoreTrustFilter = typeof DEFAULT_FILTER_ALL | MarketTrustLevel;
+export type PromptStoreTrustFilter = typeof DEFAULT_FILTER_ALL | "curated";
 export type PromptStoreCollectStatus =
   | "idle"
   | "collecting"

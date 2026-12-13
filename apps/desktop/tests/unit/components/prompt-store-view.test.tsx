@@ -248,7 +248,7 @@ describe("PromptStoreView", () => {
     api = setupMockStoreApi();
   });
 
-  it("hides unreviewed cards by default and reveals banner plus cards only after explicit toggle", async () => {
+  it("renders all prompts together with All/Curated filter, prompt risk banner, and curated-only badges", async () => {
     api.list.mockResolvedValue({
       items: [TEXT_SUMMARY, IMAGE_SUMMARY, VIDEO_UNREVIEWED_SUMMARY],
       installedIds: ["studio-bottle"],
@@ -263,45 +263,57 @@ describe("PromptStoreView", () => {
       { language: "en" },
     );
 
-    const trustedSection = await screen.findByTestId("prompt-store-trusted-section");
-    const unreviewedSection = await screen.findByTestId(
-      "prompt-store-unreviewed-section",
+    const catalogSection = await screen.findByTestId("prompt-store-catalog-section");
+    expect(
+      screen.queryByTestId("prompt-store-unreviewed-section"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("prompt-store-unreviewed-toggle"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("prompt-store-trust-all")).toHaveTextContent("All");
+    expect(screen.getByTestId("prompt-store-trust-curated")).toHaveTextContent(
+      "Curated",
     );
+    expect(
+      screen.queryByTestId("prompt-store-trust-upstream"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("prompt-store-trust-unreviewed"),
+    ).not.toBeInTheDocument();
 
     expect(
-      within(trustedSection).getByTestId("prompt-store-text-preview-review-checklist"),
+      within(catalogSection).getByTestId("prompt-store-risk-banner"),
+    ).toHaveAttribute("data-risk-variant", "prompt");
+    expect(
+      within(catalogSection).getByTestId("prompt-store-text-preview-review-checklist"),
     ).toBeInTheDocument();
     expect(
-      within(trustedSection).getByTestId("prompt-store-media-pill-studio-bottle"),
+      within(catalogSection).getByTestId("prompt-store-card-trust-review-checklist"),
+    ).toHaveAttribute("data-trust-level", "curated");
+    expect(
+      within(catalogSection).queryByTestId("prompt-store-card-trust-studio-bottle"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(catalogSection).queryByTestId("prompt-store-card-trust-community-drone"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(catalogSection).getByTestId("prompt-store-media-pill-studio-bottle"),
     ).toHaveTextContent("gpt-image-1 · 4:5");
     expect(
-      within(trustedSection).getByTestId("prompt-store-collected-studio-bottle"),
-    ).toBeInTheDocument();
-
-    expect(
-      within(unreviewedSection).queryByTestId("prompt-store-unreviewed-banner"),
-    ).not.toBeInTheDocument();
-    expect(
-      within(unreviewedSection).queryByTestId("prompt-store-card-community-drone"),
-    ).not.toBeInTheDocument();
-
-    const toggle = within(unreviewedSection).getByTestId(
-      "prompt-store-unreviewed-toggle",
-    );
-    expect(toggle).toHaveAttribute("aria-expanded", "false");
-    fireEvent.click(toggle);
-
-    expect(
-      within(unreviewedSection).getByTestId("prompt-store-unreviewed-banner"),
+      within(catalogSection).getByTestId("prompt-store-collected-studio-bottle"),
     ).toBeInTheDocument();
     expect(
-      within(unreviewedSection).getByTestId("prompt-store-duration-community-drone"),
+      within(catalogSection).getByTestId("prompt-store-duration-community-drone"),
     ).toHaveTextContent("0:05");
-    expect(unreviewedSection.querySelector("video")).toBeNull();
+    expect(catalogSection.querySelector("video")).toBeNull();
 
-    fireEvent.click(toggle);
+    fireEvent.click(screen.getByTestId("prompt-store-trust-curated"));
+    await waitFor(() => {
+      const lastCall = api.list.mock.calls[api.list.mock.calls.length - 1]?.[0];
+      expect(lastCall?.trust).toBe("curated");
+    });
     expect(
-      within(unreviewedSection).queryByTestId("prompt-store-card-community-drone"),
+      screen.queryByTestId("prompt-store-risk-banner"),
     ).not.toBeInTheDocument();
   });
 
@@ -588,7 +600,6 @@ describe("PromptStoreView", () => {
     expect(imagePill).toHaveAttribute("title", "gpt-image-1 · 4:5");
     expect(imagePill.className).not.toContain("mediaOverlayPillWithDuration");
 
-    fireEvent.click(screen.getByTestId("prompt-store-unreviewed-toggle"));
     const videoPill = await screen.findByTestId(
       "prompt-store-media-pill-community-drone",
     );

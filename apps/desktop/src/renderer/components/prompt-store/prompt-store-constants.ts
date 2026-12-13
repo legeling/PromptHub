@@ -38,21 +38,11 @@ export const TRUST_FILTER_OPTIONS: readonly PromptStoreFilterOption<PromptStoreT
     {
       value: "all",
       labelKey: "promptStore.filterAllTrust",
-      defaultLabel: "All sources",
+      defaultLabel: "All",
     },
     {
       value: "curated",
       labelKey: "marketTrust.curated",
-      defaultLabel: "Community Curated",
-    },
-    {
-      value: "upstream",
-      labelKey: "marketTrust.upstream",
-      defaultLabel: "Public Directory",
-    },
-    {
-      value: "unreviewed",
-      labelKey: "marketTrust.unreviewed",
-      defaultLabel: "Community Unreviewed",
+      defaultLabel: "Curated",
     },
   ];

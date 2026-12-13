@@ -75,6 +75,11 @@ export function CommunityShareImportPreviewBody({
     mcpVariables = mapShareInputSpecsToEnvVariables(preview.payload.inputSpecs);
   }
 
+  let riskVariant: "executable" | "prompt" = "prompt";
+  if (preview.kind === "mcp") {
+    riskVariant = "executable";
+  }
+
   return (
     <div className={styles.container} data-testid="community-share-import-body">
       <div className={styles.metaHeader}>
@@ -104,8 +109,11 @@ export function CommunityShareImportPreviewBody({
         </p>
       )}
 
-      {preview.trust === "unreviewed" && (
-        <MarketUnreviewedBanner testId="community-share-import-unreviewed-banner" />
+      {preview.trust !== "curated" && (
+        <MarketUnreviewedBanner
+          variant={riskVariant}
+          testId="community-share-import-risk-banner"
+        />
       )}
 
       {preview.blocked && (

@@ -1,5 +1,5 @@
 import { createRef } from "react";
-import { fireEvent, screen, within } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import type {
@@ -183,10 +183,9 @@ function collectLeafKeys(
   return keys.sort();
 }
 
-describe("Four-in-one market trust tier and unreviewed segregation", () => {
-  it("hides unreviewed skills by default and reveals banner plus cards on explicit toggle", async () => {
+describe("Four-in-one market curated badges and community risk notices", () => {
+  it("renders community skills directly with an executable risk banner and omits non-curated trust badges", async () => {
     const scrollRef = createRef<HTMLDivElement>();
-    const onUnreviewedExpandedChange = vi.fn();
 
     await renderWithI18n(
       <div ref={scrollRef}>
@@ -202,7 +201,6 @@ describe("Four-in-one market trust tier and unreviewed segregation", () => {
           onQuickInstall={vi.fn()}
           onSelectSkill={vi.fn()}
           onToggleBatchSelection={vi.fn()}
-          onUnreviewedExpandedChange={onUnreviewedExpandedChange}
           recommended={[COMMUNITY_SKILL]}
           scrollRef={scrollRef}
           selectedSourceIds={new Set()}
@@ -213,27 +211,22 @@ describe("Four-in-one market trust tier and unreviewed segregation", () => {
       { language: "en" },
     );
 
-    const section = screen.getByTestId("skill-store-unreviewed-section");
-    expect(onUnreviewedExpandedChange).toHaveBeenLastCalledWith(false);
     expect(
-      within(section).queryByTestId("skill-store-unreviewed-banner"),
+      screen.queryByTestId("skill-store-unreviewed-section"),
     ).not.toBeInTheDocument();
     expect(
-      within(section).queryByText("Community Lint"),
+      screen.queryByTestId("skill-store-unreviewed-toggle"),
     ).not.toBeInTheDocument();
 
-    fireEvent.click(within(section).getByTestId("skill-store-unreviewed-toggle"));
-
-    expect(onUnreviewedExpandedChange).toHaveBeenLastCalledWith(true);
+    const riskBanner = screen.getByTestId("skill-store-risk-banner");
+    expect(riskBanner).toHaveAttribute("data-risk-variant", "executable");
+    expect(screen.getByText("Community Lint")).toBeInTheDocument();
     expect(
-      within(section).getByTestId("skill-store-unreviewed-banner"),
-    ).toBeInTheDocument();
-    expect(
-      within(section).getByTestId("skill-store-card-trust-community-lint"),
-    ).toHaveAttribute("data-trust-level", "unreviewed");
+      screen.queryByTestId("skill-store-card-trust-community-lint"),
+    ).not.toBeInTheDocument();
   });
 
-  it("hides ClawHub scroll-load continuation pill while unreviewed section is collapsed and reveals it on expand", async () => {
+  it("shows ClawHub scroll-load continuation pill and risk banner immediately without unreviewed collapse", async () => {
     installWindowMocks({
       api: {
         settings: {
@@ -283,16 +276,15 @@ describe("Four-in-one market trust tier and unreviewed segregation", () => {
       { language: "en" },
     );
 
-    expect(
-      screen.queryByText("Scroll down to load more"),
-    ).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getByTestId("skill-store-unreviewed-toggle"));
-
+    expect(screen.getByTestId("skill-store-risk-banner")).toBeInTheDocument();
+    expect(screen.getByText("Community Lint")).toBeInTheDocument();
     expect(screen.getByText("Scroll down to load more")).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("skill-store-unreviewed-toggle"),
+    ).not.toBeInTheDocument();
   });
 
-  it("classifies MCP Registry entries as upstream, official store as curated, and hides unreviewed templates by default", async () => {
+  it("renders all MCP templates in a unified grid with executable risk banners and curated-only trust badges", async () => {
     await renderWithI18n(
       <>
         <McpMarketView
@@ -323,37 +315,35 @@ describe("Four-in-one market trust tier and unreviewed segregation", () => {
       { language: "en" },
     );
 
-    const trusted = screen.getByTestId("mcp-store-trusted-section");
-    const unreviewed = screen.getByTestId("mcp-store-unreviewed-section");
-
+    const catalog = screen.getByTestId("mcp-store-catalog-section");
     expect(
-      within(trusted).getByTestId("mcp-store-card-trust-registry-compare"),
-    ).toHaveAttribute("data-trust-level", "upstream");
+      screen.queryByTestId("mcp-store-unreviewed-section"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("mcp-store-risk-banner")).toHaveAttribute(
+      "data-risk-variant",
+      "executable",
+    );
+    expect(within(catalog).getByText("Compare MCP")).toBeInTheDocument();
+    expect(within(catalog).getByText("Community Notes MCP")).toBeInTheDocument();
     expect(
-      within(unreviewed).queryByTestId("mcp-store-unreviewed-banner"),
+      within(catalog).queryByTestId("mcp-store-card-trust-registry-compare"),
     ).not.toBeInTheDocument();
     expect(
-      within(unreviewed).queryByText("Community Notes MCP"),
+      within(catalog).queryByTestId("mcp-store-card-trust-community-notes"),
     ).not.toBeInTheDocument();
 
-    fireEvent.click(within(unreviewed).getByTestId("mcp-store-unreviewed-toggle"));
-
-    expect(
-      within(unreviewed).getByTestId("mcp-store-unreviewed-banner"),
-    ).toBeInTheDocument();
-    expect(
-      within(unreviewed).getByTestId("mcp-store-card-trust-community-notes"),
-    ).toHaveAttribute("data-trust-level", "unreviewed");
-    expect(screen.getByTestId("mcp-detail-unreviewed-banner")).toBeInTheDocument();
+    const detailRiskBanners = screen.getAllByTestId("mcp-detail-risk-banner");
+    expect(detailRiskBanners).toHaveLength(2);
+    expect(detailRiskBanners[0]).toHaveAttribute(
+      "data-risk-variant",
+      "executable",
+    );
     const detailTrustBadges = screen.getAllByTestId("mcp-detail-trust-badge");
-    expect(
-      detailTrustBadges.some(
-        (badge) => badge.getAttribute("data-trust-level") === "curated",
-      ),
-    ).toBe(true);
+    expect(detailTrustBadges).toHaveLength(1);
+    expect(detailTrustBadges[0]).toHaveAttribute("data-trust-level", "curated");
   });
 
-  it("shows MarketTrustBadge on official Codex and PromptHub plugin cards and hides unreviewed plugins by default", async () => {
+  it("renders all plugins in a unified grid with executable risk banners and shows curated badges only for curated items", async () => {
     const scrollRef = createRef<HTMLDivElement>();
 
     await renderWithI18n(
@@ -385,38 +375,39 @@ describe("Four-in-one market trust tier and unreviewed segregation", () => {
       { language: "en" },
     );
 
-    const trusted = screen.getByTestId("plugin-store-trusted-section");
-    const unreviewed = screen.getByTestId("plugin-store-unreviewed-section");
-
-    expect(within(trusted).getByText("Official Kit")).toBeInTheDocument();
+    const catalog = screen.getByTestId("plugin-store-catalog-section");
     expect(
-      within(trusted).getByTestId("plugin-store-card-trust-plugin-official"),
+      screen.queryByTestId("plugin-store-unreviewed-section"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("plugin-store-risk-banner")).toHaveAttribute(
+      "data-risk-variant",
+      "executable",
+    );
+
+    expect(within(catalog).getByText("Official Kit")).toBeInTheDocument();
+    expect(within(catalog).getByText("Linear Codex Plugin")).toBeInTheDocument();
+    expect(within(catalog).getByText("Community Kit")).toBeInTheDocument();
+    expect(
+      within(catalog).getByTestId("plugin-store-card-trust-plugin-official"),
     ).toHaveAttribute("data-trust-level", "curated");
     expect(
-      within(trusted).getByTestId("plugin-store-card-trust-plugin-codex-linear"),
+      within(catalog).getByTestId("plugin-store-card-trust-plugin-codex-linear"),
     ).toHaveAttribute("data-trust-level", "curated");
-    expect(within(trusted).queryByText("Community Kit")).not.toBeInTheDocument();
     expect(
-      within(unreviewed).queryByTestId("plugin-store-unreviewed-banner"),
-    ).not.toBeInTheDocument();
-    expect(
-      within(unreviewed).queryByText("Community Kit"),
+      within(catalog).queryByTestId("plugin-store-card-trust-plugin-community"),
     ).not.toBeInTheDocument();
 
-    fireEvent.click(within(unreviewed).getByTestId("plugin-store-unreviewed-toggle"));
-
-    expect(
-      within(unreviewed).getByTestId("plugin-store-unreviewed-banner"),
-    ).toBeInTheDocument();
-    expect(within(unreviewed).getByText("Community Kit")).toBeInTheDocument();
-    expect(
-      screen.getByTestId("plugin-detail-unreviewed-banner"),
-    ).toBeInTheDocument();
+    expect(screen.getByTestId("plugin-detail-risk-banner")).toHaveAttribute(
+      "data-risk-variant",
+      "executable",
+    );
   });
 
-  it("keeps promptStore, marketTrust, and nav.promptStore keys aligned across all 7 locales", () => {
+  it("keeps promptStore, marketTrust, and nav.promptStore keys aligned across all 7 locales with zero unreviewed-tier copy", () => {
     const enMarketTrust = collectLeafKeys(en.marketTrust, "marketTrust");
     const enPromptStore = collectLeafKeys(en.promptStore, "promptStore");
+    const forbiddenUnreviewedPattern =
+      /社区未审|社群未審|Community Unreviewed|コミュニティ未審査|Community ungeprüft|Comunidad sin revisar|Communauté non vérifiée/;
 
     for (const [localeName, bundle] of Object.entries(ALL_LOCALES)) {
       const nav = bundle.nav as Record<string, unknown>;
@@ -434,6 +425,10 @@ describe("Four-in-one market trust tier and unreviewed segregation", () => {
 
       expect(trustKeys, `${localeName}: marketTrust keys`).toEqual(enMarketTrust);
       expect(storeKeys, `${localeName}: promptStore keys`).toEqual(enPromptStore);
+      expect(
+        JSON.stringify(bundle),
+        `${localeName}: must not contain legacy unreviewed-tier wording`,
+      ).not.toMatch(forbiddenUnreviewedPattern);
     }
   });
 });

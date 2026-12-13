@@ -62,11 +62,22 @@ describe("Feedback #18 & #19: Prompt Store offline/jargon and Skill Store defaul
       expect(mirrorButton).not.toHaveTextContent("离线快照");
       expect(mirrorButton).not.toHaveTextContent("自动选路");
 
-      const upstreamPill = screen.getByTestId("prompt-store-trust-upstream");
-      expect(upstreamPill).toHaveTextContent("公开目录");
-      expect(upstreamPill).not.toHaveTextContent("上游注册表");
+      const allTrustPill = screen.getByTestId("prompt-store-trust-all");
+      const curatedTrustPill = screen.getByTestId("prompt-store-trust-curated");
+      expect(allTrustPill).toHaveTextContent("全部");
+      expect(curatedTrustPill).toHaveTextContent("精选");
+      expect(
+        screen.queryByTestId("prompt-store-trust-upstream"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("prompt-store-trust-unreviewed"),
+      ).not.toBeInTheDocument();
 
-      expect(screen.queryByText(/重新联网|离线快照|上游注册表|自动选路|官方直连/)).not.toBeInTheDocument();
+      expect(
+        screen.queryByText(
+          /重新联网|离线快照|上游注册表|自动选路|官方直连|社区未审|公开目录|精选与公开推荐/,
+        ),
+      ).not.toBeInTheDocument();
       expect(
         screen.getByTestId("prompt-store-empty-share-button"),
       ).toBeInTheDocument();

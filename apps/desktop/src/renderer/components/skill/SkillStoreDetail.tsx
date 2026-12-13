@@ -18,6 +18,7 @@ import { SkillIcon } from "./SkillIcon";
 import { useSkillStore } from "../../stores/skill.store";
 import { useSettingsStore } from "../../stores/settings.store";
 import { useToast } from "../ui/Toast";
+import { MarketUnreviewedBanner } from "../ui/MarketUnreviewedBanner";
 import type {
   CloudStorePackageResponse,
   RegistrySkill,
@@ -933,6 +934,14 @@ export function SkillStoreDetail({
 
         {/* Content */}
         <div className="flex-1 overflow-y-auto p-5 scrollbar-hide">
+          {storeSourceType !== "local-dir" && (
+            <MarketUnreviewedBanner
+              variant="executable"
+              compact
+              className="mb-3"
+              testId="skill-detail-risk-banner"
+            />
+          )}
           {/* Translate button */}
           <div className="flex items-center justify-end mb-3">
             <div className="flex items-center gap-2">

@@ -48,19 +48,33 @@ describe("Community store de-officialization and share launchers", () => {
     };
   });
 
-  it("renders MarketTrustBadge curated tier as Community Curated in zh and en", async () => {
+  it("renders MarketTrustBadge only for curated tier as 精选/Curated and returns null for non-curated tiers", async () => {
     const zhView = await renderWithI18n(<MarketTrustBadge trust="curated" />, {
       language: "zh",
     });
-    expect(screen.getByText("社区精选")).toBeInTheDocument();
+    expect(screen.getByText("精选")).toBeInTheDocument();
     expect(screen.queryByText("官方精选")).not.toBeInTheDocument();
     zhView.unmount();
 
-    await renderWithI18n(<MarketTrustBadge trust="curated" />, {
+    const enView = await renderWithI18n(<MarketTrustBadge trust="curated" />, {
       language: "en",
     });
-    expect(screen.getByText("Community Curated")).toBeInTheDocument();
+    expect(screen.getByText("Curated")).toBeInTheDocument();
     expect(screen.queryByText("Official Curated")).not.toBeInTheDocument();
+    enView.unmount();
+
+    const upstreamView = await renderWithI18n(
+      <MarketTrustBadge trust="upstream" />,
+      { language: "zh" },
+    );
+    expect(upstreamView.container).toBeEmptyDOMElement();
+    upstreamView.unmount();
+
+    const unreviewedView = await renderWithI18n(
+      <MarketTrustBadge trust="unreviewed" />,
+      { language: "zh" },
+    );
+    expect(unreviewedView.container).toBeEmptyDOMElement();
   });
 
   it("shows PromptHub Community Store and Share my Prompt launcher in PromptStoreView", async () => {

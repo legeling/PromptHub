@@ -86,7 +86,7 @@ export function PromptStoreDetailBody({
       <div className={styles.column}>
         <div className={styles.langBar}>
           <MarketTrustBadge trust={detail.trust} size="md" />
-          <div className={styles.langTabs}>
+          <div className={`${styles.langTabs} ml-auto`}>
             <button
               type="button"
               aria-pressed={contentLang === "zh"}
@@ -114,10 +114,11 @@ export function PromptStoreDetailBody({
           </div>
         </div>
 
-        {detail.trust === "unreviewed" && (
+        {detail.trust !== "curated" && (
           <MarketUnreviewedBanner
+            variant="prompt"
             compact
-            testId="prompt-store-detail-unreviewed-banner"
+            testId="prompt-store-detail-risk-banner"
           />
         )}
 

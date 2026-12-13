@@ -20,10 +20,7 @@ import {
   MarketTrustBadge,
   normalizePluginTrustLevel,
 } from "../ui/MarketTrustBadge";
-import {
-  MarketUnreviewedBanner,
-  MarketUnreviewedDisclosure,
-} from "../ui/MarketUnreviewedBanner";
+import { MarketUnreviewedBanner } from "../ui/MarketUnreviewedBanner";
 import {
   MARKET_CATALOG_VIRTUALIZE_THRESHOLD,
   MARKET_GRID_BOTTOM_GUTTER_PX,
@@ -183,32 +180,9 @@ export function PluginStoreCatalog({
   const catalogRef = useRef<HTMLDivElement | null>(null);
   const [containerWidth, setContainerWidth] = useState(0);
   const [scrollMargin, setScrollMargin] = useState(0);
-  const [showUnreviewed, setShowUnreviewed] = useState(false);
-
-  useEffect(() => {
-    setShowUnreviewed(false);
-  }, [availableEntries]);
   const totalCount = installedEntries.length + availableEntries.length;
   const installedLabel = t("plugin.installedSection", "Installed");
   const availableLabel = t("plugin.availableSection", "Available");
-  const unreviewedLabel = t("marketTrust.unreviewedSectionTitle", {
-    defaultValue: "Community Unreviewed",
-  });
-  const partitionedAvailable = useMemo(() => {
-    const trusted: PluginMarketEntry[] = [];
-    const unreviewed: PluginMarketEntry[] = [];
-    for (const entry of availableEntries) {
-      if (normalizePluginTrustLevel(entry.trustLevel) === "unreviewed") {
-        unreviewed.push(entry);
-      } else {
-        trusted.push(entry);
-      }
-    }
-    return {
-      trusted,
-      unreviewed,
-    };
-  }, [availableEntries]);
 
   useEffect(() => {
     const node = scrollRef.current;
@@ -237,31 +211,29 @@ export function PluginStoreCatalog({
   const rows = useMemo(
     () =>
       buildPluginStoreCatalogRows({
-        availableEntries: partitionedAvailable.trusted,
+        availableEntries,
         availableLabel,
         columns,
         installedEntries,
         installedLabel,
       }),
     [
+      availableEntries,
       availableLabel,
       columns,
       installedEntries,
       installedLabel,
-      partitionedAvailable.trusted,
     ],
   );
 
   const renderSectionHeader = (
     label: string,
     count: number,
-    tone: "installed" | "available" | "unreviewed",
+    tone: "installed" | "available",
   ) => {
     let badgeClass = "bg-primary/10 text-primary";
     if (tone === "installed") {
       badgeClass = "bg-emerald-500/10 text-emerald-500";
-    } else if (tone === "unreviewed") {
-      badgeClass = "bg-amber-500/15 text-amber-700 dark:text-amber-300";
     }
 
     return (
@@ -303,48 +275,6 @@ export function PluginStoreCatalog({
   const virtualRows = rowVirtualizer.getVirtualItems();
   const totalHeight = rowVirtualizer.getTotalSize();
 
-  const renderUnreviewedSection = (): JSX.Element | null => {
-    if (partitionedAvailable.unreviewed.length === 0) {
-      return null;
-    }
-
-    return (
-      <section
-        className="space-y-3"
-        data-testid="plugin-store-unreviewed-section"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <h2 className="text-sm font-bold uppercase tracking-wider text-foreground">
-              {unreviewedLabel}
-            </h2>
-            <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-bold text-muted-foreground">
-              {partitionedAvailable.unreviewed.length}
-            </span>
-          </div>
-          <MarketUnreviewedDisclosure
-            count={partitionedAvailable.unreviewed.length}
-            expanded={showUnreviewed}
-            onToggle={() => {
-              setShowUnreviewed((previous) => !previous);
-            }}
-            testId="plugin-store-unreviewed-toggle"
-          />
-        </div>
-        {showUnreviewed && (
-          <>
-            <MarketUnreviewedBanner testId="plugin-store-unreviewed-banner" />
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-              {partitionedAvailable.unreviewed.map((entry) =>
-                renderCard(entry, false),
-              )}
-            </div>
-          </>
-        )}
-      </section>
-    );
-  };
-
   const renderVirtualRowContent = (
     row: (typeof rows)[number],
   ): JSX.Element => {
@@ -383,42 +313,48 @@ export function PluginStoreCatalog({
 
   if (totalCount <= MARKET_CATALOG_VIRTUALIZE_THRESHOLD) {
     return (
-      <div className="space-y-8">
-        {installedEntries.length > 0 && (
-          <section>
-            {renderSectionHeader(
-              installedLabel,
-              installedEntries.length,
-              "installed",
-            )}
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-              {installedEntries.map((entry) => renderCard(entry, true))}
-            </div>
-          </section>
-        )}
-
-        {partitionedAvailable.trusted.length > 0 && (
-          <section data-testid="plugin-store-trusted-section">
-            {renderSectionHeader(
-              availableLabel,
-              partitionedAvailable.trusted.length,
-              "available",
-            )}
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-              {partitionedAvailable.trusted.map((entry) =>
-                renderCard(entry, false),
+      <div className="space-y-6">
+        <MarketUnreviewedBanner
+          variant="executable"
+          testId="plugin-store-risk-banner"
+        />
+        <div className="space-y-8">
+          {installedEntries.length > 0 && (
+            <section>
+              {renderSectionHeader(
+                installedLabel,
+                installedEntries.length,
+                "installed",
               )}
-            </div>
-          </section>
-        )}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                {installedEntries.map((entry) => renderCard(entry, true))}
+              </div>
+            </section>
+          )}
 
-        {renderUnreviewedSection()}
+          {availableEntries.length > 0 && (
+            <section data-testid="plugin-store-catalog-section">
+              {renderSectionHeader(
+                availableLabel,
+                availableEntries.length,
+                "available",
+              )}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                {availableEntries.map((entry) => renderCard(entry, false))}
+              </div>
+            </section>
+          )}
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-6">
+      <MarketUnreviewedBanner
+        variant="executable"
+        testId="plugin-store-risk-banner"
+      />
       <div
         ref={catalogRef}
         className="relative w-full"
@@ -448,8 +384,6 @@ export function PluginStoreCatalog({
           );
         })}
       </div>
-
-      {renderUnreviewedSection()}
     </div>
   );
 }
@@ -545,13 +479,11 @@ export function PluginStoreDetailModal({
                 entry={activeEntry}
                 sourceLabel={sourceLabel}
               />
-              {normalizePluginTrustLevel(activeEntry.trustLevel) ===
-                "unreviewed" && (
-                <MarketUnreviewedBanner
-                  compact
-                  testId="plugin-detail-unreviewed-banner"
-                />
-              )}
+              <MarketUnreviewedBanner
+                variant="executable"
+                compact
+                testId="plugin-detail-risk-banner"
+              />
               {previewing ? (
                 <div className="inline-flex items-center gap-2 rounded-full border border-border bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground">
                   <Loader2Icon className="h-3.5 w-3.5 animate-spin" />
@@ -750,6 +682,11 @@ export function PluginSourcePreviewModal({
             <PluginDetailBadges
               entry={preview.entry}
               sourceLabel={sourceLabel}
+            />
+            <MarketUnreviewedBanner
+              variant="executable"
+              compact
+              testId="plugin-source-preview-risk-banner"
             />
             <div className="flex flex-wrap gap-2 text-xs">
               <span

@@ -9,55 +9,18 @@ import {
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
-import type { PromptStoreEntrySummary } from "@prompthub/shared/types";
-
 import { usePromptStore } from "../../stores/prompt.store";
 import { StoreShareLauncher } from "../community-share/StoreShareLauncher";
 import { Button } from "../ui/Button";
-import {
-  MarketUnreviewedBanner,
-  MarketUnreviewedDisclosure,
-} from "../ui/MarketUnreviewedBanner";
+import { MarketUnreviewedBanner } from "../ui/MarketUnreviewedBanner";
 import { PromptStoreCard } from "./PromptStoreCard";
 import { PromptStoreDetailModal } from "./PromptStoreDetailModal";
 import { PromptStoreFilterBar } from "./PromptStoreFilterBar";
 import { usePromptStoreController } from "./usePromptStoreController";
 import styles from "./PromptStoreView.module.css";
 
-interface PartitionedStoreItems {
-  trustedItems: PromptStoreEntrySummary[];
-  unreviewedItems: PromptStoreEntrySummary[];
-}
-
 /**
- * 将官方精选/上游条目与社区未审条目强制分桶，确保 `unreviewed` 永不与官方精选混排。
- *
- * @param {PromptStoreEntrySummary[]} items 当前筛选结果列表
- * @returns {PartitionedStoreItems} 分桶后的受信条目与未审条目
- * @throws {Error} 本函数不主动抛出异常
- */
-function partitionStoreItems(
-  items: PromptStoreEntrySummary[],
-): PartitionedStoreItems {
-  const trustedItems: PromptStoreEntrySummary[] = [];
-  const unreviewedItems: PromptStoreEntrySummary[] = [];
-
-  for (const item of items) {
-    if (item.trust === "unreviewed") {
-      unreviewedItems.push(item);
-    } else {
-      trustedItems.push(item);
-    }
-  }
-
-  return {
-    trustedItems,
-    unreviewedItems,
-  };
-}
-
-/**
- * 多模态 Prompt 商店主视图：承载筛选顶栏、受信与未审隔离双分区、真实空态与详情闭环。
+ * 多模态 Prompt 商店主视图：承载「全部 / 精选」筛选顶栏、社区内容风险提醒、统一平铺网格、真实空态与详情闭环。
  *
  * @returns {JSX.Element} 商店主页面
  * @throws {Error} 本函数不主动抛出异常
@@ -79,10 +42,14 @@ export function PromptStoreView(): JSX.Element {
     [localPrompts],
   );
 
-  const { trustedItems, unreviewedItems } = useMemo(
-    () => partitionStoreItems(controller.items),
-    [controller.items],
-  );
+  let sectionTitle = t("promptStore.allSectionTitle", {
+    defaultValue: "All Prompts",
+  });
+  if (controller.trustFilter === "curated") {
+    sectionTitle = t("promptStore.curatedSectionTitle", {
+      defaultValue: "Curated Prompts",
+    });
+  }
 
   let mainContent: ReactNode;
   if (controller.isLoading && controller.items.length === 0) {
@@ -194,76 +161,36 @@ export function PromptStoreView(): JSX.Element {
   } else {
     mainContent = (
       <div className={styles.sections}>
-        {trustedItems.length > 0 && (
-          <section
-            className={styles.section}
-            data-testid="prompt-store-trusted-section"
-          >
-            <div className={styles.sectionHeader}>
-              <h3 className={styles.sectionTitle}>
-                {t("promptStore.curatedSectionTitle", {
-                  defaultValue: "Curated & Public Picks",
-                })}
-              </h3>
-              <span className={styles.sectionCount}>{trustedItems.length}</span>
-            </div>
-            <div className={styles.grid}>
-              {trustedItems.map((entry) => (
-                <PromptStoreCard
-                  key={entry.id}
-                  entry={entry}
-                  isCollected={controller.installedIds.has(entry.id)}
-                  onOpenDetail={(id) => {
-                    void controller.openEntryDetail(id);
-                  }}
-                />
-              ))}
-            </div>
-          </section>
-        )}
-
-        {unreviewedItems.length > 0 && (
-          <section
-            className={styles.section}
-            data-testid="prompt-store-unreviewed-section"
-          >
-            <div className={styles.sectionHeaderRow}>
-              <div className={styles.sectionHeader}>
-                <h3 className={styles.sectionTitle}>
-                  {t("marketTrust.unreviewedSectionTitle", {
-                    defaultValue: "Community Unreviewed",
-                  })}
-                </h3>
-                <span className={styles.sectionCountUnreviewed}>
-                  {unreviewedItems.length}
-                </span>
-              </div>
-              <MarketUnreviewedDisclosure
-                count={unreviewedItems.length}
-                expanded={controller.showUnreviewed}
-                onToggle={controller.toggleShowUnreviewed}
-                testId="prompt-store-unreviewed-toggle"
+        <section
+          className={styles.section}
+          data-testid="prompt-store-catalog-section"
+        >
+          <div className={styles.sectionHeader}>
+            <h3 className={styles.sectionTitle}>{sectionTitle}</h3>
+            <span className={styles.sectionCount}>
+              {controller.items.length}
+            </span>
+          </div>
+          {controller.trustFilter !== "curated" && (
+            <MarketUnreviewedBanner
+              variant="prompt"
+              compact
+              testId="prompt-store-risk-banner"
+            />
+          )}
+          <div className={styles.grid}>
+            {controller.items.map((entry) => (
+              <PromptStoreCard
+                key={entry.id}
+                entry={entry}
+                isCollected={controller.installedIds.has(entry.id)}
+                onOpenDetail={(id) => {
+                  void controller.openEntryDetail(id);
+                }}
               />
-            </div>
-            {controller.showUnreviewed && (
-              <>
-                <MarketUnreviewedBanner testId="prompt-store-unreviewed-banner" />
-                <div className={styles.grid}>
-                  {unreviewedItems.map((entry) => (
-                    <PromptStoreCard
-                      key={entry.id}
-                      entry={entry}
-                      isCollected={controller.installedIds.has(entry.id)}
-                      onOpenDetail={(id) => {
-                        void controller.openEntryDetail(id);
-                      }}
-                    />
-                  ))}
-                </div>
-              </>
-            )}
-          </section>
-        )}
+            ))}
+          </div>
+        </section>
       </div>
     );
   }

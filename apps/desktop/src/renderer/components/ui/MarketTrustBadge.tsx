@@ -1,9 +1,4 @@
-import {
-  AlertTriangleIcon,
-  GlobeIcon,
-  ShieldCheckIcon,
-} from "lucide-react";
-import type { ReactNode } from "react";
+import { ShieldCheckIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { MCP_OFFICIAL_MARKET_SOURCE_ID } from "@prompthub/shared/constants/mcp-market";
@@ -11,18 +6,6 @@ import type { MarketTrustLevel } from "@prompthub/shared/types";
 
 const DEFAULT_BADGE_SIZE = "sm" as const;
 const MCP_UPSTREAM_REGISTRY_SOURCE_ID = "modelcontextprotocol";
-
-const TRUST_I18N_KEYS: Record<MarketTrustLevel, string> = {
-  curated: "marketTrust.curated",
-  upstream: "marketTrust.upstream",
-  unreviewed: "marketTrust.unreviewed",
-};
-
-const TRUST_FALLBACK_LABELS: Record<MarketTrustLevel, string> = {
-  curated: "Community Curated",
-  upstream: "Public Directory",
-  unreviewed: "Community Unreviewed",
-};
 
 export type MarketTrustBadgeSize = "sm" | "md";
 
@@ -113,109 +96,40 @@ export function normalizeSkillStoreTrustLevel(
 }
 
 /**
- * 根据信任级别返回与既有卡片徽章一致的无边框轻量色调类。
+ * 四合一市场（Prompt / Skill / MCP / Plugin）统一精选徽章。
  *
- * @param {MarketTrustLevel} trust 信任级别
- * @returns {string} 对应样式类
- * @throws {Error} 本函数不主动抛出异常
- */
-function resolveTrustToneClass(trust: MarketTrustLevel): string {
-  if (trust === "curated") {
-    return "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300";
-  }
-
-  if (trust === "upstream") {
-    return "bg-blue-500/10 text-blue-700 dark:text-blue-300";
-  }
-
-  return "bg-amber-500/10 text-amber-700 dark:text-amber-300";
-}
-
-/**
- * 根据信任级别与尺寸渲染语义图标（图标纯装饰，统一隐藏于无障碍树）。
- *
- * @param {MarketTrustLevel} trust 信任级别
- * @param {MarketTrustBadgeSize} size 徽章尺寸
- * @returns {ReactNode} 图标节点
- * @throws {Error} 本函数不主动抛出异常
- */
-function renderTrustIcon(
-  trust: MarketTrustLevel,
-  size: MarketTrustBadgeSize,
-): ReactNode {
-  let iconClass = "h-3 w-3 shrink-0";
-  if (size === "md") {
-    iconClass = "h-3.5 w-3.5 shrink-0";
-  }
-
-  if (trust === "curated") {
-    return <ShieldCheckIcon aria-hidden="true" className={iconClass} />;
-  }
-
-  if (trust === "upstream") {
-    return <GlobeIcon aria-hidden="true" className={iconClass} />;
-  }
-
-  return <AlertTriangleIcon aria-hidden="true" className={iconClass} />;
-}
-
-/**
- * 组合徽章主文案与可选上游来源名，仅在 `upstream` 场景追加来源名以免官方与未审文案冗长。
- *
- * @param {MarketTrustLevel} trust 信任级别
- * @param {string} baseLabel 国际化主文案
- * @param {string | undefined} sourceLabel 可选来源名
- * @returns {string} 最终展示文案
- * @throws {Error} 本函数不主动抛出异常
- */
-function buildBadgeDisplayLabel(
-  trust: MarketTrustLevel,
-  baseLabel: string,
-  sourceLabel?: string,
-): string {
-  const trimmedSource = sourceLabel?.trim() ?? "";
-  if (
-    trust === "upstream" &&
-    trimmedSource.length > 0 &&
-    trimmedSource !== baseLabel
-  ) {
-    return `${baseLabel} · ${trimmedSource}`;
-  }
-
-  return baseLabel;
-}
-
-/**
- * 四合一市场（Prompt / Skill / MCP / Plugin）统一信任分级徽章。
+ * 仅当条目为 `curated` 时渲染克制清爽的「精选」徽章；对其余社区或公开来源条目不展示分级徽章。
  *
  * @param {MarketTrustBadgeProps} props 徽章属性
- * @returns {JSX.Element} 信任徽章元素
+ * @returns {JSX.Element | null} 精选徽章元素；非精选条目返回 null
  * @throws {Error} 本函数不主动抛出异常
  */
 export function MarketTrustBadge({
   trust,
-  sourceLabel,
   size = DEFAULT_BADGE_SIZE,
   className = "",
   testId,
-}: MarketTrustBadgeProps): JSX.Element {
+}: MarketTrustBadgeProps): JSX.Element | null {
   const { t } = useTranslation();
 
-  const baseLabel = t(TRUST_I18N_KEYS[trust], {
-    defaultValue: TRUST_FALLBACK_LABELS[trust],
-  });
-  const displayLabel = buildBadgeDisplayLabel(trust, baseLabel, sourceLabel);
-
-  let sizeClass = "px-2 py-0.5 text-[10px]";
-  if (size === "md") {
-    sizeClass = "px-2.5 py-1 text-xs";
+  if (trust !== "curated") {
+    return null;
   }
 
-  const toneClass = resolveTrustToneClass(trust);
+  const displayLabel = t("marketTrust.curated", {
+    defaultValue: "Curated",
+  });
+
+  let sizeClass = "px-2 py-0.5 text-[10px]";
+  let iconClass = "h-3 w-3 shrink-0";
+  if (size === "md") {
+    sizeClass = "px-2.5 py-1 text-xs";
+    iconClass = "h-3.5 w-3.5 shrink-0";
+  }
+
   const combinedClass = [
-    "inline-flex max-w-full items-center gap-1 rounded-full font-medium leading-tight whitespace-nowrap",
+    "inline-flex max-w-full items-center gap-1 rounded-full font-medium leading-tight whitespace-nowrap bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
     sizeClass,
-    toneClass,
     className,
   ]
     .filter((item) => item.length > 0)
@@ -228,7 +142,7 @@ export function MarketTrustBadge({
       title={displayLabel}
       className={combinedClass}
     >
-      {renderTrustIcon(trust, size)}
+      <ShieldCheckIcon aria-hidden="true" className={iconClass} />
       <span className="truncate">{displayLabel}</span>
     </span>
   );
