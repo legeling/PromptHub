@@ -71,3 +71,15 @@
 - **原因**：仅凭文件形态/时间戳选安全点会在最新副本损坏、截断或半成品时删光最后一份可恢复副本；共享 `mkdir({ recursive: true })` 会导致并发覆盖；UTF-8 解码会 silently 改写 UTF-16LE BOM 文件字节；盲信元数据或预览入参则会引入跨目录误覆盖与误删在用标记风险。
 - **证据**：`packages/core/src/agent-management/agent-config-backup-store.ts`、`packages/core/src/agent-management/agent-config-backup-retention.ts`、`packages/core/src/agent-management/agent-legacy-artifact-migration.ts`、`packages/core/src/skills/skill-conflict-backup-retention.ts`、`apps/desktop/src/main/services/managed-backup-retention.ts` 及对应 Core/Desktop 单元测试（`ISSUE-203` Slice 1 / Slice 2）。
 - **Seen**：2
+
+---
+
+## 8. 面向用户的外部链接与远端服务未上线前严禁裸露进正式版，验收必须做无覆盖默认环境真网活检
+
+- **规则**：
+  1. 外部仓库或远端服务未真实上线前，严禁将硬编码外链或无后端支撑的在线表单裸露在正式版默认界面中；未就绪或离线态必须隐藏或优雅降级为本地立即可用的路径（如一键复制脱敏内容、本地导出分享包）。
+  2. 单元测试不可替代真网验收，严禁在测试中把生产 URL 替换为假域名或主仓地址后直接放行；发版前必须在**空缓存、无任何环境变量或地址覆盖**的默认安装状态下，实测远端默认源返回非空精选与有效封面，并逐一实点公开外链核对 `HTTP 200` 及目标锚点/表单。
+  3. 核心面向用户链路在验收结论中标注「线上未测」一律视为发版阻断项；普通用户分享与反馈入口必须默认一步直出，高级工程配置与详细载荷预览默认折叠。
+- **原因**：社区市场静态仓与 Cloudflare 边缘服务未上线前即在代码与界面中暴露硬编码链接，而单测又用主仓/假域名替代生产 URL 跑绿，导致真机默认安装态下 Prompt 商店呈空态、投稿指南跳转 404 且分享表单形同死表单。
+- **证据**：`packages/shared/types/community-share.ts:72`、`packages/core/src/community-share/package-share.ts:104-105`、`packages/core/src/market/prompt-store-service.ts:727`、`apps/desktop/tests/unit/components/community-package-share-wizard.test.tsx:38-40`、`apps/desktop/tests/unit/main/community-share-ipc.test.ts:33`（`MARKET-UX-070`）。
+- **Seen**：1

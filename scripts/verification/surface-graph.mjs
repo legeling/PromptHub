@@ -60,6 +60,8 @@ const GOVERNANCE_ROOT_FILES = new Set([
   "release-channels.json",
   "scripts/check-docs-and-privacy.mjs",
   "scripts/check-docs-and-privacy.test.mjs",
+  "scripts/check-public-links.mjs",
+  "scripts/check-public-links.test.mjs",
 ]);
 
 function routePath(changedPath) {

@@ -56,6 +56,14 @@ export const VERIFICATION_CHECKS: VerificationCheck[] = [
     { timeoutMs: 180_000 },
   ),
   pnpmCheck(
+    "public-links-live",
+    "Public external links and default market live probe",
+    ["governance"],
+    ["governance"],
+    ["check:public-links:live"],
+    { profiles: RELEASE_PROFILES, timeoutMs: 120_000 },
+  ),
+  pnpmCheck(
     "governance-file-size",
     "Source file size limits",
     ["governance"],
