@@ -43,7 +43,6 @@ export default [
       "out/**",
       "node_modules/**",
       "coverage/**",
-      "website/**",
       "src/renderer/out/**",
       "**/*.d.ts",
       "**/*.js",

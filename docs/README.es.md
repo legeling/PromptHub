@@ -307,8 +307,8 @@ prompthub --help
 O ejecútalo desde el código fuente sin instalar:
 
 ```bash
-pnpm --filter @prompthub/cli dev -- prompt list
-pnpm --filter @prompthub/cli dev -- skill scan
+pnpm --filter prompthub-cli dev -- prompt list
+pnpm --filter prompthub-cli dev -- skill scan
 ```
 
 Comandos por recurso (cada comando admite `--help`):
@@ -645,7 +645,6 @@ PromptHub/
 │   ├── db/        # capa de datos compartida (esquema SQLite, queries)
 │   └── shared/    # tipos compartidos, constantes IPC, definiciones de protocolo
 ├── docs/          # guías, referencias de subsistemas, estándares y ADRs
-├── website/       # sitio de marketing
 ├── release-channels.json
 ├── README.md
 ├── CONTRIBUTING.md

@@ -31,17 +31,19 @@ function run(command, args, cwd = root) {
 try {
   const pnpmEntry = process.env.npm_execpath;
   assert.ok(pnpmEntry, "Run this proof through pnpm verify:package");
-  run(
-    process.execPath,
-    [
-      pnpmEntry,
-      "--config.ignore-scripts=true",
-      "pack",
-      "--pack-destination",
-      root,
-    ],
-    cliRoot,
-  );
+  const isScriptEntry = /\.[cm]?js$/i.test(pnpmEntry);
+  let packCommand = pnpmEntry;
+  const packArgs = [
+    "--config.ignore-scripts=true",
+    "pack",
+    "--pack-destination",
+    root,
+  ];
+  if (isScriptEntry) {
+    packCommand = process.execPath;
+    packArgs.unshift(pnpmEntry);
+  }
+  run(packCommand, packArgs, cliRoot);
   const archives = fs.readdirSync(root).filter((name) => name.endsWith(".tgz"));
   assert.equal(archives.length, 1);
   run("tar", ["-xzf", path.join(root, archives[0]), "-C", root]);
@@ -49,6 +51,9 @@ try {
   const manifest = JSON.parse(
     fs.readFileSync(path.join(installed, "package.json"), "utf8"),
   );
+  assert.equal(manifest.name, "prompthub-cli");
+  assert.equal(manifest.publishConfig?.access, "public");
+  assert.equal(archives[0], `prompthub-cli-${manifest.version}.tgz`);
   assert.equal(fs.existsSync(path.join(installed, "src")), false);
   // Reuse only declared production dependencies; no workspace/source fallback.
   for (const dependency of Object.keys(manifest.dependencies)) {

@@ -187,12 +187,17 @@ test("enforces line-level secret allowlists on workflows, scans guard files them
     "-----BEGIN ",
     "PRIVATE KEY-----\")) { process.exit(1); }",
   ].join("");
+  const allowedDispatchTarget = [
+    "legeling/",
+    ["prompthub", "internal"].join("-"),
+  ].join("");
+  const allowedDispatchLine = `          DISPATCH_REPO="\${INTERNAL_WEBSITE_DISPATCH_REPO:-${allowedDispatchTarget}}"`;
   const leakedWorkflowToken = ["ghp", "_", "RealWorkflowLeak12345678"].join("");
   const leakedGuardPath = ["/Users", "realdev", "guard-leak"].join("/");
   const leakedSvgPath = ["/Users", "realdev", "svg-leak"].join("/");
 
   const cleanRoot = createTempRepo({
-    ".github/workflows/release.yml": `${allowedReleaseCheck}\n`,
+    ".github/workflows/release.yml": `${allowedReleaseCheck}\n${allowedDispatchLine}\n`,
     "apps/desktop/src/renderer/assets/icon.svg":
       '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0h10v10H0z"/></svg>\n',
   });
@@ -205,17 +210,22 @@ test("enforces line-level secret allowlists on workflows, scans guard files them
   }
 
   const leakyRoot = createTempRepo({
-    ".github/workflows/release.yml": `${allowedReleaseCheck}\nTOKEN=${leakedWorkflowToken}\n`,
+    ".github/workflows/release.yml": `${allowedReleaseCheck}\nTOKEN=${leakedWorkflowToken}\n# leaked ${allowedDispatchTarget}\n`,
     "scripts/check-docs-and-privacy.mjs": `const accidental = "${leakedGuardPath}";\n`,
     "apps/desktop/src/renderer/assets/icon.svg": `<svg><!-- ${leakedSvgPath} --></svg>\n`,
   });
 
   try {
     const leakyReport = runDocsAndPrivacyGuard(leakyRoot, NO_EXCLUSIONS);
-    assert.equal(leakyReport.errors.length, 3);
+    assert.equal(leakyReport.errors.length, 4);
     assert.ok(
       leakyReport.errors.some((item) => {
         return item.startsWith(".github/workflows/release.yml:2:");
+      }),
+    );
+    assert.ok(
+      leakyReport.errors.some((item) => {
+        return item.startsWith(".github/workflows/release.yml:3:");
       }),
     );
     assert.ok(

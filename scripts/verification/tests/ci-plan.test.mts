@@ -189,3 +189,51 @@ test("release waits for verification and builds, while builds start independentl
   assert.match(workflow, /fail-fast: false/);
   assert.match(workflow, /pattern: \*\*-build|pattern: "\*-build"/);
 });
+
+test("release verification gate includes all web-cloudflare checks with web-build ordering", () => {
+  const webChecks = groupChecks("web");
+  const ids = new Set(webChecks.map((check) => check.id));
+  for (const requiredId of [
+    "web-cloudflare-lint",
+    "web-cloudflare-typecheck",
+    "web-cloudflare-test",
+    "web-cloudflare-build",
+  ]) {
+    assert.equal(ids.has(requiredId), true, `missing ${requiredId} in web group`);
+  }
+  assert.deepEqual(
+    webChecks.find((check) => check.id === "web-cloudflare-build")?.dependsOn,
+    ["web-build"],
+  );
+});
+
+test("release workflow wires prompthub-cli npm provenance publish and website dispatch with safe skips", () => {
+  const workflow = readFileSync(
+    new URL("../../../.github/workflows/release.yml", import.meta.url),
+    "utf8",
+  ).replaceAll("\r\n", "\n");
+  const releaseSection = workflow.split("\n  release:\n")[1];
+  assert.ok(releaseSection);
+
+  assert.match(workflow, /pnpm --filter prompthub-cli verify:package/);
+  assert.match(releaseSection, /id-token: write/);
+  assert.match(releaseSection, /NPM_TOKEN: \$\{\{ secrets\.NPM_TOKEN \}\}/);
+  assert.match(releaseSection, /npm view "prompthub-cli@\$\{VERSION\}" version/);
+  assert.match(
+    releaseSection,
+    /npm publish "\$\{CLI_TARBALL\}" --provenance --access public/,
+  );
+  assert.match(releaseSection, /NPM_TOKEN is not configured; skipping npm publish/);
+
+  assert.match(
+    releaseSection,
+    /INTERNAL_WEBSITE_DISPATCH_TOKEN: \$\{\{ secrets\.INTERNAL_WEBSITE_DISPATCH_TOKEN \}\}/,
+  );
+  assert.match(releaseSection, /event_type: "prompthub-release-published"/);
+  assert.match(releaseSection, /tag: process\.argv\[1\]/);
+  assert.match(releaseSection, /version: process\.argv\[2\]/);
+  assert.match(
+    releaseSection,
+    /INTERNAL_WEBSITE_DISPATCH_TOKEN is not configured; skipping website rebuild dispatch/,
+  );
+});

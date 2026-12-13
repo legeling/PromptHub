@@ -117,21 +117,21 @@ export const VERIFICATION_CHECKS: VerificationCheck[] = [
     "CLI lint",
     ["cli"],
     ["static"],
-    ["--filter", "@prompthub/cli", "lint"],
+    ["--filter", "prompthub-cli", "lint"],
   ),
   pnpmCheck(
     "cli-typecheck",
     "CLI typecheck",
     ["cli"],
     ["static", "contract"],
-    ["--filter", "@prompthub/cli", "typecheck"],
+    ["--filter", "prompthub-cli", "typecheck"],
   ),
   pnpmCheck(
     "cli-test",
     "CLI tests",
     ["cli"],
     ["unit", "contract", "security"],
-    ["--filter", "@prompthub/cli", "test"],
+    ["--filter", "prompthub-cli", "test"],
     { timeoutMs: 180_000, resourceGroup: "test-heavy" },
   ),
   pnpmCheck(
@@ -139,7 +139,7 @@ export const VERIFICATION_CHECKS: VerificationCheck[] = [
     "CLI build",
     ["cli"],
     ["build"],
-    ["--filter", "@prompthub/cli", "build"],
+    ["--filter", "prompthub-cli", "build"],
     {
       profiles: RELEASE_PROFILES,
       timeoutMs: 180_000,
@@ -152,7 +152,7 @@ export const VERIFICATION_CHECKS: VerificationCheck[] = [
     "CLI package proof",
     ["cli"],
     ["package"],
-    ["--filter", "@prompthub/cli", "verify:package"],
+    ["--filter", "prompthub-cli", "verify:package"],
     {
       profiles: ["package"],
       dependsOn: ["cli-build"],
@@ -376,6 +376,7 @@ export const VERIFICATION_CHECKS: VerificationCheck[] = [
     ],
     {
       profiles: RELEASE_PROFILES,
+      dependsOn: ["web-build"],
       timeoutMs: 300_000,
       resourceGroup: "package-artifact",
       environment: {

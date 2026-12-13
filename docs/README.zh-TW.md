@@ -307,8 +307,8 @@ prompthub --help
 也可以不安裝直接執行：
 
 ```bash
-pnpm --filter @prompthub/cli dev -- prompt list
-pnpm --filter @prompthub/cli dev -- skill scan
+pnpm --filter prompthub-cli dev -- prompt list
+pnpm --filter prompthub-cli dev -- skill scan
 ```
 
 支援的資源命令一覽（每個命令都有 `--help`）：
@@ -647,7 +647,6 @@ PromptHub/
 │   ├── db/        # 共用資料層（SQLite schema、查詢）
 │   └── shared/    # 共用型別、IPC 常數、協定定義
 ├── docs/          # 使用者文件、子系統活文件、規範與 ADR
-├── website/       # 官網相關資源
 ├── release-channels.json
 ├── README.md
 ├── CONTRIBUTING.md

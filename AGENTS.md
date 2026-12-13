@@ -24,7 +24,6 @@ PromptHub/
 │   ├── code-standards.md   # 编码、架构、存储演进与 6 条风格硬红线
 │   ├── testing-standards.md # 测试分层、回归与验收标准
 │   └── README.*.md         # 多语言用户文档与使用指南
-├── website/                # Astro 官网与文档站
 ├── scripts/                # 发布校验、文件行数门禁与文档隐私护栏
 ├── release-channels.json   # 唯一显式已发布版本状态源（stable / preview）
 ├── CHANGELOG.md            # 公开更新日志唯一正文源
@@ -62,8 +61,7 @@ PromptHub/
 | 文档链接与隐私防泄露门禁 | `pnpm docs:check` |
 | 文件行数门禁 | `pnpm lint:file-size` |
 | CI 配置与版本对齐校验 | `pnpm test:ci-config` |
-| 官网发布元数据校验 | `node --test website/scripts/release-metadata.test.mjs scripts/version-alignment.test.mjs` |
-| 官网发布元数据同步 | `pnpm --dir website sync:release` |
+| 发布元数据与版本对齐校验 | `node --test scripts/release-metadata.test.mjs scripts/version-alignment.test.mjs` |
 | Desktop 类型检查（源码 + 测试） | `pnpm typecheck && pnpm typecheck:tests` |
 | Desktop 单元与集成回归 | `pnpm test:run` |
 | CLI 类型检查、构建与测试 | `pnpm typecheck:cli && pnpm build:cli && pnpm test:cli` |

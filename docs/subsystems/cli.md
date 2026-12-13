@@ -1,6 +1,6 @@
 # CLI 与 Agent 管理（CLI & Agent Management）
 
-本子系统提供独立命令行工具 `prompthub`（`@prompthub/cli`），以及跨 Desktop / CLI 共享的 AI Agent 注册表、根目录发现、设置持久化与资产汇总能力。
+本子系统提供独立命令行工具 `prompthub`（npm 包名 `prompthub-cli`），以及跨 Desktop / CLI 共享的 AI Agent 注册表、根目录发现、设置持久化与资产汇总能力。
 
 ---
 

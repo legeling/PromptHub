@@ -41,7 +41,7 @@ export function parseReleaseChannels(rawChannels) {
  * 从 `release-channels.json` 与 `CHANGELOG.md` 解析显式已发布的最新稳定版元数据。
  *
  * 仅认可 `stable.published === true` 且版本号为纯 SemVer 的显式稳定版，
- * 避免将 `CHANGELOG.md` 中尚未发布的准备章节误当作官网公开版本。
+ * 避免将 `CHANGELOG.md` 中尚未发布的准备章节误当作对外公开版本。
  *
  * @param {string} changelog 根目录 `CHANGELOG.md` 原文
  * @param {string | Record<string, unknown>} rawChannels `release-channels.json` 内容或对象

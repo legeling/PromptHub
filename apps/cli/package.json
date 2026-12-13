@@ -1,9 +1,12 @@
 {
-  "name": "@prompthub/cli",
+  "name": "prompthub-cli",
   "version": "0.6.9",
   "description": "PromptHub CLI - standalone command line product",
   "license": "AGPL-3.0",
   "type": "module",
+  "publishConfig": {
+    "access": "public"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/legeling/PromptHub.git",

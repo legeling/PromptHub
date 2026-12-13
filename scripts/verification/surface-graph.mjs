@@ -23,7 +23,7 @@ const ROOT_WIDE_FILES = new Set([
 const RULES = [
   ["packages/shared/", ALL_PRODUCT_SURFACES],
   ["packages/db/", ["database", "core", "cli", "desktop", "web-self-hosted"]],
-  ["packages/core/", ["core", "cli", "desktop", "web-self-hosted"]],
+  ["packages/core/", ["core", "cli", "desktop", "web-self-hosted", "web-cloudflare"]],
   ["apps/cli/", ["cli"]],
   ["apps/desktop/", ["desktop"]],
   ["apps/web/", ["web-self-hosted"]],

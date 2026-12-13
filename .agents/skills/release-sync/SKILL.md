@@ -1,12 +1,12 @@
 ---
 name: release-sync
-description: PromptHub release update skill. Use for `/update-readme`, version bumps, changelog updates, website sync, GUI screenshot/doc refresh, and multilingual release/documentation alignment.
+description: PromptHub release update skill. Use for `/update-readme`, version bumps, changelog updates, release dispatch verification, GUI screenshot/doc refresh, and multilingual release/documentation alignment.
 ---
 
 # PromptHub Release Sync
 
 Use this skill for version bumps, release preparation, changelog or README
-updates, website release sync, screenshots, and multilingual release material.
+updates, release metadata alignment, screenshots, and multilingual release material.
 
 ## Read First
 
@@ -54,20 +54,16 @@ Before editing, identify:
    - `docs/README.de.md`
    - `docs/README.es.md`
    - `docs/README.fr.md`
-4. Run `pnpm --dir website sync:release` and inspect:
-   - `website/src/generated/release.ts`
-   - `website/src/content/docs/changelog.md`
-   - `website/src/content/docs/introduction.md`
-   - `website/src/content/docs/en/introduction.md`
-5. Update non-generated website copy only when the release contract changed:
-   - `website/src/i18n/ui.ts`
-   - `website/src/pages/index.astro`
-   - `website/src/pages/en/index.astro`
-6. When desktop user-facing copy changed, synchronize all locale files under
+4. Verify published release metadata stays aligned with `release-channels.json`
+   and `CHANGELOG.md` via `scripts/release-metadata.test.mjs` and
+   `scripts/version-alignment.test.mjs`. The standalone marketing site rebuilds
+   automatically on stable releases via the `prompthub-release-published`
+   `repository_dispatch` event in `.github/workflows/release.yml`.
+5. When desktop user-facing copy changed, synchronize all locale files under
    `apps/desktop/src/renderer/i18n/locales/`.
-7. When visible GUI or feature emphasis changed, inspect and update matching
-   assets under `docs/imgs/` and `website/public/imgs/`.
-8. Synchronize durable contract changes into the owning living docs under
+6. When visible GUI or feature emphasis changed, inspect and update matching
+   assets under `docs/imgs/`.
+7. Synchronize durable contract changes into the owning living docs under
    `docs/subsystems/` (and `docs/adr/` when a cross-subsystem architecture
    decision changed).
 
@@ -82,15 +78,15 @@ Before editing, identify:
   screenshots.
 - Do not silently skip localized docs or locale files; record why a surface is
   unaffected.
-- When mentioning CLI availability, distinguish the CLI/npm distribution from
+- When mentioning CLI availability, distinguish the CLI/npm distribution (`prompthub-cli`) from
   desktop-bundled behavior.
-- Use the website sync command instead of hand-editing generated metadata.
+- Rely on `release-channels.json` and the stable release `repository_dispatch` trigger instead of maintaining a duplicate site copy in this repository.
 
 ## Verification
 
 Run the lowest relevant checks first, then:
 
-- `pnpm docs:check` and `node --test website/scripts/release-metadata.test.mjs scripts/version-alignment.test.mjs`
+- `pnpm docs:check` and `node --test scripts/release-metadata.test.mjs scripts/version-alignment.test.mjs`
 - `pnpm verify:release:quick` for local release-impacting changes
 - `pnpm verify:release` before tagging or publishing a release candidate
 - platform signing/notarization checks required by
@@ -104,7 +100,7 @@ Report:
 
 - target version and release type
 - affected distributions and manifests
-- website sync status
+- release metadata & dispatch alignment status
 - screenshot status
 - updated docs and locales
 - verification results

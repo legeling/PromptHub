@@ -1,9 +1,22 @@
 name: Cloudflare Worker
 
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - "apps/web-cloudflare/**"
+      - "packages/core/**"
+      - "packages/shared/**"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - ".github/actions/setup-workspace/action.yml"
+      - ".github/workflows/web-cloudflare.yml"
   pull_request:
     paths:
       - "apps/web-cloudflare/**"
+      - "packages/core/**"
       - "packages/shared/**"
       - "package.json"
       - "pnpm-lock.yaml"

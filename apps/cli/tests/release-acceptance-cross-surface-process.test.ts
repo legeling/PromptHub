@@ -122,7 +122,7 @@ describe("release acceptance: real CLI processes", () => {
       [
         ...(isScript ? [packageManager] : []),
         "--filter",
-        "@prompthub/cli",
+        "prompthub-cli",
         "run",
         "dev",
         "--data-dir",

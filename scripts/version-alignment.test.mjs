@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import {
   findLatestStableRelease,
   parseReleaseChannels,
-} from "../website/scripts/release-metadata.mjs";
+} from "./release-metadata.mjs";
 import { validateChangelogReleaseFormat } from "./changelog-format-guard.mjs";
 
 const SEMVER_PATTERN = /^\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$/;
@@ -15,8 +15,6 @@ const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const DEVELOPMENT_BADGE = "development-main";
 const RELEASE_CHANNELS_FILE = "release-channels.json";
 const CHANGELOG_FILE = "CHANGELOG.md";
-const WEBSITE_CHANGELOG_FILE = "website/src/content/docs/changelog.md";
-const GENERATED_RELEASE_FILE = "website/src/generated/release.ts";
 const CLI_TYPES_FILE = "packages/core/src/cli/types.ts";
 const MOBILE_APP_CONFIG_FILE = "apps/mobile/app.json";
 
@@ -185,7 +183,7 @@ test("separates development identity from published downloads in every README", 
   }
 });
 
-test("publishes main-only changes as unreleased and synchronizes website history", () => {
+test("publishes main-only changes as unreleased in CHANGELOG.md", () => {
   const changelog = readText(CHANGELOG_FILE);
   const channels = parseReleaseChannels(readText(RELEASE_CHANNELS_FILE));
   const stableRelease = findLatestStableRelease(changelog, channels);
@@ -196,14 +194,6 @@ test("publishes main-only changes as unreleased and synchronizes website history
   assert.ok(unreleased, "The changelog must separate unreleased main changes");
   assert.ok(unreleased[1].includes(stableRelease.version));
   assert.ok(unreleased[1].includes("###"));
-  assert.equal(readText(WEBSITE_CHANGELOG_FILE), changelog);
-
-  assert.ok(
-    readText(GENERATED_RELEASE_FILE).includes(
-      `export const RELEASE_VERSION = "${stableRelease.version}";`,
-    ),
-    "Website downloads must still use the explicit published stable record",
-  );
 });
 
 test("enforces release notes format contract for 0.6.4 and 0.6.5+ changelog sections", () => {

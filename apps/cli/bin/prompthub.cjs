@@ -27,7 +27,7 @@ function runSourceCli() {
     process.stderr.write(
       [
         "PromptHub CLI build output is missing.",
-        "Run `pnpm --filter @prompthub/cli build` before invoking `prompthub`.",
+        "Run `pnpm --filter prompthub-cli build` before invoking `prompthub`.",
       ].join("\n") + "\n",
     );
     process.exit(1);

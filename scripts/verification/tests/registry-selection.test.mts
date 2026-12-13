@@ -78,7 +78,7 @@ test("CLI package gate executes the extracted tarball proof after building", () 
   assert.deepEqual(gate.dependsOn, ["cli-build"]);
   assert.deepEqual(gate.command.args, [
     "--filter",
-    "@prompthub/cli",
+    "prompthub-cli",
     "verify:package",
   ]);
 });
@@ -154,11 +154,12 @@ test("every desktop profile selects real integration and test typechecking", () 
   }
 });
 
-test("Cloudflare dry-run disables nonessential Wrangler telemetry", () => {
+test("Cloudflare dry-run disables nonessential Wrangler telemetry and depends on web-build", () => {
   const build = VERIFICATION_CHECKS.find(
     (item) => item.id === "web-cloudflare-build",
   );
 
+  assert.deepEqual(build?.dependsOn, ["web-build"]);
   assert.deepEqual(build?.command.environment, {
     CI: "true",
     WRANGLER_SEND_METRICS: "false",

@@ -307,8 +307,8 @@ prompthub --help
 インストールせずソースから実行することも可能:
 
 ```bash
-pnpm --filter @prompthub/cli dev -- prompt list
-pnpm --filter @prompthub/cli dev -- skill scan
+pnpm --filter prompthub-cli dev -- prompt list
+pnpm --filter prompthub-cli dev -- skill scan
 ```
 
 リソースコマンド一覧（各コマンドに `--help` あり）:
@@ -645,7 +645,6 @@ PromptHub/
 │   ├── db/        # 共有データレイヤー（SQLite スキーマ、クエリ）
 │   └── shared/    # 共有型定義、IPC 定数、プロトコル定義
 ├── docs/          # ユーザーガイド、サブシステム設計、規約・ADR
-├── website/       # マーケティングサイト
 ├── release-channels.json
 ├── README.md
 ├── CONTRIBUTING.md

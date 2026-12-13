@@ -9,7 +9,7 @@ import { findLatestStableRelease } from "./release-metadata.mjs";
 const SCHEMA_VERSION = 1;
 const REPOSITORY_SLUG = "legeling/PromptHub";
 const CURRENT_DIR = path.dirname(fileURLToPath(import.meta.url));
-const REPO_ROOT = path.resolve(CURRENT_DIR, "../..");
+const REPO_ROOT = path.resolve(CURRENT_DIR, "..");
 
 /**
  * 构造测试用的 `release-channels.json` 序列化文本。

@@ -8,7 +8,7 @@
 
 - **唯一显式发布状态源**：根目录 `release-channels.json` 明确记录当前已公开的 `stable`（稳定版）与 `preview`（预览版）版本号、标签、发布日期与分发形态。**开发主干的 `package.json` 版本号不等于已发布版本**；未发布候选绝不得覆盖官网或 README 的「最新稳定版」下载入口。
 - **公开更新日志唯一真相**：根目录 `CHANGELOG.md` 的目标版本章节是公开更新内容的唯一来源，GitHub Release、应用内更新说明与官网同步复用该正文，禁止 `--generate-notes` 自动拼接提交历史或 PR 列表。
-- **草稿分发隔离**：仅创建版本 tag 或 GitHub Release Draft 不得触发自托管容器镜像发布、Homebrew 更新或 R2 稳定镜像切换；上述动作仅在 `release.published` 或维护者显式批准的手动流程后执行。
+- **草稿分发隔离**：仅创建版本 tag 或 GitHub Release Draft 不得触发自托管容器镜像发布、Homebrew 更新、npm 发包、R2 稳定镜像切换或独立官网重建事件；上述动作仅在 `release.published`（非草稿稳定版）或维护者显式批准的手动流程后执行。
 
 ---
 
@@ -18,7 +18,7 @@
 | --- | --- | --- |
 | 显式发布状态源 | `release-channels.json`、`CHANGELOG.md` | 声明已公开 `stable` / `preview` 渠道元数据与公开变更日志正文 |
 | 版本对齐门禁 | `scripts/version-alignment.test.mjs`、`packages/core/src/cli/types.ts`、`apps/mobile/app.json` | 校验根与各应用 `package.json`、`CLI_VERSION`、`CHANGELOG.md` 与 7 语言 README 版本一致性 |
-| 官网元数据同步 | `website/scripts/release-metadata.mjs`、`website/scripts/sync-release.mjs`、`website/src/generated/release.ts` | 解析显式稳定版与日期，生成 6 平台下载链接（默认 GitHub Releases；`PROMPTHUB_USE_CDN_MIRROR=1` 切换 R2 镜像） |
+| 发布元数据解析 | `scripts/release-metadata.mjs`、`scripts/release-metadata.test.mjs` | 解析 `release-channels.json` 与 `CHANGELOG.md` 中的显式已发布稳定版元数据（旧仓内站点已下线，由独立官网托管并通过稳定版发布事件同步重建） |
 | 风险感知验证框架 | `scripts/verify-release.mts`、`scripts/verification/checks.mts`、`scripts/verification/surface-graph.mjs`、`scripts/verification/ci-plan.mts`、`scripts/check-file-line-limits.mjs` | 按改动面选择检查集、`--profile quick` / `--profile changed` / 全量发布门禁与文件行数限制 |
 | 核心 CI 工作流 | `.github/workflows/quality.yml`、`.github/workflows/release.yml`、`.github/workflows/windows-installer-acceptance.yml`、`.github/workflows/web-self-hosted.yml`、`.github/workflows/web-cloudflare.yml`、`.github/workflows/signpath-test.yml`、`.github/workflows/threatcrush-scan.yml` | PR 质量门禁、跨平台构建与签名发布、Windows NSIS 真实安装验收、容器与 Worker 部署、SignPath 测试签名与安全扫描 |
 | Windows 签名验签 | `scripts/verify-signpath-test.ps1` | 校验 SignPath 返回文件名、字节变化、Authenticode 摘要与时间戳（仅在 GitHub-hosted Windows runner 执行） |
@@ -85,10 +85,12 @@
 - 仓库变量 `SIGNPATH_ORGANIZATION_ID`、`SIGNPATH_PROJECT_SLUG`、`SIGNPATH_ARTIFACT_CONFIGURATION_SLUG` 与 Actions Secret `SIGNPATH_API_TOKEN` 仅通过 GitHub 配置注入，严禁进入工作流文件、日志或文档；仓库必须安装受限于本仓的 SignPath GitHub App。
 - 该测试仅对 ZIP 根目录 `PromptHub*.exe` 外层安装器做测试签名，由 `scripts/verify-signpath-test.ps1` 在临时 runner 机器证书存储区校验并在 `finally` 清理（拒绝在非 GitHub-hosted runner 运行，不使用交互式 `CurrentUser\Root`）。测试产物在 Actions 保留 7 天且命名带显式测试标记，严禁进入 GitHub Releases、更新清单或镜像。验收通过必须完成 SignPath 服务签名请求、Windows 验签成功并取得可下载的测试产物，仅工作流语法检查不构成验收。
 
-### 4.4 Cloudflare R2 稳定直链镜像
+### 4.4 Cloudflare R2 镜像、npm CLI 发包与官网重建联动
 
-- `.github/workflows/release.yml` 仅在配置好 R2 Secrets 后于稳定版发布同步 6 平台安装包、`checksums.txt` 与 `latest/latest.json`。
-- 仅当全部 6 平台公开 R2 URL 返回 HTTP 200 且 SHA-256 与 GitHub Release 资产一致后，方可通过 `PROMPTHUB_USE_CDN_MIRROR=1` 将官网与 README 直链切换至 CDN。
+- `.github/workflows/release.yml` 的 `verify-group` 矩阵（`web` 组）将 `apps/web-cloudflare` 的 lint、typecheck、test 与依赖 `web-build` 的 Wrangler dry-run 构建纳入发版阻断门禁。
+- **Cloudflare R2 稳定直链镜像**：仅在配置好 R2 Secrets 后于非草稿稳定版发布时同步 6 平台安装包、`prompthub-cli-<ver>.tgz`、`checksums.txt` 与 `latest/latest.json`。
+- **npm 公开 CLI 发包**：`apps/cli` 以无作用域公开包名 `prompthub-cli` 发布；仅在非草稿稳定版且配置 `NPM_TOKEN` 时，对打包校验通过的 `prompthub-cli-<ver>.tgz` 执行幂等检查后运行 `npm publish --provenance --access public`（同版本已存在或未配 Secret 时安全跳过）。
+- **独立官网重建联动**：稳定版正式发布完成后，若配置了 `INTERNAL_WEBSITE_DISPATCH_TOKEN`，发送 `repository_dispatch` 事件 `prompthub-release-published`（`client_payload: { tag, version }`）触发官网自动重建；未配置 Secret 时打印提示并安全跳过，不阻塞发布。
 
 ---
 

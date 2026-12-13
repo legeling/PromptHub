@@ -326,8 +326,8 @@ prompthub --help
 也可以不安装直接跑：
 
 ```bash
-pnpm --filter @prompthub/cli run dev prompt list
-pnpm --filter @prompthub/cli run dev skill scan
+pnpm --filter prompthub-cli run dev prompt list
+pnpm --filter prompthub-cli run dev skill scan
 ```
 
 支持的资源命令一览（每个命令都有 `--help`）：
@@ -703,7 +703,6 @@ PromptHub/
 │   ├── db/        # 共享数据层（SQLite schema、查询）
 │   └── shared/    # 共享类型、IPC 常量、协议定义
 ├── docs/          # 用户文档、子系统活文档、规范与 ADR
-├── website/       # 官网相关资源
 ├── release-channels.json
 ├── README.md
 ├── CONTRIBUTING.md

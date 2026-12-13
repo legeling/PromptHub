@@ -70,6 +70,21 @@ const PEM_PRIVATE_KEY_HEADER = ["-----BEGIN ", "PRIVATE KEY-----"].join("");
 const FAKE_RENDERER_GH_TOKEN = ["ghp", "_LeakedInRendererStorage"].join("");
 const LOCAL_USERS_ROOT_LABEL = ["/Users", "/"].join("");
 const OPENBOT_TOOL_LABEL = ["Open", "Bot"].join("");
+const ALLOWED_WEBSITE_DISPATCH_TARGET = [
+  "legeling",
+  ["prompthub", "internal"].join("-"),
+].join("/");
+
+const ALLOWED_INTERNAL_REPO_LINE_PATTERNS = new Map([
+  [
+    ".github/workflows/release.yml",
+    [
+      new RegExp(
+        `^\\s*DISPATCH_REPO="\\$\\{INTERNAL_WEBSITE_DISPATCH_REPO:-${ALLOWED_WEBSITE_DISPATCH_TARGET}\\}"\\s*$`,
+      ),
+    ],
+  ],
+]);
 
 const ALLOWED_NON_SECRET_LINE_PATTERNS = new Map([
   [
@@ -595,6 +610,11 @@ function validatePrivacyInFile(relativePath, content) {
       relativePath,
       line,
     );
+    const isAllowedInternalRepoLine = matchesLineAllowlist(
+      ALLOWED_INTERNAL_REPO_LINE_PATTERNS,
+      relativePath,
+      line,
+    );
 
     if (!isFrozenHistoricalFixture) {
       for (const match of line.matchAll(USERS_PATH_PATTERN)) {
@@ -613,7 +633,7 @@ function validatePrivacyInFile(relativePath, content) {
       );
     }
 
-    if (INTERNAL_REPO_PATTERN.test(line)) {
+    if (!isAllowedInternalRepoLine && INTERNAL_REPO_PATTERN.test(line)) {
       errors.push(
         `${relativePath}:${lineNumber}: private repository reference is forbidden`,
       );
