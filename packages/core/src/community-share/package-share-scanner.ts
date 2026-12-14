@@ -60,6 +60,75 @@ export function isTextBufferForSecurityScan(bytes: Uint8Array): boolean {
   return true;
 }
 
+function decodeUrlPathSegmentSafe(segment: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+}
+
+function normalizeOptionalSubpath(raw: string | undefined): string | undefined {
+  if (typeof raw !== "string") {
+    return undefined;
+  }
+  const cleaned = raw
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/^(?:\.\/)+/, "")
+    .replace(/^\/+|\/+$/g, "");
+  if (cleaned.length === 0 || cleaned === ".") {
+    return undefined;
+  }
+  return cleaned;
+}
+
+function extractSubpathAfterKnownBranch(
+  refAndPathSegments: readonly string[],
+  branch: string,
+): string | undefined {
+  const normalizedBranch = branch.replace(/^\/+|\/+$/g, "");
+  if (normalizedBranch.length === 0 || refAndPathSegments.length === 0) {
+    return undefined;
+  }
+
+  const firstDecoded = decodeUrlPathSegmentSafe(refAndPathSegments[0]);
+  if (firstDecoded === normalizedBranch) {
+    return normalizeOptionalSubpath(
+      refAndPathSegments.slice(1).map(decodeUrlPathSegmentSafe).join("/"),
+    );
+  }
+
+  const branchParts = normalizedBranch
+    .split("/")
+    .filter((part) => part.length > 0);
+  if (
+    branchParts.length === 0 ||
+    refAndPathSegments.length < branchParts.length
+  ) {
+    return undefined;
+  }
+  for (let index = 0; index < branchParts.length; index += 1) {
+    const rawSegment = refAndPathSegments[index];
+    const decodedSegment = decodeUrlPathSegmentSafe(rawSegment);
+    if (
+      rawSegment !== branchParts[index] &&
+      decodedSegment !== branchParts[index]
+    ) {
+      return undefined;
+    }
+  }
+  if (refAndPathSegments.length === branchParts.length) {
+    return undefined;
+  }
+  return normalizeOptionalSubpath(
+    refAndPathSegments
+      .slice(branchParts.length)
+      .map(decodeUrlPathSegmentSafe)
+      .join("/"),
+  );
+}
+
 /**
  * 从 GitHub HTTPS 或 SSH 地址解析仓库所有者、仓库名与可选分支/子路径。
  *
@@ -82,18 +151,7 @@ export function parseGitHubRepoForShare(
     typeof branchOverride === "string" && branchOverride.trim().length > 0
       ? branchOverride.trim()
       : undefined;
-  const rawSubpathOverride =
-    typeof subpathOverride === "string"
-      ? subpathOverride
-          .trim()
-          .replace(/\\/g, "/")
-          .replace(/^(?:\.\/)+/, "")
-          .replace(/^\/+|\/+$/g, "")
-      : "";
-  const normalizedSubpathOverride =
-    rawSubpathOverride.length > 0 && rawSubpathOverride !== "."
-      ? rawSubpathOverride
-      : undefined;
+  const normalizedSubpathOverride = normalizeOptionalSubpath(subpathOverride);
 
   const sshMatch = /^git@github\.com:([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?$/i.exec(
     trimmed,
@@ -141,11 +199,16 @@ export function parseGitHubRepoForShare(
   let branch = normalizedBranchOverride;
   let subpath = normalizedSubpathOverride;
   if (segments.length >= 4 && (segments[2] === "tree" || segments[2] === "blob")) {
+    const refAndPathSegments = segments.slice(3);
     if (branch === undefined) {
-      branch = segments[3];
-    }
-    if (subpath === undefined && segments.length > 4) {
-      subpath = segments.slice(4).join("/");
+      branch = decodeUrlPathSegmentSafe(refAndPathSegments[0]);
+      if (subpath === undefined && refAndPathSegments.length > 1) {
+        subpath = normalizeOptionalSubpath(
+          refAndPathSegments.slice(1).map(decodeUrlPathSegmentSafe).join("/"),
+        );
+      }
+    } else if (subpath === undefined) {
+      subpath = extractSubpathAfterKnownBranch(refAndPathSegments, branch);
     }
   }
 

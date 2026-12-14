@@ -302,6 +302,50 @@ describe("community-share core services", () => {
       branch: "release",
       subpath: "skills/weekly-format",
     });
+    expect(
+      parseGitHubRepoForShare(
+        "https://github.com/acme/repo/tree/release/stable",
+        "release/stable",
+        ".",
+      ),
+    ).toMatchObject({
+      repoUrl: "https://github.com/acme/repo",
+      branch: "release/stable",
+      subpath: undefined,
+    });
+    expect(
+      parseGitHubRepoForShare(
+        "https://github.com/acme/repo/tree/release/stable/skills/weekly-format",
+        "release/stable",
+        ".",
+      ),
+    ).toMatchObject({
+      repoUrl: "https://github.com/acme/repo",
+      branch: "release/stable",
+      subpath: "skills/weekly-format",
+    });
+    expect(
+      parseGitHubRepoForShare(
+        "https://github.com/acme/repo/blob/release%2Fstable/skills/my%20skill",
+        "release/stable",
+        undefined,
+      ),
+    ).toMatchObject({
+      repoUrl: "https://github.com/acme/repo",
+      branch: "release/stable",
+      subpath: "skills/my skill",
+    });
+    expect(
+      parseGitHubRepoForShare(
+        "https://github.com/acme/repo/tree/release%2Fstable/skills/fallback",
+        undefined,
+        ".",
+      ),
+    ).toMatchObject({
+      repoUrl: "https://github.com/acme/repo",
+      branch: "release/stable",
+      subpath: "skills/fallback",
+    });
   });
 
   it("discovers GitHub Topic repositories as unreviewed, caches with TTL, and reports rate limits honestly", async () => {

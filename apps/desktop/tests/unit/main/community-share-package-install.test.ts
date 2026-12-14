@@ -641,4 +641,212 @@ describe("community-share Skill & Plugin dual-mode publish & safe install", () =
     });
     expect(rootDetail.payload.github?.packagePath).toBeUndefined();
   });
+
+  it("handles slash-containing branches across root (without/with colliding subdir), real subdir, and URL fallback for both initial install and update", async () => {
+    // Simulated remote repository tree keyed by `${repoUrl}|${branch}|${directory}`
+    const remoteRepoContent = new Map<string, string>();
+    const setRemoteSkill = (
+      repoUrl: string,
+      branch: string,
+      directory: string | undefined,
+      content: string,
+    ) => {
+      remoteRepoContent.set(`${repoUrl}|${branch}|${directory ?? "."}`, content);
+    };
+
+    const { service, skillDB } = createService({
+      materializeGitSkill: async (input) => {
+        const key = `${input.repoUrl}|${input.branch ?? ""}|${input.directory ?? "."}`;
+        const content = remoteRepoContent.get(key);
+        if (content === undefined) {
+          throw new Error(`SKILL.md not found in directory: ${input.directory ?? "."}`);
+        }
+        const repoPath = path.join(input.stagingRoot, "git-skill");
+        fs.mkdirSync(repoPath, { recursive: true });
+        fs.writeFileSync(path.join(repoPath, "SKILL.md"), content, "utf8");
+        return {
+          repoPath,
+          resolvedDirectory: input.directory ?? ".",
+        };
+      },
+    });
+
+    interface SlashBranchCase {
+      label: string;
+      repoUrl: string;
+      sourceUrl: string;
+      sourceBranch?: string;
+      sourceDirectory?: string;
+      expectedRef: string;
+      expectedPath: string | undefined;
+      collidingSubdirContent?: string;
+      v1Content: string;
+      v2Content: string;
+    }
+
+    const cases: SlashBranchCase[] = [
+      {
+        label: "root-no-colliding-subdir",
+        repoUrl: "https://github.com/acme/slash-root-clean",
+        sourceUrl:
+          "https://github.com/acme/slash-root-clean/tree/release/stable",
+        sourceBranch: "release/stable",
+        sourceDirectory: ".",
+        expectedRef: "release/stable",
+        expectedPath: undefined,
+        v1Content:
+          "---\nname: root-clean\n---\n# Root Clean\nTop Clean Edition A1.\n",
+        v2Content:
+          "---\nname: root-clean\n---\n# Root Clean\nTop Clean Edition A2.\n",
+      },
+      {
+        label: "root-with-colliding-stable-subdir",
+        repoUrl: "https://github.com/acme/slash-root-colliding",
+        sourceUrl:
+          "https://github.com/acme/slash-root-colliding/tree/release/stable",
+        sourceBranch: "release/stable",
+        sourceDirectory: ".",
+        expectedRef: "release/stable",
+        expectedPath: undefined,
+        collidingSubdirContent:
+          "---\nname: calendar\n---\n# Calendar\nNested Edition C (must not be installed).\n",
+        v1Content:
+          "---\nname: root-check\n---\n# Root Check\nTop Edition A1.\n",
+        v2Content:
+          "---\nname: root-check\n---\n# Root Check\nTop Edition A2.\n",
+      },
+      {
+        label: "slash-branch-real-subdir",
+        repoUrl: "https://github.com/acme/slash-subdir",
+        sourceUrl:
+          "https://github.com/acme/slash-subdir/tree/release/stable/skills/weekly-format",
+        sourceBranch: "release/stable",
+        sourceDirectory: ".",
+        expectedRef: "release/stable",
+        expectedPath: "skills/weekly-format",
+        v1Content:
+          "---\nname: slash-weekly\n---\n# Slash Weekly\nSubdir Edition S1.\n",
+        v2Content:
+          "---\nname: slash-weekly\n---\n# Slash Weekly\nSubdir Edition S2.\n",
+      },
+      {
+        label: "url-fallback-without-branch-override",
+        repoUrl: "https://github.com/acme/slash-url-fallback",
+        sourceUrl:
+          "https://github.com/acme/slash-url-fallback/tree/release%2Fstable/skills/fallback-tool",
+        sourceBranch: undefined,
+        sourceDirectory: ".",
+        expectedRef: "release/stable",
+        expectedPath: "skills/fallback-tool",
+        v1Content:
+          "---\nname: fallback-tool\n---\n# Fallback Tool\nFallback Edition F1.\n",
+        v2Content:
+          "---\nname: fallback-tool\n---\n# Fallback Tool\nFallback Edition F2.\n",
+      },
+    ];
+
+    for (const item of cases) {
+      setRemoteSkill(item.repoUrl, item.expectedRef, item.expectedPath, item.v1Content);
+      if (item.collidingSubdirContent !== undefined) {
+        setRemoteSkill(
+          item.repoUrl,
+          item.expectedRef,
+          "stable",
+          item.collidingSubdirContent,
+        );
+      }
+
+      const authorDir = path.join(tempRoot, `author-${item.label}`);
+      fs.mkdirSync(authorDir, { recursive: true });
+      fs.writeFileSync(path.join(authorDir, "SKILL.md"), item.v1Content, "utf8");
+      const authorSkill = skillDB.create({
+        name: item.label,
+        description: `Skill for ${item.label}`,
+        content: item.v1Content,
+        protocol_type: "skill",
+        is_favorite: false,
+        source_url: item.sourceUrl,
+        source_branch: item.sourceBranch,
+        source_directory: item.sourceDirectory,
+        local_repo_path: authorDir,
+      });
+
+      const inspected = await service.inspectPackageForShare({
+        kind: "skill",
+        assetId: authorSkill.id,
+      });
+      expect(inspected.github).toMatchObject({
+        repoUrl: item.repoUrl,
+        branch: item.expectedRef,
+      });
+      expect(inspected.github?.subpath).toBe(item.expectedPath);
+
+      const published = await service.publishPackageShare({
+        kind: "skill",
+        assetId: authorSkill.id,
+        sourceMode: "github",
+        title: `Title ${item.label}`,
+        description: `Description for ${item.label}`,
+        author: "alice",
+        license: "MIT",
+        visibility: "public",
+      });
+      const detailV1 = await service.fetchPackageShareDetail(
+        "skill",
+        published.record.shareId,
+      );
+      expect(detailV1.payload.github?.repoUrl).toBe(item.repoUrl);
+      expect(detailV1.payload.github?.ref).toBe(item.expectedRef);
+      expect(detailV1.payload.github?.packagePath).toBe(item.expectedPath);
+      expect(detailV1.payload.readmeExcerpt).toBe(item.v1Content.trim());
+
+      const installedV1 = await service.installCommunityPackage({
+        kind: "skill",
+        shareId: published.record.shareId,
+        confirmedRisk: true,
+      });
+      const receiverV1 = skillDB.getById(installedV1.assetId)!;
+      const diskV1 = fs.readFileSync(
+        path.join(receiverV1.local_repo_path!, "SKILL.md"),
+        "utf8",
+      );
+      expect(receiverV1.source_branch).toBe(item.expectedRef);
+      expect(receiverV1.source_directory).toBe(item.expectedPath);
+      expect(receiverV1.content).toBe(item.v1Content);
+      expect(diskV1).toBe(item.v1Content);
+
+      // Update author package & remote repo to v2, then update receiver in place
+      skillDB.update(authorSkill.id, { content: item.v2Content });
+      setRemoteSkill(item.repoUrl, item.expectedRef, item.expectedPath, item.v2Content);
+      await service.updatePackageShare({
+        shareId: published.record.shareId,
+        title: `Title ${item.label} v2`,
+        description: `Updated description for ${item.label}`,
+      });
+      const detailV2 = await service.fetchPackageShareDetail(
+        "skill",
+        published.record.shareId,
+      );
+      expect(detailV2.payload.github?.ref).toBe(item.expectedRef);
+      expect(detailV2.payload.github?.packagePath).toBe(item.expectedPath);
+      expect(detailV2.payload.readmeExcerpt).toBe(item.v2Content.trim());
+
+      await service.installCommunityPackage({
+        kind: "skill",
+        shareId: published.record.shareId,
+        confirmedRisk: true,
+        mode: "update",
+        targetAssetId: receiverV1.id,
+      });
+      const receiverV2 = skillDB.getById(receiverV1.id)!;
+      const diskV2 = fs.readFileSync(
+        path.join(receiverV2.local_repo_path!, "SKILL.md"),
+        "utf8",
+      );
+      expect(receiverV2.source_branch).toBe(item.expectedRef);
+      expect(receiverV2.source_directory).toBe(item.expectedPath);
+      expect(receiverV2.content).toBe(item.v2Content);
+      expect(diskV2).toBe(item.v2Content);
+    }
+  });
 });
