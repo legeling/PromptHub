@@ -959,4 +959,170 @@ describe("Cloudflare market-edge community shares API", () => {
       sqlite.close();
     }
   });
+
+  it("supports rule publish, lightweight list summary without content leak, detail, update, like, report, and delete", async () => {
+    const sqlite = new DatabaseAdapter(":memory:");
+    const r2 = createWritableMemoryR2();
+    const worker = createMarketEdgeWorker({
+      nowMs: () => Date.parse("2026-12-14T12:00:00.000Z"),
+    });
+    const env: MarketEdgeEnv = {
+      MARKET_BUCKET: r2,
+      SHARES_DB: createSqliteD1(sqlite),
+      SHARE_ADMIN_TOKEN: "admin-moderator-secret-token-value",
+    };
+    try {
+      const ruleBody = "# TypeScript Engineering Rules\nAlways write strict types and unit tests.";
+      const createRes = await worker.fetch(
+        new Request(`${BASE_URL}/v1/community/shares/rule`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "CF-Connecting-IP": "198.51.100.61" },
+          body: JSON.stringify({
+            title: "TypeScript Strict Rules",
+            description: "Clean TypeScript coding conventions",
+            author: "alice",
+            license: "CC-BY-4.0",
+            visibility: "public",
+            tags: ["typescript", "clean-code"],
+            payload: {
+              kind: "rule",
+              content: ruleBody,
+              targetFormat: "Claude Code",
+              fileName: "CLAUDE.md",
+              tags: ["typescript", "clean-code"],
+            },
+          }),
+        }),
+        env,
+      );
+      expect(createRes.status).toBe(201);
+      const created = (await createRes.json()) as {
+        shareId: string;
+        token: string;
+        version: number;
+      };
+      expect(created.version).toBe(1);
+
+      // List returns lightweight metadata without leaking full content
+      const listRes = await worker.fetch(
+        new Request(`${BASE_URL}/v1/community/shares/rule?sort=new&q=Strict`),
+        env,
+      );
+      expect(listRes.status).toBe(200);
+      const listed = (await listRes.json()) as {
+        items: Array<Record<string, unknown>>;
+        total: number;
+      };
+      expect(listed.total).toBe(1);
+      expect(listed.items[0]).toMatchObject({
+        shareId: created.shareId,
+        kind: "rule",
+        title: "TypeScript Strict Rules",
+        trust: "unreviewed",
+        ruleTargetFormat: "Claude Code",
+        ruleFileName: "CLAUDE.md",
+        ruleContentLength: ruleBody.length,
+      });
+      expect("content" in listed.items[0]).toBe(false);
+      expect("payload" in listed.items[0]).toBe(false);
+
+      // Detail returns full rule payload
+      const detailRes = await worker.fetch(
+        new Request(`${BASE_URL}/v1/community/shares/rule/${created.shareId}`),
+        env,
+      );
+      expect(detailRes.status).toBe(200);
+      const detail = (await detailRes.json()) as {
+        version: number;
+        payload: { kind: string; content: string; targetFormat?: string; fileName?: string };
+      };
+      expect(detail.payload).toMatchObject({
+        kind: "rule",
+        content: ruleBody,
+        targetFormat: "Claude Code",
+        fileName: "CLAUDE.md",
+      });
+
+      // Update bumps version & content
+      const updatedBody = `${ruleBody}\nPrefer immutable data structures.`;
+      const updateRes = await worker.fetch(
+        new Request(`${BASE_URL}/v1/community/shares/rule/${created.shareId}`, {
+          method: "PUT",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${created.token}`,
+          },
+          body: JSON.stringify({
+            title: "TypeScript Strict Rules v2",
+            description: "Updated coding conventions",
+            author: "alice",
+            license: "CC-BY-4.0",
+            visibility: "public",
+            tags: ["typescript"],
+            payload: {
+              kind: "rule",
+              content: updatedBody,
+              targetFormat: "Claude Code",
+              fileName: "CLAUDE.md",
+              tags: ["typescript"],
+            },
+          }),
+        }),
+        env,
+      );
+      expect(updateRes.status).toBe(200);
+
+      // Like & report
+      const likeRes = await worker.fetch(
+        new Request(`${BASE_URL}/v1/community/shares/like`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            kind: "rule",
+            shareId: created.shareId,
+            deviceHash: "d".repeat(64),
+          }),
+        }),
+        env,
+      );
+      expect(likeRes.status).toBe(200);
+      expect(await likeRes.json()).toMatchObject({ liked: true, likes: 1 });
+
+      const reportRes = await worker.fetch(
+        new Request(`${BASE_URL}/v1/community/shares/report`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            kind: "rule",
+            shareId: created.shareId,
+            deviceHash: "e".repeat(64),
+            reason: "Spam check",
+          }),
+        }),
+        env,
+      );
+      expect(reportRes.status).toBe(200);
+      expect(await reportRes.json()).toMatchObject({ reported: true, reports: 1 });
+
+      // Delete removes from catalog
+      const delRes = await worker.fetch(
+        new Request(`${BASE_URL}/v1/community/shares/rule/${created.shareId}`, {
+          method: "DELETE",
+          headers: { Authorization: `Bearer ${created.token}` },
+        }),
+        env,
+      );
+      expect(delRes.status).toBe(200);
+
+      const listAfter = await worker.fetch(
+        new Request(`${BASE_URL}/v1/community/shares/rule`),
+        env,
+      );
+      const afterData = (await listAfter.json()) as { items: unknown[]; total: number };
+      expect(afterData.total).toBe(0);
+      expect(afterData.items).toHaveLength(0);
+    } finally {
+      sqlite.close();
+    }
+  });
 });

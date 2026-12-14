@@ -552,7 +552,7 @@ function ProjectRulesWorkspace({ agent }: { agent: ManagedAgentSummary }) {
         (targetRule.exists ||
           syncVerificationPendingRuleIds.includes(targetRule.id) ||
           errorCode === RULE_ROLLBACK_INCOMPLETE_ERROR_CODE) ? (
-        <RulesManager />
+        <RulesManager embedded />
       ) : targetRule?.exists ? (
         <AgentRuleLoading />
       ) : (
@@ -614,7 +614,7 @@ function GlobalAgentRulesWorkspace({ agent }: { agent: ManagedAgentSummary }) {
       />
     );
   }
-  if (state.isTargetReady) return <RulesManager />;
+  if (state.isTargetReady) return <RulesManager embedded />;
   return (
     <AgentRuleStatus
       error={state.error}

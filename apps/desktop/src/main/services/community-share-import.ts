@@ -31,12 +31,60 @@ export interface ImportCommunityShareDeps {
   mcpLibrary: CoreMcpLibraryService;
   readRule?: (
     ruleId: RuleFileId,
-  ) => Promise<{ name: string; content: string; exists?: boolean }>;
-  saveRule: (ruleId: RuleFileId, content: string) => Promise<unknown>;
+  ) => Promise<{
+    name: string;
+    content: string;
+    exists?: boolean;
+    syncStatus?: string;
+    targetContent?: string;
+  }>;
+  listRules?: () => Promise<Array<{ id: RuleFileId; exists?: boolean }>>;
+  saveRule: (
+    ruleId: RuleFileId,
+    content: string,
+    options?: { rejectOutOfSync?: boolean },
+  ) => Promise<unknown>;
   createDistinctRule?: (preferredBaseName: string) => Promise<RuleFileId>;
   resolveImagesDir: () => string;
   resolveEdgeBaseUrl: () => string;
   fetchFn: typeof fetch;
+}
+
+async function readExistingRuleState(
+  readRule: NonNullable<ImportCommunityShareDeps["readRule"]>,
+  ruleId: RuleFileId,
+): Promise<{
+  name: string;
+  content: string;
+  exists?: boolean;
+  syncStatus?: string;
+  targetContent?: string;
+} | null> {
+  try {
+    return await readRule(ruleId);
+  } catch (error) {
+    let code = "";
+    if (error instanceof Error && "code" in error) {
+      code = String((error as NodeJS.ErrnoException).code);
+    }
+    if (code === "ENOENT") {
+      return null;
+    }
+    throw error;
+  }
+}
+
+function isRuleStatePopulated(state: {
+  content: string;
+  exists?: boolean;
+  targetContent?: string;
+}): boolean {
+  return (
+    state.exists === true ||
+    state.content.trim().length > 0 ||
+    (typeof state.targetContent === "string" &&
+      state.targetContent.trim().length > 0)
+  );
 }
 
 /**
@@ -81,27 +129,14 @@ async function resolveSafeRuleImportTarget(
       );
     }
     if (deps.readRule !== undefined) {
-      let existingContent: { name: string; content: string; exists?: boolean } | null = null;
-      try {
-        existingContent = await deps.readRule(explicitTarget);
-      } catch (error) {
-        let code = "";
-        if (error instanceof Error && "code" in error) {
-          code = String((error as NodeJS.ErrnoException).code);
-        }
-        if (code !== "ENOENT") {
-          throw error;
-        }
-      }
-      if (existingContent !== null) {
-        const alreadyPopulated =
-          existingContent.exists === true ||
-          existingContent.content.trim().length > 0;
-        if (alreadyPopulated) {
-          throw new Error(
-            `Refusing to overwrite existing rule '${explicitTarget}' in save-as-new mode; choose an empty target or omit ruleTargetId to create a new copy`,
-          );
-        }
+      const existingContent = await readExistingRuleState(
+        deps.readRule,
+        explicitTarget,
+      );
+      if (existingContent !== null && isRuleStatePopulated(existingContent)) {
+        throw new Error(
+          `Refusing to overwrite existing rule '${explicitTarget}' in save-as-new mode; choose an empty target or omit ruleTargetId to create a new copy`,
+        );
       }
     }
     return explicitTarget;
@@ -112,12 +147,49 @@ async function resolveSafeRuleImportTarget(
     if (!updateTarget || !isRuleFileId(updateTarget)) {
       throw new Error("Valid ruleTargetId is required when updating a rule");
     }
+    if (existingAssetId !== undefined && updateTarget !== existingAssetId) {
+      throw new Error(
+        `Refusing to update rule '${updateTarget}': target does not match previously imported rule '${existingAssetId}'`,
+      );
+    }
+    if (deps.readRule !== undefined) {
+      const existingContent = await readExistingRuleState(
+        deps.readRule,
+        updateTarget,
+      );
+      if (existingContent?.syncStatus === "out-of-sync") {
+        throw new Error(
+          `Refusing to overwrite rule '${updateTarget}': external file has unsynced local changes; resolve the conflict in Rules first or save as a new copy`,
+        );
+      }
+    }
     return updateTarget;
   }
 
   if (explicitTarget !== undefined) {
     if (!isRuleFileId(explicitTarget)) {
       throw new Error(`Invalid ruleTargetId: ${explicitTarget}`);
+    }
+    if (deps.readRule !== undefined) {
+      const existingContent = await readExistingRuleState(
+        deps.readRule,
+        explicitTarget,
+      );
+      if (existingContent !== null) {
+        if (existingContent.syncStatus === "out-of-sync") {
+          throw new Error(
+            `Refusing to overwrite rule '${explicitTarget}': external file has unsynced local changes; resolve the conflict in Rules first or create a new rule file`,
+          );
+        }
+        if (
+          isRuleStatePopulated(existingContent) &&
+          request.confirmRuleOverwrite !== true
+        ) {
+          throw new Error(
+            `Refusing to overwrite existing rule '${explicitTarget}' without explicit confirmation; confirm overwrite or omit ruleTargetId to create a new rule file`,
+          );
+        }
+      }
     }
     return explicitTarget;
   }
@@ -306,6 +378,42 @@ export function reconcilePreviewExistingImport(
 }
 
 /**
+ * 异步核对 `kind === "rule"` 的既有导入绑定：若原导入规则已从本地 Rules 工作区移除，则清空过期记录，避免误导更新。
+ *
+ * @param preview - 已同步核对的远端预览快照
+ * @param listRules - 可选本地规则列表查询
+ * @returns 核对后的预览快照
+ * @throws {Error} 本函数不主动抛出异常
+ */
+export async function reconcileRulePreviewExistingImport(
+  preview: CommunityShareRemotePreview,
+  listRules?: () => Promise<Array<{ id: RuleFileId; exists?: boolean }>>,
+): Promise<CommunityShareRemotePreview> {
+  if (
+    preview.kind !== "rule" ||
+    preview.existingImport === undefined ||
+    listRules === undefined
+  ) {
+    return preview;
+  }
+  try {
+    const localRules = await listRules();
+    const matched = localRules.find(
+      (entry) => entry.id === preview.existingImport?.assetId,
+    );
+    if (matched !== undefined) {
+      return preview;
+    }
+    return {
+      ...preview,
+      existingImport: undefined,
+    };
+  } catch {
+    return preview;
+  }
+}
+
+/**
  * 在主进程写入 MCP 更新前执行强制身份与来源校验：
  * 1. 必须存在指向该社区分享的原导入记录；
  * 2. 若调用方显式指定了 `targetAssetId`，必须与原导入记录 ID 完全一致；
@@ -374,7 +482,10 @@ export async function executeImportCommunityShare(
     request.kind,
     request.shareId,
   );
-  const preview = reconcilePreviewExistingImport(rawPreview, deps);
+  const preview = await reconcileRulePreviewExistingImport(
+    reconcilePreviewExistingImport(rawPreview, deps),
+    deps.listRules,
+  );
   if (preview.blocked) {
     throw new Error("Remote share failed local security checks");
   }
@@ -454,7 +565,9 @@ export async function executeImportCommunityShare(
       preview.title,
       preview.existingImport?.assetId,
     );
-    await deps.saveRule(targetRuleId, preview.payload.content);
+    await deps.saveRule(targetRuleId, preview.payload.content, {
+      rejectOutOfSync: true,
+    });
     importedAssetId = targetRuleId;
   } else {
     const envValues: Record<string, string> = {};

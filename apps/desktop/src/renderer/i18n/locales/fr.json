@@ -1776,7 +1776,37 @@
     "projectScanErrorFileMissing": "Au moins un fichier de règles sélectionné n’existe plus. Réanalysez le projet puis réessayez.",
     "projectScanErrorPickerFailed": "Impossible d’ouvrir le sélecteur de dossier. Réessayez ou saisissez le chemin manuellement.",
     "projectScanErrorScanFailed": "Échec de l’analyse des règles du projet. Vérifiez les permissions et réessayez.",
-    "projectScanErrorImportFailed": "Échec de l’importation des règles du projet. Veuillez réessayer."
+    "projectScanErrorImportFailed": "Échec de l’importation des règles du projet. Veuillez réessayer.",
+    "store": {
+      "title": "Boutique communautaire Rules",
+      "entryShort": "Boutique communautaire",
+      "sidebarSubtitle": "Parcourir et importer des règles communautaires",
+      "backToEditor": "Retour aux règles",
+      "searchPlaceholder": "Rechercher des règles communautaires...",
+      "sortLabel": "Trier par",
+      "sortNewest": "Plus récentes",
+      "sortLikes": "Plus aimées",
+      "sortUses": "Plus utilisées",
+      "loading": "Chargement des règles communautaires...",
+      "offlineNotice": "La boutique communautaire Rules est indisponible pour le moment. Vos règles locales ne sont pas affectées.",
+      "curatedEmptyTitle": "Aucune règle sélectionnée pour le moment",
+      "curatedEmptyHint": "Passez à Tout pour explorer les règles publiées par la communauté, ou publiez la vôtre.",
+      "noMatchesTitle": "Aucune règle communautaire correspondante",
+      "emptyTitle": "Aucune règle communautaire publiée pour le moment",
+      "emptyHint": "Partagez vos meilleures règles CLAUDE.md ou AGENTS.md avec la communauté.",
+      "emptyRuleDisabled": "Ce fichier de règle n’a pas encore de contenu enregistré.",
+      "loadMore": "Charger plus",
+      "authorLabel": "Par {{author}}",
+      "contentPreviewLabel": "Aperçu du contenu de la règle (Markdown)",
+      "detailLoadFailed": "Impossible de charger les détails de la règle. Veuillez réessayer.",
+      "importAction": "Importer la règle",
+      "importSuccess": "Règle importée et ouverte dans l’éditeur.",
+      "targetOutOfSyncBlocked": "Ce fichier de règle comporte des modifications externes non synchronisées. Résolvez d’abord le conflit ou créez un nouveau fichier de règle.",
+      "targetExistsWarning": "« {{name}} » contient déjà des données. Une confirmation vous sera demandée avant tout écrasement, ou conservez « Créer un nouveau fichier de règle ».",
+      "overwriteConfirmTitle": "Écraser le fichier de règle existant ?",
+      "overwriteConfirmMessage": "« {{name}} » contient déjà un contenu local. L’importation remplacera la règle actuelle (PromptHub conserve un instantané dans l’historique). Choisissez « Créer un nouveau fichier de règle » pour garder les deux.",
+      "overwriteConfirmAction": "Écraser et importer"
+    }
   },
   "settings": {
     "videoModel": "Modèle vidéo",
@@ -5647,7 +5677,9 @@
     "riskNoticeTitle": "Avertissement de sécurité",
     "executableRiskNoticeBody": "Les contenus partagés par la communauté ne sont pas vérifiés manuellement, et les Skills, Plugins ou serveurs MCP peuvent contenir des scripts ou modifier la configuration. Vérifiez le contenu et les scripts avant l’installation, restez prudent en cas de doute ou de signalement, et évaluez les risques vous-même.",
     "promptRiskNoticeTitle": "Note communautaire",
-    "promptRiskNoticeBody": "Les prompts partagés par la communauté ne sont pas vérifiés manuellement. Relisez-les avant utilisation, restez prudent en cas de doute ou de signalement, et utilisez-les sous votre propre responsabilité."
+    "promptRiskNoticeBody": "Les prompts partagés par la communauté ne sont pas vérifiés manuellement. Relisez-les avant utilisation, restez prudent en cas de doute ou de signalement, et utilisez-les sous votre propre responsabilité.",
+    "ruleRiskNoticeTitle": "Avertissement sur les règles communautaires",
+    "ruleRiskNoticeBody": "Les règles partagées par la communauté ne sont pas vérifiées manuellement et influencent directement les assistants IA. Vérifiez le contenu Markdown avant d’importer et n’écrasez pas vos règles locales sans contrôle."
   },
   "promptStore": {
     "title": "Boutique communautaire PromptHub",
@@ -5733,7 +5765,8 @@
       "sharePrompt": "Partager mon prompt",
       "shareMcp": "Partager mon MCP",
       "shareSkill": "Partager mon skill",
-      "sharePlugin": "Partager mon plugin"
+      "sharePlugin": "Partager mon plugin",
+      "shareRule": "Publier ma règle"
     },
     "picker": {
       "searchPlaceholder": "Rechercher vos éléments locaux...",
@@ -5746,7 +5779,10 @@
       "skillEmpty": "Aucun skill local pour le moment.",
       "skillDanglingDisabled": "Les fichiers source sont introuvables ; partage impossible.",
       "pluginTitle": "Choisir un plugin à partager",
-      "pluginEmpty": "Aucun plugin local pour le moment."
+      "pluginEmpty": "Aucun plugin local pour le moment.",
+      "ruleTitle": "Choisir une règle à publier",
+      "ruleSubtitle": "Les secrets et chemins locaux privés sont vérifiés avant publication.",
+      "ruleEmpty": "Aucun fichier de règle local trouvé pour le moment."
     },
     "scan": {
       "scanning": "Vérification des secrets et chemins privés...",

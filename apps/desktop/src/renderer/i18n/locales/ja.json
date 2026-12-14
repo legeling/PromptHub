@@ -1776,7 +1776,37 @@
     "projectScanErrorFileMissing": "選択されたルールファイルの一部が見つからないか変更されました。再スキャンしてお試しください。",
     "projectScanErrorPickerFailed": "フォルダ選択ダイアログを開けませんでした。再試行するかパスを手入力してください。",
     "projectScanErrorScanFailed": "プロジェクトルールのスキャンに失敗しました。アクセス権限を確認して再試行してください。",
-    "projectScanErrorImportFailed": "プロジェクトルールのインポートに失敗しました。もう一度お試しください。"
+    "projectScanErrorImportFailed": "プロジェクトルールのインポートに失敗しました。もう一度お試しください。",
+    "store": {
+      "title": "Rules コミュニティストア",
+      "entryShort": "コミュニティストア",
+      "sidebarSubtitle": "コミュニティルールを閲覧・インポート",
+      "backToEditor": "ルール編集に戻る",
+      "searchPlaceholder": "コミュニティルールを検索...",
+      "sortLabel": "並び替え",
+      "sortNewest": "新着順",
+      "sortLikes": "いいね順",
+      "sortUses": "利用数順",
+      "loading": "コミュニティルールを読み込み中...",
+      "offlineNotice": "現在 Rules コミュニティストアに接続できません。ローカルルールには影響ありません。",
+      "curatedEmptyTitle": "厳選ルールはまだありません",
+      "curatedEmptyHint": "「すべて」に切り替えてコミュニティ公開ルールを見るか、自分のルールを公開してください。",
+      "noMatchesTitle": "一致するコミュニティルールがありません",
+      "emptyTitle": "公開されたコミュニティルールはまだありません",
+      "emptyHint": "CLAUDE.md や AGENTS.md のルールを共有してコミュニティに役立てましょう。",
+      "emptyRuleDisabled": "保存済みの内容がないルールファイルです。",
+      "loadMore": "さらに読み込む",
+      "authorLabel": "作成者: {{author}}",
+      "contentPreviewLabel": "ルール本文プレビュー（Markdown）",
+      "detailLoadFailed": "ルールの詳細を読み込めませんでした。再試行してください。",
+      "importAction": "ルールをインポート",
+      "importSuccess": "ルールをインポートしてエディタで開きました。",
+      "targetOutOfSyncBlocked": "このルールファイルには未同期の外部変更があります。先に競合を解決するか、新しいルールファイルを作成してください。",
+      "targetExistsWarning": "「{{name}}」には既存の内容があります。上書き前に確認が表示されます。上書きを避けるには「新しいルールファイルを作成」のままにしてください。",
+      "overwriteConfirmTitle": "既存のルールファイルを上書きしますか？",
+      "overwriteConfirmMessage": "「{{name}}」には既にローカル内容があります。インポートすると現在のルールが置き換わります（履歴スナップショットは保持されます）。両方残す場合は新しいルールファイルを作成してください。",
+      "overwriteConfirmAction": "上書きしてインポート"
+    }
   },
   "settings": {
     "videoModel": "動画モデル",
@@ -5647,7 +5677,9 @@
     "riskNoticeTitle": "コミュニティ安全上の注意",
     "executableRiskNoticeBody": "コミュニティ共有コンテンツは手動審査されていません。Skill・Plugin・MCP にはスクリプトや設定変更が含まれる場合があります。インストール前に内容とスクリプトを確認し、不安なものや通報のあるものは慎重に判断のうえ自己責任でご利用ください。",
     "promptRiskNoticeTitle": "コミュニティ利用上の注意",
-    "promptRiskNoticeBody": "コミュニティ共有プロンプトは手動審査されていません。利用前に内容を確認し、不安なものや通報のあるものは慎重に判断のうえ自己責任でご利用ください。"
+    "promptRiskNoticeBody": "コミュニティ共有プロンプトは手動審査されていません。利用前に内容を確認し、不安なものや通報のあるものは慎重に判断のうえ自己責任でご利用ください。",
+    "ruleRiskNoticeTitle": "コミュニティルールに関する注意",
+    "ruleRiskNoticeBody": "コミュニティ共有ルールは手動レビューされておらず、AI アシスタントの動作に直接影響します。インポート前に Markdown 本文を確認し、確認せずにローカルルールを上書きしないでください。"
   },
   "promptStore": {
     "title": "PromptHub コミュニティストア",
@@ -5733,7 +5765,8 @@
       "sharePrompt": "自分のプロンプトを共有",
       "shareMcp": "自分の MCP を共有",
       "shareSkill": "自分のスキルを共有",
-      "sharePlugin": "自分のプラグインを共有"
+      "sharePlugin": "自分のプラグインを共有",
+      "shareRule": "自分のルールを公開"
     },
     "picker": {
       "searchPlaceholder": "ローカル項目を検索...",
@@ -5746,7 +5779,10 @@
       "skillEmpty": "共有できるローカルスキルがまだありません。",
       "skillDanglingDisabled": "元ファイルが見つからないため共有できません。",
       "pluginTitle": "共有するプラグインを選択",
-      "pluginEmpty": "共有できるローカルプラグインがまだありません。"
+      "pluginEmpty": "共有できるローカルプラグインがまだありません。",
+      "ruleTitle": "公開するルールを選択",
+      "ruleSubtitle": "公開前に機密キーやローカルのプライベートパスを自動チェックします。",
+      "ruleEmpty": "公開可能なローカルルールファイルがありません。"
     },
     "scan": {
       "scanning": "機密情報やローカルパスを確認しています...",

@@ -1216,4 +1216,211 @@ describe("communityShare 9-method IPC contract", () => {
     expect(storeRepeatB.prompt.id).toBe(importedB.assetId);
     expect(promptDB.getAllMeta()).toHaveLength(countBeforeDeepLinkB + 1);
   });
+
+  it("publishes Rules to community catalog and enforces anti-overwrite & out-of-sync guardrails on import", async () => {
+    const ruleWorkerSqlite = new DatabaseAdapter(":memory:");
+    const worker = createMarketEdgeWorker();
+    const edgeEnv: MarketEdgeEnv = {
+      SHARES_DB: createInMemoryD1(ruleWorkerSqlite),
+      MARKET_BUCKET: {
+        get: async () => null,
+        put: async () => undefined,
+        delete: async () => undefined,
+      },
+      SHARE_PUBLIC_BASE_URL: "https://market.example.com",
+    };
+    const edgeFetch: typeof fetch = async (input, init) =>
+      worker.fetch(new Request(String(input), init), edgeEnv);
+
+    const ruleStore = new Map<
+      string,
+      {
+        name: string;
+        content: string;
+        exists: boolean;
+        platformId: string;
+        platformName: string;
+        syncStatus?: string;
+      }
+    >([
+      [
+        "claude-global",
+        {
+          name: "CLAUDE.md",
+          content: "# Existing Claude Rule\nKeep my manual guidelines.",
+          exists: true,
+          platformId: "claude",
+          platformName: "Claude Code",
+          syncStatus: "synced",
+        },
+      ],
+      [
+        "codex-global",
+        {
+          name: "AGENTS.md",
+          content: "# External Modified Rule",
+          exists: true,
+          platformId: "codex",
+          platformName: "Codex",
+          syncStatus: "out-of-sync",
+        },
+      ],
+      [
+        "gemini-global",
+        {
+          name: "GEMINI.md",
+          content: "",
+          exists: false,
+          platformId: "gemini",
+          platformName: "Gemini CLI",
+          syncStatus: "target-missing",
+        },
+      ],
+    ]);
+    const saveCalls: Array<{
+      id: string;
+      content: string;
+      options?: { rejectOutOfSync?: boolean };
+    }> = [];
+
+    const shareService = createCommunityShareDesktopService({
+      promptDB,
+      skillDB,
+      mcpLibrary,
+      localStore: createCommunityShareLocalStore({
+        secretsDir: path.join(tempRoot, "rules-store-secrets"),
+      }),
+      resolveEdgeBaseUrl: () => "https://market.example.com",
+      fetchFn: edgeFetch,
+      readRule: async (id) => {
+        const found = ruleStore.get(id);
+        if (!found) {
+          const err = new Error(`ENOENT: ${id}`) as NodeJS.ErrnoException;
+          err.code = "ENOENT";
+          throw err;
+        }
+        return found;
+      },
+      listRules: async () =>
+        Array.from(ruleStore.entries()).map(([id, entry]) => ({
+          id: id as "claude-global",
+          platformId: entry.platformId as "claude",
+          platformName: entry.platformName,
+          platformIcon: "Bot",
+          platformDescription: "",
+          name: entry.name,
+          description: "",
+          path: `/tmp/${entry.name}`,
+          exists: entry.exists,
+          group: "assistant" as const,
+        })),
+      saveRule: async (id, content, options) => {
+        saveCalls.push({ id, content, options });
+        const existing = ruleStore.get(id);
+        ruleStore.set(id, {
+          name: existing?.name ?? "AGENTS.md",
+          content,
+          exists: true,
+          platformId: existing?.platformId ?? "workspace",
+          platformName: existing?.platformName ?? "Workspace",
+          syncStatus: "synced",
+        });
+      },
+      createDistinctRule: async () => "project:imported-community-rule",
+    });
+
+    try {
+      // 1. Publish rule to community store and verify lightweight catalog listing
+      const published = await shareService.publishShare({
+        kind: "rule",
+        assetId: "claude-global",
+        title: "Claude Clean Architecture",
+        description: "Strict modular TypeScript rules",
+        author: "alice",
+        license: "CC-BY-4.0",
+        visibility: "public",
+        tags: ["claude", "architecture"],
+      });
+      const listed = await shareService.listCommunityShares({
+        kind: "rule",
+        sort: "new",
+      });
+      expect(listed.items).toHaveLength(1);
+      expect(listed.items[0]).toMatchObject({
+        shareId: published.record.shareId,
+        title: "Claude Clean Architecture",
+        ruleTargetFormat: "Claude Code",
+        ruleFileName: "CLAUDE.md",
+      });
+
+      // 2. Reject silent overwrite of populated target without confirmRuleOverwrite
+      await expect(
+        shareService.importShare({
+          kind: "rule",
+          shareId: published.record.shareId,
+          mode: "create",
+          ruleTargetId: "claude-global",
+        }),
+      ).rejects.toThrow(/without explicit confirmation/i);
+      expect(saveCalls).toHaveLength(0);
+
+      // 3. Reject out-of-sync external file EVEN IF confirmRuleOverwrite is true
+      await expect(
+        shareService.importShare({
+          kind: "rule",
+          shareId: published.record.shareId,
+          mode: "create",
+          ruleTargetId: "codex-global",
+          confirmRuleOverwrite: true,
+        }),
+      ).rejects.toThrow(/unsynced local changes/i);
+      expect(saveCalls).toHaveLength(0);
+
+      // 4. Auto-create distinct rule succeeds with rejectOutOfSync: true without touching existing rules
+      const autoImported = await shareService.importShare({
+        kind: "rule",
+        shareId: published.record.shareId,
+        mode: "create",
+      });
+      expect(autoImported.assetId).toBe("project:imported-community-rule");
+      expect(saveCalls[0]).toMatchObject({
+        id: "project:imported-community-rule",
+        options: { rejectOutOfSync: true },
+      });
+      expect(ruleStore.get("claude-global")?.content).toBe(
+        "# Existing Claude Rule\nKeep my manual guidelines.",
+      );
+
+      // 5. Removing imported rule clears stale existingImport in preview
+      ruleStore.delete("project:imported-community-rule");
+      const previewAfterDelete = await shareService.fetchSharePreview(
+        "rule",
+        published.record.shareId,
+      );
+      expect(previewAfterDelete.existingImport).toBeUndefined();
+
+      // 6. Explicit confirmRuleOverwrite on synced populated target succeeds with rejectOutOfSync: true
+      const confirmedOverwrite = await shareService.importShare({
+        kind: "rule",
+        shareId: published.record.shareId,
+        mode: "create",
+        ruleTargetId: "claude-global",
+        confirmRuleOverwrite: true,
+      });
+      expect(confirmedOverwrite.assetId).toBe("claude-global");
+      expect(saveCalls[1]).toMatchObject({
+        id: "claude-global",
+        options: { rejectOutOfSync: true },
+      });
+
+      // 7. Unpublish removes rule from catalog
+      await shareService.unpublishShare(published.record.shareId);
+      const listedAfter = await shareService.listCommunityShares({
+        kind: "rule",
+      });
+      expect(listedAfter.items).toHaveLength(0);
+    } finally {
+      ruleWorkerSqlite.close();
+    }
+  });
 });

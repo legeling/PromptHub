@@ -1776,7 +1776,37 @@
     "projectScanErrorFileMissing": "部分已選規則檔案已不存在或有所變動，請重新掃描後再試。",
     "projectScanErrorPickerFailed": "無法開啟資料夾選擇器，請重試或手動輸入路徑。",
     "projectScanErrorScanFailed": "掃描專案規則失敗，請檢查資料夾權限後重試。",
-    "projectScanErrorImportFailed": "匯入專案規則失敗，請重試。"
+    "projectScanErrorImportFailed": "匯入專案規則失敗，請重試。",
+    "store": {
+      "title": "Rules 社群商店",
+      "entryShort": "社群商店",
+      "sidebarSubtitle": "瀏覽並一鍵匯入社群規則",
+      "backToEditor": "返回規則編輯",
+      "searchPlaceholder": "搜尋社群規則...",
+      "sortLabel": "排序方式",
+      "sortNewest": "最新發佈",
+      "sortLikes": "讚數最多",
+      "sortUses": "使用最多",
+      "loading": "正在載入社群規則...",
+      "offlineNotice": "暫時無法連線 Rules 社群商店，你的本機規則編輯區不受影響。",
+      "curatedEmptyTitle": "暫無精選規則",
+      "curatedEmptyHint": "切換至「全部」可瀏覽社群公開發佈的規則，或發佈你自己的規則。",
+      "noMatchesTitle": "找不到符合的社群規則",
+      "emptyTitle": "社群商店尚無公開規則",
+      "emptyHint": "分享你的 CLAUDE.md 或 AGENTS.md 規則，協助更多開發者。",
+      "emptyRuleDisabled": "此規則檔案尚未儲存內容。",
+      "loadMore": "載入更多",
+      "authorLabel": "作者：{{author}}",
+      "contentPreviewLabel": "規則內容預覽（Markdown）",
+      "detailLoadFailed": "載入規則詳情失敗，請稍後重試。",
+      "importAction": "匯入規則",
+      "importSuccess": "規則已匯入並在編輯器中開啟。",
+      "targetOutOfSyncBlocked": "此規則檔案有未同步的外部修改，請先在規則管理中處理衝突，或改選「自動建立獨立規則檔案」。",
+      "targetExistsWarning": "「{{name}}」已有本機內容。匯入寫入前會要求再次確認，或保留「自動建立獨立規則檔案」避免覆蓋。",
+      "overwriteConfirmTitle": "確認覆蓋現有規則檔案？",
+      "overwriteConfirmMessage": "「{{name}}」目前已有本機內容，匯入將取代現有規則內容（PromptHub 會在版本歷史中保留原快照）。若想同時保留兩份，請改選「自動建立獨立規則檔案」。",
+      "overwriteConfirmAction": "確認覆蓋並匯入"
+    }
   },
   "settings": {
     "videoModel": "影片模型",
@@ -5647,7 +5677,9 @@
     "riskNoticeTitle": "社群安全提醒",
     "executableRiskNoticeBody": "社群分享內容未經人工審核，Skill、Plugin 與 MCP 可能包含腳本或修改設定。下載安裝前請自行檢視內容與腳本，不確定或遇到有人檢舉的內容請謹慎下載，風險由您自行評估承擔。",
     "promptRiskNoticeTitle": "社群內容提醒",
-    "promptRiskNoticeBody": "社群分享內容未經人工審核，使用前請自行核對；不確定或遇到有人檢舉的內容請謹慎使用，風險由您自行評估承擔。"
+    "promptRiskNoticeBody": "社群分享內容未經人工審核，使用前請自行核對；不確定或遇到有人檢舉的內容請謹慎使用，風險由您自行評估承擔。",
+    "ruleRiskNoticeTitle": "社群規則風險提醒",
+    "ruleRiskNoticeBody": "社群分享的規則未經人工審核，會直接影響 AI 程式設計助手的行為。匯入前請完整檢視 Markdown 內容，切勿在未核對前覆蓋本機規則。"
   },
   "promptStore": {
     "title": "PromptHub 社群商店",
@@ -5733,7 +5765,8 @@
       "sharePrompt": "分享我的提示詞",
       "shareMcp": "分享我的 MCP",
       "shareSkill": "分享我的 Skill",
-      "sharePlugin": "分享我的 Plugin"
+      "sharePlugin": "分享我的 Plugin",
+      "shareRule": "發佈我的規則"
     },
     "picker": {
       "searchPlaceholder": "搜尋本機資產...",
@@ -5746,7 +5779,10 @@
       "skillEmpty": "本機還沒有可分享的 Skill。",
       "skillDanglingDisabled": "來源檔案已遺失，無法分享。",
       "pluginTitle": "選擇要分享的 Plugin",
-      "pluginEmpty": "本機還沒有可分享的 Plugin。"
+      "pluginEmpty": "本機還沒有可分享的 Plugin。",
+      "ruleTitle": "選擇要發佈的規則",
+      "ruleSubtitle": "發佈前會自動檢查敏感金鑰與本機隱私路徑。",
+      "ruleEmpty": "本機還沒有可發佈的規則檔案。"
     },
     "scan": {
       "scanning": "正在檢查敏感資訊與隱私路徑...",

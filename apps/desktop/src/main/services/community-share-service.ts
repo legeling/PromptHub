@@ -60,6 +60,7 @@ import {
 import {
   executeImportCommunityShare,
   reconcilePreviewExistingImport,
+  reconcileRulePreviewExistingImport,
 } from "./community-share-import";
 import {
   executeInstallCommunityPackage,
@@ -135,8 +136,20 @@ export interface CommunityShareDesktopServiceDeps {
   resolveEdgeBaseUrl?: () => string;
   readRule?: (
     ruleId: RuleFileId,
-  ) => Promise<{ name: string; content: string; exists?: boolean }>;
-  saveRule?: (ruleId: RuleFileId, content: string) => Promise<unknown>;
+  ) => Promise<{
+    name: string;
+    content: string;
+    exists?: boolean;
+    platformId?: string;
+    platformName?: string;
+    syncStatus?: string;
+    targetContent?: string;
+  }>;
+  saveRule?: (
+    ruleId: RuleFileId,
+    content: string,
+    options?: { rejectOutOfSync?: boolean },
+  ) => Promise<unknown>;
   listRules?: () => Promise<RuleFileDescriptor[]>;
   createProjectRule?: (
     input: CreateRuleProjectInput,
@@ -687,10 +700,13 @@ export function createCommunityShareDesktopService(
 
     fetchSharePreview: async (kind, shareId) => {
       const preview = await client.fetchSharePreview(kind, shareId);
-      return reconcilePreviewExistingImport(preview, {
-        promptDB: deps.promptDB,
-        mcpLibrary,
-      });
+      return reconcileRulePreviewExistingImport(
+        reconcilePreviewExistingImport(preview, {
+          promptDB: deps.promptDB,
+          mcpLibrary,
+        }),
+        listRules,
+      );
     },
 
     fetchPackageShareDetail: async (kind, shareId) => {
@@ -709,6 +725,7 @@ export function createCommunityShareDesktopService(
           promptDB: deps.promptDB,
           mcpLibrary,
           readRule,
+          listRules,
           saveRule,
           createDistinctRule,
           resolveImagesDir,

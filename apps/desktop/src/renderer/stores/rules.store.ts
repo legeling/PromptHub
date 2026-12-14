@@ -31,6 +31,7 @@ import {
 
 export type RuleConflictDialogMode = "sync" | "save";
 export type RuleSaveOutcome = "saved" | "conflict";
+export type RulesWorkspaceView = "editor" | "store";
 
 function isOutOfSyncRule(file: RuleFileContent | null | undefined): boolean {
   return (
@@ -41,6 +42,7 @@ function isOutOfSyncRule(file: RuleFileContent | null | undefined): boolean {
 interface RulesState {
   availableFiles: RuleFileDescriptor[];
   files: RuleFileDescriptor[];
+  activeView: RulesWorkspaceView;
   selectedRuleId: RuleFileId | null;
   currentFile: RuleFileContent | null;
   /** Explicit conflict dialog target. Not derived from out-of-sync alone. */
@@ -71,6 +73,7 @@ interface RulesState {
     selectInitial?: boolean;
   }) => Promise<void>;
   selectRule: (ruleId: RuleFileId) => Promise<void>;
+  setActiveView: (view: RulesWorkspaceView) => void;
   setSearchQuery: (query: string) => void;
   setDraftContent: (content: string) => void;
   setAiInstruction: (instruction: string) => void;
@@ -184,6 +187,7 @@ let latestReviewConflictRequestId = 0;
 export const useRulesStore = create<RulesState>((set, get) => ({
   availableFiles: [],
   files: [],
+  activeView: "editor",
   selectedRuleId: null,
   currentFile: null,
   conflictDialogRuleId: null,
@@ -322,8 +326,15 @@ export const useRulesStore = create<RulesState>((set, get) => ({
     }
   },
 
+  setActiveView: (view) => {
+    set({ activeView: view });
+  },
+
   selectRule: async (ruleId) => {
     const currentState = get();
+    if (currentState.activeView !== "editor") {
+      set({ activeView: "editor" });
+    }
     if (
       currentState.selectedRuleId === ruleId &&
       currentState.currentFile?.id === ruleId

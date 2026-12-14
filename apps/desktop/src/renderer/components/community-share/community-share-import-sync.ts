@@ -33,6 +33,7 @@ export function buildShareImportRequest(
   mode: ImportCommunityShareMode,
   mcpInputValues: Record<string, string>,
   selectedRuleTargetId: string,
+  options?: { confirmRuleOverwrite?: boolean },
 ): BuildImportRequestResult {
   let mcpEnvValues: Record<string, string> | undefined = undefined;
   let mcpHeaderValues: Record<string, string> | undefined = undefined;
@@ -76,6 +77,9 @@ export function buildShareImportRequest(
       mode,
       targetAssetId,
       ruleTargetId,
+      ...(options?.confirmRuleOverwrite === true
+        ? { confirmRuleOverwrite: true }
+        : {}),
       mcpEnvValues,
       mcpHeaderValues,
     },
@@ -132,6 +136,7 @@ export function navigateToImportedAsset(
   }
 
   useUIStore.getState().setAppModule("rules");
+  useRulesStore.getState().setActiveView("editor");
   if (isRuleFileId(result.assetId)) {
     void useRulesStore
       .getState()

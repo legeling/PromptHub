@@ -1718,7 +1718,37 @@
     "projectScanErrorFileMissing": "One or more selected rule files no longer exist. Rescan the project and try again.",
     "projectScanErrorPickerFailed": "Could not open the folder picker. Try again or enter a path manually.",
     "projectScanErrorScanFailed": "Failed to scan project rules. Check directory permissions and try again.",
-    "projectScanErrorImportFailed": "Failed to import project rules. Please try again."
+    "projectScanErrorImportFailed": "Failed to import project rules. Please try again.",
+    "store": {
+      "title": "Rules Community Store",
+      "entryShort": "Community Store",
+      "sidebarSubtitle": "Browse & import community rules",
+      "backToEditor": "Back to Rules",
+      "searchPlaceholder": "Search community rules...",
+      "sortLabel": "Sort by",
+      "sortNewest": "Newest",
+      "sortLikes": "Most liked",
+      "sortUses": "Most used",
+      "loading": "Loading community rules...",
+      "offlineNotice": "Community Rules Store is unavailable right now. Your local rules are unaffected.",
+      "curatedEmptyTitle": "No curated rules yet",
+      "curatedEmptyHint": "Switch to All to browse community-published rules, or publish your own rule.",
+      "noMatchesTitle": "No matching community rules",
+      "emptyTitle": "No community rules published yet",
+      "emptyHint": "Share your best CLAUDE.md or AGENTS.md rules to help the community.",
+      "emptyRuleDisabled": "Rule file has no saved content yet.",
+      "loadMore": "Load more",
+      "authorLabel": "By {{author}}",
+      "contentPreviewLabel": "Rule content preview (Markdown)",
+      "detailLoadFailed": "Could not load rule details. Please try again.",
+      "importAction": "Import rule",
+      "importSuccess": "Rule imported and opened in editor.",
+      "targetOutOfSyncBlocked": "This rule file has unsynced external changes. Resolve the conflict in Rules first or create a new rule file instead.",
+      "targetExistsWarning": "\"{{name}}\" already has content. You will be asked to confirm before overwriting, or keep \"Create new rule file\" to avoid overwriting.",
+      "overwriteConfirmTitle": "Overwrite existing rule file?",
+      "overwriteConfirmMessage": "\"{{name}}\" already has local content. Importing into it will replace the current rule (PromptHub keeps a version snapshot in history). Choose \"Create new rule file\" if you want to keep both.",
+      "overwriteConfirmAction": "Overwrite and import"
+    }
   },
   "folder": {
     "new": "New Folder",
@@ -5649,7 +5679,9 @@
     "riskNoticeTitle": "Community safety notice",
     "executableRiskNoticeBody": "Community-shared items are not manually reviewed, and Skills, Plugins, or MCP servers may include scripts or modify settings. Inspect the contents and scripts before installing, use caution if you are unsure or see reports, and evaluate any risk yourself.",
     "promptRiskNoticeTitle": "Community notice",
-    "promptRiskNoticeBody": "Community-shared prompts are not manually reviewed. Check them before use, be cautious if you are unsure or see reports, and use them at your own discretion."
+    "promptRiskNoticeBody": "Community-shared prompts are not manually reviewed. Check them before use, be cautious if you are unsure or see reports, and use them at your own discretion.",
+    "ruleRiskNoticeTitle": "Community rules notice",
+    "ruleRiskNoticeBody": "Community-shared rules are not manually reviewed and directly guide AI coding assistants. Inspect the Markdown content before importing and never overwrite your local rules without checking first."
   },
   "promptStore": {
     "title": "PromptHub Community Store",
@@ -5735,7 +5767,8 @@
       "sharePrompt": "Share my Prompt",
       "shareMcp": "Share my MCP",
       "shareSkill": "Share my Skill",
-      "sharePlugin": "Share my Plugin"
+      "sharePlugin": "Share my Plugin",
+      "shareRule": "Share my Rule"
     },
     "picker": {
       "searchPlaceholder": "Search your local items...",
@@ -5748,7 +5781,10 @@
       "skillEmpty": "No local skills found yet.",
       "skillDanglingDisabled": "Source files are missing and cannot be shared.",
       "pluginTitle": "Select a Plugin to share",
-      "pluginEmpty": "No local plugins found yet."
+      "pluginEmpty": "No local plugins found yet.",
+      "ruleTitle": "Select a Rule to publish",
+      "ruleSubtitle": "Secrets and local private paths are checked before publishing.",
+      "ruleEmpty": "No local rule files found yet."
     },
     "scan": {
       "scanning": "Checking for secrets and private paths...",

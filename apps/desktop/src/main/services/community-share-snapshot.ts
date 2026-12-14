@@ -39,7 +39,13 @@ export interface CommunityShareSnapshotDeps {
   mcpLibrary: CoreMcpLibraryService;
   readRule: (
     ruleId: RuleFileId,
-  ) => Promise<{ name: string; content: string; exists?: boolean }>;
+  ) => Promise<{
+    name: string;
+    content: string;
+    exists?: boolean;
+    platformId?: string;
+    platformName?: string;
+  }>;
   resolveImagesDir: () => string;
 }
 
@@ -115,9 +121,15 @@ export async function buildCommunityShareSnapshot(
     if (title.length === 0) {
       title = rule.name;
     }
+    const rawTargetFormat = rule.platformName?.trim() || rule.platformId?.trim();
+    const targetFormat =
+      rawTargetFormat && rawTargetFormat !== "workspace"
+        ? rawTargetFormat.slice(0, 64)
+        : undefined;
     payload = {
       kind: "rule",
       content: rule.content,
+      targetFormat,
       fileName: rule.name,
       tags: request.tags ?? [],
     };

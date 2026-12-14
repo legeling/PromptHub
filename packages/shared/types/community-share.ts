@@ -473,6 +473,8 @@ export interface ImportCommunityShareRequest {
   targetAssetId?: string;
   folderId?: string | null;
   ruleTargetId?: string;
+  /** 仅 `kind === "rule"`：当显式写入已有非空目标规则时必须经用户二次确认。 */
+  confirmRuleOverwrite?: boolean;
   mcpEnvValues?: Record<string, string>;
   mcpHeaderValues?: Record<string, string>;
 }
@@ -572,6 +574,12 @@ export interface CommunityShareListItem {
   packageSafetySummary?: string;
   /** Skill / Plugin 轻量说明摘要。 */
   packageReadmeExcerpt?: string;
+  /** Rules 适配目标平台或格式提示（仅 `kind === "rule"` 摘要提供）。 */
+  ruleTargetFormat?: string;
+  /** Rules 建议文件名（仅 `kind === "rule"` 摘要提供，如 `CLAUDE.md`、`AGENTS.md`）。 */
+  ruleFileName?: string;
+  /** Rules 正文字符数摘要（仅 `kind === "rule"` 摘要提供，不暴露正文）。 */
+  ruleContentLength?: number;
 }
 
 /** 社区公开目录查询请求（经桌面主进程转发至边缘服务）。 */

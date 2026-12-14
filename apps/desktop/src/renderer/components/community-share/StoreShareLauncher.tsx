@@ -1,8 +1,5 @@
 import { useState } from "react";
-import type {
-  CommunityPackageShareKind,
-  CommunityShareKind,
-} from "@prompthub/shared/types";
+import type { CommunityShareCatalogKind } from "@prompthub/shared/types";
 
 import {
   CommunityShareAssetPickerModal,
@@ -13,9 +10,7 @@ import {
   LazyCommunityShareModal,
 } from "./LazyCommunityShareModals";
 
-export type StoreShareAssetKind =
-  | Exclude<CommunityShareKind, "rule">
-  | CommunityPackageShareKind;
+export type StoreShareAssetKind = CommunityShareCatalogKind;
 
 export interface StoreShareLauncherProps {
   kind: StoreShareAssetKind;
@@ -55,7 +50,7 @@ export function StoreShareLauncher({
     setSelectedAsset(null);
   };
 
-  const isTrackB = kind === "prompt" || kind === "mcp";
+  const isTrackB = kind === "prompt" || kind === "mcp" || kind === "rule";
 
   return (
     <>

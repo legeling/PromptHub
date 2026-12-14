@@ -9,6 +9,7 @@ import type {
 } from "@prompthub/shared/types";
 
 import { useRulesStore } from "../../stores/rules.store";
+import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { Modal } from "../ui/Modal";
 import { useToast } from "../ui/Toast";
 import {
@@ -92,6 +93,8 @@ function CommunityShareImportDialogOpen({
   const [revealedKeys, setRevealedKeys] = useState<Record<string, boolean>>({});
   const [missingMcpKeys, setMissingMcpKeys] = useState<Set<string>>(() => new Set());
   const [selectedRuleTargetId, setSelectedRuleTargetId] = useState(AUTO_CREATE_RULE_TARGET);
+  const [pendingOverwriteMode, setPendingOverwriteMode] =
+    useState<ImportCommunityShareMode | null>(null);
 
   const activeSessionRef = useRef(0);
 
@@ -106,6 +109,7 @@ function CommunityShareImportDialogOpen({
     setRevealedKeys({});
     setMissingMcpKeys(new Set());
     setSelectedRuleTargetId(AUTO_CREATE_RULE_TARGET);
+    setPendingOverwriteMode(null);
 
     if (event.kind === "rule" && !useRulesStore.getState().hasLoadedFiles) {
       void useRulesStore.getState().loadFiles({ selectInitial: false }).catch(() => undefined);
@@ -161,12 +165,26 @@ function CommunityShareImportDialogOpen({
     onClose(sessionId);
   };
 
-  const handleImport = async (mode: ImportCommunityShareMode) => {
+  const selectedRuleTargetFile =
+    selectedRuleTargetId !== AUTO_CREATE_RULE_TARGET
+      ? ruleFiles.find((file) => file.id === selectedRuleTargetId) ?? null
+      : null;
+
+  const executeImport = async (
+    mode: ImportCommunityShareMode,
+    confirmRuleOverwrite: boolean,
+  ) => {
     if (!preview || preview.blocked || isImporting) {
       return;
     }
 
-    const built = buildShareImportRequest(preview, mode, mcpInputValues, selectedRuleTargetId);
+    const built = buildShareImportRequest(
+      preview,
+      mode,
+      mcpInputValues,
+      selectedRuleTargetId,
+      { confirmRuleOverwrite },
+    );
     if ("missingMcpKeys" in built) {
       setMissingMcpKeys(built.missingMcpKeys);
       setImportError(
@@ -215,8 +233,37 @@ function CommunityShareImportDialogOpen({
     }
   };
 
+  const handleImport = async (mode: ImportCommunityShareMode) => {
+    if (!preview || preview.blocked || isImporting) {
+      return;
+    }
+
+    if (
+      preview.payload.kind === "rule" &&
+      mode === "create" &&
+      selectedRuleTargetFile !== null
+    ) {
+      if (selectedRuleTargetFile.syncStatus === "out-of-sync") {
+        setImportError(
+          t("rules.store.targetOutOfSyncBlocked", {
+            defaultValue:
+              "This rule file has unsynced external changes. Resolve the conflict in Rules first or create a new rule file instead.",
+          }),
+        );
+        return;
+      }
+      if (selectedRuleTargetFile.exists) {
+        setPendingOverwriteMode(mode);
+        return;
+      }
+    }
+
+    await executeImport(mode, false);
+  };
+
   return (
-    <Modal
+    <>
+      <Modal
       isOpen
       onClose={handleClose}
       title={t("communityShare.import.title", {
@@ -285,5 +332,36 @@ function CommunityShareImportDialogOpen({
         />
       </div>
     </Modal>
+
+    <ConfirmDialog
+      isOpen={pendingOverwriteMode !== null}
+      onClose={() => {
+        setPendingOverwriteMode(null);
+      }}
+      onConfirm={() => {
+        const modeToRun = pendingOverwriteMode;
+        setPendingOverwriteMode(null);
+        if (modeToRun) {
+          void executeImport(modeToRun, true);
+        }
+      }}
+      title={t("rules.store.overwriteConfirmTitle", {
+        defaultValue: "Overwrite existing rule file?",
+      })}
+      message={t("rules.store.overwriteConfirmMessage", {
+        name: selectedRuleTargetFile
+          ? `${selectedRuleTargetFile.platformName} (${selectedRuleTargetFile.name})`
+          : "",
+        defaultValue:
+          "\"{{name}}\" already has local content. Importing into it will replace the current rule (PromptHub keeps a version snapshot in history). Choose \"Create new rule file\" if you want to keep both.",
+      })}
+      confirmText={t("rules.store.overwriteConfirmAction", {
+        defaultValue: "Overwrite and import",
+      })}
+      cancelText={t("common.cancel", { defaultValue: "Cancel" })}
+      variant="destructive"
+      isLoading={isImporting}
+    />
+    </>
   );
 }

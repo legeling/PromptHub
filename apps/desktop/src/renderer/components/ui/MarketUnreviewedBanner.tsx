@@ -1,7 +1,7 @@
 import { AlertTriangleIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
-export type MarketRiskBannerVariant = "executable" | "prompt";
+export type MarketRiskBannerVariant = "executable" | "prompt" | "rule";
 
 export interface MarketUnreviewedBannerProps {
   variant?: MarketRiskBannerVariant;
@@ -48,6 +48,14 @@ export function MarketUnreviewedBanner({
     body = t("marketTrust.promptRiskNoticeBody", {
       defaultValue:
         "Community-shared prompts are not manually reviewed. Check them before use, be cautious if you are unsure or see reports, and use them at your own discretion.",
+    });
+  } else if (variant === "rule") {
+    title = t("marketTrust.ruleRiskNoticeTitle", {
+      defaultValue: "Community rules notice",
+    });
+    body = t("marketTrust.ruleRiskNoticeBody", {
+      defaultValue:
+        "Community-shared rules are not manually reviewed and directly guide AI coding assistants. Inspect the Markdown content before importing and never overwrite your local rules without checking first.",
     });
   }
 

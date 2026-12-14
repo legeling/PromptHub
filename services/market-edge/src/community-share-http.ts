@@ -440,6 +440,26 @@ function extractShareListSummaryMetadata(
     return metadata;
   }
 
+  if (kind === "rule") {
+    const metadata: Record<string, unknown> = {};
+    if (
+      typeof record.targetFormat === "string" &&
+      record.targetFormat.trim().length > 0
+    ) {
+      metadata.ruleTargetFormat = record.targetFormat.trim();
+    }
+    if (
+      typeof record.fileName === "string" &&
+      record.fileName.trim().length > 0
+    ) {
+      metadata.ruleFileName = record.fileName.trim();
+    }
+    if (typeof record.content === "string") {
+      metadata.ruleContentLength = record.content.length;
+    }
+    return metadata;
+  }
+
   if (kind === "skill" || kind === "plugin") {
     const metadata: Record<string, unknown> = {};
     if (typeof record.name === "string" && record.name.trim().length > 0) {

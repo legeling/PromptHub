@@ -1776,7 +1776,37 @@
     "projectScanErrorFileMissing": "Uno o más archivos de reglas seleccionados ya no existen. Vuelve a escanear el proyecto.",
     "projectScanErrorPickerFailed": "No se pudo abrir el selector de carpetas. Inténtalo de nuevo o escribe la ruta manualmente.",
     "projectScanErrorScanFailed": "Error al escanear las reglas del proyecto. Verifica los permisos e inténtalo de nuevo.",
-    "projectScanErrorImportFailed": "Error al importar las reglas del proyecto. Inténtalo de nuevo."
+    "projectScanErrorImportFailed": "Error al importar las reglas del proyecto. Inténtalo de nuevo.",
+    "store": {
+      "title": "Tienda comunitaria de Rules",
+      "entryShort": "Tienda comunitaria",
+      "sidebarSubtitle": "Explora e importa reglas comunitarias",
+      "backToEditor": "Volver a Rules",
+      "searchPlaceholder": "Buscar reglas comunitarias...",
+      "sortLabel": "Ordenar por",
+      "sortNewest": "Más recientes",
+      "sortLikes": "Más votadas",
+      "sortUses": "Más usadas",
+      "loading": "Cargando reglas comunitarias...",
+      "offlineNotice": "La tienda comunitaria de Rules no está disponible ahora mismo. Tus reglas locales no se ven afectadas.",
+      "curatedEmptyTitle": "Aún no hay reglas destacadas",
+      "curatedEmptyHint": "Cambia a Todo para explorar las reglas publicadas por la comunidad o publica tu propia regla.",
+      "noMatchesTitle": "No hay reglas comunitarias coincidentes",
+      "emptyTitle": "Aún no hay reglas comunitarias publicadas",
+      "emptyHint": "Comparte tus mejores reglas de CLAUDE.md o AGENTS.md con la comunidad.",
+      "emptyRuleDisabled": "Este archivo de regla aún no tiene contenido guardado.",
+      "loadMore": "Cargar más",
+      "authorLabel": "Por {{author}}",
+      "contentPreviewLabel": "Vista previa de la regla (Markdown)",
+      "detailLoadFailed": "No se pudieron cargar los detalles de la regla. Vuelve a intentarlo.",
+      "importAction": "Importar regla",
+      "importSuccess": "Regla importada y abierta en el editor.",
+      "targetOutOfSyncBlocked": "Este archivo de regla tiene cambios externos sin sincronizar. Resuelve primero el conflicto o crea un archivo de regla nuevo.",
+      "targetExistsWarning": "«{{name}}» ya tiene contenido. Se pedirá confirmación antes de sobrescribir, o mantén «Crear nuevo archivo de regla» para no sobrescribir.",
+      "overwriteConfirmTitle": "¿Sobrescribir el archivo de regla existente?",
+      "overwriteConfirmMessage": "«{{name}}» ya contiene reglas locales. Importar aquí reemplazará el contenido actual (PromptHub conserva una copia en el historial). Elige «Crear nuevo archivo de regla» para conservar ambos.",
+      "overwriteConfirmAction": "Sobrescribir e importar"
+    }
   },
   "settings": {
     "videoModel": "Modelo de vídeo",
@@ -5647,7 +5677,9 @@
     "riskNoticeTitle": "Aviso de seguridad comunitaria",
     "executableRiskNoticeBody": "El contenido compartido por la comunidad no se revisa manualmente, y los Skills, Plugins o MCP pueden incluir scripts o modificar configuraciones. Revisa el contenido y los scripts antes de instalar, actúa con cautela si tienes dudas o hay reportes, y evalúa el riesgo por tu cuenta.",
     "promptRiskNoticeTitle": "Aviso de la comunidad",
-    "promptRiskNoticeBody": "Los prompts compartidos por la comunidad no se revisan manualmente. Revísalos antes de usarlos, ten precaución si dudas o hay reportes, y úsalos bajo tu propio criterio."
+    "promptRiskNoticeBody": "Los prompts compartidos por la comunidad no se revisan manualmente. Revísalos antes de usarlos, ten precaución si dudas o hay reportes, y úsalos bajo tu propio criterio.",
+    "ruleRiskNoticeTitle": "Aviso sobre reglas comunitarias",
+    "ruleRiskNoticeBody": "Las reglas compartidas por la comunidad no se revisan manualmente y guían directamente a los asistentes de IA. Revisa el contenido Markdown antes de importar y no sobrescribas tus reglas locales sin comprobarlo."
   },
   "promptStore": {
     "title": "Tienda comunitaria de PromptHub",
@@ -5733,7 +5765,8 @@
       "sharePrompt": "Compartir mi prompt",
       "shareMcp": "Compartir mi MCP",
       "shareSkill": "Compartir mi skill",
-      "sharePlugin": "Compartir mi plugin"
+      "sharePlugin": "Compartir mi plugin",
+      "shareRule": "Publicar mi regla"
     },
     "picker": {
       "searchPlaceholder": "Buscar elementos locales...",
@@ -5746,7 +5779,10 @@
       "skillEmpty": "Aún no tienes skills locales.",
       "skillDanglingDisabled": "Faltan los archivos de origen y no se puede compartir.",
       "pluginTitle": "Elige un plugin para compartir",
-      "pluginEmpty": "Aún no tienes plugins locales."
+      "pluginEmpty": "Aún no tienes plugins locales.",
+      "ruleTitle": "Selecciona una regla para publicar",
+      "ruleSubtitle": "Los secretos y las rutas locales privadas se revisan antes de publicar.",
+      "ruleEmpty": "Todavía no hay archivos de reglas locales."
     },
     "scan": {
       "scanning": "Comprobando secretos y rutas privadas...",

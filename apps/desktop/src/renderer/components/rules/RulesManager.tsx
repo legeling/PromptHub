@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import {
   RULE_ROLLBACK_INCOMPLETE_ERROR_CODE,
   isRuleRollbackIncompleteError,
@@ -15,6 +15,7 @@ import {
   SaveIcon,
   Share2Icon,
   SparklesIcon,
+  StoreIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
@@ -27,6 +28,8 @@ import { LazyCommunityShareModal } from "../community-share/LazyCommunityShareMo
 import { CommunityShareStatusBadge } from "../community-share/CommunityShareStatusBadge";
 import { useCommunityShareRecord } from "../community-share/useCommunityShareState";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
+import { Spinner } from "../ui/Spinner";
+import { isWebRuntime } from "../../runtime";
 import { RuleAiRewriteDialog } from "./RuleAiRewriteDialog";
 import { RuleConflictModal } from "./RuleConflictModal";
 import { RuleHistoryDialog } from "./RuleHistoryDialog";
@@ -34,9 +37,21 @@ import { RuleMarkdownWorkspace } from "./RuleMarkdownWorkspace";
 import { RuleOverrideNoticeBanner } from "./RuleOverrideNoticeBanner";
 import { revealRuleFile } from "./rule-open-location";
 
-export function RulesManager() {
+const LazyRulesCommunityStoreView = lazy(() =>
+  import("./RulesCommunityStoreView").then((module) => ({
+    default: module.RulesCommunityStoreView,
+  })),
+);
+
+export interface RulesManagerProps {
+  embedded?: boolean;
+}
+
+export function RulesManager({ embedded = false }: RulesManagerProps = {}) {
   const { t } = useTranslation();
   const { showToast } = useToast();
+  const activeView = useRulesStore((state) => state.activeView);
+  const setActiveView = useRulesStore((state) => state.setActiveView);
   const currentFile = useRulesStore((state) => state.currentFile);
   const draftContent = useRulesStore((state) => state.draftContent);
   const isLoading = useRulesStore((state) => state.isLoading);
@@ -295,6 +310,21 @@ export function RulesManager() {
     }
   };
 
+  const canShowCommunityStore = !embedded && !isWebRuntime();
+  if (canShowCommunityStore && activeView === "store") {
+    return (
+      <Suspense
+        fallback={
+          <div className="flex h-full items-center justify-center">
+            <Spinner />
+          </div>
+        }
+      >
+        <LazyRulesCommunityStoreView />
+      </Suspense>
+    );
+  }
+
   return (
     <>
       <div className="flex h-full min-h-0 bg-background animate-in fade-in duration-base ease-enter">
@@ -331,6 +361,24 @@ export function RulesManager() {
                   </h3>
                 </div>
                 <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+                  {canShowCommunityStore && (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      data-testid="rules-open-store-button"
+                      onClick={() => {
+                        setActiveView("store");
+                      }}
+                      className="h-9 rounded-lg font-medium"
+                    >
+                      <StoreIcon aria-hidden="true" className="h-4 w-4 text-primary" />
+                      <span>
+                        {t("rules.store.entryShort", {
+                          defaultValue: "Community Store",
+                        })}
+                      </span>
+                    </Button>
+                  )}
                   <CommunityShareStatusBadge
                     status={ruleShareStatus}
                     version={ruleShareRecord?.version}

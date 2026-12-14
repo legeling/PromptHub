@@ -1776,7 +1776,37 @@
     "projectScanErrorFileMissing": "Mindestens eine ausgewählte Regeldatei existiert nicht mehr. Bitte erneut scannen.",
     "projectScanErrorPickerFailed": "Die Ordnerauswahl konnte nicht geöffnet werden. Bitte erneut versuchen oder Pfad manuell eingeben.",
     "projectScanErrorScanFailed": "Projektregeln konnten nicht gescannt werden. Berechtigungen prüfen und erneut versuchen.",
-    "projectScanErrorImportFailed": "Projektregeln konnten nicht importiert werden. Bitte erneut versuchen."
+    "projectScanErrorImportFailed": "Projektregeln konnten nicht importiert werden. Bitte erneut versuchen.",
+    "store": {
+      "title": "Rules Community-Store",
+      "entryShort": "Community-Store",
+      "sidebarSubtitle": "Community-Regeln entdecken & importieren",
+      "backToEditor": "Zurück zu Regeln",
+      "searchPlaceholder": "Community-Regeln durchsuchen...",
+      "sortLabel": "Sortieren",
+      "sortNewest": "Neueste",
+      "sortLikes": "Meiste Likes",
+      "sortUses": "Meistgenutzt",
+      "loading": "Community-Regeln werden geladen...",
+      "offlineNotice": "Der Rules Community-Store ist derzeit nicht erreichbar. Ihre lokalen Regeln bleiben unverändert.",
+      "curatedEmptyTitle": "Noch keine kuratierten Regeln",
+      "curatedEmptyHint": "Wechseln Sie zu Alle, um Community-Regeln anzusehen, oder veröffentlichen Sie Ihre eigene Regel.",
+      "noMatchesTitle": "Keine passenden Community-Regeln",
+      "emptyTitle": "Noch keine Community-Regeln veröffentlicht",
+      "emptyHint": "Teilen Sie Ihre besten CLAUDE.md- oder AGENTS.md-Regeln mit der Community.",
+      "emptyRuleDisabled": "Diese Regeldatei enthält noch keinen gespeicherten Inhalt.",
+      "loadMore": "Mehr laden",
+      "authorLabel": "Von {{author}}",
+      "contentPreviewLabel": "Regelinhalt-Vorschau (Markdown)",
+      "detailLoadFailed": "Regeldetails konnten nicht geladen werden. Bitte erneut versuchen.",
+      "importAction": "Regel importieren",
+      "importSuccess": "Regel importiert und im Editor geöffnet.",
+      "targetOutOfSyncBlocked": "Diese Regeldatei hat nicht synchronisierte externe Änderungen. Lösen Sie zuerst den Konflikt oder erstellen Sie eine neue Regeldatei.",
+      "targetExistsWarning": "„{{name}}“ enthält bereits Inhalte. Vor dem Überschreiben erfolgt eine Bestätigung, oder wählen Sie „Neue Regeldatei erstellen“.",
+      "overwriteConfirmTitle": "Vorhandene Regeldatei überschreiben?",
+      "overwriteConfirmMessage": "„{{name}}“ enthält bereits lokalen Inhalt. Beim Import wird die aktuelle Regel ersetzt (PromptHub speichert einen Verlaufseintrag). Wählen Sie „Neue Regeldatei erstellen“, um beide zu behalten.",
+      "overwriteConfirmAction": "Überschreiben und importieren"
+    }
   },
   "settings": {
     "videoModel": "Videomodell",
@@ -5647,7 +5677,9 @@
     "riskNoticeTitle": "Sicherheitshinweis zur Community",
     "executableRiskNoticeBody": "Von der Community geteilte Inhalte werden nicht manuell geprüft; Skills, Plugins und MCP-Server können Skripte enthalten oder Einstellungen ändern. Prüfe Inhalte und Skripte vor der Installation, sei bei Zweifeln oder Meldungen vorsichtig und bewerte das Risiko selbst.",
     "promptRiskNoticeTitle": "Community-Hinweis",
-    "promptRiskNoticeBody": "Von der Community geteilte Prompts werden nicht manuell geprüft. Prüfe sie vor der Nutzung, sei bei Zweifeln oder Meldungen vorsichtig und nutze sie auf eigene Verantwortung."
+    "promptRiskNoticeBody": "Von der Community geteilte Prompts werden nicht manuell geprüft. Prüfe sie vor der Nutzung, sei bei Zweifeln oder Meldungen vorsichtig und nutze sie auf eigene Verantwortung.",
+    "ruleRiskNoticeTitle": "Hinweis zu Community-Regeln",
+    "ruleRiskNoticeBody": "Von der Community geteilte Regeln werden nicht manuell geprüft und steuern KI-Assistenten direkt. Prüfen Sie den Markdown-Inhalt vor dem Import und überschreiben Sie lokale Regeln nicht ungeprüft."
   },
   "promptStore": {
     "title": "PromptHub Community-Store",
@@ -5733,7 +5765,8 @@
       "sharePrompt": "Eigenen Prompt teilen",
       "shareMcp": "Eigenes MCP teilen",
       "shareSkill": "Eigenen Skill teilen",
-      "sharePlugin": "Eigenes Plugin teilen"
+      "sharePlugin": "Eigenes Plugin teilen",
+      "shareRule": "Meine Regel veröffentlichen"
     },
     "picker": {
       "searchPlaceholder": "Lokale Einträge durchsuchen...",
@@ -5746,7 +5779,10 @@
       "skillEmpty": "Noch keine lokalen Skills vorhanden.",
       "skillDanglingDisabled": "Quelldateien fehlen; Teilen nicht möglich.",
       "pluginTitle": "Plugin zum Teilen auswählen",
-      "pluginEmpty": "Noch keine lokalen Plugins vorhanden."
+      "pluginEmpty": "Noch keine lokalen Plugins vorhanden.",
+      "ruleTitle": "Regel zum Veröffentlichen auswählen",
+      "ruleSubtitle": "Geheimnisse und lokale private Pfade werden vor der Veröffentlichung geprüft.",
+      "ruleEmpty": "Noch keine lokalen Regeldateien vorhanden."
     },
     "scan": {
       "scanning": "Prüfe auf Geheimnisse und private Pfade...",

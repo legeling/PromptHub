@@ -470,6 +470,12 @@ function parseImportRequest(raw: unknown): ImportCommunityShareRequest {
       "ruleTargetId",
     );
   }
+  if (input.confirmRuleOverwrite !== undefined) {
+    if (typeof input.confirmRuleOverwrite !== "boolean") {
+      throw new Error("confirmRuleOverwrite must be a boolean");
+    }
+    request.confirmRuleOverwrite = input.confirmRuleOverwrite;
+  }
   request.mcpEnvValues = parseOptionalStringMap(
     input.mcpEnvValues,
     "mcpEnvValues",

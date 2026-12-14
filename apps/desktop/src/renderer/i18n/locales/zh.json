@@ -1718,7 +1718,37 @@
     "projectScanErrorFileMissing": "部分选中的规则文件已不存在或发生变动，请重新扫描后再试。",
     "projectScanErrorPickerFailed": "无法打开目录选择器，请重试或手动输入路径。",
     "projectScanErrorScanFailed": "扫描项目规则失败，请检查目录权限后重试。",
-    "projectScanErrorImportFailed": "导入项目规则失败，请重试。"
+    "projectScanErrorImportFailed": "导入项目规则失败，请重试。",
+    "store": {
+      "title": "Rules 社区商店",
+      "entryShort": "社区商店",
+      "sidebarSubtitle": "浏览并一键导入社区规则",
+      "backToEditor": "返回规则编辑",
+      "searchPlaceholder": "搜索社区规则...",
+      "sortLabel": "排序方式",
+      "sortNewest": "最新发布",
+      "sortLikes": "点赞最多",
+      "sortUses": "使用最多",
+      "loading": "正在加载社区规则...",
+      "offlineNotice": "暂时无法连接 Rules 社区商店，你的本地规则编辑区不受影响。",
+      "curatedEmptyTitle": "暂无官方精选规则",
+      "curatedEmptyHint": "切换到「全部」可浏览社区公开发布的规则，或发布你自己的规则。",
+      "noMatchesTitle": "没有找到匹配的社区规则",
+      "emptyTitle": "社区商店还没有公开规则",
+      "emptyHint": "分享你的 CLAUDE.md 或 AGENTS.md 实践规则，帮助更多开发者。",
+      "emptyRuleDisabled": "该规则文件暂无已保存内容。",
+      "loadMore": "加载更多",
+      "authorLabel": "作者：{{author}}",
+      "contentPreviewLabel": "规则正文预览（Markdown）",
+      "detailLoadFailed": "加载规则详情失败，请稍后重试。",
+      "importAction": "导入规则",
+      "importSuccess": "规则已导入并在编辑器中打开。",
+      "targetOutOfSyncBlocked": "该规则文件存在未同步的外部修改，请先在规则管理中处理冲突，或改选「自动新建独立规则文件」。",
+      "targetExistsWarning": "「{{name}}」已有本地内容。导入写入前会弹窗二次确认，或保持「自动新建独立规则文件」避免覆盖。",
+      "overwriteConfirmTitle": "确认覆盖已有规则文件？",
+      "overwriteConfirmMessage": "「{{name}}」当前已有本地内容，导入将替换该规则正文（PromptHub 会在历史版本中保留原快照）。如需同时保留两份，请取消并改选「自动新建独立规则文件」。",
+      "overwriteConfirmAction": "确认覆盖并导入"
+    }
   },
   "folder": {
     "new": "新建文件夹",
@@ -5647,7 +5677,9 @@
     "riskNoticeTitle": "社区安全提醒",
     "executableRiskNoticeBody": "社区分享内容未做人工审核，Skill、Plugin 与 MCP 可能包含脚本或修改配置。下载安装前请自行查看内容与脚本，拿捏不定或遇到有人举报的内容请谨慎下载，风险由您自行评估承担。",
     "promptRiskNoticeTitle": "社区内容提醒",
-    "promptRiskNoticeBody": "社区分享内容未做人工审核，使用前请自行核对；拿捏不定或遇到有人举报的内容请谨慎使用，风险由您自行评估承担。"
+    "promptRiskNoticeBody": "社区分享内容未做人工审核，使用前请自行核对；拿捏不定或遇到有人举报的内容请谨慎使用，风险由您自行评估承担。",
+    "ruleRiskNoticeTitle": "社区规则风险提醒",
+    "ruleRiskNoticeBody": "社区分享的规则未做人工审核，将直接影响 AI 编程助手的行为。导入前请完整查看 Markdown 正文，切勿在未核对的情况下覆盖你的本地规则。"
   },
   "promptStore": {
     "title": "PromptHub 社区商店",
@@ -5733,7 +5765,8 @@
       "sharePrompt": "分享我的提示词",
       "shareMcp": "分享我的 MCP",
       "shareSkill": "分享我的 Skill",
-      "sharePlugin": "分享我的 Plugin"
+      "sharePlugin": "分享我的 Plugin",
+      "shareRule": "发布我的规则"
     },
     "picker": {
       "searchPlaceholder": "搜索本地资产...",
@@ -5746,7 +5779,10 @@
       "skillEmpty": "本地还没有可分享的 Skill。",
       "skillDanglingDisabled": "源文件已缺失，无法分享。",
       "pluginTitle": "选择要分享的 Plugin",
-      "pluginEmpty": "本地还没有可分享的 Plugin。"
+      "pluginEmpty": "本地还没有可分享的 Plugin。",
+      "ruleTitle": "选择要发布的规则",
+      "ruleSubtitle": "发布前会自动检查敏感密钥与本机隐私路径。",
+      "ruleEmpty": "本地还没有可发布的规则文件。"
     },
     "scan": {
       "scanning": "正在检查敏感信息与隐私路径...",

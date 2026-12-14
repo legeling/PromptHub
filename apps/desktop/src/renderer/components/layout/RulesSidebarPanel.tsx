@@ -6,6 +6,7 @@ import {
   FolderPlusIcon,
   PlusIcon,
   SearchIcon,
+  StoreIcon,
   Trash2Icon,
 } from "lucide-react";
 import {
@@ -110,6 +111,8 @@ export function RulesSidebarPanel({
     (state) => state.cleanupMissingProjectRules,
   );
   const ruleFiles = useRulesStore((state) => state.files);
+  const activeRulesView = useRulesStore((state) => state.activeView);
+  const setActiveRulesView = useRulesStore((state) => state.setActiveView);
   const rulesSearchQuery = useRulesStore((state) => state.searchQuery);
   const selectedRuleId = useRulesStore((state) => state.selectedRuleId);
   const selectRule = useRulesStore((state) => state.selectRule);
@@ -153,7 +156,7 @@ export function RulesSidebarPanel({
         platformId: file.platformId,
         file,
         path: file.path,
-        active: selectedRuleId === file.id,
+        active: activeRulesView === "editor" && selectedRuleId === file.id,
         canRemove: false,
         projectId: null,
         name: file.platformName,
@@ -172,7 +175,7 @@ export function RulesSidebarPanel({
         platformId: file.platformId,
         file,
         path: file.path,
-        active: selectedRuleId === file.id,
+        active: activeRulesView === "editor" && selectedRuleId === file.id,
         canRemove: true,
         projectId: file.id.slice("project:".length),
         name: file.platformName,
@@ -189,7 +192,7 @@ export function RulesSidebarPanel({
         items: projectItems,
       },
     ];
-  }, [ruleFiles, rulesSearchQuery, selectedRuleId, skillPlatformOrder]);
+  }, [activeRulesView, ruleFiles, rulesSearchQuery, selectedRuleId, skillPlatformOrder]);
 
   useEffect(() => {
     const currentMissingIds = new Set<string>(
@@ -317,6 +320,42 @@ export function RulesSidebarPanel({
 
       <div className="flex-1 overflow-y-auto px-3 pb-4">
         <div className="space-y-5">
+          {canAddRuleProject && (
+            <div>
+              <button
+                type="button"
+                data-testid="rules-sidebar-store-button"
+                onClick={() => {
+                  setActiveRulesView("store");
+                  if (currentPage !== "home") onNavigate("home");
+                }}
+                className={`w-full rounded-2xl border px-3 py-3 text-left transition-colors ${
+                  activeRulesView === "store"
+                    ? "border-primary/40 bg-primary/10"
+                    : "border-border bg-background/60 hover:bg-muted"
+                }`}
+              >
+                <div className="flex items-center gap-3">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
+                    <StoreIcon aria-hidden="true" className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-sm font-medium text-foreground">
+                      {t("rules.store.title", {
+                        defaultValue: "Rules Community Store",
+                      })}
+                    </div>
+                    <div className="mt-0.5 truncate text-xs text-muted-foreground">
+                      {t("rules.store.sidebarSubtitle", {
+                        defaultValue: "Browse & import community rules",
+                      })}
+                    </div>
+                  </div>
+                </div>
+              </button>
+            </div>
+          )}
+
           {ruleSidebarSections.map((section) => (
             <div key={section.id}>
               <div className="mb-2 px-2">
