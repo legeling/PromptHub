@@ -1708,6 +1708,8 @@
     "saveConflictExternalUpdated": "外部ファイルが再度更新されました。最新の差分を確認してから上書きしてください。",
     "saveConflictMissingNotice": "外部の対象ファイルは削除されました。確定すると現在の下書きで再作成されます。編集を続ける場合はキャンセルしてください。",
     "savedTargetMissing": "下書きは PromptHub に保存されましたが、外部の対象ファイルが削除されたため未同期です。",
+    "targetSyncPendingVerify": "同期状態の確認が必要です",
+    "saveRollbackIncomplete": "保存に失敗しました。対象ファイルが更新されている可能性があるため、先に内容を確認してください。",
     "conflictDraftVersion": "保存前の下書き",
     "conflictDraftSourceHint": "エディター内の未保存の変更",
     "conflictSaveDiffLegend": "− 保存前の下書き · + ディスク上の最新内容",

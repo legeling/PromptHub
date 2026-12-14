@@ -1708,6 +1708,8 @@
     "saveConflictExternalUpdated": "El archivo externo volvió a cambiar. Revisa la diferencia actualizada antes de sobrescribir.",
     "saveConflictMissingNotice": "El archivo de destino externo fue eliminado. Confirma para recrearlo con tu borrador o cancela para seguir editando.",
     "savedTargetMissing": "Borrador guardado en PromptHub, pero el archivo de destino externo fue eliminado y no está sincronizado.",
+    "targetSyncPendingVerify": "Estado de sincronización pendiente de verificación",
+    "saveRollbackIncomplete": "Error al guardar; es posible que el archivo de destino se haya actualizado. Verifica primero su contenido.",
     "conflictDraftVersion": "Tu borrador sin guardar",
     "conflictDraftSourceHint": "Cambios sin guardar en el editor",
     "conflictSaveDiffLegend": "− Tu borrador · + Último archivo en el disco",

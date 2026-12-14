@@ -1268,4 +1268,138 @@ describe("rules store", () => {
       useRulesStore.getState().pendingDeletionConfirmRuleIds,
     ).not.toContain("claude-global");
   });
+
+  it("refreshes rule sync status on rollback-incomplete save failure across first-create, existing-file, unreadable target, and retry", async () => {
+    const missingInitial = content({
+      exists: false,
+      managedExists: false,
+      syncStatus: "target-missing",
+      content: "",
+      versions: [],
+    });
+    const rollbackError = Object.assign(
+      new Error(
+        "qa-db-failure (rollback incomplete: EEXIST: blocked; preserved target file at /Users/test/.claude/CLAUDE.md)",
+      ),
+      {
+        code: "RULE_ROLLBACK_INCOMPLETE",
+        rollbackIncomplete: true,
+        targetPath: missingInitial.path,
+      },
+    );
+    const readMock = vi
+      .fn()
+      // 1. Initial load: missing target
+      .mockResolvedValueOnce(missingInitial)
+      // 2. Readonly refresh after first-create rollback-incomplete -> disk actually has the new draft (out-of-sync)
+      .mockResolvedValueOnce({
+        ...missingInitial,
+        exists: true,
+        managedExists: false,
+        syncStatus: "out-of-sync",
+        targetContent: "# First-create draft on disk",
+        targetFingerprint: "v1:present:disk-1",
+      })
+      // 3. Readonly refresh after existing-file rollback-incomplete while target is unreadable -> sync-error
+      .mockResolvedValueOnce({
+        ...missingInitial,
+        exists: true,
+        managedExists: true,
+        syncStatus: "sync-error",
+        content: "# Managed v1",
+      });
+    const saveMock = vi
+      .fn()
+      // 1. First-create fails with rollback incomplete
+      .mockRejectedValueOnce(rollbackError)
+      // 2. Retry after clearing fault hits conflict with disk draft
+      .mockResolvedValueOnce({
+        conflict: true,
+        code: "RULE_OUT_OF_SYNC",
+        ruleId: "claude-global",
+        targetPath: missingInitial.path,
+        syncStatus: "out-of-sync",
+        targetContent: "# First-create draft on disk",
+        targetFingerprint: "v1:present:disk-1",
+      })
+      // 3. Explicit force overwrite succeeds (v1)
+      .mockResolvedValueOnce({
+        ...missingInitial,
+        exists: true,
+        managedExists: true,
+        syncStatus: "synced",
+        content: "# First-create draft on disk",
+        targetFingerprint: "v1:present:disk-1",
+        versions: [
+          {
+            id: "v1",
+            savedAt: "2026-12-14T00:00:00.000Z",
+            content: "# First-create draft on disk",
+            source: "manual-save",
+          },
+        ],
+      })
+      // 4. Existing-file edit fails with rollback incomplete + unreadable disk
+      .mockRejectedValueOnce(rollbackError);
+
+    installWindowMocks({
+      api: {
+        rules: {
+          list: vi.fn().mockResolvedValue([missingInitial]),
+          read: readMock,
+          save: saveMock,
+        },
+      },
+    });
+
+    await useRulesStore.getState().loadFiles();
+    expect(useRulesStore.getState().currentFile?.syncStatus).toBe(
+      "target-missing",
+    );
+
+    // 1. First-create save fails with rollback incomplete -> draft preserved, status refreshed from target-missing to out-of-sync
+    useRulesStore.getState().setDraftContent("# First-create draft on disk");
+    await expect(useRulesStore.getState().saveCurrentRule()).rejects.toThrow(
+      /rollback incomplete/,
+    );
+    expect(readMock).toHaveBeenNthCalledWith(2, "claude-global", {
+      readonly: true,
+    });
+    expect(useRulesStore.getState().draftContent).toBe(
+      "# First-create draft on disk",
+    );
+    expect(useRulesStore.getState().errorCode).toBe("RULE_ROLLBACK_INCOMPLETE");
+    expect(useRulesStore.getState().currentFile?.syncStatus).toBe(
+      "out-of-sync",
+    );
+    expect(useRulesStore.getState().availableFiles[0]?.syncStatus).toBe(
+      "out-of-sync",
+    );
+    expect(useRulesStore.getState().syncVerificationPendingRuleIds).toEqual([]);
+
+    // 2. Retry after fault cleared -> conflict -> force overwrite succeeds and clears errorCode
+    expect(await useRulesStore.getState().saveCurrentRule()).toBe("conflict");
+    expect(
+      await useRulesStore
+        .getState()
+        .saveCurrentRule({ forceOverwrite: true }),
+    ).toBe("saved");
+    expect(useRulesStore.getState().errorCode).toBeNull();
+    expect(useRulesStore.getState().currentFile?.syncStatus).toBe("synced");
+
+    // 3. Existing-file edit fails with rollback incomplete & unreadable disk -> marks syncVerificationPendingRuleIds (no stale "synced")
+    useRulesStore.getState().setDraftContent("# Existing v2 draft");
+    await expect(useRulesStore.getState().saveCurrentRule()).rejects.toThrow(
+      /rollback incomplete/,
+    );
+    expect(useRulesStore.getState().draftContent).toBe("# Existing v2 draft");
+    expect(useRulesStore.getState().errorCode).toBe("RULE_ROLLBACK_INCOMPLETE");
+    expect(useRulesStore.getState().currentFile?.syncStatus).toBe("sync-error");
+    expect(useRulesStore.getState().availableFiles[0]?.syncStatus).toBe(
+      "sync-error",
+    );
+    expect(useRulesStore.getState().syncVerificationPendingRuleIds).toContain(
+      "claude-global",
+    );
+  });
 });

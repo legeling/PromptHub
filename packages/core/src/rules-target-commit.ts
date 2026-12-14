@@ -4,10 +4,11 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 
-import type {
-  RuleFileDescriptor,
-  RuleFileId,
-  RuleSyncStatus,
+import {
+  RULE_ROLLBACK_INCOMPLETE_ERROR_CODE,
+  type RuleFileDescriptor,
+  type RuleFileId,
+  type RuleSyncStatus,
 } from "@prompthub/shared/types";
 
 import {
@@ -64,6 +65,36 @@ const STRICT_UTF8_DECODER = new TextDecoder("utf-8", {
 
 /** 目标文件缺失时的稳定指纹标识。 */
 export const MISSING_RULE_TARGET_FINGERPRINT = "v1:missing";
+
+/**
+ * 当目标落盘后发布失败（或提交校验阶段撤回失败）且无法安全回滚目标文件时抛出的结构化错误：
+ * - 携带固定 `code = RULE_ROLLBACK_INCOMPLETE`、`rollbackIncomplete = true`、`targetPath` 与可选系统 `rollbackCode`；
+ * - 错误消息同时保留原始发布错误、`rollback incomplete`、底层错误码与保留文件路径，供 IPC/渲染层识别并提示用户先核对磁盘内容。
+ */
+export class RuleRollbackIncompleteError extends Error {
+  readonly code = RULE_ROLLBACK_INCOMPLETE_ERROR_CODE;
+  readonly rollbackIncomplete = true as const;
+  readonly targetPath: string;
+  readonly rollbackCode?: string;
+  readonly rollbackReason: string;
+
+  constructor(params: {
+    causeMessage: string;
+    detail: string;
+    targetPath: string;
+    rollbackCode?: string;
+    cause?: unknown;
+  }) {
+    super(
+      `${params.causeMessage} (rollback incomplete: ${params.detail}; preserved target file at ${params.targetPath})`,
+      params.cause !== undefined ? { cause: params.cause } : undefined,
+    );
+    this.name = "RuleRollbackIncompleteError";
+    this.targetPath = params.targetPath;
+    this.rollbackCode = params.rollbackCode;
+    this.rollbackReason = params.detail;
+  }
+}
 
 /** 规则外部目标文件类型。 */
 export type RuleTargetCarrier =
@@ -785,17 +816,23 @@ function createCommittedHandle(params: {
           await cleanupDisplaced();
         }
       };
-      const buildIncompleteRollbackError = (detail: string): Error => {
+      const buildIncompleteRollbackError = (
+        detail: string,
+        rollbackCode?: string,
+      ): RuleRollbackIncompleteError => {
         const causeMessage =
           causeError instanceof Error
             ? causeError.message
             : causeError !== undefined
               ? String(causeError)
               : "publish failed";
-        return new Error(
-          `${causeMessage} (rollback incomplete: ${detail}; preserved target file at ${params.resolvedPath})`,
-          causeError !== undefined ? { cause: causeError } : undefined,
-        );
+        return new RuleRollbackIncompleteError({
+          causeMessage,
+          detail,
+          targetPath: params.resolvedPath,
+          rollbackCode,
+          cause: causeError,
+        });
       };
 
       let outcome: Awaited<
@@ -811,11 +848,16 @@ function createCommittedHandle(params: {
         });
       } catch (rollbackError) {
         await preserveIfUnrestorable();
-        const detail =
+        const rollbackCode = getFsErrorCode(rollbackError);
+        const rawDetail =
           rollbackError instanceof Error
             ? rollbackError.message
             : String(rollbackError);
-        throw buildIncompleteRollbackError(detail);
+        const detail =
+          rollbackCode && !rawDetail.includes(rollbackCode)
+            ? `${rollbackCode}: ${rawDetail}`
+            : rawDetail;
+        throw buildIncompleteRollbackError(detail, rollbackCode);
       }
 
       if (outcome.status === "restored") {
@@ -831,11 +873,18 @@ function createCommittedHandle(params: {
         return;
       }
 
-      const detail =
-        outcome.status === "quarantine-error"
-          ? `${outcome.code}: ${outcome.message}`
-          : outcome.reason ?? "target restore failed";
-      throw buildIncompleteRollbackError(detail);
+      if (outcome.status === "quarantine-error") {
+        throw buildIncompleteRollbackError(
+          `${outcome.code}: ${outcome.message}`,
+          outcome.code,
+        );
+      }
+      const failedReason = outcome.reason ?? "target restore failed";
+      const failedDetail =
+        outcome.code && !failedReason.includes(outcome.code)
+          ? `${outcome.code}: ${failedReason}`
+          : failedReason;
+      throw buildIncompleteRollbackError(failedDetail, outcome.code);
     },
   };
 }
@@ -1170,7 +1219,10 @@ export async function commitTargetRuleWithBaseline(
                 : baseline.raw.mode,
             quarantineReplaced: quarantineReplacedContext,
           });
-          if (rollbackOutcome.status === "quarantine-error") {
+          if (
+            rollbackOutcome.status === "quarantine-error" ||
+            rollbackOutcome.status === "failed"
+          ) {
             await retainOrCleanupUnrestorablePrior({
               displacedPath,
               isQuarantined: displacedIsQuarantined,
@@ -1179,9 +1231,21 @@ export async function commitTargetRuleWithBaseline(
               record: quarantineRecord,
             });
             displacedPath = null;
-            throw new Error(
-              `Rule target changed during commit and rollback is incomplete (${rollbackOutcome.code}: ${rollbackOutcome.message}; preserved target file at ${resolvedPath})`,
-            );
+            const rollbackCode = rollbackOutcome.code;
+            const rawDetail =
+              rollbackOutcome.status === "quarantine-error"
+                ? `${rollbackOutcome.code}: ${rollbackOutcome.message}`
+                : rollbackOutcome.reason ?? "target restore failed";
+            const detail =
+              rollbackCode && !rawDetail.includes(rollbackCode)
+                ? `${rollbackCode}: ${rawDetail}`
+                : rawDetail;
+            throw new RuleRollbackIncompleteError({
+              causeMessage: "Rule target changed during commit",
+              detail,
+              targetPath: resolvedPath,
+              rollbackCode,
+            });
           }
           if (rollbackOutcome.status !== "restored") {
             const archived = preserveLateWriteToRecoveredDirSync(

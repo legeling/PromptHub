@@ -76,6 +76,35 @@ export interface ResolveRuleConflictOptions {
 }
 
 export const RULE_OUT_OF_SYNC_ERROR_CODE = "RULE_OUT_OF_SYNC" as const;
+export const RULE_ROLLBACK_INCOMPLETE_ERROR_CODE =
+  "RULE_ROLLBACK_INCOMPLETE" as const;
+
+/**
+ * 识别规则保存或冲突覆盖失败后「磁盘回滚未完成」的结构化错误（如目标文件不可读 `EACCES` 或隔离目录异常）。
+ * 优先匹配结构化 `code` / `rollbackIncomplete` 字段，同时兼容跨 Electron IPC 序列化后的错误消息特征。
+ *
+ * @param error - 捕获到的异常对象
+ * @returns 是否为回滚未完成错误
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function isRuleRollbackIncompleteError(error: unknown): boolean {
+  if (!error || typeof error !== "object") {
+    return false;
+  }
+  const candidate = error as Record<string, unknown>;
+  if (
+    candidate.code === RULE_ROLLBACK_INCOMPLETE_ERROR_CODE ||
+    candidate.rollbackIncomplete === true
+  ) {
+    return true;
+  }
+  return (
+    typeof candidate.message === "string" &&
+    /\bRULE_ROLLBACK_INCOMPLETE\b|\brollback incomplete\b/i.test(
+      candidate.message,
+    )
+  );
+}
 
 /**
  * 读取规则详情时的可选控制参数。

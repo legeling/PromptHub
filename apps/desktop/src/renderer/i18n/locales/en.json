@@ -1653,6 +1653,8 @@
     "saveConflictExternalUpdated": "The external file changed again. Review the updated diff before overwriting.",
     "saveConflictMissingNotice": "The external target file was removed. Confirm to recreate it with your draft, or cancel to keep editing.",
     "savedTargetMissing": "Saved to PromptHub, but the external target file was removed and is not synced.",
+    "targetSyncPendingVerify": "Sync status needs verification",
+    "saveRollbackIncomplete": "Save failed; the target file may have been updated. Please verify its contents first.",
     "conflictDraftVersion": "Your unsaved draft",
     "conflictDraftSourceHint": "Unsaved edits in editor",
     "conflictSaveDiffLegend": "− Your unsaved draft · + External file version",

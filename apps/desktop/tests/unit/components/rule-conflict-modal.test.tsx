@@ -393,4 +393,146 @@ describe("RuleConflictModal and RulesManager external deletion UX", () => {
     await screen.findByTestId("rules-conflict-missing-notice");
     expect(saveMock).not.toHaveBeenCalled();
   });
+
+  it("refreshes stale sync status and shows localized verification prompts on rollback-incomplete failure across first-create, existing-file, and retry", async () => {
+    const missingInitial: RuleFileContent = {
+      id: "claude-global",
+      platformId: "claude",
+      platformName: "Claude Code",
+      platformIcon: "Bot",
+      platformDescription: "Claude rules",
+      name: "CLAUDE.md",
+      description: "Claude rules",
+      path: "/Users/test/.claude/CLAUDE.md",
+      exists: false,
+      group: "assistant",
+      syncStatus: "target-missing",
+      content: "",
+      managedExists: false,
+      versions: [],
+    };
+    const rollbackError = Object.assign(
+      new Error(
+        "qa-db-failure (rollback incomplete: EACCES: permission denied; preserved target file at /Users/test/.claude/CLAUDE.md)",
+      ),
+      {
+        code: "RULE_ROLLBACK_INCOMPLETE",
+        rollbackIncomplete: true,
+        targetPath: missingInitial.path,
+      },
+    );
+    const readMock = vi
+      .fn()
+      // Initial load: missing
+      .mockResolvedValueOnce(missingInitial)
+      // Readonly refresh after first-create rollback-incomplete -> out-of-sync
+      .mockResolvedValueOnce({
+        ...missingInitial,
+        exists: true,
+        managedExists: false,
+        syncStatus: "out-of-sync",
+        targetContent: "# 第八轮首次草稿",
+        targetFingerprint: "v1:present:first-draft",
+      })
+      // Readonly refresh after existing-file rollback-incomplete while unreadable -> sync-error
+      .mockResolvedValueOnce({
+        ...missingInitial,
+        exists: true,
+        managedExists: true,
+        syncStatus: "sync-error",
+        content: "# 第八轮首次草稿",
+      });
+    const saveMock = vi
+      .fn()
+      // 1. First-create fails with rollback incomplete
+      .mockRejectedValueOnce(rollbackError)
+      // 2. Retry after fault cleared -> conflict
+      .mockResolvedValueOnce({
+        conflict: true,
+        code: "RULE_OUT_OF_SYNC",
+        ruleId: "claude-global",
+        targetPath: missingInitial.path,
+        syncStatus: "out-of-sync",
+        targetContent: "# 第八轮首次草稿",
+        targetFingerprint: "v1:present:first-draft",
+      })
+      // 3. Explicit confirm overwrite -> synced v1
+      .mockResolvedValueOnce({
+        ...missingInitial,
+        exists: true,
+        managedExists: true,
+        syncStatus: "synced",
+        content: "# 第八轮首次草稿",
+        targetFingerprint: "v1:present:first-draft",
+        versions: [
+          {
+            id: "v1",
+            savedAt: "2026-12-14T00:00:00.000Z",
+            content: "# 第八轮首次草稿",
+            source: "manual-save",
+          },
+        ],
+      })
+      // 4. Existing-file edit fails with rollback incomplete while target is unreadable
+      .mockRejectedValueOnce(rollbackError);
+
+    installWindowMocks({
+      api: {
+        rules: {
+          list: vi.fn().mockResolvedValue([missingInitial]),
+          read: readMock,
+          save: saveMock,
+        },
+      },
+    });
+
+    await act(async () => {
+      await renderWithI18n(<RulesManager />, { language: "zh" });
+    });
+
+    expect(screen.getByRole("status")).toHaveTextContent("目标文件缺失");
+
+    // 1. First-create rollback incomplete -> status updates to out-of-sync (not stale target-missing) & localized zh notice
+    const editor = await screen.findByRole("textbox", { name: "规则内容" });
+    fireEvent.change(editor, { target: { value: "# 第八轮首次草稿" } });
+    const saveBtn = screen.getByRole("button", { name: "保存并同步到目标文件" });
+    fireEvent.click(saveBtn);
+
+    await waitFor(() => {
+      expect(screen.getByRole("status")).not.toHaveTextContent("目标文件缺失");
+    });
+    expect(screen.getByRole("status")).toHaveTextContent("目标文件与 PromptHub 不同");
+    expect(
+      screen.getByText("保存失败，目标文件可能已更新，请先核对内容"),
+    ).toBeInTheDocument();
+    expect(showToast).toHaveBeenCalledWith(
+      "保存失败，目标文件可能已更新，请先核对内容",
+      "error",
+    );
+    expect(editor).toHaveValue("# 第八轮首次草稿");
+
+    // 2. Retry after fault cleared -> conflict modal -> overwrite -> synced
+    fireEvent.click(saveBtn);
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(
+      within(dialog).getByRole("button", {
+        name: "覆盖外部文件（保存我的修改）",
+      }),
+    );
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent("目标文件与 PromptHub 一致");
+    });
+
+    // 3. Existing-file rollback incomplete when disk is unreadable -> shows "同步状态待核对" (not stale synced)
+    fireEvent.change(editor, { target: { value: "# 第八轮二版草稿" } });
+    fireEvent.click(saveBtn);
+
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent("同步状态待核对");
+    });
+    expect(
+      screen.getByText("保存失败，目标文件可能已更新，请先核对内容"),
+    ).toBeInTheDocument();
+    expect(editor).toHaveValue("# 第八轮二版草稿");
+  });
 });

@@ -12,6 +12,8 @@ import {
   resolveRuleAIModel,
 } from "../services/rule-ai-models";
 import {
+  RULE_ROLLBACK_INCOMPLETE_ERROR_CODE,
+  isRuleRollbackIncompleteError,
   isRuleSaveConflictResult,
   type CreateRuleProjectInput,
   type RuleConflictResolutionStrategy,
@@ -44,6 +46,8 @@ interface RulesState {
   dismissedConflictRuleIds: RuleFileId[];
   /** Rules that hit an external-deletion (v1:missing) conflict and await explicit recreate confirmation. */
   pendingDeletionConfirmRuleIds: RuleFileId[];
+  /** Rules whose save/resolve rollback was incomplete and disk status could not be verified yet. */
+  syncVerificationPendingRuleIds: RuleFileId[];
   searchQuery: string;
   draftContent: string;
   aiInstruction: string;
@@ -53,6 +57,7 @@ interface RulesState {
   isReviewingConflict: boolean;
   isRewriting: boolean;
   error: string | null;
+  errorCode: typeof RULE_ROLLBACK_INCOMPLETE_ERROR_CODE | null;
   hasLoadedFiles: boolean;
   refreshFromSync: () => Promise<void>;
   prepareWorkspaceRefresh: () => Promise<PreparedWorkspaceRefresh>;
@@ -161,6 +166,83 @@ function updateRuleDescriptor(
   });
 }
 
+function markRuleSyncStatusAsError(
+  ruleId: RuleFileId,
+  get: () => RulesState,
+  set: (partial: Partial<RulesState>) => void,
+  markVerificationPending: boolean,
+): void {
+  const latest = get();
+  const existingDescriptor = latest.availableFiles.find(
+    (file) => file.id === ruleId,
+  );
+  const availableFiles = existingDescriptor
+    ? updateRuleDescriptor(latest.availableFiles, {
+        ...existingDescriptor,
+        syncStatus: "sync-error",
+      })
+    : latest.availableFiles;
+  const currentFile =
+    latest.selectedRuleId === ruleId && latest.currentFile?.id === ruleId
+      ? {
+          ...latest.currentFile,
+          syncStatus: "sync-error" as const,
+        }
+      : latest.currentFile;
+  set({
+    availableFiles,
+    files: filterVisibleRuleFiles(availableFiles),
+    currentFile,
+    syncVerificationPendingRuleIds: markVerificationPending
+      ? Array.from(new Set([...latest.syncVerificationPendingRuleIds, ruleId]))
+      : latest.syncVerificationPendingRuleIds,
+  });
+}
+
+async function refreshRuleStateAfterSaveFailure(
+  ruleId: RuleFileId,
+  rollbackIncomplete: boolean,
+  get: () => RulesState,
+  set: (partial: Partial<RulesState>) => void,
+): Promise<void> {
+  if (typeof window.api?.rules?.read !== "function") {
+    if (rollbackIncomplete) {
+      markRuleSyncStatusAsError(ruleId, get, set, true);
+    }
+    return;
+  }
+
+  try {
+    const refreshed = await window.api.rules.read(ruleId, { readonly: true });
+    const latest = get();
+    const availableFiles = updateRuleDescriptor(
+      latest.availableFiles,
+      refreshed,
+    );
+    const isStillSelected = latest.selectedRuleId === ruleId;
+    const needsVerification =
+      rollbackIncomplete &&
+      (refreshed.syncStatus === "sync-error" ||
+        (refreshed.managedExists === false &&
+          refreshed.exists &&
+          refreshed.syncStatus === "synced"));
+    set({
+      availableFiles,
+      files: filterVisibleRuleFiles(availableFiles),
+      currentFile: isStillSelected ? refreshed : latest.currentFile,
+      syncVerificationPendingRuleIds: needsVerification
+        ? Array.from(
+            new Set([...latest.syncVerificationPendingRuleIds, ruleId]),
+          )
+        : latest.syncVerificationPendingRuleIds.filter((id) => id !== ruleId),
+    });
+  } catch {
+    if (rollbackIncomplete) {
+      markRuleSyncStatusAsError(ruleId, get, set, true);
+    }
+  }
+}
+
 let latestLoadFilesRequestId = 0;
 let latestSelectRuleRequestId = 0;
 let latestReviewConflictRequestId = 0;
@@ -174,6 +256,7 @@ export const useRulesStore = create<RulesState>((set, get) => ({
   conflictDialogMode: null,
   dismissedConflictRuleIds: [],
   pendingDeletionConfirmRuleIds: [],
+  syncVerificationPendingRuleIds: [],
   searchQuery: "",
   draftContent: "",
   aiInstruction: "",
@@ -183,6 +266,7 @@ export const useRulesStore = create<RulesState>((set, get) => ({
   isReviewingConflict: false,
   isRewriting: false,
   error: null,
+  errorCode: null,
   hasLoadedFiles: false,
 
   prepareWorkspaceRefresh: async () => {
@@ -218,11 +302,13 @@ export const useRulesStore = create<RulesState>((set, get) => ({
           hasLoadedFiles: true,
           isLoading: false,
           error: null,
+          errorCode: null,
           conflictDialogRuleId: isOutOfSyncRule(currentFile)
             ? selectedRuleId
             : null,
           conflictDialogMode: isOutOfSyncRule(currentFile) ? "sync" : null,
           pendingDeletionConfirmRuleIds: [],
+          syncVerificationPendingRuleIds: [],
         });
         return !!before.selectedRuleId && !selectedRuleId;
       },
@@ -318,6 +404,7 @@ export const useRulesStore = create<RulesState>((set, get) => ({
       isLoading: true,
       isReviewingConflict: false,
       error: null,
+      errorCode: null,
       aiSummary: null,
       // Close any previous rule's conflict dialog while loading the next rule.
       conflictDialogRuleId: null,
@@ -343,6 +430,12 @@ export const useRulesStore = create<RulesState>((set, get) => ({
         pendingDeletionConfirmRuleIds: get().pendingDeletionConfirmRuleIds.filter(
           (id) => id !== file.id,
         ),
+        syncVerificationPendingRuleIds:
+          file.syncStatus === "sync-error"
+            ? get().syncVerificationPendingRuleIds
+            : get().syncVerificationPendingRuleIds.filter(
+                (id) => id !== file.id,
+              ),
       });
     } catch (error) {
       if (
@@ -361,7 +454,7 @@ export const useRulesStore = create<RulesState>((set, get) => ({
   setAiInstruction: (instruction) => set({ aiInstruction: instruction }),
 
   createRule: async (ruleId) => {
-    set({ isSaving: true, error: null });
+    set({ isSaving: true, error: null, errorCode: null });
     try {
       const result = await window.api.rules.save(ruleId, "");
       if (isRuleSaveConflictResult(result)) {
@@ -449,11 +542,21 @@ export const useRulesStore = create<RulesState>((set, get) => ({
         pendingDeletionConfirmRuleIds: get().pendingDeletionConfirmRuleIds.filter(
           (id) => id !== result.id,
         ),
+        syncVerificationPendingRuleIds:
+          get().syncVerificationPendingRuleIds.filter((id) => id !== result.id),
       });
       scheduleAllSaveSync("rules:create");
       return "saved";
     } catch (error) {
-      set({ isSaving: false, error: getErrorMessage(error) });
+      const rollbackIncomplete = isRuleRollbackIncompleteError(error);
+      await refreshRuleStateAfterSaveFailure(ruleId, rollbackIncomplete, get, set);
+      set({
+        isSaving: false,
+        error: getErrorMessage(error),
+        errorCode: rollbackIncomplete
+          ? RULE_ROLLBACK_INCOMPLETE_ERROR_CODE
+          : null,
+      });
       throw error;
     }
   },
@@ -486,7 +589,7 @@ export const useRulesStore = create<RulesState>((set, get) => ({
           }
         : undefined;
 
-    set({ isSaving: true, error: null });
+    set({ isSaving: true, error: null, errorCode: null });
     try {
       if (hasPendingDeletionConfirm) {
         let stillMissing = true;
@@ -620,6 +723,10 @@ export const useRulesStore = create<RulesState>((set, get) => ({
             : latestState.pendingDeletionConfirmRuleIds.filter(
                 (id) => id !== selectedRuleId,
               ),
+          syncVerificationPendingRuleIds:
+            latestState.syncVerificationPendingRuleIds.filter(
+              (id) => id !== selectedRuleId,
+            ),
         });
         return "conflict";
       }
@@ -660,12 +767,29 @@ export const useRulesStore = create<RulesState>((set, get) => ({
           latestState.pendingDeletionConfirmRuleIds.filter(
             (id) => id !== result.id,
           ),
+        syncVerificationPendingRuleIds:
+          latestState.syncVerificationPendingRuleIds.filter(
+            (id) => id !== result.id,
+          ),
       });
       scheduleAllSaveSync("rules:save");
       refreshCommunityShareRecordIfShared("rule", result.id);
       return "saved";
     } catch (error) {
-      set({ isSaving: false, error: getErrorMessage(error) });
+      const rollbackIncomplete = isRuleRollbackIncompleteError(error);
+      await refreshRuleStateAfterSaveFailure(
+        selectedRuleId,
+        rollbackIncomplete,
+        get,
+        set,
+      );
+      set({
+        isSaving: false,
+        error: getErrorMessage(error),
+        errorCode: rollbackIncomplete
+          ? RULE_ROLLBACK_INCOMPLETE_ERROR_CODE
+          : null,
+      });
       throw error;
     }
   },
@@ -692,7 +816,7 @@ export const useRulesStore = create<RulesState>((set, get) => ({
     }
 
     const requestId = ++latestReviewConflictRequestId;
-    set({ isReviewingConflict: true, error: null });
+    set({ isReviewingConflict: true, error: null, errorCode: null });
     try {
       const refreshed = await window.api.rules.read(targetFile.id, {
         readonly: true,
@@ -746,6 +870,12 @@ export const useRulesStore = create<RulesState>((set, get) => ({
           : latestState.pendingDeletionConfirmRuleIds.filter(
               (id) => id !== effectiveFile.id,
             ),
+        syncVerificationPendingRuleIds:
+          effectiveFile.syncStatus === "sync-error"
+            ? latestState.syncVerificationPendingRuleIds
+            : latestState.syncVerificationPendingRuleIds.filter(
+                (id) => id !== effectiveFile.id,
+              ),
       });
     } catch (error) {
       if (
@@ -761,7 +891,7 @@ export const useRulesStore = create<RulesState>((set, get) => ({
     const { currentFile, draftContent, isSaving } = get();
     if (!currentFile || isSaving || draftContent !== currentFile.content)
       return;
-    set({ isSaving: true, error: null });
+    set({ isSaving: true, error: null, errorCode: null });
     try {
       const updated = await window.api.rules.deploy(currentFile.id);
       const availableFiles = updateRuleDescriptor(
@@ -783,6 +913,10 @@ export const useRulesStore = create<RulesState>((set, get) => ({
           conflictDialogMode: isOutOfSyncRule(updated) ? "sync" : null,
           pendingDeletionConfirmRuleIds:
             get().pendingDeletionConfirmRuleIds.filter(
+              (id) => id !== updated.id,
+            ),
+          syncVerificationPendingRuleIds:
+            get().syncVerificationPendingRuleIds.filter(
               (id) => id !== updated.id,
             ),
         });
@@ -808,7 +942,7 @@ export const useRulesStore = create<RulesState>((set, get) => ({
         ? stateBeforeResolve.currentFile.targetFingerprint
         : undefined;
 
-    set({ isSaving: true, error: null });
+    set({ isSaving: true, error: null, errorCode: null });
     try {
       const updated =
         shownFingerprint !== undefined
@@ -872,6 +1006,10 @@ export const useRulesStore = create<RulesState>((set, get) => ({
             : latestState.pendingDeletionConfirmRuleIds.filter(
                 (id) => id !== selectedRuleId,
               ),
+          syncVerificationPendingRuleIds:
+            latestState.syncVerificationPendingRuleIds.filter(
+              (id) => id !== selectedRuleId,
+            ),
         });
         return "conflict";
       }
@@ -896,12 +1034,27 @@ export const useRulesStore = create<RulesState>((set, get) => ({
         pendingDeletionConfirmRuleIds: get().pendingDeletionConfirmRuleIds.filter(
           (id) => id !== updated.id,
         ),
+        syncVerificationPendingRuleIds:
+          get().syncVerificationPendingRuleIds.filter((id) => id !== updated.id),
       });
       scheduleAllSaveSync("rules:resolve-conflict");
       refreshCommunityShareRecordIfShared("rule", updated.id);
       return postResolveConflict ? "conflict" : "saved";
     } catch (error) {
-      set({ isSaving: false, error: getErrorMessage(error) });
+      const rollbackIncomplete = isRuleRollbackIncompleteError(error);
+      await refreshRuleStateAfterSaveFailure(
+        selectedRuleId,
+        rollbackIncomplete,
+        get,
+        set,
+      );
+      set({
+        isSaving: false,
+        error: getErrorMessage(error),
+        errorCode: rollbackIncomplete
+          ? RULE_ROLLBACK_INCOMPLETE_ERROR_CODE
+          : null,
+      });
       throw error;
     }
   },

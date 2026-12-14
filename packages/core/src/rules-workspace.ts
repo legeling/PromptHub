@@ -113,6 +113,7 @@ export {
   resolveDisplayedRuleFileName,
   ruleGroupForKnownId,
 } from "./rules-workspace-support";
+export { RuleRollbackIncompleteError } from "./rules-target-commit";
 
 export function createRulesWorkspaceService(
   deps: RulesWorkspaceServiceDeps,

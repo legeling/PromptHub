@@ -1653,6 +1653,8 @@
     "saveConflictExternalUpdated": "外部文件已再次更新，请先核对最新差异后再确认覆盖。",
     "saveConflictMissingNotice": "外部目标文件已被删除。确认后将按当前草稿重新创建该文件，或点取消继续编辑。",
     "savedTargetMissing": "草稿已保存到 PromptHub，目标文件已被删除，未同步。",
+    "targetSyncPendingVerify": "同步状态待核对",
+    "saveRollbackIncomplete": "保存失败，目标文件可能已更新，请先核对内容",
     "conflictDraftVersion": "当前待保存编辑（草稿）",
     "conflictDraftSourceHint": "编辑器中尚未保存的改动",
     "conflictSaveDiffLegend": "− 当前待保存草稿 · + 外部磁盘最新内容",

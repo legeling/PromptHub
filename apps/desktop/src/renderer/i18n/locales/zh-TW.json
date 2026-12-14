@@ -1708,6 +1708,8 @@
     "saveConflictExternalUpdated": "外部檔案已再次更新，請先核對最新差異後再確認覆蓋。",
     "saveConflictMissingNotice": "外部目標檔案已被刪除。確認後將依目前草稿重新建立該檔案，或按取消繼續編輯。",
     "savedTargetMissing": "草稿已儲存至 PromptHub，目標檔案已被刪除，尚未同步。",
+    "targetSyncPendingVerify": "同步狀態待核對",
+    "saveRollbackIncomplete": "儲存失敗，目標檔案可能已更新，請先核對內容",
     "conflictDraftVersion": "目前待儲存編輯（草稿）",
     "conflictDraftSourceHint": "編輯器中尚未儲存的修改",
     "conflictSaveDiffLegend": "− 目前待儲存草稿 · + 外部磁碟最新內容",

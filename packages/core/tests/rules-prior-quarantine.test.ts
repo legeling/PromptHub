@@ -12,6 +12,7 @@ import {
 import { getRulePriorQuarantineDir } from "../src/rules-prior-quarantine";
 import {
   RuleOutOfSyncError,
+  RuleRollbackIncompleteError,
   createRulesWorkspaceService,
 } from "../src/rules-workspace";
 import {
@@ -971,6 +972,127 @@ describe("rules prior quarantine dual-editor and retention protection", () => {
       expect(
         carrier.extractLogical(fs.readFileSync(carrier.targetPath, "utf8")),
       ).toBe(carrier.extractLogical(rawLateB));
+    }
+  }, 60000);
+
+  it("reports RuleRollbackIncompleteError with EACCES and target path when target becomes unreadable before rollback (first-create and existing)", async () => {
+    if (process.platform === "win32" || process.getuid?.() === 0) {
+      return;
+    }
+
+    for (const mode of ["first-create", "existing"] as const) {
+      const { userDataPath, fakeHome, db, service } = createWorkspace(
+        `ph-rules-unreadable-rb-${mode}-`,
+      );
+      let activeDb = db;
+      let activeService = service;
+      const carriers = buildCarriers(fakeHome);
+
+      for (const carrier of carriers) {
+        if (mode === "existing") {
+          carrier.seedFile?.();
+          await activeService.saveRuleContent(
+            carrier.ruleId,
+            carrier.makeManaged("v1-base", "small"),
+            { rejectOutOfSync: false },
+          );
+        }
+
+        const beforeVersions = new RuleDB(activeDb).readVersions(carrier.ruleId);
+        activeDb.exec(`
+          CREATE TRIGGER fail_unreadable_rollback
+          BEFORE INSERT ON rule_versions
+          BEGIN
+            SELECT RAISE(ABORT, 'qa-db-failure');
+          END;
+        `);
+
+        const origLinkSync = fs.linkSync;
+        const origChmodSync = fs.chmodSync;
+        let madeUnreadable = false;
+        if (mode === "first-create") {
+          (fs as unknown as { linkSync: typeof fs.linkSync }).linkSync = ((
+            existingPath: fs.PathLike,
+            newPath: fs.PathLike,
+          ) => {
+            origLinkSync(existingPath, newPath);
+            if (
+              !madeUnreadable &&
+              path.resolve(String(newPath)) === path.resolve(carrier.targetPath)
+            ) {
+              madeUnreadable = true;
+              // Make placed target write-only so rollback readFileSync hits real EACCES
+              origChmodSync(carrier.targetPath, 0o200);
+            }
+          }) as typeof fs.linkSync;
+        } else {
+          (fs as unknown as { chmodSync: typeof fs.chmodSync }).chmodSync = ((
+            target: fs.PathLike,
+            fileMode: fs.Mode,
+          ) => {
+            origChmodSync(target, fileMode);
+            if (
+              !madeUnreadable &&
+              path.resolve(String(target)) === path.resolve(carrier.targetPath)
+            ) {
+              madeUnreadable = true;
+              // Flip target to write-only right after commit mode restore, before SQLite failure & rollback
+              origChmodSync(carrier.targetPath, 0o200);
+            }
+          }) as typeof fs.chmodSync;
+        }
+
+        const unsavedDraft = carrier.makeManaged(`unreadable-draft-${mode}`, "small");
+        let caught: unknown;
+        try {
+          await activeService.saveRuleContent(carrier.ruleId, unsavedDraft, {
+            rejectOutOfSync: true,
+          });
+        } catch (error) {
+          caught = error;
+        } finally {
+          (fs as unknown as { linkSync: typeof fs.linkSync }).linkSync =
+            origLinkSync;
+          (fs as unknown as { chmodSync: typeof fs.chmodSync }).chmodSync =
+            origChmodSync;
+          activeDb.exec("DROP TRIGGER IF EXISTS fail_unreadable_rollback;");
+        }
+
+        expect(madeUnreadable).toBe(true);
+        expect(caught).toBeInstanceOf(RuleRollbackIncompleteError);
+        const incompleteErr = caught as RuleRollbackIncompleteError;
+        expect(incompleteErr.code).toBe("RULE_ROLLBACK_INCOMPLETE");
+        expect(incompleteErr.rollbackIncomplete).toBe(true);
+        expect(incompleteErr.rollbackCode).toBe("EACCES");
+        expect(incompleteErr.targetPath).toBe(path.resolve(carrier.targetPath));
+        expect(incompleteErr.message).toContain("qa-db-failure");
+        expect(incompleteErr.message).toContain("rollback incomplete");
+        expect(incompleteErr.message).toContain("EACCES");
+        expect(incompleteErr.message).toContain(path.resolve(carrier.targetPath));
+
+        // While unreadable, readonly inspection reports sync-error without clobbering DB
+        const whileUnreadable = await activeService.readRuleContent(
+          carrier.ruleId,
+          { readonly: true },
+        );
+        expect(whileUnreadable.syncStatus).toBe("sync-error");
+
+        // Restore read permission and reopen DB: disk holds unsaved draft, DB kept prior versions -> out-of-sync
+        fs.chmodSync(carrier.targetPath, 0o644);
+        const reopened = reopenWorkspace(userDataPath, fakeHome);
+        activeDb = reopened.db;
+        activeService = reopened.service;
+
+        const afterRestorePerm = await activeService.readRuleContent(
+          carrier.ruleId,
+          { readonly: true },
+        );
+        expect(afterRestorePerm.syncStatus).toBe("out-of-sync");
+        expect(afterRestorePerm.versions).toEqual(beforeVersions);
+        expect(
+          carrier.extractLogical(fs.readFileSync(carrier.targetPath, "utf8")),
+        ).toContain(`unreadable-draft-${mode}`);
+      }
     }
   }, 60000);
 });

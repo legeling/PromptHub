@@ -1708,6 +1708,8 @@
     "saveConflictExternalUpdated": "Le fichier externe a de nouveau changé. Vérifiez la différence mise à jour avant d’écraser.",
     "saveConflictMissingNotice": "Le fichier cible externe a été supprimé. Confirmez pour le recréer avec votre brouillon, ou annulez pour continuer l’édition.",
     "savedTargetMissing": "Brouillon enregistré dans PromptHub, mais le fichier cible externe a été supprimé et n’est pas synchronisé.",
+    "targetSyncPendingVerify": "Statut de synchronisation à vérifier",
+    "saveRollbackIncomplete": "Échec de l’enregistrement ; le fichier cible a peut-être été mis à jour. Vérifiez d’abord son contenu.",
     "conflictDraftVersion": "Votre brouillon à enregistrer",
     "conflictDraftSourceHint": "Modifications non enregistrées dans l’éditeur",
     "conflictSaveDiffLegend": "− Votre brouillon · + Dernier fichier sur le disque",

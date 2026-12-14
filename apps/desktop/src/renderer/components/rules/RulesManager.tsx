@@ -1,5 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
-import type { RuleFileId } from "@prompthub/shared/types";
+import {
+  RULE_ROLLBACK_INCOMPLETE_ERROR_CODE,
+  isRuleRollbackIncompleteError,
+  type RuleFileId,
+} from "@prompthub/shared/types";
 import {
   AlertCircleIcon,
   BookOpenIcon,
@@ -42,6 +46,10 @@ export function RulesManager() {
   );
   const isRewriting = useRulesStore((state) => state.isRewriting);
   const error = useRulesStore((state) => state.error);
+  const errorCode = useRulesStore((state) => state.errorCode);
+  const syncVerificationPendingRuleIds = useRulesStore(
+    (state) => state.syncVerificationPendingRuleIds,
+  );
   const hasLoadedFiles = useRulesStore((state) => state.hasLoadedFiles);
   const loadFiles = useRulesStore((state) => state.loadFiles);
   const setDraftContent = useRulesStore((state) => state.setDraftContent);
@@ -169,6 +177,16 @@ export function RulesManager() {
       }
       showToast(t("toast.saved", "Saved successfully"), "success");
     } catch (saveError) {
+      if (isRuleRollbackIncompleteError(saveError)) {
+        showToast(
+          t(
+            "rules.saveRollbackIncomplete",
+            "Save failed; the target file may have been updated. Please verify its contents first.",
+          ),
+          "error",
+        );
+        return;
+      }
       showToast(
         saveError instanceof Error
           ? saveError.message
@@ -241,6 +259,16 @@ export function RulesManager() {
         "success",
       );
     } catch (resolveError) {
+      if (isRuleRollbackIncompleteError(resolveError)) {
+        showToast(
+          t(
+            "rules.saveRollbackIncomplete",
+            "Save failed; the target file may have been updated. Please verify its contents first.",
+          ),
+          "error",
+        );
+        return;
+      }
       showToast(
         resolveError instanceof Error
           ? resolveError.message
@@ -405,14 +433,19 @@ export function RulesManager() {
               {currentFile?.syncStatus && (
                 <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
                   <span role="status" className="text-muted-foreground">
-                    {t(
-                      {
-                        "target-missing": "rules.targetMissing",
-                        synced: "rules.targetSynced",
-                        "out-of-sync": "rules.targetDifferent",
-                        "sync-error": "rules.targetSyncError",
-                      }[currentFile.syncStatus],
-                    )}
+                    {syncVerificationPendingRuleIds.includes(currentFile.id)
+                      ? t(
+                          "rules.targetSyncPendingVerify",
+                          "Sync status needs verification",
+                        )
+                      : t(
+                          {
+                            "target-missing": "rules.targetMissing",
+                            synced: "rules.targetSynced",
+                            "out-of-sync": "rules.targetDifferent",
+                            "sync-error": "rules.targetSyncError",
+                          }[currentFile.syncStatus],
+                        )}
                   </span>
                   {currentFile.syncStatus === "target-missing" &&
                     currentFile.path &&
@@ -471,7 +504,14 @@ export function RulesManager() {
               {error ? (
                 <div className="mx-6 mt-4 flex items-start gap-3 rounded-xl border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive">
                   <AlertCircleIcon className="mt-0.5 h-4 w-4 shrink-0" />
-                  <div>{error}</div>
+                  <div>
+                    {errorCode === RULE_ROLLBACK_INCOMPLETE_ERROR_CODE
+                      ? t(
+                          "rules.saveRollbackIncomplete",
+                          "Save failed; the target file may have been updated. Please verify its contents first.",
+                        )
+                      : error}
+                  </div>
                 </div>
               ) : null}
 

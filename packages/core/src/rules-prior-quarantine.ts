@@ -463,7 +463,7 @@ export interface QuarantineReplacedTargetContext {
 export type ReclaimWrittenTargetResult =
   | { status: "restored" }
   | { status: "target-changed" }
-  | { status: "failed"; reason?: string }
+  | { status: "failed"; code?: string; reason?: string }
   | { status: "quarantine-error"; code: string; message: string };
 
 /**
@@ -490,8 +490,19 @@ export async function reclaimWrittenTargetAndRestorePrior(params: {
   let currentStat: fs.Stats;
   try {
     currentStat = fs.lstatSync(params.resolvedPath);
-  } catch {
-    return { status: "target-changed" };
+  } catch (statError) {
+    if (isNotFoundError(statError)) {
+      return { status: "target-changed" };
+    }
+    const code = getFsErrorCode(statError) ?? "ERR";
+    return {
+      status: "failed",
+      code,
+      reason:
+        statError instanceof Error
+          ? statError.message
+          : `Failed to stat target file before rollback (${code})`,
+    };
   }
   if (currentStat.isSymbolicLink() || !currentStat.isFile()) {
     return { status: "target-changed" };
@@ -500,8 +511,19 @@ export async function reclaimWrittenTargetAndRestorePrior(params: {
   let currentBytes: Buffer;
   try {
     currentBytes = fs.readFileSync(params.resolvedPath);
-  } catch {
-    return { status: "target-changed" };
+  } catch (readError) {
+    if (isNotFoundError(readError)) {
+      return { status: "target-changed" };
+    }
+    const code = getFsErrorCode(readError) ?? "ERR";
+    return {
+      status: "failed",
+      code,
+      reason:
+        readError instanceof Error
+          ? readError.message
+          : `Failed to read target file before rollback (${code})`,
+    };
   }
   if (computeRawSha256(currentBytes) !== params.writtenSha256) {
     return { status: "target-changed" };
@@ -624,8 +646,10 @@ export async function reclaimWrittenTargetAndRestorePrior(params: {
       }
       // 无法安全确认被换下文件未变化时绝不删除，保留供排查或对账。
       preserveChangedScrap(undefined);
+      const code = getFsErrorCode(readError) ?? "ERR";
       return {
         status: "failed",
+        code,
         reason:
           readError instanceof Error
             ? readError.message
