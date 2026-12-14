@@ -50,14 +50,12 @@ import {
   writeJsonFieldRuleTarget,
 } from "./rules-json-field";
 import {
-  areCursorMdcContentsSynced,
   deployCursorMdcRuleTarget,
   isCursorMdcRuleTarget,
   readCursorMdcRuleTarget,
   writeCursorMdcRuleTarget,
 } from "./rules-cursor-mdc";
 import {
-  areAlmaProfileContentsSynced,
   deployAlmaProfileRuleTarget,
   isAlmaProfileRuleTarget,
   readAlmaProfileRuleTarget,
@@ -77,12 +75,21 @@ import {
   resolveDisplayedRuleFileName,
   ruleGroupForKnownId,
   type ProjectRuleId,
+  type ReadRuleContentOptions,
   type RuleSyncInspection,
   type RulesWorkspaceService,
   type RulesWorkspaceServiceDeps,
   type SaveRuleContentOptions,
   type StoredRuleMeta,
 } from "./rules-workspace-support";
+import {
+  captureRuleTargetSnapshot,
+  commitTargetRuleWithBaseline,
+  evaluateSaveBaselineConflict,
+  inspectRuleSyncFromSnapshot,
+  resolveRuleTargetLockKey,
+  withRuleTargetLock,
+} from "./rules-target-commit";
 import {
   assertPlainRuleTargetNotSymlink,
   detectGlobalRuleOverrideMetadata,
@@ -93,6 +100,7 @@ import {
 } from "./rules-target-safety";
 export type {
   ExtraGlobalRuleTemplate,
+  ReadRuleContentOptions,
   RulesWorkspaceService,
   RulesWorkspaceServiceDeps,
   SaveRuleContentOptions,
@@ -247,97 +255,20 @@ export function createRulesWorkspaceService(
     ).reverse();
   }
   /**
-   * 检测目标规则文件与托管正文之间的同步状态，并在读取成功时附带目标正文供详情差异复用，
+   * 检测目标规则文件与托管正文之间的同步状态，并在读取成功时附带目标正文与只读版本指纹供详情差异复用，
    * 避免同一轮详情读取对目标文件执行二次同步读。
    *
    * @param meta 规则元数据
    * @param managedContent 托管规则正文
-   * @returns 包含存在性、同步状态及可选目标正文的检测结果
+   * @returns 包含存在性、同步状态、可选目标正文与版本指纹的检测结果
    * @throws 不抛出异常，目标读取异常归类为 `sync-error`
    */
   function inspectRuleSyncState(
     meta: StoredRuleMeta,
     managedContent: string,
   ): RuleSyncInspection {
-    if (!meta.targetPath) {
-      return { exists: false, syncStatus: "target-missing" };
-    }
-    if (isAlmaProfileRuleTarget(meta)) {
-      const readResult = readAlmaProfileRuleTarget(meta.targetPath);
-      if (!readResult.exists) {
-        return { exists: false, syncStatus: "target-missing" };
-      }
-      if (readResult.invalid || readResult.content === null) {
-        return { exists: true, syncStatus: "sync-error" };
-      }
-      let syncStatus: RuleSyncStatus = "out-of-sync";
-      if (areAlmaProfileContentsSynced(managedContent, readResult)) {
-        syncStatus = "synced";
-      }
-      return {
-        exists: true,
-        syncStatus,
-        targetContent: readResult.content,
-      };
-    }
-    if (isCursorMdcRuleTarget(meta)) {
-      const readResult = readCursorMdcRuleTarget(meta.targetPath);
-      if (!readResult.exists) {
-        return { exists: false, syncStatus: "target-missing" };
-      }
-      if (readResult.invalid || readResult.content === null) {
-        return { exists: true, syncStatus: "sync-error" };
-      }
-      let syncStatus: RuleSyncStatus = "out-of-sync";
-      if (areCursorMdcContentsSynced(managedContent, readResult.content)) {
-        syncStatus = "synced";
-      }
-      return {
-        exists: true,
-        syncStatus,
-        targetContent: readResult.content,
-      };
-    }
-    const jsonField = getGlobalRuleJsonField(meta.platformId);
-    if (jsonField && meta.scope === "global") {
-      const readResult = readJsonFieldRuleTarget(meta.targetPath, jsonField);
-      if (!readResult.exists) {
-        return { exists: false, syncStatus: "target-missing" };
-      }
-      if (readResult.invalid || readResult.content === null) {
-        return { exists: true, syncStatus: "sync-error" };
-      }
-      let syncStatus: RuleSyncStatus = "out-of-sync";
-      if (readResult.content.trim() === managedContent.trim()) {
-        syncStatus = "synced";
-      }
-      return {
-        exists: true,
-        syncStatus,
-        targetContent: readResult.content,
-      };
-    }
-    const pathSafety = inspectPlainRulePathSafety(meta);
-    if (pathSafety.unsafe) {
-      return { exists: true, syncStatus: "sync-error" };
-    }
-    if (!pathSafety.exists) {
-      return { exists: false, syncStatus: "target-missing" };
-    }
-    try {
-      const target = readRuleFileStrictUtf8(meta.targetPath);
-      let syncStatus: RuleSyncStatus = "out-of-sync";
-      if (target === managedContent) {
-        syncStatus = "synced";
-      }
-      return {
-        exists: true,
-        syncStatus,
-        targetContent: target,
-      };
-    } catch {
-      return { exists: true, syncStatus: "sync-error" };
-    }
+    const snapshot = captureRuleTargetSnapshot(meta);
+    return inspectRuleSyncFromSnapshot(snapshot, managedContent);
   }
 
   /**
@@ -610,14 +541,75 @@ export function createRulesWorkspaceService(
   }
 
   /**
-   * 读取单条规则的详情、版本历史与同步差异，复用检测阶段已读的目标文件正文避免重复同步 IO。
+   * 仅在内存中只读解析规则候选元数据与现有数据库记录，绝不物化未入库规则或写回数据库。
+   *
+   * @param ruleId - 规则 ID
+   * @param repository - 规则数据库实例
+   * @returns 现有记录（可为 `null`）与最新元数据视图
+   * @throws {Error} 规则不存在时抛出
+   */
+  function resolveCandidateMetaReadonly(
+    ruleId: RuleFileId,
+    repository = getRuleDb(),
+  ): { existingRecord: RuleRecord | null; candidateMeta: StoredRuleMeta } {
+    const existingRecord = repository.getById(ruleId);
+    if (isProjectRuleFileId(ruleId)) {
+      if (!existingRecord) {
+        throw new Error(`Unknown rule file id: ${ruleId}`);
+      }
+      return { existingRecord, candidateMeta: existingRecord };
+    }
+    const base = baseGlobalMeta(ruleId);
+    const candidateMeta: StoredRuleMeta = existingRecord
+      ? {
+          ...existingRecord,
+          targetPath: base.targetPath,
+          platformName: base.platformName,
+          platformDescription: base.platformDescription,
+          description: base.description,
+        }
+      : base;
+    return { existingRecord, candidateMeta };
+  }
+
+  /**
+   * 读取单条规则的详情、版本历史、同步差异与只读外部版本指纹。
+   * 当 `options?.readonly === true` 时严格只读（绝不物化未入库规则或更新数据库状态），用于桌面端重开冲突弹窗刷新最新磁盘内容。
    *
    * @param ruleId 规则 ID
-   * @returns 包含正文、版本历史与可选冲突目标正文的规则详情
+   * @param options 可选读取控制参数
+   * @returns 包含正文、版本历史、可选冲突目标正文与版本指纹的规则详情
    * @throws {Error} 当规则不存在或托管正文读取失败时抛出
    */
-  async function readRuleContent(ruleId: RuleFileId): Promise<RuleFileContent> {
+  async function readRuleContent(
+    ruleId: RuleFileId,
+    options?: ReadRuleContentOptions,
+  ): Promise<RuleFileContent> {
     const repository = getRuleDb();
+    if (options?.readonly === true) {
+      const { existingRecord, candidateMeta } = resolveCandidateMetaReadonly(
+        ruleId,
+        repository,
+      );
+      const managedExists = Boolean(
+        existingRecord && fs.existsSync(existingRecord.managedPath),
+      );
+      const content = managedExists
+        ? readManaged(existingRecord!, repository, existingRecord!)
+        : "";
+      const versions = existingRecord ? repository.readVersions(ruleId) : [];
+      const state = inspectRuleSyncState(candidateMeta, content);
+      return {
+        ...descriptor(candidateMeta, state),
+        content,
+        versions,
+        managedExists,
+        targetContent:
+          state.syncStatus === "out-of-sync" ? state.targetContent : undefined,
+        targetFingerprint: state.targetFingerprint,
+      };
+    }
+
     let meta: RuleRecord;
     if (!isProjectRuleFileId(ruleId)) {
       meta = materializeGlobalRule(ruleId, repository);
@@ -629,42 +621,15 @@ export function createRulesWorkspaceService(
     const content = readManaged(meta, repository, meta);
     const versions = repository.readVersions(ruleId);
     const state = updateSyncStatus(meta, content, repository, meta);
-    let targetContent: string | undefined;
-    if (state.syncStatus === "out-of-sync") {
-      if (state.targetContent !== undefined) {
-        targetContent = state.targetContent;
-      } else {
-        const jsonField = getGlobalRuleJsonField(meta.platformId);
-        if (jsonField && meta.scope === "global") {
-          const readResult = readJsonFieldRuleTarget(meta.targetPath, jsonField);
-          if (!readResult.invalid && readResult.content !== null) {
-            targetContent = readResult.content;
-          }
-        } else if (isAlmaProfileRuleTarget(meta)) {
-          const readResult = readAlmaProfileRuleTarget(meta.targetPath);
-          if (!readResult.invalid && readResult.content !== null) {
-            targetContent = readResult.content;
-          }
-        } else if (isCursorMdcRuleTarget(meta)) {
-          const readResult = readCursorMdcRuleTarget(meta.targetPath);
-          if (!readResult.invalid && readResult.content !== null) {
-            targetContent = readResult.content;
-          }
-        } else {
-          try {
-            targetContent = readPlainRuleTargetSafe(meta);
-          } catch {
-            targetContent = undefined;
-          }
-        }
-      }
-    }
+    const targetContent =
+      state.syncStatus === "out-of-sync" ? state.targetContent : undefined;
     return {
       ...descriptor(meta, state),
       content,
       versions,
       managedExists: fs.existsSync(meta.managedPath),
       targetContent,
+      targetFingerprint: state.targetFingerprint,
     };
   }
   async function writeTargetRule(
@@ -716,87 +681,18 @@ export function createRulesWorkspaceService(
     }
   }
   /**
-   * 在启用冲突保护保存前执行只读外部偏离检查（绝不先物化或写入任何数据库/磁盘文件）：
-   * - 已有托管副本时：外部目标与上次托管副本偏离（`out-of-sync`）即抛出 `RuleOutOfSyncError`；
-   * - 首次保存尚无托管副本时：若外部目标已存在非空手工规则内容，同样拦截抛出 `RuleOutOfSyncError`；
-   * - 软链、非法 UTF-8、损坏 JSON 或残缺 Alma 标记（`sync-error`）交由后续 fail-closed 写校验拦截，不误判为可覆盖冲突。
-   *
-   * @param ruleId - 待保存的规则 ID
-   * @throws {RuleOutOfSyncError} 检测到外部目标偏离或首次保存命中外部非空文件时抛出
-   * @throws {Error} 规则不存在时抛出
-   */
-  function assertNotOutOfSyncBeforeSave(ruleId: RuleFileId): void {
-    const repository = getRuleDb();
-    const existingRecord = repository.getById(ruleId);
-    let candidateMeta: StoredRuleMeta;
-    if (isProjectRuleFileId(ruleId)) {
-      if (!existingRecord) {
-        throw new Error(`Unknown rule file id: ${ruleId}`);
-      }
-      candidateMeta = existingRecord;
-    } else {
-      const base = baseGlobalMeta(ruleId);
-      candidateMeta = existingRecord
-        ? { ...existingRecord, targetPath: base.targetPath }
-        : base;
-    }
-
-    if (
-      !candidateMeta.targetPath ||
-      pathsEqual(candidateMeta.targetPath, candidateMeta.managedPath)
-    ) {
-      return;
-    }
-
-    const hadManagedCopy = Boolean(
-      existingRecord && fs.existsSync(existingRecord.managedPath),
-    );
-    if (hadManagedCopy) {
-      const previousManagedContent = readManaged(
-        existingRecord!,
-        repository,
-        existingRecord!,
-      );
-      const currentSyncState = inspectRuleSyncState(
-        candidateMeta,
-        previousManagedContent,
-      );
-      if (currentSyncState.syncStatus === "out-of-sync") {
-        throw new RuleOutOfSyncError(
-          candidateMeta.id,
-          candidateMeta.targetPath,
-          currentSyncState.targetContent,
-          descriptor(candidateMeta, currentSyncState),
-        );
-      }
-      return;
-    }
-
-    const initialSyncState = inspectRuleSyncState(candidateMeta, "");
-    if (
-      initialSyncState.syncStatus === "out-of-sync" &&
-      (initialSyncState.targetContent ?? "").trim().length > 0
-    ) {
-      throw new RuleOutOfSyncError(
-        candidateMeta.id,
-        candidateMeta.targetPath,
-        initialSyncState.targetContent,
-        descriptor(candidateMeta, initialSyncState),
-      );
-    }
-  }
-
-  /**
-   * 保存规则托管正文并同步写回外部目标文件。
-   * 当 `options?.rejectOutOfSync === true` 且既有托管副本与当前磁盘外部文件已偏离（`out-of-sync`），
-   * 或首次保存但外部目标已存在非空手工规则文件时，
-   * 在写入任何新版本或触碰磁盘文件前抛出 `RuleOutOfSyncError`，保护外部手工修改不被静默覆盖。
+   * 保存规则托管正文并按目标路径串行原子写回外部目标文件。
+   * - 保存开始时只读采集目标基线并在落盘前通过同步临界区复验同一基线，绝不提前写入托管副本或历史版本；
+   * - 当 `options?.rejectOutOfSync === true` 且外部文件已偏离或首次保存命中外部非空手工文件，
+   *   或当 `options?.expectedTargetFingerprint` 与磁盘最新外部内容不一致（含保存期间的并发外改）时，
+   *   均抛出携带最新 `targetContent` 与 `targetFingerprint` 的 `RuleOutOfSyncError`，零写库、零覆盖磁盘；
+   * - 软链、只读 `0444`、非法 UTF-8、损坏 JSON 或残缺 Alma 标记维持 fail-closed 返回 `sync-error` 且不改写外部字节。
    *
    * @param ruleId - 规则 ID
    * @param content - 待保存的规则正文
-   * @param options - 可选冲突保护选项（默认不拒绝以保持既有直接调用兼容；桌面 IPC 与 CLI 默认启用保护）
+   * @param options - 可选冲突保护与版本绑定选项
    * @returns 保存后的规则详情与最新同步状态
-   * @throws {RuleOutOfSyncError} 当启用冲突保护且外部文件已偏离或已存在非空手工文件时抛出
+   * @throws {RuleOutOfSyncError} 检测到外部改动冲突或保存/覆盖期间外部再次变更时抛出
    * @throws {Error} 当规则不存在、托管读取失败或存储不可用时抛出
    */
   async function saveRuleContent(
@@ -804,94 +700,169 @@ export function createRulesWorkspaceService(
     content: string,
     options?: SaveRuleContentOptions,
   ): Promise<RuleFileContent> {
-    if (options?.rejectOutOfSync === true) {
-      assertNotOutOfSyncBeforeSave(ruleId);
-    }
-    const meta = await resolveRuleMeta(ruleId);
-    const existed = fs.existsSync(meta.managedPath);
-    // Read the existing files before committing, so missing history cannot be silently discarded.
-    readManaged(meta);
+    const preflight = resolveCandidateMetaReadonly(ruleId);
+    const lockKey = resolveRuleTargetLockKey(
+      ruleId,
+      preflight.candidateMeta.targetPath,
+    );
 
-    let versionSource: RuleVersionSnapshot["source"] = "create";
-    if (existed) {
-      versionSource = "manual-save";
-    }
-    const versions = nextVersions(ruleId, content, versionSource);
-    const next = {
-      ...meta,
-      updatedAt: new Date().toISOString(),
-      syncStatus: inspectRuleSyncState(meta, content).syncStatus,
-    };
-    publish([graph(next, content, versions)]);
-    const status = await writeTargetRule(next, content);
-    const repository = getRuleDb();
-    const current = repository.getById(ruleId)!;
-    repository.upsert({ ...current, syncStatus: status });
-    return {
-      ...descriptor(next, {
-        exists: fs.existsSync(next.targetPath),
+    return withRuleTargetLock(lockKey, async () => {
+      const repository = getRuleDb();
+      const { existingRecord, candidateMeta } = resolveCandidateMetaReadonly(
+        ruleId,
+        repository,
+      );
+      const hadManagedCopy = Boolean(
+        existingRecord && fs.existsSync(existingRecord.managedPath),
+      );
+      // 提前读取现有托管正文，确保历史记录异常时不会静默丢弃，同时作为冲突检测基线。
+      const previousManagedContent = existingRecord
+        ? readManaged(existingRecord, repository, existingRecord)
+        : "";
+      const baseline = captureRuleTargetSnapshot(candidateMeta);
+      const policy = {
+        hadManagedCopy,
+        previousManagedContent,
+        rejectOutOfSync: options?.rejectOutOfSync === true,
+        expectedTargetFingerprint: options?.expectedTargetFingerprint,
+      };
+      const initialConflict = evaluateSaveBaselineConflict(baseline, policy);
+      if (initialConflict) {
+        const conflictState: RuleSyncInspection = {
+          exists: true,
+          syncStatus: "out-of-sync",
+          targetContent: initialConflict.targetContent,
+          targetFingerprint: initialConflict.targetFingerprint,
+        };
+        throw new RuleOutOfSyncError(
+          candidateMeta.id,
+          candidateMeta.targetPath,
+          initialConflict.targetContent,
+          descriptor(candidateMeta, conflictState),
+          initialConflict.targetFingerprint,
+        );
+      }
+
+      assertStorageAvailable();
+      const existingVersions = existingRecord
+        ? repository.readVersions(ruleId)
+        : [];
+      const versionSource: RuleVersionSnapshot["source"] = hadManagedCopy
+        ? "manual-save"
+        : "create";
+      const versionsAscending = (
+        existingVersions[0]?.content === content
+          ? existingVersions
+          : [createVersion(content, versionSource), ...existingVersions].slice(
+              0,
+              RULE_VERSION_LIMIT,
+            )
+      ).reverse();
+
+      const status = await commitTargetRuleWithBaseline(
+        candidateMeta,
+        content,
+        baseline,
+        {
+          ...policy,
+          onBeforeTargetCommit: options?.onBeforeTargetCommit,
+          buildConflictDescriptor: (state) => descriptor(candidateMeta, state),
+        },
+      );
+
+      const next: StoredRuleMeta = {
+        ...candidateMeta,
+        updatedAt: new Date().toISOString(),
         syncStatus: status,
-      }),
-      content,
-      versions: [...versions].reverse(),
-    };
+      };
+      publish([graph(next, content, versionsAscending)]);
+      const committedSnapshot = captureRuleTargetSnapshot(next);
+      const committedInspection = inspectRuleSyncFromSnapshot(
+        committedSnapshot,
+        content,
+      );
+      return {
+        ...descriptor(next, {
+          exists: fs.existsSync(next.targetPath),
+          syncStatus: status,
+        }),
+        content,
+        managedExists: fs.existsSync(next.managedPath),
+        targetFingerprint: committedInspection.targetFingerprint,
+        versions: [...versionsAscending].reverse(),
+      };
+    });
   }
   async function deployRuleContent(
     ruleId: RuleFileId,
   ): Promise<RuleFileContent> {
-    assertStorageAvailable();
-    const meta = await resolveRuleMeta(ruleId);
-    if (!meta.targetPath || !fs.existsSync(meta.managedPath)) {
-      throw new Error(
-        "Rule deployment requires a saved rule and a target path",
-      );
-    }
-    if (isAlmaProfileRuleTarget(meta)) {
-      await deployAlmaProfileRuleTarget(meta.targetPath, readManaged(meta));
-      return readRuleContent(ruleId);
-    }
-    // Cursor `.mdc` 必须先做 `.cursor/`、`rules/` 与目标文件软链校验，通过后再创建父目录，严禁先通过软链在远端建目录。
-    if (isCursorMdcRuleTarget(meta)) {
-      await deployCursorMdcRuleTarget(meta.targetPath, readManaged(meta));
-      return readRuleContent(ruleId);
-    }
-    const jsonField = getGlobalRuleJsonField(meta.platformId);
-    if (jsonField && meta.scope === "global") {
-      await fsp.mkdir(path.dirname(meta.targetPath), { recursive: true });
-      const existingField = readJsonFieldRuleTarget(meta.targetPath, jsonField);
-      if (existingField.invalid) {
+    const preflight = resolveCandidateMetaReadonly(ruleId);
+    const lockKey = resolveRuleTargetLockKey(
+      ruleId,
+      preflight.candidateMeta.targetPath,
+    );
+    return withRuleTargetLock(lockKey, async () => {
+      assertStorageAvailable();
+      const meta = await resolveRuleMeta(ruleId);
+      if (!meta.targetPath || !fs.existsSync(meta.managedPath)) {
         throw new Error(
-          `Cannot deploy JSON field rule because target file is invalid: ${meta.targetPath}`,
+          "Rule deployment requires a saved rule and a target path",
         );
       }
-      if (!existingField.exists || !existingField.content?.trim()) {
-        const managed = readManaged(meta);
-        await writeJsonFieldRuleTarget(meta.targetPath, jsonField, managed);
+      if (isAlmaProfileRuleTarget(meta)) {
+        await deployAlmaProfileRuleTarget(meta.targetPath, readManaged(meta));
+        return readRuleContent(ruleId);
+      }
+      // Cursor `.mdc` 必须先做 `.cursor/`、`rules/` 与目标文件软链校验，通过后再创建父目录，严禁先通过软链在远端建目录。
+      if (isCursorMdcRuleTarget(meta)) {
+        await deployCursorMdcRuleTarget(meta.targetPath, readManaged(meta));
+        return readRuleContent(ruleId);
+      }
+      const jsonField = getGlobalRuleJsonField(meta.platformId);
+      if (jsonField && meta.scope === "global") {
+        await fsp.mkdir(path.dirname(meta.targetPath), { recursive: true });
+        const existingField = readJsonFieldRuleTarget(
+          meta.targetPath,
+          jsonField,
+        );
+        if (existingField.invalid) {
+          throw new Error(
+            `Cannot deploy JSON field rule because target file is invalid: ${meta.targetPath}`,
+          );
+        }
+        if (!existingField.exists || !existingField.content?.trim()) {
+          const managed = readManaged(meta);
+          await writeJsonFieldRuleTarget(meta.targetPath, jsonField, managed);
+        }
+        return readRuleContent(ruleId);
+      }
+      assertPlainRuleTargetNotSymlink(meta);
+      if (fs.existsSync(meta.targetPath)) {
+        readRuleFileStrictUtf8(meta.targetPath);
+      }
+      await fsp.mkdir(path.dirname(meta.targetPath), { recursive: true });
+      assertPlainRuleTargetNotSymlink(meta);
+      if (fs.existsSync(meta.targetPath)) {
+        readRuleFileStrictUtf8(meta.targetPath);
+      }
+      try {
+        await fsp.copyFile(
+          meta.managedPath,
+          meta.targetPath,
+          fs.constants.COPYFILE_EXCL,
+        );
+      } catch (error) {
+        if (
+          !(
+            error instanceof Error &&
+            "code" in error &&
+            error.code === "EEXIST"
+          )
+        )
+          throw error;
       }
       return readRuleContent(ruleId);
-    }
-    assertPlainRuleTargetNotSymlink(meta);
-    if (fs.existsSync(meta.targetPath)) {
-      readRuleFileStrictUtf8(meta.targetPath);
-    }
-    await fsp.mkdir(path.dirname(meta.targetPath), { recursive: true });
-    assertPlainRuleTargetNotSymlink(meta);
-    if (fs.existsSync(meta.targetPath)) {
-      readRuleFileStrictUtf8(meta.targetPath);
-    }
-    try {
-      await fsp.copyFile(
-        meta.managedPath,
-        meta.targetPath,
-        fs.constants.COPYFILE_EXCL,
-      );
-    } catch (error) {
-      if (
-        !(error instanceof Error && "code" in error && error.code === "EEXIST")
-      )
-        throw error;
-    }
-    return readRuleContent(ruleId);
+    });
   }
   async function resolveRuleConflict(
     ruleId: RuleFileId,
@@ -899,74 +870,81 @@ export function createRulesWorkspaceService(
   ): Promise<RuleFileContent> {
     if (strategy !== "use-managed" && strategy !== "use-target")
       throw new Error(`Unknown rule conflict resolution strategy: ${strategy}`);
-    const meta = await resolveRuleMeta(ruleId);
-    const managed = readManaged(meta);
-    if (strategy === "use-managed") {
-      const status = await writeTargetRule(meta, managed);
-      const current = getRuleDb().getById(ruleId)!;
-      getRuleDb().upsert({ ...current, syncStatus: status });
-      return {
-        ...descriptor(meta, {
-          exists: fs.existsSync(meta.targetPath),
-          syncStatus: status,
-        }),
-        content: managed,
-        versions: getRuleDb().readVersions(ruleId),
-      };
-    }
-    const jsonField = getGlobalRuleJsonField(meta.platformId);
-    let content: string;
-    if (jsonField && meta.scope === "global") {
-      if (!fs.existsSync(meta.targetPath)) {
-        throw new Error(
-          `Cannot resolve rule conflict because target file is missing: ${meta.targetPath}`,
-        );
+    const preflight = resolveCandidateMetaReadonly(ruleId);
+    const lockKey = resolveRuleTargetLockKey(
+      ruleId,
+      preflight.candidateMeta.targetPath,
+    );
+    return withRuleTargetLock(lockKey, async () => {
+      const meta = await resolveRuleMeta(ruleId);
+      const managed = readManaged(meta);
+      if (strategy === "use-managed") {
+        const status = await writeTargetRule(meta, managed);
+        const current = getRuleDb().getById(ruleId)!;
+        getRuleDb().upsert({ ...current, syncStatus: status });
+        return {
+          ...descriptor(meta, {
+            exists: fs.existsSync(meta.targetPath),
+            syncStatus: status,
+          }),
+          content: managed,
+          versions: getRuleDb().readVersions(ruleId),
+        };
       }
-      const readResult = readJsonFieldRuleTarget(meta.targetPath, jsonField);
-      if (readResult.invalid || readResult.content === null) {
-        throw new Error(
-          `Cannot read JSON rule field "${jsonField}" from ${meta.targetPath}`,
-        );
+      const jsonField = getGlobalRuleJsonField(meta.platformId);
+      let content: string;
+      if (jsonField && meta.scope === "global") {
+        if (!fs.existsSync(meta.targetPath)) {
+          throw new Error(
+            `Cannot resolve rule conflict because target file is missing: ${meta.targetPath}`,
+          );
+        }
+        const readResult = readJsonFieldRuleTarget(meta.targetPath, jsonField);
+        if (readResult.invalid || readResult.content === null) {
+          throw new Error(
+            `Cannot read JSON rule field "${jsonField}" from ${meta.targetPath}`,
+          );
+        }
+        content = readResult.content;
+      } else if (isAlmaProfileRuleTarget(meta)) {
+        const readResult = readAlmaProfileRuleTarget(meta.targetPath);
+        if (!readResult.exists) {
+          throw new Error(
+            `Cannot resolve rule conflict because target file is missing: ${meta.targetPath}`,
+          );
+        }
+        if (readResult.invalid || readResult.content === null) {
+          throw new Error(
+            `Cannot read unsafe or invalid Alma USER.md file: ${meta.targetPath}`,
+          );
+        }
+        content = readResult.content;
+      } else if (isCursorMdcRuleTarget(meta)) {
+        const readResult = readCursorMdcRuleTarget(meta.targetPath);
+        if (!readResult.exists) {
+          throw new Error(
+            `Cannot resolve rule conflict because target file is missing: ${meta.targetPath}`,
+          );
+        }
+        if (readResult.invalid || readResult.content === null) {
+          throw new Error(
+            `Cannot read unsafe or invalid Cursor rule file: ${meta.targetPath}`,
+          );
+        }
+        content = readResult.content;
+      } else {
+        content = readPlainRuleTargetSafe(meta);
       }
-      content = readResult.content;
-    } else if (isAlmaProfileRuleTarget(meta)) {
-      const readResult = readAlmaProfileRuleTarget(meta.targetPath);
-      if (!readResult.exists) {
-        throw new Error(
-          `Cannot resolve rule conflict because target file is missing: ${meta.targetPath}`,
-        );
-      }
-      if (readResult.invalid || readResult.content === null) {
-        throw new Error(
-          `Cannot read unsafe or invalid Alma USER.md file: ${meta.targetPath}`,
-        );
-      }
-      content = readResult.content;
-    } else if (isCursorMdcRuleTarget(meta)) {
-      const readResult = readCursorMdcRuleTarget(meta.targetPath);
-      if (!readResult.exists) {
-        throw new Error(
-          `Cannot resolve rule conflict because target file is missing: ${meta.targetPath}`,
-        );
-      }
-      if (readResult.invalid || readResult.content === null) {
-        throw new Error(
-          `Cannot read unsafe or invalid Cursor rule file: ${meta.targetPath}`,
-        );
-      }
-      content = readResult.content;
-    } else {
-      content = readPlainRuleTargetSafe(meta);
-    }
-    const versions = nextVersions(ruleId, content, "manual-save");
-    publish([
-      graph(
-        { ...meta, syncStatus: "synced", updatedAt: new Date().toISOString() },
-        content,
-        versions,
-      ),
-    ]);
-    return readRuleContent(ruleId);
+      const versions = nextVersions(ruleId, content, "manual-save");
+      publish([
+        graph(
+          { ...meta, syncStatus: "synced", updatedAt: new Date().toISOString() },
+          content,
+          versions,
+        ),
+      ]);
+      return readRuleContent(ruleId);
+    });
   }
   async function deleteRuleVersion(
     ruleId: RuleFileId,

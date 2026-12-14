@@ -1705,6 +1705,7 @@
     "conflictResolveFailed": "ルールの競合を解決できませんでした",
     "saveConflictTitle": "保存前に外部ファイルが変更されました",
     "saveConflictMessage": "ディスク上のルールファイルが外部で変更されました。未保存の下書きはそのまま保持されています。対応方法を選んでください。",
+    "saveConflictExternalUpdated": "外部ファイルが再度更新されました。最新の差分を確認してから上書きしてください。",
     "conflictDraftVersion": "保存前の下書き",
     "conflictDraftSourceHint": "エディター内の未保存の変更",
     "conflictSaveDiffLegend": "− 保存前の下書き · + ディスク上の最新内容",

@@ -59,6 +59,8 @@ export interface RuleFileContent extends RuleFileDescriptor {
   content: string;
   managedExists?: boolean;
   targetContent?: string;
+  /** 外部目标规则内容对应的只读版本指纹，用于将桌面端冲突覆盖确认绑定到已展示版本。 */
+  targetFingerprint?: string;
   versions: RuleVersionSnapshot[];
 }
 
@@ -67,15 +69,25 @@ export type RuleConflictResolutionStrategy = "use-managed" | "use-target";
 export const RULE_OUT_OF_SYNC_ERROR_CODE = "RULE_OUT_OF_SYNC" as const;
 
 /**
- * 桌面端保存规则时的冲突保护选项。
- * 默认启用外部修改冲突保护；仅在用户显式确认覆盖外部文件时传入 `forceOverwrite: true`。
+ * 读取规则详情时的可选控制参数。
+ * 当 `readonly: true` 时仅只读检测外部磁盘状态与版本指纹，绝不物化未入库规则或写回数据库。
  */
-export interface SaveRuleOptions {
-  forceOverwrite?: boolean;
+export interface ReadRuleOptions {
+  readonly?: boolean;
 }
 
 /**
- * 当保存规则命中外部文件偏离（`out-of-sync`）时，通过 IPC 返回的结构化冲突载荷。
+ * 桌面端保存规则时的冲突保护选项。
+ * 默认启用外部修改冲突保护；仅在用户显式确认覆盖外部文件时传入 `forceOverwrite: true`，
+ * 并建议附带弹窗当前展示的 `expectedTargetFingerprint`，防止覆盖期间再次产生的未展示外部改动。
+ */
+export interface SaveRuleOptions {
+  forceOverwrite?: boolean;
+  expectedTargetFingerprint?: string;
+}
+
+/**
+ * 当保存规则命中外部文件偏离（`out-of-sync`）或确认覆盖时外部版本已再次变化，通过 IPC 返回的结构化冲突载荷。
  */
 export interface RuleSaveConflictResult {
   conflict: true;
@@ -84,6 +96,8 @@ export interface RuleSaveConflictResult {
   targetPath: string;
   syncStatus: "out-of-sync";
   targetContent: string;
+  /** 当前最新外部磁盘内容对应的版本指纹。 */
+  targetFingerprint?: string;
   /** 首次保存尚无托管记录时附带只读描述符快照，便于渲染层在不写库的前提下打开冲突对比弹窗。 */
   descriptor?: RuleFileDescriptor;
 }

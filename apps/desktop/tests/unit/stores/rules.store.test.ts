@@ -55,6 +55,7 @@ describe("rules store", () => {
       aiSummary: null,
       isLoading: false,
       isSaving: false,
+      isReviewingConflict: false,
       isRewriting: false,
       error: null,
       hasLoadedFiles: false,
@@ -753,15 +754,34 @@ describe("rules store", () => {
         targetPath: baseFile.path,
         syncStatus: "out-of-sync",
         targetContent: "# External latest",
+        targetFingerprint: "v1:present:fp-1",
+      })
+      .mockResolvedValueOnce({
+        conflict: true,
+        code: "RULE_OUT_OF_SYNC",
+        ruleId: "claude-global",
+        targetPath: baseFile.path,
+        syncStatus: "out-of-sync",
+        targetContent: "# External unseen-3",
+        targetFingerprint: "v1:present:fp-3",
       })
       .mockResolvedValueOnce({
         ...baseFile,
         content: "# My unsaved draft",
         syncStatus: "synced",
       });
+    const readMock = vi
+      .fn()
+      .mockResolvedValueOnce(baseFile)
+      .mockResolvedValueOnce({
+        ...baseFile,
+        syncStatus: "out-of-sync",
+        targetContent: "# External refreshed-2",
+        targetFingerprint: "v1:present:fp-2",
+      });
     const resolveConflictMock = vi.fn().mockResolvedValue({
       ...baseFile,
-      content: "# External latest",
+      content: "# External unseen-3",
       syncStatus: "synced",
     });
 
@@ -769,7 +789,7 @@ describe("rules store", () => {
       api: {
         rules: {
           list: vi.fn().mockResolvedValue([baseFile]),
-          read: vi.fn().mockResolvedValue(baseFile),
+          read: readMock,
           save: saveMock,
           resolveConflict: resolveConflictMock,
         },
@@ -795,25 +815,64 @@ describe("rules store", () => {
     expect(useRulesStore.getState().currentFile?.targetContent).toBe(
       "# External latest",
     );
+    expect(useRulesStore.getState().currentFile?.targetFingerprint).toBe(
+      "v1:present:fp-1",
+    );
 
-    // Dismissing preserves the unsaved draft; reopening conflict stays in save mode
+    // Dismissing preserves the unsaved draft; reopening conflict does readonly refresh
     useRulesStore.getState().dismissConflictDialog("claude-global");
     expect(useRulesStore.getState().conflictDialogRuleId).toBeNull();
     expect(useRulesStore.getState().draftContent).toBe("# My unsaved draft");
-    useRulesStore.getState().reviewCurrentConflict();
+    await useRulesStore.getState().reviewCurrentConflict();
+    expect(readMock).toHaveBeenNthCalledWith(2, "claude-global", {
+      readonly: true,
+    });
     expect(useRulesStore.getState().conflictDialogRuleId).toBe("claude-global");
     expect(useRulesStore.getState().conflictDialogMode).toBe("save");
+    expect(useRulesStore.getState().draftContent).toBe("# My unsaved draft");
+    expect(useRulesStore.getState().currentFile?.targetContent).toBe(
+      "# External refreshed-2",
+    );
+    expect(useRulesStore.getState().currentFile?.targetFingerprint).toBe(
+      "v1:present:fp-2",
+    );
 
-    // Force overwrite saves the draft and clears conflict state
+    // Confirming overwrite while disk changes to unseen-3 refreshes modal instead of clobbering
+    const staleConfirmOutcome = await useRulesStore
+      .getState()
+      .saveCurrentRule({ forceOverwrite: true });
+    expect(staleConfirmOutcome).toBe("conflict");
+    expect(saveMock).toHaveBeenNthCalledWith(
+      2,
+      "claude-global",
+      "# My unsaved draft",
+      {
+        forceOverwrite: true,
+        expectedTargetFingerprint: "v1:present:fp-2",
+      },
+    );
+    expect(useRulesStore.getState().conflictDialogRuleId).toBe("claude-global");
+    expect(useRulesStore.getState().draftContent).toBe("# My unsaved draft");
+    expect(useRulesStore.getState().currentFile?.targetContent).toBe(
+      "# External unseen-3",
+    );
+    expect(useRulesStore.getState().currentFile?.targetFingerprint).toBe(
+      "v1:present:fp-3",
+    );
+
+    // Confirming overwrite again with latest fingerprint saves the draft and clears conflict state
     const forcedOutcome = await useRulesStore
       .getState()
       .saveCurrentRule({ forceOverwrite: true });
     expect(forcedOutcome).toBe("saved");
     expect(saveMock).toHaveBeenNthCalledWith(
-      2,
+      3,
       "claude-global",
       "# My unsaved draft",
-      { forceOverwrite: true },
+      {
+        forceOverwrite: true,
+        expectedTargetFingerprint: "v1:present:fp-3",
+      },
     );
     expect(useRulesStore.getState().conflictDialogRuleId).toBeNull();
     expect(useRulesStore.getState().conflictDialogMode).toBeNull();
@@ -825,7 +884,7 @@ describe("rules store", () => {
       "claude-global",
       "use-target",
     );
-    expect(useRulesStore.getState().draftContent).toBe("# External latest");
+    expect(useRulesStore.getState().draftContent).toBe("# External unseen-3");
   });
 
   it("opens save-conflict dialog without overwriting when createRule hits an existing external file", async () => {

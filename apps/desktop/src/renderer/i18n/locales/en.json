@@ -1650,6 +1650,7 @@
     "conflictResolveFailed": "Failed to resolve rule conflict",
     "saveConflictTitle": "External file changed before saving",
     "saveConflictMessage": "The file on disk changed outside PromptHub. Your unsaved draft is still kept below. Choose how to proceed.",
+    "saveConflictExternalUpdated": "The external file changed again. Review the updated diff before overwriting.",
     "conflictDraftVersion": "Your unsaved draft",
     "conflictDraftSourceHint": "Unsaved edits in editor",
     "conflictSaveDiffLegend": "− Your unsaved draft · + External file version",

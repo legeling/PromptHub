@@ -72,6 +72,7 @@ describe("RulesManager", () => {
       aiSummary: null,
       isLoading: false,
       isSaving: false,
+      isReviewingConflict: false,
       isRewriting: false,
       error: null,
       hasLoadedFiles: false,
@@ -1246,5 +1247,150 @@ describe("RulesManager", () => {
         screen.getByDisplayValue("# External editor change v2"),
       ).toBeInTheDocument();
     });
+  });
+
+  it("refreshes external content on Review conflict and blocks overwrite when disk changes again while modal is open", async () => {
+    const baseFile = {
+      id: "claude-global",
+      platformId: "claude",
+      platformName: "Claude Code",
+      platformIcon: "Bot",
+      platformDescription: "Claude rules",
+      name: "CLAUDE.md",
+      description: "Claude rules",
+      path: "/Users/test/.claude/CLAUDE.md",
+      exists: true,
+      group: "assistant",
+      syncStatus: "synced",
+      content: "# Managed base",
+      versions: [],
+    };
+    const readMock = vi
+      .fn()
+      .mockResolvedValueOnce(baseFile)
+      .mockResolvedValueOnce({
+        ...baseFile,
+        syncStatus: "out-of-sync",
+        targetContent: "# shown-1",
+        targetFingerprint: "v1:present:shown-1",
+      });
+    const saveMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        conflict: true,
+        code: "RULE_OUT_OF_SYNC",
+        ruleId: "claude-global",
+        targetPath: baseFile.path,
+        syncStatus: "out-of-sync",
+        targetContent: "# initial-external",
+        targetFingerprint: "v1:present:initial",
+      })
+      .mockResolvedValueOnce({
+        conflict: true,
+        code: "RULE_OUT_OF_SYNC",
+        ruleId: "claude-global",
+        targetPath: baseFile.path,
+        syncStatus: "out-of-sync",
+        targetContent: "# unseen-2",
+        targetFingerprint: "v1:present:unseen-2",
+      })
+      .mockResolvedValueOnce({
+        ...baseFile,
+        content: "# final-draft",
+        syncStatus: "synced",
+      });
+
+    installWindowMocks({
+      api: {
+        rules: {
+          list: vi.fn().mockResolvedValue([baseFile]),
+          read: readMock,
+          save: saveMock,
+        },
+      },
+    });
+
+    await act(async () => {
+      await renderWithI18n(<RulesManager />, { language: "en" });
+    });
+    await screen.findByDisplayValue("# Managed base");
+
+    fireEvent.change(screen.getByRole("textbox", { name: "Rule Content" }), {
+      target: { value: "# final-draft" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Save and sync to target" }),
+    );
+    expect(
+      await screen.findByText("External file changed before saving"),
+    ).toBeInTheDocument();
+
+    // Dismiss modal, external file changes, click Review conflict -> shows refreshed # shown-1
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => {
+      expect(
+        screen.queryByText("External file changed before saving"),
+      ).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Review conflict" }));
+    expect(
+      await screen.findByText("External file changed before saving"),
+    ).toBeInTheDocument();
+    expect(readMock).toHaveBeenNthCalledWith(2, "claude-global", {
+      readonly: true,
+    });
+    fireEvent.click(screen.getByRole("tab", { name: "Side by side" }));
+    expect(
+      screen.getByTestId("rules-conflict-external-content"),
+    ).toHaveTextContent("# shown-1");
+
+    // Click Overwrite while disk changed to # unseen-2 -> stays open with refreshed diff & warning toast
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Overwrite external file (save my changes)",
+      }),
+    );
+    await waitFor(() => {
+      expect(saveMock).toHaveBeenNthCalledWith(
+        2,
+        "claude-global",
+        "# final-draft",
+        {
+          forceOverwrite: true,
+          expectedTargetFingerprint: "v1:present:shown-1",
+        },
+      );
+      expect(
+        screen.getByTestId("rules-conflict-external-content"),
+      ).toHaveTextContent("# unseen-2");
+    });
+    expect(showToast).toHaveBeenCalledWith(
+      "The external file changed again. Review the updated diff before overwriting.",
+      "warning",
+    );
+    expect(showToast).not.toHaveBeenCalledWith("Saved successfully", "success");
+
+    // Confirm again after viewing # unseen-2 -> sends updated fingerprint and succeeds
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Overwrite external file (save my changes)",
+      }),
+    );
+    await waitFor(() => {
+      expect(saveMock).toHaveBeenNthCalledWith(
+        3,
+        "claude-global",
+        "# final-draft",
+        {
+          forceOverwrite: true,
+          expectedTargetFingerprint: "v1:present:unseen-2",
+        },
+      );
+      expect(
+        screen.queryByText("External file changed before saving"),
+      ).not.toBeInTheDocument();
+    });
+    expect(showToast).toHaveBeenCalledWith("Saved successfully", "success");
   });
 });

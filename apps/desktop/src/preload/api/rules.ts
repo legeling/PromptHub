@@ -4,6 +4,7 @@ import type {
   CreateRuleProjectInput,
   ImportScannedProjectRulesInput,
   ImportScannedProjectRulesResult,
+  ReadRuleOptions,
   RuleBackupRecord,
   RuleConflictResolutionStrategy,
   RuleFileContent,
@@ -23,8 +24,13 @@ export const rulesApi = {
     ipcRenderer.invoke(IPC_CHANNELS.RULES_LIST),
   scan: (): Promise<RuleFileDescriptor[]> =>
     ipcRenderer.invoke(IPC_CHANNELS.RULES_SCAN),
-  read: (ruleId: RuleFileId): Promise<RuleFileContent> =>
-    ipcRenderer.invoke(IPC_CHANNELS.RULES_READ, ruleId),
+  read: (
+    ruleId: RuleFileId,
+    options?: ReadRuleOptions,
+  ): Promise<RuleFileContent> =>
+    options === undefined
+      ? ipcRenderer.invoke(IPC_CHANNELS.RULES_READ, ruleId)
+      : ipcRenderer.invoke(IPC_CHANNELS.RULES_READ, ruleId, options),
   save: (
     ruleId: RuleFileId,
     content: string,

@@ -134,6 +134,7 @@ describe("rules IPC", () => {
         ruleId: "claude-global",
         targetPath: "/tmp/CLAUDE.md",
         targetContent: "# External latest",
+        targetFingerprint: "v1:present:fp1",
         descriptor: conflictDescriptor,
       })
       .mockResolvedValueOnce({
@@ -153,6 +154,7 @@ describe("rules IPC", () => {
       targetPath: "/tmp/CLAUDE.md",
       syncStatus: "out-of-sync",
       targetContent: "# External latest",
+      targetFingerprint: "v1:present:fp1",
       descriptor: conflictDescriptor,
     });
     expect(saveRuleContentMock).toHaveBeenNthCalledWith(
@@ -167,7 +169,7 @@ describe("rules IPC", () => {
         null,
         "claude-global",
         "# Forced draft",
-        { forceOverwrite: true },
+        { forceOverwrite: true, expectedTargetFingerprint: "v1:present:fp1" },
       ),
     ).resolves.toEqual(
       expect.objectContaining({
@@ -180,8 +182,31 @@ describe("rules IPC", () => {
       2,
       "claude-global",
       "# Forced draft",
-      { rejectOutOfSync: false },
+      {
+        rejectOutOfSync: false,
+        expectedTargetFingerprint: "v1:present:fp1",
+      },
     );
+
+    readRuleContentMock.mockResolvedValueOnce({
+      id: "claude-global",
+      content: "# Managed",
+      targetContent: "# Fresh external",
+      targetFingerprint: "v1:present:fp2",
+    });
+    await expect(
+      handlers[IPC_CHANNELS.RULES_READ](null, "claude-global", {
+        readonly: true,
+      }),
+    ).resolves.toEqual(
+      expect.objectContaining({
+        targetContent: "# Fresh external",
+        targetFingerprint: "v1:present:fp2",
+      }),
+    );
+    expect(readRuleContentMock).toHaveBeenCalledWith("claude-global", {
+      readonly: true,
+    });
   });
 
   it("rejects invalid save, rewrite, addProject, removeProject, and import payloads", async () => {
@@ -204,10 +229,59 @@ describe("rules IPC", () => {
     ).rejects.toThrow("rules:save options must be an object");
 
     await expect(
+      handlers[IPC_CHANNELS.RULES_SAVE](
+        null,
+        "claude-global",
+        "# Saved",
+        new Date(),
+      ),
+    ).rejects.toThrow("rules:save options must be an object");
+
+    await expect(
+      handlers[IPC_CHANNELS.RULES_SAVE](
+        null,
+        "claude-global",
+        "# Saved",
+        new Map(),
+      ),
+    ).rejects.toThrow("rules:save options must be an object");
+
+    await expect(
+      handlers[IPC_CHANNELS.RULES_SAVE](
+        null,
+        "claude-global",
+        "# Saved",
+        new Set(),
+      ),
+    ).rejects.toThrow("rules:save options must be an object");
+
+    await expect(
       handlers[IPC_CHANNELS.RULES_SAVE](null, "claude-global", "# Saved", {
         forceOverwrite: "yes",
       }),
     ).rejects.toThrow("rules:save options.forceOverwrite must be a boolean");
+
+    await expect(
+      handlers[IPC_CHANNELS.RULES_SAVE](null, "claude-global", "# Saved", {
+        expectedTargetFingerprint: "   ",
+      }),
+    ).rejects.toThrow(
+      "rules:save options.expectedTargetFingerprint must be a non-empty string",
+    );
+
+    await expect(
+      handlers[IPC_CHANNELS.RULES_READ](null, "invalid-id"),
+    ).rejects.toThrow("rules:read requires a valid ruleId");
+
+    await expect(
+      handlers[IPC_CHANNELS.RULES_READ](null, "claude-global", new Date()),
+    ).rejects.toThrow("rules:read options must be an object");
+
+    await expect(
+      handlers[IPC_CHANNELS.RULES_READ](null, "claude-global", {
+        readonly: "yes",
+      }),
+    ).rejects.toThrow("rules:read options.readonly must be a boolean");
 
     await expect(
       handlers[IPC_CHANNELS.RULES_REWRITE](null, { instruction: 123 }),

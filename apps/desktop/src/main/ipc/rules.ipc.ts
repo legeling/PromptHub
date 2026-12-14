@@ -7,6 +7,7 @@ import {
   type CreateRuleProjectInput,
   type ImportScannedProjectRulesInput,
   type ImportScannedProjectRulesResult,
+  type ReadRuleOptions,
   type RuleBackupRecord,
   type RuleConflictResolutionStrategy,
   type RuleFileContent,
@@ -42,7 +43,16 @@ interface OutOfSyncErrorShape {
   ruleId: RuleFileId;
   targetPath: string;
   targetContent?: string;
+  targetFingerprint?: string;
   descriptor?: RuleFileDescriptor;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
 }
 
 function isRuleOutOfSyncErrorLike(
@@ -76,8 +86,28 @@ export function registerRulesIPC(): void {
 
   ipcMain.handle(
     IPC_CHANNELS.RULES_READ,
-    async (_event, ruleId: RuleFileId): Promise<RuleFileContent> => {
-      return readRuleContent(ruleId);
+    async (
+      _event,
+      ruleId: RuleFileId,
+      options?: ReadRuleOptions,
+    ): Promise<RuleFileContent> => {
+      if (typeof ruleId !== "string" || !isRuleFileId(ruleId)) {
+        throw new Error("rules:read requires a valid ruleId");
+      }
+      if (options !== undefined) {
+        if (!isPlainObject(options)) {
+          throw new Error("rules:read options must be an object");
+        }
+        if (
+          options.readonly !== undefined &&
+          typeof options.readonly !== "boolean"
+        ) {
+          throw new Error("rules:read options.readonly must be a boolean");
+        }
+      }
+      return options?.readonly === true
+        ? readRuleContent(ruleId, { readonly: true })
+        : readRuleContent(ruleId);
     },
   );
 
@@ -105,11 +135,7 @@ export function registerRulesIPC(): void {
         throw new Error("rules:save requires a string content");
       }
       if (options !== undefined) {
-        if (
-          typeof options !== "object" ||
-          options === null ||
-          Array.isArray(options)
-        ) {
+        if (!isPlainObject(options)) {
           throw new Error("rules:save options must be an object");
         }
         if (
@@ -118,12 +144,29 @@ export function registerRulesIPC(): void {
         ) {
           throw new Error("rules:save options.forceOverwrite must be a boolean");
         }
+        if (
+          options.expectedTargetFingerprint !== undefined &&
+          (typeof options.expectedTargetFingerprint !== "string" ||
+            options.expectedTargetFingerprint.trim().length === 0 ||
+            options.expectedTargetFingerprint.includes("\0"))
+        ) {
+          throw new Error(
+            "rules:save options.expectedTargetFingerprint must be a non-empty string",
+          );
+        }
       }
 
       const forceOverwrite = options?.forceOverwrite === true;
+      const expectedTargetFingerprint =
+        typeof options?.expectedTargetFingerprint === "string"
+          ? options.expectedTargetFingerprint
+          : undefined;
       try {
         return await saveRuleContent(ruleId, content, {
           rejectOutOfSync: !forceOverwrite,
+          ...(expectedTargetFingerprint !== undefined
+            ? { expectedTargetFingerprint }
+            : {}),
         });
       } catch (error) {
         if (isRuleOutOfSyncErrorLike(error)) {
@@ -137,6 +180,9 @@ export function registerRulesIPC(): void {
               typeof error.targetContent === "string"
                 ? error.targetContent
                 : "",
+            ...(typeof error.targetFingerprint === "string"
+              ? { targetFingerprint: error.targetFingerprint }
+              : {}),
             descriptor: error.descriptor,
           };
         }

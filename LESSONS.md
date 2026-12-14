@@ -83,3 +83,14 @@
 - **原因**：社区市场静态仓与 Cloudflare 边缘服务未上线前即在代码与界面中暴露硬编码链接，而单测又用主仓/假域名替代生产 URL 跑绿，导致真机默认安装态下 Prompt 商店呈空态、投稿指南跳转 404 且分享表单形同死表单。
 - **证据**：`packages/shared/types/community-share.ts:72`、`packages/core/src/community-share/package-share.ts:104-105`、`packages/core/src/market/prompt-store-service.ts:727`、`apps/desktop/tests/unit/components/community-package-share-wizard.test.tsx:38-40`、`apps/desktop/tests/unit/main/community-share-ipc.test.ts:33`（`MARKET-UX-070`）。
 - **Seen**：1
+
+---
+
+## 9. 规则保存防外部静默覆盖必须坚持「同基线临界区核对、先校验落盘再入库、覆盖确认绑定已展示指纹」
+
+- **规则**：
+  1. 规则保存必须按规范化目标路径串行执行，在保存开始时单次只读采集磁盘基线，先写进程唯一临时文件并在**零 `await` 同步临界区**内重新核对同一基线与软链后再原子替换；仅在外部目标落盘通过校验后再写入托管副本与 SQLite 版本历史，任何阶段命中并发外改都必须中止且零新增版本。
+  2. 桌面端重开冲突弹窗（「查看冲突」）必须以严格只读方式刷新磁盘最新外部内容与版本指纹（绝不物化未入库规则、绝不覆盖未保存草稿）；确认覆盖必须携带当前弹窗展示的 `expectedTargetFingerprint`，若确认瞬间磁盘已再次变化，必须拦截覆盖、保留草稿并刷新差异让用户重新确认。
+- **原因**：仅在异步准备前做一次冲突检查且提前写库，会在准备与落盘的几十毫秒空窗内被外部编辑器改写后静默覆盖并留下孤儿版本；仅用布尔 `forceOverwrite: true` 覆盖则会把弹窗打开期间新产生的未展示外部修改直接写掉。
+- **证据**：`packages/core/src/rules-target-commit.ts`、`packages/core/src/rules-workspace.ts`、`apps/desktop/src/main/ipc/rules.ipc.ts`、`apps/desktop/src/renderer/stores/rules.store.ts` 及 `packages/core/tests/rules-save-conflict-protection.test.ts`。
+- **Seen**：1

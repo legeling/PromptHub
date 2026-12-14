@@ -11,6 +11,7 @@ import {
   type CustomRuleFileId,
   type ImportScannedProjectRulesInput,
   type ImportScannedProjectRulesResult,
+  type ReadRuleOptions,
   type RuleBackupRecord,
   type RuleConflictResolutionStrategy,
   type RuleFileContent,
@@ -33,15 +34,24 @@ export const SAFE_PROJECT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u;
 export type ProjectRuleId = `project:${string}`;
 
 /**
- * 保存规则内容时的冲突保护选项。
+ * 读取规则内容时的可选参数。
+ */
+export type ReadRuleContentOptions = ReadRuleOptions;
+
+/**
+ * 保存规则内容时的冲突保护与并发提交选项。
  */
 export interface SaveRuleContentOptions {
   /** 为 `true` 时，若外部目标文件已偏离上次托管副本（`out-of-sync`），拒绝静默覆写并抛出 `RuleOutOfSyncError`。 */
   rejectOutOfSync?: boolean;
+  /** 将本次保存（含确认覆盖）绑定到调用方已展示的外部版本指纹；落盘前若磁盘内容已再次变化，仍拒绝覆盖并抛出最新 `RuleOutOfSyncError`。 */
+  expectedTargetFingerprint?: string;
+  /** 仅限内部并发测试注入：在临时文件写入完成、同步临界区校验并替换目标文件前触发。 */
+  onBeforeTargetCommit?: () => Promise<void> | void;
 }
 
 /**
- * 当外部规则目标文件已发生外部修改（`out-of-sync`）且调用方启用冲突保护时抛出的结构化异常。
+ * 当外部规则目标文件已发生外部修改（`out-of-sync`）或确认覆盖期间版本漂移时抛出的结构化异常。
  */
 export class RuleOutOfSyncError extends Error {
   readonly code = RULE_OUT_OF_SYNC_ERROR_CODE;
@@ -49,6 +59,7 @@ export class RuleOutOfSyncError extends Error {
   readonly targetPath: string;
   readonly syncStatus = "out-of-sync" as const;
   readonly targetContent?: string;
+  readonly targetFingerprint?: string;
   readonly descriptor?: RuleFileDescriptor;
 
   constructor(
@@ -56,6 +67,7 @@ export class RuleOutOfSyncError extends Error {
     targetPath: string,
     targetContent?: string,
     descriptor?: RuleFileDescriptor,
+    targetFingerprint?: string,
   ) {
     super(
       `Rule "${ruleId}" target file has external changes (out-of-sync) and cannot be overwritten without explicit confirmation`,
@@ -64,6 +76,7 @@ export class RuleOutOfSyncError extends Error {
     this.ruleId = ruleId;
     this.targetPath = targetPath;
     this.targetContent = targetContent;
+    this.targetFingerprint = targetFingerprint;
     this.descriptor = descriptor;
   }
 }
@@ -96,6 +109,7 @@ export interface RuleSyncInspection {
   exists: boolean;
   syncStatus: RuleSyncStatus;
   targetContent?: string;
+  targetFingerprint?: string;
 }
 
 export interface ImportRuleBackupRecordsOptions {
@@ -129,7 +143,10 @@ export interface RulesWorkspaceService {
   scanRuleDescriptors: () => Promise<RuleFileDescriptor[]>;
   getProjectMetaById: (ruleId: ProjectRuleId) => Promise<StoredRuleMeta | null>;
   resolveRuleMeta: (ruleId: RuleFileId) => Promise<StoredRuleMeta>;
-  readRuleContent: (ruleId: RuleFileId) => Promise<RuleFileContent>;
+  readRuleContent: (
+    ruleId: RuleFileId,
+    options?: ReadRuleContentOptions,
+  ) => Promise<RuleFileContent>;
   deployRuleContent: (ruleId: RuleFileId) => Promise<RuleFileContent>;
   saveRuleContent: (
     ruleId: RuleFileId,
@@ -231,19 +248,26 @@ function resolveCanonicalExistingPath(inputPath: string): string {
  * @returns 两个路径是否等价
  * @throws {Error} 本函数不主动抛出异常
  */
+export function normalizeComparableRulePath(
+  inputPath: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const canonical = resolveCanonicalExistingPath(inputPath);
+  if (CASE_INSENSITIVE_PLATFORMS.has(platform)) {
+    return canonical.toLowerCase();
+  }
+  return canonical;
+}
+
 export function pathsEqual(
   left: string,
   right: string,
   platform: NodeJS.Platform = process.platform,
 ): boolean {
-  const normalize = (value: string): string => {
-    const canonical = resolveCanonicalExistingPath(value);
-    if (CASE_INSENSITIVE_PLATFORMS.has(platform)) {
-      return canonical.toLowerCase();
-    }
-    return canonical;
-  };
-  return normalize(left) === normalize(right);
+  return (
+    normalizeComparableRulePath(left, platform) ===
+    normalizeComparableRulePath(right, platform)
+  );
 }
 
 export function encodeRuleId(ruleId: RuleFileId): string {

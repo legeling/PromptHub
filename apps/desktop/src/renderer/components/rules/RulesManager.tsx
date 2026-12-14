@@ -37,6 +37,9 @@ export function RulesManager() {
   const draftContent = useRulesStore((state) => state.draftContent);
   const isLoading = useRulesStore((state) => state.isLoading);
   const isSaving = useRulesStore((state) => state.isSaving);
+  const isReviewingConflict = useRulesStore(
+    (state) => state.isReviewingConflict,
+  );
   const isRewriting = useRulesStore((state) => state.isRewriting);
   const error = useRulesStore((state) => state.error);
   const hasLoadedFiles = useRulesStore((state) => state.hasLoadedFiles);
@@ -127,6 +130,15 @@ export function RulesManager() {
         forceOverwrite ? { forceOverwrite: true } : undefined,
       );
       if (outcome === "conflict") {
+        if (forceOverwrite) {
+          showToast(
+            t(
+              "rules.saveConflictExternalUpdated",
+              "The external file changed again. Review the updated diff before overwriting.",
+            ),
+            "warning",
+          );
+        }
         return;
       }
       if (useRulesStore.getState().currentFile?.syncStatus === "sync-error") {
@@ -374,8 +386,8 @@ export function RulesManager() {
                     <Button
                       type="button"
                       variant="secondary"
-                      disabled={isSaving}
-                      onClick={reviewCurrentConflict}
+                      disabled={isSaving || isReviewingConflict}
+                      onClick={() => void reviewCurrentConflict()}
                     >
                       {t("rules.reviewConflict")}
                     </Button>

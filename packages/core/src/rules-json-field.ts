@@ -30,7 +30,7 @@ function isNotFoundError(error: unknown): boolean {
  * @returns 目标常规文件存在时返回 `true`，不存在（`ENOENT`）时返回 `false`
  * @throws {Error} 命中符号链接或非常规节点时抛出异常
  */
-function assertJsonFieldTargetSafe(targetPath: string): boolean {
+export function assertJsonFieldTargetSafe(targetPath: string): boolean {
   const resolved = path.resolve(targetPath);
   const parentDir = path.dirname(resolved);
   if (hasUnsafeEnvironmentRootSymlink(parentDir)) {
@@ -113,6 +113,41 @@ function parseFieldSegments(fieldPath: string): string[] {
 }
 
 /**
+ * 从严格 UTF-8 解码后的 JSON/JSONC 文本中只读解析指定字段路径的字符串值。
+ * 若文本为空白、损坏、根节点非对象或目标字段存在但非字符串（含 `null`），返回 `invalid: true`。
+ *
+ * @param raw - 严格 UTF-8 原始 JSON/JSONC 文本
+ * @param fieldPath - 点分字段路径（如 `personalization.customPrompt`）
+ * @returns 字段值与合法性标记
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function parseJsonFieldRuleRawText(
+  raw: string,
+  fieldPath: string,
+): { content: string | null; invalid: boolean } {
+  if (raw.trim().length === 0) {
+    return { content: null, invalid: true };
+  }
+  const parseErrors: ParseError[] = [];
+  const root = parseTree(raw, parseErrors, {
+    disallowComments: false,
+    allowTrailingComma: true,
+  });
+  if (!root || parseErrors.length > 0 || root.type !== "object") {
+    return { content: null, invalid: true };
+  }
+  const segments = parseFieldSegments(fieldPath);
+  const node = findNodeAtLocation(root, segments);
+  if (!node) {
+    return { content: "", invalid: false };
+  }
+  if (node.type !== "string" || typeof node.value !== "string") {
+    return { content: null, invalid: true };
+  }
+  return { content: node.value, invalid: false };
+}
+
+/**
  * 从目标 JSON/JSONC 配置文件读取指定字段路径的指令文本。
  * 若文件含非法 UTF-8 字节、空白非合法 JSON、损坏、根节点非对象，或目标字段存在但非字符串（含 `null`），
  * 均返回 `invalid: true` 触发 fail-closed，绝不覆盖未知数据。
@@ -141,87 +176,47 @@ export function readJsonFieldRuleTarget(
   } catch {
     return { exists: true, content: null, invalid: true };
   }
-  if (raw.trim().length === 0) {
-    return { exists: true, content: null, invalid: true };
-  }
-  const parseErrors: ParseError[] = [];
-  const root = parseTree(raw, parseErrors, {
-    disallowComments: false,
-    allowTrailingComma: true,
-  });
-  if (!root || parseErrors.length > 0 || root.type !== "object") {
-    return { exists: true, content: null, invalid: true };
-  }
-  const segments = parseFieldSegments(fieldPath);
-  const node = findNodeAtLocation(root, segments);
-  if (!node) {
-    return { exists: true, content: "", invalid: false };
-  }
-  if (node.type !== "string" || typeof node.value !== "string") {
-    return { exists: true, content: null, invalid: true };
-  }
-  return { exists: true, content: node.value, invalid: false };
+  const parsed = parseJsonFieldRuleRawText(raw, fieldPath);
+  return { exists: true, content: parsed.content, invalid: parsed.invalid };
 }
 
 /**
- * 以进程唯一临时文件（`pid` + `randomUUID()`）原子写入 UTF-8 配置文件，避免并发写碰撞。
+ * 在纯内存中将目标 JSON/JSONC 原文的指定字段更新为新正文，完整保留其余键、顺序与格式；
+ * 当正文为空白时移除该字段并按需清理空父对象。若原文非法或目标字段非字符串则 fail-closed 抛错。
  *
- * @param targetPath 目标文件路径
- * @param content 完整 UTF-8 文本内容
- * @returns 写入完成 Promise
- * @throws {Error} 当创建目录、写临时文件或原子重命名失败时抛出
+ * @param existingRaw - 磁盘原文（文件不存在时传 `null`）
+ * @param fieldPath - 点分字段路径
+ * @param content - 待写入的指令正文
+ * @param targetPathForError - 用于错误上下文的目标路径
+ * @returns 合并后的最终 UTF-8 JSON 文本（带末尾换行）
+ * @throws {Error} 当字段路径为空、原文损坏或目标字段非字符串时抛出异常
  */
-async function writeAtomicUtf8(targetPath: string, content: string): Promise<void> {
-  await fsp.mkdir(path.dirname(targetPath), { recursive: true });
-  const tempPath = `${targetPath}.${process.pid}.${crypto.randomUUID()}.tmp`;
-  try {
-    await fsp.writeFile(tempPath, content, { encoding: "utf8", mode: 0o600 });
-    await fsp.rename(tempPath, targetPath);
-  } finally {
-    await fsp.rm(tempPath, { force: true }).catch(() => undefined);
-  }
-}
-
-/**
- * 仅更新目标 JSON 配置文件中指定字段路径的指令文本，完整保留该文件其余键、顺序与格式。
- * 文件不存在时正常创建；若已有文件包含非法 UTF-8 字节、为空白非合法 JSON、损坏、根节点非对象，
- * 或已有目标字段为非字符串（含 `null`/数字/对象），则 fail-closed 抛错并拒绝覆写。
- * 当正文为空白时移除该字段，并在父对象已无其他键时顺带清理空父对象。
- *
- * @param targetPath 目标 JSON 配置文件路径
- * @param fieldPath 点分字段路径（如 `personalization.customPrompt`）
- * @param content 待写入的指令正文
- * @returns 写入完成 Promise
- * @throws {Error} 当现有文件编码非法、非合法 JSON 对象、目标字段非字符串或写入失败时抛出
- */
-export async function writeJsonFieldRuleTarget(
-  targetPath: string,
+export function renderJsonFieldRuleContent(
+  existingRaw: string | null,
   fieldPath: string,
   content: string,
-): Promise<void> {
+  targetPathForError = "<json-rule-target>",
+): string {
   const segments = parseFieldSegments(fieldPath);
   if (segments.length === 0) {
     throw new Error("JSON rule field path must not be empty");
   }
 
   let raw = "{}\n";
-  const exists = assertJsonFieldTargetSafe(targetPath);
-  if (exists) {
-    const existingBytes = await fsp.readFile(targetPath);
-    const existing = decodeStrictUtf8(existingBytes);
-    if (existing.trim().length === 0) {
+  if (existingRaw !== null) {
+    if (existingRaw.trim().length === 0) {
       throw new Error(
-        `Refusing to overwrite empty or invalid JSON rule target: ${targetPath}`,
+        `Refusing to overwrite empty or invalid JSON rule target: ${targetPathForError}`,
       );
     }
     const parseErrors: ParseError[] = [];
-    const root = parseTree(existing, parseErrors, {
+    const root = parseTree(existingRaw, parseErrors, {
       disallowComments: false,
       allowTrailingComma: true,
     });
     if (!root || parseErrors.length > 0 || root.type !== "object") {
       throw new Error(
-        `Refusing to overwrite non-JSON-object rule target: ${targetPath}`,
+        `Refusing to overwrite non-JSON-object rule target: ${targetPathForError}`,
       );
     }
     const existingNode = findNodeAtLocation(root, segments);
@@ -230,10 +225,10 @@ export async function writeJsonFieldRuleTarget(
       (existingNode.type !== "string" || typeof existingNode.value !== "string")
     ) {
       throw new Error(
-        `Refusing to overwrite non-string JSON rule field "${fieldPath}" in ${targetPath}`,
+        `Refusing to overwrite non-string JSON rule field "${fieldPath}" in ${targetPathForError}`,
       );
     }
-    raw = existing;
+    raw = existingRaw;
   }
 
   const formattingOptions = {
@@ -280,6 +275,57 @@ export async function writeJsonFieldRuleTarget(
   if (!nextRaw.endsWith("\n")) {
     nextRaw = `${nextRaw}\n`;
   }
+  return nextRaw;
+}
+
+/**
+ * 以进程唯一临时文件（`pid` + `randomUUID()`）原子写入 UTF-8 配置文件，避免并发写碰撞。
+ *
+ * @param targetPath 目标文件路径
+ * @param content 完整 UTF-8 文本内容
+ * @returns 写入完成 Promise
+ * @throws {Error} 当创建目录、写临时文件或原子重命名失败时抛出
+ */
+async function writeAtomicUtf8(targetPath: string, content: string): Promise<void> {
+  await fsp.mkdir(path.dirname(targetPath), { recursive: true });
+  const tempPath = `${targetPath}.${process.pid}.${crypto.randomUUID()}.tmp`;
+  try {
+    await fsp.writeFile(tempPath, content, { encoding: "utf8", mode: 0o600 });
+    await fsp.rename(tempPath, targetPath);
+  } finally {
+    await fsp.rm(tempPath, { force: true }).catch(() => undefined);
+  }
+}
+
+/**
+ * 仅更新目标 JSON 配置文件中指定字段路径的指令文本，完整保留该文件其余键、顺序与格式。
+ * 文件不存在时正常创建；若已有文件包含非法 UTF-8 字节、为空白非合法 JSON、损坏、根节点非对象，
+ * 或已有目标字段为非字符串（含 `null`/数字/对象），则 fail-closed 抛错并拒绝覆写。
+ * 当正文为空白时移除该字段，并在父对象已无其他键时顺带清理空父对象。
+ *
+ * @param targetPath 目标 JSON 配置文件路径
+ * @param fieldPath 点分字段路径（如 `personalization.customPrompt`）
+ * @param content 待写入的指令正文
+ * @returns 写入完成 Promise
+ * @throws {Error} 当现有文件编码非法、非合法 JSON 对象、目标字段非字符串或写入失败时抛出
+ */
+export async function writeJsonFieldRuleTarget(
+  targetPath: string,
+  fieldPath: string,
+  content: string,
+): Promise<void> {
+  let existingRaw: string | null = null;
+  const exists = assertJsonFieldTargetSafe(targetPath);
+  if (exists) {
+    const existingBytes = await fsp.readFile(targetPath);
+    existingRaw = decodeStrictUtf8(existingBytes);
+  }
+  const nextRaw = renderJsonFieldRuleContent(
+    existingRaw,
+    fieldPath,
+    content,
+    targetPath,
+  );
   await fsp.mkdir(path.dirname(targetPath), { recursive: true });
   assertJsonFieldTargetSafe(targetPath);
   await writeAtomicUtf8(targetPath, nextRaw);

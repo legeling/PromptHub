@@ -1650,6 +1650,7 @@
     "conflictResolveFailed": "解决规则冲突失败",
     "saveConflictTitle": "外部文件已变化，无法直接覆盖",
     "saveConflictMessage": "磁盘上的规则文件已在外部被修改。你的未保存草稿已完整保留，请选择如何处理。",
+    "saveConflictExternalUpdated": "外部文件已再次更新，请先核对最新差异后再确认覆盖。",
     "conflictDraftVersion": "当前待保存编辑（草稿）",
     "conflictDraftSourceHint": "编辑器中尚未保存的改动",
     "conflictSaveDiffLegend": "− 当前待保存草稿 · + 外部磁盘最新内容",

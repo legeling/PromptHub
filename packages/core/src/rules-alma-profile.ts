@@ -391,6 +391,40 @@ export function assertAlmaProfilePathNotSymlink(targetPath: string): boolean {
  * @returns 只读解析结果
  * @throws {never} 本函数不主动抛出异常
  */
+/**
+ * 从严格 UTF-8 原始文本中纯只读解析 Alma `USER.md` 的受管规则段。
+ *
+ * @param rawText - 严格 UTF-8 解码后的 `USER.md` 原文
+ * @returns 受管正文、非法标记与是否包含受管块
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function parseAlmaProfileRawText(rawText: string): {
+  content: string | null;
+  invalid: boolean;
+  hasManagedBlock: boolean;
+} {
+  const span = locateManagedBlockSpan(rawText);
+  if (span.kind === "invalid") {
+    return {
+      content: null,
+      invalid: true,
+      hasManagedBlock: false,
+    };
+  }
+  if (span.kind === "none") {
+    return {
+      content: "",
+      invalid: false,
+      hasManagedBlock: false,
+    };
+  }
+  return {
+    content: span.managedContent,
+    invalid: false,
+    hasManagedBlock: true,
+  };
+}
+
 export function readAlmaProfileRuleTarget(
   targetPath: string,
 ): AlmaProfileRuleReadResult {
@@ -446,28 +480,12 @@ export function readAlmaProfileRuleTarget(
     };
   }
 
-  const span = locateManagedBlockSpan(rawText);
-  if (span.kind === "invalid") {
-    return {
-      exists: true,
-      content: null,
-      invalid: true,
-      hasManagedBlock: false,
-    };
-  }
-  if (span.kind === "none") {
-    return {
-      exists: true,
-      content: "",
-      invalid: false,
-      hasManagedBlock: false,
-    };
-  }
+  const parsed = parseAlmaProfileRawText(rawText);
   return {
     exists: true,
-    content: span.managedContent,
-    invalid: false,
-    hasManagedBlock: true,
+    content: parsed.content,
+    invalid: parsed.invalid,
+    hasManagedBlock: parsed.hasManagedBlock,
   };
 }
 

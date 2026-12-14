@@ -1705,6 +1705,7 @@
     "conflictResolveFailed": "No se pudo resolver el conflicto de reglas",
     "saveConflictTitle": "El archivo externo cambió antes de guardar",
     "saveConflictMessage": "El archivo de reglas en el disco cambió fuera de PromptHub. Tu borrador sin guardar sigue intacto. Elige cómo continuar.",
+    "saveConflictExternalUpdated": "El archivo externo volvió a cambiar. Revisa la diferencia actualizada antes de sobrescribir.",
     "conflictDraftVersion": "Tu borrador sin guardar",
     "conflictDraftSourceHint": "Cambios sin guardar en el editor",
     "conflictSaveDiffLegend": "− Tu borrador · + Último archivo en el disco",

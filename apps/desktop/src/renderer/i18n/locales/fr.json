@@ -1705,6 +1705,7 @@
     "conflictResolveFailed": "Échec de la résolution du conflit de règles",
     "saveConflictTitle": "Fichier externe modifié avant l’enregistrement",
     "saveConflictMessage": "Le fichier de règles sur le disque a été modifié en dehors de PromptHub. Votre brouillon non enregistré est conservé. Choisissez la suite.",
+    "saveConflictExternalUpdated": "Le fichier externe a de nouveau changé. Vérifiez la différence mise à jour avant d’écraser.",
     "conflictDraftVersion": "Votre brouillon à enregistrer",
     "conflictDraftSourceHint": "Modifications non enregistrées dans l’éditeur",
     "conflictSaveDiffLegend": "− Votre brouillon · + Dernier fichier sur le disque",

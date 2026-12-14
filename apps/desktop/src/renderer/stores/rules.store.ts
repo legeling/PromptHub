@@ -48,6 +48,7 @@ interface RulesState {
   aiSummary: string | null;
   isLoading: boolean;
   isSaving: boolean;
+  isReviewingConflict: boolean;
   isRewriting: boolean;
   error: string | null;
   hasLoadedFiles: boolean;
@@ -63,7 +64,7 @@ interface RulesState {
   setAiInstruction: (instruction: string) => void;
   createRule: (ruleId: RuleFileId) => Promise<RuleSaveOutcome>;
   deployCurrentRule: () => Promise<void>;
-  reviewCurrentConflict: () => void;
+  reviewCurrentConflict: () => Promise<void>;
   saveCurrentRule: (options?: SaveRuleOptions) => Promise<RuleSaveOutcome>;
   resolveCurrentRuleConflict: (
     strategy: RuleConflictResolutionStrategy,
@@ -160,6 +161,7 @@ function updateRuleDescriptor(
 
 let latestLoadFilesRequestId = 0;
 let latestSelectRuleRequestId = 0;
+let latestReviewConflictRequestId = 0;
 
 export const useRulesStore = create<RulesState>((set, get) => ({
   availableFiles: [],
@@ -175,6 +177,7 @@ export const useRulesStore = create<RulesState>((set, get) => ({
   aiSummary: null,
   isLoading: false,
   isSaving: false,
+  isReviewingConflict: false,
   isRewriting: false,
   error: null,
   hasLoadedFiles: false,
@@ -305,9 +308,11 @@ export const useRulesStore = create<RulesState>((set, get) => ({
     }
 
     const requestId = ++latestSelectRuleRequestId;
+    latestReviewConflictRequestId += 1;
     set({
       selectedRuleId: ruleId,
       isLoading: true,
+      isReviewingConflict: false,
       error: null,
       aiSummary: null,
       // Close any previous rule's conflict dialog while loading the next rule.
@@ -381,6 +386,7 @@ export const useRulesStore = create<RulesState>((set, get) => ({
           content: "",
           managedExists: false,
           targetContent: result.targetContent,
+          targetFingerprint: result.targetFingerprint,
           versions: [],
         };
         const availableFiles = updateRuleDescriptor(
@@ -429,19 +435,39 @@ export const useRulesStore = create<RulesState>((set, get) => ({
   },
 
   saveCurrentRule: async (options) => {
-    const selectedRuleId = get().selectedRuleId;
+    const stateBeforeSave = get();
+    const selectedRuleId = stateBeforeSave.selectedRuleId;
     if (!selectedRuleId) {
       return "saved";
     }
-    const draftAtSave = get().draftContent;
+    const draftAtSave = stateBeforeSave.draftContent;
+    const forceOverwrite = options?.forceOverwrite === true;
+    const shownFingerprint =
+      options?.expectedTargetFingerprint ??
+      (forceOverwrite &&
+      stateBeforeSave.currentFile?.id === selectedRuleId &&
+      typeof stateBeforeSave.currentFile.targetFingerprint === "string"
+        ? stateBeforeSave.currentFile.targetFingerprint
+        : undefined);
+    const saveOptions: SaveRuleOptions | undefined =
+      forceOverwrite || shownFingerprint !== undefined
+        ? {
+            ...(forceOverwrite ? { forceOverwrite: true } : {}),
+            ...(shownFingerprint !== undefined
+              ? { expectedTargetFingerprint: shownFingerprint }
+              : {}),
+          }
+        : undefined;
 
     set({ isSaving: true, error: null });
     try {
       const result =
-        options?.forceOverwrite === true
-          ? await window.api.rules.save(selectedRuleId, draftAtSave, {
-              forceOverwrite: true,
-            })
+        saveOptions !== undefined
+          ? await window.api.rules.save(
+              selectedRuleId,
+              draftAtSave,
+              saveOptions,
+            )
           : await window.api.rules.save(selectedRuleId, draftAtSave);
 
       if (isRuleSaveConflictResult(result)) {
@@ -467,12 +493,15 @@ export const useRulesStore = create<RulesState>((set, get) => ({
                 exists: true,
                 syncStatus: "out-of-sync",
                 targetContent: result.targetContent,
+                targetFingerprint: result.targetFingerprint,
               }
             : nextDescriptor && latestState.selectedRuleId === selectedRuleId
               ? {
                   ...nextDescriptor,
                   content: "",
+                  managedExists: false,
                   targetContent: result.targetContent,
+                  targetFingerprint: result.targetFingerprint,
                   versions: [],
                 }
               : latestState.currentFile;
@@ -533,14 +562,70 @@ export const useRulesStore = create<RulesState>((set, get) => ({
     }
   },
 
-  reviewCurrentConflict: () => {
-    const { currentFile, draftContent } = get();
-    if (currentFile && isOutOfSyncRule(currentFile)) {
-      set({
-        conflictDialogRuleId: currentFile.id,
-        conflictDialogMode:
-          draftContent !== currentFile.content ? "save" : "sync",
+  reviewCurrentConflict: async () => {
+    const before = get();
+    const targetFile = before.currentFile;
+    if (!targetFile) {
+      return;
+    }
+
+    if (typeof window.api?.rules?.read !== "function") {
+      if (isOutOfSyncRule(targetFile)) {
+        set({
+          conflictDialogRuleId: targetFile.id,
+          conflictDialogMode:
+            before.draftContent !== targetFile.content ||
+            targetFile.managedExists === false
+              ? "save"
+              : "sync",
+        });
+      }
+      return;
+    }
+
+    const requestId = ++latestReviewConflictRequestId;
+    set({ isReviewingConflict: true, error: null });
+    try {
+      const refreshed = await window.api.rules.read(targetFile.id, {
+        readonly: true,
       });
+      if (
+        requestId !== latestReviewConflictRequestId ||
+        get().selectedRuleId !== targetFile.id
+      ) {
+        return;
+      }
+      const latestState = get();
+      const availableFiles = updateRuleDescriptor(
+        latestState.availableFiles,
+        refreshed,
+      );
+      const stillConflicting = isOutOfSyncRule(refreshed);
+      const mode: RuleConflictDialogMode =
+        latestState.draftContent !== refreshed.content ||
+        refreshed.managedExists === false
+          ? "save"
+          : "sync";
+      set({
+        availableFiles,
+        files: filterVisibleRuleFiles(availableFiles),
+        currentFile: refreshed,
+        isReviewingConflict: false,
+        conflictDialogRuleId: stillConflicting ? refreshed.id : null,
+        conflictDialogMode: stillConflicting ? mode : null,
+        dismissedConflictRuleIds: stillConflicting
+          ? latestState.dismissedConflictRuleIds.filter(
+              (id) => id !== refreshed.id,
+            )
+          : latestState.dismissedConflictRuleIds,
+      });
+    } catch (error) {
+      if (
+        requestId === latestReviewConflictRequestId &&
+        get().selectedRuleId === targetFile.id
+      ) {
+        set({ isReviewingConflict: false, error: getErrorMessage(error) });
+      }
     }
   },
 

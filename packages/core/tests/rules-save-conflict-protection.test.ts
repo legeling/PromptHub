@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -342,5 +343,282 @@ describe("saveRuleContent external conflict protection across rule carriers", ()
         JSON.stringify({ safe: true }),
       );
     }
+  });
+
+  it("blocks concurrent external process edits during normal save across all 4 carriers without leaving orphan versions", async () => {
+    const { fakeHome, service } = createWorkspace("ph-rules-save-race-");
+
+    const replaceFromExternalProcess = (
+      targetPath: string,
+      nextContent: string,
+    ) => {
+      execFileSync(
+        process.execPath,
+        [
+          "-e",
+          `const fs = require("node:fs");
+           const target = process.argv[1];
+           const content = process.argv[2];
+           const tmp = target + ".ext." + process.pid + ".tmp";
+           fs.writeFileSync(tmp, content, "utf8");
+           fs.renameSync(tmp, target);`,
+          targetPath,
+          nextContent,
+        ],
+        { stdio: "pipe" },
+      );
+    };
+
+    // 1. Claude plain markdown
+    const claudePath = path.join(fakeHome, ".claude", "CLAUDE.md");
+    await service.saveRuleContent("claude-global", "# Baseline Claude\n", {
+      rejectOutOfSync: true,
+    });
+    const claudeBefore = await service.readRuleContent("claude-global");
+    const claudeRaceErr = await service
+      .saveRuleContent("claude-global", "# My racing Claude draft\n", {
+        rejectOutOfSync: true,
+        onBeforeTargetCommit: () => {
+          replaceFromExternalProcess(
+            claudePath,
+            "# External editor mid-save Claude\n",
+          );
+        },
+      })
+      .catch((err: unknown) => err);
+    expect(claudeRaceErr).toBeInstanceOf(RuleOutOfSyncError);
+    expect((claudeRaceErr as RuleOutOfSyncError).targetContent).toBe(
+      "# External editor mid-save Claude\n",
+    );
+    expect(
+      (claudeRaceErr as RuleOutOfSyncError).targetFingerprint,
+    ).toBeTruthy();
+    expect(fs.readFileSync(claudePath, "utf8")).toBe(
+      "# External editor mid-save Claude\n",
+    );
+    const claudeAfter = await service.readRuleContent("claude-global");
+    expect(claudeAfter.content).toBe("# Baseline Claude\n");
+    expect(claudeAfter.versions).toEqual(claudeBefore.versions);
+
+    // 2. Cursor .mdc
+    const cursorPath = path.join(
+      fakeHome,
+      ".cursor",
+      "rules",
+      "prompthub.mdc",
+    );
+    await service.saveRuleContent("cursor-global", "# Baseline Cursor\n", {
+      rejectOutOfSync: true,
+    });
+    const cursorBefore = await service.readRuleContent("cursor-global");
+    const externalMdc =
+      "---\ndescription: External mid-save\nalwaysApply: false\n---\n# External mid-save MDC\n";
+    const cursorRaceErr = await service
+      .saveRuleContent("cursor-global", "# My racing Cursor draft\n", {
+        rejectOutOfSync: true,
+        onBeforeTargetCommit: () => {
+          replaceFromExternalProcess(cursorPath, externalMdc);
+        },
+      })
+      .catch((err: unknown) => err);
+    expect(cursorRaceErr).toBeInstanceOf(RuleOutOfSyncError);
+    expect((cursorRaceErr as RuleOutOfSyncError).targetContent).toBe(
+      externalMdc,
+    );
+    expect(fs.readFileSync(cursorPath, "utf8")).toBe(externalMdc);
+    const cursorAfter = await service.readRuleContent("cursor-global");
+    expect(cursorAfter.content).toBe("# Baseline Cursor\n");
+    expect(cursorAfter.versions).toEqual(cursorBefore.versions);
+
+    // 3. WorkBuddy JSON field
+    const workbuddyPath = path.join(fakeHome, ".workbuddy", "settings.json");
+    fs.mkdirSync(path.dirname(workbuddyPath), { recursive: true });
+    fs.writeFileSync(
+      workbuddyPath,
+      JSON.stringify({ theme: "dark" }, null, 2),
+      "utf8",
+    );
+    await service.saveRuleContent("workbuddy-global", "Baseline WB", {
+      rejectOutOfSync: true,
+    });
+    const wbBefore = await service.readRuleContent("workbuddy-global");
+    const wbExternalJson = JSON.stringify(
+      {
+        theme: "dark",
+        personalization: { customPrompt: "External mid-save WB" },
+      },
+      null,
+      2,
+    );
+    const wbRaceErr = await service
+      .saveRuleContent("workbuddy-global", "My racing WB draft", {
+        rejectOutOfSync: true,
+        onBeforeTargetCommit: () => {
+          replaceFromExternalProcess(workbuddyPath, wbExternalJson);
+        },
+      })
+      .catch((err: unknown) => err);
+    expect(wbRaceErr).toBeInstanceOf(RuleOutOfSyncError);
+    expect((wbRaceErr as RuleOutOfSyncError).targetContent).toBe(
+      "External mid-save WB",
+    );
+    expect(JSON.parse(fs.readFileSync(workbuddyPath, "utf8"))).toMatchObject({
+      theme: "dark",
+      personalization: { customPrompt: "External mid-save WB" },
+    });
+    const wbAfter = await service.readRuleContent("workbuddy-global");
+    expect(wbAfter.content).toBe("Baseline WB");
+    expect(wbAfter.versions).toEqual(wbBefore.versions);
+
+    // 4. Alma USER.md managed block
+    const almaPath = path.join(fakeHome, ".config", "alma", "USER.md");
+    fs.mkdirSync(path.dirname(almaPath), { recursive: true });
+    const ownerPrefix = "---\nowner: alice\n---\n# Profile\n";
+    fs.writeFileSync(almaPath, ownerPrefix, "utf8");
+    await service.saveRuleContent("alma-global", "Baseline Alma", {
+      rejectOutOfSync: true,
+    });
+    const almaBefore = await service.readRuleContent("alma-global");
+    const externalAlma = `${ownerPrefix}\n${ALMA_MANAGED_RULE_BLOCK_START}\nExternal mid-save Alma\n${ALMA_MANAGED_RULE_BLOCK_END}\n`;
+    const almaRaceErr = await service
+      .saveRuleContent("alma-global", "My racing Alma draft", {
+        rejectOutOfSync: true,
+        onBeforeTargetCommit: () => {
+          replaceFromExternalProcess(almaPath, externalAlma);
+        },
+      })
+      .catch((err: unknown) => err);
+    expect(almaRaceErr).toBeInstanceOf(RuleOutOfSyncError);
+    expect((almaRaceErr as RuleOutOfSyncError).targetContent).toBe(
+      "External mid-save Alma",
+    );
+    expect(fs.readFileSync(almaPath, "utf8")).toBe(externalAlma);
+    const almaAfter = await service.readRuleContent("alma-global");
+    expect(almaAfter.content).toBe("Baseline Alma");
+    expect(almaAfter.versions).toEqual(almaBefore.versions);
+  });
+
+  it("binds overwrite confirmation to expectedTargetFingerprint and supports strictly readonly conflict refresh", async () => {
+    const { fakeHome, db, service } = createWorkspace("ph-rules-fingerprint-");
+
+    // 1. Readonly refresh for an unmaterialized global rule must not write to SQLite
+    const claudePath = path.join(fakeHome, ".claude", "CLAUDE.md");
+    fs.mkdirSync(path.dirname(claudePath), { recursive: true });
+    fs.writeFileSync(claudePath, "# Pre-existing v1\n", "utf8");
+
+    const readonlyV1 = await service.readRuleContent("claude-global", {
+      readonly: true,
+    });
+    expect(readonlyV1.syncStatus).toBe("out-of-sync");
+    expect(readonlyV1.managedExists).toBe(false);
+    expect(readonlyV1.targetContent).toBe("# Pre-existing v1\n");
+    expect(readonlyV1.targetFingerprint).toBeTruthy();
+    expect(new RuleDB(db).getById("claude-global")).toBeNull();
+
+    fs.writeFileSync(claudePath, "# Pre-existing v2\n", "utf8");
+    const readonlyV2 = await service.readRuleContent("claude-global", {
+      readonly: true,
+    });
+    expect(readonlyV2.targetContent).toBe("# Pre-existing v2\n");
+    expect(readonlyV2.targetFingerprint).not.toBe(readonlyV1.targetFingerprint);
+    expect(new RuleDB(db).getById("claude-global")).toBeNull();
+
+    // 2. Stale fingerprint blocks even forceOverwrite (rejectOutOfSync: false)
+    await service.saveRuleContent("claude-global", "# Managed base\n", {
+      rejectOutOfSync: false,
+    });
+    const baseVersions = (await service.readRuleContent("claude-global"))
+      .versions;
+
+    fs.writeFileSync(claudePath, "# shown-1\n", "utf8");
+    const shownConflict = await service
+      .saveRuleContent("claude-global", "# final-draft\n", {
+        rejectOutOfSync: true,
+      })
+      .catch((err: unknown) => err);
+    expect(shownConflict).toBeInstanceOf(RuleOutOfSyncError);
+    const shownFingerprint = (shownConflict as RuleOutOfSyncError)
+      .targetFingerprint!;
+    expect(shownFingerprint).toBeTruthy();
+
+    // While the conflict modal is open, disk changes to unseen-2
+    fs.writeFileSync(claudePath, "# unseen-2\n", "utf8");
+    const staleConfirmErr = await service
+      .saveRuleContent("claude-global", "# final-draft\n", {
+        rejectOutOfSync: false,
+        expectedTargetFingerprint: shownFingerprint,
+      })
+      .catch((err: unknown) => err);
+    expect(staleConfirmErr).toBeInstanceOf(RuleOutOfSyncError);
+    expect((staleConfirmErr as RuleOutOfSyncError).targetContent).toBe(
+      "# unseen-2\n",
+    );
+    const updatedFingerprint = (staleConfirmErr as RuleOutOfSyncError)
+      .targetFingerprint!;
+    expect(updatedFingerprint).not.toBe(shownFingerprint);
+    expect(fs.readFileSync(claudePath, "utf8")).toBe("# unseen-2\n");
+    expect((await service.readRuleContent("claude-global")).versions).toEqual(
+      baseVersions,
+    );
+
+    // Confirming again with the latest fingerprint succeeds
+    const confirmed = await service.saveRuleContent(
+      "claude-global",
+      "# final-draft\n",
+      {
+        rejectOutOfSync: false,
+        expectedTargetFingerprint: updatedFingerprint,
+      },
+    );
+    expect(confirmed.syncStatus).toBe("synced");
+    expect(fs.readFileSync(claudePath, "utf8")).toBe("# final-draft\n");
+    expect(confirmed.versions.length).toBe(baseVersions.length + 1);
+  });
+
+  it("serializes concurrent in-process saves to the same target path", async () => {
+    const { fakeHome, service } = createWorkspace("ph-rules-serial-");
+    const claudePath = path.join(fakeHome, ".claude", "CLAUDE.md");
+    await service.saveRuleContent("claude-global", "# Initial\n", {
+      rejectOutOfSync: true,
+    });
+
+    const events: string[] = [];
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+
+    const firstSave = service.saveRuleContent("claude-global", "# First\n", {
+      rejectOutOfSync: true,
+      onBeforeTargetCommit: async () => {
+        events.push("first-before-commit");
+        await firstGate;
+        events.push("first-releasing");
+      },
+    });
+    const secondSave = service.saveRuleContent("claude-global", "# Second\n", {
+      rejectOutOfSync: true,
+      onBeforeTargetCommit: () => {
+        events.push("second-before-commit");
+      },
+    });
+
+    // Wait a tick to ensure secondSave is queued behind firstSave's target lock
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(events).toEqual(["first-before-commit"]);
+    releaseFirst();
+
+    const [firstResult, secondResult] = await Promise.all([
+      firstSave,
+      secondSave,
+    ]);
+    expect(events).toEqual([
+      "first-before-commit",
+      "first-releasing",
+      "second-before-commit",
+    ]);
+    expect(firstResult.syncStatus).toBe("synced");
+    expect(secondResult.syncStatus).toBe("synced");
+    expect(fs.readFileSync(claudePath, "utf8")).toBe("# Second\n");
   });
 });
