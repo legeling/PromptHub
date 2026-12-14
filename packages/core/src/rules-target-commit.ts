@@ -38,6 +38,7 @@ import {
   reclaimWrittenTargetAndRestorePrior,
   removePriorQuarantineMetaSync,
   restoreDisplacedFileSync,
+  retainOrCleanupUnrestorablePrior,
   writePriorQuarantineMetaSync,
   type QuarantineReplacedTargetContext,
   type RulePriorQuarantineRecord,
@@ -750,6 +751,25 @@ function createCommittedHandle(params: {
         return;
       }
       settled = true;
+      const preserveIfUnrestorable = async (): Promise<void> => {
+        if (
+          params.displacedPath &&
+          params.baselineRaw &&
+          params.quarantineRecord
+        ) {
+          await retainOrCleanupUnrestorablePrior({
+            displacedPath: params.displacedPath,
+            isQuarantined: Boolean(params.isQuarantined),
+            rulesDir: params.rulesDir,
+            baseline: params.baselineRaw,
+            record: params.quarantineRecord,
+          });
+          return;
+        }
+        if (!params.isQuarantined) {
+          await cleanupDisplaced();
+        }
+      };
       try {
         const displacedChanged = Boolean(
           params.displacedPath &&
@@ -762,7 +782,8 @@ function createCommittedHandle(params: {
           writtenSha256: params.writtenSha256,
           displacedPath: params.displacedPath,
           displacedMode: params.displacedMode,
-          preserveDisplacedOnFailure: displacedChanged,
+          preserveDisplacedOnFailure:
+            displacedChanged || Boolean(params.isQuarantined),
           quarantineReplaced: params.quarantineReplaced,
         });
         if (outcome === "restored") {
@@ -771,17 +792,9 @@ function createCommittedHandle(params: {
           }
           return;
         }
-        if (displacedChanged && params.displacedPath) {
-          preserveLateWriteToRecoveredDirSync(
-            params.rulesDir,
-            params.displacedPath,
-            params.quarantineRecord,
-          );
-          return;
-        }
-        await cleanupDisplaced();
+        await preserveIfUnrestorable();
       } catch {
-        await cleanupDisplaced();
+        await preserveIfUnrestorable();
       }
     },
   };
@@ -941,7 +954,22 @@ export async function commitTargetRuleWithBaseline(
       }
 
       // === 同步临界区开始 ===
+      const quarantineReplacedContext: QuarantineReplacedTargetContext = {
+        rulesDir: options.rulesDir,
+        ruleId: meta.id,
+        carrier,
+        ...(jsonField ? { jsonField } : {}),
+      };
+
       if (baseline.kind === "missing") {
+        // 首次创建/缺失重建前同样校验内部隔离目录可用性，防止目录异常时吞错并在回滚阶段丢失已打开新文件。
+        const preparedForCreate = prepareQuarantineTargetPathSync(
+          resolvedPath,
+          options.rulesDir,
+        );
+        if (preparedForCreate.kind === "error") {
+          throw new Error(preparedForCreate.message);
+        }
         try {
           assertCarrierTargetPathSafe(meta, carrier);
         } catch {
@@ -958,6 +986,8 @@ export async function commitTargetRuleWithBaseline(
             resolvedPath,
             writtenSha256,
             displacedPath: null,
+            rulesDir: options.rulesDir,
+            quarantineReplaced: quarantineReplacedContext,
           });
         }
         if (placed.code !== "EEXIST") {
@@ -1019,17 +1049,15 @@ export async function commitTargetRuleWithBaseline(
         continue;
       }
 
-      // 进入改名与排他放置背靠背临界区前先完成隔离目录创建与路径计算，将两步间空窗压至纯 node:fs 下限。
+      // 进入改名与排他放置背靠背临界区前先完成隔离目录创建与路径计算，将两步间空窗压至纯 node:fs 下限；
+      // 若隔离目录出现非约定异常（如同名普通文件占用导致 EEXIST/ENOTDIR），在挪走原件前直接报错，绝不静默回退。
       const preparedQuarantine = prepareQuarantineTargetPathSync(
         resolvedPath,
         options.rulesDir,
       );
-      const quarantineReplacedContext: QuarantineReplacedTargetContext = {
-        rulesDir: options.rulesDir,
-        ruleId: meta.id,
-        carrier,
-        ...(jsonField ? { jsonField } : {}),
-      };
+      if (preparedQuarantine.kind === "error") {
+        throw new Error(preparedQuarantine.message);
+      }
 
       const captured = captureTargetToQuarantineOrSiblingSync(
         resolvedPath,
@@ -1051,6 +1079,21 @@ export async function commitTargetRuleWithBaseline(
       const capturedDisplacedPath = captured.displacedPath;
       displacedPath = capturedDisplacedPath;
       displacedIsQuarantined = captured.isQuarantined;
+      const displacedBaselineRecord: RulePriorQuarantineRecord = {
+        version: 1,
+        ruleId: meta.id,
+        targetPath: resolvedPath,
+        normalizedTargetPath: normalizeComparableRulePath(resolvedPath),
+        carrier,
+        ...(jsonField ? { jsonField } : {}),
+        baselineIno: baseline.raw.ino,
+        baselineSize: baseline.raw.size,
+        baselineRawSha256: baseline.raw.rawSha256,
+        baselineMode: baseline.raw.mode,
+        writtenSha256,
+        createdAtMs: Date.now(),
+        priorFileName: path.basename(capturedDisplacedPath),
+      };
 
       // 紧邻执行内核排他放置（若微秒内外部放入新文件则返回 EEXIST 绝不覆写）；随后在 publish 前完成原件完整核验。
       const placed = placeExclusiveFileSync(
@@ -1060,21 +1103,7 @@ export async function commitTargetRuleWithBaseline(
         writeMode,
       );
       if (placed.ok) {
-        const quarantineRecord: RulePriorQuarantineRecord = {
-          version: 1,
-          ruleId: meta.id,
-          targetPath: resolvedPath,
-          normalizedTargetPath: normalizeComparableRulePath(resolvedPath),
-          carrier,
-          ...(jsonField ? { jsonField } : {}),
-          baselineIno: baseline.raw.ino,
-          baselineSize: baseline.raw.size,
-          baselineRawSha256: baseline.raw.rawSha256,
-          baselineMode: baseline.raw.mode,
-          writtenSha256,
-          createdAtMs: Date.now(),
-          priorFileName: path.basename(displacedPath),
-        };
+        const quarantineRecord = displacedBaselineRecord;
 
         // 放置后、publish 前立即逐字节核对被隔离原件：同时拦截“挪走前改写/替换”与“挪走后已打开旧 fd 写入”。
         const postPlaceCheck = inspectDisplacedPriorSync(displacedPath, {
@@ -1158,31 +1187,18 @@ export async function commitTargetRuleWithBaseline(
 
       if (placed.code === "EEXIST") {
         // 挪走旧原件后、排他放置前的微秒内外部进程放入了更新文件：
-        // 若旧原件同时也收到了旧 fd 写入则永久转存，绝不销毁；否则清理未变化的旧原件。
-        const eexistCheck = inspectDisplacedPriorSync(displacedPath, {
-          ino: baseline.raw.ino,
-          size: baseline.raw.size,
-          rawSha256: baseline.raw.rawSha256,
+        // 统一走原件保留逻辑（已变化直接归档 recovered/，未变化但处于隔离区时标记仅归档保留原 inode 供宽限期对账，绝不反盖新文件或误删已打开旧 fd）。
+        await retainOrCleanupUnrestorablePrior({
+          displacedPath,
+          isQuarantined: displacedIsQuarantined,
+          rulesDir: options.rulesDir,
+          baseline: {
+            ino: baseline.raw.ino,
+            size: baseline.raw.size,
+            rawSha256: baseline.raw.rawSha256,
+          },
+          record: displacedBaselineRecord,
         });
-        if (eexistCheck.changed) {
-          preserveLateWriteToRecoveredDirSync(options.rulesDir, displacedPath, {
-            version: 1,
-            ruleId: meta.id,
-            targetPath: resolvedPath,
-            normalizedTargetPath: normalizeComparableRulePath(resolvedPath),
-            carrier,
-            ...(jsonField ? { jsonField } : {}),
-            baselineIno: baseline.raw.ino,
-            baselineSize: baseline.raw.size,
-            baselineRawSha256: baseline.raw.rawSha256,
-            baselineMode: baseline.raw.mode,
-            writtenSha256,
-            createdAtMs: Date.now(),
-            priorFileName: path.basename(displacedPath),
-          });
-        } else {
-          await fsp.rm(displacedPath, { force: true }).catch(() => undefined);
-        }
         displacedPath = null;
 
         const current = captureRuleTargetSnapshot(meta);
@@ -1207,14 +1223,37 @@ export async function commitTargetRuleWithBaseline(
         continue;
       }
 
-      // 其他写盘错误：将原件无损归位，返回 sync-error。
-      restoreDisplacedFileSync(displacedPath, resolvedPath, baseline.raw.mode);
+      // 其他写盘错误：将原件无损归位；若归位瞬间目标已被新文件占用则统一按仅归档保留原件。
+      const fallbackRestore = restoreDisplacedFileSync(
+        displacedPath,
+        resolvedPath,
+        baseline.raw.mode,
+        displacedIsQuarantined,
+      );
+      if (fallbackRestore !== "restored") {
+        await retainOrCleanupUnrestorablePrior({
+          displacedPath,
+          isQuarantined: displacedIsQuarantined,
+          rulesDir: options.rulesDir,
+          baseline: {
+            ino: baseline.raw.ino,
+            size: baseline.raw.size,
+            rawSha256: baseline.raw.rawSha256,
+          },
+          record: displacedBaselineRecord,
+        });
+      }
       displacedPath = null;
       return noopHandle("sync-error");
     } finally {
       await fsp.rm(tempPath, { force: true }).catch(() => undefined);
       if (displacedPath && !handoffDisplacedToCaller) {
-        restoreDisplacedFileSync(displacedPath, resolvedPath);
+        restoreDisplacedFileSync(
+          displacedPath,
+          resolvedPath,
+          undefined,
+          displacedIsQuarantined,
+        );
       }
     }
   }

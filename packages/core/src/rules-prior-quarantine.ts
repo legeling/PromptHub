@@ -134,6 +134,14 @@ export function getRulePriorQuarantineDir(rulesDir: string): string {
 
 function ensurePrivateDirSync(dirPath: string): void {
   fs.mkdirSync(dirPath, { recursive: true, mode: QUARANTINE_DIR_MODE });
+  const stat = fs.lstatSync(dirPath);
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    const error = new Error(
+      `Rule prior quarantine path is not a regular directory: ${dirPath}`,
+    ) as NodeJS.ErrnoException;
+    error.code = "ENOTDIR";
+    throw error;
+  }
   if (process.platform !== "win32") {
     try {
       fs.chmodSync(dirPath, QUARANTINE_DIR_MODE);
@@ -144,18 +152,31 @@ function ensurePrivateDirSync(dirPath: string): void {
 }
 
 /** 预先准备好的原件隔离路径信息（在进入改名/放置临界区前完成目录创建与路径计算）。 */
-export interface PreparedQuarantineTarget {
-  quarantinePath: string | null;
-  siblingPath: string;
-}
+export type PreparedQuarantineTarget =
+  | {
+      kind: "quarantine";
+      quarantinePath: string;
+      siblingPath: string;
+    }
+  | {
+      kind: "sibling-fallback";
+      siblingPath: string;
+    }
+  | {
+      kind: "error";
+      code: string;
+      message: string;
+    };
 
 /**
  * 在进入替换临界区前预先创建内部隔离区并生成目标隔离路径与同目录回退路径，
  * 使临界区内的改名与排他放置之间无需再做目录创建或哈希计算。
+ * 仅在未提供 `rulesDir`、或命中跨挂载点（`EXDEV`）及隔离目录不可写（`EACCES`/`EPERM`/`EROFS`/`ENOSPC`）时允许回退同目录 `.ph-prior`；
+ * 其他异常（如同名普通文件占用导致 `EEXIST`/`ENOTDIR`）一律显式返回 `kind: "error"`，绝不静默吞错回退。
  *
  * @param resolvedPath - 外部规则目标绝对路径
  * @param rulesDir - PromptHub 规则托管根目录（可选）
- * @returns 预备好的隔离路径与回退路径
+ * @returns 预备好的隔离路径、允许的回退路径或显式错误
  * @throws {never} 本函数不主动抛出异常
  */
 export function prepareQuarantineTargetPathSync(
@@ -164,7 +185,7 @@ export function prepareQuarantineTargetPathSync(
 ): PreparedQuarantineTarget {
   const siblingPath = buildHiddenSiblingPath(resolvedPath, "ph-prior");
   if (!rulesDir || rulesDir.trim().length === 0) {
-    return { quarantinePath: null, siblingPath };
+    return { kind: "sibling-fallback", siblingPath };
   }
   try {
     const quarantineDir = getRulePriorQuarantineDir(rulesDir);
@@ -172,11 +193,23 @@ export function prepareQuarantineTargetPathSync(
     const normalized = normalizeComparableRulePath(resolvedPath);
     const fileName = `${targetHashPrefix(normalized)}-${Date.now()}-${process.pid}-${crypto.randomUUID()}${PRIOR_FILE_SUFFIX}`;
     return {
+      kind: "quarantine",
       quarantinePath: path.join(quarantineDir, fileName),
       siblingPath,
     };
-  } catch {
-    return { quarantinePath: null, siblingPath };
+  } catch (error) {
+    const code = getFsErrorCode(error) ?? "ERR";
+    if (QUARANTINE_FALLBACK_ERROR_CODES.has(code)) {
+      return { kind: "sibling-fallback", siblingPath };
+    }
+    return {
+      kind: "error",
+      code,
+      message:
+        error instanceof Error
+          ? error.message
+          : `Failed to prepare rule prior quarantine directory (${code})`,
+    };
   }
 }
 
@@ -201,6 +234,7 @@ export function captureTargetToQuarantineOrSiblingSync(
   | {
       ok: false;
       code: string;
+      message?: string;
     } {
   const prepared =
     typeof rulesDirOrPrepared === "string"
@@ -209,7 +243,15 @@ export function captureTargetToQuarantineOrSiblingSync(
         ? rulesDirOrPrepared
         : prepareQuarantineTargetPathSync(resolvedPath, undefined);
 
-  if (prepared.quarantinePath) {
+  if (prepared.kind === "error") {
+    return {
+      ok: false,
+      code: prepared.code,
+      message: prepared.message,
+    };
+  }
+
+  if (prepared.kind === "quarantine") {
     try {
       fs.renameSync(resolvedPath, prepared.quarantinePath);
       return {
@@ -465,18 +507,27 @@ export async function reclaimWrittenTargetAndRestorePrior(params: {
     return "target-changed";
   }
 
-  const preparedReplaced = params.quarantineReplaced?.rulesDir
+  const preparedReplaced: PreparedQuarantineTarget = params.quarantineReplaced
+    ?.rulesDir
     ? prepareQuarantineTargetPathSync(
         params.resolvedPath,
         params.quarantineReplaced.rulesDir,
       )
     : {
-        quarantinePath: null,
+        kind: "sibling-fallback",
         siblingPath: buildHiddenSiblingPath(params.resolvedPath, "ph-rollback"),
       };
   const capturedReplaced = captureTargetToQuarantineOrSiblingSync(
     params.resolvedPath,
-    preparedReplaced,
+    preparedReplaced.kind === "error"
+      ? {
+          kind: "sibling-fallback",
+          siblingPath: buildHiddenSiblingPath(
+            params.resolvedPath,
+            "ph-rollback",
+          ),
+        }
+      : preparedReplaced,
   );
   if ("code" in capturedReplaced) {
     return "target-changed";
@@ -559,6 +610,46 @@ export async function reclaimWrittenTargetAndRestorePrior(params: {
       await fsp.rm(scrapPath, { force: true }).catch(() => undefined);
     }
   }
+}
+
+/**
+ * 统一处理无法归位回目标路径的被挪走原件（适用于排他放置 `EEXIST` 冲突退出、写库失败且目标已被第三方修改等场景）：
+ * - 若原件已发生变化，直接转存 `.prior-quarantine/recovered/` 永久保留；
+ * - 若原件尚未变化且位于内部隔离区（`isQuarantined === true`），绝不提前 `rm`，而是写入 `writtenSha256: ""` 的仅归档元数据保留原 inode（`nlink >= 1`）享受完整宽限期，后续迟到写入自动归档且绝不反盖目标路径上的新文件；
+ * - 仅对跨挂载点/不可写回退产生的同目录 `.ph-prior` 且确认未变化时执行清理。
+ *
+ * @param params - 隔离原件路径、是否处于隔离区及元数据
+ * @throws {never} 本函数不主动抛出异常
+ */
+export async function retainOrCleanupUnrestorablePrior(params: {
+  displacedPath: string;
+  isQuarantined: boolean;
+  rulesDir?: string;
+  baseline: { ino: number; size: number; rawSha256: string };
+  record: RulePriorQuarantineRecord;
+}): Promise<void> {
+  const check = inspectDisplacedPriorSync(params.displacedPath, params.baseline);
+  if (!check.exists) {
+    removePriorQuarantineMetaSync(params.displacedPath);
+    return;
+  }
+  if (check.changed) {
+    preserveLateWriteToRecoveredDirSync(params.rulesDir, params.displacedPath, {
+      ...params.record,
+      writtenSha256: "",
+    });
+    return;
+  }
+  if (params.isQuarantined) {
+    // 保留在内部隔离区供宽限期内对账，标记 writtenSha256: ""（仅归档，绝不反盖更新的目标文件）。
+    writePriorQuarantineMetaSync(params.displacedPath, {
+      ...params.record,
+      writtenSha256: "",
+    });
+    return;
+  }
+  await fsp.rm(params.displacedPath, { force: true }).catch(() => undefined);
+  removePriorQuarantineMetaSync(params.displacedPath);
 }
 
 /**

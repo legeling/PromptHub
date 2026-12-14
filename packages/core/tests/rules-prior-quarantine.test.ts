@@ -10,7 +10,10 @@ import {
   ALMA_MANAGED_RULE_BLOCK_START,
 } from "../src/rules-alma-profile";
 import { getRulePriorQuarantineDir } from "../src/rules-prior-quarantine";
-import { createRulesWorkspaceService } from "../src/rules-workspace";
+import {
+  RuleOutOfSyncError,
+  createRulesWorkspaceService,
+} from "../src/rules-workspace";
 import {
   configureRuntimePaths,
   getRulesDir,
@@ -344,4 +347,296 @@ describe("rules prior quarantine dual-editor and retention protection", () => {
       ).toBe(true);
     }
   }, 60000);
+
+  it("retains Editor A prior across EEXIST placement conflict and across SQLite failure when Editor B replaces target", async () => {
+    const { userDataPath, fakeHome, db, service } = createWorkspace(
+      "ph-rules-eexist-and-rollback-",
+    );
+    let activeDb = db;
+    let activeService = service;
+    const carriers = buildCarriers(fakeHome);
+
+    for (const carrier of carriers) {
+      carrier.seedFile?.();
+      await activeService.saveRuleContent(
+        carrier.ruleId,
+        carrier.makeManaged("base", "small"),
+        { rejectOutOfSync: false },
+      );
+      const beforeEexist = await activeService.readRuleContent(carrier.ruleId);
+
+      // 1. EEXIST conflict: A holds original fd; B places a brand-new file at targetPath right after renameSync moves A to quarantine
+      const fdA1 = fs.openSync(carrier.targetPath, "r+");
+      const rawB1 = carrier.makeExternalRaw("EEXIST-B", "small");
+      const rawA1 = carrier.makeExternalRaw("EEXIST-A-LATE", "small");
+      const origRenameSync = fs.renameSync;
+      let injectedB1 = false;
+      (fs as unknown as { renameSync: typeof fs.renameSync }).renameSync = ((
+        oldPath: fs.PathLike,
+        newPath: fs.PathLike,
+      ) => {
+        origRenameSync(oldPath, newPath);
+        if (
+          !injectedB1 &&
+          path.resolve(String(oldPath)) === path.resolve(carrier.targetPath)
+        ) {
+          injectedB1 = true;
+          fs.writeFileSync(carrier.targetPath, rawB1, "utf8");
+        }
+      }) as typeof fs.renameSync;
+
+      try {
+        const conflictErr = await activeService
+          .saveRuleContent(carrier.ruleId, carrier.makeManaged("draft-eexist", "small"), {
+            rejectOutOfSync: true,
+          })
+          .catch((error: unknown) => error);
+        expect(injectedB1).toBe(true);
+        expect(conflictErr).toBeInstanceOf(RuleOutOfSyncError);
+      } finally {
+        (fs as unknown as { renameSync: typeof fs.renameSync }).renameSync =
+          origRenameSync;
+      }
+
+      // Target keeps B, versions unchanged, and A's pre-opened fd MUST still have nlink >= 1
+      expect(
+        carrier.extractLogical(fs.readFileSync(carrier.targetPath, "utf8")),
+      ).toBe(carrier.extractLogical(rawB1));
+      try {
+        const writeA1 = writeAndReadBackThroughFd(fdA1, rawA1);
+        expect(writeA1.readBack).toBe(rawA1);
+        expect(writeA1.nlink).toBeGreaterThanOrEqual(1);
+      } finally {
+        fs.closeSync(fdA1);
+      }
+
+      const reopened1 = reopenWorkspace(userDataPath, fakeHome);
+      activeDb = reopened1.db;
+      activeService = reopened1.service;
+      const readAfterEexist = await activeService.readRuleContent(carrier.ruleId);
+      expect(readAfterEexist.versions).toEqual(beforeEexist.versions);
+      expect(
+        carrier.extractLogical(fs.readFileSync(carrier.targetPath, "utf8")),
+      ).toBe(carrier.extractLogical(rawB1));
+      expect(
+        readRecoveredPriorContents(getRulesDir(), carrier.ruleId).some(
+          (item) =>
+            carrier.extractLogical(item) === carrier.extractLogical(rawA1),
+        ),
+      ).toBe(true);
+
+      // 2. Existing file + SQLite publish failure while B replaces target before rollback
+      await activeService.saveRuleContent(
+        carrier.ruleId,
+        carrier.makeManaged("base-rb", "small"),
+        { rejectOutOfSync: false },
+      );
+      const beforeRollback = await activeService.readRuleContent(carrier.ruleId);
+      const fdA2 = fs.openSync(carrier.targetPath, "r+");
+      const rawB2 = carrier.makeExternalRaw("ROLLBACK-B", "small");
+      const rawA2 = carrier.makeExternalRaw("ROLLBACK-A-LATE", "small");
+
+      activeDb.exec(`
+        CREATE TRIGGER fail_rule_version_for_quarantine_test
+        BEFORE INSERT ON rule_versions
+        BEGIN
+          SELECT RAISE(ABORT, 'simulated sqlite rollback failure');
+        END;
+      `);
+
+      const origLinkSync = fs.linkSync;
+      let replacedWithB2 = false;
+      (fs as unknown as { linkSync: typeof fs.linkSync }).linkSync = ((
+        existingPath: fs.PathLike,
+        newPath: fs.PathLike,
+      ) => {
+        origLinkSync(existingPath, newPath);
+        if (
+          !replacedWithB2 &&
+          path.resolve(String(newPath)) === path.resolve(carrier.targetPath)
+        ) {
+          replacedWithB2 = true;
+          fs.writeFileSync(carrier.targetPath, rawB2, "utf8");
+        }
+      }) as typeof fs.linkSync;
+
+      try {
+        await expect(
+          activeService.saveRuleContent(
+            carrier.ruleId,
+            carrier.makeManaged("draft-rb", "small"),
+            { rejectOutOfSync: true },
+          ),
+        ).rejects.toThrow("simulated sqlite rollback failure");
+        expect(replacedWithB2).toBe(true);
+      } finally {
+        (fs as unknown as { linkSync: typeof fs.linkSync }).linkSync =
+          origLinkSync;
+        activeDb.exec(
+          "DROP TRIGGER IF EXISTS fail_rule_version_for_quarantine_test;",
+        );
+      }
+
+      try {
+        const writeA2 = writeAndReadBackThroughFd(fdA2, rawA2);
+        expect(writeA2.readBack).toBe(rawA2);
+        expect(writeA2.nlink).toBeGreaterThanOrEqual(1);
+      } finally {
+        fs.closeSync(fdA2);
+      }
+
+      const reopened2 = reopenWorkspace(userDataPath, fakeHome);
+      activeDb = reopened2.db;
+      activeService = reopened2.service;
+      const readAfterRollback = await activeService.readRuleContent(
+        carrier.ruleId,
+      );
+      expect(readAfterRollback.versions).toEqual(beforeRollback.versions);
+      expect(
+        carrier.extractLogical(fs.readFileSync(carrier.targetPath, "utf8")),
+      ).toBe(carrier.extractLogical(rawB2));
+      expect(
+        readRecoveredPriorContents(getRulesDir(), carrier.ruleId).some(
+          (item) =>
+            carrier.extractLogical(item) === carrier.extractLogical(rawA2),
+        ),
+      ).toBe(true);
+    }
+  }, 60000);
+
+  it("retains newly placed file in quarantine when first-create or missing-recreate SQLite publish fails", async () => {
+    for (const mode of ["first-create", "missing-recreate"] as const) {
+      const { userDataPath, fakeHome, db, service } = createWorkspace(
+        `ph-rules-${mode}-rb-`,
+      );
+      let activeDb = db;
+      let activeService = service;
+      const carriers = buildCarriers(fakeHome);
+
+      for (const carrier of carriers) {
+        if (mode === "missing-recreate") {
+          carrier.seedFile?.();
+          await activeService.saveRuleContent(
+            carrier.ruleId,
+            carrier.makeManaged("old-base", "small"),
+            { rejectOutOfSync: false },
+          );
+          fs.rmSync(carrier.targetPath, { force: true });
+        }
+
+        activeDb.exec(`
+          CREATE TRIGGER fail_missing_publish
+          BEFORE INSERT ON rule_versions
+          BEGIN
+            SELECT RAISE(ABORT, 'simulated missing publish failure');
+          END;
+        `);
+
+        let openedNewFd: number | null = null;
+        const origLinkSync = fs.linkSync;
+        (fs as unknown as { linkSync: typeof fs.linkSync }).linkSync = ((
+          existingPath: fs.PathLike,
+          newPath: fs.PathLike,
+        ) => {
+          origLinkSync(existingPath, newPath);
+          if (
+            openedNewFd === null &&
+            path.resolve(String(newPath)) === path.resolve(carrier.targetPath)
+          ) {
+            openedNewFd = fs.openSync(carrier.targetPath, "r+");
+          }
+        }) as typeof fs.linkSync;
+
+        try {
+          await expect(
+            activeService.saveRuleContent(
+              carrier.ruleId,
+              carrier.makeManaged(`draft-${mode}`, "small"),
+              { rejectOutOfSync: true },
+            ),
+          ).rejects.toThrow("simulated missing publish failure");
+        } finally {
+          (fs as unknown as { linkSync: typeof fs.linkSync }).linkSync =
+            origLinkSync;
+          activeDb.exec("DROP TRIGGER IF EXISTS fail_missing_publish;");
+        }
+
+        // Target path cleanly rolled back to missing, while external fd MUST stay linked (nlink >= 1)
+        expect(fs.existsSync(carrier.targetPath)).toBe(false);
+        expect(openedNewFd).not.toBeNull();
+        const rawLate = carrier.makeExternalRaw(`LATE-${mode}`, "small");
+        try {
+          const writeRes = writeAndReadBackThroughFd(openedNewFd!, rawLate);
+          expect(writeRes.readBack).toBe(rawLate);
+          expect(writeRes.nlink).toBeGreaterThanOrEqual(1);
+        } finally {
+          fs.closeSync(openedNewFd!);
+        }
+
+        const reopened = reopenWorkspace(userDataPath, fakeHome);
+        activeDb = reopened.db;
+        activeService = reopened.service;
+        await activeService.readRuleContent(carrier.ruleId);
+        expect(fs.existsSync(carrier.targetPath)).toBe(false);
+        expect(
+          readRecoveredPriorContents(getRulesDir(), carrier.ruleId).some(
+            (item) =>
+              carrier.extractLogical(item) === carrier.extractLogical(rawLate),
+          ),
+        ).toBe(true);
+      }
+    }
+  }, 60000);
+
+  it("rejects non-fallback quarantine directory errors (such as regular-file EEXIST) before displacing target or writing DB", async () => {
+    const { fakeHome, service } = createWorkspace("ph-rules-bad-quarantine-");
+    const carriers = buildCarriers(fakeHome);
+
+    for (const carrier of carriers) {
+      carrier.seedFile?.();
+      await service.saveRuleContent(
+        carrier.ruleId,
+        carrier.makeManaged("v1", "small"),
+        { rejectOutOfSync: false },
+      );
+    }
+
+    // Replace .prior-quarantine with a regular file to trigger EEXIST/ENOTDIR on directory prep
+    const quarantinePath = getRulePriorQuarantineDir(getRulesDir());
+    fs.rmSync(quarantinePath, { recursive: true, force: true });
+    fs.writeFileSync(quarantinePath, "blocking-regular-file", "utf8");
+
+    for (const carrier of carriers) {
+      const before = await service.readRuleContent(carrier.ruleId, {
+        readonly: true,
+      });
+      const beforeRaw = fs.readFileSync(carrier.targetPath, "utf8");
+      const fd = fs.openSync(carrier.targetPath, "r");
+      try {
+        await expect(
+          service.saveRuleContent(
+            carrier.ruleId,
+            carrier.makeManaged("v2-blocked", "small"),
+            { rejectOutOfSync: true },
+          ),
+        ).rejects.toThrow();
+
+        // Original file was never displaced, never fell back to .ph-prior, nlink remains >= 1, versions unchanged
+        expect(fs.fstatSync(fd).nlink).toBeGreaterThanOrEqual(1);
+        expect(fs.readFileSync(carrier.targetPath, "utf8")).toBe(beforeRaw);
+        expect(
+          fs
+            .readdirSync(path.dirname(carrier.targetPath))
+            .filter((name) => name.includes(".ph-")),
+        ).toEqual([]);
+        const after = await service.readRuleContent(carrier.ruleId, {
+          readonly: true,
+        });
+        expect(after.versions).toEqual(before.versions);
+        expect(after.content).toBe(before.content);
+      } finally {
+        fs.closeSync(fd);
+      }
+    }
+  }, 30000);
 });
