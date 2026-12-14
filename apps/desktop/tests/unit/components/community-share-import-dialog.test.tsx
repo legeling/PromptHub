@@ -8,6 +8,7 @@ import type {
 import { DesktopAppCommandBridge } from "../../../src/renderer/components/app/DesktopAppCommandBridge";
 import { CommunityShareImportDialog } from "../../../src/renderer/components/community-share/CommunityShareImportDialog";
 import { ToastProvider } from "../../../src/renderer/components/ui/Toast";
+import { useRulesStore } from "../../../src/renderer/stores/rules.store";
 import { renderWithI18n } from "../../helpers/i18n";
 import { installWindowMocks } from "../../helpers/window";
 
@@ -288,5 +289,243 @@ describe("CommunityShareImportDialog", () => {
     expect(
       screen.queryByTestId("community-share-import-confirm"),
     ).not.toBeInTheDocument();
+  });
+
+  it("shows actual target rule in deep-link update mode, requires overwrite confirmation, blocks out-of-sync updates, and preserves unrelated drafts on save-as-new", async () => {
+    const codexFile = {
+      id: "codex-global" as const,
+      platformId: "codex" as const,
+      platformName: "Codex",
+      platformIcon: "Bot",
+      platformDescription: "Codex global rule",
+      name: "AGENTS.md",
+      description: "Codex global instructions",
+      path: "/Users/demo/.codex/AGENTS.md",
+      exists: true,
+      group: "assistant" as const,
+      syncStatus: "synced" as const,
+      content: "QA-MANUAL-REV",
+      versions: [],
+    };
+    const saveAsNewCopyFile = {
+      id: "project:rule-v2-copy" as const,
+      platformId: "workspace" as const,
+      platformName: "rule-v2-copy",
+      platformIcon: "FolderRoot",
+      platformDescription: "Imported copy",
+      name: "AGENTS.md",
+      description: "Imported copy",
+      path: "/Users/demo/community-imports/rule-v2-copy/AGENTS.md",
+      exists: true,
+      group: "workspace" as const,
+      syncStatus: "synced" as const,
+      content: "QA-RULE-TWO",
+      versions: [],
+    };
+
+    const ruleUpdatePreview: CommunityShareRemotePreview = {
+      shareId: "rl99ab88cd77",
+      kind: "rule",
+      version: 2,
+      title: "Team Rule v2",
+      description: "Updated shared rule",
+      author: "Alice",
+      license: "MIT",
+      visibility: "public",
+      trust: "unreviewed",
+      shareUrl: "https://share.prompthub.cc/s/rule/rl99ab88cd77",
+      deepLinkUrl: "prompthub://share/rule/rl99ab88cd77",
+      payload: {
+        kind: "rule",
+        content: "QA-RULE-TWO",
+        fileName: "AGENTS.md",
+        tags: ["rules"],
+      },
+      media: [],
+      uses: 5,
+      likes: 2,
+      createdAt: "2026-12-14T00:00:00.000Z",
+      updatedAt: "2026-12-14T01:00:00.000Z",
+      safetyIssues: [],
+      blocked: false,
+      existingImport: {
+        assetId: "codex-global",
+        importedVersion: 1,
+        hasUpdate: true,
+      },
+    };
+
+    const importShare = vi
+      .fn()
+      .mockResolvedValueOnce({
+        kind: "rule",
+        shareId: "rl99ab88cd77",
+        assetId: "project:rule-v2-copy",
+        version: 2,
+        mode: "save-as-new",
+        savedMediaFiles: [],
+      })
+      .mockResolvedValueOnce({
+        kind: "rule",
+        shareId: "rl99ab88cd77",
+        assetId: "codex-global",
+        version: 2,
+        mode: "update",
+        savedMediaFiles: [],
+      });
+
+    installImportApi({
+      fetchSharePreview: vi.fn().mockResolvedValue(ruleUpdatePreview),
+      importShare,
+    });
+    window.api.rules = {
+      ...window.api.rules,
+      list: vi.fn().mockResolvedValue([codexFile, saveAsNewCopyFile]),
+      scan: vi.fn().mockResolvedValue([codexFile, saveAsNewCopyFile]),
+      read: vi.fn(async (id: string) =>
+        id === "codex-global"
+          ? { ...codexFile, content: "QA-RULE-TWO" }
+          : saveAsNewCopyFile,
+      ),
+    };
+
+    useRulesStore.setState({
+      availableFiles: [codexFile],
+      files: [codexFile],
+      activeView: "editor",
+      selectedRuleId: "codex-global",
+      currentFile: codexFile,
+      draftContent: "QA-MANUAL-REV",
+      unsavedDraftsByRuleId: {},
+      hasLoadedFiles: true,
+      isLoading: false,
+      error: null,
+    });
+    useRulesStore.getState().setDraftContent("QA-MANUAL-REV\nUNSAVED-DEEP-LINK");
+
+    const onClose = vi.fn();
+    const { rerender } = await renderWithI18n(
+      <ToastProvider>
+        <CommunityShareImportDialog
+          event={{
+            type: "share:open",
+            kind: "rule",
+            shareId: "rl99ab88cd77",
+            rawUrl: "prompthub://share/rule/rl99ab88cd77",
+          }}
+          sessionId={1}
+          onClose={onClose}
+        />
+      </ToastProvider>,
+      { language: "zh" },
+    );
+
+    // Update target banner clearly names the actual bound rule instead of misleadingly only showing auto-new
+    const updateTargetBox = await screen.findByTestId(
+      "community-share-import-update-target",
+    );
+    expect(updateTargetBox).toHaveTextContent("将更新的本地规则");
+    expect(updateTargetBox).toHaveTextContent("Codex (AGENTS.md)");
+    expect(screen.getByText("另存为新条目的目标位置")).toBeInTheDocument();
+
+    // Clicking "Update local copy" opens confirmation dialog naming Codex (AGENTS.md) and does NOT overwrite yet
+    fireEvent.click(screen.getByTestId("community-share-import-update"));
+    expect(importShare).not.toHaveBeenCalled();
+    expect(
+      await screen.findByRole("button", { name: "确认覆盖并导入" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Codex \(AGENTS\.md\).*已有本地内容/u),
+    ).toBeInTheDocument();
+
+    // Cancel overwrite confirmation -> still not imported and unsaved draft remains verbatim
+    const cancelButtons = screen.getAllByRole("button", { name: "取消" });
+    fireEvent.click(cancelButtons[cancelButtons.length - 1]);
+    expect(importShare).not.toHaveBeenCalled();
+    expect(useRulesStore.getState().draftContent).toBe(
+      "QA-MANUAL-REV\nUNSAVED-DEEP-LINK",
+    );
+
+    // Save as new copy creates a separate file and preserves Codex unsaved draft when switching back
+    fireEvent.click(screen.getByTestId("community-share-import-save-new"));
+    await waitFor(() => {
+      expect(importShare).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: "rule",
+          shareId: "rl99ab88cd77",
+          mode: "save-as-new",
+        }),
+      );
+    });
+    await waitFor(() => {
+      expect(useRulesStore.getState().currentFile?.id).toBe(
+        "project:rule-v2-copy",
+      );
+    });
+    await act(async () => {
+      await useRulesStore.getState().selectRule("codex-global");
+    });
+    expect(useRulesStore.getState().draftContent).toBe(
+      "QA-MANUAL-REV\nUNSAVED-DEEP-LINK",
+    );
+
+    // Re-open in update mode and confirm overwrite -> passes confirmRuleOverwrite: true
+    rerender(
+      <ToastProvider>
+        <CommunityShareImportDialog
+          event={{
+            type: "share:open",
+            kind: "rule",
+            shareId: "rl99ab88cd77",
+            rawUrl: "prompthub://share/rule/rl99ab88cd77",
+          }}
+          sessionId={2}
+          onClose={onClose}
+        />
+      </ToastProvider>,
+    );
+    await screen.findByTestId("community-share-import-update-target");
+    fireEvent.click(screen.getByTestId("community-share-import-update"));
+    const confirmBtn = await screen.findByRole("button", {
+      name: "确认覆盖并导入",
+    });
+    fireEvent.click(confirmBtn);
+    await waitFor(() => {
+      expect(importShare).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          kind: "rule",
+          shareId: "rl99ab88cd77",
+          mode: "update",
+          ruleTargetId: "codex-global",
+          confirmRuleOverwrite: true,
+        }),
+      );
+    });
+
+    // When bound target rule is out-of-sync, clicking update is blocked with localized alert
+    useRulesStore.setState({
+      availableFiles: [{ ...codexFile, syncStatus: "out-of-sync" }],
+      files: [{ ...codexFile, syncStatus: "out-of-sync" }],
+    });
+    rerender(
+      <ToastProvider>
+        <CommunityShareImportDialog
+          event={{
+            type: "share:open",
+            kind: "rule",
+            shareId: "rl99ab88cd77",
+            rawUrl: "prompthub://share/rule/rl99ab88cd77",
+          }}
+          sessionId={3}
+          onClose={onClose}
+        />
+      </ToastProvider>,
+    );
+    await screen.findByTestId("community-share-import-update-target");
+    fireEvent.click(screen.getByTestId("community-share-import-update"));
+    expect(
+      await screen.findByText(/存在未同步的外部修改/u),
+    ).toBeInTheDocument();
+    expect(importShare).toHaveBeenCalledTimes(2);
   });
 });

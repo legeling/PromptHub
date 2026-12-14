@@ -121,6 +121,7 @@ function createLocalRuleDescriptors(): RuleFileDescriptor[] {
 
 describe("RulesCommunityStoreView & RulesCommunityDetailModal", () => {
   beforeEach(() => {
+    vi.restoreAllMocks();
     vi.clearAllMocks();
     useCommunityShareStore.getState().reset();
     const descriptors = createLocalRuleDescriptors();
@@ -130,6 +131,8 @@ describe("RulesCommunityStoreView & RulesCommunityDetailModal", () => {
       activeView: "store",
       selectedRuleId: "claude-global",
       currentFile: null,
+      draftContent: "",
+      unsavedDraftsByRuleId: {},
       hasLoadedFiles: true,
       isLoading: false,
       error: null,
@@ -373,5 +376,283 @@ describe("RulesCommunityStoreView & RulesCommunityDetailModal", () => {
       .getByText("Gemini CLI · GEMINI.md")
       .closest("button");
     expect(geminiButton).toBeDisabled();
+  });
+
+  it("sends valid sort values (new, liked, top) when switching sort order and renders returned results", async () => {
+    const newestItem = createCommunityRuleItem({
+      shareId: "rl1111111111",
+      title: "Newest Rule",
+    });
+    const likedItem = createCommunityRuleItem({
+      shareId: "rl2222222222",
+      title: "Most Liked Rule",
+      likes: 42,
+    });
+    const topItem = createCommunityRuleItem({
+      shareId: "rl3333333333",
+      title: "Most Used Rule",
+      uses: 99,
+    });
+    const listCommunityShares = vi.fn(async (req: { sort?: string }) => {
+      if (req.sort === "liked") {
+        return {
+          kind: "rule" as const,
+          items: [likedItem],
+          page: 1,
+          pageSize: 24,
+          total: 1,
+          hasMore: false,
+        };
+      }
+      if (req.sort === "top") {
+        return {
+          kind: "rule" as const,
+          items: [topItem],
+          page: 1,
+          pageSize: 24,
+          total: 1,
+          hasMore: false,
+        };
+      }
+      if (req.sort === "new") {
+        return {
+          kind: "rule" as const,
+          items: [newestItem],
+          page: 1,
+          pageSize: 24,
+          total: 1,
+          hasMore: false,
+        };
+      }
+      throw new Error(`Invalid community share sort: ${String(req.sort)}`);
+    });
+    installWindowMocks({
+      api: {
+        communityShare: {
+          listCommunityShares,
+        },
+      },
+    });
+
+    await renderWithI18n(
+      <ToastProvider>
+        <RulesCommunityStoreView />
+      </ToastProvider>,
+      { language: "zh" },
+    );
+
+    expect(
+      await screen.findByTestId("rules-store-card-rl1111111111"),
+    ).toBeVisible();
+
+    const sortSelect = screen.getByTestId(
+      "rules-store-sort-select",
+    ) as HTMLSelectElement;
+    expect(Array.from(sortSelect.options).map((opt) => opt.value)).toEqual([
+      "new",
+      "liked",
+      "top",
+    ]);
+
+    fireEvent.change(sortSelect, { target: { value: "liked" } });
+    expect(
+      await screen.findByTestId("rules-store-card-rl2222222222"),
+    ).toBeVisible();
+    expect(listCommunityShares).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "rule", sort: "liked" }),
+    );
+
+    fireEvent.change(sortSelect, { target: { value: "top" } });
+    expect(
+      await screen.findByTestId("rules-store-card-rl3333333333"),
+    ).toBeVisible();
+    expect(listCommunityShares).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "rule", sort: "top" }),
+    );
+    expect(screen.queryByTestId("rules-store-error")).not.toBeInTheDocument();
+  });
+
+  it("preserves unsaved draft on Codex AGENTS.md across default create, save-as-new, and cancel in Rules Community Store", async () => {
+    const codexFile = {
+      ...createLocalRuleDescriptors()[1],
+      syncStatus: "synced" as const,
+      content: "QA-ORIGINAL",
+      versions: [],
+    };
+    const createdRuleFile = {
+      id: "project:community-new-rule" as const,
+      platformId: "workspace" as const,
+      platformName: "community-new-rule",
+      platformIcon: "FolderRoot",
+      platformDescription: "Imported rule",
+      name: "AGENTS.md",
+      description: "Imported rule",
+      path: "/Users/demo/community-imports/community-new-rule/AGENTS.md",
+      exists: true,
+      group: "workspace" as const,
+      syncStatus: "synced" as const,
+      content: "# Strict TypeScript\n- Never use any",
+      versions: [],
+    };
+    const savedCopyRuleFile = {
+      ...createdRuleFile,
+      id: "project:community-copy-rule" as const,
+      platformName: "community-copy-rule",
+      path: "/Users/demo/community-imports/community-copy-rule/AGENTS.md",
+      content: "# Strict TypeScript Copy",
+    };
+
+    const allDescriptors: RuleFileDescriptor[] = [
+      createLocalRuleDescriptors()[0],
+      codexFile,
+    ];
+
+    const readMock = vi.fn(async (ruleId: string) => {
+      if (ruleId === "codex-global") {
+        return codexFile;
+      }
+      if (ruleId === "project:community-new-rule") {
+        return createdRuleFile;
+      }
+      return savedCopyRuleFile;
+    });
+    const scanMock = vi.fn(async () => [...allDescriptors]);
+
+    const item = createCommunityRuleItem();
+    const fetchSharePreview = vi
+      .fn()
+      // 1. Open and cancel
+      .mockResolvedValueOnce(createCommunityRulePreview())
+      // 2. Default auto-create standalone rule
+      .mockResolvedValueOnce(createCommunityRulePreview())
+      // 3. Save as new copy when already imported
+      .mockResolvedValueOnce(
+        createCommunityRulePreview({
+          existingImport: {
+            assetId: "project:community-new-rule",
+            importedVersion: 1,
+            hasUpdate: false,
+          },
+        }),
+      );
+    const importShare = vi
+      .fn()
+      .mockImplementationOnce(async () => {
+        allDescriptors.push(createdRuleFile);
+        return {
+          kind: "rule",
+          shareId: item.shareId,
+          assetId: "project:community-new-rule",
+          version: 1,
+          mode: "create",
+          savedMediaFiles: [],
+        };
+      })
+      .mockImplementationOnce(async () => {
+        allDescriptors.push(savedCopyRuleFile);
+        return {
+          kind: "rule",
+          shareId: item.shareId,
+          assetId: "project:community-copy-rule",
+          version: 1,
+          mode: "save-as-new",
+          savedMediaFiles: [],
+        };
+      });
+
+    installWindowMocks({
+      api: {
+        rules: {
+          list: vi.fn(async () => [...allDescriptors]),
+          scan: scanMock,
+          read: readMock,
+        },
+        communityShare: {
+          listCommunityShares: vi.fn().mockResolvedValue({
+            kind: "rule",
+            items: [item],
+            page: 1,
+            pageSize: 24,
+            total: 1,
+            hasMore: false,
+          }),
+          fetchSharePreview,
+          importShare,
+        },
+      },
+    });
+
+    // Start with unsaved draft on Codex AGENTS.md, then enter Community Store
+    useRulesStore.setState({
+      availableFiles: [...allDescriptors],
+      files: [...allDescriptors],
+      activeView: "editor",
+      selectedRuleId: "codex-global",
+      currentFile: codexFile,
+      draftContent: "QA-ORIGINAL",
+      unsavedDraftsByRuleId: {},
+      hasLoadedFiles: true,
+    });
+    useRulesStore.getState().setDraftContent("QA-ORIGINAL\nQA-SECOND-DB");
+    useRulesStore.getState().setActiveView("store");
+
+    await renderWithI18n(
+      <ToastProvider>
+        <RulesCommunityStoreView />
+      </ToastProvider>,
+      { language: "zh" },
+    );
+
+    // Scenario 1: Open detail and cancel -> unsaved draft stays verbatim intact
+    fireEvent.click(
+      await screen.findByTestId("rules-store-card-rl12ab34cd56"),
+    );
+    await screen.findByTestId("rules-community-detail-content");
+    const closeButtons = screen.getAllByRole("button", { name: "关闭" });
+    fireEvent.click(closeButtons[closeButtons.length - 1]);
+    expect(useRulesStore.getState().draftContent).toBe(
+      "QA-ORIGINAL\nQA-SECOND-DB",
+    );
+    expect(importShare).not.toHaveBeenCalled();
+
+    // Scenario 2: Default "Create new rule file" import opens new rule, switching back restores Codex draft verbatim
+    fireEvent.click(screen.getByTestId("rules-store-card-rl12ab34cd56"));
+    await screen.findByTestId("rules-community-detail-content");
+    fireEvent.click(screen.getByTestId("rules-community-detail-import"));
+
+    await waitFor(() => {
+      expect(useRulesStore.getState().currentFile?.id).toBe(
+        "project:community-new-rule",
+      );
+    });
+    expect(useRulesStore.getState().draftContent).toBe(
+      "# Strict TypeScript\n- Never use any",
+    );
+
+    await act(async () => {
+      await useRulesStore.getState().selectRule("codex-global");
+    });
+    expect(useRulesStore.getState().draftContent).toBe(
+      "QA-ORIGINAL\nQA-SECOND-DB",
+    );
+
+    // Scenario 3: Edit Codex draft again and trigger "Save as new copy" -> Codex draft stays verbatim intact
+    useRulesStore.getState().setDraftContent("QA-ORIGINAL\nQA-KEEP-DRAFT");
+    useRulesStore.getState().setActiveView("store");
+    fireEvent.click(screen.getByTestId("rules-store-card-rl12ab34cd56"));
+    await screen.findByTestId("rules-community-detail-content");
+    fireEvent.click(screen.getByTestId("rules-community-detail-save-new"));
+
+    await waitFor(() => {
+      expect(useRulesStore.getState().currentFile?.id).toBe(
+        "project:community-copy-rule",
+      );
+    });
+    await act(async () => {
+      await useRulesStore.getState().selectRule("codex-global");
+    });
+    expect(useRulesStore.getState().draftContent).toBe(
+      "QA-ORIGINAL\nQA-KEEP-DRAFT",
+    );
   });
 });

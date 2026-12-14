@@ -106,6 +106,11 @@ export async function refreshImportedAssetStore(
     return;
   }
 
+  if (isRuleFileId(result.assetId)) {
+    useRulesStore
+      .getState()
+      .clearUnsavedDraft(result.assetId, { reloadIfSelected: true });
+  }
   await useRulesStore
     .getState()
     .loadFiles({ force: true, selectInitial: false })

@@ -188,6 +188,7 @@ export function CommunityShareImportPreviewBody({
           ruleFiles={ruleFiles}
           selectedTargetId={selectedRuleTargetId}
           existingRuleId={preview.existingImport?.assetId}
+          showUpdateTarget={Boolean(preview.existingImport?.hasUpdate)}
           disabled={isImporting}
           onChange={onRuleTargetChange}
         />

@@ -550,6 +550,7 @@ export function RulesCommunityDetailModal({
                 ruleFiles={ruleFiles}
                 selectedTargetId={selectedRuleTargetId}
                 existingRuleId={existingImport?.assetId}
+                showUpdateTarget={Boolean(existingImport?.hasUpdate)}
                 disabled={isImporting}
                 onChange={(nextId) => {
                   setSelectedRuleTargetId(nextId);

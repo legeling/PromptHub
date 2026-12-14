@@ -30,6 +30,82 @@ export interface RulesRecoveryHelpers {
 }
 
 /**
+ * 按规则 ID 同步未保存草稿映射：草稿与已保存正文一致时自动移除，避免污染脏状态。
+ *
+ * @param drafts - 当前按规则 ID 存储的未保存草稿映射
+ * @param ruleId - 目标规则 ID
+ * @param savedContent - 已保存的基线正文
+ * @param nextDraft - 最新草稿正文
+ * @returns 更新后的未保存草稿映射
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function syncUnsavedDraftMap(
+  drafts: Record<string, string>,
+  ruleId: RuleFileId | null | undefined,
+  savedContent: string | undefined,
+  nextDraft: string,
+): Record<string, string> {
+  if (!ruleId || savedContent === undefined) {
+    return drafts;
+  }
+  if (nextDraft !== savedContent) {
+    if (drafts[ruleId] === nextDraft) {
+      return drafts;
+    }
+    return { ...drafts, [ruleId]: nextDraft };
+  }
+  if (!(ruleId in drafts)) {
+    return drafts;
+  }
+  const next = { ...drafts };
+  delete next[ruleId];
+  return next;
+}
+
+/**
+ * 清除指定规则的未保存草稿缓存。
+ *
+ * @param drafts - 当前按规则 ID 存储的未保存草稿映射
+ * @param ruleId - 目标规则 ID
+ * @returns 清理后的草稿映射
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function clearUnsavedDraftForRule(
+  drafts: Record<string, string>,
+  ruleId: RuleFileId | null | undefined,
+): Record<string, string> {
+  if (!ruleId || !(ruleId in drafts)) {
+    return drafts;
+  }
+  const next = { ...drafts };
+  delete next[ruleId];
+  return next;
+}
+
+/**
+ * 在切换规则或刷新列表前快照当前打开规则的未保存草稿，防止切换与刷新静默清空其他规则草稿。
+ *
+ * @param state - 包含当前规则与草稿的切片状态
+ * @returns 已写入当前未保存草稿的映射
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function captureCurrentUnsavedDraft(state: {
+  currentFile: RuleFileContent | null;
+  draftContent: string;
+  unsavedDraftsByRuleId: Record<string, string>;
+}): Record<string, string> {
+  if (!state.currentFile) {
+    return state.unsavedDraftsByRuleId;
+  }
+  return syncUnsavedDraftMap(
+    state.unsavedDraftsByRuleId,
+    state.currentFile.id,
+    state.currentFile.content,
+    state.draftContent,
+  );
+}
+
+/**
  * 判断规则是否尚未建立托管副本但外部磁盘目标已存在（如首次创建回滚未完成留下的空文件或草稿）。
  *
  * @param file - 只读规则内容快照

@@ -143,11 +143,13 @@ async function resolveSafeRuleImportTarget(
   }
 
   if (mode === "update") {
-    const updateTarget = explicitTarget ?? existingAssetId;
-    if (!updateTarget || !isRuleFileId(updateTarget)) {
-      throw new Error("Valid ruleTargetId is required when updating a rule");
+    if (!existingAssetId || !isRuleFileId(existingAssetId)) {
+      throw new Error(
+        "Cannot update rule: no valid community import record exists for this share; import or save as new instead",
+      );
     }
-    if (existingAssetId !== undefined && updateTarget !== existingAssetId) {
+    const updateTarget = explicitTarget ?? existingAssetId;
+    if (!isRuleFileId(updateTarget) || updateTarget !== existingAssetId) {
       throw new Error(
         `Refusing to update rule '${updateTarget}': target does not match previously imported rule '${existingAssetId}'`,
       );
@@ -162,6 +164,11 @@ async function resolveSafeRuleImportTarget(
           `Refusing to overwrite rule '${updateTarget}': external file has unsynced local changes; resolve the conflict in Rules first or save as a new copy`,
         );
       }
+    }
+    if (request.confirmRuleOverwrite !== true) {
+      throw new Error(
+        `Refusing to update rule '${updateTarget}' without explicit overwrite confirmation; confirm overwrite or save as a new copy`,
+      );
     }
     return updateTarget;
   }

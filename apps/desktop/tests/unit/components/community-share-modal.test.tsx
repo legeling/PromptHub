@@ -819,4 +819,91 @@ describe("CommunityShareModal", () => {
     ).not.toBeInTheDocument();
     expect(screen.getByText(/Safety check passed/i)).toBeInTheDocument();
   });
+
+  it("preserves the author's custom published title instead of resetting to local filename when updating modified Rule content", async () => {
+    const existingRuleShare = createShareRecord({
+      shareId: "shr_rule_whale1",
+      kind: "rule",
+      assetId: "claude-global",
+      version: 1,
+      title: "蓝鲸规范首版",
+      author: "Alice",
+      license: "CC-BY-4.0",
+      visibility: "public",
+      shareUrl: "https://share.prompthub.cc/s/rule/shr_rule_whale1",
+      deepLinkUrl: "prompthub://share/rule/shr_rule_whale1",
+      contentDigest: "1".repeat(64),
+      hasPendingChanges: true,
+    });
+    const preparedModifiedRule: PreparedCommunitySharePreview = {
+      kind: "rule",
+      assetId: "claude-global",
+      // Main process prepareShare derives default title from local rule filename
+      title: "CLAUDE.md",
+      description: "",
+      author: "",
+      license: "CC-BY-4.0",
+      visibility: "public",
+      serviceConfigured: true,
+      payload: {
+        kind: "rule",
+        content: "# Updated Rule Body\nAlways verify before shipping.",
+        fileName: "CLAUDE.md",
+        tags: ["rules"],
+      },
+      media: [],
+      redactions: [],
+      issues: [],
+      blocked: false,
+      blockingReasons: [],
+      textBytes: 120,
+      contentDigest: "2".repeat(64),
+      existingShare: existingRuleShare,
+    };
+    const updateShare = vi.fn().mockResolvedValue({
+      record: {
+        ...existingRuleShare,
+        version: 2,
+        contentDigest: "2".repeat(64),
+        hasPendingChanges: false,
+      },
+      shareUrl: existingRuleShare.shareUrl,
+      deepLinkUrl: existingRuleShare.deepLinkUrl,
+      version: 2,
+      redactions: [],
+    });
+
+    installCommunityShareApi({
+      prepareShare: vi.fn().mockResolvedValue(preparedModifiedRule),
+      updateShare,
+    });
+
+    await renderWithI18n(
+      <ToastProvider>
+        <CommunityShareModal
+          isOpen
+          kind="rule"
+          assetId="claude-global"
+          assetTitle="CLAUDE.md"
+          onClose={vi.fn()}
+        />
+      </ToastProvider>,
+      { language: "zh" },
+    );
+
+    expect(
+      await screen.findByTestId("community-share-drift-banner"),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("community-share-update-button"));
+
+    await waitFor(() => {
+      expect(updateShare).toHaveBeenCalledWith(
+        expect.objectContaining({
+          shareId: "shr_rule_whale1",
+          title: "蓝鲸规范首版",
+          author: "Alice",
+        }),
+      );
+    });
+  });
 });

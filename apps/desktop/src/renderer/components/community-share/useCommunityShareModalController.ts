@@ -80,6 +80,7 @@ export function useCommunityShareModalController({
   const sessionRef = useRef(0);
   const prepareSeqRef = useRef(0);
   const copyTimerRef = useRef<number | null>(null);
+  const hasUserEditedTitleRef = useRef(false);
   const formRef = useRef<ShareFormFields>(form);
   formRef.current = form;
   const managedRecordRef = useRef<CommunityShareLocalRecord | null>(
@@ -135,6 +136,7 @@ export function useCommunityShareModalController({
         }
         setPreview(result);
         if (!preserveForm) {
+          hasUserEditedTitleRef.current = false;
           setForm(buildShareFormFieldsFromPreview(result));
         }
         if (result.existingShare) {
@@ -177,6 +179,7 @@ export function useCommunityShareModalController({
     prepareSeqRef.current += 1;
     setPreview(null);
     setManagedRecord(null);
+    hasUserEditedTitleRef.current = false;
     setForm(INITIAL_SHARE_FORM_FIELDS);
     setIsScanning(false);
     setIsPublishing(false);
@@ -208,6 +211,9 @@ export function useCommunityShareModalController({
 
   const updateFormField = useCallback(
     <K extends keyof ShareFormFields>(field: K, value: ShareFormFields[K]) => {
+      if (field === "title") {
+        hasUserEditedTitleRef.current = true;
+      }
       setForm((prev) => ({ ...prev, [field]: value }));
       setActionError(null);
     },
@@ -274,6 +280,7 @@ export function useCommunityShareModalController({
         existingShare: syncedRecord,
       });
       setManagedRecord(syncedRecord);
+      hasUserEditedTitleRef.current = false;
 
       let copied = false;
       try {
@@ -395,14 +402,17 @@ export function useCommunityShareModalController({
     }
 
     const currentSession = sessionRef.current;
+    const resolvedTitle = hasUserEditedTitleRef.current
+      ? form.title.trim() || managedRecord.title
+      : managedRecord.title.trim() || form.title.trim();
     setIsUpdating(true);
     setActionError(null);
     try {
       const result = await window.api.communityShare.updateShare({
         shareId: managedRecord.shareId,
-        title: form.title.trim() || managedRecord.title,
+        title: resolvedTitle,
         description: form.description.trim(),
-        author: form.author.trim(),
+        author: form.author.trim() || managedRecord.author,
         license: form.license,
         visibility: form.visibility,
         tags: parseShareTagsInput(form.tagsText),
@@ -420,9 +430,9 @@ export function useCommunityShareModalController({
       if (effectivePreview) {
         setPreview({
           ...effectivePreview,
-          title: form.title.trim() || syncedRecord.title,
+          title: syncedRecord.title || resolvedTitle,
           description: form.description.trim(),
-          author: form.author.trim(),
+          author: syncedRecord.author || form.author.trim(),
           license: form.license,
           visibility: form.visibility,
           contentDigest: syncedRecord.contentDigest,
@@ -430,6 +440,7 @@ export function useCommunityShareModalController({
         });
       }
       setManagedRecord(syncedRecord);
+      hasUserEditedTitleRef.current = false;
       showToast(
         t("communityShare.managed.updateSuccess", {
           version: result.version,

@@ -152,22 +152,23 @@ export function extractDefaultShareDescription(
 export function buildShareFormFieldsFromPreview(
   preview: PreparedCommunitySharePreview,
 ): ShareFormFields {
+  const existingShare = preview.existingShare;
   let description = preview.description.trim();
   if (description.length === 0) {
     description = extractDefaultShareDescription(preview.payload);
   }
 
-  let author = preview.author.trim();
+  let author = existingShare?.author.trim() || preview.author.trim();
   if (author.length === 0) {
     author = readRememberedShareAuthor();
   }
 
   return {
-    title: preview.title,
+    title: existingShare?.title.trim() || preview.title,
     description,
     author,
-    license: preview.license,
-    visibility: preview.visibility,
+    license: existingShare?.license ?? preview.license,
+    visibility: existingShare?.visibility ?? preview.visibility,
     tagsText: preview.payload.tags.join(", "),
   };
 }

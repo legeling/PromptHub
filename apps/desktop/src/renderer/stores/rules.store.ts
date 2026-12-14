@@ -12,9 +12,12 @@ import {
   resolveRuleAIModel,
 } from "../services/rule-ai-models";
 import {
+  captureCurrentUnsavedDraft,
+  clearUnsavedDraftForRule,
   isUnmanagedExistingFile,
   precheckPendingVerificationBeforeSave,
   refreshRuleStateAfterSaveFailure,
+  syncUnsavedDraftMap,
 } from "./rules-store-recovery";
 import {
   RULE_ROLLBACK_INCOMPLETE_ERROR_CODE,
@@ -57,6 +60,7 @@ interface RulesState {
   syncVerificationPendingRuleIds: RuleFileId[];
   searchQuery: string;
   draftContent: string;
+  unsavedDraftsByRuleId: Record<string, string>;
   aiInstruction: string;
   aiSummary: string | null;
   isLoading: boolean;
@@ -76,6 +80,10 @@ interface RulesState {
   setActiveView: (view: RulesWorkspaceView) => void;
   setSearchQuery: (query: string) => void;
   setDraftContent: (content: string) => void;
+  clearUnsavedDraft: (
+    ruleId: RuleFileId,
+    options?: { reloadIfSelected?: boolean },
+  ) => void;
   setAiInstruction: (instruction: string) => void;
   createRule: (ruleId: RuleFileId) => Promise<RuleSaveOutcome>;
   deployCurrentRule: () => Promise<void>;
@@ -197,6 +205,7 @@ export const useRulesStore = create<RulesState>((set, get) => ({
   syncVerificationPendingRuleIds: [],
   searchQuery: "",
   draftContent: "",
+  unsavedDraftsByRuleId: {},
   aiInstruction: "",
   aiSummary: null,
   isLoading: false,
@@ -237,6 +246,10 @@ export const useRulesStore = create<RulesState>((set, get) => ({
           selectedRuleId,
           currentFile,
           draftContent: currentFile?.content ?? "",
+          unsavedDraftsByRuleId: clearUnsavedDraftForRule(
+            get().unsavedDraftsByRuleId,
+            selectedRuleId,
+          ),
           hasLoadedFiles: true,
           isLoading: false,
           error: null,
@@ -281,7 +294,14 @@ export const useRulesStore = create<RulesState>((set, get) => ({
       if (requestId !== latestLoadFilesRequestId) {
         return;
       }
-      const currentSelectedRuleId = get().selectedRuleId;
+      const stateBeforeUpdate = get();
+      const capturedDrafts = captureCurrentUnsavedDraft(stateBeforeUpdate);
+      const isFreshInitialLoad =
+        !stateBeforeUpdate.hasLoadedFiles &&
+        stateBeforeUpdate.selectedRuleId === null &&
+        stateBeforeUpdate.currentFile === null;
+      const nextUnsavedDrafts = isFreshInitialLoad ? {} : capturedDrafts;
+      const currentSelectedRuleId = stateBeforeUpdate.selectedRuleId;
       const selectedRuleId =
         currentSelectedRuleId &&
         files.some((file) => file.id === currentSelectedRuleId)
@@ -289,10 +309,15 @@ export const useRulesStore = create<RulesState>((set, get) => ({
           : options?.selectInitial === false
             ? null
             : (files[0]?.id ?? null);
+      const keepCurrentRuleUnchanged =
+        options?.selectInitial === false &&
+        selectedRuleId !== null &&
+        stateBeforeUpdate.currentFile?.id === selectedRuleId;
       set({
         availableFiles: allFiles,
         files,
         selectedRuleId,
+        unsavedDraftsByRuleId: nextUnsavedDrafts,
         isLoading: false,
         hasLoadedFiles: true,
       });
@@ -308,7 +333,7 @@ export const useRulesStore = create<RulesState>((set, get) => ({
           });
         }
         await get().selectRule(selectedRuleId);
-      } else {
+      } else if (!keepCurrentRuleUnchanged) {
         set({
           currentFile: null,
           draftContent: "",
@@ -346,8 +371,10 @@ export const useRulesStore = create<RulesState>((set, get) => ({
     latestReviewConflictRequestId += 1;
     const isPendingVerification =
       currentState.syncVerificationPendingRuleIds.includes(ruleId);
+    const preservedDrafts = captureCurrentUnsavedDraft(currentState);
     set({
       selectedRuleId: ruleId,
+      unsavedDraftsByRuleId: preservedDrafts,
       isLoading: true,
       isReviewingConflict: false,
       error: isPendingVerification ? currentState.error : null,
@@ -380,9 +407,18 @@ export const useRulesStore = create<RulesState>((set, get) => ({
         !keepPending &&
         isOutOfSyncRule(effectiveFile) &&
         !dismissed.includes(effectiveFile.id);
+      const savedDraft = get().unsavedDraftsByRuleId[effectiveFile.id];
+      const nextDraftContent =
+        savedDraft !== undefined ? savedDraft : effectiveFile.content;
       set({
         currentFile: effectiveFile,
-        draftContent: effectiveFile.content,
+        draftContent: nextDraftContent,
+        unsavedDraftsByRuleId: syncUnsavedDraftMap(
+          get().unsavedDraftsByRuleId,
+          effectiveFile.id,
+          effectiveFile.content,
+          nextDraftContent,
+        ),
         isLoading: false,
         conflictDialogRuleId: shouldPromptConflict ? effectiveFile.id : null,
         conflictDialogMode: shouldPromptConflict ? "sync" : null,
@@ -408,7 +444,44 @@ export const useRulesStore = create<RulesState>((set, get) => ({
 
   setSearchQuery: (query) => set({ searchQuery: query }),
 
-  setDraftContent: (content) => set({ draftContent: content }),
+  setDraftContent: (content) =>
+    set((state) => {
+      const activeId = state.currentFile?.id ?? state.selectedRuleId;
+      const savedContent =
+        state.currentFile && state.currentFile.id === activeId
+          ? state.currentFile.content
+          : undefined;
+      return {
+        draftContent: content,
+        unsavedDraftsByRuleId: syncUnsavedDraftMap(
+          state.unsavedDraftsByRuleId,
+          activeId,
+          savedContent,
+          content,
+        ),
+      };
+    }),
+
+  clearUnsavedDraft: (ruleId, options) =>
+    set((state) => {
+      const nextDrafts = clearUnsavedDraftForRule(
+        state.unsavedDraftsByRuleId,
+        ruleId,
+      );
+      const shouldResetCurrent =
+        options?.reloadIfSelected === true && state.currentFile?.id === ruleId;
+      return {
+        unsavedDraftsByRuleId: nextDrafts,
+        ...(shouldResetCurrent
+          ? {
+              currentFile: null,
+              draftContent: "",
+              conflictDialogRuleId: null,
+              conflictDialogMode: null,
+            }
+          : {}),
+      };
+    }),
 
   setAiInstruction: (instruction) => set({ aiInstruction: instruction }),
 
@@ -492,6 +565,10 @@ export const useRulesStore = create<RulesState>((set, get) => ({
         selectedRuleId: result.id,
         currentFile: result,
         draftContent: result.content,
+        unsavedDraftsByRuleId: clearUnsavedDraftForRule(
+          get().unsavedDraftsByRuleId,
+          result.id,
+        ),
         isSaving: false,
         conflictDialogRuleId: postSaveConflict ? result.id : null,
         conflictDialogMode: postSaveConflict ? "sync" : null,
@@ -732,6 +809,10 @@ export const useRulesStore = create<RulesState>((set, get) => ({
       );
       const isStillSelected = latestState.selectedRuleId === result.id;
       const postSaveConflict = isOutOfSyncRule(result);
+      const nextDraftContent =
+        isStillSelected && latestState.draftContent === draftAtSave
+          ? result.content
+          : latestState.draftContent;
       set({
         selectedRuleId: isStillSelected
           ? result.id
@@ -739,10 +820,26 @@ export const useRulesStore = create<RulesState>((set, get) => ({
         currentFile: isStillSelected ? result : latestState.currentFile,
         availableFiles,
         files: filterVisibleRuleFiles(availableFiles),
-        draftContent:
+        draftContent: nextDraftContent,
+        unsavedDraftsByRuleId:
           isStillSelected && latestState.draftContent === draftAtSave
-            ? result.content
-            : latestState.draftContent,
+            ? clearUnsavedDraftForRule(
+                latestState.unsavedDraftsByRuleId,
+                result.id,
+              )
+            : isStillSelected
+              ? syncUnsavedDraftMap(
+                  latestState.unsavedDraftsByRuleId,
+                  result.id,
+                  result.content,
+                  nextDraftContent,
+                )
+              : latestState.unsavedDraftsByRuleId[result.id] === draftAtSave
+                ? clearUnsavedDraftForRule(
+                    latestState.unsavedDraftsByRuleId,
+                    result.id,
+                  )
+                : latestState.unsavedDraftsByRuleId,
         isSaving: false,
         conflictDialogRuleId: isStillSelected
           ? postSaveConflict
@@ -941,12 +1038,19 @@ export const useRulesStore = create<RulesState>((set, get) => ({
         get().selectedRuleId === currentFile.id &&
         get().currentFile === currentFile
       ) {
+        const nextDraftContent =
+          get().draftContent === draftContent
+            ? updated.content
+            : get().draftContent;
         set({
           currentFile: updated,
-          draftContent:
-            get().draftContent === draftContent
-              ? updated.content
-              : get().draftContent,
+          draftContent: nextDraftContent,
+          unsavedDraftsByRuleId: syncUnsavedDraftMap(
+            get().unsavedDraftsByRuleId,
+            updated.id,
+            updated.content,
+            nextDraftContent,
+          ),
           conflictDialogRuleId: isOutOfSyncRule(updated) ? updated.id : null,
           conflictDialogMode: isOutOfSyncRule(updated) ? "sync" : null,
           pendingDeletionConfirmRuleIds:
@@ -1063,6 +1167,10 @@ export const useRulesStore = create<RulesState>((set, get) => ({
         availableFiles,
         files: filterVisibleRuleFiles(availableFiles),
         draftContent: updated.content,
+        unsavedDraftsByRuleId: clearUnsavedDraftForRule(
+          get().unsavedDraftsByRuleId,
+          updated.id,
+        ),
         isSaving: false,
         conflictDialogRuleId: postResolveConflict ? updated.id : null,
         conflictDialogMode: postResolveConflict ? "sync" : null,
@@ -1160,6 +1268,12 @@ export const useRulesStore = create<RulesState>((set, get) => ({
       });
       set({
         draftContent: result.content,
+        unsavedDraftsByRuleId: syncUnsavedDraftMap(
+          get().unsavedDraftsByRuleId,
+          currentFile.id,
+          currentFile.content,
+          result.content,
+        ),
         aiSummary: result.summary || "done",
         isRewriting: false,
       });
@@ -1216,6 +1330,10 @@ export const useRulesStore = create<RulesState>((set, get) => ({
         availableFiles,
         files,
         selectedRuleId: nextSelectedRuleId,
+        unsavedDraftsByRuleId: clearUnsavedDraftForRule(
+          get().unsavedDraftsByRuleId,
+          removedRuleId as RuleFileId,
+        ),
         isLoading: false,
         hasLoadedFiles: true,
       });
@@ -1243,10 +1361,18 @@ export const useRulesStore = create<RulesState>((set, get) => ({
       )
         ? get().selectedRuleId
         : (files[0]?.id ?? null);
+      let cleanedDrafts = get().unsavedDraftsByRuleId;
+      for (const removedId of result.removed) {
+        cleanedDrafts = clearUnsavedDraftForRule(
+          cleanedDrafts,
+          removedId as RuleFileId,
+        );
+      }
       set({
         availableFiles,
         files,
         selectedRuleId,
+        unsavedDraftsByRuleId: cleanedDrafts,
         currentFile:
           selectedRuleId === get().currentFile?.id ? get().currentFile : null,
         isLoading: false,

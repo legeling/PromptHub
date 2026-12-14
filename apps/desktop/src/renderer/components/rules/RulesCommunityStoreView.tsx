@@ -29,6 +29,36 @@ import { RulesCommunityDetailModal } from "./RulesCommunityDetailModal";
 const RULES_STORE_PAGE_SIZE = 24;
 
 type RulesTrustFilter = "all" | "curated";
+type RulesStoreSort = Extract<CommunityShareSort, "new" | "liked" | "top">;
+
+const RULES_STORE_SORT_OPTIONS: ReadonlyArray<{
+  value: RulesStoreSort;
+  labelKey: string;
+  defaultLabel: string;
+}> = [
+  {
+    value: "new",
+    labelKey: "rules.store.sortNewest",
+    defaultLabel: "Newest",
+  },
+  {
+    value: "liked",
+    labelKey: "rules.store.sortLikes",
+    defaultLabel: "Most liked",
+  },
+  {
+    value: "top",
+    labelKey: "rules.store.sortUses",
+    defaultLabel: "Most used",
+  },
+];
+
+function parseRulesStoreSort(raw: string): RulesStoreSort {
+  if (raw === "liked" || raw === "top" || raw === "new") {
+    return raw;
+  }
+  return "new";
+}
 
 /**
  * Rules 社区商店主视图：直连 `GET /v1/community/shares/rule`，提供「全部 / 精选」筛选、
@@ -47,7 +77,7 @@ export function RulesCommunityStoreView(): JSX.Element {
   );
 
   const [trustFilter, setTrustFilter] = useState<RulesTrustFilter>("all");
-  const [sort, setSort] = useState<CommunityShareSort>("new");
+  const [sort, setSort] = useState<RulesStoreSort>("new");
   const [searchDraft, setSearchDraft] = useState("");
   const [appliedQuery, setAppliedQuery] = useState("");
   const [items, setItems] = useState<CommunityShareListItem[]>([]);
@@ -350,21 +380,17 @@ export function RulesCommunityStoreView(): JSX.Element {
           <select
             data-testid="rules-store-sort-select"
             value={sort}
-            onChange={(event) =>
-              setSort(event.target.value as CommunityShareSort)
-            }
+            onChange={(event) => {
+              setSort(parseRulesStoreSort(event.target.value));
+            }}
             aria-label={t("rules.store.sortLabel", { defaultValue: "Sort by" })}
             className="h-8 rounded-lg border border-border bg-background px-2.5 text-xs text-foreground"
           >
-            <option value="new">
-              {t("rules.store.sortNewest", { defaultValue: "Newest" })}
-            </option>
-            <option value="likes">
-              {t("rules.store.sortLikes", { defaultValue: "Most liked" })}
-            </option>
-            <option value="uses">
-              {t("rules.store.sortUses", { defaultValue: "Most used" })}
-            </option>
+            {RULES_STORE_SORT_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {t(option.labelKey, { defaultValue: option.defaultLabel })}
+              </option>
+            ))}
           </select>
 
           <Button

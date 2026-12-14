@@ -1399,7 +1399,17 @@ describe("communityShare 9-method IPC contract", () => {
       );
       expect(previewAfterDelete.existingImport).toBeUndefined();
 
-      // 6. Explicit confirmRuleOverwrite on synced populated target succeeds with rejectOutOfSync: true
+      // 6. Strict mode="update" guardrails for kind="rule" (binding + target match + confirmRuleOverwrite + synced)
+      const unboundBefore = ruleStore.get("claude-global")?.content;
+      await expect(
+        shareService.importShare({ kind: "rule", shareId: published.record.shareId, mode: "update", ruleTargetId: "claude-global" }),
+      ).rejects.toThrow(/no valid community import record/i);
+      await expect(
+        shareService.importShare({ kind: "rule", shareId: published.record.shareId, mode: "update", ruleTargetId: "claude-global", confirmRuleOverwrite: true }),
+      ).rejects.toThrow(/no valid community import record/i);
+      expect(ruleStore.get("claude-global")?.content).toBe(unboundBefore);
+
+      // Bind claude-global via confirmed create overwrite
       const confirmedOverwrite = await shareService.importShare({
         kind: "rule",
         shareId: published.record.shareId,
@@ -1408,10 +1418,32 @@ describe("communityShare 9-method IPC contract", () => {
         confirmRuleOverwrite: true,
       });
       expect(confirmedOverwrite.assetId).toBe("claude-global");
-      expect(saveCalls[1]).toMatchObject({
-        id: "claude-global",
-        options: { rejectOutOfSync: true },
+      expect(saveCalls[1]).toMatchObject({ id: "claude-global", options: { rejectOutOfSync: true } });
+
+      // Bound update rejects mismatched target, missing confirmRuleOverwrite, and out-of-sync target
+      await expect(
+        shareService.importShare({ kind: "rule", shareId: published.record.shareId, mode: "update", ruleTargetId: "gemini-global", confirmRuleOverwrite: true }),
+      ).rejects.toThrow(/does not match previously imported rule/i);
+      await expect(
+        shareService.importShare({ kind: "rule", shareId: published.record.shareId, mode: "update", ruleTargetId: "claude-global" }),
+      ).rejects.toThrow(/without explicit overwrite confirmation/i);
+      ruleStore.set("claude-global", { ...ruleStore.get("claude-global")!, syncStatus: "out-of-sync" });
+      await expect(
+        shareService.importShare({ kind: "rule", shareId: published.record.shareId, mode: "update", ruleTargetId: "claude-global", confirmRuleOverwrite: true }),
+      ).rejects.toThrow(/unsynced local changes/i);
+      expect(saveCalls).toHaveLength(2);
+
+      // Bound synced update WITH explicit confirmRuleOverwrite succeeds
+      ruleStore.set("claude-global", { ...ruleStore.get("claude-global")!, syncStatus: "synced" });
+      const confirmedUpdate = await shareService.importShare({
+        kind: "rule",
+        shareId: published.record.shareId,
+        mode: "update",
+        ruleTargetId: "claude-global",
+        confirmRuleOverwrite: true,
       });
+      expect(confirmedUpdate).toMatchObject({ assetId: "claude-global", mode: "update" });
+      expect(saveCalls[2]).toMatchObject({ id: "claude-global", options: { rejectOutOfSync: true } });
 
       // 7. Unpublish removes rule from catalog
       await shareService.unpublishShare(published.record.shareId);

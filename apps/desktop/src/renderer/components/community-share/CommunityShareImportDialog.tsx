@@ -167,8 +167,34 @@ function CommunityShareImportDialogOpen({
 
   const selectedRuleTargetFile =
     selectedRuleTargetId !== AUTO_CREATE_RULE_TARGET
-      ? ruleFiles.find((file) => file.id === selectedRuleTargetId) ?? null
+      ? (ruleFiles.find((file) => file.id === selectedRuleTargetId) ?? null)
       : null;
+  const existingImport = preview?.existingImport;
+  const existingRuleFile =
+    preview?.payload.kind === "rule" && existingImport
+      ? (ruleFiles.find((file) => file.id === existingImport.assetId) ?? null)
+      : null;
+
+  const formatImportError = (error: unknown): string => {
+    const raw = error instanceof Error ? error.message : String(error);
+    const lower = raw.toLowerCase();
+    if (
+      lower.includes("out-of-sync") ||
+      lower.includes("unsynced") ||
+      lower.includes("rule_out_of_sync")
+    ) {
+      return t("rules.store.targetOutOfSyncBlocked", {
+        defaultValue:
+          "This rule file has unsynced external changes. Resolve the conflict in Rules first or create a new rule file instead.",
+      });
+    }
+    return getShareErrorMessage(
+      error,
+      t("communityShare.import.failed", {
+        defaultValue: "Could not import this item. Please try again.",
+      }),
+    );
+  };
 
   const executeImport = async (
     mode: ImportCommunityShareMode,
@@ -218,14 +244,7 @@ function CommunityShareImportDialogOpen({
       if (activeSessionRef.current !== currentSession) {
         return;
       }
-      setImportError(
-        getShareErrorMessage(
-          error,
-          t("communityShare.import.failed", {
-            defaultValue: "Could not import this item. Please try again.",
-          }),
-        ),
-      );
+      setImportError(formatImportError(error));
     } finally {
       if (activeSessionRef.current === currentSession) {
         setIsImporting(false);
@@ -235,6 +254,20 @@ function CommunityShareImportDialogOpen({
 
   const handleImport = async (mode: ImportCommunityShareMode) => {
     if (!preview || preview.blocked || isImporting) {
+      return;
+    }
+
+    if (preview.payload.kind === "rule" && mode === "update") {
+      if (existingRuleFile?.syncStatus === "out-of-sync") {
+        setImportError(
+          t("rules.store.targetOutOfSyncBlocked", {
+            defaultValue:
+              "This rule file has unsynced external changes. Resolve the conflict in Rules first or create a new rule file instead.",
+          }),
+        );
+        return;
+      }
+      setPendingOverwriteMode("update");
       return;
     }
 
@@ -260,6 +293,15 @@ function CommunityShareImportDialogOpen({
 
     await executeImport(mode, false);
   };
+
+  const confirmTargetLabel =
+    pendingOverwriteMode === "update"
+      ? existingRuleFile
+        ? `${existingRuleFile.platformName} (${existingRuleFile.name})`
+        : (existingImport?.assetId ?? "")
+      : selectedRuleTargetFile
+        ? `${selectedRuleTargetFile.platformName} (${selectedRuleTargetFile.name})`
+        : "";
 
   return (
     <>
@@ -349,9 +391,7 @@ function CommunityShareImportDialogOpen({
         defaultValue: "Overwrite existing rule file?",
       })}
       message={t("rules.store.overwriteConfirmMessage", {
-        name: selectedRuleTargetFile
-          ? `${selectedRuleTargetFile.platformName} (${selectedRuleTargetFile.name})`
-          : "",
+        name: confirmTargetLabel,
         defaultValue:
           "\"{{name}}\" already has local content. Importing into it will replace the current rule (PromptHub keeps a version snapshot in history). Choose \"Create new rule file\" if you want to keep both.",
       })}

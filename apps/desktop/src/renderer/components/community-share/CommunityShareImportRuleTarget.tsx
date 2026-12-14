@@ -11,13 +11,14 @@ export interface CommunityShareImportRuleTargetProps {
   ruleFiles: RuleFileDescriptor[];
   selectedTargetId: string;
   existingRuleId?: string;
+  showUpdateTarget?: boolean;
   disabled: boolean;
   onChange: (targetId: string) => void;
 }
 
 /**
  * Rules 社区分享导入目标选择器：支持自动创建不冲突新副本或显式写入指定规则目标，
- * 在已存在历史导入时阻止静默覆盖旧规则。
+ * 在已存在历史导入时明确展示更新目标并阻止另存静默覆盖旧规则。
  *
  * @param {CommunityShareImportRuleTargetProps} props 选择器参数
  * @returns {JSX.Element} 目标规则选择区块
@@ -27,12 +28,19 @@ export function CommunityShareImportRuleTarget({
   ruleFiles,
   selectedTargetId,
   existingRuleId,
+  showUpdateTarget = false,
   disabled,
   onChange,
 }: CommunityShareImportRuleTargetProps): JSX.Element {
   const { t } = useTranslation();
   const selectId = useId();
   const isSaveAsNewOnly = Boolean(existingRuleId);
+  const existingRuleFile = existingRuleId
+    ? (ruleFiles.find((file) => file.id === existingRuleId) ?? null)
+    : null;
+  const existingRuleLabel = existingRuleFile
+    ? `${existingRuleFile.platformName} (${existingRuleFile.name})`
+    : (existingRuleId ?? "");
 
   const selectableFiles = ruleFiles.filter((file) => {
     if (!isSaveAsNewOnly) {
@@ -60,10 +68,41 @@ export function CommunityShareImportRuleTarget({
       className={styles.ruleTargetBox}
       data-testid="community-share-import-rule-target-section"
     >
+      {showUpdateTarget && existingRuleId && (
+        <div
+          data-testid="community-share-import-update-target"
+          className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs leading-5"
+        >
+          <div className="font-medium text-foreground">
+            {t("communityShare.import.ruleUpdateTargetLabel", {
+              defaultValue: "Local rule to update",
+            })}
+          </div>
+          <div className="mt-0.5 font-medium text-foreground">
+            {existingRuleLabel}
+          </div>
+          {existingRuleFile?.path && (
+            <div className="truncate font-mono text-[11px] text-muted-foreground">
+              {existingRuleFile.path}
+            </div>
+          )}
+          <p className="mt-1 text-muted-foreground">
+            {t("communityShare.import.ruleUpdateTargetHint", {
+              defaultValue:
+                "Clicking \"Update local copy\" will overwrite this rule file after confirmation.",
+            })}
+          </p>
+        </div>
+      )}
+
       <label htmlFor={selectId} className={styles.ruleTargetLabel}>
-        {t("communityShare.import.ruleTargetLabel", {
-          defaultValue: "Target rule file",
-        })}
+        {isSaveAsNewOnly
+          ? t("communityShare.import.ruleTargetSaveNewLabel", {
+              defaultValue: "Target for Save as new copy",
+            })
+          : t("communityShare.import.ruleTargetLabel", {
+              defaultValue: "Target rule file",
+            })}
       </label>
       <select
         id={selectId}

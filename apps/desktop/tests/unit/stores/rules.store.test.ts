@@ -53,6 +53,7 @@ describe("rules store", () => {
       pendingDeletionConfirmRuleIds: [],
       syncVerificationPendingRuleIds: [],
       draftContent: "",
+      unsavedDraftsByRuleId: {},
       aiInstruction: "",
       aiSummary: null,
       isLoading: false,
@@ -1403,6 +1404,90 @@ describe("rules store", () => {
     );
     expect(useRulesStore.getState().syncVerificationPendingRuleIds).toContain(
       "claude-global",
+    );
+  });
+
+  it("preserves per-rule unsaved drafts across forced inventory reloads and rule switching without clobbering unrelated rules", async () => {
+    const codexFile = content({
+      id: "codex-global",
+      platformId: "codex",
+      platformName: "Codex",
+      name: "AGENTS.md",
+      path: "/Users/test/.codex/AGENTS.md",
+      content: "QA-ORIGINAL",
+      syncStatus: "synced",
+    });
+    const importedFile = content({
+      id: "project:imported-community-rule",
+      platformId: "workspace",
+      platformName: "Imported Rule",
+      name: "AGENTS.md",
+      path: "/Users/test/imported/AGENTS.md",
+      group: "workspace",
+      content: "# Imported from community",
+      syncStatus: "synced",
+    });
+
+    const readMock = vi.fn(async (ruleId: string) => {
+      if (ruleId === "codex-global") {
+        return codexFile;
+      }
+      return importedFile;
+    });
+    const scanMock = vi.fn().mockResolvedValue([codexFile, importedFile]);
+    installWindowMocks({
+      api: {
+        rules: {
+          list: vi.fn().mockResolvedValue([codexFile]),
+          scan: scanMock,
+          read: readMock,
+        },
+      },
+    });
+
+    await useRulesStore.getState().loadFiles();
+    useRulesStore.getState().setDraftContent("QA-ORIGINAL\nQA-SECOND-DB");
+
+    // Force-scanning inventory (as done after community rule import) must NOT clear Codex draft
+    await useRulesStore
+      .getState()
+      .loadFiles({ force: true, selectInitial: false });
+    expect(useRulesStore.getState().draftContent).toBe(
+      "QA-ORIGINAL\nQA-SECOND-DB",
+    );
+    expect(useRulesStore.getState().unsavedDraftsByRuleId["codex-global"]).toBe(
+      "QA-ORIGINAL\nQA-SECOND-DB",
+    );
+
+    // Switching to newly imported rule opens its content while keeping Codex draft in map
+    await useRulesStore
+      .getState()
+      .selectRule("project:imported-community-rule");
+    expect(useRulesStore.getState().currentFile?.id).toBe(
+      "project:imported-community-rule",
+    );
+    expect(useRulesStore.getState().draftContent).toBe(
+      "# Imported from community",
+    );
+    expect(useRulesStore.getState().unsavedDraftsByRuleId["codex-global"]).toBe(
+      "QA-ORIGINAL\nQA-SECOND-DB",
+    );
+
+    // Switching back to Codex restores the unsaved draft verbatim
+    await useRulesStore.getState().selectRule("codex-global");
+    expect(useRulesStore.getState().currentFile?.id).toBe("codex-global");
+    expect(useRulesStore.getState().draftContent).toBe(
+      "QA-ORIGINAL\nQA-SECOND-DB",
+    );
+
+    // Clearing draft for an explicitly overwritten target does not affect unrelated rules
+    useRulesStore
+      .getState()
+      .clearUnsavedDraft("project:imported-community-rule", {
+        reloadIfSelected: true,
+      });
+    expect(useRulesStore.getState().draftContent).toBe(
+      "QA-ORIGINAL\nQA-SECOND-DB",
     );
   });
 });
