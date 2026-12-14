@@ -306,6 +306,26 @@ describe("rules IPC", () => {
     await expect(
       handlers[IPC_CHANNELS.RULES_RESOLVE_CONFLICT](null, "claude-global", "bad"),
     ).rejects.toThrow("rules:resolveConflict requires a valid strategy");
+
+    await expect(
+      handlers[IPC_CHANNELS.RULES_RESOLVE_CONFLICT](
+        null,
+        "claude-global",
+        "use-managed",
+        new Date(),
+      ),
+    ).rejects.toThrow("rules:resolveConflict options must be an object");
+
+    await expect(
+      handlers[IPC_CHANNELS.RULES_RESOLVE_CONFLICT](
+        null,
+        "claude-global",
+        "use-managed",
+        { expectedTargetFingerprint: "   " },
+      ),
+    ).rejects.toThrow(
+      "rules:resolveConflict options.expectedTargetFingerprint must be a non-empty string",
+    );
   });
 
   it("resolves rule conflicts through workspace services", async () => {
@@ -332,6 +352,36 @@ describe("rules IPC", () => {
     expect(resolveRuleConflictMock).toHaveBeenCalledWith(
       "project:docs-site",
       "use-target",
+    );
+
+    resolveRuleConflictMock.mockRejectedValueOnce({
+      code: "RULE_OUT_OF_SYNC",
+      ruleId: "project:docs-site",
+      targetPath: "/tmp/docs-site/AGENTS.md",
+      targetContent: "# Newer external",
+      targetFingerprint: "v1:present:newer",
+    });
+    await expect(
+      handlers[IPC_CHANNELS.RULES_RESOLVE_CONFLICT](
+        null,
+        "project:docs-site",
+        "use-managed",
+        { expectedTargetFingerprint: "v1:present:shown" },
+      ),
+    ).resolves.toEqual({
+      conflict: true,
+      code: "RULE_OUT_OF_SYNC",
+      ruleId: "project:docs-site",
+      targetPath: "/tmp/docs-site/AGENTS.md",
+      syncStatus: "out-of-sync",
+      targetContent: "# Newer external",
+      targetFingerprint: "v1:present:newer",
+      descriptor: undefined,
+    });
+    expect(resolveRuleConflictMock).toHaveBeenLastCalledWith(
+      "project:docs-site",
+      "use-managed",
+      { expectedTargetFingerprint: "v1:present:shown" },
     );
   });
 

@@ -1393,4 +1393,104 @@ describe("RulesManager", () => {
     });
     expect(showToast).toHaveBeenCalledWith("Saved successfully", "success");
   });
+
+  it("blocks sync-modal Keep PromptHub version when external file changes during confirmation and requires re-confirming deleted target", async () => {
+    const outOfSyncFile = {
+      id: "claude-global",
+      platformId: "claude",
+      platformName: "Claude Code",
+      platformIcon: "Bot",
+      platformDescription: "Claude rules",
+      name: "CLAUDE.md",
+      description: "Claude rules",
+      path: "/Users/test/.claude/CLAUDE.md",
+      exists: true,
+      group: "assistant",
+      syncStatus: "out-of-sync",
+      content: "# PromptHub managed",
+      targetContent: "# seen-before-delete",
+      targetFingerprint: "v1:present:seen-before-delete",
+      versions: [],
+    };
+    const resolveConflictMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        conflict: true,
+        code: "RULE_OUT_OF_SYNC",
+        ruleId: "claude-global",
+        targetPath: outOfSyncFile.path,
+        syncStatus: "out-of-sync",
+        targetContent: "",
+        targetFingerprint: "v1:missing",
+        descriptor: {
+          ...outOfSyncFile,
+          exists: false,
+          syncStatus: "out-of-sync",
+        },
+      })
+      .mockResolvedValueOnce({
+        ...outOfSyncFile,
+        exists: true,
+        syncStatus: "synced",
+        targetContent: undefined,
+        targetFingerprint: "v1:present:managed",
+      });
+
+    installWindowMocks({
+      api: {
+        rules: {
+          list: vi.fn().mockResolvedValue([outOfSyncFile]),
+          read: vi.fn().mockResolvedValue(outOfSyncFile),
+          resolveConflict: resolveConflictMock,
+        },
+      },
+    });
+
+    await act(async () => {
+      await renderWithI18n(<RulesManager />, { language: "en" });
+    });
+    expect(await screen.findByText("Rule conflict")).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Keep PromptHub version" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Overwrite external" }));
+
+    await waitFor(() => {
+      expect(resolveConflictMock).toHaveBeenNthCalledWith(
+        1,
+        "claude-global",
+        "use-managed",
+        { expectedTargetFingerprint: "v1:present:seen-before-delete" },
+      );
+      expect(showToast).toHaveBeenCalledWith(
+        "The external file changed again. Review the updated diff before overwriting.",
+        "warning",
+      );
+    });
+    expect(screen.getByText("Rule conflict")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Keep external file version" }),
+    ).toBeDisabled();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Side by side" }));
+    expect(
+      screen.getByTestId("rules-conflict-external-content"),
+    ).toHaveTextContent("Target missing");
+
+    // Re-confirm recreating deleted file with v1:missing
+    fireEvent.click(
+      screen.getByRole("button", { name: "Keep PromptHub version" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Overwrite external" }));
+    await waitFor(() => {
+      expect(resolveConflictMock).toHaveBeenNthCalledWith(
+        2,
+        "claude-global",
+        "use-managed",
+        { expectedTargetFingerprint: "v1:missing" },
+      );
+      expect(screen.queryByText("Rule conflict")).not.toBeInTheDocument();
+    });
+  });
 });

@@ -927,4 +927,93 @@ describe("rules store", () => {
     );
     expect(useRulesStore.getState().draftContent).toBe("");
   });
+
+  it("binds sync-modal use-managed conflict resolution to displayed fingerprint and surfaces post-save external drift", async () => {
+    const outOfSyncFile = content({
+      syncStatus: "out-of-sync",
+      content: "# PromptHub managed",
+      targetContent: "# shown-sync-1",
+      targetFingerprint: "v1:present:sync-1",
+    });
+    const resolveConflictMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        conflict: true,
+        code: "RULE_OUT_OF_SYNC",
+        ruleId: "claude-global",
+        targetPath: outOfSyncFile.path,
+        syncStatus: "out-of-sync",
+        targetContent: "# unseen-sync-2",
+        targetFingerprint: "v1:present:sync-2",
+      })
+      .mockResolvedValueOnce({
+        ...outOfSyncFile,
+        syncStatus: "synced",
+        targetContent: undefined,
+        targetFingerprint: "v1:present:managed",
+      });
+    const saveMock = vi.fn().mockResolvedValueOnce({
+      ...outOfSyncFile,
+      content: "# Newly saved draft",
+      syncStatus: "out-of-sync",
+      targetContent: "# Immediate post-save external write",
+      targetFingerprint: "v1:present:post-save-ext",
+    });
+
+    installWindowMocks({
+      api: {
+        rules: {
+          list: vi.fn().mockResolvedValue([outOfSyncFile]),
+          read: vi.fn().mockResolvedValue(outOfSyncFile),
+          resolveConflict: resolveConflictMock,
+          save: saveMock,
+        },
+      },
+    });
+
+    await useRulesStore.getState().loadFiles();
+    expect(useRulesStore.getState().conflictDialogMode).toBe("sync");
+
+    const staleOutcome = await useRulesStore
+      .getState()
+      .resolveCurrentRuleConflict("use-managed");
+    expect(staleOutcome).toBe("conflict");
+    expect(resolveConflictMock).toHaveBeenNthCalledWith(
+      1,
+      "claude-global",
+      "use-managed",
+      { expectedTargetFingerprint: "v1:present:sync-1" },
+    );
+    expect(useRulesStore.getState().conflictDialogRuleId).toBe("claude-global");
+    expect(useRulesStore.getState().currentFile?.targetContent).toBe(
+      "# unseen-sync-2",
+    );
+    expect(useRulesStore.getState().currentFile?.targetFingerprint).toBe(
+      "v1:present:sync-2",
+    );
+
+    const confirmedOutcome = await useRulesStore
+      .getState()
+      .resolveCurrentRuleConflict("use-managed");
+    expect(confirmedOutcome).toBe("saved");
+    expect(resolveConflictMock).toHaveBeenNthCalledWith(
+      2,
+      "claude-global",
+      "use-managed",
+      { expectedTargetFingerprint: "v1:present:sync-2" },
+    );
+    expect(useRulesStore.getState().conflictDialogRuleId).toBeNull();
+
+    // Post-save external write reflected in returned RuleFileContent must open sync conflict dialog
+    useRulesStore.getState().setDraftContent("# Newly saved draft");
+    await useRulesStore.getState().saveCurrentRule();
+    expect(useRulesStore.getState().currentFile?.syncStatus).toBe(
+      "out-of-sync",
+    );
+    expect(useRulesStore.getState().conflictDialogRuleId).toBe("claude-global");
+    expect(useRulesStore.getState().conflictDialogMode).toBe("sync");
+    expect(useRulesStore.getState().currentFile?.targetContent).toBe(
+      "# Immediate post-save external write",
+    );
+  });
 });

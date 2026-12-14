@@ -66,6 +66,15 @@ export interface RuleFileContent extends RuleFileDescriptor {
 
 export type RuleConflictResolutionStrategy = "use-managed" | "use-target";
 
+/**
+ * 解决规则同步冲突时的可选控制参数。
+ * 当 `strategy === "use-managed"` 且传入 `expectedTargetFingerprint` 时，
+ * 若二次确认期间外部文件再次变化或被删除，拒绝覆盖并返回结构化冲突载荷。
+ */
+export interface ResolveRuleConflictOptions {
+  expectedTargetFingerprint?: string;
+}
+
 export const RULE_OUT_OF_SYNC_ERROR_CODE = "RULE_OUT_OF_SYNC" as const;
 
 /**
@@ -103,6 +112,9 @@ export interface RuleSaveConflictResult {
 }
 
 export type RuleSaveResult = RuleFileContent | RuleSaveConflictResult;
+export type RuleResolveConflictResult =
+  | RuleFileContent
+  | RuleSaveConflictResult;
 
 /**
  * 精确判断 `rules:save` 返回值是否为外部改动冲突结构化载荷。

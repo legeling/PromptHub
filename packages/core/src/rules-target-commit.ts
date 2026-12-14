@@ -94,6 +94,7 @@ export interface SaveBaselinePolicyContext {
 export interface RuleBaselineConflictMatch {
   targetContent: string;
   targetFingerprint: string;
+  targetExists: boolean;
 }
 
 /** 原子提交控制参数。 */
@@ -102,15 +103,29 @@ export interface CommitTargetRuleOptions extends SaveBaselinePolicyContext {
   buildConflictDescriptor: (state: RuleSyncInspection) => RuleFileDescriptor;
 }
 
+/**
+ * 外部目标落盘后的两阶段提交句柄：
+ * - `publish` 成功后调用 `finalizeAfterPublish()` 清理原件备份；
+ * - `publish` 失败时调用 `rollbackOnPublishFailure()`：仅在目标仍与刚写入字节一致（未被第三方修改）时无损回退原件或移除新建文件。
+ */
+export interface CommittedRuleTargetHandle {
+  status: RuleSyncStatus;
+  finalizeAfterPublish: () => Promise<void>;
+  rollbackOnPublishFailure: () => Promise<void>;
+}
+
 const ruleTargetLocks = new Map<string, Promise<void>>();
 
+function getFsErrorCode(error: unknown): string | undefined {
+  if (typeof error === "object" && error !== null && "code" in error) {
+    const code = (error as { code?: unknown }).code;
+    return typeof code === "string" ? code : undefined;
+  }
+  return undefined;
+}
+
 function isNotFoundError(error: unknown): boolean {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "code" in error &&
-    (error as { code?: unknown }).code === "ENOENT"
-  );
+  return getFsErrorCode(error) === "ENOENT";
 }
 
 function computeRawSha256(bytes: Buffer): string {
@@ -127,6 +142,12 @@ function computePresentTargetFingerprint(
     return `v1:alma:${mode}:${hashContent(targetContent)}`;
   }
   return `v1:present:${hashContent(targetContent)}`;
+}
+
+function buildHiddenSiblingPath(resolvedPath: string, suffix: string): string {
+  const dir = path.dirname(resolvedPath);
+  const base = path.basename(resolvedPath);
+  return path.join(dir, `.${base}.${process.pid}.${crypto.randomUUID()}.${suffix}`);
 }
 
 /**
@@ -416,13 +437,13 @@ export function inspectRuleSyncFromSnapshot(
 
 /**
  * 按冲突保护策略校验当前磁盘快照是否允许继续写入：
- * 1. 若传入 `expectedTargetFingerprint`，则只要磁盘上存在与该指纹不匹配的外部内容即拦截（即使 `rejectOutOfSync === false`），防止覆盖弹窗未展示的新外部改动；
+ * 1. 若传入 `expectedTargetFingerprint`，则只要磁盘当前指纹（含从存在变为缺失 `v1:missing`）与已展示指纹不一致即拦截，防止覆盖未展示改动或未经确认重建已删除文件；
  * 2. 若启用 `rejectOutOfSync`，则校验磁盘内容是否偏离上次托管副本（或首次保存命中外部非空手工规则文件）；
  * 3. `self-managed` 与 `invalid` 不归类为可覆盖冲突，交由后续逻辑或 fail-closed `sync-error` 处理。
  *
  * @param snapshot - 当前外部磁盘只读快照
  * @param policy - 保护策略上下文
- * @returns 命中冲突时返回最新 `targetContent` 与 `targetFingerprint`，允许保存时返回 `null`
+ * @returns 命中冲突时返回最新 `targetContent`、`targetFingerprint` 与 `targetExists`，允许保存时返回 `null`
  * @throws {never} 本函数不主动抛出异常
  */
 export function evaluateSaveBaselineConflict(
@@ -434,13 +455,11 @@ export function evaluateSaveBaselineConflict(
   }
 
   if (policy.expectedTargetFingerprint !== undefined) {
-    if (
-      snapshot.kind === "valid" &&
-      snapshot.targetFingerprint !== policy.expectedTargetFingerprint
-    ) {
+    if (snapshot.targetFingerprint !== policy.expectedTargetFingerprint) {
       return {
-        targetContent: snapshot.targetContent,
+        targetContent: snapshot.kind === "valid" ? snapshot.targetContent : "",
         targetFingerprint: snapshot.targetFingerprint,
+        targetExists: snapshot.kind === "valid",
       };
     }
   }
@@ -457,6 +476,7 @@ export function evaluateSaveBaselineConflict(
       return {
         targetContent: snapshot.targetContent,
         targetFingerprint: snapshot.targetFingerprint,
+        targetExists: true,
       };
     }
     return null;
@@ -470,6 +490,7 @@ export function evaluateSaveBaselineConflict(
     return {
       targetContent: snapshot.targetContent,
       targetFingerprint: snapshot.targetFingerprint,
+      targetExists: true,
     };
   }
   return null;
@@ -525,38 +546,279 @@ function assertWritableIfExists(resolvedPath: string): void {
   fs.accessSync(resolvedPath, fs.constants.W_OK);
 }
 
+function placeExclusiveFileSync(
+  tempPath: string,
+  resolvedPath: string,
+  finalContent: string,
+  writeMode: number,
+): { ok: true; code?: undefined } | { ok: false; code: string } {
+  try {
+    fs.linkSync(tempPath, resolvedPath);
+    return { ok: true };
+  } catch (error) {
+    const code = getFsErrorCode(error) ?? "ERR";
+    if (code === "EEXIST") {
+      return { ok: false, code: "EEXIST" };
+    }
+    if (
+      code === "EOPNOTSUPP" ||
+      code === "ENOTSUP" ||
+      code === "ENOSYS" ||
+      code === "EXDEV" ||
+      code === "EPERM"
+    ) {
+      try {
+        fs.writeFileSync(resolvedPath, finalContent, {
+          encoding: "utf8",
+          flag: "wx",
+          mode: writeMode,
+        });
+        return { ok: true };
+      } catch (fallbackError) {
+        return { ok: false, code: getFsErrorCode(fallbackError) ?? "ERR" };
+      }
+    }
+    return { ok: false, code };
+  }
+}
+
+function restoreDisplacedFileSync(
+  displacedPath: string,
+  resolvedPath: string,
+  originalMode?: number,
+): "restored" | "newer-exists" | "failed" {
+  try {
+    fs.linkSync(displacedPath, resolvedPath);
+    if (process.platform !== "win32" && originalMode !== undefined) {
+      try {
+        fs.chmodSync(resolvedPath, originalMode);
+      } catch {
+        // Best-effort mode restore.
+      }
+    }
+    try {
+      fs.unlinkSync(displacedPath);
+    } catch {
+      // Ignore cleanup error after restore succeeded.
+    }
+    return "restored";
+  } catch (error) {
+    const code = getFsErrorCode(error);
+    if (code === "EEXIST") {
+      // 外部进程在此微秒已放入更新的文件，绝不覆写更新文件。
+      try {
+        fs.unlinkSync(displacedPath);
+      } catch {
+        // Ignore cleanup error.
+      }
+      return "newer-exists";
+    }
+    if (
+      code === "EOPNOTSUPP" ||
+      code === "ENOTSUP" ||
+      code === "ENOSYS" ||
+      code === "EXDEV"
+    ) {
+      try {
+        fs.lstatSync(resolvedPath);
+        try {
+          fs.unlinkSync(displacedPath);
+        } catch {
+          // Ignore cleanup error.
+        }
+        return "newer-exists";
+      } catch (statError) {
+        if (isNotFoundError(statError)) {
+          try {
+            fs.renameSync(displacedPath, resolvedPath);
+            return "restored";
+          } catch {
+            return "failed";
+          }
+        }
+        return "failed";
+      }
+    }
+    return "failed";
+  }
+}
+
+function noopHandle(status: RuleSyncStatus): CommittedRuleTargetHandle {
+  return {
+    status,
+    finalizeAfterPublish: async () => undefined,
+    rollbackOnPublishFailure: async () => undefined,
+  };
+}
+
+function createCommittedHandle(params: {
+  resolvedPath: string;
+  writtenSha256: string;
+  displacedPath: string | null;
+  displacedMode?: number;
+}): CommittedRuleTargetHandle {
+  let settled = false;
+
+  const cleanupDisplaced = async (): Promise<void> => {
+    if (params.displacedPath) {
+      await fsp.rm(params.displacedPath, { force: true }).catch(() => undefined);
+    }
+  };
+
+  return {
+    status: "synced",
+    finalizeAfterPublish: async () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      await cleanupDisplaced();
+    },
+    rollbackOnPublishFailure: async () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      try {
+        let currentStat: fs.Stats;
+        try {
+          currentStat = fs.lstatSync(params.resolvedPath);
+        } catch {
+          await cleanupDisplaced();
+          return;
+        }
+        if (currentStat.isSymbolicLink() || !currentStat.isFile()) {
+          await cleanupDisplaced();
+          return;
+        }
+        const currentBytes = fs.readFileSync(params.resolvedPath);
+        if (computeRawSha256(currentBytes) !== params.writtenSha256) {
+          // 已被第三方再次修改，绝不覆盖第三方新内容。
+          await cleanupDisplaced();
+          return;
+        }
+
+        const scrapPath = buildHiddenSiblingPath(
+          params.resolvedPath,
+          "ph-rollback",
+        );
+        try {
+          fs.renameSync(params.resolvedPath, scrapPath);
+        } catch {
+          await cleanupDisplaced();
+          return;
+        }
+
+        try {
+          const scrapStat = fs.lstatSync(scrapPath);
+          const scrapBytes = fs.readFileSync(scrapPath);
+          if (
+            scrapStat.isSymbolicLink() ||
+            !scrapStat.isFile() ||
+            computeRawSha256(scrapBytes) !== params.writtenSha256
+          ) {
+            // 挪走瞬间被第三方抢先替换为新内容，立刻原样归位。
+            restoreDisplacedFileSync(
+              scrapPath,
+              params.resolvedPath,
+              scrapStat.mode & PERMISSION_BITS_MASK,
+            );
+            await cleanupDisplaced();
+            return;
+          }
+
+          if (params.displacedPath) {
+            restoreDisplacedFileSync(
+              params.displacedPath,
+              params.resolvedPath,
+              params.displacedMode,
+            );
+          }
+        } finally {
+          await fsp.rm(scrapPath, { force: true }).catch(() => undefined);
+        }
+      } catch {
+        await cleanupDisplaced();
+      }
+    },
+  };
+}
+
+function throwMissingDeletionConflict(
+  meta: StoredRuleMeta,
+  options: CommitTargetRuleOptions,
+): never {
+  const missingState: RuleSyncInspection = {
+    exists: false,
+    syncStatus: "out-of-sync",
+    targetContent: "",
+    targetFingerprint: MISSING_RULE_TARGET_FINGERPRINT,
+  };
+  throw new RuleOutOfSyncError(
+    meta.id,
+    meta.targetPath,
+    "",
+    options.buildConflictDescriptor(missingState),
+    MISSING_RULE_TARGET_FINGERPRINT,
+  );
+}
+
+function throwOutOfSyncFromMatch(
+  meta: StoredRuleMeta,
+  match: RuleBaselineConflictMatch,
+  options: CommitTargetRuleOptions,
+): never {
+  const conflictState: RuleSyncInspection = {
+    exists: match.targetExists,
+    syncStatus: "out-of-sync",
+    targetContent: match.targetContent,
+    targetFingerprint: match.targetFingerprint,
+  };
+  throw new RuleOutOfSyncError(
+    meta.id,
+    meta.targetPath,
+    match.targetContent,
+    options.buildConflictDescriptor(conflictState),
+    match.targetFingerprint,
+  );
+}
+
 /**
- * 全载体基线保护原子提交：
- * - 在写入目标文件前采用进程唯一临时文件预写，随后在**零 `await` 的同步临界区**内重新采集磁盘快照并逐字节比对基线；
- * - 若保存准备期间外部编辑器/进程修改了规则内容或使 `expectedTargetFingerprint` 失效，立即清理临时文件并抛出 `RuleOutOfSyncError`（零覆写磁盘、调用方零落库）；
- * - 若仅外部无关旁项字段变动（如 JSON 其他键或 Alma 个人 Profile）而规则正文仍合规，自动基于最新磁盘无损重合并重试一次；
- * - 遇到软链、只读 `0444`、非法 UTF-8、损坏 JSON 或残缺 Alma 标记时 fail-closed 返回 `"sync-error"`，绝不触碰目标字节。
+ * 全载体内核原子级基线保护提交（Two-Phase Exclusive CAS）：
+ * 1. 当目标原本存在（`valid`）时，先预写隐藏临时文件，再通过单步 `fs.renameSync(target, displaced)` 原子捕获当前目标原件；
+ *    核对被隔离的 `displaced` 与基线（`ino`/`size`/`sha256`）完全一致后，使用内核排他创建（`fs.linkSync` / `O_EXCL`）放置新文件；
+ * 2. 若 `displaced` 已偏离基线（外部进程在读盘与替换间隙改写了文件），立即无损归位 `displaced`（遇更新文件不覆盖）并抛出 `RuleOutOfSyncError`，零丢失外部修改；
+ * 3. 若排他放置命中 `EEXIST`（挪走后微秒级出现外部新文件），内核直接拒写保护新文件并抛出 `RuleOutOfSyncError`；
+ * 4. 若目标在保存期间从存在被外部删除为缺失，命中冲突保护或指纹绑定时拒绝静默重建并抛出 `RuleOutOfSyncError`；
+ * 5. 返回两阶段句柄，支持 `publish` 失败时在核对未被第三方改写的前提下无损回退磁盘原件。
  *
  * @param meta - 规则元数据
  * @param content - 待保存的托管正文
  * @param initialBaseline - 保存开始时采集的只读基线快照
  * @param options - 冲突策略上下文与可选测试同步点
- * @returns 落盘后的同步状态（`"synced"` / `"target-missing"` / `"sync-error"`）
- * @throws {RuleOutOfSyncError} 提交前检测到外部改动命中冲突策略时抛出
+ * @returns 两阶段提交句柄（含最终同步状态、清理与安全回滚函数）
+ * @throws {RuleOutOfSyncError} 提交前检测到外部改动、并发替换或外部删除命中冲突策略时抛出
  */
 export async function commitTargetRuleWithBaseline(
   meta: StoredRuleMeta,
   content: string,
   initialBaseline: RuleTargetSnapshot,
   options: CommitTargetRuleOptions,
-): Promise<RuleSyncStatus> {
+): Promise<CommittedRuleTargetHandle> {
   if (!meta.targetPath) {
-    return "target-missing";
+    return noopHandle("target-missing");
   }
   if (initialBaseline.kind === "self-managed") {
-    return "synced";
+    return noopHandle("synced");
   }
   if (initialBaseline.kind === "invalid") {
-    return "sync-error";
+    return noopHandle("sync-error");
   }
 
   const { carrier, jsonField } = resolveCarrier(meta);
   const resolvedPath = path.resolve(meta.targetPath);
+  const protectedAgainstDeletion =
+    options.rejectOutOfSync || options.expectedTargetFingerprint !== undefined;
   let baseline: Extract<RuleTargetSnapshot, { kind: "missing" | "valid" }> =
     initialBaseline;
 
@@ -581,11 +843,14 @@ export async function commitTargetRuleWithBaseline(
       await fsp.mkdir(path.dirname(resolvedPath), { recursive: true });
       assertCarrierTargetPathSafe(meta, carrier);
     } catch {
-      return "sync-error";
+      return noopHandle("sync-error");
     }
 
-    const tempPath = `${resolvedPath}.${process.pid}.${crypto.randomUUID()}.tmp`;
-    let renamed = false;
+    const writtenSha256 = computeRawSha256(Buffer.from(finalContent, "utf8"));
+    const tempPath = buildHiddenSiblingPath(resolvedPath, "ph-tmp");
+    let displacedPath: string | null = null;
+    let handoffDisplacedToCaller = false;
+
     try {
       try {
         await fsp.writeFile(tempPath, finalContent, {
@@ -594,68 +859,223 @@ export async function commitTargetRuleWithBaseline(
           mode: writeMode,
         });
       } catch {
-        return "sync-error";
+        return noopHandle("sync-error");
       }
 
       if (attempt === 0 && options.onBeforeTargetCommit) {
         await options.onBeforeTargetCommit();
       }
 
-      // === 同步临界区开始：基线复验与 renameSync 之间零 await ===
-      const current = captureRuleTargetSnapshot(meta);
-      if (current.kind === "invalid") {
-        return "sync-error";
-      }
-      if (current.kind === "self-managed") {
-        return "synced";
-      }
-      if (current.kind === "valid") {
+      // === 同步临界区开始 ===
+      if (baseline.kind === "missing") {
         try {
-          assertWritableIfExists(resolvedPath);
+          assertCarrierTargetPathSafe(meta, carrier);
         } catch {
-          return "sync-error";
+          return noopHandle("sync-error");
         }
-      }
-
-      if (sameRawTargetSnapshot(baseline, current)) {
-        try {
-          fs.renameSync(tempPath, resolvedPath);
-          renamed = true;
-          if (process.platform !== "win32" && current.kind === "valid") {
-            fs.chmodSync(resolvedPath, current.raw.mode);
-          }
-          return "synced";
-        } catch {
-          return "sync-error";
-        }
-      }
-      // === 同步临界区结束：检测到并发漂移，绝不覆盖 ===
-
-      const conflict = evaluateSaveBaselineConflict(current, options);
-      if (conflict) {
-        const conflictState: RuleSyncInspection = {
-          exists: true,
-          syncStatus: "out-of-sync",
-          targetContent: conflict.targetContent,
-          targetFingerprint: conflict.targetFingerprint,
-        };
-        throw new RuleOutOfSyncError(
-          meta.id,
-          meta.targetPath,
-          conflict.targetContent,
-          options.buildConflictDescriptor(conflictState),
-          conflict.targetFingerprint,
+        const placed = placeExclusiveFileSync(
+          tempPath,
+          resolvedPath,
+          finalContent,
+          writeMode,
         );
+        if (placed.ok) {
+          return createCommittedHandle({
+            resolvedPath,
+            writtenSha256,
+            displacedPath: null,
+          });
+        }
+        if (placed.code !== "EEXIST") {
+          return noopHandle("sync-error");
+        }
+
+        // 保存期间外部进程新建了文件，内核排他拒写已保全外部文件。
+        const current = captureRuleTargetSnapshot(meta);
+        if (current.kind === "invalid") {
+          return noopHandle("sync-error");
+        }
+        if (current.kind === "self-managed") {
+          return noopHandle("synced");
+        }
+        const conflict = evaluateSaveBaselineConflict(current, options);
+        if (conflict) {
+          throwOutOfSyncFromMatch(meta, conflict, options);
+        }
+        baseline = current;
+        continue;
       }
 
-      // 仅外部无关旁项变化（或无保护覆盖期间发生旁项变化），携带最新快照重试无损合并一次。
-      baseline = current;
+      // baseline.kind === "valid"
+      const preflight = captureRuleTargetSnapshot(meta);
+      if (preflight.kind === "invalid") {
+        return noopHandle("sync-error");
+      }
+      if (preflight.kind === "self-managed") {
+        return noopHandle("synced");
+      }
+      if (preflight.kind === "missing") {
+        if (protectedAgainstDeletion) {
+          throwMissingDeletionConflict(meta, options);
+        }
+        baseline = preflight;
+        continue;
+      }
+      try {
+        assertWritableIfExists(resolvedPath);
+      } catch {
+        return noopHandle("sync-error");
+      }
+      if (!sameRawTargetSnapshot(baseline, preflight)) {
+        const conflict = evaluateSaveBaselineConflict(preflight, options);
+        if (conflict) {
+          throwOutOfSyncFromMatch(meta, conflict, options);
+        }
+        baseline = preflight;
+        continue;
+      }
+
+      // 原子捕获当前目标到同目录隐藏隔离名，彻底消除读盘与替换间隙的外部写入丢失。
+      const capturedDisplacedPath = buildHiddenSiblingPath(
+        resolvedPath,
+        "ph-prior",
+      );
+      displacedPath = capturedDisplacedPath;
+      try {
+        fs.renameSync(resolvedPath, capturedDisplacedPath);
+      } catch (renameError) {
+        displacedPath = null;
+        if (isNotFoundError(renameError)) {
+          if (protectedAgainstDeletion) {
+            throwMissingDeletionConflict(meta, options);
+          }
+          baseline = {
+            kind: "missing",
+            targetFingerprint: MISSING_RULE_TARGET_FINGERPRINT,
+          };
+          continue;
+        }
+        return noopHandle("sync-error");
+      }
+
+      let displacedStat: fs.Stats;
+      let displacedBytes: Buffer;
+      try {
+        displacedStat = fs.lstatSync(capturedDisplacedPath);
+        if (displacedStat.isSymbolicLink() || !displacedStat.isFile()) {
+          restoreDisplacedFileSync(capturedDisplacedPath, resolvedPath);
+          displacedPath = null;
+          return noopHandle("sync-error");
+        }
+        displacedBytes = fs.readFileSync(capturedDisplacedPath);
+      } catch {
+        restoreDisplacedFileSync(
+          capturedDisplacedPath,
+          resolvedPath,
+          baseline.raw.mode,
+        );
+        displacedPath = null;
+        return noopHandle("sync-error");
+      }
+
+      const displacedMatchesBaseline =
+        displacedStat.ino === baseline.raw.ino &&
+        displacedStat.size === baseline.raw.size &&
+        computeRawSha256(displacedBytes) === baseline.raw.rawSha256;
+
+      if (!displacedMatchesBaseline) {
+        // 命中预检后、挪走前的毫秒/微秒级并发外改！立刻无损还原被捕获的新内容。
+        restoreDisplacedFileSync(
+          displacedPath,
+          resolvedPath,
+          displacedStat.mode & PERMISSION_BITS_MASK,
+        );
+        displacedPath = null;
+
+        const current = captureRuleTargetSnapshot(meta);
+        if (current.kind === "invalid") {
+          return noopHandle("sync-error");
+        }
+        if (current.kind === "self-managed") {
+          return noopHandle("synced");
+        }
+        if (current.kind === "missing") {
+          if (protectedAgainstDeletion) {
+            throwMissingDeletionConflict(meta, options);
+          }
+          baseline = current;
+          continue;
+        }
+        const conflict = evaluateSaveBaselineConflict(current, options);
+        if (conflict) {
+          throwOutOfSyncFromMatch(meta, conflict, options);
+        }
+        baseline = current;
+        continue;
+      }
+
+      // 被捕获原件与基线逐字节一致，执行内核排他放置（若微秒内外部又写入新文件则返回 EEXIST 绝不覆写）。
+      const placed = placeExclusiveFileSync(
+        tempPath,
+        resolvedPath,
+        finalContent,
+        writeMode,
+      );
+      if (placed.ok) {
+        if (process.platform !== "win32") {
+          try {
+            fs.chmodSync(resolvedPath, baseline.raw.mode);
+          } catch {
+            // Best-effort mode restore.
+          }
+        }
+        handoffDisplacedToCaller = true;
+        return createCommittedHandle({
+          resolvedPath,
+          writtenSha256,
+          displacedPath,
+          displacedMode: baseline.raw.mode,
+        });
+      }
+
+      if (placed.code === "EEXIST") {
+        // 挪走旧原件后、排他放置前的微秒内外部进程放入了更新文件，绝不覆写并清理过期旧原件。
+        await fsp.rm(displacedPath, { force: true }).catch(() => undefined);
+        displacedPath = null;
+
+        const current = captureRuleTargetSnapshot(meta);
+        if (current.kind === "invalid") {
+          return noopHandle("sync-error");
+        }
+        if (current.kind === "self-managed") {
+          return noopHandle("synced");
+        }
+        if (current.kind === "missing") {
+          if (protectedAgainstDeletion) {
+            throwMissingDeletionConflict(meta, options);
+          }
+          baseline = current;
+          continue;
+        }
+        const conflict = evaluateSaveBaselineConflict(current, options);
+        if (conflict) {
+          throwOutOfSyncFromMatch(meta, conflict, options);
+        }
+        baseline = current;
+        continue;
+      }
+
+      // 其他写盘错误：将原件无损归位，返回 sync-error。
+      restoreDisplacedFileSync(displacedPath, resolvedPath, baseline.raw.mode);
+      displacedPath = null;
+      return noopHandle("sync-error");
     } finally {
-      if (!renamed) {
-        await fsp.rm(tempPath, { force: true }).catch(() => undefined);
+      await fsp.rm(tempPath, { force: true }).catch(() => undefined);
+      if (displacedPath && !handoffDisplacedToCaller) {
+        restoreDisplacedFileSync(displacedPath, resolvedPath);
       }
     }
   }
 
-  return "sync-error";
+  return noopHandle("sync-error");
 }

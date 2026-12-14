@@ -12,6 +12,7 @@ import {
   type ImportScannedProjectRulesInput,
   type ImportScannedProjectRulesResult,
   type ReadRuleOptions,
+  type ResolveRuleConflictOptions,
   type RuleBackupRecord,
   type RuleConflictResolutionStrategy,
   type RuleFileContent,
@@ -37,6 +38,11 @@ export type ProjectRuleId = `project:${string}`;
  * 读取规则内容时的可选参数。
  */
 export type ReadRuleContentOptions = ReadRuleOptions;
+
+/**
+ * 解决同步冲突时的可选参数。
+ */
+export type ResolveRuleConflictContentOptions = ResolveRuleConflictOptions;
 
 /**
  * 保存规则内容时的冲突保护与并发提交选项。
@@ -156,6 +162,7 @@ export interface RulesWorkspaceService {
   resolveRuleConflict: (
     ruleId: RuleFileId,
     strategy: RuleConflictResolutionStrategy,
+    options?: ResolveRuleConflictContentOptions,
   ) => Promise<RuleFileContent>;
   deleteRuleVersion: (
     ruleId: RuleFileId,

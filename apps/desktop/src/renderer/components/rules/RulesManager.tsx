@@ -145,6 +145,16 @@ export function RulesManager() {
         showToast(t("rules.targetSyncError"), "error");
         return;
       }
+      if (useRulesStore.getState().currentFile?.syncStatus === "out-of-sync") {
+        showToast(
+          t(
+            "rules.saveConflictExternalUpdated",
+            "The external file changed again. Review the updated diff before overwriting.",
+          ),
+          "warning",
+        );
+        return;
+      }
       showToast(t("toast.saved", "Saved successfully"), "success");
     } catch (saveError) {
       showToast(
@@ -179,7 +189,17 @@ export function RulesManager() {
   ) => {
     setIsResolvingConflict(true);
     try {
-      await resolveCurrentRuleConflict(strategy);
+      const outcome = await resolveCurrentRuleConflict(strategy);
+      if (outcome === "conflict") {
+        showToast(
+          t(
+            "rules.saveConflictExternalUpdated",
+            "The external file changed again. Review the updated diff before overwriting.",
+          ),
+          "warning",
+        );
+        return;
+      }
       if (useRulesStore.getState().currentFile?.syncStatus === "sync-error") {
         showToast(t("rules.targetSyncError"), "error");
         return;

@@ -68,7 +68,7 @@ interface RulesState {
   saveCurrentRule: (options?: SaveRuleOptions) => Promise<RuleSaveOutcome>;
   resolveCurrentRuleConflict: (
     strategy: RuleConflictResolutionStrategy,
-  ) => Promise<void>;
+  ) => Promise<RuleSaveOutcome>;
   dismissConflictDialog: (ruleId?: RuleFileId | null) => void;
   rewriteCurrentRule: (modelId?: string) => Promise<void>;
   deleteRuleVersion: (ruleId: RuleFileId, versionId: string) => Promise<void>;
@@ -358,13 +358,16 @@ export const useRulesStore = create<RulesState>((set, get) => ({
     try {
       const result = await window.api.rules.save(ruleId, "");
       if (isRuleSaveConflictResult(result)) {
+        const targetExists =
+          result.descriptor?.exists ??
+          result.targetFingerprint !== "v1:missing";
         const existingDescriptor =
           get().availableFiles.find((file) => file.id === ruleId) ??
           result.descriptor;
         const conflictDescriptor: RuleFileDescriptor = existingDescriptor
           ? {
               ...existingDescriptor,
-              exists: true,
+              exists: targetExists,
               syncStatus: "out-of-sync",
             }
           : {
@@ -377,7 +380,7 @@ export const useRulesStore = create<RulesState>((set, get) => ({
               description: "",
               path: result.targetPath,
               targetPath: result.targetPath,
-              exists: true,
+              exists: targetExists,
               group: "workspace",
               syncStatus: "out-of-sync",
             };
@@ -413,6 +416,7 @@ export const useRulesStore = create<RulesState>((set, get) => ({
         get().availableFiles,
         result,
       );
+      const postSaveConflict = isOutOfSyncRule(result);
       set({
         availableFiles,
         files: filterVisibleRuleFiles(availableFiles),
@@ -420,8 +424,8 @@ export const useRulesStore = create<RulesState>((set, get) => ({
         currentFile: result,
         draftContent: result.content,
         isSaving: false,
-        conflictDialogRuleId: null,
-        conflictDialogMode: null,
+        conflictDialogRuleId: postSaveConflict ? result.id : null,
+        conflictDialogMode: postSaveConflict ? "sync" : null,
         dismissedConflictRuleIds: get().dismissedConflictRuleIds.filter(
           (id) => id !== result.id,
         ),
@@ -472,6 +476,9 @@ export const useRulesStore = create<RulesState>((set, get) => ({
 
       if (isRuleSaveConflictResult(result)) {
         const latestState = get();
+        const targetExists =
+          result.descriptor?.exists ??
+          result.targetFingerprint !== "v1:missing";
         const existingDescriptor =
           latestState.availableFiles.find(
             (file) => file.id === selectedRuleId,
@@ -479,7 +486,7 @@ export const useRulesStore = create<RulesState>((set, get) => ({
         const nextDescriptor: RuleFileDescriptor | null = existingDescriptor
           ? {
               ...existingDescriptor,
-              exists: true,
+              exists: targetExists,
               syncStatus: "out-of-sync",
             }
           : null;
@@ -490,7 +497,7 @@ export const useRulesStore = create<RulesState>((set, get) => ({
           latestState.currentFile?.id === selectedRuleId
             ? {
                 ...latestState.currentFile,
-                exists: true,
+                exists: targetExists,
                 syncStatus: "out-of-sync",
                 targetContent: result.targetContent,
                 targetFingerprint: result.targetFingerprint,
@@ -531,6 +538,7 @@ export const useRulesStore = create<RulesState>((set, get) => ({
         result,
       );
       const isStillSelected = latestState.selectedRuleId === result.id;
+      const postSaveConflict = isOutOfSyncRule(result);
       set({
         selectedRuleId: isStillSelected
           ? result.id
@@ -544,10 +552,14 @@ export const useRulesStore = create<RulesState>((set, get) => ({
             : latestState.draftContent,
         isSaving: false,
         conflictDialogRuleId: isStillSelected
-          ? null
+          ? postSaveConflict
+            ? result.id
+            : null
           : latestState.conflictDialogRuleId,
         conflictDialogMode: isStillSelected
-          ? null
+          ? postSaveConflict
+            ? "sync"
+            : null
           : latestState.conflictDialogMode,
         dismissedConflictRuleIds: latestState.dismissedConflictRuleIds.filter(
           (id) => id !== result.id,
@@ -664,21 +676,81 @@ export const useRulesStore = create<RulesState>((set, get) => ({
   },
 
   resolveCurrentRuleConflict: async (strategy) => {
-    const selectedRuleId = get().selectedRuleId;
+    const stateBeforeResolve = get();
+    const selectedRuleId = stateBeforeResolve.selectedRuleId;
     if (!selectedRuleId) {
-      return;
+      return "saved";
     }
+    const shownFingerprint =
+      strategy === "use-managed" &&
+      stateBeforeResolve.currentFile?.id === selectedRuleId &&
+      typeof stateBeforeResolve.currentFile.targetFingerprint === "string"
+        ? stateBeforeResolve.currentFile.targetFingerprint
+        : undefined;
 
     set({ isSaving: true, error: null });
     try {
-      const updated = await window.api.rules.resolveConflict(
-        selectedRuleId,
-        strategy,
-      );
+      const updated =
+        shownFingerprint !== undefined
+          ? await window.api.rules.resolveConflict(selectedRuleId, strategy, {
+              expectedTargetFingerprint: shownFingerprint,
+            })
+          : await window.api.rules.resolveConflict(selectedRuleId, strategy);
+
+      if (isRuleSaveConflictResult(updated)) {
+        const latestState = get();
+        const targetExists =
+          updated.descriptor?.exists ??
+          updated.targetFingerprint !== "v1:missing";
+        const existingDescriptor =
+          latestState.availableFiles.find(
+            (file) => file.id === selectedRuleId,
+          ) ?? updated.descriptor;
+        const nextDescriptor: RuleFileDescriptor | null = existingDescriptor
+          ? {
+              ...existingDescriptor,
+              exists: targetExists,
+              syncStatus: "out-of-sync",
+            }
+          : null;
+        const availableFiles = nextDescriptor
+          ? updateRuleDescriptor(latestState.availableFiles, nextDescriptor)
+          : latestState.availableFiles;
+        const nextCurrentFile: RuleFileContent | null =
+          latestState.currentFile?.id === selectedRuleId
+            ? {
+                ...latestState.currentFile,
+                exists: targetExists,
+                syncStatus: "out-of-sync",
+                targetContent: updated.targetContent,
+                targetFingerprint: updated.targetFingerprint,
+              }
+            : latestState.currentFile;
+        const isStillSelected = latestState.selectedRuleId === selectedRuleId;
+        set({
+          availableFiles,
+          files: filterVisibleRuleFiles(availableFiles),
+          currentFile: nextCurrentFile,
+          isSaving: false,
+          error: null,
+          conflictDialogRuleId: isStillSelected
+            ? selectedRuleId
+            : latestState.conflictDialogRuleId,
+          conflictDialogMode: isStillSelected
+            ? (latestState.conflictDialogMode ?? "sync")
+            : latestState.conflictDialogMode,
+          dismissedConflictRuleIds: latestState.dismissedConflictRuleIds.filter(
+            (id) => id !== selectedRuleId,
+          ),
+        });
+        return "conflict";
+      }
+
       const availableFiles = updateRuleDescriptor(
         get().availableFiles,
         updated,
       );
+      const postResolveConflict = isOutOfSyncRule(updated);
       set({
         selectedRuleId: updated.id,
         currentFile: updated,
@@ -686,14 +758,15 @@ export const useRulesStore = create<RulesState>((set, get) => ({
         files: filterVisibleRuleFiles(availableFiles),
         draftContent: updated.content,
         isSaving: false,
-        conflictDialogRuleId: null,
-        conflictDialogMode: null,
+        conflictDialogRuleId: postResolveConflict ? updated.id : null,
+        conflictDialogMode: postResolveConflict ? "sync" : null,
         dismissedConflictRuleIds: get().dismissedConflictRuleIds.filter(
           (id) => id !== updated.id,
         ),
       });
       scheduleAllSaveSync("rules:resolve-conflict");
       refreshCommunityShareRecordIfShared("rule", updated.id);
+      return postResolveConflict ? "conflict" : "saved";
     } catch (error) {
       set({ isSaving: false, error: getErrorMessage(error) });
       throw error;

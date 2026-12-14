@@ -8,14 +8,17 @@ import {
   type ImportScannedProjectRulesInput,
   type ImportScannedProjectRulesResult,
   type ReadRuleOptions,
+  type ResolveRuleConflictOptions,
   type RuleBackupRecord,
   type RuleConflictResolutionStrategy,
   type RuleFileContent,
   type RuleFileDescriptor,
   type RuleFileId,
   type RuleMissingCleanupResult,
+  type RuleResolveConflictResult,
   type RuleRewriteRequest,
   type RuleRewriteResult,
+  type RuleSaveConflictResult,
   type RuleSaveResult,
   type RuleVersionSnapshot,
   type SaveRuleOptions,
@@ -67,6 +70,24 @@ function isRuleOutOfSyncErrorLike(
     typeof candidate.ruleId === "string" &&
     typeof candidate.targetPath === "string"
   );
+}
+
+function toRuleSaveConflictResult(
+  error: OutOfSyncErrorShape,
+): RuleSaveConflictResult {
+  return {
+    conflict: true,
+    code: RULE_OUT_OF_SYNC_ERROR_CODE,
+    ruleId: error.ruleId,
+    targetPath: error.targetPath,
+    syncStatus: "out-of-sync",
+    targetContent:
+      typeof error.targetContent === "string" ? error.targetContent : "",
+    ...(typeof error.targetFingerprint === "string"
+      ? { targetFingerprint: error.targetFingerprint }
+      : {}),
+    descriptor: error.descriptor,
+  };
 }
 
 export function registerRulesIPC(): void {
@@ -170,21 +191,7 @@ export function registerRulesIPC(): void {
         });
       } catch (error) {
         if (isRuleOutOfSyncErrorLike(error)) {
-          return {
-            conflict: true,
-            code: RULE_OUT_OF_SYNC_ERROR_CODE,
-            ruleId: error.ruleId,
-            targetPath: error.targetPath,
-            syncStatus: "out-of-sync",
-            targetContent:
-              typeof error.targetContent === "string"
-                ? error.targetContent
-                : "",
-            ...(typeof error.targetFingerprint === "string"
-              ? { targetFingerprint: error.targetFingerprint }
-              : {}),
-            descriptor: error.descriptor,
-          };
+          return toRuleSaveConflictResult(error);
         }
         throw error;
       }
@@ -197,15 +204,46 @@ export function registerRulesIPC(): void {
       _event,
       ruleId: RuleFileId,
       strategy: RuleConflictResolutionStrategy,
-    ): Promise<RuleFileContent> => {
+      options?: ResolveRuleConflictOptions,
+    ): Promise<RuleResolveConflictResult> => {
       if (!ruleId || typeof ruleId !== "string") {
         throw new Error("rules:resolveConflict requires a ruleId");
       }
       if (strategy !== "use-managed" && strategy !== "use-target") {
         throw new Error("rules:resolveConflict requires a valid strategy");
       }
+      if (options !== undefined) {
+        if (!isPlainObject(options)) {
+          throw new Error("rules:resolveConflict options must be an object");
+        }
+        if (
+          options.expectedTargetFingerprint !== undefined &&
+          (typeof options.expectedTargetFingerprint !== "string" ||
+            options.expectedTargetFingerprint.trim().length === 0 ||
+            options.expectedTargetFingerprint.includes("\0"))
+        ) {
+          throw new Error(
+            "rules:resolveConflict options.expectedTargetFingerprint must be a non-empty string",
+          );
+        }
+      }
 
-      return resolveRuleConflict(ruleId, strategy);
+      const expectedTargetFingerprint =
+        typeof options?.expectedTargetFingerprint === "string"
+          ? options.expectedTargetFingerprint
+          : undefined;
+      try {
+        return expectedTargetFingerprint !== undefined
+          ? await resolveRuleConflict(ruleId, strategy, {
+              expectedTargetFingerprint,
+            })
+          : await resolveRuleConflict(ruleId, strategy);
+      } catch (error) {
+        if (isRuleOutOfSyncErrorLike(error)) {
+          return toRuleSaveConflictResult(error);
+        }
+        throw error;
+      }
     },
   );
 

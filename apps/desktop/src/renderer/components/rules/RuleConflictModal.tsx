@@ -367,7 +367,12 @@ export function RuleConflictModal({
                       data-testid="rules-conflict-external-content"
                     >
                       {externalContent ||
-                        t("rules.emptyHint", "Rule content will appear here.")}
+                        (!conflictFile.exists
+                          ? t("rules.targetMissing", "Target missing")
+                          : t(
+                              "rules.emptyHint",
+                              "Rule content will appear here.",
+                            ))}
                     </pre>
                   </div>
                 </div>
@@ -388,7 +393,7 @@ export function RuleConflictModal({
                   <Button
                     type="button"
                     variant="secondary"
-                    disabled={isBusy}
+                    disabled={isBusy || !conflictFile.exists}
                     onClick={() => {
                       void onResolveSyncConflict("use-target");
                     }}
@@ -427,7 +432,7 @@ export function RuleConflictModal({
                   <Button
                     type="button"
                     variant="primary"
-                    disabled={isBusy}
+                    disabled={isBusy || !conflictFile.exists}
                     onClick={() => setPendingSyncStrategy("use-target")}
                   >
                     {isBusy

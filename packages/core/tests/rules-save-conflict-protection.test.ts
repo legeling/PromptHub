@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -620,5 +620,440 @@ describe("saveRuleContent external conflict protection across rule carriers", ()
     expect(firstResult.syncStatus).toBe("synced");
     expect(secondResult.syncStatus).toBe("synced");
     expect(fs.readFileSync(claudePath, "utf8")).toBe("# Second\n");
+  });
+
+  it("never silently loses external edits or misreports synced under real external-process races across all 4 carriers", async () => {
+    const { fakeHome, service } = createWorkspace("ph-rules-real-race-");
+    const pad32k = "A".repeat(32 * 1024);
+
+    const spawnReadyExternalRacer = (
+      targetPath: string,
+      externalRawContent: string,
+      delayAfterTmpMs: number,
+    ): Promise<{
+      done: Promise<{
+        sawTmp: boolean;
+        confirmedOnDisk: boolean;
+        replacedAtNs: bigint;
+      }>;
+    }> =>
+      new Promise((resolveReady, rejectReady) => {
+        const child = spawn(
+          process.execPath,
+          [
+            "-e",
+            `const fs = require("node:fs");
+             const path = require("node:path");
+             const target = process.argv[1];
+             const extContent = process.argv[2];
+             const delayMs = Number(process.argv[3]);
+             const dir = path.dirname(target);
+             const base = path.basename(target);
+             process.stdout.write("READY\\n");
+             const deadline = Date.now() + 4000;
+             const spinWait = (ms) => {
+               const end = performance.now() + ms;
+               while (performance.now() < end) {}
+             };
+             let sawTmp = false;
+             while (Date.now() < deadline) {
+               let entries = [];
+               try { entries = fs.readdirSync(dir); } catch {}
+               if (entries.some((name) => name.startsWith("." + base + ".") && name.endsWith(".ph-tmp"))) {
+                 sawTmp = true;
+                 break;
+               }
+             }
+             if (sawTmp && delayMs > 0) spinWait(delayMs);
+             const extTmp = path.join(dir, ".ext-racer-" + process.pid + "-" + Date.now() + ".tmp");
+             fs.writeFileSync(extTmp, extContent, "utf8");
+             fs.renameSync(extTmp, target);
+             const replacedAtNs = process.hrtime.bigint().toString();
+             let readBack = "";
+             try { readBack = fs.readFileSync(target, "utf8"); } catch {}
+             process.stdout.write(JSON.stringify({ sawTmp, confirmedOnDisk: readBack === extContent, replacedAtNs }) + "\\n");`,
+            targetPath,
+            externalRawContent,
+            String(delayAfterTmpMs),
+          ],
+          { stdio: ["ignore", "pipe", "pipe"] },
+        );
+        let stdout = "";
+        let stderr = "";
+        let readyResolved = false;
+        let resolveDone!: (value: {
+          sawTmp: boolean;
+          confirmedOnDisk: boolean;
+          replacedAtNs: bigint;
+        }) => void;
+        let rejectDone!: (error: Error) => void;
+        const done = new Promise<{
+          sawTmp: boolean;
+          confirmedOnDisk: boolean;
+          replacedAtNs: bigint;
+        }>((resolve, reject) => {
+          resolveDone = resolve;
+          rejectDone = reject;
+        });
+
+        child.stdout.on("data", (chunk: Buffer) => {
+          stdout += chunk.toString("utf8");
+          if (!readyResolved && stdout.includes("READY\n")) {
+            readyResolved = true;
+            resolveReady({ done });
+          }
+        });
+        child.stderr.on("data", (chunk: Buffer) => {
+          stderr += chunk.toString("utf8");
+        });
+        child.on("error", (err) => {
+          if (!readyResolved) rejectReady(err);
+          rejectDone(err);
+        });
+        child.on("close", (code) => {
+          if (code !== 0) {
+            const err = new Error(`External racer exited ${code}: ${stderr}`);
+            if (!readyResolved) rejectReady(err);
+            rejectDone(err);
+            return;
+          }
+          const lines = stdout
+            .split("\n")
+            .map((line) => line.trim())
+            .filter(Boolean);
+          const payload = JSON.parse(lines[lines.length - 1] ?? "{}") as {
+            sawTmp: boolean;
+            confirmedOnDisk: boolean;
+            replacedAtNs: string;
+          };
+          resolveDone({
+            sawTmp: payload.sawTmp,
+            confirmedOnDisk: payload.confirmedOnDisk,
+            replacedAtNs: BigInt(payload.replacedAtNs),
+          });
+        });
+      });
+
+    const cases: Array<{
+      ruleId:
+        | "claude-global"
+        | "cursor-global"
+        | "workbuddy-global"
+        | "alma-global";
+      targetPath: string;
+      seedFile?: () => void;
+      baselineDraft: string;
+      makeDraft: (round: number) => string;
+      makeExternalRaw: (round: number) => string;
+      extractLogical: (raw: string) => string;
+    }> = [
+      {
+        ruleId: "claude-global",
+        targetPath: path.join(fakeHome, ".claude", "CLAUDE.md"),
+        baselineDraft: `# Claude Base\n${pad32k}\n`,
+        makeDraft: (r) => `# Claude Draft ${r}\n${pad32k}\n`,
+        makeExternalRaw: (r) => `# Claude External ${r}\n${pad32k}\n`,
+        extractLogical: (raw) => raw,
+      },
+      {
+        ruleId: "cursor-global",
+        targetPath: path.join(fakeHome, ".cursor", "rules", "prompthub.mdc"),
+        baselineDraft: `# Cursor Base\n${pad32k}\n`,
+        makeDraft: (r) => `# Cursor Draft ${r}\n${pad32k}\n`,
+        makeExternalRaw: (r) =>
+          `---\ndescription: Ext ${r}\nalwaysApply: false\n---\n# Cursor External ${r}\n${pad32k}\n`,
+        extractLogical: (raw) => raw,
+      },
+      {
+        ruleId: "workbuddy-global",
+        targetPath: path.join(fakeHome, ".workbuddy", "settings.json"),
+        seedFile: () => {
+          fs.mkdirSync(path.join(fakeHome, ".workbuddy"), { recursive: true });
+          fs.writeFileSync(
+            path.join(fakeHome, ".workbuddy", "settings.json"),
+            JSON.stringify({ theme: "dark" }, null, 2),
+            "utf8",
+          );
+        },
+        baselineDraft: `WB Base ${pad32k}`,
+        makeDraft: (r) => `WB Draft ${r} ${pad32k}`,
+        makeExternalRaw: (r) =>
+          JSON.stringify(
+            {
+              theme: "dark",
+              personalization: { customPrompt: `WB External ${r} ${pad32k}` },
+            },
+            null,
+            2,
+          ),
+        extractLogical: (raw) =>
+          (JSON.parse(raw) as { personalization?: { customPrompt?: string } })
+            .personalization?.customPrompt ?? "",
+      },
+      {
+        ruleId: "alma-global",
+        targetPath: path.join(fakeHome, ".config", "alma", "USER.md"),
+        seedFile: () => {
+          fs.mkdirSync(path.join(fakeHome, ".config", "alma"), {
+            recursive: true,
+          });
+          fs.writeFileSync(
+            path.join(fakeHome, ".config", "alma", "USER.md"),
+            "---\nowner: alice\n---\n# Profile\n",
+            "utf8",
+          );
+        },
+        baselineDraft: `Alma Base ${pad32k}`,
+        makeDraft: (r) => `Alma Draft ${r} ${pad32k}`,
+        makeExternalRaw: (r) =>
+          `---\nowner: alice\n---\n# Profile\n\n${ALMA_MANAGED_RULE_BLOCK_START}\nAlma External ${r} ${pad32k}\n${ALMA_MANAGED_RULE_BLOCK_END}\n`,
+        extractLogical: (raw) => {
+          const start = raw.indexOf(ALMA_MANAGED_RULE_BLOCK_START);
+          const end = raw.indexOf(ALMA_MANAGED_RULE_BLOCK_END);
+          if (start < 0 || end < 0) return "";
+          return raw
+            .slice(start + ALMA_MANAGED_RULE_BLOCK_START.length, end)
+            .trim();
+        },
+      },
+    ];
+
+    for (const entry of cases) {
+      entry.seedFile?.();
+      for (const [round, delayMs] of [0, 0.2, 0.5, 1, 2].entries()) {
+        // Reset to clean synced baseline before each race round
+        await service.saveRuleContent(entry.ruleId, entry.baselineDraft, {
+          rejectOutOfSync: false,
+        });
+        const before = await service.readRuleContent(entry.ruleId);
+        const draft = entry.makeDraft(round);
+        const externalRaw = entry.makeExternalRaw(round);
+        const expectedExternalLogical = entry.extractLogical(externalRaw);
+
+        const { done: racerDone } = await spawnReadyExternalRacer(
+          entry.targetPath,
+          externalRaw,
+          delayMs,
+        );
+        const saveResult = await service
+          .saveRuleContent(entry.ruleId, draft, { rejectOutOfSync: true })
+          .then((value) => ({
+            ok: true as const,
+            value,
+            returnedAtNs: process.hrtime.bigint(),
+          }))
+          .catch((error: unknown) => ({
+            ok: false as const,
+            error,
+            returnedAtNs: process.hrtime.bigint(),
+          }));
+        const racer = await racerDone;
+
+        const finalDiskRaw = fs.readFileSync(entry.targetPath, "utf8");
+        const finalDiskLogical = entry.extractLogical(finalDiskRaw);
+        const readonlyCheck = await service.readRuleContent(entry.ruleId, {
+          readonly: true,
+        });
+
+        // No hidden temp or prior files left behind
+        const dirEntries = fs.readdirSync(path.dirname(entry.targetPath));
+        expect(
+          dirEntries.filter(
+            (name) => name.endsWith(".ph-tmp") || name.endsWith(".ph-prior"),
+          ),
+        ).toEqual([]);
+
+        if ("error" in saveResult) {
+          expect(saveResult.error).toBeInstanceOf(RuleOutOfSyncError);
+          expect(finalDiskLogical).toBe(expectedExternalLogical);
+          expect(readonlyCheck.versions).toEqual(before.versions);
+          expect(readonlyCheck.content).toBe(entry.baselineDraft);
+        } else {
+          // If external process confirmed its own write on disk, draft must NOT have clobbered it
+          if (racer.confirmedOnDisk) {
+            expect(finalDiskLogical).toBe(expectedExternalLogical);
+          }
+          // If saveResult returned a fingerprint matching the external content, syncStatus MUST be out-of-sync (never synced)
+          if (
+            saveResult.value.targetFingerprint ===
+              readonlyCheck.targetFingerprint &&
+            readonlyCheck.syncStatus === "out-of-sync"
+          ) {
+            expect(saveResult.value.syncStatus).toBe("out-of-sync");
+            expect(saveResult.value.targetContent).toBe(
+              expectedExternalLogical,
+            );
+          }
+          // If external write occurred strictly before save returned and persisted on disk, save must not claim synced
+          if (
+            racer.replacedAtNs < saveResult.returnedAtNs &&
+            finalDiskLogical === expectedExternalLogical &&
+            saveResult.value.targetFingerprint ===
+              readonlyCheck.targetFingerprint
+          ) {
+            expect(saveResult.value.syncStatus).toBe("out-of-sync");
+          }
+        }
+      }
+    }
+  }, 30000);
+
+  it("blocks silent recreation on external deletion during save or after showing conflict, while allowing fresh first create", async () => {
+    const { fakeHome, service } = createWorkspace("ph-rules-delete-confirm-");
+
+    // 1. Fresh missing target can still be created normally
+    const claudePath = path.join(fakeHome, ".claude", "CLAUDE.md");
+    const firstCreate = await service.saveRuleContent(
+      "claude-global",
+      "# Initial\n",
+      { rejectOutOfSync: true },
+    );
+    expect(firstCreate.syncStatus).toBe("synced");
+    expect(fs.readFileSync(claudePath, "utf8")).toBe("# Initial\n");
+
+    // 2. External deletion during save triggers RuleOutOfSyncError with v1:missing and does NOT recreate file
+    const versionsBeforeMidDelete = (
+      await service.readRuleContent("claude-global")
+    ).versions;
+    const midDeleteErr = await service
+      .saveRuleContent("claude-global", "# Draft during delete\n", {
+        rejectOutOfSync: true,
+        onBeforeTargetCommit: () => {
+          fs.rmSync(claudePath);
+        },
+      })
+      .catch((err: unknown) => err);
+    expect(midDeleteErr).toBeInstanceOf(RuleOutOfSyncError);
+    expect((midDeleteErr as RuleOutOfSyncError).targetContent).toBe("");
+    expect((midDeleteErr as RuleOutOfSyncError).targetFingerprint).toBe(
+      "v1:missing",
+    );
+    expect((midDeleteErr as RuleOutOfSyncError).descriptor?.exists).toBe(false);
+    expect(fs.existsSync(claudePath)).toBe(false);
+    expect((await service.readRuleContent("claude-global")).versions).toEqual(
+      versionsBeforeMidDelete,
+    );
+
+    // 3. Conflict shown for existing external file -> external deletes file -> confirming with stale fingerprint is blocked
+    fs.writeFileSync(claudePath, "# seen-before-delete\n", "utf8");
+    const shownErr = await service
+      .saveRuleContent("claude-global", "# recreate-draft\n", {
+        rejectOutOfSync: true,
+      })
+      .catch((err: unknown) => err);
+    expect(shownErr).toBeInstanceOf(RuleOutOfSyncError);
+    const seenFingerprint = (shownErr as RuleOutOfSyncError).targetFingerprint!;
+
+    fs.rmSync(claudePath);
+    const deletedConfirmErr = await service
+      .saveRuleContent("claude-global", "# recreate-draft\n", {
+        rejectOutOfSync: false,
+        expectedTargetFingerprint: seenFingerprint,
+      })
+      .catch((err: unknown) => err);
+    expect(deletedConfirmErr).toBeInstanceOf(RuleOutOfSyncError);
+    expect((deletedConfirmErr as RuleOutOfSyncError).targetFingerprint).toBe(
+      "v1:missing",
+    );
+    expect(fs.existsSync(claudePath)).toBe(false);
+    expect((await service.readRuleContent("claude-global")).versions).toEqual(
+      versionsBeforeMidDelete,
+    );
+
+    // Confirming again with v1:missing recreates the file cleanly
+    const recreated = await service.saveRuleContent(
+      "claude-global",
+      "# recreate-draft\n",
+      {
+        rejectOutOfSync: false,
+        expectedTargetFingerprint: "v1:missing",
+      },
+    );
+    expect(recreated.syncStatus).toBe("synced");
+    expect(fs.readFileSync(claudePath, "utf8")).toBe("# recreate-draft\n");
+  });
+
+  it("rolls back disk when SQLite publish fails without clobbering third-party edits, and binds use-managed conflict resolution to fingerprint", async () => {
+    const { fakeHome, db, service } = createWorkspace("ph-rules-rollback-");
+
+    const claudePath = path.join(fakeHome, ".claude", "CLAUDE.md");
+    await service.saveRuleContent("claude-global", "# Base v1\n", {
+      rejectOutOfSync: true,
+    });
+    const baseRead = await service.readRuleContent("claude-global");
+
+    // Inject SQLite failure when inserting new rule version
+    db.exec(`
+      CREATE TRIGGER fail_rule_version_insert
+      BEFORE INSERT ON rule_versions
+      BEGIN
+        SELECT RAISE(ABORT, 'simulated sqlite version write failure');
+      END;
+    `);
+
+    await expect(
+      service.saveRuleContent("claude-global", "# Draft that fails DB\n", {
+        rejectOutOfSync: true,
+      }),
+    ).rejects.toThrow("simulated sqlite version write failure");
+
+    // Disk must be rolled back to Base v1, zero drift, no leftover backup files
+    expect(fs.readFileSync(claudePath, "utf8")).toBe("# Base v1\n");
+    const afterFailure = await service.readRuleContent("claude-global");
+    expect(afterFailure.syncStatus).toBe("synced");
+    expect(afterFailure.content).toBe("# Base v1\n");
+    expect(afterFailure.versions).toEqual(baseRead.versions);
+    expect(
+      fs
+        .readdirSync(path.dirname(claudePath))
+        .filter((name) => name.includes(".ph-")),
+    ).toEqual([]);
+
+    // Remove SQLite fault -> retrying the exact same draft succeeds immediately (no false conflict)
+    db.exec("DROP TRIGGER fail_rule_version_insert;");
+    const retrySaved = await service.saveRuleContent(
+      "claude-global",
+      "# Draft that fails DB\n",
+      { rejectOutOfSync: true },
+    );
+    expect(retrySaved.syncStatus).toBe("synced");
+    expect(fs.readFileSync(claudePath, "utf8")).toBe(
+      "# Draft that fails DB\n",
+    );
+
+    // Adjacent entry: resolveRuleConflict("use-managed") bound to expectedTargetFingerprint
+    fs.writeFileSync(claudePath, "# shown-sync-external\n", "utf8");
+    const syncRead = await service.readRuleContent("claude-global", {
+      readonly: true,
+    });
+    expect(syncRead.syncStatus).toBe("out-of-sync");
+    const shownSyncFp = syncRead.targetFingerprint!;
+
+    // External changes again while user is on secondary confirmation dialog
+    fs.writeFileSync(claudePath, "# unseen-sync-external\n", "utf8");
+    const staleSyncErr = await service
+      .resolveRuleConflict("claude-global", "use-managed", {
+        expectedTargetFingerprint: shownSyncFp,
+      })
+      .catch((err: unknown) => err);
+    expect(staleSyncErr).toBeInstanceOf(RuleOutOfSyncError);
+    expect((staleSyncErr as RuleOutOfSyncError).targetContent).toBe(
+      "# unseen-sync-external\n",
+    );
+    expect(fs.readFileSync(claudePath, "utf8")).toBe(
+      "# unseen-sync-external\n",
+    );
+
+    const latestSyncFp = (staleSyncErr as RuleOutOfSyncError)
+      .targetFingerprint!;
+    const resolvedManaged = await service.resolveRuleConflict(
+      "claude-global",
+      "use-managed",
+      { expectedTargetFingerprint: latestSyncFp },
+    );
+    expect(resolvedManaged.syncStatus).toBe("synced");
+    expect(fs.readFileSync(claudePath, "utf8")).toBe(
+      "# Draft that fails DB\n",
+    );
   });
 });

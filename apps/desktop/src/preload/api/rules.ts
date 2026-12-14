@@ -5,12 +5,14 @@ import type {
   ImportScannedProjectRulesInput,
   ImportScannedProjectRulesResult,
   ReadRuleOptions,
+  ResolveRuleConflictOptions,
   RuleBackupRecord,
   RuleConflictResolutionStrategy,
   RuleFileContent,
   RuleFileDescriptor,
   RuleFileId,
   RuleMissingCleanupResult,
+  RuleResolveConflictResult,
   RuleRewriteRequest,
   RuleRewriteResult,
   RuleSaveResult,
@@ -44,8 +46,20 @@ export const rulesApi = {
   resolveConflict: (
     ruleId: RuleFileId,
     strategy: RuleConflictResolutionStrategy,
-  ): Promise<RuleFileContent> =>
-    ipcRenderer.invoke(IPC_CHANNELS.RULES_RESOLVE_CONFLICT, ruleId, strategy),
+    options?: ResolveRuleConflictOptions,
+  ): Promise<RuleResolveConflictResult> =>
+    options === undefined
+      ? ipcRenderer.invoke(
+          IPC_CHANNELS.RULES_RESOLVE_CONFLICT,
+          ruleId,
+          strategy,
+        )
+      : ipcRenderer.invoke(
+          IPC_CHANNELS.RULES_RESOLVE_CONFLICT,
+          ruleId,
+          strategy,
+          options,
+        ),
   rewrite: (payload: RuleRewriteRequest): Promise<RuleRewriteResult> =>
     ipcRenderer.invoke(IPC_CHANNELS.RULES_REWRITE, payload),
   addProject: (input: CreateRuleProjectInput): Promise<RuleFileDescriptor> =>

@@ -53,13 +53,11 @@ import {
   deployCursorMdcRuleTarget,
   isCursorMdcRuleTarget,
   readCursorMdcRuleTarget,
-  writeCursorMdcRuleTarget,
 } from "./rules-cursor-mdc";
 import {
   deployAlmaProfileRuleTarget,
   isAlmaProfileRuleTarget,
   readAlmaProfileRuleTarget,
-  writeAlmaProfileRuleTarget,
 } from "./rules-alma-profile";
 import {
   RULE_OUT_OF_SYNC_ERROR_CODE,
@@ -76,6 +74,7 @@ import {
   ruleGroupForKnownId,
   type ProjectRuleId,
   type ReadRuleContentOptions,
+  type ResolveRuleConflictContentOptions,
   type RuleSyncInspection,
   type RulesWorkspaceService,
   type RulesWorkspaceServiceDeps,
@@ -101,6 +100,7 @@ import {
 export type {
   ExtraGlobalRuleTemplate,
   ReadRuleContentOptions,
+  ResolveRuleConflictContentOptions,
   RulesWorkspaceService,
   RulesWorkspaceServiceDeps,
   SaveRuleContentOptions,
@@ -632,54 +632,6 @@ export function createRulesWorkspaceService(
       targetFingerprint: state.targetFingerprint,
     };
   }
-  async function writeTargetRule(
-    meta: StoredRuleMeta,
-    content: string,
-  ): Promise<RuleSyncStatus> {
-    assertStorageAvailable();
-    if (!meta.targetPath) return "target-missing";
-    if (pathsEqual(meta.targetPath, meta.managedPath)) return "synced";
-    const jsonField = getGlobalRuleJsonField(meta.platformId);
-    if (jsonField && meta.scope === "global") {
-      try {
-        await writeJsonFieldRuleTarget(meta.targetPath, jsonField, content);
-        return "synced";
-      } catch {
-        return "sync-error";
-      }
-    }
-    if (isAlmaProfileRuleTarget(meta)) {
-      try {
-        await writeAlmaProfileRuleTarget(meta.targetPath, content);
-        return "synced";
-      } catch {
-        return "sync-error";
-      }
-    }
-    if (isCursorMdcRuleTarget(meta)) {
-      try {
-        await writeCursorMdcRuleTarget(meta.targetPath, content);
-        return "synced";
-      } catch {
-        return "sync-error";
-      }
-    }
-    try {
-      assertPlainRuleTargetNotSymlink(meta);
-      if (fs.existsSync(meta.targetPath)) {
-        readRuleFileStrictUtf8(meta.targetPath);
-      }
-      await fsp.mkdir(path.dirname(meta.targetPath), { recursive: true });
-      assertPlainRuleTargetNotSymlink(meta);
-      if (fs.existsSync(meta.targetPath)) {
-        readRuleFileStrictUtf8(meta.targetPath);
-      }
-      await fsp.writeFile(meta.targetPath, content, "utf8");
-      return "synced";
-    } catch {
-      return "sync-error";
-    }
-  }
   /**
    * 保存规则托管正文并按目标路径串行原子写回外部目标文件。
    * - 保存开始时只读采集目标基线并在落盘前通过同步临界区复验同一基线，绝不提前写入托管副本或历史版本；
@@ -729,7 +681,7 @@ export function createRulesWorkspaceService(
       const initialConflict = evaluateSaveBaselineConflict(baseline, policy);
       if (initialConflict) {
         const conflictState: RuleSyncInspection = {
-          exists: true,
+          exists: initialConflict.targetExists,
           syncStatus: "out-of-sync",
           targetContent: initialConflict.targetContent,
           targetFingerprint: initialConflict.targetFingerprint,
@@ -759,7 +711,7 @@ export function createRulesWorkspaceService(
             )
       ).reverse();
 
-      const status = await commitTargetRuleWithBaseline(
+      const commitHandle = await commitTargetRuleWithBaseline(
         candidateMeta,
         content,
         baseline,
@@ -773,22 +725,49 @@ export function createRulesWorkspaceService(
       const next: StoredRuleMeta = {
         ...candidateMeta,
         updatedAt: new Date().toISOString(),
-        syncStatus: status,
+        syncStatus: commitHandle.status,
       };
-      publish([graph(next, content, versionsAscending)]);
-      const committedSnapshot = captureRuleTargetSnapshot(next);
-      const committedInspection = inspectRuleSyncFromSnapshot(
-        committedSnapshot,
-        content,
-      );
+      try {
+        publish([graph(next, content, versionsAscending)]);
+      } catch (publishError) {
+        await commitHandle.rollbackOnPublishFailure();
+        throw publishError;
+      }
+      await commitHandle.finalizeAfterPublish();
+
+      const postSnapshot = captureRuleTargetSnapshot(next);
+      const postInspection = inspectRuleSyncFromSnapshot(postSnapshot, content);
+      const finalSyncStatus: RuleSyncStatus =
+        commitHandle.status === "synced"
+          ? postInspection.syncStatus
+          : commitHandle.status;
+      if (finalSyncStatus !== commitHandle.status) {
+        const publishedRecord = repository.getById(ruleId);
+        if (publishedRecord) {
+          repository.upsert({
+            ...publishedRecord,
+            syncStatus: finalSyncStatus,
+          });
+        }
+      }
+
       return {
         ...descriptor(next, {
-          exists: fs.existsSync(next.targetPath),
-          syncStatus: status,
+          exists: postInspection.exists,
+          syncStatus: finalSyncStatus,
+          targetContent:
+            finalSyncStatus === "out-of-sync"
+              ? postInspection.targetContent
+              : undefined,
+          targetFingerprint: postInspection.targetFingerprint,
         }),
         content,
         managedExists: fs.existsSync(next.managedPath),
-        targetFingerprint: committedInspection.targetFingerprint,
+        targetContent:
+          finalSyncStatus === "out-of-sync"
+            ? postInspection.targetContent
+            : undefined,
+        targetFingerprint: postInspection.targetFingerprint,
         versions: [...versionsAscending].reverse(),
       };
     });
@@ -867,6 +846,7 @@ export function createRulesWorkspaceService(
   async function resolveRuleConflict(
     ruleId: RuleFileId,
     strategy: RuleConflictResolutionStrategy,
+    options?: ResolveRuleConflictContentOptions,
   ): Promise<RuleFileContent> {
     if (strategy !== "use-managed" && strategy !== "use-target")
       throw new Error(`Unknown rule conflict resolution strategy: ${strategy}`);
@@ -879,16 +859,77 @@ export function createRulesWorkspaceService(
       const meta = await resolveRuleMeta(ruleId);
       const managed = readManaged(meta);
       if (strategy === "use-managed") {
-        const status = await writeTargetRule(meta, managed);
-        const current = getRuleDb().getById(ruleId)!;
-        getRuleDb().upsert({ ...current, syncStatus: status });
+        assertStorageAvailable();
+        const baseline = captureRuleTargetSnapshot(meta);
+        const policy = {
+          hadManagedCopy: fs.existsSync(meta.managedPath),
+          previousManagedContent: managed,
+          rejectOutOfSync: false,
+          expectedTargetFingerprint: options?.expectedTargetFingerprint,
+        };
+        const initialConflict = evaluateSaveBaselineConflict(baseline, policy);
+        if (initialConflict) {
+          const conflictState: RuleSyncInspection = {
+            exists: initialConflict.targetExists,
+            syncStatus: "out-of-sync",
+            targetContent: initialConflict.targetContent,
+            targetFingerprint: initialConflict.targetFingerprint,
+          };
+          throw new RuleOutOfSyncError(
+            meta.id,
+            meta.targetPath,
+            initialConflict.targetContent,
+            descriptor(meta, conflictState),
+            initialConflict.targetFingerprint,
+          );
+        }
+
+        const commitHandle = await commitTargetRuleWithBaseline(
+          meta,
+          managed,
+          baseline,
+          {
+            ...policy,
+            buildConflictDescriptor: (state) => descriptor(meta, state),
+          },
+        );
+        const repository = getRuleDb();
+        const postSnapshot = captureRuleTargetSnapshot(meta);
+        const postInspection = inspectRuleSyncFromSnapshot(
+          postSnapshot,
+          managed,
+        );
+        const finalSyncStatus: RuleSyncStatus =
+          commitHandle.status === "synced"
+            ? postInspection.syncStatus
+            : commitHandle.status;
+        try {
+          const current = repository.getById(ruleId)!;
+          repository.upsert({ ...current, syncStatus: finalSyncStatus });
+        } catch (dbError) {
+          await commitHandle.rollbackOnPublishFailure();
+          throw dbError;
+        }
+        await commitHandle.finalizeAfterPublish();
+
         return {
           ...descriptor(meta, {
-            exists: fs.existsSync(meta.targetPath),
-            syncStatus: status,
+            exists: postInspection.exists,
+            syncStatus: finalSyncStatus,
+            targetContent:
+              finalSyncStatus === "out-of-sync"
+                ? postInspection.targetContent
+                : undefined,
+            targetFingerprint: postInspection.targetFingerprint,
           }),
           content: managed,
-          versions: getRuleDb().readVersions(ruleId),
+          managedExists: fs.existsSync(meta.managedPath),
+          targetContent:
+            finalSyncStatus === "out-of-sync"
+              ? postInspection.targetContent
+              : undefined,
+          targetFingerprint: postInspection.targetFingerprint,
+          versions: repository.readVersions(ruleId),
         };
       }
       const jsonField = getGlobalRuleJsonField(meta.platformId);
