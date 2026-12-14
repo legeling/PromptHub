@@ -275,11 +275,22 @@ export function McpMarketView({
       "rounded-md bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary";
   }
   const findInstalledServer = useCallback(
-    (template: McpMarketTemplate) =>
-      installedServers.find(
-        (server) =>
-          server.source.type === "market" && server.source.id === template.id,
-      ) ?? installedServers.find((server) => server.name === template.name),
+    (template: McpMarketTemplate) => {
+      if (template.communityShareId) {
+        const expectedSourceId = `community-share:${template.communityShareId}`;
+        return installedServers.find(
+          (server) =>
+            server.source.type === "market" &&
+            server.source.id === expectedSourceId,
+        );
+      }
+      return (
+        installedServers.find(
+          (server) =>
+            server.source.type === "market" && server.source.id === template.id,
+        ) ?? installedServers.find((server) => server.name === template.name)
+      );
+    },
     [installedServers],
   );
 

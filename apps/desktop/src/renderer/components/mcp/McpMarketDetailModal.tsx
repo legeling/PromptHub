@@ -250,7 +250,17 @@ export function McpMarketDetailModal({
     () => new Set(),
   );
   const isCommunityShare = Boolean(template.communityShareId);
-  const isInstalled = Boolean(installedServer);
+  const expectedCommunitySourceId = template.communityShareId
+    ? `community-share:${template.communityShareId}`
+    : null;
+  const effectiveInstalledServer = isCommunityShare
+    ? installedServer !== undefined &&
+      installedServer.source.type === "market" &&
+      installedServer.source.id === expectedCommunitySourceId
+      ? installedServer
+      : undefined
+    : installedServer;
+  const isInstalled = Boolean(effectiveInstalledServer);
 
   useEffect(() => {
     setCommunityPreview(null);
@@ -409,11 +419,11 @@ export function McpMarketDetailModal({
     placeholderEntries.length > 0;
 
   const refreshUpdateCheck = useCallback(async () => {
-    if (!installedServer) return;
+    if (!effectiveInstalledServer) return;
     setIsCheckingUpdate(true);
     setUpdateError(null);
     try {
-      const result = await onCheckUpdate(installedServer.id, template);
+      const result = await onCheckUpdate(effectiveInstalledServer.id, template);
       setUpdateCheck(result);
     } catch (error) {
       console.error("Failed to check MCP market update", error);
@@ -421,15 +431,23 @@ export function McpMarketDetailModal({
     } finally {
       setIsCheckingUpdate(false);
     }
-  }, [installedServer, onCheckUpdate, template]);
+  }, [effectiveInstalledServer, onCheckUpdate, template]);
 
   useEffect(() => {
     setUpdateCheck(null);
     setUpdateError(null);
-    if (installedServer && !isCommunityShare) {
+    if (effectiveInstalledServer && !isCommunityShare) {
       void refreshUpdateCheck();
     }
-  }, [installedServer, isCommunityShare, refreshUpdateCheck]);
+  }, [effectiveInstalledServer, isCommunityShare, refreshUpdateCheck]);
+
+  const verifiedCommunityUpdateTargetId =
+    isCommunityShare &&
+    effectiveInstalledServer !== undefined &&
+    communityPreview?.existingImport?.hasUpdate === true &&
+    communityPreview.existingImport.assetId === effectiveInstalledServer.id
+      ? effectiveInstalledServer.id
+      : undefined;
 
   const handleCommunityInstall = async (
     mode: "create" | "update",
@@ -441,6 +459,9 @@ export function McpMarketDetailModal({
       isCommunityBlocked ||
       typeof window.api?.communityShare?.importShare !== "function"
     ) {
+      return;
+    }
+    if (mode === "update" && !verifiedCommunityUpdateTargetId) {
       return;
     }
 
@@ -464,11 +485,20 @@ export function McpMarketDetailModal({
         kind: "mcp",
         shareId,
         mode,
-        targetAssetId: installedServer?.id,
+        targetAssetId:
+          mode === "update" ? verifiedCommunityUpdateTargetId : undefined,
         mcpEnvValues: split.envValues,
         mcpHeaderValues: split.headerValues,
       });
       await useMcpStore.getState().refreshLibrary();
+      if (typeof window.api?.communityShare?.fetchSharePreview === "function") {
+        const refreshedPreview = await window.api.communityShare
+          .fetchSharePreview("mcp", shareId)
+          .catch(() => null);
+        if (refreshedPreview !== null) {
+          setCommunityPreview(refreshedPreview);
+        }
+      }
     } catch (error) {
       setCommunityInstallError(
         getShareErrorMessage(
@@ -502,11 +532,11 @@ export function McpMarketDetailModal({
   };
 
   const handleUpdate = async (force: boolean) => {
-    if (!installedServer || isUpdating) return;
+    if (!effectiveInstalledServer || isUpdating) return;
     setIsUpdating(true);
     setUpdateError(null);
     try {
-      await onUpdate(installedServer.id, template, force);
+      await onUpdate(effectiveInstalledServer.id, template, force);
       await refreshUpdateCheck();
     } catch (error) {
       console.error("Failed to update MCP market server", error);
@@ -538,8 +568,7 @@ export function McpMarketDetailModal({
         ),
       }[updateCheck.status]
     : null;
-  const canApplyCommunityUpdate =
-    isCommunityShare && communityPreview?.existingImport?.hasUpdate === true;
+  const canApplyCommunityUpdate = verifiedCommunityUpdateTargetId !== undefined;
   const canApplySafeUpdate =
     canApplyCommunityUpdate || updateCheck?.status === "update-available";
   const canForceUpdate =
@@ -991,10 +1020,7 @@ export function McpMarketDetailModal({
             onClick={() => {
               if (!isInstalled) {
                 void handleInstall();
-              } else if (
-                isCommunityShare &&
-                communityPreview?.existingImport?.hasUpdate
-              ) {
+              } else if (canApplyCommunityUpdate) {
                 void handleCommunityInstall("update");
               } else if (canApplySafeUpdate) {
                 void handleUpdate(false);
@@ -1010,10 +1036,7 @@ export function McpMarketDetailModal({
               isUpdating ||
               (isCommunityShare && isCommunityBlocked) ||
               (isInstalled &&
-                !(
-                  isCommunityShare &&
-                  communityPreview?.existingImport?.hasUpdate
-                ) &&
+                !canApplyCommunityUpdate &&
                 !canApplySafeUpdate &&
                 !canForceUpdate &&
                 !updateError)

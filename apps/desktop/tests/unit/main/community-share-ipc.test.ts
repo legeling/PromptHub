@@ -16,6 +16,7 @@ import {
   configureRuntimePaths,
   CoreMcpLibraryService,
   createCommunityShareLocalStore,
+  createPromptStoreService,
   initializeMcpStorage,
   resetRuntimePaths,
   SkillDB,
@@ -822,5 +823,388 @@ describe("communityShare 9-method IPC contract", () => {
         },
       ),
     ).rejects.toThrow(/reason must be a non-empty string/i);
+  });
+
+  it("blocks overwriting a same-name manual MCP server during community update while still updating properly bound community imports", async () => {
+    const worker = createMarketEdgeWorker();
+    const env: MarketEdgeEnv = {
+      SHARES_DB: createInMemoryD1(workerSqlite),
+      SHARE_PUBLIC_BASE_URL: "https://market.example.com",
+      MARKET_BUCKET: {
+        get: async () => null,
+        put: async () => undefined,
+        delete: async () => undefined,
+      } as R2BucketLike,
+    };
+    const edgeFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      return worker.fetch(new Request(url, init), env);
+    }) as typeof fetch;
+
+    const authorStore = createCommunityShareLocalStore({
+      secretsDir: path.join(tempRoot, "mcp-guard-author"),
+    });
+    const authorService = createCommunityShareDesktopService({
+      promptDB,
+      skillDB,
+      mcpLibrary,
+      localStore: authorStore,
+      resolveEdgeBaseUrl: () => "https://market.example.com",
+      fetchFn: edgeFetch,
+    });
+
+    const sourceMcp = mcpLibrary.createServer({
+      name: "agenda-mcp",
+      displayName: "社区日程一版",
+      description: "Community agenda v1",
+      transport: "stdio",
+      command: "node",
+      args: ["community-agenda-v1.js"],
+      enabled: true,
+      source: { type: "manual" },
+    });
+
+    const publishedV1 = await authorService.publishShare({
+      kind: "mcp",
+      assetId: sourceMcp.id,
+      title: "社区日程一版",
+      author: "author-a",
+      license: "MIT",
+      visibility: "public",
+    });
+    const shareId = publishedV1.record.shareId;
+
+    // Delete author's local seed so consumer imports cleanly into the same library
+    mcpLibrary.deleteServer(sourceMcp.id);
+
+    const consumerStore = createCommunityShareLocalStore({
+      secretsDir: path.join(tempRoot, "mcp-guard-consumer"),
+    });
+    const consumerService = createCommunityShareDesktopService({
+      promptDB,
+      skillDB,
+      mcpLibrary,
+      localStore: consumerStore,
+      resolveEdgeBaseUrl: () => "https://market.example.com",
+      fetchFn: edgeFetch,
+    });
+
+    // 1. Consumer imports community MCP v1
+    const importedV1 = await consumerService.importShare({
+      kind: "mcp",
+      shareId,
+      mode: "create",
+    });
+    const v1Server = mcpLibrary
+      .read()
+      .servers.find((item) => item.id === importedV1.assetId);
+    expect(v1Server?.source).toMatchObject({
+      type: "market",
+      id: `community-share:${shareId}`,
+    });
+
+    // 2. Consumer deletes the imported community MCP and creates a manual MCP with the same technical name
+    mcpLibrary.deleteServer(importedV1.assetId);
+    const manualServer = mcpLibrary.createServer({
+      name: "agenda-mcp",
+      displayName: "我的手动日程",
+      description: "Local manual agenda server",
+      transport: "stdio",
+      command: "node",
+      args: ["manual-agenda.js"],
+      enabled: true,
+      source: { type: "manual" },
+    });
+
+    // 3. Author publishes v2 (create a temporary author asset matching sourceMcp.id via updateShare)
+    const authorV2Seed = mcpLibrary.createServer({
+      name: "agenda-mcp-author-v2",
+      displayName: "社区日程二版",
+      description: "Community agenda v2",
+      transport: "stdio",
+      command: "node",
+      args: ["community-agenda-v2.js"],
+      enabled: true,
+      source: { type: "manual" },
+    });
+    authorStore.updateAuthoredRecord(shareId, { assetId: authorV2Seed.id });
+    await authorService.updateShare({
+      shareId,
+      title: "社区日程二版",
+    });
+    mcpLibrary.deleteServer(authorV2Seed.id);
+
+    // 4. Preview must clear stale existingImport because importedV1 was deleted
+    const previewAfterDelete = await consumerService.fetchSharePreview(
+      "mcp",
+      shareId,
+    );
+    expect(previewAfterDelete.existingImport).toBeUndefined();
+
+    // 5. Direct update targeting manualServer.id or deleted importedV1.assetId MUST be rejected
+    await expect(
+      consumerService.importShare({
+        kind: "mcp",
+        shareId,
+        mode: "update",
+        targetAssetId: manualServer.id,
+      }),
+    ).rejects.toThrow(/Cannot update MCP server|Refusing to update MCP server/i);
+    await expect(
+      consumerService.importShare({
+        kind: "mcp",
+        shareId,
+        mode: "update",
+        targetAssetId: importedV1.assetId,
+      }),
+    ).rejects.toThrow(/Cannot update MCP server|Refusing to update MCP server/i);
+
+    // Assert manual MCP is 100% untouched
+    const manualAfterReject = mcpLibrary
+      .read()
+      .servers.find((item) => item.id === manualServer.id);
+    expect(manualAfterReject).toMatchObject({
+      id: manualServer.id,
+      name: "agenda-mcp",
+      displayName: "我的手动日程",
+      args: ["manual-agenda.js"],
+      source: { type: "manual" },
+    });
+
+    // 6. Installing via create mode saves as a distinct server without touching manualServer
+    const installedCopyV2 = await consumerService.importShare({
+      kind: "mcp",
+      shareId,
+      mode: "create",
+    });
+    expect(installedCopyV2.assetId).not.toBe(manualServer.id);
+    const copyV2Server = mcpLibrary
+      .read()
+      .servers.find((item) => item.id === installedCopyV2.assetId);
+    expect(copyV2Server?.source).toMatchObject({
+      type: "market",
+      id: `community-share:${shareId}`,
+    });
+    expect(
+      mcpLibrary.read().servers.find((item) => item.id === manualServer.id),
+    ).toMatchObject({
+      id: manualServer.id,
+      displayName: "我的手动日程",
+      args: ["manual-agenda.js"],
+      source: { type: "manual" },
+    });
+
+    // 7. Positive case: author publishes v3 and properly bound copyV2Server CAN be updated in place
+    const authorV3Seed = mcpLibrary.createServer({
+      name: "agenda-mcp-author-v3",
+      displayName: "社区日程三版",
+      description: "Community agenda v3",
+      transport: "stdio",
+      command: "node",
+      args: ["community-agenda-v3.js"],
+      enabled: true,
+      source: { type: "manual" },
+    });
+    authorStore.updateAuthoredRecord(shareId, { assetId: authorV3Seed.id });
+    await authorService.updateShare({
+      shareId,
+      title: "社区日程三版",
+    });
+    mcpLibrary.deleteServer(authorV3Seed.id);
+
+    const previewBeforeV3Update = await consumerService.fetchSharePreview(
+      "mcp",
+      shareId,
+    );
+    expect(previewBeforeV3Update.existingImport).toEqual({
+      assetId: installedCopyV2.assetId,
+      importedVersion: 2,
+      hasUpdate: true,
+    });
+
+    const updatedV3 = await consumerService.importShare({
+      kind: "mcp",
+      shareId,
+      mode: "update",
+      targetAssetId: installedCopyV2.assetId,
+    });
+    expect(updatedV3.assetId).toBe(installedCopyV2.assetId);
+    expect(updatedV3.version).toBe(3);
+    const updatedServer = mcpLibrary
+      .read()
+      .servers.find((item) => item.id === installedCopyV2.assetId);
+    expect(updatedServer?.args).toEqual(["community-agenda-v3.js"]);
+    expect(updatedServer?.source).toMatchObject({
+      type: "market",
+      id: `community-share:${shareId}`,
+    });
+    // Manual server still completely unchanged
+    expect(
+      mcpLibrary.read().servers.find((item) => item.id === manualServer.id),
+    ).toMatchObject({
+      id: manualServer.id,
+      displayName: "我的手动日程",
+      args: ["manual-agenda.js"],
+      source: { type: "manual" },
+    });
+  });
+
+  it("keeps Prompt Store favorite and deep-link import symmetrically deduplicated in both directions", async () => {
+    const worker = createMarketEdgeWorker();
+    const env: MarketEdgeEnv = {
+      SHARES_DB: createInMemoryD1(workerSqlite),
+      SHARE_PUBLIC_BASE_URL: "https://market.example.com",
+      MARKET_BUCKET: {
+        get: async () => null,
+        put: async () => undefined,
+        delete: async () => undefined,
+      } as R2BucketLike,
+    };
+    const edgeFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      return worker.fetch(new Request(url, init), env);
+    }) as typeof fetch;
+
+    const sharedLocalStore = createCommunityShareLocalStore({
+      secretsDir: path.join(tempRoot, "prompt-dedup-store"),
+    });
+    const shareService = createCommunityShareDesktopService({
+      promptDB,
+      skillDB,
+      mcpLibrary,
+      localStore: sharedLocalStore,
+      resolveEdgeBaseUrl: () => "https://market.example.com",
+      fetchFn: edgeFetch,
+    });
+    const promptStoreService = createPromptStoreService({
+      promptDb: promptDB,
+      cacheDir: path.join(tempRoot, "prompt-store-cache"),
+      configDir: path.join(tempRoot, "prompt-store-config"),
+      imagesDir: path.join(tempRoot, "prompt-store-images"),
+      videosDir: path.join(tempRoot, "prompt-store-videos"),
+      defaultEdgeBaseUrl: "https://market.example.com",
+      fetchFn: async (url, init) => {
+        const res = await edgeFetch(url, init);
+        return {
+          ok: res.ok,
+          status: res.status,
+          arrayBuffer: () => res.arrayBuffer(),
+        };
+      },
+      onCommunityPromptInstalled: ({ shareId, assetId, importedVersion }) => {
+        sharedLocalStore.upsertImportedSource({
+          shareId,
+          kind: "prompt",
+          assetId,
+          importedVersion,
+          importedAt: new Date().toISOString(),
+        });
+      },
+    });
+
+    // Direction A: Prompt Store favorite FIRST -> deep-link preview & import SECOND
+    const seedA = promptDB.create({
+      title: "Bidirectional Prompt A",
+      description: "First direction",
+      userPrompt: "Draft checklist for {{service}}.",
+      tags: ["ops"],
+    });
+    const pubA = await shareService.publishShare({
+      kind: "prompt",
+      assetId: seedA.id,
+      author: "alice",
+      license: "MIT",
+      visibility: "public",
+    });
+    const shareIdA = pubA.record.shareId;
+    const countBeforeStoreInstall = promptDB.getAllMeta().length;
+
+    const storeInstalledA = await promptStoreService.install({
+      id: `community-${shareIdA}`,
+    });
+    expect(storeInstalledA.alreadyInstalled).toBe(false);
+    expect(promptDB.getAllMeta()).toHaveLength(countBeforeStoreInstall + 1);
+
+    // Deep-link preview finds the store-installed prompt immediately
+    const previewA = await shareService.fetchSharePreview("prompt", shareIdA);
+    expect(previewA.existingImport).toEqual({
+      assetId: storeInstalledA.prompt.id,
+      importedVersion: 1,
+      hasUpdate: false,
+    });
+
+    // Even with a fresh localStore (e.g. legacy store install before sync), sourceRef fallback still detects it
+    const freshLocalStoreService = createCommunityShareDesktopService({
+      promptDB,
+      skillDB,
+      mcpLibrary,
+      localStore: createCommunityShareLocalStore({
+        secretsDir: path.join(tempRoot, "prompt-dedup-fresh-store"),
+      }),
+      resolveEdgeBaseUrl: () => "https://market.example.com",
+      fetchFn: edgeFetch,
+    });
+    const fallbackPreviewA = await freshLocalStoreService.fetchSharePreview(
+      "prompt",
+      shareIdA,
+    );
+    expect(fallbackPreviewA.existingImport).toEqual({
+      assetId: storeInstalledA.prompt.id,
+      importedVersion: 1,
+      hasUpdate: false,
+    });
+
+    // Importing via deep link without explicit mode is refused (no duplicate created)
+    await expect(
+      freshLocalStoreService.importShare({ kind: "prompt", shareId: shareIdA }),
+    ).rejects.toThrow(/already imported/i);
+    expect(promptDB.getAllMeta()).toHaveLength(countBeforeStoreInstall + 1);
+
+    // Updating to v2 via deep link reuses the exact same assetId without duplicating
+    await shareService.updateShare({
+      shareId: shareIdA,
+      title: "Bidirectional Prompt A v2",
+    });
+    const updatedViaDeepLink = await shareService.importShare({
+      kind: "prompt",
+      shareId: shareIdA,
+      mode: "update",
+    });
+    expect(updatedViaDeepLink.assetId).toBe(storeInstalledA.prompt.id);
+    expect(promptDB.getAllMeta()).toHaveLength(countBeforeStoreInstall + 1);
+    expect(promptDB.getById(storeInstalledA.prompt.id)?.title).toBe(
+      "Bidirectional Prompt A v2",
+    );
+
+    // Direction B: Deep-link import FIRST -> Prompt Store favorite SECOND
+    const seedB = promptDB.create({
+      title: "Bidirectional Prompt B",
+      description: "Reverse direction",
+      userPrompt: "Review SQL plan for {{table}}.",
+      tags: ["sql"],
+    });
+    const pubB = await shareService.publishShare({
+      kind: "prompt",
+      assetId: seedB.id,
+      author: "bob",
+      license: "MIT",
+      visibility: "public",
+    });
+    const shareIdB = pubB.record.shareId;
+    const countBeforeDeepLinkB = promptDB.getAllMeta().length;
+
+    const importedB = await shareService.importShare({
+      kind: "prompt",
+      shareId: shareIdB,
+      mode: "create",
+    });
+    expect(promptDB.getAllMeta()).toHaveLength(countBeforeDeepLinkB + 1);
+
+    const storeRepeatB = await promptStoreService.install({
+      id: `community-${shareIdB}`,
+    });
+    expect(storeRepeatB.alreadyInstalled).toBe(true);
+    expect(storeRepeatB.prompt.id).toBe(importedB.assetId);
+    expect(promptDB.getAllMeta()).toHaveLength(countBeforeDeepLinkB + 1);
   });
 });

@@ -526,4 +526,69 @@ describe("community-share core services", () => {
     ).toBe(false);
     readSpy.mockRestore();
   });
+
+  it("strictly requires reported === true for abuse reports and rejects legacy Worker responses missing reported", async () => {
+    const store = createCommunityShareLocalStore({
+      secretsDir: path.join(tempRoot, "secrets-report"),
+    });
+    const deviceHash = store.getOrCreateDeviceHash();
+
+    // Legacy Worker returns { ok: true, uses: 15 } without reported: true -> must throw
+    const legacyClient = createCommunityShareClient({
+      resolveEdgeBaseUrl: () => "https://market.example.com",
+      localStore: store,
+      fetchFn: async () =>
+        new Response(JSON.stringify({ ok: true, uses: 15 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+    });
+    await expect(
+      legacyClient.reportShareAbuse(
+        "prompt",
+        "ab23cd45ef67",
+        deviceHash,
+        "spam content",
+      ),
+    ).rejects.toThrow(/did not confirm abuse report/i);
+
+    // Explicit reported: false -> must throw
+    const rejectedClient = createCommunityShareClient({
+      resolveEdgeBaseUrl: () => "https://market.example.com",
+      localStore: store,
+      fetchFn: async () =>
+        new Response(JSON.stringify({ ok: true, reported: false, reports: 0 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+    });
+    await expect(
+      rejectedClient.reportShareAbuse(
+        "mcp",
+        "ab23cd45ef67",
+        deviceHash,
+        "suspicious command",
+      ),
+    ).rejects.toThrow(/did not confirm abuse report/i);
+
+    // New Worker returns { ok: true, reported: true, reports: 2 } -> succeeds
+    const confirmedClient = createCommunityShareClient({
+      resolveEdgeBaseUrl: () => "https://market.example.com",
+      localStore: store,
+      fetchFn: async () =>
+        new Response(JSON.stringify({ ok: true, reported: true, reports: 2 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+    });
+    await expect(
+      confirmedClient.reportShareAbuse(
+        "mcp",
+        "ab23cd45ef67",
+        deviceHash,
+        "suspicious command",
+        "extra context",
+      ),
+    ).resolves.toEqual({ reported: true, reports: 2 });
+  });
 });

@@ -12,13 +12,18 @@ import type {
   PromptStoreEntryDetail,
   PromptStoreEntrySummary,
 } from "@prompthub/shared/types";
-import type { McpMarketSource, McpMarketTemplate } from "@prompthub/shared/types/mcp";
+import type {
+  McpMarketSource,
+  McpMarketTemplate,
+  McpServerConfig,
+} from "@prompthub/shared/types/mcp";
 
 import { CommunityShareModal } from "../../../src/renderer/components/community-share/CommunityShareModal";
 import {
   notifyCommunityCatalogChanged,
   useCommunityShareStore,
 } from "../../../src/renderer/components/community-share/useCommunityShareState";
+import { McpMarketDetailModal } from "../../../src/renderer/components/mcp/McpMarketDetailModal";
 import { McpMarketView } from "../../../src/renderer/components/mcp/McpMarketView";
 import { PromptStoreView } from "../../../src/renderer/components/prompt-store/PromptStoreView";
 import { ToastProvider } from "../../../src/renderer/components/ui/Toast";
@@ -534,5 +539,227 @@ describe("MARKET-UPLOAD-071A community store upload & engagement flow", () => {
     expect(
       useCommunityShareStore.getState().catalogRevisionByKind.prompt,
     ).toBe(1);
+  });
+
+  it("never falls back to a same-name manual MCP server for community updates, while allowing updates for properly bound community imports", async () => {
+    const manualSameNameServer: McpServerConfig = {
+      id: "mcp_manual_same_name",
+      name: "github-community",
+      displayName: "我的手动 GitHub",
+      description: "Manual local server",
+      transport: "stdio",
+      command: "node",
+      args: ["manual-github.js"],
+      enabled: true,
+      source: { type: "manual" },
+      createdAt: 1,
+      updatedAt: 1,
+    };
+
+    const communityTemplate: McpMarketTemplate = {
+      id: `community-share:${MCP_SHARE_ID}`,
+      version: "2",
+      name: "github-community",
+      displayName: "Community GitHub MCP v2",
+      description: "Updated community MCP",
+      transport: "stdio",
+      command: "npx",
+      args: ["-y", "@modelcontextprotocol/server-github@2"],
+      tags: ["github"],
+      source: {
+        id: "community-share",
+        label: "Community Share",
+        trustLevel: "community",
+      },
+      communityShareId: MCP_SHARE_ID,
+      author: "Bob",
+      license: "MIT",
+      likeCount: 3,
+      useCount: 8,
+    };
+
+    const stalePreview: CommunityShareRemotePreview = {
+      ...COMMUNITY_MCP_PREVIEW,
+      version: 2,
+      title: "Community GitHub MCP v2",
+      payload: {
+        kind: "mcp",
+        name: "github-community",
+        transport: "stdio",
+        command: "npx",
+        args: ["-y", "@modelcontextprotocol/server-github@2"],
+        envPlaceholders: {},
+        inputSpecs: [],
+        tags: ["github"],
+      },
+      existingImport: {
+        assetId: "mcp_deleted_old_import",
+        importedVersion: 1,
+        hasUpdate: true,
+      },
+    };
+
+    const importShareMock = vi.fn().mockResolvedValue({
+      kind: "mcp",
+      shareId: MCP_SHARE_ID,
+      assetId: "mcp_new_copy",
+      version: 2,
+      mode: "create",
+      savedMediaFiles: [],
+    });
+    const fetchSharePreviewMock = vi.fn().mockResolvedValue(stalePreview);
+
+    Object.defineProperty(window, "api", {
+      configurable: true,
+      writable: true,
+      value: {
+        mcp: {
+          getLibrary: vi.fn().mockResolvedValue({
+            kind: "prompthub-mcp-library",
+            version: 1,
+            updatedAt: "2026-12-14T00:00:00.000Z",
+            servers: [manualSameNameServer],
+            bindings: [],
+          }),
+        },
+        communityShare: {
+          listLocalRecords: vi.fn().mockResolvedValue([]),
+          fetchSharePreview: fetchSharePreviewMock,
+          importShare: importShareMock,
+          likeShare: vi.fn(),
+          reportShare: vi.fn(),
+        },
+      },
+    });
+
+    // 1. McpMarketView must NOT treat same-name manual MCP as installed or updatable
+    const { unmount } = await renderWithI18n(
+      <ToastProvider>
+        <McpMarketView
+          templates={[]}
+          remoteTemplates={[communityTemplate]}
+          sources={[OFFICIAL_MCP_SOURCE]}
+          selectedSourceId={MCP_OFFICIAL_MARKET_SOURCE_ID}
+          installedServers={[manualSameNameServer]}
+          onInstall={vi.fn()}
+          onCheckUpdate={vi.fn()}
+          onUpdate={vi.fn()}
+        />
+      </ToastProvider>,
+      { language: "zh" },
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /Community GitHub MCP v2/i }),
+    );
+    await waitFor(() => {
+      expect(fetchSharePreviewMock).toHaveBeenCalledWith("mcp", MCP_SHARE_ID);
+    });
+
+    const installBtn = screen.getByTestId("mcp-market-install-button");
+    expect(installBtn).toHaveTextContent("安装");
+    expect(installBtn).not.toHaveTextContent("更新");
+    fireEvent.click(installBtn);
+    await waitFor(() => {
+      expect(importShareMock).toHaveBeenCalledWith({
+        kind: "mcp",
+        shareId: MCP_SHARE_ID,
+        mode: "create",
+        targetAssetId: undefined,
+        mcpEnvValues: {},
+        mcpHeaderValues: {},
+      });
+    });
+    unmount();
+
+    // 2. Even if McpMarketDetailModal is passed a manual server directly, it still refuses update and offers install
+    importShareMock.mockClear();
+    const { unmount: unmountDirect } = await renderWithI18n(
+      <ToastProvider>
+        <McpMarketDetailModal
+          template={communityTemplate}
+          installedServer={manualSameNameServer}
+          onClose={vi.fn()}
+          onInstall={vi.fn()}
+          onCheckUpdate={vi.fn()}
+          onUpdate={vi.fn()}
+        />
+      </ToastProvider>,
+      { language: "zh" },
+    );
+    await waitFor(() => {
+      expect(fetchSharePreviewMock).toHaveBeenCalled();
+    });
+    const directBtn = screen.getByTestId("mcp-market-install-button");
+    expect(directBtn).toHaveTextContent("安装");
+    fireEvent.click(directBtn);
+    await waitFor(() => {
+      expect(importShareMock).toHaveBeenCalledWith({
+        kind: "mcp",
+        shareId: MCP_SHARE_ID,
+        mode: "create",
+        targetAssetId: undefined,
+        mcpEnvValues: {},
+        mcpHeaderValues: {},
+      });
+    });
+    unmountDirect();
+
+    // 3. Properly bound community server with matching source & existingImport ID CAN update in place
+    importShareMock.mockClear();
+    const boundCommunityServer: McpServerConfig = {
+      ...manualSameNameServer,
+      id: "mcp_bound_community_1",
+      displayName: "Community GitHub MCP v1",
+      source: {
+        type: "market",
+        id: `community-share:${MCP_SHARE_ID}`,
+        label: "Community Share",
+      },
+    };
+    fetchSharePreviewMock.mockResolvedValue({
+      ...stalePreview,
+      existingImport: {
+        assetId: boundCommunityServer.id,
+        importedVersion: 1,
+        hasUpdate: true,
+      },
+    });
+
+    await renderWithI18n(
+      <ToastProvider>
+        <McpMarketView
+          templates={[]}
+          remoteTemplates={[communityTemplate]}
+          sources={[OFFICIAL_MCP_SOURCE]}
+          selectedSourceId={MCP_OFFICIAL_MARKET_SOURCE_ID}
+          installedServers={[manualSameNameServer, boundCommunityServer]}
+          onInstall={vi.fn()}
+          onCheckUpdate={vi.fn()}
+          onUpdate={vi.fn()}
+        />
+      </ToastProvider>,
+      { language: "zh" },
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /Community GitHub MCP v2/i }),
+    );
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("mcp-market-install-button"),
+      ).toHaveTextContent("更新");
+    });
+    fireEvent.click(screen.getByTestId("mcp-market-install-button"));
+    await waitFor(() => {
+      expect(importShareMock).toHaveBeenCalledWith({
+        kind: "mcp",
+        shareId: MCP_SHARE_ID,
+        mode: "update",
+        targetAssetId: boundCommunityServer.id,
+        mcpEnvValues: {},
+        mcpHeaderValues: {},
+      });
+    });
   });
 });

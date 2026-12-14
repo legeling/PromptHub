@@ -103,6 +103,11 @@ export interface PromptStoreServiceOptions {
   defaultEdgeBaseUrl?: string;
   defaultStaticDistRawBaseUrl?: string;
   resolveCommunityDeviceHash?: () => string;
+  onCommunityPromptInstalled?: (record: {
+    shareId: string;
+    assetId: string;
+    importedVersion: number;
+  }) => void;
 }
 
 /** Prompt Store 与四合一市场共享核心服务接口。 */
@@ -1190,6 +1195,11 @@ export function createPromptStoreService(
     }
 
     const sourceRef = buildPromptStoreSourceRef(detail.id, detail.version);
+    const parsedDetailVersion = Number.parseInt(detail.version, 10);
+    const communityImportedVersion =
+      Number.isInteger(parsedDetailVersion) && parsedDetailVersion >= 1
+        ? parsedDetailVersion
+        : 1;
     const existingMeta = findInstalledPromptMeta(detail.id);
     if (existingMeta !== null) {
       const existingPrompt = options.promptDb.getById(existingMeta.id);
@@ -1312,6 +1322,14 @@ export function createPromptStoreService(
       };
 
       const createdPrompt = options.promptDb.create(createDto);
+
+      if (detail.communityShareId !== undefined) {
+        options.onCommunityPromptInstalled?.({
+          shareId: detail.communityShareId,
+          assetId: createdPrompt.id,
+          importedVersion: communityImportedVersion,
+        });
+      }
 
       if (prefs.edgeBaseUrl !== undefined) {
         if (detail.communityShareId !== undefined) {

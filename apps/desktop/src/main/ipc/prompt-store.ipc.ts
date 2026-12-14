@@ -226,6 +226,15 @@ export function registerPromptStoreIPC(
       promptDb,
       resolveCommunityDeviceHash: () =>
         communityLocalStore.getOrCreateDeviceHash(),
+      onCommunityPromptInstalled: ({ shareId, assetId, importedVersion }) => {
+        communityLocalStore.upsertImportedSource({
+          shareId,
+          kind: "prompt",
+          assetId,
+          importedVersion,
+          importedAt: new Date().toISOString(),
+        });
+      },
     });
 
   ipcMain.handle(IPC_CHANNELS.PROMPT_STORE_LIST, async (_event, rawQuery) => {

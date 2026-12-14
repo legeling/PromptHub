@@ -44,7 +44,10 @@ import {
   createDistinctCommunityRule,
   sanitizeArchiveSlug,
 } from "./community-share-helpers";
-import { executeImportCommunityShare } from "./community-share-import";
+import {
+  executeImportCommunityShare,
+  reconcilePreviewExistingImport,
+} from "./community-share-import";
 import {
   buildCommunityShareSnapshot,
   computeLocalAssetSourceDigest,
@@ -407,7 +410,11 @@ export function createCommunityShareDesktopService(
     },
 
     fetchSharePreview: async (kind, shareId) => {
-      return client.fetchSharePreview(kind, shareId);
+      const preview = await client.fetchSharePreview(kind, shareId);
+      return reconcilePreviewExistingImport(preview, {
+        promptDB: deps.promptDB,
+        mcpLibrary,
+      });
     },
 
     importShare: async (request: ImportCommunityShareRequest) => {

@@ -7,6 +7,7 @@ import type {
 } from "@prompthub/core";
 import { isRuleFileId } from "@prompthub/shared";
 import type {
+  CommunityShareRemotePreview,
   ImportCommunityShareMode,
   ImportCommunityShareRequest,
   ImportCommunityShareResult,
@@ -14,6 +15,7 @@ import type {
   RuleFileId,
   Variable,
 } from "@prompthub/shared/types";
+import { parsePromptStoreSourceRef } from "@prompthub/shared/utils/market-security";
 import { sanitizeMcpServerName } from "@prompthub/shared/utils/mcp-config";
 import type { PromptDB } from "../database/prompt";
 import {
@@ -215,6 +217,147 @@ function resolveDistinctMcpImportIdentity(
 }
 
 /**
+ * 将远端预览中的 `existingImport` 与本地真实资产库对齐：
+ * - MCP：仅当原导入记录对应的本地 ID 仍存在且 `source` 为该社区分享来源（`type === "market"` 且匹配 `community-share:<shareId>`）时才保留 `existingImport`，否则清空，避免误导更新或覆盖同名手动配置；
+ * - Prompt：若本地导入记录已失效或缺失，额外兼容匹配从 Prompt 商店收藏写入的 `prompthub-store:community-<shareId>@<version>` 与 `community-share:prompt:<shareId>`，实现商店收藏与短链导入双向去重对称。
+ *
+ * @param preview - 远端预览快照
+ * @param deps - 本地 PromptDB 与 MCP 资产库依赖
+ * @returns 已与本地资产库状态核对一致的预览快照
+ * @throws {Error} 本函数不主动抛出异常
+ */
+export function reconcilePreviewExistingImport(
+  preview: CommunityShareRemotePreview,
+  deps: Pick<ImportCommunityShareDeps, "promptDB" | "mcpLibrary">,
+): CommunityShareRemotePreview {
+  if (preview.kind === "mcp") {
+    const existing = preview.existingImport;
+    if (existing === undefined) {
+      return preview;
+    }
+    const expectedSourceId = `community-share:${preview.shareId}`;
+    const matchedServer = deps.mcpLibrary
+      .read()
+      .servers.find(
+        (server) =>
+          server.id === existing.assetId &&
+          server.source.type === "market" &&
+          server.source.id === expectedSourceId,
+      );
+    if (matchedServer !== undefined) {
+      return preview;
+    }
+    return {
+      ...preview,
+      existingImport: undefined,
+    };
+  }
+
+  if (preview.kind === "prompt") {
+    const existing = preview.existingImport;
+    if (
+      existing !== undefined &&
+      deps.promptDB.getById(existing.assetId) !== null
+    ) {
+      return preview;
+    }
+
+    const expectedStoreId = `community-${preview.shareId}`;
+    const expectedDeepLinkSource = `community-share:prompt:${preview.shareId}`;
+    for (const meta of deps.promptDB.getAllMeta()) {
+      const parsedStoreRef = parsePromptStoreSourceRef(meta.source);
+      if (parsedStoreRef !== null && parsedStoreRef.id === expectedStoreId) {
+        const parsedVersion = Number.parseInt(parsedStoreRef.version, 10);
+        const importedVersion =
+          Number.isInteger(parsedVersion) && parsedVersion >= 1
+            ? parsedVersion
+            : 1;
+        return {
+          ...preview,
+          existingImport: {
+            assetId: meta.id,
+            importedVersion,
+            hasUpdate: preview.version > importedVersion,
+          },
+        };
+      }
+      if (meta.source === expectedDeepLinkSource) {
+        const fallbackVersion = existing?.importedVersion ?? 1;
+        return {
+          ...preview,
+          existingImport: {
+            assetId: meta.id,
+            importedVersion: fallbackVersion,
+            hasUpdate: preview.version > fallbackVersion,
+          },
+        };
+      }
+    }
+
+    if (existing !== undefined) {
+      return {
+        ...preview,
+        existingImport: undefined,
+      };
+    }
+  }
+
+  return preview;
+}
+
+/**
+ * 在主进程写入 MCP 更新前执行强制身份与来源校验：
+ * 1. 必须存在指向该社区分享的原导入记录；
+ * 2. 若调用方显式指定了 `targetAssetId`，必须与原导入记录 ID 完全一致；
+ * 3. 该本地 ID 必须在 `mcpLibrary` 中真实存在，且 `source` 为 `type === "market"` 且 `id === "community-share:<shareId>"`。
+ * 任一条件不符即强制拒绝覆盖，保护同名手动配置或其他来源服务。
+ *
+ * @param deps - 导入依赖
+ * @param preview - 经本地核对的远端预览
+ * @param requestedTargetAssetId - 请求方传入的目标本地服务 ID（可选）
+ * @returns 通过全部校验的可更新本地 MCP ID
+ * @throws {Error} 当记录缺失、目标 ID 不匹配、本地服务已删除或来源不符时抛出明确错误
+ */
+function resolveVerifiedMcpUpdateTargetId(
+  deps: ImportCommunityShareDeps,
+  preview: CommunityShareRemotePreview,
+  requestedTargetAssetId: string | undefined,
+): string {
+  const expectedSourceId = `community-share:${preview.shareId}`;
+  const recordedImportAssetId = preview.existingImport?.assetId;
+  if (!recordedImportAssetId) {
+    throw new Error(
+      "Cannot update MCP server: no valid community import record exists for this share; install or save as new instead",
+    );
+  }
+  if (
+    requestedTargetAssetId !== undefined &&
+    requestedTargetAssetId !== recordedImportAssetId
+  ) {
+    throw new Error(
+      `Refusing to update MCP server '${requestedTargetAssetId}': target ID does not match recorded community import '${recordedImportAssetId}'; install or save as new instead`,
+    );
+  }
+  const existingServer = deps.mcpLibrary
+    .read()
+    .servers.find((server) => server.id === recordedImportAssetId);
+  if (existingServer === undefined) {
+    throw new Error(
+      `Cannot update MCP server '${recordedImportAssetId}': previously imported server no longer exists locally; install or save as new instead`,
+    );
+  }
+  if (
+    existingServer.source.type !== "market" ||
+    existingServer.source.id !== expectedSourceId
+  ) {
+    throw new Error(
+      `Refusing to update MCP server '${recordedImportAssetId}': local server source does not match community share '${expectedSourceId}'; install or save as new instead`,
+    );
+  }
+  return existingServer.id;
+}
+
+/**
  * 将经过安全预检的远端社区分享导入或更新到本地 Prompt / Rules / MCP 资产库。
  * 绝不静默覆盖重复条目：已导入同 `(kind, shareId)` 且未指定 `mode` 时明确抛错。
  *
@@ -227,10 +370,11 @@ export async function executeImportCommunityShare(
   deps: ImportCommunityShareDeps,
   request: ImportCommunityShareRequest,
 ): Promise<ImportCommunityShareResult> {
-  const preview = await deps.client.fetchSharePreview(
+  const rawPreview = await deps.client.fetchSharePreview(
     request.kind,
     request.shareId,
   );
+  const preview = reconcilePreviewExistingImport(rawPreview, deps);
   if (preview.blocked) {
     throw new Error("Remote share failed local security checks");
   }
@@ -336,10 +480,11 @@ export async function executeImportCommunityShare(
     }
     let targetUpdateId: string | undefined;
     if (mode === "update") {
-      targetUpdateId = request.targetAssetId ?? preview.existingImport?.assetId;
-      if (!targetUpdateId) {
-        throw new Error("targetAssetId is required when updating an MCP server");
-      }
+      targetUpdateId = resolveVerifiedMcpUpdateTargetId(
+        deps,
+        preview,
+        request.targetAssetId,
+      );
     }
     const distinctIdentity = resolveDistinctMcpImportIdentity(
       deps.mcpLibrary,

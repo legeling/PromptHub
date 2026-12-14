@@ -778,6 +778,11 @@ describe("prompt store production empty L0 and core service", () => {
       return createJsonResponse({ error: "not found" }, 404);
     });
 
+    const installedRecords: Array<{
+      shareId: string;
+      assetId: string;
+      importedVersion: number;
+    }> = [];
     const service = createPromptStoreService({
       promptDb: fixture.promptDb,
       cacheDir: fixture.cacheDir,
@@ -787,6 +792,9 @@ describe("prompt store production empty L0 and core service", () => {
       defaultEdgeBaseUrl: edgeBaseUrl,
       fetchFn: fetchMock,
       resolveCommunityDeviceHash: () => "a".repeat(64),
+      onCommunityPromptInstalled: (record) => {
+        installedRecords.push(record);
+      },
     });
 
     const allListed = await service.list({ forceRefresh: true });
@@ -817,10 +825,18 @@ describe("prompt store production empty L0 and core service", () => {
     expect(installed.alreadyInstalled).toBe(false);
     expect(installed.copiedImages).toHaveLength(1);
     expect(service.listInstalledIds()).toContain(`community-${shareId}`);
+    expect(installedRecords).toEqual([
+      {
+        shareId,
+        assetId: installed.prompt.id,
+        importedVersion: 2,
+      },
+    ]);
 
     const duplicate = await service.install({ id: `community-${shareId}` });
     expect(duplicate.alreadyInstalled).toBe(true);
     expect(duplicate.prompt.id).toBe(installed.prompt.id);
+    expect(installedRecords).toHaveLength(1);
 
     await expect(
       service.install({ id: `community-${blockedShareId}` }),

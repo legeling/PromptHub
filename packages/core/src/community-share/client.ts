@@ -524,15 +524,20 @@ export function createCommunityShareClient(
         throw new Error(await readRemoteErrorMessage(response));
       }
       const data = (await response.json()) as {
-        reported?: boolean;
-        reports?: number;
+        reported?: unknown;
+        reports?: unknown;
       };
+      if (data.reported !== true) {
+        throw new Error(
+          "Community share service did not confirm abuse report submission",
+        );
+      }
       let reports = 1;
-      if (typeof data.reports === "number") {
+      if (typeof data.reports === "number" && Number.isFinite(data.reports)) {
         reports = data.reports;
       }
       return {
-        reported: data.reported !== false,
+        reported: true,
         reports,
       };
     },
