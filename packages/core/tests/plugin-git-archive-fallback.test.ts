@@ -18,10 +18,16 @@ import {
 import { initDatabase } from "../src/database";
 import { CorePluginLibraryService } from "../src/plugin-library/service";
 import {
+  parseGitHubRepositoryRef,
+  parseRawManifestRepositoryRef,
+  resolveMarketPluginGitTarget,
+} from "../src/plugin-library/marketplace";
+import {
   CorePluginError,
   getManagedPluginsDir,
 } from "../src/plugin-library/shared";
 import {
+  copyPluginPackageToManagedPath,
   materializeGitPackage,
   materializeGitSourcePackage,
   normalizePluginSourceImportRequest,
@@ -682,13 +688,14 @@ describe("End-to-end marketplace preview + archive fallback install consistency 
     rootDir: string,
     packagePath: string,
     manifestData: Record<string, unknown>,
+    commandContent = "Run command",
   ): Uint8Array {
     const prefix = packagePath === "." ? "" : `${packagePath}/`;
     return buildRepoZip(rootDir, {
       [`${prefix}.claude-plugin/plugin.json`]: Buffer.from(
         JSON.stringify(manifestData),
       ),
-      [`${prefix}commands/run.md`]: Buffer.from("Run command"),
+      [`${prefix}commands/run.md`]: Buffer.from(commandContent),
     });
   }
 
@@ -967,6 +974,342 @@ describe("End-to-end marketplace preview + archive fallback install consistency 
 
       await expect(
         service.installMarketPlugin("drift-market:drifter"),
+      ).rejects.toMatchObject({ code: "MANIFEST_MISMATCH" });
+
+      closeDatabase();
+      initDatabase();
+      expect(service.read().plugins).toEqual([]);
+      const matDir = path.join(getCacheDir(), "plugin-materializations");
+      if (fs.existsSync(matDir)) {
+        expect(fs.readdirSync(matDir)).toEqual([]);
+      }
+    });
+  });
+
+  it("parses slash-containing branches and refs/heads/ refs using marketplaceFile suffix across GitHub and GitLab", () => {
+    expect(
+      parseRawManifestRepositoryRef(
+        "https://raw.githubusercontent.com/org/catalog/release/next/.claude-plugin/marketplace.json",
+        ".claude-plugin/marketplace.json",
+      ),
+    ).toEqual({
+      provider: "github",
+      host: "github.com",
+      owner: "org",
+      repo: "catalog",
+      branch: "release/next",
+    });
+    expect(
+      parseRawManifestRepositoryRef(
+        "https://gitlab.com/org/sub/catalog/-/raw/release/next/.claude-plugin/marketplace.json",
+        ".claude-plugin/marketplace.json",
+      ),
+    ).toEqual({
+      provider: "gitlab",
+      host: "gitlab.com",
+      owner: "org/sub",
+      repo: "catalog",
+      branch: "release/next",
+    });
+    expect(
+      parseRawManifestRepositoryRef(
+        "https://raw.githubusercontent.com/org/catalog/refs/heads/stable/.claude-plugin/marketplace.json",
+        ".claude-plugin/marketplace.json",
+      )?.branch,
+    ).toBe("stable");
+    expect(
+      parseRawManifestRepositoryRef(
+        "https://raw.githubusercontent.com/org/catalog/refs/heads/release/next/.claude-plugin/marketplace.json",
+        ".claude-plugin/marketplace.json",
+      )?.branch,
+    ).toBe("release/next");
+    expect(
+      parseRawManifestRepositoryRef(
+        "https://gitlab.com/org/catalog/-/raw/refs/tags/v1.0.0/catalog/v2/index.json",
+        "catalog/v2/index.json",
+      )?.branch,
+    ).toBe("v1.0.0");
+    expect(
+      parseGitHubRepositoryRef(
+        "https://github.com/org/catalog",
+        "https://raw.githubusercontent.com/org/catalog/refs/heads/release/next/.claude-plugin/marketplace.json",
+        ".claude-plugin/marketplace.json",
+      ),
+    ).toEqual({
+      owner: "org",
+      repo: "catalog",
+      branch: "release/next",
+    });
+    expect(
+      resolveMarketPluginGitTarget({
+        ...makeMarketEntry("https://github.com/org/catalog", "plugins/sample", {
+          branch: "refs/heads/stable",
+        }),
+      }).branch,
+    ).toBe("stable");
+  });
+
+  it.each([
+    {
+      label: "GitHub same-repo slash branch",
+      source: {
+        id: "gh-slash",
+        displayName: "GitHub Slash",
+        trustLevel: "custom" as const,
+        repository: "https://github.com/org/catalog",
+        marketplaceFile: ".claude-plugin/marketplace.json",
+        rawJsonUrl:
+          "https://raw.githubusercontent.com/org/catalog/release/next/.claude-plugin/marketplace.json",
+      },
+      previewManifestUrl:
+        "https://raw.githubusercontent.com/org/catalog/release/next/plugins/sample/.claude-plugin/plugin.json",
+      expectedArchiveUrl:
+        "https://codeload.github.com/org/catalog/zip/release%2Fnext",
+      wrongArchiveUrl: "https://codeload.github.com/org/catalog/zip/release",
+      expectedCommand: "package-from-release-next",
+    },
+    {
+      label: "GitLab same-repo slash branch",
+      source: {
+        id: "gl-slash",
+        displayName: "GitLab Slash",
+        trustLevel: "custom" as const,
+        repository: "https://gitlab.com/org/sub/catalog",
+        marketplaceFile: ".claude-plugin/marketplace.json",
+        rawJsonUrl:
+          "https://gitlab.com/org/sub/catalog/-/raw/release/next/.claude-plugin/marketplace.json",
+      },
+      previewManifestUrl:
+        "https://gitlab.com/org/sub/catalog/-/raw/release/next/plugins/sample/.claude-plugin/plugin.json",
+      expectedArchiveUrl:
+        "https://gitlab.com/org/sub/catalog/-/archive/release%2Fnext/catalog-release%2Fnext.zip",
+      wrongArchiveUrl:
+        "https://gitlab.com/org/sub/catalog/-/archive/release/catalog-release.zip",
+      expectedCommand: "package-from-release-next",
+    },
+    {
+      label: "GitHub same-repo refs/heads/stable",
+      source: {
+        id: "gh-refs-heads",
+        displayName: "GitHub Refs Heads",
+        trustLevel: "custom" as const,
+        repository: "https://github.com/org/catalog",
+        marketplaceFile: ".claude-plugin/marketplace.json",
+        rawJsonUrl:
+          "https://raw.githubusercontent.com/org/catalog/refs/heads/stable/.claude-plugin/marketplace.json",
+      },
+      previewManifestUrl:
+        "https://raw.githubusercontent.com/org/catalog/refs/heads/stable/plugins/sample/.claude-plugin/plugin.json",
+      expectedArchiveUrl: "https://codeload.github.com/org/catalog/zip/stable",
+      wrongArchiveUrl: "https://codeload.github.com/org/catalog/zip/refs",
+      expectedCommand: "package-from-stable",
+    },
+  ])(
+    "aligns preview, install, and update check for $label with identical version but distinct files",
+    async ({
+      source,
+      previewManifestUrl,
+      expectedArchiveUrl,
+      wrongArchiveUrl,
+      expectedCommand,
+    }) => {
+      await withEmptyPathAndDb(async () => {
+        let remoteCommand = expectedCommand;
+        const fetchFn = mockFetchJson({
+          [source.rawJsonUrl]: {
+            plugins: [{ name: "sample", source: "./plugins/sample" }],
+          },
+          [previewManifestUrl]: {
+            name: "sample",
+            version: "1.0.0",
+            commands: ["./commands/run.md"],
+          },
+        });
+        const requestedArchiveUrls: string[] = [];
+        const fetchArchiveFn = vi.fn(async (url: string) => {
+          requestedArchiveUrls.push(url);
+          if (url === expectedArchiveUrl) {
+            return makeZipWithManifest(
+              "catalog-target",
+              "plugins/sample",
+              {
+                name: "sample",
+                version: "1.0.0",
+                commands: ["./commands/run.md"],
+              },
+              remoteCommand,
+            );
+          }
+          if (url === wrongArchiveUrl) {
+            return makeZipWithManifest(
+              "catalog-wrong",
+              "plugins/sample",
+              {
+                name: "sample",
+                version: "1.0.0",
+                commands: ["./commands/run.md"],
+              },
+              "package-from-truncated-branch",
+            );
+          }
+          throw new Error(`Unexpected archive URL: ${url}`);
+        });
+
+        const service = new CorePluginLibraryService({
+          marketSources: [source],
+          materializePackages: true,
+          fetchFn,
+          fetchArchiveFn,
+        });
+        const entryId = `${source.id}:sample`;
+        await service.installMarketPlugin(entryId);
+
+        closeDatabase();
+        initDatabase();
+        const installed = service.read().plugins.find((p) => p.id === entryId);
+        expect(installed?.version).toBe("1.0.0");
+        expect(
+          fs.readFileSync(
+            path.join(installed!.localPackagePath!, "commands/run.md"),
+            "utf8",
+          ),
+        ).toBe(expectedCommand);
+
+        const upToDate = await service.getPluginSourceUpdateStatus(entryId);
+        expect(upToDate.status).toBe("up-to-date");
+        expect(upToDate.remoteChanged).toBe(false);
+
+        remoteCommand = `${expectedCommand}-updated`;
+        const changed = await service.getPluginSourceUpdateStatus(entryId);
+        expect(changed.status).toBe("update-available");
+        expect(changed.remoteChanged).toBe(true);
+
+        expect(requestedArchiveUrls).not.toContain(wrongArchiveUrl);
+        expect(requestedArchiveUrls.every((u) => u === expectedArchiveUrl)).toBe(
+          true,
+        );
+      });
+    },
+  );
+
+  it.each([
+    ["missing-name", "enoent"],
+    ["blank-name", "enoent"],
+    ["missing-name", "git-exit-128"],
+    ["blank-name", "git-exit-128"],
+  ] as const)(
+    "rejects downloaded manifest with %s via %s path and cleans staging with zero DB persistence",
+    async (nameVariant, gitFailureMode) => {
+      const binDir = path.join(root, `bin-${nameVariant}-${gitFailureMode}`);
+      fs.mkdirSync(binDir, { recursive: true });
+      if (gitFailureMode === "git-exit-128") {
+        if (process.platform === "win32") {
+          fs.writeFileSync(
+            path.join(binDir, "git.cmd"),
+            "@echo off\r\necho fatal: simulated transport error 1>&2\r\nexit /b 128\r\n",
+          );
+        } else {
+          fs.writeFileSync(
+            path.join(binDir, "git"),
+            "#!/bin/sh\necho 'fatal: simulated transport error' >&2\nexit 128\n",
+            { mode: 0o755 },
+          );
+        }
+      }
+      vi.stubEnv("PATH", binDir);
+      initDatabase();
+      try {
+        const catalog: PluginMarketSource = {
+          id: "name-check-market",
+          displayName: "Name Check Market",
+          trustLevel: "custom",
+          repository: "https://github.com/org/name-check",
+          marketplaceFile: ".claude-plugin/marketplace.json",
+          rawJsonUrl:
+            "https://raw.githubusercontent.com/org/name-check/main/.claude-plugin/marketplace.json",
+        };
+        const fetchFn = mockFetchJson({
+          [catalog.rawJsonUrl]: {
+            plugins: [{ name: "sample", source: "./plugins/sample" }],
+          },
+          "https://raw.githubusercontent.com/org/name-check/main/plugins/sample/.claude-plugin/plugin.json":
+            { name: "sample", version: "1.0.0", commands: ["./commands/run.md"] },
+        });
+        const badManifest: Record<string, unknown> =
+          nameVariant === "missing-name"
+            ? { version: "1.0.0", commands: ["./commands/run.md"] }
+            : { name: "   ", version: "1.0.0", commands: ["./commands/run.md"] };
+        const fetchArchiveFn = vi.fn(async () =>
+          makeZipWithManifest("name-check-main", "plugins/sample", badManifest),
+        );
+
+        const service = new CorePluginLibraryService({
+          marketSources: [catalog],
+          materializePackages: true,
+          fetchFn,
+          fetchArchiveFn,
+        });
+
+        await expect(
+          service.installMarketPlugin("name-check-market:sample"),
+        ).rejects.toMatchObject({ code: "MANIFEST_MISMATCH" });
+
+        closeDatabase();
+        initDatabase();
+        expect(service.read().plugins).toEqual([]);
+        const matDir = path.join(getCacheDir(), "plugin-materializations");
+        if (fs.existsSync(matDir)) {
+          expect(fs.readdirSync(matDir)).toEqual([]);
+        }
+      } finally {
+        closeDatabase();
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it("rejects missing or blank disk manifest name in service-level guard even with custom materializer", async () => {
+    await withEmptyPathAndDb(async () => {
+      const catalog: PluginMarketSource = {
+        id: "service-guard-market",
+        displayName: "Service Guard Market",
+        trustLevel: "custom",
+        repository: "https://github.com/org/guard",
+        marketplaceFile: ".claude-plugin/marketplace.json",
+        rawJsonUrl:
+          "https://raw.githubusercontent.com/org/guard/main/.claude-plugin/marketplace.json",
+      };
+      const fetchFn = mockFetchJson({
+        [catalog.rawJsonUrl]: {
+          plugins: [{ name: "sample", source: "./plugins/sample" }],
+        },
+        "https://raw.githubusercontent.com/org/guard/main/plugins/sample/.claude-plugin/plugin.json":
+          { name: "sample", version: "1.0.0", commands: ["./commands/run.md"] },
+      });
+      const fakePkgDir = path.join(root, "fake-blank-name-pkg");
+      fs.mkdirSync(path.join(fakePkgDir, ".claude-plugin"), {
+        recursive: true,
+      });
+      fs.mkdirSync(path.join(fakePkgDir, "commands"), { recursive: true });
+      fs.writeFileSync(
+        path.join(fakePkgDir, ".claude-plugin/plugin.json"),
+        JSON.stringify({ name: "  ", version: "1.0.0", commands: ["./commands/run.md"] }),
+      );
+      fs.writeFileSync(
+        path.join(fakePkgDir, "commands/run.md"),
+        "Run command",
+      );
+
+      const service = new CorePluginLibraryService({
+        marketSources: [catalog],
+        materializePackages: true,
+        fetchFn,
+        materializePackageFn: async (_entry, id) =>
+          copyPluginPackageToManagedPath(fakePkgDir, id),
+      });
+
+      await expect(
+        service.installMarketPlugin("service-guard-market:sample"),
       ).rejects.toMatchObject({ code: "MANIFEST_MISMATCH" });
 
       closeDatabase();

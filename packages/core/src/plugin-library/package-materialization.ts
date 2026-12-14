@@ -836,18 +836,20 @@ function finalizeMarketGitPackage(
   ensureInsideDirectory(localPackagePath, marker);
   const diskManifest = readLocalPluginManifest(marker).manifest;
   validateLocalPluginPackage(localPackagePath, diskManifest);
+  const expectedName = safeString(entry.name);
   const diskName = safeString(diskManifest.name);
-  if (diskName && entry.name && diskName !== entry.name) {
+  if (expectedName && diskName !== expectedName) {
     throw new CorePluginError(
       "MANIFEST_MISMATCH",
-      `Downloaded Plugin manifest name (${diskName}) does not match preview (${entry.name})`,
+      `Downloaded Plugin manifest name (${diskName ?? "missing"}) does not match preview (${expectedName})`,
     );
   }
+  const expectedVersion = safeString(entry.version);
   const diskVersion = safeString(diskManifest.version);
-  if (entry.version !== undefined && diskVersion !== entry.version) {
+  if (entry.version !== undefined && diskVersion !== expectedVersion) {
     throw new CorePluginError(
       "MANIFEST_MISMATCH",
-      `Downloaded Plugin manifest version (${diskVersion ?? "unversioned"}) does not match preview (${entry.version})`,
+      `Downloaded Plugin manifest version (${diskVersion ?? "unversioned"}) does not match preview (${expectedVersion ?? "unversioned"})`,
     );
   }
   getLocalPluginNativeTargetIds(localPackagePath);

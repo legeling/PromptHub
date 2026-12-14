@@ -170,12 +170,89 @@ export interface ResolvedMarketPluginGitTarget {
   revision?: string;
 }
 
+const KNOWN_MARKETPLACE_FILES = [
+  PLUGIN_MARKETPLACE_FILE,
+  ".claude-plugin/marketplace.json",
+  "marketplace.json",
+];
+
 function safeDecodePathSegment(value: string): string {
   try {
     return decodeURIComponent(value);
   } catch {
     return value;
   }
+}
+
+function normalizeGitRef(value: string | undefined): string | undefined {
+  const trimmed = value?.trim().replace(/^\/+|\/+$/g, "");
+  if (!trimmed) {
+    return undefined;
+  }
+  let normalized = trimmed;
+  if (normalized.startsWith("refs/heads/")) {
+    normalized = normalized.slice("refs/heads/".length);
+  } else if (normalized.startsWith("refs/tags/")) {
+    normalized = normalized.slice("refs/tags/".length);
+  }
+  normalized = normalized.replace(/^\/+|\/+$/g, "");
+  if (
+    !normalized ||
+    normalized === "refs/heads" ||
+    normalized === "refs/tags" ||
+    normalized.includes("..") ||
+    /[\u0000-\u001f\u007f\\]/u.test(normalized)
+  ) {
+    return undefined;
+  }
+  return normalized;
+}
+
+function candidateMarketplaceSuffixes(marketplaceFile?: string): string[][] {
+  const candidates: string[] = [];
+  if (marketplaceFile) {
+    try {
+      candidates.push(normalizeRelativePosixPath(marketplaceFile));
+    } catch {
+      const fallback = marketplaceFile.trim().replace(/^\/+|\/+$/g, "");
+      if (fallback) candidates.push(fallback);
+    }
+  }
+  for (const file of KNOWN_MARKETPLACE_FILES) {
+    if (!candidates.includes(file)) {
+      candidates.push(file);
+    }
+  }
+  return candidates
+    .map((file) => file.split("/").filter(Boolean))
+    .filter((segments) => segments.length > 0);
+}
+
+function extractRefFromRawTailSegments(
+  tailSegments: string[],
+  marketplaceFile?: string,
+): string | null {
+  if (tailSegments.length === 0) {
+    return null;
+  }
+  const decoded = tailSegments.map(safeDecodePathSegment);
+  for (const suffix of candidateMarketplaceSuffixes(marketplaceFile)) {
+    if (decoded.length <= suffix.length) {
+      continue;
+    }
+    const offset = decoded.length - suffix.length;
+    if (suffix.every((segment, index) => decoded[offset + index] === segment)) {
+      return normalizeGitRef(decoded.slice(0, offset).join("/")) ?? null;
+    }
+  }
+  if (
+    decoded.length >= 3 &&
+    decoded[0] === "refs" &&
+    (decoded[1] === "heads" || decoded[1] === "tags")
+  ) {
+    return normalizeGitRef(decoded[2]) ?? null;
+  }
+  return normalizeGitRef(decoded[0]) ?? null;
 }
 
 function isSameRepositoryIdentity(
@@ -191,15 +268,18 @@ function isSameRepositoryIdentity(
 
 /**
  * 解析商店索引 `rawJsonUrl` 中包含的仓库坐标与分支引用，
- * 同时支持 GitHub（`raw.githubusercontent.com/<owner>/<repo>/<ref>/...`）
- * 与 GitLab（`<host>/<owner...>/<repo>/-/raw/<ref>/...`，含多级子群组）。
+ * 同时支持 GitHub（`raw.githubusercontent.com/<owner>/<repo>/<ref>/<file>`）
+ * 与 GitLab（`<host>/<owner...>/<repo>/-/raw/<ref>/<file>`，含多级子群组）。
+ * 优先按已知 `marketplaceFile` 完整后缀剥离文件路径以完整保留含斜杠分支，并统一归一化 `refs/heads/` 与 `refs/tags/`。
  *
  * @param {string | undefined} rawJsonUrl 商店索引原始文件 URL
+ * @param {string} [marketplaceFile] 可选商店清单相对路径，用于精确剥离路径后缀
  * @returns {ParsedRawManifestRepositoryRef | null} 解析出的仓库与分支信息；不匹配时返回 `null`
  * @throws {never} 本函数不主动抛出异常
  */
 export function parseRawManifestRepositoryRef(
   rawJsonUrl: string | undefined,
+  marketplaceFile?: string,
 ): ParsedRawManifestRepositoryRef | null {
   if (!rawJsonUrl) {
     return null;
@@ -219,12 +299,19 @@ export function parseRawManifestRepositoryRef(
     if (parts.length < 3) {
       return null;
     }
+    const branch = extractRefFromRawTailSegments(
+      parts.slice(2),
+      marketplaceFile,
+    );
+    if (!branch) {
+      return null;
+    }
     return {
       provider: "github",
       host: "github.com",
       owner: safeDecodePathSegment(parts[0]),
       repo: safeDecodePathSegment(parts[1]),
-      branch: safeDecodePathSegment(parts[2]),
+      branch,
     };
   }
   const rawMarker = "/-/raw/";
@@ -244,12 +331,16 @@ export function parseRawManifestRepositoryRef(
   if (!parsedRepo) {
     return null;
   }
+  const branch = extractRefFromRawTailSegments(refParts, marketplaceFile);
+  if (!branch) {
+    return null;
+  }
   return {
     provider: "gitlab",
     host: parsedRepo.host,
     owner: parsedRepo.owner,
     repo: parsedRepo.repo,
-    branch: safeDecodePathSegment(refParts[0]),
+    branch,
   };
 }
 
@@ -259,16 +350,21 @@ export function parseRawManifestRepositoryRef(
  * 严格禁止跨仓库继承商店自身 `rawJsonUrl` 的分支。
  *
  * @param {PluginMarketEntry} entry 商店 Plugin 条目
+ * @param {string} [marketplaceFile] 可选商店清单相对路径（缺省时取 `entry.source.marketplaceFile`）
  * @returns {ResolvedMarketPluginGitTarget} 解析后的目标提供方、仓库坐标与有效引用
  * @throws {never} 本函数不主动抛出异常
  */
 export function resolveMarketPluginGitTarget(
   entry: PluginMarketEntry,
+  marketplaceFile?: string,
 ): ResolvedMarketPluginGitTarget {
   const repository = entry.source.repository?.trim();
   const revision = safeString(entry.source.revision);
-  const explicitBranch = safeString(entry.source.branch);
-  const rawRef = parseRawManifestRepositoryRef(entry.source.rawJsonUrl);
+  const explicitBranch = normalizeGitRef(safeString(entry.source.branch));
+  const rawRef = parseRawManifestRepositoryRef(
+    entry.source.rawJsonUrl,
+    marketplaceFile ?? entry.source.marketplaceFile,
+  );
   const parsedRepo = repository ? parseGitRepo(repository) : null;
 
   if (!parsedRepo) {
@@ -340,8 +436,17 @@ export function buildMarketRawJsonUrl(
 export function parseGitHubRepositoryRef(
   repository: string | undefined,
   rawJsonUrl?: string,
+  marketplaceFile?: string,
 ): GitHubRepositoryRef | null {
-  const rawRepositoryRef = parseGitHubRawUrlRepositoryRef(rawJsonUrl);
+  const parsedRaw = parseRawManifestRepositoryRef(rawJsonUrl, marketplaceFile);
+  const rawRepositoryRef =
+    parsedRaw?.provider === "github"
+      ? {
+          owner: parsedRaw.owner,
+          repo: parsedRaw.repo,
+          branch: parsedRaw.branch,
+        }
+      : null;
   if (!repository) {
     return rawRepositoryRef;
   }
@@ -383,27 +488,6 @@ export function parseGitHubRepositoryRef(
         ? rawRepositoryRef.branch
         : "main";
     return { owner, repo, branch };
-  } catch {
-    return null;
-  }
-}
-
-function parseGitHubRawUrlRepositoryRef(
-  rawJsonUrl: string | undefined,
-): GitHubRepositoryRef | null {
-  if (!rawJsonUrl) {
-    return null;
-  }
-  try {
-    const parsed = new URL(rawJsonUrl);
-    if (parsed.hostname.toLowerCase() !== "raw.githubusercontent.com") {
-      return null;
-    }
-    const parts = parsed.pathname.split("/").filter(Boolean);
-    if (parts.length < 3) {
-      return null;
-    }
-    return { owner: parts[0], repo: parts[1], branch: parts[2] };
   } catch {
     return null;
   }

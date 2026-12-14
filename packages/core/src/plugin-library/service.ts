@@ -507,11 +507,12 @@ function assertMaterializedMarketManifestMatchesPreview(
   try {
     ensureInsideDirectory(localPackagePath, marker);
     const { manifest } = readLocalPluginManifest(marker);
+    const expectedName = safeString(preview.entry.name);
     const diskName = safeString(manifest.name);
-    if (diskName && preview.entry.name && diskName !== preview.entry.name) {
+    if (expectedName && diskName !== expectedName) {
       throw new CorePluginError(
         "MANIFEST_MISMATCH",
-        `Downloaded Plugin manifest name (${diskName}) does not match preview (${preview.entry.name})`,
+        `Downloaded Plugin manifest name (${diskName ?? "missing"}) does not match preview (${expectedName})`,
       );
     }
     const diskVersion = safeString(manifest.version);

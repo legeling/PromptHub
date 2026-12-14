@@ -84,7 +84,7 @@ function findMarketSource(
       !entry.source.revision)
   )
     return source;
-  const target = resolveMarketPluginGitTarget(entry);
+  const target = resolveMarketPluginGitTarget(entry, source.marketplaceFile);
   const rawJsonUrl = buildMarketRawJsonUrl(target, source.marketplaceFile);
   if (!rawJsonUrl)
     throw new CorePluginError(
@@ -416,6 +416,7 @@ export class PluginMarketplaceClient {
     const repositoryRef = parseGitHubRepositoryRef(
       source.repository,
       source.rawJsonUrl,
+      source.marketplaceFile,
     );
     if (!repositoryRef) {
       return undefined;
