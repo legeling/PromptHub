@@ -60,13 +60,13 @@ function isNotFoundFsError(error: unknown): boolean {
 function assertRuleNodeNotSymlink(
   candidatePath: string,
   expectedKind: "file" | "directory",
-): boolean {
+): fs.Stats | null {
   let stat: fs.Stats;
   try {
     stat = fs.lstatSync(candidatePath);
   } catch (error) {
     if (isNotFoundFsError(error)) {
-      return false;
+      return null;
     }
     throw error;
   }
@@ -84,18 +84,18 @@ function assertRuleNodeNotSymlink(
       `Rule parent path must be a regular directory: ${candidatePath}`,
     );
   }
-  return true;
+  return stat;
 }
 
 /**
  * 校验非 Cursor `prompthub.mdc` 规则目标文件及其全部已存在祖先目录均无符号链接，
- * 防止通过任意高层或直接父目录软链越界读写。
+ * 并通过单次 `lstatSync` 返回目标常规文件的 `fs.Stats`（缺失时返回 `null`），避免上层重复 `lstatSync`。
  *
  * @param meta - 规则元数据
- * @returns 目标常规文件存在时返回 `true`，不存在（`ENOENT`）时返回 `false`
+ * @returns 目标常规文件存在时返回其 `fs.Stats`，不存在（`ENOENT`）时返回 `null`
  * @throws {Error} 当目标文件或其任意祖先目录为符号链接或非常规类型时抛出异常
  */
-export function assertPlainRuleTargetNotSymlink(meta: StoredRuleMeta): boolean {
+export function statPlainRuleTargetSafe(meta: StoredRuleMeta): fs.Stats | null {
   const resolved = path.resolve(meta.targetPath);
   const parentDir = path.dirname(resolved);
   if (hasUnsafeEnvironmentRootSymlink(parentDir)) {
@@ -108,6 +108,18 @@ export function assertPlainRuleTargetNotSymlink(meta: StoredRuleMeta): boolean {
   }
   assertRuleNodeNotSymlink(parentDir, "directory");
   return assertRuleNodeNotSymlink(resolved, "file");
+}
+
+/**
+ * 校验非 Cursor `prompthub.mdc` 规则目标文件及其全部已存在祖先目录均无符号链接，
+ * 防止通过任意高层或直接父目录软链越界读写。
+ *
+ * @param meta - 规则元数据
+ * @returns 目标常规文件存在时返回 `true`，不存在（`ENOENT`）时返回 `false`
+ * @throws {Error} 当目标文件或其任意祖先目录为符号链接或非常规类型时抛出异常
+ */
+export function assertPlainRuleTargetNotSymlink(meta: StoredRuleMeta): boolean {
+  return statPlainRuleTargetSafe(meta) !== null;
 }
 
 /**

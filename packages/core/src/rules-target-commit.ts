@@ -43,7 +43,7 @@ import {
   type QuarantineReplacedTargetContext,
   type RulePriorQuarantineRecord,
 } from "./rules-prior-quarantine";
-import { assertPlainRuleTargetNotSymlink } from "./rules-target-safety";
+import { statPlainRuleTargetSafe } from "./rules-target-safety";
 import {
   RuleOutOfSyncError,
   hashContent,
@@ -122,12 +122,12 @@ export interface CommitTargetRuleOptions extends SaveBaselinePolicyContext {
 /**
  * 外部目标落盘后的两阶段提交句柄：
  * - `publish` 成功后调用 `finalizeAfterPublish()`：先复核隔离原件是否收到旧 fd 迟到写入（若已变化则无损归位或永久转存），未变化时在内部隔离区按宽限期保留；
- * - `publish` 失败时调用 `rollbackOnPublishFailure()`：仅在目标仍与刚写入字节一致（未被第三方修改）时无损回退原件或移除新建文件。
+ * - `publish` 失败时调用 `rollbackOnPublishFailure(causeError?)`：仅在目标仍与刚写入字节一致（未被第三方修改）时无损回退原件或安全移入隔离区；若隔离目录发生非约定异常无法安全回滚，则原地保留可恢复目标文件并明确抛出回滚未完成错误。
  */
 export interface CommittedRuleTargetHandle {
   status: RuleSyncStatus;
   finalizeAfterPublish: () => Promise<{ lateExternalWriteDetected: boolean }>;
-  rollbackOnPublishFailure: () => Promise<void>;
+  rollbackOnPublishFailure: (causeError?: unknown) => Promise<void>;
 }
 
 const ruleTargetLocks = new Map<string, Promise<void>>();
@@ -245,9 +245,17 @@ function resolveCarrier(meta: StoredRuleMeta): {
 function assertCarrierTargetPathSafe(
   meta: StoredRuleMeta,
   carrier: RuleTargetCarrier,
-): boolean {
+): fs.Stats | null {
   if (carrier === "alma-profile") {
-    return assertAlmaProfilePathNotSymlink(meta.targetPath);
+    const exists = assertAlmaProfilePathNotSymlink(meta.targetPath);
+    if (!exists) {
+      return null;
+    }
+    const stat = fs.lstatSync(meta.targetPath);
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+      throw new Error("Alma rule target path must be a regular file");
+    }
+    return stat;
   }
   if (carrier === "cursor-mdc") {
     assertCursorMdcPathNotSymlink(meta.targetPath);
@@ -256,18 +264,26 @@ function assertCarrierTargetPathSafe(
       if (stat.isSymbolicLink() || !stat.isFile()) {
         throw new Error("Cursor rule target path must be a regular file");
       }
-      return true;
+      return stat;
     } catch (error) {
       if (isNotFoundError(error)) {
-        return false;
+        return null;
       }
       throw error;
     }
   }
   if (carrier === "json-field") {
-    return assertJsonFieldTargetSafe(meta.targetPath);
+    const exists = assertJsonFieldTargetSafe(meta.targetPath);
+    if (!exists) {
+      return null;
+    }
+    const stat = fs.lstatSync(meta.targetPath);
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+      throw new Error("JSON rule target path must be a regular file");
+    }
+    return stat;
   }
-  return assertPlainRuleTargetNotSymlink(meta);
+  return statPlainRuleTargetSafe(meta);
 }
 
 /**
@@ -292,26 +308,21 @@ export function captureRuleTargetSnapshot(
   }
 
   const { carrier, jsonField } = resolveCarrier(meta);
-  let exists: boolean;
+  let stat: fs.Stats | null;
   try {
-    exists = assertCarrierTargetPathSafe(meta, carrier);
+    stat = assertCarrierTargetPathSafe(meta, carrier);
   } catch {
     return { kind: "invalid" };
   }
-  if (!exists) {
+  if (!stat) {
     return {
       kind: "missing",
       targetFingerprint: MISSING_RULE_TARGET_FINGERPRINT,
     };
   }
 
-  let stat: fs.Stats;
   let bytes: Buffer;
   try {
-    stat = fs.lstatSync(meta.targetPath);
-    if (stat.isSymbolicLink() || !stat.isFile()) {
-      return { kind: "invalid" };
-    }
     bytes = fs.readFileSync(meta.targetPath);
   } catch (error) {
     if (isNotFoundError(error)) {
@@ -699,12 +710,11 @@ function createCommittedHandle(params: {
           writtenSha256: params.writtenSha256,
           displacedPath: params.displacedPath,
           displacedMode: params.displacedMode,
-          preserveDisplacedOnFailure: true,
           quarantineReplaced: params.quarantineReplaced,
         });
-        if (outcome === "restored") {
+        if (outcome.status === "restored") {
           removePriorQuarantineMetaSync(params.displacedPath);
-        } else {
+        } else if (outcome.status !== "quarantine-error") {
           preserveLateWriteToRecoveredDirSync(
             params.rulesDir,
             params.displacedPath,
@@ -724,16 +734,21 @@ function createCommittedHandle(params: {
         params.displacedPath,
         params.baselineRaw,
       );
+      if (finalCheck.invalid) {
+        return { lateExternalWriteDetected: false };
+      }
       if (finalCheck.changed) {
         const outcome = await reclaimWrittenTargetAndRestorePrior({
           resolvedPath: params.resolvedPath,
           writtenSha256: params.writtenSha256,
           displacedPath: params.displacedPath,
           displacedMode: params.displacedMode,
-          preserveDisplacedOnFailure: true,
           quarantineReplaced: params.quarantineReplaced,
         });
-        if (outcome !== "restored") {
+        if (
+          outcome.status !== "restored" &&
+          outcome.status !== "quarantine-error"
+        ) {
           preserveLateWriteToRecoveredDirSync(
             params.rulesDir,
             params.displacedPath,
@@ -746,7 +761,7 @@ function createCommittedHandle(params: {
       await cleanupDisplaced();
       return { lateExternalWriteDetected: false };
     },
-    rollbackOnPublishFailure: async () => {
+    rollbackOnPublishFailure: async (causeError?: unknown) => {
       if (settled) {
         return;
       }
@@ -770,32 +785,57 @@ function createCommittedHandle(params: {
           await cleanupDisplaced();
         }
       };
-      try {
-        const displacedChanged = Boolean(
-          params.displacedPath &&
-            params.baselineRaw &&
-            inspectDisplacedPriorSync(params.displacedPath, params.baselineRaw)
-              .changed,
+      const buildIncompleteRollbackError = (detail: string): Error => {
+        const causeMessage =
+          causeError instanceof Error
+            ? causeError.message
+            : causeError !== undefined
+              ? String(causeError)
+              : "publish failed";
+        return new Error(
+          `${causeMessage} (rollback incomplete: ${detail}; preserved target file at ${params.resolvedPath})`,
+          causeError !== undefined ? { cause: causeError } : undefined,
         );
-        const outcome = await reclaimWrittenTargetAndRestorePrior({
+      };
+
+      let outcome: Awaited<
+        ReturnType<typeof reclaimWrittenTargetAndRestorePrior>
+      >;
+      try {
+        outcome = await reclaimWrittenTargetAndRestorePrior({
           resolvedPath: params.resolvedPath,
           writtenSha256: params.writtenSha256,
           displacedPath: params.displacedPath,
           displacedMode: params.displacedMode,
-          preserveDisplacedOnFailure:
-            displacedChanged || Boolean(params.isQuarantined),
           quarantineReplaced: params.quarantineReplaced,
         });
-        if (outcome === "restored") {
-          if (params.displacedPath) {
-            removePriorQuarantineMetaSync(params.displacedPath);
-          }
-          return;
-        }
+      } catch (rollbackError) {
         await preserveIfUnrestorable();
-      } catch {
-        await preserveIfUnrestorable();
+        const detail =
+          rollbackError instanceof Error
+            ? rollbackError.message
+            : String(rollbackError);
+        throw buildIncompleteRollbackError(detail);
       }
+
+      if (outcome.status === "restored") {
+        if (params.displacedPath) {
+          removePriorQuarantineMetaSync(params.displacedPath);
+        }
+        return;
+      }
+
+      await preserveIfUnrestorable();
+
+      if (outcome.status === "target-changed") {
+        return;
+      }
+
+      const detail =
+        outcome.status === "quarantine-error"
+          ? `${outcome.code}: ${outcome.message}`
+          : outcome.reason ?? "target restore failed";
+      throw buildIncompleteRollbackError(detail);
     },
   };
 }
@@ -936,6 +976,8 @@ export async function commitTargetRuleWithBaseline(
     const tempPath = buildHiddenSiblingPath(resolvedPath, "ph-tmp");
     let displacedPath: string | null = null;
     let displacedIsQuarantined = false;
+    let displacedBaselineRecord: RulePriorQuarantineRecord | null = null;
+    let displacedBaselineRaw: { ino: number; size: number; rawSha256: string } | null = null;
     let handoffDisplacedToCaller = false;
 
     try {
@@ -1079,7 +1121,12 @@ export async function commitTargetRuleWithBaseline(
       const capturedDisplacedPath = captured.displacedPath;
       displacedPath = capturedDisplacedPath;
       displacedIsQuarantined = captured.isQuarantined;
-      const displacedBaselineRecord: RulePriorQuarantineRecord = {
+      displacedBaselineRaw = {
+        ino: baseline.raw.ino,
+        size: baseline.raw.size,
+        rawSha256: baseline.raw.rawSha256,
+      };
+      const currentDisplacedRecord: RulePriorQuarantineRecord = {
         version: 1,
         ruleId: meta.id,
         targetPath: resolvedPath,
@@ -1094,6 +1141,7 @@ export async function commitTargetRuleWithBaseline(
         createdAtMs: Date.now(),
         priorFileName: path.basename(capturedDisplacedPath),
       };
+      displacedBaselineRecord = currentDisplacedRecord;
 
       // 紧邻执行内核排他放置（若微秒内外部放入新文件则返回 EEXIST 绝不覆写）；随后在 publish 前完成原件完整核验。
       const placed = placeExclusiveFileSync(
@@ -1103,7 +1151,7 @@ export async function commitTargetRuleWithBaseline(
         writeMode,
       );
       if (placed.ok) {
-        const quarantineRecord = displacedBaselineRecord;
+        const quarantineRecord = currentDisplacedRecord;
 
         // 放置后、publish 前立即逐字节核对被隔离原件：同时拦截“挪走前改写/替换”与“挪走后已打开旧 fd 写入”。
         const postPlaceCheck = inspectDisplacedPriorSync(displacedPath, {
@@ -1120,15 +1168,33 @@ export async function commitTargetRuleWithBaseline(
               postPlaceCheck.stat !== undefined
                 ? postPlaceCheck.stat.mode & PERMISSION_BITS_MASK
                 : baseline.raw.mode,
-            preserveDisplacedOnFailure: true,
             quarantineReplaced: quarantineReplacedContext,
           });
-          if (rollbackOutcome !== "restored") {
-            preserveLateWriteToRecoveredDirSync(
+          if (rollbackOutcome.status === "quarantine-error") {
+            await retainOrCleanupUnrestorablePrior({
+              displacedPath,
+              isQuarantined: displacedIsQuarantined,
+              rulesDir: options.rulesDir,
+              baseline: displacedBaselineRaw,
+              record: quarantineRecord,
+            });
+            displacedPath = null;
+            throw new Error(
+              `Rule target changed during commit and rollback is incomplete (${rollbackOutcome.code}: ${rollbackOutcome.message}; preserved target file at ${resolvedPath})`,
+            );
+          }
+          if (rollbackOutcome.status !== "restored") {
+            const archived = preserveLateWriteToRecoveredDirSync(
               options.rulesDir,
               displacedPath,
-              quarantineRecord,
+              { ...quarantineRecord, writtenSha256: "" },
             );
+            if (!archived && displacedIsQuarantined) {
+              writePriorQuarantineMetaSync(displacedPath, {
+                ...quarantineRecord,
+                writtenSha256: "",
+              });
+            }
           }
           displacedPath = null;
 
@@ -1197,7 +1263,7 @@ export async function commitTargetRuleWithBaseline(
             size: baseline.raw.size,
             rawSha256: baseline.raw.rawSha256,
           },
-          record: displacedBaselineRecord,
+          record: currentDisplacedRecord,
         });
         displacedPath = null;
 
@@ -1228,7 +1294,6 @@ export async function commitTargetRuleWithBaseline(
         displacedPath,
         resolvedPath,
         baseline.raw.mode,
-        displacedIsQuarantined,
       );
       if (fallbackRestore !== "restored") {
         await retainOrCleanupUnrestorablePrior({
@@ -1240,7 +1305,7 @@ export async function commitTargetRuleWithBaseline(
             size: baseline.raw.size,
             rawSha256: baseline.raw.rawSha256,
           },
-          record: displacedBaselineRecord,
+          record: currentDisplacedRecord,
         });
       }
       displacedPath = null;
@@ -1248,12 +1313,23 @@ export async function commitTargetRuleWithBaseline(
     } finally {
       await fsp.rm(tempPath, { force: true }).catch(() => undefined);
       if (displacedPath && !handoffDisplacedToCaller) {
-        restoreDisplacedFileSync(
+        const restoredInFinally = restoreDisplacedFileSync(
           displacedPath,
           resolvedPath,
-          undefined,
-          displacedIsQuarantined,
         );
+        if (
+          restoredInFinally !== "restored" &&
+          displacedBaselineRecord &&
+          displacedBaselineRaw
+        ) {
+          await retainOrCleanupUnrestorablePrior({
+            displacedPath,
+            isQuarantined: displacedIsQuarantined,
+            rulesDir: options.rulesDir,
+            baseline: displacedBaselineRaw,
+            record: displacedBaselineRecord,
+          });
+        }
       }
     }
   }

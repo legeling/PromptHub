@@ -745,7 +745,7 @@ export function createRulesWorkspaceService(
       try {
         publish([graph(next, content, versionsAscending)]);
       } catch (publishError) {
-        await commitHandle.rollbackOnPublishFailure();
+        await commitHandle.rollbackOnPublishFailure(publishError);
         throw publishError;
       }
       await commitHandle.finalizeAfterPublish();
@@ -915,7 +915,7 @@ export function createRulesWorkspaceService(
           const current = repository.getById(ruleId)!;
           repository.upsert({ ...current, syncStatus: commitHandle.status });
         } catch (dbError) {
-          await commitHandle.rollbackOnPublishFailure();
+          await commitHandle.rollbackOnPublishFailure(dbError);
           throw dbError;
         }
         await commitHandle.finalizeAfterPublish();
