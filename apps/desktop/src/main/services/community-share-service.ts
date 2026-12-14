@@ -3,6 +3,7 @@ import path from "node:path";
 
 import {
   CorePluginLibraryService,
+  buildVerifiedPackageZipBuffer,
   createCommunityShareClient,
   createCommunityShareLocalStore,
   createPromptStoreService,
@@ -10,6 +11,7 @@ import {
   getImagesDir,
   getUserDataPath,
   inspectPackageDirectoryForShare,
+  parseGitHubRepoForShare,
   type CommunityShareClient,
   type CommunityShareLocalStore,
   type CoreMcpLibraryService,
@@ -19,25 +21,35 @@ import type {
   CommunityShareKind,
   CommunityShareListResponse,
   CommunityShareLocalRecord,
+  CommunitySharePackagePayload,
+  CommunitySharePackageRemoteDetail,
   CommunitySharePublishResult,
   CommunityShareRemotePreview,
   CreateRuleProjectInput,
   ExportSubmissionBundleResult,
   ImportCommunityShareRequest,
   ImportCommunityShareResult,
+  InstallCommunityPackageRequest,
+  InstallCommunityPackageResult,
   LikeCommunityShareRequest,
   LikeCommunityShareResult,
   ListCommunitySharesRequest,
   PackageShareInspectionResult,
   PrepareCommunityShareRequest,
   PreparedCommunitySharePreview,
+  PublishCommunityPackageShareRequest,
   PublishCommunityShareRequest,
   ReportCommunityShareRequest,
   ReportCommunityShareResult,
   RuleFileDescriptor,
   RuleFileId,
+  UpdateCommunityPackageShareRequest,
   UpdateCommunityShareRequest,
 } from "@prompthub/shared/types";
+import {
+  isCommunityPackageShareKind,
+  isCommunityShareKind,
+} from "@prompthub/shared/utils/community-share-deep-link";
 import type { PromptDB } from "../database/prompt";
 import type { SkillDB } from "../database/skill";
 import {
@@ -48,6 +60,11 @@ import {
   executeImportCommunityShare,
   reconcilePreviewExistingImport,
 } from "./community-share-import";
+import {
+  executeInstallCommunityPackage,
+  reconcilePackageDetailExistingImport,
+  type CommunitySharePackageInstallDeps,
+} from "./community-share-package-install";
 import {
   buildCommunityShareSnapshot,
   computeLocalAssetSourceDigest,
@@ -85,6 +102,9 @@ export interface CommunityShareDesktopServiceDeps {
   resolveImagesDir?: () => string;
   resolveDownloadsDir?: () => string;
   fetchFn?: typeof fetch;
+  runPackageSafetyScan?: CommunitySharePackageInstallDeps["runSafetyScan"];
+  materializeGitSkill?: CommunitySharePackageInstallDeps["materializeGitSkill"];
+  saveSkillPackageFiles?: CommunitySharePackageInstallDeps["saveSkillPackageFiles"];
 }
 
 /** 桌面主进程社区分享业务服务（对应 Preload/IPC 强类型方法契约）。 */
@@ -99,6 +119,12 @@ export interface CommunityShareDesktopService {
   updateShare: (
     request: UpdateCommunityShareRequest,
   ) => Promise<CommunitySharePublishResult>;
+  publishPackageShare: (
+    request: PublishCommunityPackageShareRequest,
+  ) => Promise<CommunitySharePublishResult>;
+  updatePackageShare: (
+    request: UpdateCommunityPackageShareRequest,
+  ) => Promise<CommunitySharePublishResult>;
   unpublishShare: (shareId: string) => Promise<void>;
   inspectPackageForShare: (request: {
     kind: CommunityPackageShareKind;
@@ -112,9 +138,16 @@ export interface CommunityShareDesktopService {
     kind: CommunityShareKind,
     shareId: string,
   ) => Promise<CommunityShareRemotePreview>;
+  fetchPackageShareDetail: (
+    kind: CommunityPackageShareKind,
+    shareId: string,
+  ) => Promise<CommunitySharePackageRemoteDetail>;
   importShare: (
     request: ImportCommunityShareRequest,
   ) => Promise<ImportCommunityShareResult>;
+  installCommunityPackage: (
+    request: InstallCommunityPackageRequest,
+  ) => Promise<InstallCommunityPackageResult>;
   listCommunityShares: (
     request: ListCommunitySharesRequest,
   ) => Promise<CommunityShareListResponse>;
@@ -228,9 +261,9 @@ export function createCommunityShareDesktopService(
       throw new Error(`Plugin not found: ${assetId}`);
     }
     const packageDir =
-      plugin.managedPath ??
       plugin.localPackagePath ??
-      plugin.localRepositoryPath;
+      plugin.localRepositoryPath ??
+      plugin.managedPath;
     if (!packageDir || !fs.existsSync(packageDir)) {
       throw new Error(`Plugin package directory not found for: ${plugin.name}`);
     }
@@ -333,6 +366,11 @@ export function createCommunityShareDesktopService(
       if (existing === null) {
         throw new Error(`Local share record not found: ${request.shareId}`);
       }
+      if (!isCommunityShareKind(existing.kind)) {
+        throw new Error(
+          `Use updatePackageShare for community ${existing.kind} shares`,
+        );
+      }
       const prepared = await prepareShare({
         kind: existing.kind,
         assetId: existing.assetId,
@@ -375,9 +413,11 @@ export function createCommunityShareDesktopService(
       await client.unpublishShare(shareId);
     },
 
-    inspectPackageForShare: async (request) => {
+    publishPackageShare: async (
+      request: PublishCommunityPackageShareRequest,
+    ) => {
       const meta = resolvePackageMetadata(request.kind, request.assetId);
-      return inspectPackageDirectoryForShare({
+      const built = buildVerifiedPackageZipBuffer({
         kind: request.kind,
         assetId: request.assetId,
         name: meta.name,
@@ -387,6 +427,196 @@ export function createCommunityShareDesktopService(
         branch: meta.branch,
         subpath: meta.subpath,
       });
+      const resolvedGitHub = parseGitHubRepoForShare(
+        meta.sourceUrl,
+        meta.branch,
+        meta.subpath,
+      );
+      const effectiveMode =
+        request.sourceMode ?? (resolvedGitHub ? "github" : "zip");
+      if (effectiveMode === "github" && resolvedGitHub === undefined) {
+        throw new Error(
+          "GitHub publish mode requires a valid public https://github.com/<owner>/<repo> URL",
+        );
+      }
+      const tags = (request.tags ?? [])
+        .map((item) => item.trim())
+        .filter((item) => item.length > 0)
+        .slice(0, 12);
+      const safetySummary =
+        built.inspection.checks.find((item) => item.id === "security")
+          ?.message ?? "Local static safety scan passed";
+      const payload: CommunitySharePackagePayload =
+        effectiveMode === "github"
+          ? {
+              kind: request.kind,
+              sourceMode: "github",
+              name: meta.name,
+              fileCount: built.inspection.fileCount,
+              totalBytes: built.inspection.totalBytes,
+              tags,
+              safetySummary,
+              github: {
+                repoUrl: resolvedGitHub!.repoUrl,
+                owner: resolvedGitHub!.owner,
+                repo: resolvedGitHub!.repo,
+                ref: resolvedGitHub!.branch,
+                packagePath: resolvedGitHub!.subpath,
+              },
+              readmeExcerpt: built.readmeExcerpt,
+            }
+          : {
+              kind: request.kind,
+              sourceMode: "zip",
+              name: meta.name,
+              fileCount: built.inspection.fileCount,
+              totalBytes: built.inspection.totalBytes,
+              tags,
+              safetySummary,
+              packageArchive: {
+                sha256: built.zipSha256,
+                byteSize: built.zipBytes.byteLength,
+                fileCount: built.inspection.fileCount,
+              },
+              readmeExcerpt: built.readmeExcerpt,
+            };
+
+      return client.publishPackageShare({
+        kind: request.kind,
+        assetId: request.assetId,
+        title: (request.title ?? meta.name).trim() || meta.name,
+        description: (request.description ?? meta.description).trim(),
+        author: (request.author ?? "").trim(),
+        license: request.license,
+        visibility: request.visibility,
+        tags,
+        payload,
+        packageZipBase64:
+          effectiveMode === "zip"
+            ? Buffer.from(built.zipBytes).toString("base64")
+            : undefined,
+        sourceDigest: built.contentDigest,
+      });
+    },
+
+    updatePackageShare: async (
+      request: UpdateCommunityPackageShareRequest,
+    ) => {
+      const existing = localStore.getPublicRecordByShareId(request.shareId);
+      if (existing === null) {
+        throw new Error(`Local share record not found: ${request.shareId}`);
+      }
+      if (!isCommunityPackageShareKind(existing.kind)) {
+        throw new Error(
+          `Use updateShare for community ${existing.kind} shares`,
+        );
+      }
+      const meta = resolvePackageMetadata(existing.kind, existing.assetId);
+      const built = buildVerifiedPackageZipBuffer({
+        kind: existing.kind,
+        assetId: existing.assetId,
+        name: meta.name,
+        description: meta.description,
+        packageDir: meta.packageDir,
+        sourceUrl: meta.sourceUrl,
+        branch: meta.branch,
+        subpath: meta.subpath,
+      });
+      const resolvedGitHub = parseGitHubRepoForShare(
+        meta.sourceUrl,
+        meta.branch,
+        meta.subpath,
+      );
+      const effectiveMode =
+        request.sourceMode ??
+        existing.packageSourceMode ??
+        (resolvedGitHub ? "github" : "zip");
+      if (effectiveMode === "github" && resolvedGitHub === undefined) {
+        throw new Error(
+          "GitHub publish mode requires a valid public https://github.com/<owner>/<repo> URL",
+        );
+      }
+      const tags = (request.tags ?? [])
+        .map((item) => item.trim())
+        .filter((item) => item.length > 0)
+        .slice(0, 12);
+      const safetySummary =
+        built.inspection.checks.find((item) => item.id === "security")
+          ?.message ?? "Local static safety scan passed";
+      const payload: CommunitySharePackagePayload =
+        effectiveMode === "github"
+          ? {
+              kind: existing.kind,
+              sourceMode: "github",
+              name: meta.name,
+              fileCount: built.inspection.fileCount,
+              totalBytes: built.inspection.totalBytes,
+              tags,
+              safetySummary,
+              github: {
+                repoUrl: resolvedGitHub!.repoUrl,
+                owner: resolvedGitHub!.owner,
+                repo: resolvedGitHub!.repo,
+                ref: resolvedGitHub!.branch,
+                packagePath: resolvedGitHub!.subpath,
+              },
+              readmeExcerpt: built.readmeExcerpt,
+            }
+          : {
+              kind: existing.kind,
+              sourceMode: "zip",
+              name: meta.name,
+              fileCount: built.inspection.fileCount,
+              totalBytes: built.inspection.totalBytes,
+              tags,
+              safetySummary,
+              packageArchive: {
+                sha256: built.zipSha256,
+                byteSize: built.zipBytes.byteLength,
+                fileCount: built.inspection.fileCount,
+              },
+              readmeExcerpt: built.readmeExcerpt,
+            };
+
+      return client.updatePackageShare({
+        shareId: request.shareId,
+        kind: existing.kind,
+        assetId: existing.assetId,
+        title: (request.title ?? existing.title).trim() || meta.name,
+        description: (request.description ?? meta.description).trim(),
+        author: (request.author ?? existing.author).trim(),
+        license: request.license ?? existing.license,
+        visibility: request.visibility ?? existing.visibility,
+        tags,
+        payload,
+        packageZipBase64:
+          effectiveMode === "zip"
+            ? Buffer.from(built.zipBytes).toString("base64")
+            : undefined,
+        sourceDigest: built.contentDigest,
+      });
+    },
+
+    inspectPackageForShare: async (request) => {
+      const meta = resolvePackageMetadata(request.kind, request.assetId);
+      const inspection = inspectPackageDirectoryForShare({
+        kind: request.kind,
+        assetId: request.assetId,
+        name: meta.name,
+        description: meta.description,
+        packageDir: meta.packageDir,
+        sourceUrl: meta.sourceUrl,
+        branch: meta.branch,
+        subpath: meta.subpath,
+      });
+      const existingShare =
+        localStore.getPublicRecordByAsset(request.kind, request.assetId) ??
+        undefined;
+      return {
+        ...inspection,
+        serviceConfigured: resolveEdgeBaseUrl().trim().length > 0,
+        existingShare,
+      };
     },
 
     exportSubmissionBundle: async (request) => {
@@ -417,6 +647,14 @@ export function createCommunityShareDesktopService(
       });
     },
 
+    fetchPackageShareDetail: async (kind, shareId) => {
+      const detail = await client.fetchPackageShareDetail(kind, shareId);
+      return reconcilePackageDetailExistingImport(detail, {
+        skillDB: deps.skillDB,
+        pluginService,
+      });
+    },
+
     importShare: async (request: ImportCommunityShareRequest) => {
       const result = await executeImportCommunityShare(
         {
@@ -441,6 +679,35 @@ export function createCommunityShareDesktopService(
         )
         .catch(() => {
           // 匿名使用计数失败不阻断已完成的导入流程
+        });
+      return result;
+    },
+
+    installCommunityPackage: async (
+      request: InstallCommunityPackageRequest,
+    ) => {
+      const result = await executeInstallCommunityPackage(
+        {
+          client,
+          localStore,
+          skillDB: deps.skillDB,
+          pluginService,
+          resolveEdgeBaseUrl,
+          fetchFn,
+          runSafetyScan: deps.runPackageSafetyScan,
+          materializeGitSkill: deps.materializeGitSkill,
+          saveSkillPackageFiles: deps.saveSkillPackageFiles,
+        },
+        request,
+      );
+      void client
+        .reportShareUse(
+          request.kind,
+          request.shareId,
+          localStore.getOrCreateDeviceHash(),
+        )
+        .catch(() => {
+          // 匿名使用计数失败不阻断已完成的安装流程
         });
       return result;
     },

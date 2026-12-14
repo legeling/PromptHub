@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { create } from "zustand";
 import type {
-  CommunityShareKind,
+  CommunityShareCatalogKind,
   CommunityShareLocalRecord,
 } from "@prompthub/shared/types";
 
@@ -16,11 +16,11 @@ interface CommunityShareStoreState {
   records: CommunityShareLocalRecord[];
   hasLoaded: boolean;
   isLoading: boolean;
-  catalogRevisionByKind: Record<CommunityShareKind, number>;
+  catalogRevisionByKind: Record<CommunityShareCatalogKind, number>;
   loadRecords: (force?: boolean) => Promise<CommunityShareLocalRecord[]>;
   upsertRecord: (record: CommunityShareLocalRecord) => void;
   removeRecordByShareId: (shareId: string) => void;
-  notifyCatalogChanged: (kind: CommunityShareKind) => void;
+  notifyCatalogChanged: (kind: CommunityShareCatalogKind) => void;
   reset: () => void;
 }
 
@@ -88,6 +88,8 @@ export const useCommunityShareStore = create<CommunityShareStoreState>(
       prompt: 0,
       rule: 0,
       mcp: 0,
+      skill: 0,
+      plugin: 0,
     },
 
     loadRecords: async (force = false) => {
@@ -193,6 +195,8 @@ export const useCommunityShareStore = create<CommunityShareStoreState>(
           prompt: 0,
           rule: 0,
           mcp: 0,
+          skill: 0,
+          plugin: 0,
         },
       });
     },
@@ -209,7 +213,7 @@ export const useCommunityShareStore = create<CommunityShareStoreState>(
  * @throws {never} 静默刷新不抛出异常
  */
 export function refreshCommunityShareRecordIfShared(
-  kind: CommunityShareKind,
+  kind: CommunityShareCatalogKind,
   assetId: string | null | undefined,
 ): void {
   if (!assetId || !hasCommunityShareApi()) {
@@ -253,21 +257,23 @@ export function refreshCommunityShareRecordsIfLoaded(): void {
  * @returns {void}
  * @throws {never} 本函数不主动抛出异常
  */
-export function notifyCommunityCatalogChanged(kind: CommunityShareKind): void {
+export function notifyCommunityCatalogChanged(
+  kind: CommunityShareCatalogKind,
+): void {
   useCommunityShareStore.getState().notifyCatalogChanged(kind);
 }
 
 /**
  * 订阅指定资产的社区分享本地记录与状态胶囊枚举，并在首次挂载时自动拉取本地索引。
  *
- * @param {CommunityShareKind} kind 资产类型（`prompt` / `rule` / `mcp`）
+ * @param {CommunityShareCatalogKind} kind 资产类型（`prompt` / `rule` / `mcp` / `skill` / `plugin`）
  * @param {string | null | undefined} assetId 本地资产 ID
  * @param {string | undefined} currentContentDigest 可选当前内容摘要，用于判定待更新漂移态
  * @returns {{ record: CommunityShareLocalRecord | undefined; status: CommunityShareBadgeStatus; refreshRecords: () => Promise<CommunityShareLocalRecord[]> }} 分享状态视图
  * @throws {never} 内部消化加载错误，不抛出异常
  */
 export function useCommunityShareRecord(
-  kind: CommunityShareKind,
+  kind: CommunityShareCatalogKind,
   assetId: string | null | undefined,
   currentContentDigest?: string,
 ): {

@@ -1,10 +1,13 @@
 import type {
+  CommunityPackageShareKind,
+  CommunityShareCatalogKind,
   CommunityShareKind,
   CommunityShareLicense,
   CommunityShareListResponse,
   CommunityShareLocalRecord,
   CommunityShareMcpRedaction,
   CommunityShareMediaDraft,
+  CommunitySharePackageRemoteDetail,
   CommunitySharePayload,
   CommunitySharePublishResult,
   CommunityShareRemotePreview,
@@ -13,6 +16,7 @@ import type {
 } from "@prompthub/shared/types";
 import {
   buildCommunityShareDeepLink,
+  isCommunityShareCatalogKind,
   isCommunityShareKind,
   isValidCommunityShareId,
 } from "@prompthub/shared/utils/community-share-deep-link";
@@ -23,6 +27,13 @@ import {
   resolveSecureEdgeEndpoint,
 } from "./client-helpers";
 import type { CommunityShareLocalStore } from "./local-store";
+import {
+  executeFetchPackageShareDetail,
+  executePublishPackageShare,
+  executeUpdatePackageShare,
+  type PublishPreparedPackageShareInput,
+  type UpdatePreparedPackageShareInput,
+} from "./package-client";
 
 export { computeShareContentDigest };
 
@@ -69,14 +80,14 @@ export interface UpdatePreparedShareInput {
 
 /** 社区公开目录查询参数。 */
 export interface ListRemoteSharesInput {
-  kind: CommunityShareKind;
+  kind: CommunityShareCatalogKind;
   sort?: CommunityShareSort;
   query?: string;
   page?: number;
   pageSize?: number;
 }
 
-/** 轨道 B 社区分享核心客户端接口。 */
+/** 社区分享核心客户端接口（轨道 B 与轨道 A 统一入口）。 */
 export interface CommunityShareClient {
   computeContentDigest: (
     title: string,
@@ -90,27 +101,37 @@ export interface CommunityShareClient {
   updateShare: (
     input: UpdatePreparedShareInput,
   ) => Promise<CommunitySharePublishResult>;
+  publishPackageShare: (
+    input: PublishPreparedPackageShareInput,
+  ) => Promise<CommunitySharePublishResult>;
+  updatePackageShare: (
+    input: UpdatePreparedPackageShareInput,
+  ) => Promise<CommunitySharePublishResult>;
   unpublishShare: (shareId: string) => Promise<void>;
   fetchSharePreview: (
     kind: CommunityShareKind,
     shareId: string,
   ) => Promise<CommunityShareRemotePreview>;
+  fetchPackageShareDetail: (
+    kind: CommunityPackageShareKind,
+    shareId: string,
+  ) => Promise<CommunitySharePackageRemoteDetail>;
   listCommunityShares: (
     input: ListRemoteSharesInput,
   ) => Promise<CommunityShareListResponse>;
   likeShare: (
-    kind: CommunityShareKind,
+    kind: CommunityShareCatalogKind,
     shareId: string,
     deviceHash: string,
     unlike?: boolean,
   ) => Promise<{ liked: boolean; likes: number }>;
   reportShareUse: (
-    kind: CommunityShareKind,
+    kind: CommunityShareCatalogKind,
     shareId: string,
     deviceHash: string,
   ) => Promise<{ uses: number }>;
   reportShareAbuse: (
-    kind: CommunityShareKind,
+    kind: CommunityShareCatalogKind,
     shareId: string,
     deviceHash: string,
     reason: string,
@@ -350,6 +371,43 @@ export function createCommunityShareClient(
       };
     },
 
+    publishPackageShare: async (input: PublishPreparedPackageShareInput) => {
+      return executePublishPackageShare(
+        {
+          resolveEdgeBaseUrl: options.resolveEdgeBaseUrl,
+          localStore: options.localStore,
+          requestWithTimeout,
+        },
+        input,
+      );
+    },
+
+    updatePackageShare: async (input: UpdatePreparedPackageShareInput) => {
+      return executeUpdatePackageShare(
+        {
+          resolveEdgeBaseUrl: options.resolveEdgeBaseUrl,
+          localStore: options.localStore,
+          requestWithTimeout,
+        },
+        input,
+      );
+    },
+
+    fetchPackageShareDetail: async (
+      kind: CommunityPackageShareKind,
+      shareId: string,
+    ) => {
+      return executeFetchPackageShareDetail(
+        {
+          resolveEdgeBaseUrl: options.resolveEdgeBaseUrl,
+          localStore: options.localStore,
+          requestWithTimeout,
+        },
+        kind,
+        shareId,
+      );
+    },
+
     unpublishShare: async (shareId: string) => {
       if (!isValidCommunityShareId(shareId)) {
         throw new Error(`Invalid shareId: ${shareId}`);
@@ -442,6 +500,9 @@ export function createCommunityShareClient(
     },
 
     listCommunityShares: async (input: ListRemoteSharesInput) => {
+      if (!isCommunityShareCatalogKind(input.kind)) {
+        throw new Error(`Invalid community share kind: ${String(input.kind)}`);
+      }
       const endpoint = resolveSecureEdgeEndpoint(options.resolveEdgeBaseUrl());
       const params = new URLSearchParams();
       if (input.sort !== undefined) {
@@ -495,7 +556,7 @@ export function createCommunityShareClient(
     },
 
     reportShareAbuse: async (kind, shareId, deviceHash, reason, details) => {
-      if (!isCommunityShareKind(kind) || !isValidCommunityShareId(shareId)) {
+      if (!isCommunityShareCatalogKind(kind) || !isValidCommunityShareId(shareId)) {
         throw new Error("Invalid share kind or shareId");
       }
       const trimmedReason = reason.trim();

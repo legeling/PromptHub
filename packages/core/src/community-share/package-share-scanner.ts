@@ -294,6 +294,7 @@ export function checkPackageManifest(
 
   const candidatePaths = [
     ".claude-plugin/plugin.json",
+    ".codex-plugin/plugin.json",
     "plugin.json",
     "manifest.json",
   ];

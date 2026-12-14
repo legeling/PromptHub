@@ -86,8 +86,16 @@ export type MarketEdgeCatalogName =
 /** 匿名安装统计允许上报的领域白名单。 */
 export type MarketEdgeDomain = "prompt" | "skill" | "mcp" | "plugin";
 
-/** 社区免登录直传分享支持的资产类型。 */
-export type CommunityShareEdgeKind = "prompt" | "rule" | "mcp";
+/** 社区免登录直传分享支持的资产类型（含 Skill 与 Plugin 双模式发布）。 */
+export type CommunityShareEdgeKind =
+  | "prompt"
+  | "rule"
+  | "mcp"
+  | "skill"
+  | "plugin";
+
+/** 社区包分享类型（Skill / Plugin）。 */
+export type CommunitySharePackageKind = "skill" | "plugin";
 
 /** 社区分享可见性枚举。 */
 export type CommunityShareEdgeVisibility = "public" | "unlisted";

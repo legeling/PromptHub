@@ -39,6 +39,7 @@ import {
   type CustomStoreSource,
   type CustomStoreSourceType,
 } from "../services/custom-store-source";
+import { loadCommunityPluginMarketEntries } from "../services/plugin-community-store";
 
 export type PluginLibraryViewMode = "gallery" | "list";
 export type PluginLibraryGalleryColumnMode = ResourceGalleryColumns;
@@ -462,9 +463,24 @@ export const usePluginStore = create<PluginState>()(
                   return;
                 }
                 try {
-                  const sourceEntries = await window.api.plugin.listMarket([
-                    source,
+                  const [sourceEntries, communityEntries] = await Promise.all([
+                    window.api.plugin.listMarket([source]),
+                    source.id === "prompthub-official"
+                      ? loadCommunityPluginMarketEntries()
+                      : Promise.resolve<PluginMarketEntry[]>([]),
                   ]);
+                  const mergedEntries =
+                    communityEntries.length > 0
+                      ? [
+                          ...sourceEntries,
+                          ...communityEntries.filter(
+                            (item) =>
+                              !sourceEntries.some(
+                                (existing) => existing.id === item.id,
+                              ),
+                          ),
+                        ]
+                      : sourceEntries;
                   set((state) => ({
                     marketErrors: Object.fromEntries(
                       Object.entries(state.marketErrors).filter(
@@ -473,12 +489,26 @@ export const usePluginStore = create<PluginState>()(
                     ),
                     marketEntries: mergeMarketEntriesForSource(
                       state.marketEntries,
-                      sourceEntries,
+                      mergedEntries,
                       source.id,
                       marketSources,
                     ),
                   }));
                 } catch (sourceError) {
+                  if (source.id === "prompthub-official") {
+                    const communityEntries =
+                      await loadCommunityPluginMarketEntries();
+                    if (communityEntries.length > 0) {
+                      set((state) => ({
+                        marketEntries: mergeMarketEntriesForSource(
+                          state.marketEntries,
+                          communityEntries,
+                          source.id,
+                          marketSources,
+                        ),
+                      }));
+                    }
+                  }
                   set((state) => ({
                     marketErrors: {
                       ...state.marketErrors,

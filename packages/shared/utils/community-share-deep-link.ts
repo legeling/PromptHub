@@ -1,12 +1,18 @@
 import {
+  COMMUNITY_PACKAGE_SHARE_KINDS,
+  COMMUNITY_SHARE_ALL_KINDS,
   COMMUNITY_SHARE_ID_PATTERN,
   COMMUNITY_SHARE_KINDS,
+  type CommunityPackageShareKind,
+  type CommunityShareCatalogKind,
   type CommunityShareDeepLinkEvent,
   type CommunityShareKind,
 } from "@prompthub/shared/types/community-share";
 
 const MAX_SHARE_DEEP_LINK_LENGTH = 256;
 const SHARE_KINDS_SET = new Set<string>(COMMUNITY_SHARE_KINDS);
+const PACKAGE_SHARE_KINDS_SET = new Set<string>(COMMUNITY_PACKAGE_SHARE_KINDS);
+const ALL_SHARE_KINDS_SET = new Set<string>(COMMUNITY_SHARE_ALL_KINDS);
 
 /**
  * 判断类型字符串是否为合法的轨道 B 社区分享资产类型（`prompt` / `rule` / `mcp`）。
@@ -19,6 +25,32 @@ export function isCommunityShareKind(
   value: unknown,
 ): value is CommunityShareKind {
   return typeof value === "string" && SHARE_KINDS_SET.has(value);
+}
+
+/**
+ * 判断类型字符串是否为合法的轨道 A 包分享资产类型（`skill` / `plugin`）。
+ *
+ * @param value - 待校验的类型字符串
+ * @returns 是否为合法的 `CommunityPackageShareKind`
+ * @throws {Error} 本函数不主动抛出异常
+ */
+export function isCommunityPackageShareKind(
+  value: unknown,
+): value is CommunityPackageShareKind {
+  return typeof value === "string" && PACKAGE_SHARE_KINDS_SET.has(value);
+}
+
+/**
+ * 判断类型字符串是否为社区商店全量支持的 5 类资产类型之一。
+ *
+ * @param value - 待校验的类型字符串
+ * @returns 是否为合法的 `CommunityShareCatalogKind`
+ * @throws {Error} 本函数不主动抛出异常
+ */
+export function isCommunityShareCatalogKind(
+  value: unknown,
+): value is CommunityShareCatalogKind {
+  return typeof value === "string" && ALL_SHARE_KINDS_SET.has(value);
 }
 
 /**
@@ -155,10 +187,10 @@ export function parseCommunityShareDeepLink(
  * @throws {Error} 当类型或短 ID 非法时抛出异常
  */
 export function buildCommunityShareDeepLink(
-  kind: CommunityShareKind,
+  kind: CommunityShareCatalogKind,
   shareId: string,
 ): string {
-  if (!isCommunityShareKind(kind)) {
+  if (!isCommunityShareCatalogKind(kind)) {
     throw new Error(`Invalid community share kind: ${String(kind)}`);
   }
   if (!isValidCommunityShareId(shareId)) {
@@ -178,10 +210,10 @@ export function buildCommunityShareDeepLink(
  */
 export function buildCommunityShareWebUrl(
   baseUrl: string,
-  kind: CommunityShareKind,
+  kind: CommunityShareCatalogKind,
   shareId: string,
 ): string {
-  if (!isCommunityShareKind(kind)) {
+  if (!isCommunityShareCatalogKind(kind)) {
     throw new Error(`Invalid community share kind: ${String(kind)}`);
   }
   if (!isValidCommunityShareId(shareId)) {

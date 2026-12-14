@@ -5794,7 +5794,7 @@
       "unpublishFailed": "Freigabe konnte nicht beendet werden."
     },
     "wizard": {
-      "title": "Paket teilen",
+      "title": "Im Community-Store veröffentlichen",
       "step1": "Sicherheits- & Manifest-Prüfung",
       "step2": "Beim Community-Store einreichen",
       "inspecting": "Sicherheit und Paketgröße werden geprüft...",
@@ -5830,7 +5830,20 @@
       "openCuratedSubmit": "Für Auswahl einreichen",
       "localReady": "Sicherheits- & Größenprüfung bestanden",
       "exportZipAgain": "ZIP erneut exportieren",
-      "exportedFileMeta": "{{files}} Dateien verpackt"
+      "exportedFileMeta": "{{files}} Dateien verpackt",
+      "githubModeReady": "GitHub-Quelle geprüft · bereit für den Community-Store",
+      "zipModeReady": "Sicherheitsprüfung bestanden · bereit für ZIP-Upload in den Community-Store",
+      "publishedBadge": "Im Community-Store veröffentlicht · v{{version}}",
+      "sourceModeGithub": "Öffentliche GitHub-Quelle",
+      "sourceModeZip": "Community-gehostetes ZIP",
+      "offlineFallbackNotice": "Der Community-Store-Dienst ist nicht konfiguriert oder offline. Unten können Sie eine lokale ZIP-Datei exportieren oder den Repository-Link kopieren.",
+      "publishStoreHint": "Veröffentlichte Pakete erscheinen im PromptHub Community-Store zum Durchsuchen und Installieren und erhalten einen teilbaren Link zum jederzeitigen Aktualisieren oder Entfernen.",
+      "secondaryActionsTitle": "Offline-Export & Repository-Link",
+      "copyRepoLink": "Repository-Link kopieren",
+      "publishSuccess": "Im PromptHub Community-Store veröffentlicht.",
+      "updateSuccess": "Im Community-Store aktualisiert (v{{version}}).",
+      "publishFailed": "Veröffentlichung im Community-Store fehlgeschlagen. Bitte erneut versuchen oder lokalen ZIP-Export nutzen.",
+      "unpublishSuccess": "Aus dem Community-Store entfernt."
     },
     "import": {
       "title": "Aus Community-Freigabe importieren",
@@ -5882,6 +5895,19 @@
       "submitReport": "Meldung senden",
       "reportSubmitted": "Meldung gesendet. Vielen Dank für Ihre Mithilfe.",
       "reportFailed": "Meldung konnte nicht gesendet werden. Bitte erneut versuchen."
+    },
+    "store": {
+      "communityBadge": "Community",
+      "packageSourceLabel": "Paketquelle",
+      "packageSizeLabel": "Dateien & Größe",
+      "packageUpdated": "{{name}} aktualisiert",
+      "packageInstallFailed": "Community-Paket konnte nicht installiert werden.",
+      "updatePackage": "Aktualisieren",
+      "installRiskTitle": "Community-Paket installieren?",
+      "installZipRiskMessage": "Dieses Paket („{{name}}“) stammt aus der Community. Vor der Installation werden SHA-256-Integrität und ein lokaler Sicherheitsscan geprüft; manuelle Einträge werden nicht überschrieben.",
+      "installGithubRiskMessage": "Dieses Paket („{{name}}“) wird aus dem öffentlichen GitHub-Repository geladen und lokal geprüft, ohne manuelle Einträge zu überschreiben.",
+      "confirmInstall": "Bestätigen & installieren",
+      "confirmUpdate": "Update bestätigen"
     }
   },
   "crossDeviceMigration": {

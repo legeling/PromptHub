@@ -26,6 +26,14 @@ import {
   handleListShares,
   handleShareInteraction,
 } from "./community-share-interactions";
+import {
+  deleteSharePackageFromR2BestEffort,
+  extractStoredPackageObjectKey,
+  handleGetSharePackage,
+  isPackageShareKind,
+  SHARE_MAX_PACKAGE_BODY_BYTES,
+  storeSharePackageToR2,
+} from "./community-share-package";
 import { renderCommunityShareHtmlPage } from "./community-share-page";
 import {
   checkAndIncrementHourlyRateLimit,
@@ -81,7 +89,10 @@ async function handleCreateShare(
     return shareJsonResponse({ error: "Rate limit exceeded" }, 429);
   }
 
-  const parsedBody = await readBoundedJsonBody(request, SHARE_MAX_BODY_BYTES);
+  const maxBodyBytes = isPackageShareKind(kind)
+    ? SHARE_MAX_PACKAGE_BODY_BYTES
+    : SHARE_MAX_BODY_BYTES;
+  const parsedBody = await readBoundedJsonBody(request, maxBodyBytes);
   if ("response" in parsedBody) {
     return parsedBody.response;
   }
@@ -126,6 +137,30 @@ async function handleCreateShare(
     return shareJsonResponse({ error: message }, 503);
   }
 
+  let storedPackageKey: string | null = null;
+  let finalPayloadJson = validated.data.payloadJson;
+  if (validated.data.packageArchive !== undefined) {
+    try {
+      storedPackageKey = await storeSharePackageToR2(
+        env,
+        shareId,
+        1,
+        validated.data.packageArchive,
+      );
+      finalPayloadJson = JSON.stringify({
+        ...validated.data.payload,
+        _archiveObjectKey: storedPackageKey,
+      });
+    } catch (error) {
+      await deleteShareImagesFromR2BestEffort(env, storedMedia);
+      let message = "Failed to store share package archive";
+      if (error instanceof Error) {
+        message = error.message;
+      }
+      return shareJsonResponse({ error: message }, 503);
+    }
+  }
+
   const managementToken = generateManagementToken();
   const tokenHash = await sha256Hex(managementToken);
 
@@ -146,7 +181,7 @@ async function handleCreateShare(
         validated.data.author,
         validated.data.license,
         JSON.stringify(validated.data.tags),
-        validated.data.payloadJson,
+        finalPayloadJson,
         JSON.stringify(storedMedia),
         validated.data.visibility,
         tokenHash,
@@ -156,6 +191,7 @@ async function handleCreateShare(
       .run();
   } catch (error) {
     await deleteShareImagesFromR2BestEffort(env, storedMedia);
+    await deleteSharePackageFromR2BestEffort(env, storedPackageKey);
     throw error;
   }
 
@@ -168,7 +204,7 @@ async function handleCreateShare(
     author: validated.data.author,
     license: validated.data.license,
     tags_json: JSON.stringify(validated.data.tags),
-    payload_json: validated.data.payloadJson,
+    payload_json: finalPayloadJson,
     media_json: JSON.stringify(storedMedia),
     visibility: validated.data.visibility,
     token_hash: tokenHash,
@@ -236,17 +272,27 @@ async function handleUpdateShare(
     return shareJsonResponse({ error: "Share not found" }, 404);
   }
 
-  const authorized = await verifyShareAuthorization(token, existing.token_hash);
+  const authorized = await verifyShareAuthorization(
+    token,
+    existing.token_hash,
+    env.SHARE_ADMIN_TOKEN,
+  );
   if (!authorized) {
     return shareJsonResponse({ error: "Invalid management token" }, 403);
   }
 
-  const parsedBody = await readBoundedJsonBody(request, SHARE_MAX_BODY_BYTES);
+  const maxBodyBytes = isPackageShareKind(kind)
+    ? SHARE_MAX_PACKAGE_BODY_BYTES
+    : SHARE_MAX_BODY_BYTES;
+  const parsedBody = await readBoundedJsonBody(request, maxBodyBytes);
   if ("response" in parsedBody) {
     return parsedBody.response;
   }
 
-  const validated = await validateShareRequestBody(kind, parsedBody.value);
+  const previousPackageKey = extractStoredPackageObjectKey(existing.payload_json);
+  const validated = await validateShareRequestBody(kind, parsedBody.value, {
+    allowPreserveExistingZip: previousPackageKey !== null,
+  });
   if ("reasons" in validated) {
     return shareJsonResponse(
       { error: validated.error, reasons: validated.reasons },
@@ -276,6 +322,62 @@ async function handleUpdateShare(
     }
   }
 
+  let newlyWrittenPackageKey: string | null = null;
+  let finalPayloadJson = validated.data.payloadJson;
+  let shouldDeletePreviousPackage = false;
+  if (isPackageShareKind(kind)) {
+    if (validated.data.packageArchive !== undefined) {
+      try {
+        newlyWrittenPackageKey = await storeSharePackageToR2(
+          env,
+          shareId,
+          nextVersion,
+          validated.data.packageArchive,
+        );
+        finalPayloadJson = JSON.stringify({
+          ...validated.data.payload,
+          _archiveObjectKey: newlyWrittenPackageKey,
+        });
+        shouldDeletePreviousPackage = previousPackageKey !== null;
+      } catch (error) {
+        await deleteShareImagesFromR2BestEffort(env, newlyWrittenMedia);
+        let message = "Failed to store updated share package archive";
+        if (error instanceof Error) {
+          message = error.message;
+        }
+        return shareJsonResponse({ error: message }, 503);
+      }
+    } else if (
+      validated.data.payload.sourceMode === "zip" &&
+      previousPackageKey !== null
+    ) {
+      try {
+        const prevParsed = JSON.parse(existing.payload_json) as Record<
+          string,
+          unknown
+        >;
+        finalPayloadJson = JSON.stringify({
+          ...validated.data.payload,
+          packageArchive: prevParsed.packageArchive,
+          fileCount: prevParsed.fileCount ?? validated.data.payload.fileCount,
+          totalBytes: prevParsed.totalBytes ?? validated.data.payload.totalBytes,
+          _archiveObjectKey: previousPackageKey,
+        });
+      } catch {
+        // Fallback: keep previous key if previous payload cannot be parsed
+        finalPayloadJson = JSON.stringify({
+          ...validated.data.payload,
+          _archiveObjectKey: previousPackageKey,
+        });
+      }
+    } else if (
+      validated.data.payload.sourceMode === "github" &&
+      previousPackageKey !== null
+    ) {
+      shouldDeletePreviousPackage = true;
+    }
+  }
+
   try {
     await db
       .prepare(
@@ -291,7 +393,7 @@ async function handleUpdateShare(
         validated.data.author,
         validated.data.license,
         JSON.stringify(validated.data.tags),
-        validated.data.payloadJson,
+        finalPayloadJson,
         JSON.stringify(nextMedia),
         validated.data.visibility,
         nextVersion,
@@ -302,6 +404,7 @@ async function handleUpdateShare(
       .run();
   } catch (error) {
     await deleteShareImagesFromR2BestEffort(env, newlyWrittenMedia);
+    await deleteSharePackageFromR2BestEffort(env, newlyWrittenPackageKey);
     throw error;
   }
 
@@ -312,6 +415,13 @@ async function handleUpdateShare(
     );
     await deleteShareImagesFromR2BestEffort(env, obsoleteMedia);
   }
+  if (
+    shouldDeletePreviousPackage &&
+    previousPackageKey !== null &&
+    previousPackageKey !== newlyWrittenPackageKey
+  ) {
+    await deleteSharePackageFromR2BestEffort(env, previousPackageKey);
+  }
 
   const updatedRow: CommunityShareDbRow = {
     ...existing,
@@ -320,7 +430,7 @@ async function handleUpdateShare(
     author: validated.data.author,
     license: validated.data.license,
     tags_json: JSON.stringify(validated.data.tags),
-    payload_json: validated.data.payloadJson,
+    payload_json: finalPayloadJson,
     media_json: JSON.stringify(nextMedia),
     visibility: validated.data.visibility,
     version: nextVersion,
@@ -379,6 +489,10 @@ export async function handleCommunityShareRequest(
     return shareJsonResponse({ error: "Community shares database not configured" }, 503);
   }
   await ensureCommunityShareSchema(env.SHARES_DB);
+
+  if (request.method === "GET" && pathname.startsWith("/v1/community/shares/package/")) {
+    return handleGetSharePackage(pathname, env, env.SHARES_DB);
+  }
 
   if (request.method === "POST" && pathname === "/v1/community/shares/like") {
     return handleShareInteraction(request, env, env.SHARES_DB, "like", nowMs);

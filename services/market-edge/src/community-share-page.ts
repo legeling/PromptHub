@@ -41,8 +41,12 @@ export function renderCommunityShareHtmlPage(row: CommunityShareDbRow): Response
     const parsed = JSON.parse(row.payload_json) as Record<string, unknown>;
     if (typeof parsed.content === "string") {
       previewText = parsed.content.slice(0, 4000);
+    } else if (typeof parsed.readmeExcerpt === "string" && parsed.readmeExcerpt.trim().length > 0) {
+      previewText = parsed.readmeExcerpt.slice(0, 4000);
     } else {
-      previewText = JSON.stringify(parsed, null, 2).slice(0, 4000);
+      const sanitized = { ...parsed };
+      delete sanitized._archiveObjectKey;
+      previewText = JSON.stringify(sanitized, null, 2).slice(0, 4000);
     }
   } catch {
     previewText = "";

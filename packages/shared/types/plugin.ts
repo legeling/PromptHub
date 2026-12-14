@@ -95,6 +95,17 @@ export interface PluginMarketEntry {
   inventory?: PluginInventorySummary;
   classification?: PluginSemanticClassification;
   tags?: string[];
+  /** 社区用户直传分享元数据（仅来自 PromptHub 社区分享接口的条目提供）。 */
+  communityShareId?: string;
+  communitySourceMode?: "github" | "zip";
+  communityPackageSha256?: string;
+  communityPackageBytes?: number;
+  communityFileCount?: number;
+  communityLikeCount?: number;
+  communityUseCount?: number;
+  communityLicense?: string;
+  communitySafetySummary?: string;
+  communityShareUrl?: string;
 }
 
 export interface PluginLibraryEntry {

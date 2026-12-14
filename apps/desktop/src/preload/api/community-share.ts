@@ -7,20 +7,25 @@ import type {
   CommunityShareKind,
   CommunityShareListResponse,
   CommunityShareLocalRecord,
+  CommunitySharePackageRemoteDetail,
   CommunitySharePublishResult,
   CommunityShareRemotePreview,
   ExportSubmissionBundleResult,
   ImportCommunityShareRequest,
   ImportCommunityShareResult,
+  InstallCommunityPackageRequest,
+  InstallCommunityPackageResult,
   LikeCommunityShareRequest,
   LikeCommunityShareResult,
   ListCommunitySharesRequest,
   PackageShareInspectionResult,
   PrepareCommunityShareRequest,
   PreparedCommunitySharePreview,
+  PublishCommunityPackageShareRequest,
   PublishCommunityShareRequest,
   ReportCommunityShareRequest,
   ReportCommunityShareResult,
+  UpdateCommunityPackageShareRequest,
   UpdateCommunityShareRequest,
 } from "@prompthub/shared/types";
 import { createBufferedSubscription } from "../app-command-subscription";
@@ -90,6 +95,38 @@ export const communityShareApi = {
   },
 
   /**
+   * 发布 Skill 或 Plugin 到 PromptHub 社区商店（GitHub 公开源登记或安检 ZIP 直传 R2）。
+   *
+   * @param request - 包发布请求参数
+   * @returns 发布成功结果
+   * @throws {Error} 当安全预检阻断或边缘服务拒绝时抛出异常
+   */
+  publishPackageShare: (
+    request: PublishCommunityPackageShareRequest,
+  ): Promise<CommunitySharePublishResult> => {
+    return ipcRenderer.invoke(
+      IPC_CHANNELS.COMMUNITY_SHARE_PUBLISH_PACKAGE,
+      request,
+    );
+  },
+
+  /**
+   * 更新已发布的 Skill 或 Plugin 社区商店条目。
+   *
+   * @param request - 包更新请求参数
+   * @returns 更新成功结果
+   * @throws {Error} 当本地无管理 Token、安全预检阻断或远端拒绝时抛出异常
+   */
+  updatePackageShare: (
+    request: UpdateCommunityPackageShareRequest,
+  ): Promise<CommunitySharePublishResult> => {
+    return ipcRenderer.invoke(
+      IPC_CHANNELS.COMMUNITY_SHARE_UPDATE_PACKAGE,
+      request,
+    );
+  },
+
+  /**
    * 使用主进程持有的管理 Token 执行 `DELETE` 下架并清理本地记录。
    *
    * @param shareId - 12 位社区分享短 ID
@@ -154,6 +191,25 @@ export const communityShareApi = {
   },
 
   /**
+   * 拉取社区 Skill 或 Plugin 完整详情（含来源模式、SHA-256 与既有安装绑定状态）。
+   *
+   * @param kind - `skill` 或 `plugin`
+   * @param shareId - 12 位短 ID
+   * @returns 远端包详情
+   * @throws {Error} 当条目不存在或网络不可用时抛出异常
+   */
+  fetchPackageShareDetail: (
+    kind: CommunityPackageShareKind,
+    shareId: string,
+  ): Promise<CommunitySharePackageRemoteDetail> => {
+    return ipcRenderer.invoke(
+      IPC_CHANNELS.COMMUNITY_SHARE_FETCH_PACKAGE_DETAIL,
+      kind,
+      shareId,
+    );
+  },
+
+  /**
    * 在用户显式确认后将社区分享导入或更新到本地资产库，并记录来源版本。
    *
    * @param request - 导入模式、目标位置及 MCP 本机环境变量值
@@ -164,6 +220,22 @@ export const communityShareApi = {
     request: ImportCommunityShareRequest,
   ): Promise<ImportCommunityShareResult> => {
     return ipcRenderer.invoke(IPC_CHANNELS.COMMUNITY_SHARE_IMPORT, request);
+  },
+
+  /**
+   * 在用户显式确认风险后安装或更新社区 Skill / Plugin（支持 GitHub 源与 R2 ZIP SHA-256 校验闭环）。
+   *
+   * @param request - 包安装请求参数（必须 `confirmedRisk: true`）
+   * @returns 安装结果摘要
+   * @throws {Error} 当未确认风险、完整性校验失败、安全扫描阻断或来源不匹配时抛出异常
+   */
+  installCommunityPackage: (
+    request: InstallCommunityPackageRequest,
+  ): Promise<InstallCommunityPackageResult> => {
+    return ipcRenderer.invoke(
+      IPC_CHANNELS.COMMUNITY_SHARE_INSTALL_PACKAGE,
+      request,
+    );
   },
 
   /**

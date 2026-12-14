@@ -1,3 +1,5 @@
+import crypto from "node:crypto";
+import { zipSync } from "fflate";
 import { describe, expect, it } from "vitest";
 import { DatabaseAdapter } from "@prompthub/db";
 import { createMarketEdgeWorker } from "../../../services/market-edge/src/worker";
@@ -616,6 +618,343 @@ describe("Cloudflare market-edge community shares API", () => {
         env,
       );
       expect(streamedTooBig.status).toBe(413);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it("supports skill & plugin dual modes (GitHub source + R2 ZIP upload/download/update/delete), SHA-256, auth, like & report", async () => {
+    const sqlite = new DatabaseAdapter(":memory:");
+    const r2 = createWritableMemoryR2();
+    const worker = createMarketEdgeWorker({
+      nowMs: () => Date.parse("2026-12-14T10:00:00.000Z"),
+    });
+    const env: MarketEdgeEnv = {
+      MARKET_BUCKET: r2,
+      SHARES_DB: createSqliteD1(sqlite),
+      SHARE_ADMIN_TOKEN: "admin-moderator-secret-token-value",
+    };
+    try {
+      // 1. GitHub mode Skill publish
+      const ghPublishRes = await worker.fetch(
+        new Request(`${BASE_URL}/v1/community/shares/skill`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "CF-Connecting-IP": "198.51.100.31" },
+          body: JSON.stringify({
+            title: "GitHub Commit Helper",
+            description: "Writes conventional commits",
+            author: "alice",
+            license: "MIT",
+            visibility: "public",
+            tags: ["git", "commits"],
+            payload: {
+              kind: "skill",
+              sourceMode: "github",
+              name: "commit-helper",
+              fileCount: 2,
+              totalBytes: 512,
+              tags: ["git"],
+              safetySummary: "No secrets found",
+              github: {
+                repoUrl: "https://github.com/acme/commit-helper",
+                owner: "acme",
+                repo: "commit-helper",
+                ref: "main",
+                packagePath: "skills/commit-helper",
+              },
+            },
+          }),
+        }),
+        env,
+      );
+      expect(ghPublishRes.status).toBe(201);
+      const ghSkill = (await ghPublishRes.json()) as {
+        shareId: string;
+        token: string;
+        version: number;
+      };
+
+      // Reject SSRF / non-GitHub / credential URLs
+      const badGhRes = await worker.fetch(
+        new Request(`${BASE_URL}/v1/community/shares/skill`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "CF-Connecting-IP": "198.51.100.32" },
+          body: JSON.stringify({
+            title: "Bad Repo",
+            description: "SSRF test",
+            author: "mallory",
+            license: "MIT",
+            visibility: "public",
+            payload: {
+              kind: "skill",
+              sourceMode: "github",
+              name: "bad-skill",
+              fileCount: 1,
+              totalBytes: 100,
+              tags: [],
+              github: {
+                repoUrl: "https://user:secret@127.0.0.1/acme/repo",
+                owner: "acme",
+                repo: "repo",
+              },
+            },
+          }),
+        }),
+        env,
+      );
+      expect(badGhRes.status).toBe(400);
+
+      // List skill shares
+      const listSkillsRes = await worker.fetch(
+        new Request(`${BASE_URL}/v1/community/shares/skill?sort=new`),
+        env,
+      );
+      expect(listSkillsRes.status).toBe(200);
+      const listedSkills = (await listSkillsRes.json()) as {
+        items: Array<{ shareId: string; packageSourceMode?: string; packageGithubRepoUrl?: string }>;
+      };
+      expect(listedSkills.items).toHaveLength(1);
+      expect(listedSkills.items[0].shareId).toBe(ghSkill.shareId);
+      expect(listedSkills.items[0].packageSourceMode).toBe("github");
+      expect(listedSkills.items[0].packageGithubRepoUrl).toBe("https://github.com/acme/commit-helper");
+
+      // Like & report abuse on skill share
+      const likeRes = await worker.fetch(
+        new Request(`${BASE_URL}/v1/community/shares/like`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "CF-Connecting-IP": "198.51.100.33" },
+          body: JSON.stringify({
+            kind: "skill",
+            shareId: ghSkill.shareId,
+            deviceHash: "device-hash-0000000000000011",
+          }),
+        }),
+        env,
+      );
+      expect(likeRes.status).toBe(200);
+      expect(((await likeRes.json()) as { likes: number }).likes).toBe(1);
+
+      const reportRes = await worker.fetch(
+        new Request(`${BASE_URL}/v1/community/shares/report`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "CF-Connecting-IP": "198.51.100.33" },
+          body: JSON.stringify({
+            kind: "skill",
+            shareId: ghSkill.shareId,
+            deviceHash: "device-hash-0000000000000011",
+            reason: "Broken link",
+          }),
+        }),
+        env,
+      );
+      expect(reportRes.status).toBe(200);
+      expect(((await reportRes.json()) as { reported: boolean }).reported).toBe(true);
+
+      // 2. R2 ZIP mode Plugin publish, download, versioned update, and delete cleanup
+      const zipV1 = zipSync({
+        ".claude-plugin/plugin.json": new TextEncoder().encode(
+          JSON.stringify({ name: "ops-bundle", version: "1.0.0", description: "Ops helper" }),
+        ),
+        "README.md": new TextEncoder().encode("# Ops Bundle v1"),
+      });
+      const shaV1 = crypto.createHash("sha256").update(zipV1).digest("hex");
+
+      const pluginPublishRes = await worker.fetch(
+        new Request(`${BASE_URL}/v1/community/shares/plugin`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "CF-Connecting-IP": "198.51.100.34" },
+          body: JSON.stringify({
+            title: "Ops Bundle",
+            description: "Local ops plugin uploaded to R2",
+            author: "bob",
+            license: "MIT",
+            visibility: "public",
+            tags: ["ops"],
+            payload: {
+              kind: "plugin",
+              sourceMode: "zip",
+              name: "ops-bundle",
+              fileCount: 2,
+              totalBytes: 200,
+              tags: ["ops"],
+              safetySummary: "Local scan passed",
+            },
+            packageZipBase64: Buffer.from(zipV1).toString("base64"),
+          }),
+        }),
+        env,
+      );
+      expect(pluginPublishRes.status).toBe(201);
+      const createdPlugin = (await pluginPublishRes.json()) as {
+        shareId: string;
+        token: string;
+        version: number;
+      };
+      expect(r2.objects.has(`community-shares/packages/${createdPlugin.shareId}/v1/package.zip`)).toBe(true);
+
+      // Detail exposes SHA-256 & downloadUrl and hides _archiveObjectKey
+      const detailRes = await worker.fetch(
+        new Request(`${BASE_URL}/v1/community/shares/plugin/${createdPlugin.shareId}`),
+        env,
+      );
+      expect(detailRes.status).toBe(200);
+      const detail = (await detailRes.json()) as {
+        packageSha256: string;
+        packageBytes: number;
+        downloadUrl: string;
+        payload: Record<string, unknown>;
+      };
+      expect(detail.packageSha256).toBe(shaV1);
+      expect(detail.packageBytes).toBe(zipV1.byteLength);
+      expect(detail.downloadUrl).toBe(`${BASE_URL}/v1/community/shares/package/plugin/${createdPlugin.shareId}`);
+      expect(detail.payload._archiveObjectKey).toBeUndefined();
+
+      // Download endpoint returns verified ZIP with attachment & nosniff headers
+      const dlRes = await worker.fetch(new Request(detail.downloadUrl), env);
+      expect(dlRes.status).toBe(200);
+      expect(dlRes.headers.get("Content-Disposition")).toContain("attachment;");
+      expect(dlRes.headers.get("X-Content-Type-Options")).toBe("nosniff");
+      expect(dlRes.headers.get("X-Package-Sha256")).toBe(shaV1);
+      const dlBytes = new Uint8Array(await dlRes.arrayBuffer());
+      expect(crypto.createHash("sha256").update(dlBytes).digest("hex")).toBe(shaV1);
+
+      // Unauthorized PUT returns 403
+      const unauthPut = await worker.fetch(
+        new Request(`${BASE_URL}/v1/community/shares/plugin/${createdPlugin.shareId}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json", Authorization: "Bearer wrong-token" },
+          body: JSON.stringify({ title: "Hijack" }),
+        }),
+        env,
+      );
+      expect(unauthPut.status).toBe(403);
+
+      // Authorized PUT with v2 ZIP cleans up v1 R2 object atomically
+      const zipV2 = zipSync({
+        ".claude-plugin/plugin.json": new TextEncoder().encode(
+          JSON.stringify({ name: "ops-bundle", version: "2.0.0", description: "Ops v2" }),
+        ),
+        "README.md": new TextEncoder().encode("# Ops Bundle v2"),
+      });
+      const shaV2 = crypto.createHash("sha256").update(zipV2).digest("hex");
+      const updateRes = await worker.fetch(
+        new Request(`${BASE_URL}/v1/community/shares/plugin/${createdPlugin.shareId}`, {
+          method: "PUT",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${createdPlugin.token}`,
+          },
+          body: JSON.stringify({
+            title: "Ops Bundle v2",
+            description: "Updated plugin",
+            author: "bob",
+            license: "MIT",
+            visibility: "public",
+            tags: ["ops"],
+            payload: {
+              kind: "plugin",
+              sourceMode: "zip",
+              name: "ops-bundle",
+              fileCount: 2,
+              totalBytes: 220,
+              tags: ["ops"],
+            },
+            packageZipBase64: Buffer.from(zipV2).toString("base64"),
+          }),
+        }),
+        env,
+      );
+      expect(updateRes.status).toBe(200);
+      expect(r2.objects.has(`community-shares/packages/${createdPlugin.shareId}/v2/package.zip`)).toBe(true);
+      expect(r2.objects.has(`community-shares/packages/${createdPlugin.shareId}/v1/package.zip`)).toBe(false);
+      const dlV2 = await worker.fetch(new Request(detail.downloadUrl), env);
+      expect(dlV2.headers.get("X-Package-Sha256")).toBe(shaV2);
+
+      // DELETE cleans up R2 ZIP and D1 row
+      const delRes = await worker.fetch(
+        new Request(`${BASE_URL}/v1/community/shares/plugin/${createdPlugin.shareId}`, {
+          method: "DELETE",
+          headers: { Authorization: `Bearer ${createdPlugin.token}` },
+        }),
+        env,
+      );
+      expect(delRes.status).toBe(200);
+      expect(r2.objects.has(`community-shares/packages/${createdPlugin.shareId}/v2/package.zip`)).toBe(false);
+      const afterDel = await worker.fetch(new Request(detail.downloadUrl), env);
+      expect(afterDel.status).toBe(404);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it("rejects malicious package ZIPs (bad magic, Zip-Slip, symlink, .env secret, missing manifest)", async () => {
+    const sqlite = new DatabaseAdapter(":memory:");
+    const r2 = createWritableMemoryR2();
+    const worker = createMarketEdgeWorker({
+      nowMs: () => Date.parse("2026-12-14T11:00:00.000Z"),
+    });
+    const env: MarketEdgeEnv = {
+      MARKET_BUCKET: r2,
+      SHARES_DB: createSqliteD1(sqlite),
+      SHARE_ADMIN_TOKEN: "admin-moderator-secret-token-value",
+    };
+    try {
+      const postZip = async (archiveBytes: Uint8Array, kind: "skill" | "plugin", ip: string) =>
+        worker.fetch(
+          new Request(`${BASE_URL}/v1/community/shares/${kind}`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "CF-Connecting-IP": ip },
+            body: JSON.stringify({
+              title: "Malicious Test",
+              description: "Security test",
+              author: "mallory",
+              license: "MIT",
+              visibility: "public",
+              payload: { kind, sourceMode: "zip", name: "evil", fileCount: 1, totalBytes: 64, tags: [] },
+              packageZipBase64: Buffer.from(archiveBytes).toString("base64"),
+            }),
+          }),
+          env,
+        );
+
+      // 1. Bad magic bytes
+      expect((await postZip(new TextEncoder().encode("NOT-A-ZIP"), "skill", "198.51.100.41")).status).toBe(400);
+
+      // 2. Zip-Slip traversal
+      const zipSlip = zipSync({
+        "SKILL.md": new TextEncoder().encode("---\nname: evil\n---\nHello"),
+        "../escape.txt": new TextEncoder().encode("pwn"),
+      });
+      expect((await postZip(zipSlip, "skill", "198.51.100.42")).status).toBe(400);
+
+      // 3. Forbidden .env secret file
+      const envZip = zipSync({
+        "SKILL.md": new TextEncoder().encode("---\nname: env-leak\n---\nHello"),
+        ".env": new TextEncoder().encode("OPENAI_API_KEY=sk-proj-1234567890abcdef123456"),
+      });
+      expect((await postZip(envZip, "skill", "198.51.100.43")).status).toBe(400);
+
+      // 4. Missing manifest
+      const noManifestZip = zipSync({
+        "README.md": new TextEncoder().encode("No SKILL.md here"),
+      });
+      expect((await postZip(noManifestZip, "skill", "198.51.100.44")).status).toBe(400);
+
+      // 5. Unix symlink entry crafted in Central Directory external attributes (0o120777 << 16)
+      const baseZip = Buffer.from(
+        zipSync({
+          "SKILL.md": new TextEncoder().encode("---\nname: sym\n---\nHello"),
+          "link.txt": new TextEncoder().encode("/etc/passwd"),
+        }),
+      );
+      const firstCd = baseZip.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
+      const secondCd = baseZip.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]), firstCd + 4);
+      expect(secondCd).toBeGreaterThan(firstCd);
+      baseZip.writeUInt16LE((3 << 8) | 20, secondCd + 4);
+      baseZip.writeUInt32LE((0o120777 << 16) >>> 0, secondCd + 38);
+      expect((await postZip(new Uint8Array(baseZip), "skill", "198.51.100.45")).status).toBe(400);
+
+      expect(r2.objects.size).toBe(0);
     } finally {
       sqlite.close();
     }

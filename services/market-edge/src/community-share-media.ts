@@ -6,6 +6,10 @@ import {
   shareJsonResponse,
   verifyShareAuthorization,
 } from "./community-share-http";
+import {
+  deleteSharePackageFromR2Strict,
+  extractStoredPackageObjectKey,
+} from "./community-share-package";
 import type {
   CommunityShareDbRow,
   CommunityShareEdgeKind,
@@ -145,8 +149,10 @@ export async function handleDeleteShare(
   }
 
   const storedMedia = parseStoredMedia(existing.media_json);
+  const storedPackageKey = extractStoredPackageObjectKey(existing.payload_json);
   try {
     await deleteShareImagesFromR2Strict(env, storedMedia);
+    await deleteSharePackageFromR2Strict(env, storedPackageKey);
   } catch (error) {
     let message = "Failed to delete share media from R2";
     if (error instanceof Error) {
@@ -155,6 +161,10 @@ export async function handleDeleteShare(
     return shareJsonResponse({ error: message }, 503);
   }
 
+  await db
+    .prepare("DELETE FROM community_share_reports WHERE kind = ? AND share_id = ?")
+    .bind(kind, shareId)
+    .run();
   await db
     .prepare("DELETE FROM community_share_likes WHERE kind = ? AND share_id = ?")
     .bind(kind, shareId)

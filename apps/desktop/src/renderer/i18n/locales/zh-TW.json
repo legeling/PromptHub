@@ -5794,7 +5794,7 @@
       "unpublishFailed": "停止分享失敗，請稍後再試。"
     },
     "wizard": {
-      "title": "分享擴充包",
+      "title": "發佈至社群商店",
       "step1": "安全與規範預檢",
       "step2": "提交到社群商店",
       "inspecting": "正在背景檢查檔案安全與大小...",
@@ -5830,7 +5830,20 @@
       "openCuratedSubmit": "前往社群精選投稿",
       "localReady": "安全與大小檢查已通過",
       "exportZipAgain": "重新匯出 ZIP 檔",
-      "exportedFileMeta": "已打包 {{files}} 個檔案"
+      "exportedFileMeta": "已打包 {{files}} 個檔案",
+      "githubModeReady": "GitHub 公開來源驗證通過 · 可直接發佈至社群商店",
+      "zipModeReady": "安全預檢通過 · 可直接上傳 ZIP 至社群商店",
+      "publishedBadge": "已發佈至社群商店 · v{{version}}",
+      "sourceModeGithub": "GitHub 公開儲存庫來源",
+      "sourceModeZip": "社群託管 ZIP 套件",
+      "offlineFallbackNotice": "社群商店服務尚未設定或目前離線，可使用下方本機 ZIP 匯出或複製儲存庫連結。",
+      "publishStoreHint": "發佈後將展示於 PromptHub 社群商店供所有人瀏覽與安裝，同時產生可複製短連結，隨時可更新或從商店下架。",
+      "secondaryActionsTitle": "離線匯出與原儲存庫連結",
+      "copyRepoLink": "複製儲存庫連結",
+      "publishSuccess": "已發佈至 PromptHub 社群商店",
+      "updateSuccess": "已更新至社群商店（v{{version}}）",
+      "publishFailed": "發佈至社群商店失敗，請稍後重試或使用下方本機 ZIP 匯出。",
+      "unpublishSuccess": "已從社群商店下架"
     },
     "import": {
       "title": "從社群分享匯入",
@@ -5882,6 +5895,19 @@
       "submitReport": "提交檢舉",
       "reportSubmitted": "已提交檢舉，感謝你協助維護社群安全。",
       "reportFailed": "提交檢舉失敗，請稍後重試。"
+    },
+    "store": {
+      "communityBadge": "社群",
+      "packageSourceLabel": "套件來源",
+      "packageSizeLabel": "檔案與大小",
+      "packageUpdated": "已更新 {{name}}",
+      "packageInstallFailed": "安裝社群套件失敗，請稍後重試。",
+      "updatePackage": "更新",
+      "installRiskTitle": "確認安裝社群套件？",
+      "installZipRiskMessage": "「{{name}}」由社群成員發佈。安裝前將強制驗證 SHA-256 完整性並執行本機靜態安全掃描，絕不會覆蓋你的同名手動設定。",
+      "installGithubRiskMessage": "「{{name}}」將從公開 GitHub 儲存庫拉取並於本機完成靜態安全掃描後安裝，絕不會覆蓋你的同名手動設定。",
+      "confirmInstall": "確認並安裝",
+      "confirmUpdate": "確認更新"
     }
   },
   "crossDeviceMigration": {

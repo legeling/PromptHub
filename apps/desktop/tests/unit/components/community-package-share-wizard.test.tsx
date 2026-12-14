@@ -1,8 +1,12 @@
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { PackageShareInspectionResult } from "@prompthub/shared/types";
+import type {
+  CommunityShareLocalRecord,
+  PackageShareInspectionResult,
+} from "@prompthub/shared/types";
 
 import { CommunityPackageShareWizard } from "../../../src/renderer/components/community-share/CommunityPackageShareWizard";
+import { useCommunityShareStore } from "../../../src/renderer/components/community-share/useCommunityShareState";
 import { ToastProvider } from "../../../src/renderer/components/ui/Toast";
 import { renderWithI18n } from "../../helpers/i18n";
 import { installWindowMocks } from "../../helpers/window";
@@ -28,6 +32,7 @@ function createInspection(
     blocked: false,
     blockingReasons: [],
     topicTag: "prompthub-skill",
+    serviceConfigured: true,
     github: {
       repoUrl: "https://github.com/acme/commit-helper",
       owner: "acme",
@@ -38,6 +43,28 @@ function createInspection(
     prefilledSubmissionUrl:
       "https://github.com/legeling/PromptHub/issues/new?title=Submit+skill",
     submissionGuideUrl: "https://github.com/legeling/PromptHub",
+    ...overrides,
+  };
+}
+
+function createPublishedRecord(
+  overrides: Partial<CommunityShareLocalRecord> = {},
+): CommunityShareLocalRecord {
+  return {
+    shareId: "ab23cd45ef67",
+    kind: "skill",
+    assetId: "skill-commit",
+    version: 1,
+    visibility: "public",
+    title: "Commit Helper",
+    author: "alice",
+    license: "MIT",
+    shareUrl: "https://market.example.com/s/skill/ab23cd45ef67",
+    deepLinkUrl: "prompthub://share/skill/ab23cd45ef67",
+    contentDigest: "digest-1",
+    packageSourceMode: "github",
+    createdAt: "2026-12-14T00:00:00.000Z",
+    updatedAt: "2026-12-14T00:00:00.000Z",
     ...overrides,
   };
 }
@@ -56,14 +83,30 @@ function installWizardApi(
     prepareShare: vi.fn(),
     publishShare: vi.fn(),
     updateShare: vi.fn(),
-    unpublishShare: vi.fn(),
+    publishPackageShare: vi.fn().mockResolvedValue({
+      record: createPublishedRecord(),
+      shareUrl: "https://market.example.com/s/skill/ab23cd45ef67",
+      deepLinkUrl: "prompthub://share/skill/ab23cd45ef67",
+      version: 1,
+      redactions: [],
+    }),
+    updatePackageShare: vi.fn().mockResolvedValue({
+      record: createPublishedRecord({ version: 2 }),
+      shareUrl: "https://market.example.com/s/skill/ab23cd45ef67",
+      deepLinkUrl: "prompthub://share/skill/ab23cd45ef67",
+      version: 2,
+      redactions: [],
+    }),
+    unpublishShare: vi.fn().mockResolvedValue(undefined),
     inspectPackageForShare: vi.fn().mockResolvedValue(createInspection()),
     exportSubmissionBundle: vi.fn().mockResolvedValue({
       zipPath: "/Users/alice/Downloads/commit-helper-submission.zip",
       fileCount: 3,
     }),
     fetchSharePreview: vi.fn(),
+    fetchPackageShareDetail: vi.fn(),
     importShare: vi.fn(),
+    installCommunityPackage: vi.fn(),
     listCommunityShares: vi.fn(),
     likeShare: vi.fn(),
     reportShare: vi.fn(),
@@ -76,17 +119,29 @@ function installWizardApi(
 describe("CommunityPackageShareWizard", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    useCommunityShareStore.getState().reset();
   });
 
-  it("shows one-click install link copy for GitHub-sourced package and hides curated submit inside a collapsed link", async () => {
-    installWizardApi({
-      inspectPackageForShare: vi.fn().mockResolvedValue(createInspection()),
+  it("publishes GitHub-sourced Skill to Community Store, transitions to managed state, refreshes catalog, and supports update & unpublish", async () => {
+    const publishPackageShare = vi.fn().mockResolvedValue({
+      record: createPublishedRecord(),
+      shareUrl: "https://market.example.com/s/skill/ab23cd45ef67",
+      deepLinkUrl: "prompthub://share/skill/ab23cd45ef67",
+      version: 1,
+      redactions: [],
     });
-
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    Object.defineProperty(navigator, "clipboard", {
-      value: { writeText },
-      configurable: true,
+    const updatePackageShare = vi.fn().mockResolvedValue({
+      record: createPublishedRecord({ version: 2 }),
+      shareUrl: "https://market.example.com/s/skill/ab23cd45ef67",
+      deepLinkUrl: "prompthub://share/skill/ab23cd45ef67",
+      version: 2,
+      redactions: [],
+    });
+    const unpublishShare = vi.fn().mockResolvedValue(undefined);
+    installWizardApi({
+      publishPackageShare,
+      updatePackageShare,
+      unpublishShare,
     });
 
     await renderWithI18n(
@@ -105,39 +160,62 @@ describe("CommunityPackageShareWizard", () => {
     expect(
       await screen.findByTestId("community-package-github-card"),
     ).toBeVisible();
-    // No 2-step wizard, no GitHub Topic, no submission-meta.json box
-    expect(screen.queryByText("prompthub-skill")).not.toBeInTheDocument();
-    expect(screen.queryByText('{"slug":"commit-helper"}')).not.toBeInTheDocument();
-    expect(
-      screen.getByDisplayValue("https://github.com/acme/commit-helper"),
-    ).toBeVisible();
+    const publishBtn = screen.getByTestId("community-package-publish-button");
+    expect(publishBtn).toHaveTextContent(/Publish to Community Store/i);
 
-    fireEvent.click(screen.getByTestId("community-package-copy-link"));
+    fireEvent.click(publishBtn);
+
     await waitFor(() => {
-      expect(writeText).toHaveBeenCalledWith(
-        "https://github.com/acme/commit-helper",
+      expect(publishPackageShare).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: "skill",
+          assetId: "skill-commit",
+          sourceMode: "github",
+          visibility: "public",
+          license: "MIT",
+        }),
       );
     });
 
-    const curatedLink = screen.getByTestId("community-package-curated-link");
-    expect(curatedLink).not.toBeVisible();
-    fireEvent.click(
-      screen.getByRole("button", { name: /Want to submit to Community Curated/i }),
-    );
-    expect(curatedLink).toBeVisible();
-    expect(curatedLink).toHaveAttribute(
-      "href",
-      "https://github.com/legeling/PromptHub/issues/new?title=Submit+skill",
-    );
-    expect(curatedLink).toHaveAttribute("rel", "noopener noreferrer");
+    expect(
+      await screen.findByTestId("community-package-managed-pane"),
+    ).toBeVisible();
+    expect(
+      useCommunityShareStore.getState().catalogRevisionByKind.skill,
+    ).toBe(1);
+
+    // Update
+    fireEvent.click(screen.getByTestId("community-package-update-button"));
+    await waitFor(() => {
+      expect(updatePackageShare).toHaveBeenCalledWith(
+        expect.objectContaining({ shareId: "ab23cd45ef67" }),
+      );
+    });
+    expect(
+      useCommunityShareStore.getState().catalogRevisionByKind.skill,
+    ).toBe(2);
+
+    // Unpublish with confirmation dialog
+    fireEvent.click(screen.getByTestId("community-package-unpublish-button"));
+    const confirmButtons = await screen.findAllByRole("button", {
+      name: /Remove from Store|Stop sharing/i,
+    });
+    fireEvent.click(confirmButtons[confirmButtons.length - 1]);
+    await waitFor(() => {
+      expect(unpublishShare).toHaveBeenCalledWith("ab23cd45ef67");
+    });
+    expect(
+      useCommunityShareStore.getState().catalogRevisionByKind.skill,
+    ).toBe(3);
   });
 
-  it("blocks on safety failure, rescans, exports shareable ZIP directly for local packages, and opens folder", async () => {
+  it("blocks on safety failure, rescans, and falls back gracefully to local ZIP export when offline/unconfigured", async () => {
     const inspectPackageForShare = vi
       .fn()
       .mockResolvedValueOnce(
         createInspection({
           github: undefined,
+          serviceConfigured: false,
           blocked: true,
           blockingReasons: ["Hardcoded secret token"],
           checks: [
@@ -151,7 +229,9 @@ describe("CommunityPackageShareWizard", () => {
           ],
         }),
       )
-      .mockResolvedValueOnce(createInspection({ github: undefined }));
+      .mockResolvedValueOnce(
+        createInspection({ github: undefined, serviceConfigured: false }),
+      );
     const { openPath } = installWizardApi({ inspectPackageForShare });
 
     await renderWithI18n(
@@ -172,15 +252,15 @@ describe("CommunityPackageShareWizard", () => {
     ).toBeVisible();
     expect(screen.getByText(/Hardcoded secret token/)).toBeVisible();
     expect(
-      screen.queryByTestId("community-package-export-zip"),
+      screen.queryByTestId("community-package-publish-button"),
     ).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /Scan again/i }));
-    const exportBtn = await screen.findByTestId("community-package-export-zip");
     expect(
-      screen.getByTestId("community-package-local-card"),
+      await screen.findByTestId("community-package-offline-notice"),
     ).toBeVisible();
 
+    const exportBtn = screen.getByTestId("community-package-export-zip");
     fireEvent.click(exportBtn);
 
     const exportResult = await screen.findByTestId(

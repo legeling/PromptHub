@@ -121,6 +121,16 @@ export function findInstalledRegistrySkill(
   skills: Skill[],
   registrySkill: RegistrySkill,
 ): Skill | null {
+  if (registrySkill.community_share_id) {
+    const expectedSourceId =
+      `community-share:skill:${registrySkill.community_share_id}`.toLowerCase();
+    return (
+      skills.find(
+        (skill) => skill.source_id?.toLowerCase() === expectedSourceId,
+      ) || null
+    );
+  }
+
   const slug = registrySkill.slug.toLowerCase();
   const sourceId = registrySkill.source_id?.toLowerCase();
   const contentUrl = registrySkill.content_url?.toLowerCase();

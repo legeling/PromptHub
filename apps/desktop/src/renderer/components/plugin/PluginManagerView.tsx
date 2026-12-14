@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { observedDistributionPresence } from "@prompthub/shared/utils/resource-observation";
 import { ResourceDistributionNotice } from "../resources/ResourceDistributionNotice";
 import { ResourceLibraryControls } from "../resources/ResourceLibraryControls";
@@ -28,6 +28,7 @@ import {
 import { Button } from "../ui/Button";
 import { LazyCommunityPackageShareWizard } from "../community-share/LazyCommunityShareModals";
 import { StoreShareLauncher } from "../community-share/StoreShareLauncher";
+import { useCommunityShareStore } from "../community-share/useCommunityShareState";
 import { Spinner } from "../ui/Spinner";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { ContextMenu } from "../ui/ContextMenu";
@@ -144,6 +145,8 @@ export function PluginManagerView({ model }: PluginManagerViewProps) {
     setLibraryFilter,
     librarySourceFilter,
     setLibrarySourceFilter,
+    marketTrustFilter,
+    setMarketTrustFilter,
     libraryGalleryColumnOptions,
     libraryGalleryGridStyle,
     selectedLibraryDetailPlugin,
@@ -213,6 +216,14 @@ export function PluginManagerView({ model }: PluginManagerViewProps) {
     id: string;
     title: string;
   } | null>(null);
+  const communityPluginCatalogRevision = useCommunityShareStore(
+    (state) => state.catalogRevisionByKind.plugin,
+  );
+  useEffect(() => {
+    if (communityPluginCatalogRevision > 0) {
+      void load({ force: true });
+    }
+  }, [communityPluginCatalogRevision, load]);
 
   const enrichedContextMenuItems = useMemo(() => {
     if (!contextMenu) {
@@ -733,6 +744,40 @@ export function PluginManagerView({ model }: PluginManagerViewProps) {
           />
         ) : selectedTab === "market" ? (
           <div className="space-y-8">
+            {(selectedMarketSourceId === "prompthub-official" ||
+              selectedMarketSourceId === "all") && (
+              <div
+                className="flex flex-wrap items-center gap-2"
+                data-testid="plugin-store-trust-filter"
+              >
+                <button
+                  type="button"
+                  data-testid="plugin-store-trust-all"
+                  aria-pressed={marketTrustFilter === "all"}
+                  onClick={() => setMarketTrustFilter("all")}
+                  className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+                    marketTrustFilter === "all"
+                      ? "bg-primary text-primary-foreground"
+                      : "border border-border bg-card/80 text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  {t("promptStore.filterAllTrust", { defaultValue: "All" })}
+                </button>
+                <button
+                  type="button"
+                  data-testid="plugin-store-trust-curated"
+                  aria-pressed={marketTrustFilter === "curated"}
+                  onClick={() => setMarketTrustFilter("curated")}
+                  className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+                    marketTrustFilter === "curated"
+                      ? "bg-primary text-primary-foreground"
+                      : "border border-border bg-card/80 text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  {t("marketTrust.curated", { defaultValue: "Curated" })}
+                </button>
+              </div>
+            )}
             {selectedCustomSource ? (
               <div className="flex justify-end">
                 <button

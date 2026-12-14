@@ -5794,7 +5794,7 @@
       "unpublishFailed": "No se pudo detener el uso compartido."
     },
     "wizard": {
-      "title": "Compartir paquete",
+      "title": "Publicar en la tienda comunitaria",
       "step1": "Comprobación de seguridad y formato",
       "step2": "Enviar a la tienda comunitaria",
       "inspecting": "Comprobando seguridad y tamaño del paquete...",
@@ -5830,7 +5830,20 @@
       "openCuratedSubmit": "Enviar a Destacados",
       "localReady": "Comprobación de seguridad y tamaño superada",
       "exportZipAgain": "Exportar ZIP de nuevo",
-      "exportedFileMeta": "{{files}} archivos empaquetados"
+      "exportedFileMeta": "{{files}} archivos empaquetados",
+      "githubModeReady": "Fuente de GitHub verificada · lista para la tienda comunitaria",
+      "zipModeReady": "Análisis de seguridad superado · listo para subir ZIP a la tienda",
+      "publishedBadge": "Publicado en la tienda comunitaria · v{{version}}",
+      "sourceModeGithub": "Repositorio público de GitHub",
+      "sourceModeZip": "ZIP alojado en la comunidad",
+      "offlineFallbackNotice": "El servicio de la tienda comunitaria no está configurado o está sin conexión. Puedes exportar un ZIP local o copiar el enlace del repositorio abajo.",
+      "publishStoreHint": "Los paquetes publicados aparecen en la tienda comunitaria de PromptHub con un enlace compartible que puedes actualizar o retirar en cualquier momento.",
+      "secondaryActionsTitle": "Exportación sin conexión y enlace del repositorio",
+      "copyRepoLink": "Copiar enlace del repositorio",
+      "publishSuccess": "Publicado en la tienda comunitaria de PromptHub.",
+      "updateSuccess": "Actualizado en la tienda comunitaria (v{{version}}).",
+      "publishFailed": "No se pudo publicar en la tienda comunitaria. Vuelve a intentarlo o usa la exportación ZIP local abajo.",
+      "unpublishSuccess": "Retirado de la tienda comunitaria."
     },
     "import": {
       "title": "Importar desde recurso compartido",
@@ -5882,6 +5895,19 @@
       "submitReport": "Enviar reporte",
       "reportSubmitted": "Reporte enviado. Gracias por ayudar a mantener segura la tienda.",
       "reportFailed": "No se pudo enviar el reporte. Inténtalo de nuevo."
+    },
+    "store": {
+      "communityBadge": "Comunidad",
+      "packageSourceLabel": "Origen del paquete",
+      "packageSizeLabel": "Archivos y tamaño",
+      "packageUpdated": "{{name}} actualizado",
+      "packageInstallFailed": "No se pudo instalar el paquete comunitario.",
+      "updatePackage": "Actualizar",
+      "installRiskTitle": "¿Instalar paquete comunitario?",
+      "installZipRiskMessage": "Este paquete («{{name}}») fue publicado por la comunidad. PromptHub verificará su integridad SHA-256 y ejecutará un análisis estático local antes de instalarlo, sin sobrescribir tus elementos manuales.",
+      "installGithubRiskMessage": "Este paquete («{{name}}») se descargará desde su repositorio público de GitHub y se analizará localmente antes de instalarlo, sin sobrescribir tus elementos manuales.",
+      "confirmInstall": "Confirmar e instalar",
+      "confirmUpdate": "Confirmar actualización"
     }
   },
   "crossDeviceMigration": {

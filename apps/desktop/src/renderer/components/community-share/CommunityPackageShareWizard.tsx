@@ -1,19 +1,24 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  CheckIcon,
-  CopyIcon,
   DownloadIcon,
   Loader2Icon,
   RefreshCwIcon,
+  Trash2Icon,
+  UploadIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type {
   CommunityPackageShareKind,
+  CommunityPackageSourceMode,
+  CommunityShareLicense,
+  CommunityShareLocalRecord,
+  CommunityShareVisibility,
   ExportSubmissionBundleResult,
   PackageShareInspectionResult,
 } from "@prompthub/shared/types";
 
 import { Button } from "../ui/Button";
+import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { Modal } from "../ui/Modal";
 import { useToast } from "../ui/Toast";
 import { CommunityPackageShareBody } from "./CommunityPackageShareBody";
@@ -22,6 +27,10 @@ import {
   getShareErrorMessage,
   isSafeHttpUrl,
 } from "./community-share-utils";
+import {
+  notifyCommunityCatalogChanged,
+  useCommunityShareStore,
+} from "./useCommunityShareState";
 import { useShareCopyFeedback } from "./useShareCopyFeedback";
 import styles from "./CommunityPackageShareWizard.module.css";
 
@@ -34,13 +43,14 @@ export interface CommunityPackageShareWizardProps {
 }
 
 /**
- * 轨道 A（Skill / Plugin）极简一键分享弹窗：
- * 打开即在后台自动完成安全与体积检查；GitHub 来源一键复制安装/分享链接，
- * 纯本地包检查通过后一键导出可分享 ZIP 并提供打开所在文件夹。
+ * Skill / Plugin 社区商店直传发布弹窗：
+ * 打开即完成后台安全扫描；校验通过后主操作为「发布到社区商店」（GitHub 源登记或 R2 安检 ZIP 直传），
+ * 发布后进入管理态支持版本更新、从商店下架与复制短链，并自动刷新对应商店目录；
+ * 本地 ZIP 导出与原仓库链接复制作为次级/离线兜底保留。
  *
  * @param {CommunityPackageShareWizardProps} props 弹窗入参
- * @returns {JSX.Element | null} 极简分享卡片弹窗
- * @throws {never} 异步异常均在卡片内联呈现
+ * @returns {JSX.Element | null} 发布弹窗
+ * @throws {never} 异步异常均在弹窗内联呈现
  */
 export function CommunityPackageShareWizard(
   props: CommunityPackageShareWizardProps,
@@ -64,11 +74,28 @@ function CommunityPackageShareCardContent({
   const { t } = useTranslation();
   const { showToast } = useToast();
   const { copiedKey, copyText } = useShareCopyFeedback();
+  const upsertRecord = useCommunityShareStore((state) => state.upsertRecord);
+  const removeRecordByShareId = useCommunityShareStore(
+    (state) => state.removeRecordByShareId,
+  );
 
   const [inspection, setInspection] =
     useState<PackageShareInspectionResult | null>(null);
+  const [activeRecord, setActiveRecord] =
+    useState<CommunityShareLocalRecord | null>(null);
+  const [title, setTitle] = useState(assetTitle ?? "");
+  const [description, setDescription] = useState("");
+  const [author, setAuthor] = useState("");
+  const [license, setLicense] = useState<CommunityShareLicense>("MIT");
+  const [visibility, setVisibility] =
+    useState<CommunityShareVisibility>("public");
+
   const [isInspecting, setIsInspecting] = useState(false);
   const [inspectError, setInspectError] = useState<string | null>(null);
+  const [isPublishing, setIsPublishing] = useState(false);
+  const [publishError, setPublishError] = useState<string | null>(null);
+  const [isUnpublishing, setIsUnpublishing] = useState(false);
+  const [confirmUnpublishOpen, setConfirmUnpublishOpen] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
   const [exportResult, setExportResult] =
     useState<ExportSubmissionBundleResult | null>(null);
@@ -90,6 +117,7 @@ function CommunityPackageShareCardContent({
       const requestSeq = ++inspectSeqRef.current;
       setIsInspecting(true);
       setInspectError(null);
+      setPublishError(null);
       setExportError(null);
       try {
         const result = await window.api.communityShare.inspectPackageForShare({
@@ -103,6 +131,13 @@ function CommunityPackageShareCardContent({
           return;
         }
         setInspection(result);
+        const existing = result.existingShare ?? null;
+        setActiveRecord(existing);
+        setTitle(existing?.title || result.name || assetTitle || "");
+        setDescription(result.description ?? "");
+        setAuthor(existing?.author ?? "");
+        setLicense(existing?.license ?? "MIT");
+        setVisibility(existing?.visibility ?? "public");
       } catch (error) {
         if (
           sessionRef.current !== currentSession ||
@@ -127,7 +162,7 @@ function CommunityPackageShareCardContent({
         }
       }
     },
-    [assetId, kind, t],
+    [assetId, assetTitle, kind, t],
   );
 
   useEffect(() => {
@@ -135,10 +170,15 @@ function CommunityPackageShareCardContent({
     sessionRef.current = nextSession;
     inspectSeqRef.current += 1;
     setInspection(null);
+    setActiveRecord(null);
     setInspectError(null);
+    setPublishError(null);
     setExportResult(null);
     setExportError(null);
+    setConfirmUnpublishOpen(false);
     setIsInspecting(false);
+    setIsPublishing(false);
+    setIsUnpublishing(false);
     setIsExporting(false);
 
     if (isOpen && assetId) {
@@ -151,15 +191,140 @@ function CommunityPackageShareCardContent({
     };
   }, [assetId, isOpen, kind, runInspection]);
 
-  const handleCopyShareLink = async (url: string) => {
-    const ok = await copyText("package-link", url);
+  const handleCopyUrl = async (key: string, url: string) => {
+    const ok = await copyText(key, url);
     if (ok) {
       showToast(
         t("communityShare.wizard.linkCopied", {
-          defaultValue: "Install link copied to clipboard.",
+          defaultValue: "Link copied to clipboard.",
         }),
         "success",
       );
+    }
+  };
+
+  let githubShareUrl = "";
+  let curatedUrl = "";
+  if (inspection) {
+    githubShareUrl = buildPackageShareLink(inspection);
+    if (isSafeHttpUrl(inspection.prefilledSubmissionUrl)) {
+      curatedUrl = inspection.prefilledSubmissionUrl;
+    } else if (isSafeHttpUrl(inspection.submissionGuideUrl)) {
+      curatedUrl = inspection.submissionGuideUrl;
+    }
+  }
+
+  const sourceMode: CommunityPackageSourceMode =
+    githubShareUrl.length > 0 ? "github" : "zip";
+  const isBlocked = Boolean(inspection?.blocked);
+  const serviceConfigured =
+    inspection?.serviceConfigured !== false &&
+    typeof window.api?.communityShare?.publishPackageShare === "function";
+
+  const handlePublishOrUpdate = async () => {
+    if (isPublishing || !inspection || inspection.blocked || !serviceConfigured) {
+      return;
+    }
+
+    const currentSession = sessionRef.current;
+    setIsPublishing(true);
+    setPublishError(null);
+    try {
+      const result = activeRecord
+        ? await window.api.communityShare.updatePackageShare({
+            shareId: activeRecord.shareId,
+            sourceMode: activeRecord.packageSourceMode ?? sourceMode,
+            title: title.trim() || inspection.name,
+            description: description.trim(),
+            author: author.trim(),
+            license,
+            visibility,
+          })
+        : await window.api.communityShare.publishPackageShare({
+            kind,
+            assetId,
+            sourceMode,
+            title: title.trim() || inspection.name,
+            description: description.trim(),
+            author: author.trim(),
+            license,
+            visibility,
+          });
+      if (sessionRef.current !== currentSession) {
+        return;
+      }
+      setActiveRecord(result.record);
+      upsertRecord(result.record);
+      notifyCommunityCatalogChanged(kind);
+      showToast(
+        activeRecord
+          ? t("communityShare.wizard.updateSuccess", {
+              version: result.version,
+              defaultValue: "Updated in Community Store (v{{version}}).",
+            })
+          : t("communityShare.wizard.publishSuccess", {
+              defaultValue: "Published to PromptHub Community Store.",
+            }),
+        "success",
+      );
+    } catch (error) {
+      if (sessionRef.current !== currentSession) {
+        return;
+      }
+      setPublishError(
+        getShareErrorMessage(
+          error,
+          t("communityShare.wizard.publishFailed", {
+            defaultValue:
+              "Could not publish to Community Store. You can retry or use local ZIP export below.",
+          }),
+        ),
+      );
+    } finally {
+      if (sessionRef.current === currentSession) {
+        setIsPublishing(false);
+      }
+    }
+  };
+
+  const handleConfirmUnpublish = async () => {
+    if (!activeRecord || isUnpublishing) {
+      return;
+    }
+    const currentSession = sessionRef.current;
+    setIsUnpublishing(true);
+    setPublishError(null);
+    try {
+      await window.api.communityShare.unpublishShare(activeRecord.shareId);
+      if (sessionRef.current !== currentSession) {
+        return;
+      }
+      removeRecordByShareId(activeRecord.shareId);
+      notifyCommunityCatalogChanged(kind);
+      setActiveRecord(null);
+      setConfirmUnpublishOpen(false);
+      showToast(
+        t("communityShare.wizard.unpublishSuccess", {
+          defaultValue: "Removed from Community Store.",
+        }),
+        "success",
+      );
+    } catch (error) {
+      if (sessionRef.current !== currentSession) {
+        return;
+      }
+      setPublishError(
+        getShareErrorMessage(
+          error,
+          t("communityShare.managed.unpublishFailed", {
+            defaultValue: "Could not remove from Community Store.",
+          }),
+        ),
+      );
+    } finally {
+      if (sessionRef.current === currentSession) {
+        setIsUnpublishing(false);
+      }
     }
   };
 
@@ -221,102 +386,66 @@ function CommunityPackageShareCardContent({
     }
   };
 
-  let githubShareUrl = "";
-  let curatedUrl = "";
-  if (inspection) {
-    githubShareUrl = buildPackageShareLink(inspection);
-    if (isSafeHttpUrl(inspection.prefilledSubmissionUrl)) {
-      curatedUrl = inspection.prefilledSubmissionUrl;
-    } else if (isSafeHttpUrl(inspection.submissionGuideUrl)) {
-      curatedUrl = inspection.submissionGuideUrl;
-    }
-  }
-
-  const isBlocked = Boolean(inspection?.blocked);
-  const isReadyGithub = Boolean(
-    inspection && !isBlocked && githubShareUrl.length > 0,
-  );
-  const isReadyLocal = Boolean(
-    inspection && !isBlocked && githubShareUrl.length === 0,
-  );
+  const isReady = Boolean(inspection && !isBlocked);
 
   let modalFooter: JSX.Element;
-  if (isReadyGithub) {
+  if (isReady && activeRecord) {
     modalFooter = (
       <div className={styles.footer} data-testid="community-package-footer">
         <Button
           variant="secondary"
           size="sm"
-          className="whitespace-nowrap shrink-0"
-          onClick={onClose}
+          data-testid="community-package-unpublish-button"
+          disabled={isUnpublishing || isPublishing}
+          className="whitespace-nowrap shrink-0 text-destructive"
+          onClick={() => setConfirmUnpublishOpen(true)}
         >
-          {t("common.close", { defaultValue: "Close" })}
-        </Button>
-        <Button
-          variant="primary"
-          size="sm"
-          data-testid="community-package-copy-link"
-          className="whitespace-nowrap shrink-0"
-          onClick={() => {
-            void handleCopyShareLink(githubShareUrl);
-          }}
-        >
-          {copiedKey === "package-link" && (
-            <CheckIcon aria-hidden="true" className="h-3.5 w-3.5" />
-          )}
-          {copiedKey !== "package-link" && (
-            <CopyIcon aria-hidden="true" className="h-3.5 w-3.5" />
-          )}
+          <Trash2Icon aria-hidden="true" className="h-3.5 w-3.5" />
           <span>
-            {copiedKey === "package-link" &&
-              t("common.copied", { defaultValue: "Copied" })}
-            {copiedKey !== "package-link" &&
-              t("communityShare.wizard.copyShareLink", {
-                defaultValue: "Copy install/share link",
-              })}
-          </span>
-        </Button>
-      </div>
-    );
-  } else if (isReadyLocal && exportResult) {
-    modalFooter = (
-      <div className={styles.footer} data-testid="community-package-footer">
-        <Button
-          variant="secondary"
-          size="sm"
-          data-testid="community-package-export-zip"
-          disabled={isExporting}
-          className="whitespace-nowrap shrink-0"
-          onClick={() => {
-            void handleExportZip();
-          }}
-        >
-          {isExporting && (
-            <Loader2Icon
-              aria-hidden="true"
-              className="h-3.5 w-3.5 animate-spin"
-            />
-          )}
-          {!isExporting && (
-            <DownloadIcon aria-hidden="true" className="h-3.5 w-3.5" />
-          )}
-          <span>
-            {t("communityShare.wizard.exportZipAgain", {
-              defaultValue: "Export ZIP again",
+            {t("communityShare.managed.unpublish", {
+              defaultValue: "Remove from Store",
             })}
           </span>
         </Button>
-        <Button
-          variant="primary"
-          size="sm"
-          className="whitespace-nowrap shrink-0"
-          onClick={onClose}
-        >
-          {t("common.done", { defaultValue: "Done" })}
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button
+            variant="secondary"
+            size="sm"
+            className="whitespace-nowrap shrink-0"
+            onClick={onClose}
+          >
+            {t("common.close", { defaultValue: "Close" })}
+          </Button>
+          {serviceConfigured && (
+            <Button
+              variant="primary"
+              size="sm"
+              data-testid="community-package-update-button"
+              disabled={isPublishing || isUnpublishing}
+              className="whitespace-nowrap shrink-0"
+              onClick={() => {
+                void handlePublishOrUpdate();
+              }}
+            >
+              {isPublishing ? (
+                <Loader2Icon
+                  aria-hidden="true"
+                  className="h-3.5 w-3.5 animate-spin"
+                />
+              ) : (
+                <RefreshCwIcon aria-hidden="true" className="h-3.5 w-3.5" />
+              )}
+              <span>
+                {t("communityShare.managed.updateVersion", {
+                  defaultValue: "Update in Community Store",
+                })}
+              </span>
+            </Button>
+          )}
+        </div>
       </div>
     );
-  } else if (isReadyLocal) {
+  } else if (isReady && serviceConfigured) {
     modalFooter = (
       <div className={styles.footer} data-testid="community-package-footer">
         <Button
@@ -330,25 +459,60 @@ function CommunityPackageShareCardContent({
         <Button
           variant="primary"
           size="sm"
-          data-testid="community-package-export-zip"
+          data-testid="community-package-publish-button"
+          disabled={isPublishing}
+          className="whitespace-nowrap shrink-0"
+          onClick={() => {
+            void handlePublishOrUpdate();
+          }}
+        >
+          {isPublishing ? (
+            <Loader2Icon
+              aria-hidden="true"
+              className="h-3.5 w-3.5 animate-spin"
+            />
+          ) : (
+            <UploadIcon aria-hidden="true" className="h-3.5 w-3.5" />
+          )}
+          <span>
+            {t("communityShare.form.publishAction", {
+              defaultValue: "Publish to Community Store",
+            })}
+          </span>
+        </Button>
+      </div>
+    );
+  } else if (isReady) {
+    modalFooter = (
+      <div className={styles.footer} data-testid="community-package-footer">
+        <Button
+          variant="secondary"
+          size="sm"
+          className="whitespace-nowrap shrink-0"
+          onClick={onClose}
+        >
+          {t("common.close", { defaultValue: "Close" })}
+        </Button>
+        <Button
+          variant="primary"
+          size="sm"
           disabled={isExporting}
           className="whitespace-nowrap shrink-0"
           onClick={() => {
             void handleExportZip();
           }}
         >
-          {isExporting && (
+          {isExporting ? (
             <Loader2Icon
               aria-hidden="true"
               className="h-3.5 w-3.5 animate-spin"
             />
-          )}
-          {!isExporting && (
+          ) : (
             <DownloadIcon aria-hidden="true" className="h-3.5 w-3.5" />
           )}
           <span>
             {t("communityShare.wizard.exportZip", {
-              defaultValue: "Export shareable ZIP",
+              defaultValue: "Export local ZIP",
             })}
           </span>
         </Button>
@@ -386,28 +550,72 @@ function CommunityPackageShareCardContent({
   }
 
   return (
-    <Modal
-      isOpen={isOpen}
-      onClose={onClose}
-      title={t("communityShare.wizard.title", {
-        defaultValue: "Share package",
-      })}
-      subtitle={assetTitle || inspection?.name}
-      footer={modalFooter}
-      size="md"
-    >
-      <CommunityPackageShareBody
-        inspection={inspection}
-        isInspecting={isInspecting}
-        inspectError={inspectError}
-        githubShareUrl={githubShareUrl}
-        curatedUrl={curatedUrl}
-        exportResult={exportResult}
-        exportError={exportError}
-        onRevealBundle={() => {
-          void handleRevealBundle();
+    <>
+      <Modal
+        isOpen={isOpen}
+        onClose={onClose}
+        title={t("communityShare.wizard.title", {
+          defaultValue: "Publish to Community Store",
+        })}
+        subtitle={assetTitle || inspection?.name}
+        footer={modalFooter}
+        size="md"
+      >
+        <CommunityPackageShareBody
+          inspection={inspection}
+          activeRecord={activeRecord}
+          sourceMode={sourceMode}
+          isInspecting={isInspecting}
+          inspectError={inspectError}
+          publishError={publishError}
+          serviceConfigured={serviceConfigured}
+          title={title}
+          description={description}
+          author={author}
+          license={license}
+          visibility={visibility}
+          githubShareUrl={githubShareUrl}
+          curatedUrl={curatedUrl}
+          copiedKey={copiedKey}
+          isExporting={isExporting}
+          exportResult={exportResult}
+          exportError={exportError}
+          onTitleChange={setTitle}
+          onDescriptionChange={setDescription}
+          onAuthorChange={setAuthor}
+          onLicenseChange={setLicense}
+          onVisibilityChange={setVisibility}
+          onCopyUrl={(key, url) => {
+            void handleCopyUrl(key, url);
+          }}
+          onExportZip={() => {
+            void handleExportZip();
+          }}
+          onRevealBundle={() => {
+            void handleRevealBundle();
+          }}
+        />
+      </Modal>
+
+      <ConfirmDialog
+        isOpen={confirmUnpublishOpen}
+        title={t("communityShare.managed.unpublishConfirmTitle", {
+          defaultValue: "Remove from Community Store?",
+        })}
+        message={t("communityShare.managed.unpublishConfirmMessage", {
+          defaultValue:
+            "This removes your package from the Community Store and disables its share link. Your local copy is not affected.",
+        })}
+        confirmText={t("communityShare.managed.unpublish", {
+          defaultValue: "Remove from Store",
+        })}
+        cancelText={t("common.cancel", { defaultValue: "Cancel" })}
+        variant="destructive"
+        onConfirm={() => {
+          void handleConfirmUnpublish();
         }}
+        onClose={() => setConfirmUnpublishOpen(false)}
       />
-    </Modal>
+    </>
   );
 }

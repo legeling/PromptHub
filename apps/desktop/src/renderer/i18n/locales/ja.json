@@ -5794,7 +5794,7 @@
       "unpublishFailed": "共有の停止に失敗しました。"
     },
     "wizard": {
-      "title": "パッケージを共有",
+      "title": "コミュニティストアに公開",
       "step1": "安全性・形式チェック",
       "step2": "コミュニティストアへ登録",
       "inspecting": "ファイルの安全性とサイズを確認しています...",
@@ -5830,7 +5830,20 @@
       "openCuratedSubmit": "コミュニティ厳選に申請",
       "localReady": "安全性とサイズの確認が完了しました",
       "exportZipAgain": "ZIP を再書き出し",
-      "exportedFileMeta": "{{files}} 個のファイルをまとめました"
+      "exportedFileMeta": "{{files}} 個のファイルをまとめました",
+      "githubModeReady": "GitHub 公開リポジトリ確認済み · コミュニティストアへ公開可能",
+      "zipModeReady": "安全スキャン通過 · ZIP をコミュニティストアへ直接公開可能",
+      "publishedBadge": "コミュニティストア公開済み · v{{version}}",
+      "sourceModeGithub": "GitHub 公開リポジトリ",
+      "sourceModeZip": "コミュニティホスト ZIP",
+      "offlineFallbackNotice": "コミュニティストアサービスが未設定またはオフラインです。下のローカル ZIP エクスポートまたはリポジトリリンクのコピーを利用できます。",
+      "publishStoreHint": "公開すると PromptHub コミュニティストアに表示され、共有リンクも生成されます。いつでも更新または取り下げが可能です。",
+      "secondaryActionsTitle": "オフライン出力とリポジトリリンク",
+      "copyRepoLink": "リポジトリリンクをコピー",
+      "publishSuccess": "PromptHub コミュニティストアに公開しました。",
+      "updateSuccess": "コミュニティストアを更新しました（v{{version}}）。",
+      "publishFailed": "コミュニティストアへの公開に失敗しました。再試行するか下のローカル ZIP エクスポートをご利用ください。",
+      "unpublishSuccess": "コミュニティストアから取り下げました。"
     },
     "import": {
       "title": "コミュニティ共有からインポート",
@@ -5882,6 +5895,19 @@
       "submitReport": "報告を送信",
       "reportSubmitted": "報告を送信しました。ご協力ありがとうございます。",
       "reportFailed": "報告を送信できませんでした。再試行してください。"
+    },
+    "store": {
+      "communityBadge": "コミュニティ",
+      "packageSourceLabel": "パッケージソース",
+      "packageSizeLabel": "ファイル数とサイズ",
+      "packageUpdated": "{{name}} を更新しました",
+      "packageInstallFailed": "コミュニティパッケージのインストールに失敗しました。",
+      "updatePackage": "更新",
+      "installRiskTitle": "コミュニティパッケージをインストールしますか？",
+      "installZipRiskMessage": "「{{name}}」はコミュニティメンバーにより公開されています。インストール前に SHA-256 整合性検証とローカル静的スキャンを実施し、手動作成項目は上書きしません。",
+      "installGithubRiskMessage": "「{{name}}」を公開 GitHub リポジトリから取得し、ローカル静的スキャン後にインストールします。手動作成項目は上書きしません。",
+      "confirmInstall": "確認してインストール",
+      "confirmUpdate": "更新を確認"
     }
   },
   "crossDeviceMigration": {

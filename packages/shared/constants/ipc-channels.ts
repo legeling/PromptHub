@@ -74,6 +74,10 @@ export const IPC_CHANNELS = {
   COMMUNITY_SHARE_INSPECT_PACKAGE: "communityShare:inspectPackageForShare",
   COMMUNITY_SHARE_EXPORT_SUBMISSION_BUNDLE:
     "communityShare:exportSubmissionBundle",
+  COMMUNITY_SHARE_PUBLISH_PACKAGE: "communityShare:publishPackage",
+  COMMUNITY_SHARE_UPDATE_PACKAGE: "communityShare:updatePackage",
+  COMMUNITY_SHARE_FETCH_PACKAGE_DETAIL: "communityShare:fetchPackageDetail",
+  COMMUNITY_SHARE_INSTALL_PACKAGE: "communityShare:installPackage",
   COMMUNITY_SHARE_FETCH_PREVIEW: "communityShare:fetchSharePreview",
   COMMUNITY_SHARE_IMPORT: "communityShare:importShare",
   COMMUNITY_SHARE_LIST_REMOTE: "communityShare:listRemote",

@@ -425,6 +425,15 @@ describe("communityShare 9-method IPC contract", () => {
       updateShare: async () => {
         throw new Error("unused");
       },
+      publishPackageShare: async () => {
+        throw new Error("unused");
+      },
+      updatePackageShare: async () => {
+        throw new Error("unused");
+      },
+      fetchPackageShareDetail: async () => {
+        throw new Error("unused");
+      },
       unpublishShare: async () => undefined,
       listCommunityShares: async () => {
         throw new Error("unused");

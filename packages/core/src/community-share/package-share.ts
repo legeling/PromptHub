@@ -6,6 +6,7 @@ import { zipSync } from "fflate";
 import {
   COMMUNITY_MARKET_REPOSITORY,
   COMMUNITY_SHARE_GITHUB_TOPICS,
+  COMMUNITY_SHARE_LIMITS,
   type CommunityPackageShareKind,
   type ExportSubmissionBundleResult,
   type PackageShareCheckItem,
@@ -44,6 +45,15 @@ export interface InspectPackageForShareInput {
 /** 轨道 A 标准投稿包导出输入参数。 */
 export interface ExportSubmissionBundleInput extends InspectPackageForShareInput {
   outputPath: string;
+}
+
+/** 轨道 A 直传社区商店 ZIP 打包结果。 */
+export interface BuiltVerifiedPackageZipResult {
+  inspection: PackageShareInspectionResult;
+  zipBytes: Uint8Array;
+  zipSha256: string;
+  contentDigest: string;
+  readmeExcerpt?: string;
 }
 
 /**
@@ -257,6 +267,62 @@ export function inspectPackageDirectoryForShare(
   input: InspectPackageForShareInput,
 ): PackageShareInspectionResult {
   return inspectPackageWithVerifiedBytes(input).inspection;
+}
+
+/**
+ * 单次读取并安全校验 Skill/Plugin 包目录后，将其纯净内容打包为社区商店直传 ZIP（消除 TOCTOU）。
+ *
+ * @param input - 本地 Skill 或 Plugin 目录及来源元信息
+ * @returns 预检结果、压缩包字节、SHA-256、内容摘要与可选 README 摘录
+ * @throws {Error} 当包安全预检未通过或 ZIP 超过 10 MiB 上限时抛出异常
+ */
+export function buildVerifiedPackageZipBuffer(
+  input: InspectPackageForShareInput,
+): BuiltVerifiedPackageZipResult {
+  const { inspection, verifiedFiles } = inspectPackageWithVerifiedBytes(input);
+  if (inspection.blocked) {
+    throw new Error(
+      `Community package publish blocked: ${inspection.blockingReasons.join("; ")}`,
+    );
+  }
+
+  const archiveEntries: Record<string, Uint8Array> = {};
+  const contentHash = crypto.createHash("sha256");
+  let readmeExcerpt: string | undefined;
+
+  for (const file of verifiedFiles) {
+    archiveEntries[file.relativePath] = file.bytes;
+    contentHash.update(`${file.relativePath}\0`);
+    contentHash.update(file.bytes);
+
+    if (
+      readmeExcerpt === undefined &&
+      (file.relativePath === "SKILL.md" ||
+        file.relativePath.toLowerCase() === "readme.md") &&
+      isTextBufferForSecurityScan(file.bytes)
+    ) {
+      const text = Buffer.from(file.bytes).toString("utf8").trim();
+      if (text.length > 0) {
+        readmeExcerpt = text.slice(0, 4000);
+      }
+    }
+  }
+
+  const zipBytes = zipSync(archiveEntries, { level: 6 });
+  if (zipBytes.byteLength > COMMUNITY_SHARE_LIMITS.MAX_PACKAGE_ZIP_BYTES) {
+    throw new Error(
+      `Compressed package archive exceeds ${COMMUNITY_SHARE_LIMITS.MAX_PACKAGE_ZIP_BYTES} bytes (actual: ${zipBytes.byteLength})`,
+    );
+  }
+  const zipSha256 = crypto.createHash("sha256").update(zipBytes).digest("hex");
+
+  return {
+    inspection,
+    zipBytes,
+    zipSha256,
+    contentDigest: contentHash.digest("hex"),
+    readmeExcerpt,
+  };
 }
 
 /**

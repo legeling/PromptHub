@@ -99,6 +99,56 @@ describe("communityShare preload API", () => {
       { kind: "mcp", shareId: "ab23cd45ef67", mode: "create" },
     );
 
+    await communityShareApi.publishPackageShare({
+      kind: "skill",
+      assetId: "s1",
+      sourceMode: "zip",
+      license: "MIT",
+      visibility: "public",
+    });
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      IPC_CHANNELS.COMMUNITY_SHARE_PUBLISH_PACKAGE,
+      {
+        kind: "skill",
+        assetId: "s1",
+        sourceMode: "zip",
+        license: "MIT",
+        visibility: "public",
+      },
+    );
+
+    await communityShareApi.updatePackageShare({
+      shareId: "ab23cd45ef67",
+      title: "Updated Skill",
+    });
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      IPC_CHANNELS.COMMUNITY_SHARE_UPDATE_PACKAGE,
+      { shareId: "ab23cd45ef67", title: "Updated Skill" },
+    );
+
+    await communityShareApi.fetchPackageShareDetail("plugin", "ab23cd45ef67");
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      IPC_CHANNELS.COMMUNITY_SHARE_FETCH_PACKAGE_DETAIL,
+      "plugin",
+      "ab23cd45ef67",
+    );
+
+    await communityShareApi.installCommunityPackage({
+      kind: "plugin",
+      shareId: "ab23cd45ef67",
+      confirmedRisk: true,
+      mode: "create",
+    });
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      IPC_CHANNELS.COMMUNITY_SHARE_INSTALL_PACKAGE,
+      {
+        kind: "plugin",
+        shareId: "ab23cd45ef67",
+        confirmedRisk: true,
+        mode: "create",
+      },
+    );
+
     // Buffered cold-start deep link delivery
     const ipcListener = onListeners.get(IPC_CHANNELS.COMMUNITY_SHARE_DEEP_LINK);
     expect(ipcListener).toBeDefined();

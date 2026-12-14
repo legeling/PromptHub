@@ -26,6 +26,25 @@ function useMarketInstallAction(options: PluginManagerMarketActionOptions) {
     state.setInstallingId(entry.id);
     showToast(t("skill.installing"), "info");
     try {
+      if (entry.communityShareId) {
+        const result = await window.api.communityShare.installCommunityPackage({
+          kind: "plugin",
+          shareId: entry.communityShareId,
+          confirmedRisk: true,
+          mode: "create",
+        });
+        await bindings.pluginStore.load({ force: true });
+        showToast(
+          t("plugin.installSuccess", {
+            defaultValue: "Installed {{name}}",
+            name: result.name,
+          }),
+        );
+        state.setDetailMarketEntry((current) =>
+          current?.id === entry.id ? null : current,
+        );
+        return;
+      }
       const result = await bindings.pluginStore.installMarketPlugin(entry.id);
       showToast(
         t("plugin.installSuccess", {
@@ -104,7 +123,9 @@ function useMarketDetailAction(
 ) {
   return (entry: PluginMarketEntry) => {
     setDetailMarketEntry(entry);
-    if (!marketPreviews[entry.id]) void handlePreview(entry);
+    if (!entry.communityShareId && !marketPreviews[entry.id]) {
+      void handlePreview(entry);
+    }
   };
 }
 

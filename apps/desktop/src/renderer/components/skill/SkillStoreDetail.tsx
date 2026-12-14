@@ -15,6 +15,7 @@ import {
   ShieldCheckIcon,
 } from "lucide-react";
 import { SkillIcon } from "./SkillIcon";
+import { CommunitySkillDetailPanel } from "./CommunitySkillDetailPanel";
 import { useSkillStore } from "../../stores/skill.store";
 import { useSettingsStore } from "../../stores/settings.store";
 import { useToast } from "../ui/Toast";
@@ -94,6 +95,41 @@ interface SkillStoreDetailProps {
  * 技能商店详情弹窗
  */
 export function SkillStoreDetail({
+  skill,
+  isInstalled,
+  storeLabel,
+  storeSourceId,
+  storeSourceType,
+  isInstalling: externalIsInstalling = false,
+  onInstallPendingChange,
+  onClose,
+}: SkillStoreDetailProps) {
+  const skills = useSkillStore((state) => state.skills);
+  if (skill.community_share_id) {
+    const installedCommunitySkill = findInstalledRegistrySkill(skills, skill);
+    return (
+      <CommunitySkillDetailPanel
+        skill={skill}
+        installedSkill={installedCommunitySkill}
+        onClose={onClose}
+      />
+    );
+  }
+  return (
+    <SkillStoreDetailStandard
+      skill={skill}
+      isInstalled={isInstalled}
+      storeLabel={storeLabel}
+      storeSourceId={storeSourceId}
+      storeSourceType={storeSourceType}
+      isInstalling={externalIsInstalling}
+      onInstallPendingChange={onInstallPendingChange}
+      onClose={onClose}
+    />
+  );
+}
+
+function SkillStoreDetailStandard({
   skill,
   isInstalled,
   storeLabel,

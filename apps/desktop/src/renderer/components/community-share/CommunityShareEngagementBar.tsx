@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { CheckIcon, FlagIcon, HeartIcon, Loader2Icon } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import type { CommunityShareKind } from "@prompthub/shared/types";
+import type { CommunityShareCatalogKind } from "@prompthub/shared/types";
 
 import { useToast } from "../ui/Toast";
 
@@ -9,7 +9,7 @@ const MAX_REPORT_REASON_LENGTH = 200;
 const MAX_REPORT_DETAILS_LENGTH = 1000;
 
 export interface CommunityShareEngagementBarProps {
-  kind: CommunityShareKind;
+  kind: CommunityShareCatalogKind;
   shareId: string;
   initialLikes?: number;
   uses?: number;

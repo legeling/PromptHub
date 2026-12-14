@@ -819,6 +819,167 @@ export class CorePluginLibraryService {
     );
   }
 
+  /**
+   * 为社区商店 GitHub 模式 Plugin 拉取并物化临时源码目录，由调用方负责安全扫描与清理。
+   *
+   * @param request - GitHub 仓库与可选分支/子路径请求
+   * @returns 物化后的源码包目录及清理路径
+   * @throws {Error} 当来源非法或拉取失败时抛出异常
+   */
+  async materializeCommunityGitSource(
+    request: PluginImportSourceRequest,
+  ): Promise<MaterializedPluginSourcePackage> {
+    const sourceRequest = normalizePluginSourceImportRequest(request);
+    return this.materializeSourcePackageFn(sourceRequest);
+  }
+
+  /**
+   * 将经过安全扫描的社区商店 Plugin 暂存目录安装或更新到本地托管库。
+   * 更新模式严格双重校验目标 ID 与社区来源 `sourceId`，严禁覆盖同名手动/自定义 Plugin。
+   *
+   * @param options - 社区分享安装参数
+   * @returns 安装结果与更新后的 Plugin 库
+   * @throws {CorePluginError} 当清单不合法或更新模式来源不匹配时抛出异常
+   */
+  installCommunityPluginFromDirectory(options: {
+    shareId: string;
+    sourcePath: string;
+    mode: "create" | "update" | "save-as-new";
+    targetPluginId?: string;
+    displayName?: string;
+    description?: string;
+    author?: string;
+    tags?: string[];
+    repository?: string;
+    branch?: string;
+    packagePath?: string;
+  }): PluginInstallResult {
+    const scanned = scanLocalPluginPackage({ sourcePath: options.sourcePath });
+    const expectedSourceId = `community-share:plugin:${options.shareId}`;
+    const library = this.read();
+    const preview = this.buildPreviewForLocalPackage(
+      scanned.sourcePath,
+      scanned.manifest,
+      scanned.inventory,
+      scanned.classification,
+      expectedSourceId,
+      "PromptHub Community",
+    );
+    const mergedPreview: PluginMarketPreview = {
+      ...preview,
+      displayName: options.displayName?.trim() || preview.displayName,
+      description: options.description?.trim() || preview.description,
+      author: options.author?.trim()
+        ? { name: options.author.trim() }
+        : preview.author,
+      tags:
+        options.tags && options.tags.length > 0 ? options.tags : preview.tags,
+      repository: options.repository ?? preview.repository,
+    };
+
+    if (options.mode === "update") {
+      const existing = options.targetPluginId
+        ? library.plugins.find((entry) => entry.id === options.targetPluginId)
+        : library.plugins.find(
+            (entry) =>
+              entry.source.kind === "market" &&
+              entry.source.sourceId === expectedSourceId,
+          );
+      if (
+        !existing ||
+        existing.source.kind !== "market" ||
+        existing.source.sourceId !== expectedSourceId
+      ) {
+        throw new CorePluginError(
+          "SOURCE_MISMATCH",
+          "Target plugin is not linked to this community share; refusing to overwrite",
+        );
+      }
+      const materialized = copyPluginPackageToManagedPath(
+        scanned.sourcePath,
+        existing.id,
+      );
+      const updatedPlugin = buildInstalledPlugin({
+        id: existing.id,
+        invalidNativeTargetIds: scanned.invalidNativeTargetIds,
+        materialized,
+        nativeTargetIds: scanned.nativeTargetIds,
+        preview: mergedPreview,
+        repository: options.repository ?? mergedPreview.repository,
+        source: {
+          kind: "market",
+          sourceId: expectedSourceId,
+          label: "PromptHub Community",
+          repository: options.repository,
+          branch: options.branch,
+          packagePath: options.packagePath,
+          url: options.repository,
+          localPackagePath: materialized.localPackagePath,
+          localRepositoryPath: materialized.localRepositoryPath,
+        },
+        trustLevel: "community",
+      });
+      updatedPlugin.installedAt = existing.installedAt;
+      updatedPlugin.distributedTargetIds = existing.distributedTargetIds;
+      const nextLibrary: PluginLibraryFile = {
+        ...library,
+        updatedAt: nowIso(),
+        plugins: library.plugins.map((entry) =>
+          entry.id === existing.id ? updatedPlugin : entry,
+        ),
+      };
+      const persisted = this.write(nextLibrary);
+      const persistedPlugin =
+        persisted.plugins.find((entry) => entry.id === existing.id) ??
+        updatedPlugin;
+      return {
+        plugin: persistedPlugin,
+        library: persisted,
+        warnings: [],
+      };
+    }
+
+    let allocatedId = expectedSourceId;
+    const existingIds = new Set(library.plugins.map((entry) => entry.id));
+    if (options.mode === "save-as-new" || existingIds.has(allocatedId)) {
+      let suffix = 2;
+      while (existingIds.has(`${expectedSourceId}-${suffix}`)) {
+        suffix += 1;
+      }
+      allocatedId = `${expectedSourceId}-${suffix}`;
+    }
+
+    const materialized = copyPluginPackageToManagedPath(
+      scanned.sourcePath,
+      allocatedId,
+    );
+    return buildAndPersistInstalledPlugin(
+      library,
+      {
+        id: allocatedId,
+        invalidNativeTargetIds: scanned.invalidNativeTargetIds,
+        materialized,
+        nativeTargetIds: scanned.nativeTargetIds,
+        preview: mergedPreview,
+        repository: options.repository ?? mergedPreview.repository,
+        source: {
+          kind: "market",
+          sourceId: expectedSourceId,
+          label: "PromptHub Community",
+          repository: options.repository,
+          branch: options.branch,
+          packagePath: options.packagePath,
+          url: options.repository,
+          localPackagePath: materialized.localPackagePath,
+          localRepositoryPath: materialized.localRepositoryPath,
+        },
+        trustLevel: "community",
+      },
+      [],
+      (next) => this.write(next),
+    );
+  }
+
   checkInstalledPluginPackage(pluginId: string): PluginPackageHealthCheck {
     return checkInstalledPluginPackage(this.read(), pluginId);
   }

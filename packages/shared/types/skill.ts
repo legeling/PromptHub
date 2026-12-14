@@ -227,6 +227,17 @@ export interface RegistrySkill {
   github_stars?: string;
   installed_on?: string[];
   security_audits?: string[];
+  /** 社区用户直传分享元数据（仅来自 PromptHub 社区分享接口的条目提供）。 */
+  community_share_id?: string;
+  community_source_mode?: "github" | "zip";
+  community_package_sha256?: string;
+  community_package_bytes?: number;
+  community_file_count?: number;
+  community_like_count?: number;
+  community_use_count?: number;
+  community_license?: string;
+  community_safety_summary?: string;
+  community_share_url?: string;
 }
 
 export interface SkillStoreSource {

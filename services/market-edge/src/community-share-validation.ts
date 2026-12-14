@@ -3,6 +3,12 @@ import {
   detectImageMagic,
   sha256Hex,
 } from "./community-share-crypto";
+import {
+  buildPackageSharePayload,
+  isPackageShareKind,
+  validateAndInspectPackageZip,
+  type DecodedSharePackageArchive,
+} from "./community-share-package";
 import { reconstructWhitelistedPayload } from "./community-share-payload-whitelist";
 import type {
   CommunityShareEdgeKind,
@@ -112,6 +118,8 @@ export interface ValidatedShareSubmission {
   payloadJson: string;
   images: DecodedShareImage[];
   hasMediaUpdate: boolean;
+  packageArchive?: DecodedSharePackageArchive;
+  hasPackageArchiveUpdate: boolean;
 }
 
 /** 服务端复验返回联合类型。 */
@@ -260,6 +268,7 @@ async function validateMediaItems(
 export async function validateShareRequestBody(
   kind: CommunityShareEdgeKind,
   rawBody: unknown,
+  options: { allowPreserveExistingZip?: boolean } = {},
 ): Promise<ValidateShareSubmissionOutcome> {
   if (typeof rawBody !== "object" || rawBody === null || Array.isArray(rawBody)) {
     return {
@@ -357,18 +366,66 @@ export async function validateShareRequestBody(
     }
   }
 
-  const cleanPayload = reconstructWhitelistedPayload(
-    kind,
-    rawPayload,
-    tags,
-    {
-      scanText: scanTextField,
-      hasAdLink: (text) => AD_LINK_REGEX.test(text),
-      hasLocalPath,
-      hasPrivateAddress,
-    },
-    reasons,
-  );
+  const scanners = {
+    scanText: scanTextField,
+    hasAdLink: (text: string) => AD_LINK_REGEX.test(text),
+    hasLocalPath,
+    hasPrivateAddress,
+  };
+
+  let cleanPayload: Record<string, unknown>;
+  let packageArchive: DecodedSharePackageArchive | undefined;
+  let hasPackageArchiveUpdate = false;
+  if (isPackageShareKind(kind)) {
+    cleanPayload = buildPackageSharePayload(
+      kind,
+      rawPayload,
+      tags,
+      scanners,
+      reasons,
+    );
+    const hasZipInput = body.packageZipBase64 !== undefined;
+    if (cleanPayload.sourceMode === "zip") {
+      if (hasZipInput) {
+        hasPackageArchiveUpdate = true;
+        const inspected = await validateAndInspectPackageZip(
+          kind,
+          body.packageZipBase64,
+          scanners,
+          reasons,
+        );
+        if (inspected !== null) {
+          packageArchive = inspected;
+          cleanPayload.fileCount = inspected.fileCount;
+          cleanPayload.totalBytes = inspected.totalUncompressedBytes;
+          cleanPayload.packageArchive = {
+            sha256: inspected.sha256,
+            byteSize: inspected.byteSize,
+            fileCount: inspected.fileCount,
+            manifestPath: inspected.manifestPath,
+          };
+          if (
+            inspected.readmeExcerpt !== undefined &&
+            cleanPayload.readmeExcerpt === undefined
+          ) {
+            cleanPayload.readmeExcerpt = inspected.readmeExcerpt;
+          }
+        }
+      } else if (options.allowPreserveExistingZip !== true) {
+        reasons.push("packageZipBase64 is required when sourceMode is zip");
+      }
+    } else if (hasZipInput) {
+      reasons.push("packageZipBase64 must not be provided when sourceMode is github");
+    }
+  } else {
+    cleanPayload = reconstructWhitelistedPayload(
+      kind,
+      rawPayload,
+      tags,
+      scanners,
+      reasons,
+    );
+  }
 
   const payloadJson = JSON.stringify(cleanPayload);
   const textBytes = new TextEncoder().encode(
@@ -404,6 +461,8 @@ export async function validateShareRequestBody(
       payloadJson,
       images,
       hasMediaUpdate,
+      packageArchive,
+      hasPackageArchiveUpdate,
     },
   };
 }

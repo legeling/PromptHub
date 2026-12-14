@@ -2,7 +2,13 @@ import type { CommunityShareEdgeKind } from "./types";
 
 const BASE32_ALPHABET = "abcdefghijklmnopqrstuvwxyz234567";
 const SHARE_ID_PATTERN = /^[a-z2-7]{12}$/;
-const ALLOWED_KINDS = new Set<string>(["prompt", "rule", "mcp"]);
+const ALLOWED_KINDS = new Set<string>([
+  "prompt",
+  "rule",
+  "mcp",
+  "skill",
+  "plugin",
+]);
 
 /** 魔数检测得到的图片 MIME 类型与安全扩展名。 */
 export interface DetectedShareImageMagic {

@@ -11,6 +11,8 @@ import {
 } from "lucide-react";
 import { Button } from "../ui/Button";
 import { StoreShareLauncher } from "../community-share/StoreShareLauncher";
+import { useCommunityShareStore } from "../community-share/useCommunityShareState";
+import { loadCommunitySkillStoreItems } from "../../services/skill-community-store";
 import { SkillStoreOverlays } from "./SkillStoreOverlays";
 import { SkillStoreFilterBar } from "./SkillStoreFilterBar";
 import {
@@ -161,6 +163,27 @@ export function SkillStore() {
   const [installingSourceIds, setInstallingSourceIds] = useState<
     Record<string, true>
   >({});
+  const [communitySkills, setCommunitySkills] = useState<RegistrySkill[]>([]);
+  const [officialTrustFilter, setOfficialTrustFilter] = useState<
+    "all" | "curated"
+  >("all");
+  const communitySkillCatalogRevision = useCommunityShareStore(
+    (state) => state.catalogRevisionByKind.skill,
+  );
+  const loadCommunitySkills = useCallback(async () => {
+    const items = await loadCommunitySkillStoreItems();
+    setCommunitySkills(items);
+  }, []);
+  useEffect(() => {
+    if (selectedStoreSourceId !== "official") {
+      return;
+    }
+    void loadCommunitySkills();
+  }, [
+    communitySkillCatalogRevision,
+    loadCommunitySkills,
+    selectedStoreSourceId,
+  ]);
   const [isStoreBatchMode, setIsStoreBatchMode] = useState(false);
   const [selectedStoreSkillIds, setSelectedStoreSkillIds] = useState<
     Set<string>
@@ -298,7 +321,25 @@ export function SkillStore() {
   ]);
 
   const sourceRegistrySkills = useMemo(() => {
-    const baseSkills: RegistrySkill[] = getRemoteStoreSkills(visibleRemoteEntry);
+    const officialSkills: RegistrySkill[] =
+      getRemoteStoreSkills(visibleRemoteEntry);
+    let baseSkills: RegistrySkill[] = officialSkills;
+    if (
+      selectedStoreSourceId === "official" &&
+      officialTrustFilter === "all" &&
+      communitySkills.length > 0
+    ) {
+      const seenSourceIds = new Set(
+        officialSkills
+          .map((item) => item.source_id?.toLowerCase())
+          .filter((value): value is string => Boolean(value)),
+      );
+      const uniqueCommunity = communitySkills.filter((item) => {
+        const key = item.source_id?.toLowerCase();
+        return !key || !seenSourceIds.has(key);
+      });
+      baseSkills = [...officialSkills, ...uniqueCommunity];
+    }
 
     // Centralized filter — see `skill-store-search.ts`. The previous
     // inline implementation only matched name / description / tags with
@@ -320,7 +361,9 @@ export function SkillStore() {
       searchQuery: searchQueryForLocalFilter,
     });
   }, [
+    communitySkills,
     hasReliableStoreCategoryFilter,
+    officialTrustFilter,
     registrySkills,
     selectedStoreSourceId,
     storeCategory,
@@ -541,6 +584,10 @@ export function SkillStore() {
     e: React.MouseEvent,
   ) => {
     e.stopPropagation();
+    if (skill.community_share_id) {
+      selectRegistrySkill(getRegistrySkillSelectionId(skill));
+      return;
+    }
     const pendingKey = getRegistrySkillPendingKey(skill);
     if (installingSourceIds[pendingKey] || isSkillInstalled(skill)) {
       return;
@@ -936,7 +983,8 @@ export function SkillStore() {
     selectedStoreSourceId === "official" &&
     !shouldShowInitialLoading &&
     !currentRemoteError &&
-    selectedStoreLoadedCount === 0;
+    selectedStoreLoadedCount === 0 &&
+    sourceRegistrySkills.length === 0;
   const shouldShowCustomStoreEmpty =
     Boolean(selectedCustomSource) &&
     !shouldShowInitialLoading &&
@@ -1081,7 +1129,12 @@ export function SkillStore() {
           {sourceMeta.canRefresh && (
             <button
               type="button"
-              onClick={() => void loadStoreSource(selectedStoreSourceId, true)}
+              onClick={() => {
+                void loadStoreSource(selectedStoreSourceId, true);
+                if (selectedStoreSourceId === "official") {
+                  void loadCommunitySkills();
+                }
+              }}
               disabled={loadingSourceId === selectedStoreSourceId}
               aria-label={t("common.refresh", "Refresh")}
               className="p-2 rounded-lg text-muted-foreground hover:text-foreground hover:bg-accent transition-colors disabled:opacity-40"
@@ -1209,6 +1262,39 @@ export function SkillStore() {
 
         {sourceMeta.showCatalog && (
           <>
+            {selectedStoreSourceId === "official" && (
+              <div
+                className="flex flex-wrap items-center gap-2"
+                data-testid="skill-store-trust-filter"
+              >
+                <button
+                  type="button"
+                  data-testid="skill-store-trust-all"
+                  aria-pressed={officialTrustFilter === "all"}
+                  onClick={() => setOfficialTrustFilter("all")}
+                  className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+                    officialTrustFilter === "all"
+                      ? "bg-primary text-primary-foreground"
+                      : "border border-border bg-card/80 text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  {t("promptStore.filterAllTrust", { defaultValue: "All" })}
+                </button>
+                <button
+                  type="button"
+                  data-testid="skill-store-trust-curated"
+                  aria-pressed={officialTrustFilter === "curated"}
+                  onClick={() => setOfficialTrustFilter("curated")}
+                  className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+                    officialTrustFilter === "curated"
+                      ? "bg-primary text-primary-foreground"
+                      : "border border-border bg-card/80 text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  {t("marketTrust.curated", { defaultValue: "Curated" })}
+                </button>
+              </div>
+            )}
             {installed.length > 0 || recommended.length > 0 ? (
               <SkillStoreCatalog
                 availableLabel={t("skill.availableSection", "Available")}

@@ -3,8 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 
 import type {
+  CommunityShareCatalogKind,
   CommunityShareImportedSourceRecord,
-  CommunityShareKind,
   CommunityShareLocalRecord,
 } from "@prompthub/shared/types";
 import { getSecretsDir } from "../runtime-paths";
@@ -39,7 +39,7 @@ export interface CommunityShareLocalStore {
   listPublicRecords: () => CommunityShareLocalRecord[];
   getPublicRecordByShareId: (shareId: string) => CommunityShareLocalRecord | null;
   getPublicRecordByAsset: (
-    kind: CommunityShareKind,
+    kind: CommunityShareCatalogKind,
     assetId: string,
   ) => CommunityShareLocalRecord | null;
   getManagementToken: (shareId: string) => string | null;
@@ -57,7 +57,7 @@ export interface CommunityShareLocalStore {
   removeAuthoredRecord: (shareId: string) => boolean;
   listImportedSources: () => CommunityShareImportedSourceRecord[];
   findImportedSource: (
-    kind: CommunityShareKind,
+    kind: CommunityShareCatalogKind,
     shareId: string,
   ) => CommunityShareImportedSourceRecord | null;
   upsertImportedSource: (
@@ -208,7 +208,7 @@ export function createCommunityShareLocalStore(
       return stripManagementToken(found);
     },
 
-    getPublicRecordByAsset: (kind: CommunityShareKind, assetId: string) => {
+    getPublicRecordByAsset: (kind: CommunityShareCatalogKind, assetId: string) => {
       const store = readStoreFile(resolveFilePath());
       const found = store.authored.find(
         (item) => item.kind === kind && item.assetId === assetId,
@@ -316,7 +316,7 @@ export function createCommunityShareLocalStore(
       return store.imported.map((item) => ({ ...item }));
     },
 
-    findImportedSource: (kind: CommunityShareKind, shareId: string) => {
+    findImportedSource: (kind: CommunityShareCatalogKind, shareId: string) => {
       const store = readStoreFile(resolveFilePath());
       const found = store.imported.find(
         (item) => item.kind === kind && item.shareId === shareId,

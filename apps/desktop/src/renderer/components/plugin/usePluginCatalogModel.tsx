@@ -116,6 +116,9 @@ export function usePluginCatalogModel({
   const [libraryFilter, setLibraryFilter] =
     useState<PluginLibraryFilter>("all");
   const [librarySourceFilter, setLibrarySourceFilter] = useState("all");
+  const [marketTrustFilter, setMarketTrustFilter] = useState<
+    "all" | "curated"
+  >("all");
   const libraryGalleryColumnOptions = useMemo<SelectOption[]>(
     () =>
       PLUGIN_LIBRARY_GALLERY_COLUMNS.map((columns) => ({
@@ -143,10 +146,16 @@ export function usePluginCatalogModel({
       detailLibraryPlugin
     );
   }, [detailLibraryPlugin, installedPlugins]);
-  const installedIds = useMemo(
-    () => new Set(installedPlugins.map((plugin) => plugin.id)),
-    [installedPlugins],
-  );
+  const installedIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const plugin of installedPlugins) {
+      ids.add(plugin.id);
+      if (plugin.source.kind === "market" && plugin.source.sourceId) {
+        ids.add(plugin.source.sourceId);
+      }
+    }
+    return ids;
+  }, [installedPlugins]);
   const installedPluginById = useMemo(
     () => new Map(installedPlugins.map((plugin) => [plugin.id, plugin])),
     [installedPlugins],
@@ -283,12 +292,24 @@ export function usePluginCatalogModel({
   }, [libraryTotalPages]);
   const sourceFilteredMarketEntries = useMemo(
     () =>
-      marketEntries.filter(
-        (entry) =>
+      marketEntries.filter((entry) => {
+        const matchesSource =
           selectedMarketSourceId === "all" ||
-          entry.marketplaceId === selectedMarketSourceId,
-      ),
-    [marketEntries, selectedMarketSourceId],
+          entry.marketplaceId === selectedMarketSourceId;
+        if (!matchesSource) {
+          return false;
+        }
+        if (
+          marketTrustFilter === "curated" &&
+          (selectedMarketSourceId === "prompthub-official" ||
+            selectedMarketSourceId === "all") &&
+          (Boolean(entry.communityShareId) || entry.trustLevel === "community")
+        ) {
+          return false;
+        }
+        return true;
+      }),
+    [marketEntries, marketTrustFilter, selectedMarketSourceId],
   );
   const visibleMarketEntries = useMemo(
     () =>
@@ -301,7 +322,9 @@ export function usePluginCatalogModel({
     () =>
       visibleMarketEntries.filter(
         (entry) =>
-          !marketPreviews[entry.id] && (!entry.description || !entry.iconUrl),
+          !entry.communityShareId &&
+          !marketPreviews[entry.id] &&
+          (!entry.description || !entry.iconUrl),
       ),
     [marketPreviews, visibleMarketEntries],
   );
@@ -451,6 +474,8 @@ export function usePluginCatalogModel({
     setLibraryFilter,
     librarySourceFilter,
     setLibrarySourceFilter,
+    marketTrustFilter,
+    setMarketTrustFilter,
     libraryGalleryColumnOptions,
     libraryGalleryGridStyle,
     selectedLibraryDetailPlugin,

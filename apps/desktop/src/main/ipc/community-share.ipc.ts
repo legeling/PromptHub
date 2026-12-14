@@ -3,20 +3,26 @@ import { ipcMain } from "electron";
 import { IPC_CHANNELS } from "@prompthub/shared/constants/ipc-channels";
 import type {
   CommunityPackageShareKind,
+  CommunityPackageSourceMode,
   CommunityShareKind,
   CommunityShareLicense,
   CommunityShareSort,
   CommunityShareVisibility,
   ImportCommunityShareMode,
   ImportCommunityShareRequest,
+  InstallCommunityPackageRequest,
   LikeCommunityShareRequest,
   ListCommunitySharesRequest,
   PrepareCommunityShareRequest,
+  PublishCommunityPackageShareRequest,
   PublishCommunityShareRequest,
   ReportCommunityShareRequest,
+  UpdateCommunityPackageShareRequest,
   UpdateCommunityShareRequest,
 } from "@prompthub/shared/types";
 import {
+  isCommunityPackageShareKind,
+  isCommunityShareCatalogKind,
   isCommunityShareKind,
   isValidCommunityShareId,
 } from "@prompthub/shared/utils/community-share-deep-link";
@@ -29,6 +35,7 @@ import {
 } from "../services/community-share-service";
 
 const VALID_VISIBILITIES = new Set<string>(["public", "unlisted"]);
+const VALID_PACKAGE_SOURCE_MODES = new Set<string>(["github", "zip"]);
 const VALID_IMPORT_MODES = new Set<string>(["create", "update", "save-as-new"]);
 const VALID_SORTS = new Set<string>(["top", "hot", "liked", "new"]);
 const MAX_REPORT_REASON_LENGTH = 200;
@@ -272,13 +279,148 @@ function parsePackageShareRequest(raw: unknown): {
   assetId: string;
 } {
   const input = assertRecordObject(raw, "package share request");
-  if (input.kind !== "skill" && input.kind !== "plugin") {
+  if (!isCommunityPackageShareKind(input.kind)) {
     throw new Error(`Invalid package share kind: ${String(input.kind)}`);
   }
   return {
     kind: input.kind,
     assetId: assertNonEmptyString(input.assetId, "assetId"),
   };
+}
+
+function parsePublishPackageRequest(
+  raw: unknown,
+): PublishCommunityPackageShareRequest {
+  const input = assertRecordObject(raw, "publishPackageShare request");
+  if (!isCommunityPackageShareKind(input.kind)) {
+    throw new Error(`Invalid package share kind: ${String(input.kind)}`);
+  }
+  const assetId = assertNonEmptyString(input.assetId, "assetId");
+  if (!isValidCommunityShareLicense(input.license)) {
+    throw new Error(`Invalid license: ${String(input.license)}`);
+  }
+  if (
+    typeof input.visibility !== "string" ||
+    !VALID_VISIBILITIES.has(input.visibility)
+  ) {
+    throw new Error(`Invalid visibility: ${String(input.visibility)}`);
+  }
+  const request: PublishCommunityPackageShareRequest = {
+    kind: input.kind,
+    assetId,
+    license: input.license,
+    visibility: input.visibility as CommunityShareVisibility,
+  };
+  if (input.sourceMode !== undefined) {
+    if (
+      typeof input.sourceMode !== "string" ||
+      !VALID_PACKAGE_SOURCE_MODES.has(input.sourceMode)
+    ) {
+      throw new Error(`Invalid package sourceMode: ${String(input.sourceMode)}`);
+    }
+    request.sourceMode = input.sourceMode as CommunityPackageSourceMode;
+  }
+  if (input.title !== undefined) {
+    if (typeof input.title !== "string") throw new Error("title must be a string");
+    request.title = input.title;
+  }
+  if (input.description !== undefined) {
+    if (typeof input.description !== "string") {
+      throw new Error("description must be a string");
+    }
+    request.description = input.description;
+  }
+  if (input.author !== undefined) {
+    if (typeof input.author !== "string") throw new Error("author must be a string");
+    request.author = input.author;
+  }
+  request.tags = parseOptionalStringArray(input.tags, "tags");
+  return request;
+}
+
+function parseUpdatePackageRequest(
+  raw: unknown,
+): UpdateCommunityPackageShareRequest {
+  const input = assertRecordObject(raw, "updatePackageShare request");
+  const shareId = assertNonEmptyString(input.shareId, "shareId");
+  if (!isValidCommunityShareId(shareId)) {
+    throw new Error(`Invalid shareId: ${shareId}`);
+  }
+  const request: UpdateCommunityPackageShareRequest = { shareId };
+  if (input.sourceMode !== undefined) {
+    if (
+      typeof input.sourceMode !== "string" ||
+      !VALID_PACKAGE_SOURCE_MODES.has(input.sourceMode)
+    ) {
+      throw new Error(`Invalid package sourceMode: ${String(input.sourceMode)}`);
+    }
+    request.sourceMode = input.sourceMode as CommunityPackageSourceMode;
+  }
+  if (input.title !== undefined) {
+    if (typeof input.title !== "string") throw new Error("title must be a string");
+    request.title = input.title;
+  }
+  if (input.description !== undefined) {
+    if (typeof input.description !== "string") {
+      throw new Error("description must be a string");
+    }
+    request.description = input.description;
+  }
+  if (input.author !== undefined) {
+    if (typeof input.author !== "string") throw new Error("author must be a string");
+    request.author = input.author;
+  }
+  if (input.license !== undefined) {
+    if (!isValidCommunityShareLicense(input.license)) {
+      throw new Error(`Invalid license: ${String(input.license)}`);
+    }
+    request.license = input.license;
+  }
+  if (input.visibility !== undefined) {
+    if (
+      typeof input.visibility !== "string" ||
+      !VALID_VISIBILITIES.has(input.visibility)
+    ) {
+      throw new Error(`Invalid visibility: ${String(input.visibility)}`);
+    }
+    request.visibility = input.visibility as CommunityShareVisibility;
+  }
+  request.tags = parseOptionalStringArray(input.tags, "tags");
+  return request;
+}
+
+function parseInstallPackageRequest(
+  raw: unknown,
+): InstallCommunityPackageRequest {
+  const input = assertRecordObject(raw, "installCommunityPackage request");
+  if (!isCommunityPackageShareKind(input.kind)) {
+    throw new Error(`Invalid package share kind: ${String(input.kind)}`);
+  }
+  const shareId = assertNonEmptyString(input.shareId, "shareId");
+  if (!isValidCommunityShareId(shareId)) {
+    throw new Error(`Invalid shareId: ${shareId}`);
+  }
+  if (typeof input.confirmedRisk !== "boolean") {
+    throw new Error("confirmedRisk must be a boolean");
+  }
+  const request: InstallCommunityPackageRequest = {
+    kind: input.kind,
+    shareId,
+    confirmedRisk: input.confirmedRisk,
+  };
+  if (input.mode !== undefined) {
+    if (input.mode !== "create" && input.mode !== "update") {
+      throw new Error(`Invalid install mode: ${String(input.mode)}`);
+    }
+    request.mode = input.mode;
+  }
+  if (input.targetAssetId !== undefined) {
+    request.targetAssetId = assertNonEmptyString(
+      input.targetAssetId,
+      "targetAssetId",
+    );
+  }
+  return request;
 }
 
 /**
@@ -348,7 +490,7 @@ function parseImportRequest(raw: unknown): ImportCommunityShareRequest {
  */
 function parseListRemoteRequest(raw: unknown): ListCommunitySharesRequest {
   const input = assertRecordObject(raw, "listCommunityShares request");
-  if (!isCommunityShareKind(input.kind)) {
+  if (!isCommunityShareCatalogKind(input.kind)) {
     throw new Error(`Invalid community share kind: ${String(input.kind)}`);
   }
   const request: ListCommunitySharesRequest = {
@@ -399,7 +541,7 @@ function parseListRemoteRequest(raw: unknown): ListCommunitySharesRequest {
  */
 function parseLikeRequest(raw: unknown): LikeCommunityShareRequest {
   const input = assertRecordObject(raw, "likeShare request");
-  if (!isCommunityShareKind(input.kind)) {
+  if (!isCommunityShareCatalogKind(input.kind)) {
     throw new Error(`Invalid community share kind: ${String(input.kind)}`);
   }
   const shareId = assertNonEmptyString(input.shareId, "shareId");
@@ -428,7 +570,7 @@ function parseLikeRequest(raw: unknown): LikeCommunityShareRequest {
  */
 function parseReportRequest(raw: unknown): ReportCommunityShareRequest {
   const input = assertRecordObject(raw, "reportShare request");
-  if (!isCommunityShareKind(input.kind)) {
+  if (!isCommunityShareCatalogKind(input.kind)) {
     throw new Error(`Invalid community share kind: ${String(input.kind)}`);
   }
   const shareId = assertNonEmptyString(input.shareId, "shareId");
@@ -509,6 +651,22 @@ export function registerCommunityShareIPC(
   );
 
   ipcMain.handle(
+    IPC_CHANNELS.COMMUNITY_SHARE_PUBLISH_PACKAGE,
+    async (_event, rawRequest: unknown) => {
+      return service.publishPackageShare(
+        parsePublishPackageRequest(rawRequest),
+      );
+    },
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.COMMUNITY_SHARE_UPDATE_PACKAGE,
+    async (_event, rawRequest: unknown) => {
+      return service.updatePackageShare(parseUpdatePackageRequest(rawRequest));
+    },
+  );
+
+  ipcMain.handle(
     IPC_CHANNELS.COMMUNITY_SHARE_UNPUBLISH,
     async (_event, rawShareId: unknown) => {
       const shareId = assertNonEmptyString(rawShareId, "shareId");
@@ -548,9 +706,32 @@ export function registerCommunityShareIPC(
   );
 
   ipcMain.handle(
+    IPC_CHANNELS.COMMUNITY_SHARE_FETCH_PACKAGE_DETAIL,
+    async (_event, rawKind: unknown, rawShareId: unknown) => {
+      if (!isCommunityPackageShareKind(rawKind)) {
+        throw new Error(`Invalid package share kind: ${String(rawKind)}`);
+      }
+      const shareId = assertNonEmptyString(rawShareId, "shareId");
+      if (!isValidCommunityShareId(shareId)) {
+        throw new Error(`Invalid shareId: ${shareId}`);
+      }
+      return service.fetchPackageShareDetail(rawKind, shareId);
+    },
+  );
+
+  ipcMain.handle(
     IPC_CHANNELS.COMMUNITY_SHARE_IMPORT,
     async (_event, rawRequest: unknown) => {
       return service.importShare(parseImportRequest(rawRequest));
+    },
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.COMMUNITY_SHARE_INSTALL_PACKAGE,
+    async (_event, rawRequest: unknown) => {
+      return service.installCommunityPackage(
+        parseInstallPackageRequest(rawRequest),
+      );
     },
   );
 

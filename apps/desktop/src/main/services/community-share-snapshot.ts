@@ -16,6 +16,7 @@ import type {
   PreparedCommunitySharePreview,
   RuleFileId,
 } from "@prompthub/shared/types";
+import { isCommunityShareKind } from "@prompthub/shared/utils/community-share-deep-link";
 import {
   sanitizeMcpServerForShare,
   validateCommunityShareSubmission,
@@ -234,6 +235,9 @@ export async function resolveLocalRecordPendingChanges(
   record: CommunityShareLocalRecord,
 ): Promise<boolean> {
   try {
+    if (!isCommunityShareKind(record.kind)) {
+      return false;
+    }
     if (record.kind === "rule") {
       if (!isRuleFileId(record.assetId)) {
         return false;

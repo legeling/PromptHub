@@ -1,5 +1,6 @@
 import type { MarketTrustLevel, PromptStoreVariable } from "./market";
 import type { PromptType } from "./prompt";
+import type { SkillSafetyReport } from "./skill";
 
 /** 轨道 B（直传短链分享）支持的资产类型。 */
 export const COMMUNITY_SHARE_KINDS = ["prompt", "rule", "mcp"] as const;
@@ -7,12 +8,28 @@ export const COMMUNITY_SHARE_KINDS = ["prompt", "rule", "mcp"] as const;
 /** 轨道 B 资产类型联合。 */
 export type CommunityShareKind = (typeof COMMUNITY_SHARE_KINDS)[number];
 
-/** 轨道 A（GitHub 托管包投稿/自动发现）支持的资产类型。 */
+/** 轨道 A（Skill / Plugin 包分享）支持的资产类型。 */
 export const COMMUNITY_PACKAGE_SHARE_KINDS = ["skill", "plugin"] as const;
 
 /** 轨道 A 资产类型联合。 */
 export type CommunityPackageShareKind =
   (typeof COMMUNITY_PACKAGE_SHARE_KINDS)[number];
+
+/** 社区商店全量支持的 5 类资产类型。 */
+export const COMMUNITY_SHARE_ALL_KINDS = [
+  "prompt",
+  "rule",
+  "mcp",
+  "skill",
+  "plugin",
+] as const;
+
+/** 社区商店全量资产类型联合。 */
+export type CommunityShareCatalogKind =
+  (typeof COMMUNITY_SHARE_ALL_KINDS)[number];
+
+/** Skill / Plugin 社区分享发布模式：公开 GitHub 源登记或本地安检 ZIP 包直传 R2。 */
+export type CommunityPackageSourceMode = "github" | "zip";
 
 /** 社区分享可见性（公开入目录或仅持链接可访）。 */
 export type CommunityShareVisibility = "public" | "unlisted";
@@ -50,6 +67,7 @@ export const COMMUNITY_SHARE_LIMITS = {
   MAX_TEXT_BYTES: 100 * 1024,
   MAX_IMAGE_BYTES: 2 * 1024 * 1024,
   MAX_IMAGE_COUNT: 4,
+  MAX_PACKAGE_ZIP_BYTES: 10 * 1024 * 1024,
   MAX_TITLE_LENGTH: 120,
   MAX_DESCRIPTION_LENGTH: 500,
   MAX_AUTHOR_LENGTH: 60,
@@ -159,13 +177,39 @@ export type CommunitySharePayload =
   | CommunityShareRulePayload
   | CommunityShareMcpPayload;
 
+/** Skill / Plugin 社区分享结构化载荷（双模式：公开 GitHub 源或 R2 托管安检 ZIP）。 */
+export interface CommunitySharePackagePayload {
+  kind: CommunityPackageShareKind;
+  sourceMode: CommunityPackageSourceMode;
+  name: string;
+  tags: string[];
+  fileCount: number;
+  totalBytes: number;
+  safetySummary?: string;
+  github?: {
+    repoUrl: string;
+    owner: string;
+    repo: string;
+    ref?: string;
+    commit?: string;
+    packagePath?: string;
+  };
+  packageArchive?: {
+    sha256: string;
+    byteSize: number;
+    fileCount: number;
+    manifestPath?: string;
+  };
+  readmeExcerpt?: string;
+}
+
 /**
  * 暴露给渲染进程的本地已分享记录视图。
  * 严格不包含明文管理 Token，Token 仅由主进程私有 `0600` 文件持有。
  */
 export interface CommunityShareLocalRecord {
   shareId: string;
-  kind: CommunityShareKind;
+  kind: CommunityShareCatalogKind;
   assetId: string;
   version: number;
   visibility: CommunityShareVisibility;
@@ -180,6 +224,8 @@ export interface CommunityShareLocalRecord {
   sourceDigest?: string;
   /** 本地资产自上次发布/同步后是否存在未同步修改（由主进程动态计算，不落盘）。 */
   hasPendingChanges?: boolean;
+  /** 仅 Skill / Plugin 包分享记录携带：发布模式（`github` 或 `zip`）。 */
+  packageSourceMode?: CommunityPackageSourceMode;
   createdAt: string;
   updatedAt: string;
 }
@@ -187,7 +233,7 @@ export interface CommunityShareLocalRecord {
 /** 本地已从社区深链/目录导入的来源溯源记录。 */
 export interface CommunityShareImportedSourceRecord {
   shareId: string;
-  kind: CommunityShareKind;
+  kind: CommunityShareCatalogKind;
   assetId: string;
   importedVersion: number;
   importedAt: string;
@@ -300,6 +346,86 @@ export interface PackageShareInspectionResult {
   submissionJsonPreview: string;
   prefilledSubmissionUrl: string;
   submissionGuideUrl: string;
+  /** 当前环境是否已配置社区分享边缘服务地址。 */
+  serviceConfigured?: boolean;
+  /** 若该 Skill / Plugin 已发布到社区商店，返回对应的本地公开记录。 */
+  existingShare?: CommunityShareLocalRecord;
+}
+
+/** 发布 Skill / Plugin 到社区商店的请求参数（支持 GitHub 源或 R2 ZIP 双模式）。 */
+export interface PublishCommunityPackageShareRequest {
+  kind: CommunityPackageShareKind;
+  assetId: string;
+  sourceMode?: CommunityPackageSourceMode;
+  title?: string;
+  description?: string;
+  author?: string;
+  license: CommunityShareLicense;
+  visibility: CommunityShareVisibility;
+  tags?: string[];
+}
+
+/** 更新已发布 Skill / Plugin 社区商店条目的请求参数。 */
+export interface UpdateCommunityPackageShareRequest {
+  shareId: string;
+  sourceMode?: CommunityPackageSourceMode;
+  title?: string;
+  description?: string;
+  author?: string;
+  license?: CommunityShareLicense;
+  visibility?: CommunityShareVisibility;
+  tags?: string[];
+}
+
+/** 远端社区 Skill / Plugin 详情快照（含受控下载 URL、SHA-256 与已导入绑定信息）。 */
+export interface CommunitySharePackageRemoteDetail {
+  shareId: string;
+  kind: CommunityPackageShareKind;
+  version: number;
+  title: string;
+  description: string;
+  author: string;
+  license: CommunityShareLicense;
+  visibility: CommunityShareVisibility;
+  tags: string[];
+  trust: MarketTrustLevel;
+  shareUrl: string;
+  deepLinkUrl: string;
+  payload: CommunitySharePackagePayload;
+  packageSha256?: string;
+  packageBytes?: number;
+  downloadUrl?: string;
+  uses: number;
+  likes: number;
+  createdAt: string;
+  updatedAt: string;
+  existingImport?: {
+    assetId: string;
+    importedVersion: number;
+    hasUpdate: boolean;
+  };
+}
+
+/** 从社区商店一键安装 Skill / Plugin 的请求参数。 */
+export interface InstallCommunityPackageRequest {
+  kind: CommunityPackageShareKind;
+  shareId: string;
+  /** 用户已在风险自担确认弹窗中显式确认。 */
+  confirmedRisk: boolean;
+  mode?: "create" | "update";
+  targetAssetId?: string;
+}
+
+/** 从社区商店一键安装 Skill / Plugin 成功返回结果。 */
+export interface InstallCommunityPackageResult {
+  kind: CommunityPackageShareKind;
+  shareId: string;
+  assetId: string;
+  name: string;
+  version: number;
+  sourceMode: CommunityPackageSourceMode;
+  mode: "create" | "update";
+  safetyReport?: SkillSafetyReport;
 }
 
 /** 轨道 A 导出标准投稿包结果。 */
@@ -383,7 +509,7 @@ export type CommunityShareDeepLinkEvent =
 /** 社区公开目录列表摘要条目。 */
 export interface CommunityShareListItem {
   shareId: string;
-  kind: CommunityShareKind;
+  kind: CommunityShareCatalogKind;
   version: number;
   title: string;
   description: string;
@@ -420,11 +546,37 @@ export interface CommunityShareListItem {
   mcpInputCount?: number;
   /** MCP 脱敏待填写参数规范（仅 `kind === "mcp"` 摘要提供）。 */
   mcpInputSpecs?: CommunityShareMcpInputSpec[];
+  /** Skill / Plugin 包技术名称（仅 `skill` / `plugin` 摘要提供）。 */
+  packageName?: string;
+  /** Skill / Plugin 发布来源模式（`github` 或 `zip`）。 */
+  packageSourceMode?: CommunityPackageSourceMode;
+  /** Skill / Plugin 包含的文件数量。 */
+  packageFileCount?: number;
+  /** Skill / Plugin 解压后原始文件总大小（字节）。 */
+  packageTotalBytes?: number;
+  /** Skill / Plugin R2 托管 ZIP 的 SHA-256 校验摘要。 */
+  packageSha256?: string;
+  /** Skill / Plugin R2 托管 ZIP 压缩体积（字节）。 */
+  packageBytes?: number;
+  /** Skill / Plugin R2 托管 ZIP 受控下载地址。 */
+  packageDownloadUrl?: string;
+  /** Skill / Plugin 公开 GitHub 仓库地址（仅 `github` 模式提供）。 */
+  packageGithubRepoUrl?: string;
+  /** Skill / Plugin GitHub 分支或引用。 */
+  packageGithubRef?: string;
+  /** Skill / Plugin GitHub 提交 SHA。 */
+  packageGithubCommit?: string;
+  /** Skill / Plugin GitHub 子目录路径。 */
+  packageGithubPath?: string;
+  /** Skill / Plugin 安全扫描摘要。 */
+  packageSafetySummary?: string;
+  /** Skill / Plugin 轻量说明摘要。 */
+  packageReadmeExcerpt?: string;
 }
 
 /** 社区公开目录查询请求（经桌面主进程转发至边缘服务）。 */
 export interface ListCommunitySharesRequest {
-  kind: CommunityShareKind;
+  kind: CommunityShareCatalogKind;
   sort?: CommunityShareSort;
   query?: string;
   page?: number;
@@ -433,7 +585,7 @@ export interface ListCommunitySharesRequest {
 
 /** 社区分享匿名点赞请求。 */
 export interface LikeCommunityShareRequest {
-  kind: CommunityShareKind;
+  kind: CommunityShareCatalogKind;
   shareId: string;
   unlike?: boolean;
 }
@@ -441,14 +593,14 @@ export interface LikeCommunityShareRequest {
 /** 社区分享匿名点赞结果。 */
 export interface LikeCommunityShareResult {
   shareId: string;
-  kind: CommunityShareKind;
+  kind: CommunityShareCatalogKind;
   liked: boolean;
   likes: number;
 }
 
 /** 社区分享匿名举报请求。 */
 export interface ReportCommunityShareRequest {
-  kind: CommunityShareKind;
+  kind: CommunityShareCatalogKind;
   shareId: string;
   reason: string;
   details?: string;
@@ -457,7 +609,7 @@ export interface ReportCommunityShareRequest {
 /** 社区分享匿名举报结果。 */
 export interface ReportCommunityShareResult {
   shareId: string;
-  kind: CommunityShareKind;
+  kind: CommunityShareCatalogKind;
   reported: boolean;
   reports?: number;
   uses?: number;
@@ -465,7 +617,7 @@ export interface ReportCommunityShareResult {
 
 /** 社区公开目录分页列表响应。 */
 export interface CommunityShareListResponse {
-  kind: CommunityShareKind;
+  kind: CommunityShareCatalogKind;
   items: CommunityShareListItem[];
   page: number;
   pageSize: number;

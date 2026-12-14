@@ -54,6 +54,11 @@ export function SkillStoreCard({
   const isInstallingThis = Boolean(
     installingSourceIds?.[getRegistrySkillPendingKey(skill)],
   );
+  const isCommunityShare = Boolean(skill.community_share_id);
+  const effectiveStoreTone = isCommunityShare ? "community" : storeTone;
+  const effectiveStoreLabel = isCommunityShare
+    ? t("communityShare.store.communityBadge", { defaultValue: "Community" })
+    : storeLabel;
   const variantBadges = buildSkillVariantBadges(skill, t, {
     hasUpdate,
     isInstalled,
@@ -67,13 +72,13 @@ export function SkillStoreCard({
       badge.tone === "dev" ||
       badge.tone === "stable",
   );
-  const badges = storeLabel
+  const badges = effectiveStoreLabel
     ? [
         {
           key: "store-source",
-          label: storeLabel,
+          label: effectiveStoreLabel,
           title: skill.source_label || skill.source_url,
-          tone: storeTone || variantBadges[0]?.tone || "git",
+          tone: effectiveStoreTone || variantBadges[0]?.tone || "git",
         },
         ...branchBadges,
         ...statusBadges,
@@ -155,10 +160,10 @@ export function SkillStoreCard({
             {skill.description}
           </p>
           <div className="mt-2 flex flex-wrap items-center gap-1">
-            {storeTone && (
+            {effectiveStoreTone && (
               <MarketTrustBadge
-                trust={normalizeSkillStoreTrustLevel(storeTone)}
-                sourceLabel={storeLabel}
+                trust={normalizeSkillStoreTrustLevel(effectiveStoreTone)}
+                sourceLabel={effectiveStoreLabel}
                 testId={`skill-store-card-trust-${skill.slug}`}
               />
             )}

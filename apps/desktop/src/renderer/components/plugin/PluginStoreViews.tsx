@@ -5,16 +5,25 @@ import {
   CheckIcon,
   CopyIcon,
   DownloadIcon,
+  ExternalLinkIcon,
   Loader2Icon,
   PackagePlusIcon,
+  ShieldCheckIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import type { CommunitySharePackageRemoteDetail } from "@prompthub/shared/types/community-share";
 import type {
   PluginImportSourceRequest,
   PluginLibraryEntry,
   PluginMarketEntry,
   PluginMarketPreview,
 } from "@prompthub/shared/types/plugin";
+import { CommunityShareEngagementBar } from "../community-share/CommunityShareEngagementBar";
+import {
+  formatShareByteSize,
+  isSafeHttpUrl,
+} from "../community-share/community-share-utils";
+import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { Modal } from "../ui/Modal";
 import {
   MarketTrustBadge,
@@ -442,24 +451,87 @@ export function PluginStoreDetailModal({
   onInstall: (entry: PluginMarketEntry) => void;
 }) {
   const { t } = useTranslation();
+  const [communityDetail, setCommunityDetail] =
+    useState<CommunitySharePackageRemoteDetail | null>(null);
+  const [confirmCommunityInstallOpen, setConfirmCommunityInstallOpen] =
+    useState(false);
+
+  const communityShareId = entry?.communityShareId;
+
+  useEffect(() => {
+    setCommunityDetail(null);
+    setConfirmCommunityInstallOpen(false);
+    if (
+      !communityShareId ||
+      typeof window.api?.communityShare?.fetchPackageShareDetail !== "function"
+    ) {
+      return;
+    }
+    let cancelled = false;
+    window.api.communityShare
+      .fetchPackageShareDetail("plugin", communityShareId)
+      .then((result) => {
+        if (!cancelled) {
+          setCommunityDetail(result);
+        }
+      })
+      .catch(() => {
+        // 详情接口异常时保留列表摘要信息
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [communityShareId]);
 
   if (!entry) {
     return null;
   }
 
   const activeEntry = preview?.entry ?? entry;
-  const displayName = preview?.displayName ?? activeEntry.displayName;
-  const summaryDescription = preview?.description ?? activeEntry.description;
+  const displayName =
+    communityDetail?.title ?? preview?.displayName ?? activeEntry.displayName;
+  const summaryDescription =
+    communityDetail?.description ??
+    preview?.description ??
+    activeEntry.description;
   const overviewDescription = preview?.longDescription;
-  const sourceLabel = getMarketSourceLabel(
-    activeEntry.marketplaceId,
-    activeEntry.source.label || activeEntry.marketplaceId,
-    t,
-  );
+  const sourceLabel = activeEntry.communityShareId
+    ? t("communityShare.store.communityBadge", { defaultValue: "Community" })
+    : getMarketSourceLabel(
+        activeEntry.marketplaceId,
+        activeEntry.source.label || activeEntry.marketplaceId,
+        t,
+      );
   const activeInventory = preview?.inventory ?? activeEntry.inventory;
   const codexLink = preview?.codexDetailUrl ?? activeEntry.codexDetailUrl;
   const installDisabled =
     installed || installing || preview?.canInstall === false;
+  const communitySourceMode =
+    communityDetail?.payload.sourceMode ??
+    activeEntry.communitySourceMode ??
+    "zip";
+  const communityFileCount =
+    communityDetail?.payload.fileCount ?? activeEntry.communityFileCount ?? 0;
+  const communityBytes =
+    communityDetail?.packageBytes ??
+    communityDetail?.payload.packageArchive?.byteSize ??
+    communityDetail?.payload.totalBytes ??
+    activeEntry.communityPackageBytes ??
+    0;
+  const communitySha256 =
+    communityDetail?.packageSha256 ??
+    communityDetail?.payload.packageArchive?.sha256 ??
+    activeEntry.communityPackageSha256;
+  const communitySafetySummary =
+    communityDetail?.payload.safetySummary ??
+    activeEntry.communitySafetySummary;
+  const communityGithubUrl =
+    communityDetail?.payload.github?.repoUrl ??
+    activeEntry.source.repository ??
+    activeEntry.source.url;
+  const communityLicense =
+    communityDetail?.license ?? activeEntry.communityLicense;
+  const communityReadme = communityDetail?.payload.readmeExcerpt;
 
   return (
     <Modal
@@ -484,6 +556,18 @@ export function PluginStoreDetailModal({
                 compact
                 testId="plugin-detail-risk-banner"
               />
+              {activeEntry.communityShareId ? (
+                <CommunityShareEngagementBar
+                  kind="plugin"
+                  shareId={activeEntry.communityShareId}
+                  initialLikes={
+                    communityDetail?.likes ?? activeEntry.communityLikeCount ?? 0
+                  }
+                  uses={
+                    communityDetail?.uses ?? activeEntry.communityUseCount
+                  }
+                />
+              ) : null}
               {previewing ? (
                 <div className="inline-flex items-center gap-2 rounded-full border border-border bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground">
                   <Loader2Icon className="h-3.5 w-3.5 animate-spin" />
@@ -534,6 +618,83 @@ export function PluginStoreDetailModal({
           {preview?.unsupportedReason ? (
             <div className="rounded-2xl border border-amber-500/25 bg-amber-500/10 px-4 py-3 text-sm text-amber-700 dark:text-amber-300">
               {preview.unsupportedReason}
+            </div>
+          ) : null}
+
+          {activeEntry.communityShareId ? (
+            <div className="space-y-3" data-testid="community-plugin-detail-meta">
+              <dl className="grid gap-3 text-xs md:grid-cols-2">
+                <div className="rounded-xl border border-border bg-background/60 p-3">
+                  <dt className="font-medium text-muted-foreground">
+                    {t("communityShare.store.packageSourceLabel", {
+                      defaultValue: "Package source",
+                    })}
+                  </dt>
+                  <dd className="mt-1 text-foreground">
+                    {communitySourceMode === "github" ? (
+                      communityGithubUrl && isSafeHttpUrl(communityGithubUrl) ? (
+                        <a
+                          href={communityGithubUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-primary hover:underline break-all"
+                        >
+                          <span>{communityGithubUrl}</span>
+                          <ExternalLinkIcon
+                            aria-hidden="true"
+                            className="h-3 w-3 shrink-0"
+                          />
+                        </a>
+                      ) : (
+                        t("communityShare.wizard.sourceModeGithub", {
+                          defaultValue: "GitHub public source",
+                        })
+                      )
+                    ) : (
+                      <span>
+                        {t("communityShare.wizard.sourceModeZip", {
+                          defaultValue: "Community-hosted ZIP",
+                        })}
+                        {communitySha256
+                          ? ` · SHA-256 ${communitySha256.slice(0, 12)}...`
+                          : ""}
+                      </span>
+                    )}
+                  </dd>
+                </div>
+
+                <div className="rounded-xl border border-border bg-background/60 p-3">
+                  <dt className="font-medium text-muted-foreground">
+                    {t("communityShare.store.packageSizeLabel", {
+                      defaultValue: "Files & size",
+                    })}
+                  </dt>
+                  <dd className="mt-1 text-foreground">
+                    {t("communityShare.wizard.packageSummary", {
+                      files: communityFileCount,
+                      size: formatShareByteSize(communityBytes),
+                      defaultValue: "{{files}} files · {{size}}",
+                    })}
+                    {communityLicense ? ` · ${communityLicense}` : ""}
+                  </dd>
+                </div>
+              </dl>
+
+              {communitySafetySummary ? (
+                <div className="flex items-start gap-2 rounded-xl border border-emerald-500/25 bg-emerald-500/5 px-3.5 py-2.5 text-xs text-foreground">
+                  <ShieldCheckIcon
+                    aria-hidden="true"
+                    className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400"
+                  />
+                  <span>{communitySafetySummary}</span>
+                </div>
+              ) : null}
+
+              {communityReadme ? (
+                <pre className="whitespace-pre-wrap break-words rounded-xl border border-border bg-muted/30 p-3.5 font-mono text-xs leading-5 text-foreground">
+                  {communityReadme}
+                </pre>
+              ) : null}
             </div>
           ) : null}
 
@@ -606,8 +767,15 @@ export function PluginStoreDetailModal({
             ) : null}
             <button
               type="button"
+              data-testid="plugin-detail-install-button"
               disabled={installDisabled}
-              onClick={() => onInstall(activeEntry)}
+              onClick={() => {
+                if (activeEntry.communityShareId) {
+                  setConfirmCommunityInstallOpen(true);
+                } else {
+                  onInstall(activeEntry);
+                }
+              }}
               className="inline-flex h-10 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:bg-muted disabled:text-muted-foreground"
             >
               {installing ? (
@@ -624,6 +792,41 @@ export function PluginStoreDetailModal({
           </div>
         </div>
       </div>
+      {activeEntry.communityShareId ? (
+        <ConfirmDialog
+          isOpen={confirmCommunityInstallOpen}
+          title={t("communityShare.store.installRiskTitle", {
+            defaultValue: "Install community package?",
+          })}
+          message={
+            communitySourceMode === "zip"
+              ? t("communityShare.store.installZipRiskMessage", {
+                  name: displayName,
+                  defaultValue:
+                    'This package ("{{name}}") is published by a community member. PromptHub will verify its SHA-256 integrity and run a local static safety scan before installing, without overwriting your manual packages.',
+                })
+              : t("communityShare.store.installGithubRiskMessage", {
+                  name: displayName,
+                  defaultValue:
+                    'This package ("{{name}}") will be fetched from its public GitHub repository and scanned locally before installing, without overwriting your manual packages.',
+                })
+          }
+          confirmText={t("communityShare.store.confirmInstall", {
+            defaultValue: "Confirm & install",
+          })}
+          cancelText={t("common.cancel", "Cancel")}
+          isLoading={installing}
+          onConfirm={() => {
+            setConfirmCommunityInstallOpen(false);
+            onInstall(activeEntry);
+          }}
+          onClose={() => {
+            if (!installing) {
+              setConfirmCommunityInstallOpen(false);
+            }
+          }}
+        />
+      ) : null}
     </Modal>
   );
 }

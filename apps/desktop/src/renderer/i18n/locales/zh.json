@@ -5794,7 +5794,7 @@
       "unpublishFailed": "停止分享失败，请稍后重试。"
     },
     "wizard": {
-      "title": "分享扩展包",
+      "title": "发布到社区商店",
       "step1": "安全与规范预检",
       "step2": "提交到社区商店",
       "inspecting": "正在后台检查文件安全与体积...",
@@ -5830,7 +5830,20 @@
       "openCuratedSubmit": "前往社区精选投稿",
       "localReady": "安全与体积检查已通过",
       "exportZipAgain": "重新导出 ZIP 包",
-      "exportedFileMeta": "已打包 {{files}} 个文件"
+      "exportedFileMeta": "已打包 {{files}} 个文件",
+      "githubModeReady": "GitHub 公开源校验通过 · 可直接发布到社区商店",
+      "zipModeReady": "安全预检通过 · 可直接上传 ZIP 到社区商店",
+      "publishedBadge": "已发布到社区商店 · v{{version}}",
+      "sourceModeGithub": "GitHub 公开仓库源",
+      "sourceModeZip": "社区托管 ZIP 包",
+      "offlineFallbackNotice": "社区商店服务暂未配置或当前离线，可使用下方本地 ZIP 导出或复制仓库链接。",
+      "publishStoreHint": "发布后将展示在 PromptHub 社区商店供所有人浏览与安装，同时生成可复制短链，随时可更新或从商店下架。",
+      "secondaryActionsTitle": "离线导出与原仓库链接",
+      "copyRepoLink": "复制仓库链接",
+      "publishSuccess": "已发布到 PromptHub 社区商店",
+      "updateSuccess": "已更新到社区商店（v{{version}}）",
+      "publishFailed": "发布到社区商店失败，请稍后重试或使用下方本地 ZIP 导出。",
+      "unpublishSuccess": "已从社区商店下架"
     },
     "import": {
       "title": "从社区分享导入",
@@ -5882,6 +5895,19 @@
       "submitReport": "提交举报",
       "reportSubmitted": "举报已提交，感谢你帮助维护社区安全。",
       "reportFailed": "提交举报失败，请稍后重试。"
+    },
+    "store": {
+      "communityBadge": "社区",
+      "packageSourceLabel": "包来源",
+      "packageSizeLabel": "文件与体积",
+      "packageUpdated": "已更新 {{name}}",
+      "packageInstallFailed": "安装社区包失败，请稍后重试。",
+      "updatePackage": "更新",
+      "installRiskTitle": "确认安装社区包？",
+      "installZipRiskMessage": "「{{name}}」由社区成员发布。安装前将强制校验 SHA-256 完整性并执行本地静态安全扫描，绝不会覆盖你的同名手动配置。",
+      "installGithubRiskMessage": "「{{name}}」将从公开 GitHub 仓库拉取并在本地完成静态安全扫描后安装，绝不会覆盖你的同名手动配置。",
+      "confirmInstall": "确认并安装",
+      "confirmUpdate": "确认更新"
     }
   },
   "crossDeviceMigration": {

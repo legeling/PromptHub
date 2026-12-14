@@ -283,13 +283,37 @@ export function serializeShareDetail(
   }));
 
   let payload: unknown = {};
+  let packageSha256: string | undefined;
+  let packageBytes: number | undefined;
+  let downloadUrl: string | undefined;
   try {
-    payload = JSON.parse(row.payload_json);
+    const parsed = JSON.parse(row.payload_json) as Record<string, unknown>;
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+      const { _archiveObjectKey: _internalKey, ...publicPayload } = parsed;
+      payload = publicPayload;
+      if (
+        (row.kind === "skill" || row.kind === "plugin") &&
+        publicPayload.sourceMode === "zip" &&
+        typeof publicPayload.packageArchive === "object" &&
+        publicPayload.packageArchive !== null
+      ) {
+        const archiveMeta = publicPayload.packageArchive as Record<string, unknown>;
+        if (typeof archiveMeta.sha256 === "string") {
+          packageSha256 = archiveMeta.sha256;
+        }
+        if (typeof archiveMeta.byteSize === "number") {
+          packageBytes = archiveMeta.byteSize;
+        }
+        downloadUrl = `${baseUrl}/v1/community/shares/package/${row.kind}/${row.id}`;
+      }
+    } else {
+      payload = parsed;
+    }
   } catch {
     payload = {};
   }
 
-  return {
+  const detail: Record<string, unknown> = {
     shareId: row.id,
     kind: row.kind,
     version: row.version,
@@ -309,6 +333,16 @@ export function serializeShareDetail(
     createdAt: new Date(row.created_at).toISOString(),
     updatedAt: new Date(row.updated_at).toISOString(),
   };
+  if (packageSha256 !== undefined) {
+    detail.packageSha256 = packageSha256;
+  }
+  if (packageBytes !== undefined) {
+    detail.packageBytes = packageBytes;
+  }
+  if (downloadUrl !== undefined) {
+    detail.downloadUrl = downloadUrl;
+  }
+  return detail;
 }
 
 const ALLOWED_SUMMARY_PROMPT_TYPES = new Set(["text", "image", "video"]);
@@ -326,6 +360,8 @@ const MAX_SUMMARY_RECOMMENDED_MODELS = 8;
 function extractShareListSummaryMetadata(
   kind: string,
   payloadJson: string,
+  shareId: string,
+  baseUrl: string,
 ): Record<string, unknown> {
   let parsed: unknown;
   try {
@@ -404,6 +440,68 @@ function extractShareListSummaryMetadata(
     return metadata;
   }
 
+  if (kind === "skill" || kind === "plugin") {
+    const metadata: Record<string, unknown> = {};
+    if (typeof record.name === "string" && record.name.trim().length > 0) {
+      metadata.packageName = record.name.trim();
+    }
+    if (record.sourceMode === "github" || record.sourceMode === "zip") {
+      metadata.packageSourceMode = record.sourceMode;
+    }
+    if (typeof record.fileCount === "number" && Number.isFinite(record.fileCount)) {
+      metadata.packageFileCount = record.fileCount;
+    }
+    if (typeof record.totalBytes === "number" && Number.isFinite(record.totalBytes)) {
+      metadata.packageTotalBytes = record.totalBytes;
+    }
+    if (
+      typeof record.safetySummary === "string" &&
+      record.safetySummary.trim().length > 0
+    ) {
+      metadata.packageSafetySummary = record.safetySummary.trim();
+    }
+    if (
+      typeof record.readmeExcerpt === "string" &&
+      record.readmeExcerpt.trim().length > 0
+    ) {
+      metadata.packageReadmeExcerpt = record.readmeExcerpt.trim();
+    }
+    if (
+      record.sourceMode === "github" &&
+      typeof record.github === "object" &&
+      record.github !== null
+    ) {
+      const gh = record.github as Record<string, unknown>;
+      if (typeof gh.repoUrl === "string") {
+        metadata.packageGithubRepoUrl = gh.repoUrl;
+      }
+      if (typeof gh.ref === "string") {
+        metadata.packageGithubRef = gh.ref;
+      }
+      if (typeof gh.commit === "string") {
+        metadata.packageGithubCommit = gh.commit;
+      }
+      if (typeof gh.packagePath === "string") {
+        metadata.packageGithubPath = gh.packagePath;
+      }
+    }
+    if (
+      record.sourceMode === "zip" &&
+      typeof record.packageArchive === "object" &&
+      record.packageArchive !== null
+    ) {
+      const archive = record.packageArchive as Record<string, unknown>;
+      if (typeof archive.sha256 === "string") {
+        metadata.packageSha256 = archive.sha256;
+      }
+      if (typeof archive.byteSize === "number") {
+        metadata.packageBytes = archive.byteSize;
+      }
+      metadata.packageDownloadUrl = `${baseUrl}/v1/community/shares/package/${kind}/${shareId}`;
+    }
+    return metadata;
+  }
+
   return {};
 }
 
@@ -427,6 +525,8 @@ export function serializeShareListItem(
   const summaryMetadata = extractShareListSummaryMetadata(
     row.kind,
     row.payload_json,
+    row.id,
+    baseUrl,
   );
 
   return {
