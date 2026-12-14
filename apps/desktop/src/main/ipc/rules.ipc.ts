@@ -2,20 +2,23 @@ import { rewriteRuleWithAi } from "@prompthub/core";
 import { isRuleFileId } from "@prompthub/shared";
 import { ipcMain } from "electron";
 import { IPC_CHANNELS } from "@prompthub/shared/constants/ipc-channels";
-import type {
-  CreateRuleProjectInput,
-  ImportScannedProjectRulesInput,
-  ImportScannedProjectRulesResult,
-  RuleBackupRecord,
-  RuleConflictResolutionStrategy,
-  RuleFileContent,
-  RuleFileDescriptor,
-  RuleFileId,
-  RuleMissingCleanupResult,
-  RuleRewriteRequest,
-  RuleRewriteResult,
-  RuleVersionSnapshot,
-  ScanProjectRulesResult,
+import {
+  RULE_OUT_OF_SYNC_ERROR_CODE,
+  type CreateRuleProjectInput,
+  type ImportScannedProjectRulesInput,
+  type ImportScannedProjectRulesResult,
+  type RuleBackupRecord,
+  type RuleConflictResolutionStrategy,
+  type RuleFileContent,
+  type RuleFileDescriptor,
+  type RuleFileId,
+  type RuleMissingCleanupResult,
+  type RuleRewriteRequest,
+  type RuleRewriteResult,
+  type RuleSaveResult,
+  type RuleVersionSnapshot,
+  type SaveRuleOptions,
+  type ScanProjectRulesResult,
 } from "@prompthub/shared/types";
 import {
   createProjectRule,
@@ -33,6 +36,28 @@ import {
   scanRuleDescriptors,
   saveRuleContent,
 } from "../services/rules-workspace";
+
+interface OutOfSyncErrorShape {
+  code: typeof RULE_OUT_OF_SYNC_ERROR_CODE;
+  ruleId: RuleFileId;
+  targetPath: string;
+  targetContent?: string;
+  descriptor?: RuleFileDescriptor;
+}
+
+function isRuleOutOfSyncErrorLike(
+  error: unknown,
+): error is OutOfSyncErrorShape {
+  if (!error || typeof error !== "object") {
+    return false;
+  }
+  const candidate = error as Record<string, unknown>;
+  return (
+    candidate.code === RULE_OUT_OF_SYNC_ERROR_CODE &&
+    typeof candidate.ruleId === "string" &&
+    typeof candidate.targetPath === "string"
+  );
+}
 
 export function registerRulesIPC(): void {
   ipcMain.handle(
@@ -71,12 +96,52 @@ export function registerRulesIPC(): void {
       _event,
       ruleId: RuleFileId,
       content: string,
-    ): Promise<RuleFileContent> => {
+      options?: SaveRuleOptions,
+    ): Promise<RuleSaveResult> => {
+      if (typeof ruleId !== "string" || !isRuleFileId(ruleId)) {
+        throw new Error("rules:save requires a valid ruleId");
+      }
       if (typeof content !== "string") {
         throw new Error("rules:save requires a string content");
       }
+      if (options !== undefined) {
+        if (
+          typeof options !== "object" ||
+          options === null ||
+          Array.isArray(options)
+        ) {
+          throw new Error("rules:save options must be an object");
+        }
+        if (
+          options.forceOverwrite !== undefined &&
+          typeof options.forceOverwrite !== "boolean"
+        ) {
+          throw new Error("rules:save options.forceOverwrite must be a boolean");
+        }
+      }
 
-      return saveRuleContent(ruleId, content);
+      const forceOverwrite = options?.forceOverwrite === true;
+      try {
+        return await saveRuleContent(ruleId, content, {
+          rejectOutOfSync: !forceOverwrite,
+        });
+      } catch (error) {
+        if (isRuleOutOfSyncErrorLike(error)) {
+          return {
+            conflict: true,
+            code: RULE_OUT_OF_SYNC_ERROR_CODE,
+            ruleId: error.ruleId,
+            targetPath: error.targetPath,
+            syncStatus: "out-of-sync",
+            targetContent:
+              typeof error.targetContent === "string"
+                ? error.targetContent
+                : "",
+            descriptor: error.descriptor,
+          };
+        }
+        throw error;
+      }
     },
   );
 

@@ -300,9 +300,6 @@ export function createRulesWorkspaceService(
     }
     const jsonField = getGlobalRuleJsonField(meta.platformId);
     if (jsonField && meta.scope === "global") {
-      if (!fs.existsSync(meta.targetPath)) {
-        return { exists: false, syncStatus: "target-missing" };
-      }
       const readResult = readJsonFieldRuleTarget(meta.targetPath, jsonField);
       if (!readResult.exists) {
         return { exists: false, syncStatus: "target-missing" };
@@ -719,15 +716,87 @@ export function createRulesWorkspaceService(
     }
   }
   /**
+   * 在启用冲突保护保存前执行只读外部偏离检查（绝不先物化或写入任何数据库/磁盘文件）：
+   * - 已有托管副本时：外部目标与上次托管副本偏离（`out-of-sync`）即抛出 `RuleOutOfSyncError`；
+   * - 首次保存尚无托管副本时：若外部目标已存在非空手工规则内容，同样拦截抛出 `RuleOutOfSyncError`；
+   * - 软链、非法 UTF-8、损坏 JSON 或残缺 Alma 标记（`sync-error`）交由后续 fail-closed 写校验拦截，不误判为可覆盖冲突。
+   *
+   * @param ruleId - 待保存的规则 ID
+   * @throws {RuleOutOfSyncError} 检测到外部目标偏离或首次保存命中外部非空文件时抛出
+   * @throws {Error} 规则不存在时抛出
+   */
+  function assertNotOutOfSyncBeforeSave(ruleId: RuleFileId): void {
+    const repository = getRuleDb();
+    const existingRecord = repository.getById(ruleId);
+    let candidateMeta: StoredRuleMeta;
+    if (isProjectRuleFileId(ruleId)) {
+      if (!existingRecord) {
+        throw new Error(`Unknown rule file id: ${ruleId}`);
+      }
+      candidateMeta = existingRecord;
+    } else {
+      const base = baseGlobalMeta(ruleId);
+      candidateMeta = existingRecord
+        ? { ...existingRecord, targetPath: base.targetPath }
+        : base;
+    }
+
+    if (
+      !candidateMeta.targetPath ||
+      pathsEqual(candidateMeta.targetPath, candidateMeta.managedPath)
+    ) {
+      return;
+    }
+
+    const hadManagedCopy = Boolean(
+      existingRecord && fs.existsSync(existingRecord.managedPath),
+    );
+    if (hadManagedCopy) {
+      const previousManagedContent = readManaged(
+        existingRecord!,
+        repository,
+        existingRecord!,
+      );
+      const currentSyncState = inspectRuleSyncState(
+        candidateMeta,
+        previousManagedContent,
+      );
+      if (currentSyncState.syncStatus === "out-of-sync") {
+        throw new RuleOutOfSyncError(
+          candidateMeta.id,
+          candidateMeta.targetPath,
+          currentSyncState.targetContent,
+          descriptor(candidateMeta, currentSyncState),
+        );
+      }
+      return;
+    }
+
+    const initialSyncState = inspectRuleSyncState(candidateMeta, "");
+    if (
+      initialSyncState.syncStatus === "out-of-sync" &&
+      (initialSyncState.targetContent ?? "").trim().length > 0
+    ) {
+      throw new RuleOutOfSyncError(
+        candidateMeta.id,
+        candidateMeta.targetPath,
+        initialSyncState.targetContent,
+        descriptor(candidateMeta, initialSyncState),
+      );
+    }
+  }
+
+  /**
    * 保存规则托管正文并同步写回外部目标文件。
-   * 当 `options?.rejectOutOfSync === true` 且既有托管副本与当前磁盘外部文件已偏离（`out-of-sync`）时，
+   * 当 `options?.rejectOutOfSync === true` 且既有托管副本与当前磁盘外部文件已偏离（`out-of-sync`），
+   * 或首次保存但外部目标已存在非空手工规则文件时，
    * 在写入任何新版本或触碰磁盘文件前抛出 `RuleOutOfSyncError`，保护外部手工修改不被静默覆盖。
    *
    * @param ruleId - 规则 ID
    * @param content - 待保存的规则正文
-   * @param options - 可选冲突保护选项（默认不拒绝以保持桌面端既有冲突确认流程兼容）
+   * @param options - 可选冲突保护选项（默认不拒绝以保持既有直接调用兼容；桌面 IPC 与 CLI 默认启用保护）
    * @returns 保存后的规则详情与最新同步状态
-   * @throws {RuleOutOfSyncError} 当启用冲突保护且外部文件已偏离托管副本时抛出
+   * @throws {RuleOutOfSyncError} 当启用冲突保护且外部文件已偏离或已存在非空手工文件时抛出
    * @throws {Error} 当规则不存在、托管读取失败或存储不可用时抛出
    */
   async function saveRuleContent(
@@ -735,19 +804,13 @@ export function createRulesWorkspaceService(
     content: string,
     options?: SaveRuleContentOptions,
   ): Promise<RuleFileContent> {
+    if (options?.rejectOutOfSync === true) {
+      assertNotOutOfSyncBeforeSave(ruleId);
+    }
     const meta = await resolveRuleMeta(ruleId);
     const existed = fs.existsSync(meta.managedPath);
     // Read the existing files before committing, so missing history cannot be silently discarded.
-    const previousManagedContent = readManaged(meta);
-    if (options?.rejectOutOfSync === true && existed) {
-      const currentSyncState = inspectRuleSyncState(
-        meta,
-        previousManagedContent,
-      );
-      if (currentSyncState.syncStatus === "out-of-sync") {
-        throw new RuleOutOfSyncError(meta.id, meta.targetPath);
-      }
-    }
+    readManaged(meta);
 
     let versionSource: RuleVersionSnapshot["source"] = "create";
     if (existed) {

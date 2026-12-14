@@ -10,8 +10,64 @@ import {
   type ParseError,
 } from "jsonc-parser";
 import { getPlatformById } from "@prompthub/shared/constants/platforms";
+import { hasUnsafeEnvironmentRootSymlink } from "./platform-paths";
 
 const STRICT_UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
+
+function isNotFoundError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    (error as { code?: unknown }).code === "ENOENT"
+  );
+}
+
+/**
+ * 校验 JSON 字段规则目标文件及其全部已存在祖先目录均无符号链接且节点类型合法（fail-closed）。
+ *
+ * @param targetPath - 目标 JSON 配置文件路径
+ * @returns 目标常规文件存在时返回 `true`，不存在（`ENOENT`）时返回 `false`
+ * @throws {Error} 命中符号链接或非常规节点时抛出异常
+ */
+function assertJsonFieldTargetSafe(targetPath: string): boolean {
+  const resolved = path.resolve(targetPath);
+  const parentDir = path.dirname(resolved);
+  if (hasUnsafeEnvironmentRootSymlink(parentDir)) {
+    throw new Error(
+      `Refusing to access JSON rule target through a symbolic link: ${resolved}`,
+    );
+  }
+  try {
+    const parentStat = fs.lstatSync(parentDir);
+    if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) {
+      throw new Error(
+        `JSON rule parent path must be a regular directory: ${parentDir}`,
+      );
+    }
+  } catch (error) {
+    if (!isNotFoundError(error)) {
+      throw error;
+    }
+  }
+  try {
+    const fileStat = fs.lstatSync(resolved);
+    if (fileStat.isSymbolicLink()) {
+      throw new Error(
+        `Refusing to access JSON rule target through a symbolic link: ${resolved}`,
+      );
+    }
+    if (!fileStat.isFile()) {
+      throw new Error(`JSON rule target must be a regular file: ${resolved}`);
+    }
+    return true;
+  } catch (error) {
+    if (isNotFoundError(error)) {
+      return false;
+    }
+    throw error;
+  }
+}
 
 export interface JsonFieldRuleReadResult {
   exists: boolean;
@@ -70,7 +126,13 @@ export function readJsonFieldRuleTarget(
   targetPath: string,
   fieldPath: string,
 ): JsonFieldRuleReadResult {
-  if (!fs.existsSync(targetPath)) {
+  let exists: boolean;
+  try {
+    exists = assertJsonFieldTargetSafe(targetPath);
+  } catch {
+    return { exists: true, content: null, invalid: true };
+  }
+  if (!exists) {
     return { exists: false, content: null, invalid: false };
   }
   let raw: string;
@@ -143,7 +205,8 @@ export async function writeJsonFieldRuleTarget(
   }
 
   let raw = "{}\n";
-  if (fs.existsSync(targetPath)) {
+  const exists = assertJsonFieldTargetSafe(targetPath);
+  if (exists) {
     const existingBytes = await fsp.readFile(targetPath);
     const existing = decodeStrictUtf8(existingBytes);
     if (existing.trim().length === 0) {
@@ -217,5 +280,7 @@ export async function writeJsonFieldRuleTarget(
   if (!nextRaw.endsWith("\n")) {
     nextRaw = `${nextRaw}\n`;
   }
+  await fsp.mkdir(path.dirname(targetPath), { recursive: true });
+  assertJsonFieldTargetSafe(targetPath);
   await writeAtomicUtf8(targetPath, nextRaw);
 }

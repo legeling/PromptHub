@@ -12,7 +12,9 @@ import type {
   RuleMissingCleanupResult,
   RuleRewriteRequest,
   RuleRewriteResult,
+  RuleSaveResult,
   RuleVersionSnapshot,
+  SaveRuleOptions,
   ScanProjectRulesResult,
 } from "@prompthub/shared/types";
 
@@ -23,8 +25,14 @@ export const rulesApi = {
     ipcRenderer.invoke(IPC_CHANNELS.RULES_SCAN),
   read: (ruleId: RuleFileId): Promise<RuleFileContent> =>
     ipcRenderer.invoke(IPC_CHANNELS.RULES_READ, ruleId),
-  save: (ruleId: RuleFileId, content: string): Promise<RuleFileContent> =>
-    ipcRenderer.invoke(IPC_CHANNELS.RULES_SAVE, ruleId, content),
+  save: (
+    ruleId: RuleFileId,
+    content: string,
+    options?: SaveRuleOptions,
+  ): Promise<RuleSaveResult> =>
+    options === undefined
+      ? ipcRenderer.invoke(IPC_CHANNELS.RULES_SAVE, ruleId, content)
+      : ipcRenderer.invoke(IPC_CHANNELS.RULES_SAVE, ruleId, content, options),
   deploy: (ruleId: RuleFileId): Promise<RuleFileContent> =>
     ipcRenderer.invoke(IPC_CHANNELS.RULES_DEPLOY, ruleId),
   resolveConflict: (

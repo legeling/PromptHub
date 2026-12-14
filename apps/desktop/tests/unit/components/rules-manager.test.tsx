@@ -65,6 +65,7 @@ describe("RulesManager", () => {
       selectedRuleId: null,
       currentFile: null,
       conflictDialogRuleId: null,
+      conflictDialogMode: null,
       dismissedConflictRuleIds: [],
       draftContent: "",
       aiInstruction: "",
@@ -1078,5 +1079,172 @@ describe("RulesManager", () => {
     expect(
       screen.getByDisplayValue("# Gemini rules updated"),
     ).toBeInTheDocument();
+  });
+
+  it("protects unsaved edits on save conflict with overwrite, discard-to-disk, and cancel actions", async () => {
+    const baseFile = {
+      id: "claude-global",
+      platformId: "claude",
+      platformName: "Claude Code",
+      platformIcon: "Bot",
+      platformDescription: "Claude rules",
+      name: "CLAUDE.md",
+      description: "Claude rules",
+      path: "/Users/test/.claude/CLAUDE.md",
+      exists: true,
+      group: "assistant",
+      syncStatus: "synced",
+      content: "# Original managed",
+      versions: [
+        {
+          id: "v-old",
+          savedAt: "2026-05-08T12:00:00.000Z",
+          content: "# Historical restored draft",
+          source: "manual-save",
+        },
+      ],
+    };
+    const saveMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        conflict: true,
+        code: "RULE_OUT_OF_SYNC",
+        ruleId: "claude-global",
+        targetPath: baseFile.path,
+        syncStatus: "out-of-sync",
+        targetContent: "# External editor change",
+      })
+      .mockResolvedValueOnce({
+        conflict: true,
+        code: "RULE_OUT_OF_SYNC",
+        ruleId: "claude-global",
+        targetPath: baseFile.path,
+        syncStatus: "out-of-sync",
+        targetContent: "# External editor change v2",
+      })
+      .mockResolvedValueOnce({
+        ...baseFile,
+        content: "# Historical restored draft",
+        syncStatus: "synced",
+      });
+    const resolveConflictMock = vi.fn().mockResolvedValue({
+      ...baseFile,
+      content: "# External editor change v2",
+      syncStatus: "synced",
+    });
+
+    installWindowMocks({
+      api: {
+        rules: {
+          list: vi.fn().mockResolvedValue([baseFile]),
+          read: vi.fn().mockResolvedValue(baseFile),
+          save: saveMock,
+          resolveConflict: resolveConflictMock,
+        },
+      },
+    });
+
+    await act(async () => {
+      await renderWithI18n(<RulesManager />, { language: "en" });
+    });
+    await screen.findByDisplayValue("# Original managed");
+
+    // Restore historical version to draft, then click Save -> triggers protected save conflict
+    fireEvent.click(screen.getByRole("button", { name: /Version Snapshots/i }));
+    const historyDialog = screen.getByRole("dialog", {
+      name: /Version Snapshots/i,
+    });
+    fireEvent.click(
+      within(historyDialog).getByRole("button", { name: "Restore to Draft" }),
+    );
+    await screen.findByDisplayValue("# Historical restored draft");
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Save and sync to target" }),
+    );
+
+    expect(
+      await screen.findByText("External file changed before saving"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Your unsaved draft")).toBeVisible();
+    expect(showToast).not.toHaveBeenCalledWith("Saved successfully", "success");
+
+    // 1. Cancel keeps the restored draft intact
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => {
+      expect(
+        screen.queryByText("External file changed before saving"),
+      ).not.toBeInTheDocument();
+    });
+    expect(
+      screen.getByDisplayValue("# Historical restored draft"),
+    ).toBeInTheDocument();
+
+    // 2. Click Save again while out-of-sync -> re-fetches latest disk conflict and allows force overwrite
+    fireEvent.click(
+      screen.getByRole("button", { name: "Save and sync to target" }),
+    );
+    expect(
+      await screen.findByText("External file changed before saving"),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "Side by side" }));
+    expect(
+      screen.getByTestId("rules-conflict-managed-content"),
+    ).toHaveTextContent("# Historical restored draft");
+    expect(
+      screen.getByTestId("rules-conflict-external-content"),
+    ).toHaveTextContent("# External editor change v2");
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Overwrite external file (save my changes)",
+      }),
+    );
+    await waitFor(() => {
+      expect(saveMock).toHaveBeenNthCalledWith(
+        3,
+        "claude-global",
+        "# Historical restored draft",
+        { forceOverwrite: true },
+      );
+      expect(
+        screen.queryByText("External file changed before saving"),
+      ).not.toBeInTheDocument();
+    });
+    expect(showToast).toHaveBeenCalledWith("Saved successfully", "success");
+
+    // 3. Discard draft & adopt disk version path
+    saveMock.mockResolvedValueOnce({
+      conflict: true,
+      code: "RULE_OUT_OF_SYNC",
+      ruleId: "claude-global",
+      targetPath: baseFile.path,
+      syncStatus: "out-of-sync",
+      targetContent: "# External editor change v2",
+    });
+    fireEvent.change(screen.getByRole("textbox", { name: "Rule Content" }), {
+      target: { value: "# Another local draft" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Save and sync to target" }),
+    );
+    expect(
+      await screen.findByText("External file changed before saving"),
+    ).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Discard draft & use disk version",
+      }),
+    );
+    await waitFor(() => {
+      expect(resolveConflictMock).toHaveBeenCalledWith(
+        "claude-global",
+        "use-target",
+      );
+      expect(
+        screen.getByDisplayValue("# External editor change v2"),
+      ).toBeInTheDocument();
+    });
   });
 });

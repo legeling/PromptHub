@@ -727,4 +727,145 @@ describe("rules store", () => {
       "out-of-sync",
     );
   });
+
+  it("preserves unsaved draft and opens save-conflict dialog when saving hits external changes", async () => {
+    const baseFile = {
+      id: "claude-global" as const,
+      platformId: "claude" as const,
+      platformName: "Claude Code",
+      platformIcon: "Bot",
+      platformDescription: "Claude rules",
+      name: "CLAUDE.md",
+      description: "Claude rules",
+      path: "/Users/test/.claude/CLAUDE.md",
+      exists: true,
+      group: "assistant" as const,
+      syncStatus: "synced" as const,
+      content: "# Managed v1",
+      versions: [],
+    };
+    const saveMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        conflict: true,
+        code: "RULE_OUT_OF_SYNC",
+        ruleId: "claude-global",
+        targetPath: baseFile.path,
+        syncStatus: "out-of-sync",
+        targetContent: "# External latest",
+      })
+      .mockResolvedValueOnce({
+        ...baseFile,
+        content: "# My unsaved draft",
+        syncStatus: "synced",
+      });
+    const resolveConflictMock = vi.fn().mockResolvedValue({
+      ...baseFile,
+      content: "# External latest",
+      syncStatus: "synced",
+    });
+
+    installWindowMocks({
+      api: {
+        rules: {
+          list: vi.fn().mockResolvedValue([baseFile]),
+          read: vi.fn().mockResolvedValue(baseFile),
+          save: saveMock,
+          resolveConflict: resolveConflictMock,
+        },
+      },
+    });
+
+    await useRulesStore.getState().loadFiles();
+    useRulesStore.getState().setDraftContent("# My unsaved draft");
+
+    const firstOutcome = await useRulesStore.getState().saveCurrentRule();
+    expect(firstOutcome).toBe("conflict");
+    expect(saveMock).toHaveBeenNthCalledWith(
+      1,
+      "claude-global",
+      "# My unsaved draft",
+    );
+    expect(useRulesStore.getState().draftContent).toBe("# My unsaved draft");
+    expect(useRulesStore.getState().conflictDialogRuleId).toBe("claude-global");
+    expect(useRulesStore.getState().conflictDialogMode).toBe("save");
+    expect(useRulesStore.getState().currentFile?.syncStatus).toBe(
+      "out-of-sync",
+    );
+    expect(useRulesStore.getState().currentFile?.targetContent).toBe(
+      "# External latest",
+    );
+
+    // Dismissing preserves the unsaved draft; reopening conflict stays in save mode
+    useRulesStore.getState().dismissConflictDialog("claude-global");
+    expect(useRulesStore.getState().conflictDialogRuleId).toBeNull();
+    expect(useRulesStore.getState().draftContent).toBe("# My unsaved draft");
+    useRulesStore.getState().reviewCurrentConflict();
+    expect(useRulesStore.getState().conflictDialogRuleId).toBe("claude-global");
+    expect(useRulesStore.getState().conflictDialogMode).toBe("save");
+
+    // Force overwrite saves the draft and clears conflict state
+    const forcedOutcome = await useRulesStore
+      .getState()
+      .saveCurrentRule({ forceOverwrite: true });
+    expect(forcedOutcome).toBe("saved");
+    expect(saveMock).toHaveBeenNthCalledWith(
+      2,
+      "claude-global",
+      "# My unsaved draft",
+      { forceOverwrite: true },
+    );
+    expect(useRulesStore.getState().conflictDialogRuleId).toBeNull();
+    expect(useRulesStore.getState().conflictDialogMode).toBeNull();
+    expect(useRulesStore.getState().currentFile?.syncStatus).toBe("synced");
+
+    // Adopting disk version replaces draft with external content
+    await useRulesStore.getState().resolveCurrentRuleConflict("use-target");
+    expect(resolveConflictMock).toHaveBeenCalledWith(
+      "claude-global",
+      "use-target",
+    );
+    expect(useRulesStore.getState().draftContent).toBe("# External latest");
+  });
+
+  it("opens save-conflict dialog without overwriting when createRule hits an existing external file", async () => {
+    const conflictDescriptor = {
+      id: "claude-global" as const,
+      platformId: "claude" as const,
+      platformName: "Claude Code",
+      platformIcon: "Bot",
+      platformDescription: "Claude rules",
+      name: "CLAUDE.md",
+      description: "Claude rules",
+      path: "/Users/test/.claude/CLAUDE.md",
+      exists: true,
+      group: "assistant" as const,
+      syncStatus: "out-of-sync" as const,
+    };
+    installWindowMocks({
+      api: {
+        rules: {
+          save: vi.fn().mockResolvedValue({
+            conflict: true,
+            code: "RULE_OUT_OF_SYNC",
+            ruleId: "claude-global",
+            targetPath: conflictDescriptor.path,
+            syncStatus: "out-of-sync",
+            targetContent: "# Pre-existing hand-written file",
+            descriptor: conflictDescriptor,
+          }),
+        },
+      },
+    });
+
+    const outcome = await useRulesStore.getState().createRule("claude-global");
+    expect(outcome).toBe("conflict");
+    expect(useRulesStore.getState().selectedRuleId).toBe("claude-global");
+    expect(useRulesStore.getState().conflictDialogRuleId).toBe("claude-global");
+    expect(useRulesStore.getState().conflictDialogMode).toBe("save");
+    expect(useRulesStore.getState().currentFile?.targetContent).toBe(
+      "# Pre-existing hand-written file",
+    );
+    expect(useRulesStore.getState().draftContent).toBe("");
+  });
 });

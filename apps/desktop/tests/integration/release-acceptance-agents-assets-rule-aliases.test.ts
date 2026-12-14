@@ -13,6 +13,7 @@ import {
   createRendererPersistenceStore,
 } from "@prompthub/core";
 import { IPC_CHANNELS } from "@prompthub/shared/constants/ipc-channels";
+import { isRuleSaveConflictResult } from "@prompthub/shared/types";
 import {
   closeDatabase,
   getDatabase,
@@ -58,6 +59,9 @@ it("deploys only the saved rule to a missing target and preserves a target that 
     rootPath,
   });
   const saved = await rulesApi.save(id, "managed\n");
+  if (isRuleSaveConflictResult(saved)) {
+    throw new Error("Expected initial save to succeed without conflict");
+  }
   fs.unlinkSync(target);
   await rulesApi.scan();
   expect(await rulesApi.read(id)).toMatchObject({
@@ -176,7 +180,18 @@ it("tracks two built-in Rule identities bound to the same native file and resolv
   });
   await rulesApi.scan();
   await rulesApi.save("codex-global", "# Codex managed\n");
-  await rulesApi.save("claude-global", "# Claude managed\n");
+  await expect(
+    rulesApi.save("claude-global", "# Claude managed\n"),
+  ).resolves.toMatchObject({
+    conflict: true,
+    code: "RULE_OUT_OF_SYNC",
+    ruleId: "claude-global",
+    syncStatus: "out-of-sync",
+    targetContent: "# Codex managed\n",
+  });
+  await rulesApi.save("claude-global", "# Claude managed\n", {
+    forceOverwrite: true,
+  });
   const targetPath = path.join(rootPath, "AGENTS.md");
   await rulesApi.scan();
   expect(await rulesApi.read("codex-global")).toMatchObject({

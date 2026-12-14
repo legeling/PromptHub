@@ -5,29 +5,30 @@ import path from "path";
 
 import type { SkillPlatform } from "@prompthub/shared/constants/platforms";
 import { KNOWN_RULE_FILE_TEMPLATES } from "@prompthub/shared/constants/rules";
-import type {
-  CreateRuleProjectInput,
-  CustomRuleFileId,
-  ImportScannedProjectRulesInput,
-  ImportScannedProjectRulesResult,
-  RuleBackupRecord,
-  RuleConflictResolutionStrategy,
-  RuleFileContent,
-  RuleFileDescriptor,
-  RuleFileGroup,
-  RuleFileId,
-  RuleMissingCleanupResult,
-  RuleSyncStatus,
-  RuleVersionSnapshot,
-  ScanProjectRulesResult,
+import {
+  RULE_OUT_OF_SYNC_ERROR_CODE,
+  type CreateRuleProjectInput,
+  type CustomRuleFileId,
+  type ImportScannedProjectRulesInput,
+  type ImportScannedProjectRulesResult,
+  type RuleBackupRecord,
+  type RuleConflictResolutionStrategy,
+  type RuleFileContent,
+  type RuleFileDescriptor,
+  type RuleFileGroup,
+  type RuleFileId,
+  type RuleMissingCleanupResult,
+  type RuleSyncStatus,
+  type RuleVersionSnapshot,
+  type ScanProjectRulesResult,
 } from "@prompthub/shared/types";
 
 import type { RuleDB } from "./database";
 
+export { RULE_OUT_OF_SYNC_ERROR_CODE };
 export const RULE_VERSION_LIMIT = 20;
 export const LEGACY_RULE_HISTORY_DIR_NAME = "rule-history";
 export const SAFE_PROJECT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u;
-export const RULE_OUT_OF_SYNC_ERROR_CODE = "RULE_OUT_OF_SYNC";
 
 export type ProjectRuleId = `project:${string}`;
 
@@ -46,14 +47,24 @@ export class RuleOutOfSyncError extends Error {
   readonly code = RULE_OUT_OF_SYNC_ERROR_CODE;
   readonly ruleId: RuleFileId;
   readonly targetPath: string;
+  readonly syncStatus = "out-of-sync" as const;
+  readonly targetContent?: string;
+  readonly descriptor?: RuleFileDescriptor;
 
-  constructor(ruleId: RuleFileId, targetPath: string) {
+  constructor(
+    ruleId: RuleFileId,
+    targetPath: string,
+    targetContent?: string,
+    descriptor?: RuleFileDescriptor,
+  ) {
     super(
       `Rule "${ruleId}" target file has external changes (out-of-sync) and cannot be overwritten without explicit confirmation`,
     );
     this.name = "RuleOutOfSyncError";
     this.ruleId = ruleId;
     this.targetPath = targetPath;
+    this.targetContent = targetContent;
+    this.descriptor = descriptor;
   }
 }
 

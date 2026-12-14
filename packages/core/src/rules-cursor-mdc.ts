@@ -328,8 +328,15 @@ export function areCursorMdcContentsSynced(
   managedContent: string,
   targetContent: string,
 ): boolean {
+  const normalizedTarget = normalizeLineEndings(targetContent);
   const expected = formatCursorMdcRuleContent(managedContent);
-  return normalizeLineEndings(targetContent) === normalizeLineEndings(expected);
+  if (normalizedTarget === normalizeLineEndings(expected)) {
+    return true;
+  }
+  return (
+    managedContent.trim().length > 0 &&
+    normalizedTarget === normalizeLineEndings(managedContent)
+  );
 }
 
 /**

@@ -64,6 +64,51 @@ export interface RuleFileContent extends RuleFileDescriptor {
 
 export type RuleConflictResolutionStrategy = "use-managed" | "use-target";
 
+export const RULE_OUT_OF_SYNC_ERROR_CODE = "RULE_OUT_OF_SYNC" as const;
+
+/**
+ * 桌面端保存规则时的冲突保护选项。
+ * 默认启用外部修改冲突保护；仅在用户显式确认覆盖外部文件时传入 `forceOverwrite: true`。
+ */
+export interface SaveRuleOptions {
+  forceOverwrite?: boolean;
+}
+
+/**
+ * 当保存规则命中外部文件偏离（`out-of-sync`）时，通过 IPC 返回的结构化冲突载荷。
+ */
+export interface RuleSaveConflictResult {
+  conflict: true;
+  code: typeof RULE_OUT_OF_SYNC_ERROR_CODE;
+  ruleId: RuleFileId;
+  targetPath: string;
+  syncStatus: "out-of-sync";
+  targetContent: string;
+  /** 首次保存尚无托管记录时附带只读描述符快照，便于渲染层在不写库的前提下打开冲突对比弹窗。 */
+  descriptor?: RuleFileDescriptor;
+}
+
+export type RuleSaveResult = RuleFileContent | RuleSaveConflictResult;
+
+/**
+ * 精确判断 `rules:save` 返回值是否为外部改动冲突结构化载荷。
+ *
+ * @param value - `rules:save` 返回值
+ * @returns 命中外部改动冲突时返回 `true`
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function isRuleSaveConflictResult(
+  value: RuleSaveResult | null | undefined,
+): value is RuleSaveConflictResult {
+  return Boolean(
+    value &&
+      typeof value === "object" &&
+      "conflict" in value &&
+      value.conflict === true &&
+      value.code === RULE_OUT_OF_SYNC_ERROR_CODE,
+  );
+}
+
 export interface CreateRuleProjectInput {
   id?: string;
   kind?: RuleProjectKind;

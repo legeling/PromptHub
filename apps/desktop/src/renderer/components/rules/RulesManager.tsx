@@ -23,8 +23,8 @@ import { LazyCommunityShareModal } from "../community-share/LazyCommunityShareMo
 import { CommunityShareStatusBadge } from "../community-share/CommunityShareStatusBadge";
 import { useCommunityShareRecord } from "../community-share/useCommunityShareState";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
-import { Modal } from "../ui/Modal";
 import { RuleAiRewriteDialog } from "./RuleAiRewriteDialog";
+import { RuleConflictModal } from "./RuleConflictModal";
 import { RuleHistoryDialog } from "./RuleHistoryDialog";
 import { RuleMarkdownWorkspace } from "./RuleMarkdownWorkspace";
 import { RuleOverrideNoticeBanner } from "./RuleOverrideNoticeBanner";
@@ -56,6 +56,7 @@ export function RulesManager() {
   const conflictDialogRuleId = useRulesStore(
     (state) => state.conflictDialogRuleId,
   );
+  const conflictDialogMode = useRulesStore((state) => state.conflictDialogMode);
   const deleteRuleVersion = useRulesStore((state) => state.deleteRuleVersion);
 
   const [isAiDialogOpen, setIsAiDialogOpen] = useState(false);
@@ -69,12 +70,6 @@ export function RulesManager() {
   } | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [isResolvingConflict, setIsResolvingConflict] = useState(false);
-  const [pendingConflictStrategy, setPendingConflictStrategy] = useState<
-    "use-managed" | "use-target" | null
-  >(null);
-  const [conflictViewMode, setConflictViewMode] = useState<
-    "diff" | "side-by-side"
-  >("diff");
 
   useEffect(() => {
     if (!hasLoadedFiles) {
@@ -86,7 +81,6 @@ export function RulesManager() {
     setIsAiDialogOpen(false);
     setIsHistoryDialogOpen(false);
     setIsShareModalOpen(false);
-    setConflictViewMode("diff");
   }, [currentFile?.id]);
 
   // Dialog visibility is store-controlled (conflictDialogRuleId), not a pure
@@ -100,28 +94,11 @@ export function RulesManager() {
       : null;
 
   const handleDismissConflict = () => {
-    if (!syncConflictFile || isResolvingConflict) {
+    if (!syncConflictFile || isResolvingConflict || isSaving) {
       return;
     }
     dismissConflictDialog(syncConflictFile.id);
-    setPendingConflictStrategy(null);
   };
-
-  const conflictDiff = useMemo(() => {
-    if (!syncConflictFile) return null;
-    return generateTextDiff(
-      syncConflictFile.content || "",
-      syncConflictFile.targetContent || "",
-    );
-  }, [syncConflictFile]);
-
-  const conflictDiffStats = useMemo(() => {
-    if (!conflictDiff) return { added: 0, removed: 0 };
-    return {
-      added: conflictDiff.filter((line) => line.type === "add").length,
-      removed: conflictDiff.filter((line) => line.type === "remove").length,
-    };
-  }, [conflictDiff]);
 
   const hasChanges = currentFile ? draftContent !== currentFile.content : false;
   // The version whose content matches the saved file = "current saved" version
@@ -144,9 +121,14 @@ export function RulesManager() {
     };
   }, [currentFile, draftContent]);
 
-  const handleSave = async () => {
+  const handleSave = async (forceOverwrite = false) => {
     try {
-      await saveCurrentRule();
+      const outcome = await saveCurrentRule(
+        forceOverwrite ? { forceOverwrite: true } : undefined,
+      );
+      if (outcome === "conflict") {
+        return;
+      }
       if (useRulesStore.getState().currentFile?.syncStatus === "sync-error") {
         showToast(t("rules.targetSyncError"), "error");
         return;
@@ -190,7 +172,6 @@ export function RulesManager() {
         showToast(t("rules.targetSyncError"), "error");
         return;
       }
-      setPendingConflictStrategy(null);
       showToast(
         strategy === "use-managed"
           ? t(
@@ -212,7 +193,15 @@ export function RulesManager() {
       );
     } finally {
       setIsResolvingConflict(false);
-      setPendingConflictStrategy(null);
+    }
+  };
+
+  const handleForceOverwriteWithDraft = async () => {
+    setIsResolvingConflict(true);
+    try {
+      await handleSave(true);
+    } finally {
+      setIsResolvingConflict(false);
     }
   };
 
@@ -318,12 +307,7 @@ export function RulesManager() {
                   <button
                     type="button"
                     onClick={() => void handleSave()}
-                    disabled={
-                      !currentFile ||
-                      isSaving ||
-                      !hasChanges ||
-                      currentFile.syncStatus === "out-of-sync"
-                    }
+                    disabled={!currentFile || isSaving || !hasChanges}
                     className="inline-flex h-9 items-center gap-2 rounded-lg bg-primary px-3 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <SaveIcon aria-hidden="true" className="h-4 w-4" />
@@ -516,352 +500,14 @@ export function RulesManager() {
         variant="destructive"
         isLoading={isDeleting}
       />
-      <Modal
-        isOpen={Boolean(syncConflictFile)}
-        onClose={handleDismissConflict}
-        title={t("rules.conflictTitle", "Rule conflict")}
-        subtitle={t(
-          "rules.conflictMessage",
-          "Choose which version to keep. The other will be overwritten.",
-        )}
-        size="full"
-        closeOnBackdrop={!isResolvingConflict}
-        closeOnEscape={!isResolvingConflict}
-        headerActions={
-          syncConflictFile ? (
-            <div className="flex max-w-full flex-wrap items-center justify-end gap-2">
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-muted/40 px-2 py-0.5 text-xs font-medium text-foreground">
-                {syncConflictFile.platformId === "workspace" ? (
-                  <FolderIcon
-                    aria-hidden="true"
-                    className="h-3.5 w-3.5 text-primary"
-                  />
-                ) : (
-                  <PlatformIcon
-                    platformId={syncConflictFile.platformId}
-                    size={14}
-                    className="h-3.5 w-3.5"
-                  />
-                )}
-                {syncConflictFile.platformName}
-              </span>
-              <span className="rounded-md bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
-                {syncConflictFile.name}
-              </span>
-            </div>
-          ) : null
-        }
-      >
-        {syncConflictFile ? (
-          <div
-            className="-mx-6 -mb-6 -mt-2 flex h-[calc(85vh-5.5rem)] min-h-0 flex-col overflow-hidden"
-            data-testid="rules-conflict-layout"
-          >
-            <div className="shrink-0 space-y-2.5 px-6 pb-3">
-              <p
-                className="truncate font-mono text-[11px] text-muted-foreground"
-                title={syncConflictFile.path || undefined}
-              >
-                {syncConflictFile.path ||
-                  t("rules.pathUnknown", "Path unavailable")}
-              </p>
-
-              <div className="flex flex-col gap-2 lg:flex-row lg:items-center">
-                <div
-                  role="tablist"
-                  aria-label={t("rules.conflictViewMode", "Compare mode")}
-                  className="inline-flex w-fit shrink-0 rounded-lg border border-border bg-background p-0.5"
-                >
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={conflictViewMode === "diff"}
-                    onClick={() => setConflictViewMode("diff")}
-                    className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
-                      conflictViewMode === "diff"
-                        ? "bg-muted text-foreground shadow-sm"
-                        : "text-muted-foreground hover:text-foreground"
-                    }`}
-                  >
-                    {t("rules.conflictViewDiff", "Diff")}
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={conflictViewMode === "side-by-side"}
-                    onClick={() => setConflictViewMode("side-by-side")}
-                    className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
-                      conflictViewMode === "side-by-side"
-                        ? "bg-muted text-foreground shadow-sm"
-                        : "text-muted-foreground hover:text-foreground"
-                    }`}
-                  >
-                    {t("rules.conflictViewSideBySide", "Side by side")}
-                  </button>
-                </div>
-                <div
-                  className="flex min-w-0 flex-wrap items-center gap-2"
-                  data-testid="rules-conflict-source-key"
-                >
-                  <div
-                    className="flex w-full min-w-0 items-center gap-2 rounded-lg border border-destructive/25 bg-destructive/5 px-2.5 py-1 sm:w-[19rem]"
-                    data-testid="rules-conflict-managed-source"
-                  >
-                    <span
-                      aria-hidden="true"
-                      className="h-2.5 w-2.5 shrink-0 rounded-sm bg-destructive"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-xs font-semibold text-foreground">
-                        {t(
-                          "rules.conflictPromptHubVersion",
-                          "PromptHub managed version",
-                        )}
-                      </div>
-                      <div className="truncate text-[11px] text-muted-foreground">
-                        {t(
-                          "rules.conflictManagedSourceHint",
-                          "PromptHub internal copy",
-                        )}
-                      </div>
-                    </div>
-                    <span className="shrink-0 font-mono text-xs font-semibold text-destructive">
-                      −{conflictDiffStats.removed}
-                    </span>
-                  </div>
-                  <div
-                    className="flex w-full min-w-0 items-center gap-2 rounded-lg border border-emerald-500/25 bg-emerald-500/5 px-2.5 py-1 sm:w-[19rem]"
-                    data-testid="rules-conflict-external-source"
-                  >
-                    <span
-                      aria-hidden="true"
-                      className="h-2.5 w-2.5 shrink-0 rounded-sm bg-emerald-500"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-xs font-semibold text-foreground">
-                        {t(
-                          "rules.conflictExternalVersion",
-                          "External file version",
-                        )}
-                      </div>
-                      <div className="truncate text-[11px] text-muted-foreground">
-                        {t("rules.conflictExternalSourceHint", "File on disk")}
-                      </div>
-                    </div>
-                    <span className="shrink-0 font-mono text-xs font-semibold text-emerald-600 dark:text-emerald-400">
-                      +{conflictDiffStats.added}
-                    </span>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <div
-              role="region"
-              aria-label={t("rules.conflictTitle", "Rule conflict")}
-              tabIndex={0}
-              className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 pb-5 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
-            >
-              {conflictViewMode === "diff" && conflictDiff ? (
-                <div className="overflow-hidden rounded-xl border border-border bg-background">
-                  <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border/70 bg-muted/20 px-3 py-2 text-[11px] text-muted-foreground">
-                    <span>
-                      {t(
-                        "rules.conflictDiffLegend",
-                        "− PromptHub managed version · + External file version",
-                      )}
-                    </span>
-                    <span>
-                      {conflictDiffStats.added === 0 &&
-                      conflictDiffStats.removed === 0
-                        ? t("rules.conflictNoDiff", "No line differences")
-                        : t(
-                            "rules.conflictDiffCount",
-                            "{{added}} added · {{removed}} removed",
-                            {
-                              added: conflictDiffStats.added,
-                              removed: conflictDiffStats.removed,
-                            },
-                          )}
-                    </span>
-                  </div>
-                  <div data-testid="rules-conflict-diff-content">
-                    <div className="font-mono text-xs leading-relaxed">
-                      {conflictDiff.map((line, idx) => (
-                        <div
-                          key={`${line.type}-${idx}-${line.oldLineNum ?? 0}-${line.newLineNum ?? 0}`}
-                          className={`flex items-start ${
-                            line.type === "add"
-                              ? "bg-emerald-500/10"
-                              : line.type === "remove"
-                                ? "bg-destructive/10"
-                                : "hover:bg-muted/30"
-                          }`}
-                        >
-                          <div className="flex shrink-0 select-none border-r border-border/40 text-muted-foreground/50">
-                            <span className="w-10 px-2 py-1 text-right">
-                              {line.type !== "add"
-                                ? (line.oldLineNum ?? "")
-                                : ""}
-                            </span>
-                            <span className="w-10 px-2 py-1 text-right">
-                              {line.type !== "remove"
-                                ? (line.newLineNum ?? "")
-                                : ""}
-                            </span>
-                          </div>
-                          <span
-                            className={`w-5 shrink-0 py-1 text-center font-bold select-none ${
-                              line.type === "add"
-                                ? "text-emerald-600 dark:text-emerald-400"
-                                : line.type === "remove"
-                                  ? "text-destructive"
-                                  : "text-muted-foreground/30"
-                            }`}
-                          >
-                            {line.type === "add"
-                              ? "+"
-                              : line.type === "remove"
-                                ? "-"
-                                : " "}
-                          </span>
-                          <span
-                            className={`min-w-0 flex-1 whitespace-pre-wrap break-words py-1 pr-3 ${
-                              line.type === "add"
-                                ? "text-emerald-700 dark:text-emerald-300"
-                                : line.type === "remove"
-                                  ? "text-destructive"
-                                  : "text-foreground/85"
-                            }`}
-                          >
-                            {line.content || " "}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-              ) : (
-                <div className="grid gap-3 md:grid-cols-2">
-                  <div className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-border bg-background">
-                    <div className="flex shrink-0 items-center justify-between border-b border-border/70 bg-muted/20 px-3 py-2">
-                      <span className="text-xs font-medium text-foreground">
-                        {t("rules.conflictPromptHubVersion", "PromptHub")}
-                      </span>
-                      <span className="text-[11px] text-muted-foreground">
-                        {(syncConflictFile.content || "").split("\n").length}{" "}
-                        {t("rules.conflictLines", "lines")}
-                      </span>
-                    </div>
-                    <pre
-                      className="flex-1 whitespace-pre-wrap break-words p-3 font-mono text-xs leading-relaxed text-muted-foreground"
-                      data-testid="rules-conflict-managed-content"
-                    >
-                      {syncConflictFile.content ||
-                        t("rules.emptyHint", "Rule content will appear here.")}
-                    </pre>
-                  </div>
-                  <div className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-border bg-background">
-                    <div className="flex shrink-0 items-center justify-between border-b border-border/70 bg-muted/20 px-3 py-2">
-                      <span className="text-xs font-medium text-foreground">
-                        {t("rules.conflictExternalVersion", "External file")}
-                      </span>
-                      <span className="text-[11px] text-muted-foreground">
-                        {
-                          (syncConflictFile.targetContent || "").split("\n")
-                            .length
-                        }{" "}
-                        {t("rules.conflictLines", "lines")}
-                      </span>
-                    </div>
-                    <pre
-                      className="flex-1 whitespace-pre-wrap break-words p-3 font-mono text-xs leading-relaxed text-muted-foreground"
-                      data-testid="rules-conflict-external-content"
-                    >
-                      {syncConflictFile.targetContent ||
-                        t("rules.emptyHint", "Rule content will appear here.")}
-                    </pre>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <div className="flex shrink-0 flex-col-reverse gap-2 border-t border-border bg-card px-6 py-4 sm:flex-row sm:justify-end">
-              <Button
-                type="button"
-                variant="secondary"
-                disabled={isResolvingConflict}
-                onClick={handleDismissConflict}
-              >
-                {t("common.cancel")}
-              </Button>
-              <Button
-                type="button"
-                variant="secondary"
-                disabled={isResolvingConflict}
-                onClick={() => setPendingConflictStrategy("use-managed")}
-              >
-                {t("rules.conflictUseManaged", "Keep PromptHub version")}
-              </Button>
-              <Button
-                type="button"
-                variant="primary"
-                disabled={isResolvingConflict}
-                onClick={() => setPendingConflictStrategy("use-target")}
-              >
-                {isResolvingConflict
-                  ? t("common.saving", "Saving...")
-                  : t("rules.conflictUseTarget", "Keep external file version")}
-              </Button>
-            </div>
-          </div>
-        ) : null}
-      </Modal>
-      <ConfirmDialog
-        isOpen={pendingConflictStrategy !== null}
-        onClose={() => setPendingConflictStrategy(null)}
-        onConfirm={() => {
-          if (!pendingConflictStrategy) return;
-          void handleResolveConflict(pendingConflictStrategy);
-        }}
-        title={
-          pendingConflictStrategy === "use-managed"
-            ? t(
-                "rules.conflictConfirmUseManagedTitle",
-                "Keep PromptHub version?",
-              )
-            : t("rules.conflictConfirmUseTargetTitle", "Keep external version?")
-        }
-        message={
-          pendingConflictStrategy === "use-managed"
-            ? t(
-                "rules.conflictConfirmUseManagedMessage",
-                "Overwrite the external file with the PromptHub copy for {{platformName}}.",
-                {
-                  platformName:
-                    syncConflictFile?.platformName ??
-                    currentFile?.platformName ??
-                    "",
-                },
-              )
-            : t(
-                "rules.conflictConfirmUseTargetMessage",
-                "Overwrite the PromptHub copy with the external file for {{platformName}}.",
-                {
-                  platformName:
-                    syncConflictFile?.platformName ??
-                    currentFile?.platformName ??
-                    "",
-                },
-              )
-        }
-        confirmText={
-          pendingConflictStrategy === "use-managed"
-            ? t("rules.conflictConfirmUseManagedAction", "Overwrite external")
-            : t("rules.conflictConfirmUseTargetAction", "Overwrite PromptHub")
-        }
-        cancelText={t("common.cancel")}
-        isLoading={isResolvingConflict}
+      <RuleConflictModal
+        conflictFile={syncConflictFile}
+        draftContent={draftContent}
+        isBusy={isResolvingConflict || isSaving}
+        mode={conflictDialogMode ?? "sync"}
+        onDismiss={handleDismissConflict}
+        onForceSaveDraft={handleForceOverwriteWithDraft}
+        onResolveSyncConflict={handleResolveConflict}
       />
     </>
   );

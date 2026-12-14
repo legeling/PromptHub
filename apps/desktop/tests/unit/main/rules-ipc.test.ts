@@ -107,17 +107,107 @@ describe("rules IPC", () => {
     );
 
     expect(readRuleContentMock).toHaveBeenCalledWith("claude-global");
-    expect(saveRuleContentMock).toHaveBeenCalledWith("claude-global", "# Saved");
+    expect(saveRuleContentMock).toHaveBeenCalledWith("claude-global", "# Saved", {
+      rejectOutOfSync: true,
+    });
     expect(listCachedRuleDescriptorsMock).toHaveBeenCalledTimes(1);
     expect(scanRuleDescriptorsMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("supports forceOverwrite option and returns structured conflict payload on RuleOutOfSyncError", async () => {
+    const conflictDescriptor = {
+      id: "claude-global",
+      platformId: "claude",
+      platformName: "Claude Code",
+      platformIcon: "Bot",
+      platformDescription: "Claude rules",
+      name: "CLAUDE.md",
+      description: "Claude global rules",
+      path: "/tmp/CLAUDE.md",
+      exists: true,
+      group: "assistant",
+      syncStatus: "out-of-sync",
+    };
+    saveRuleContentMock
+      .mockRejectedValueOnce({
+        code: "RULE_OUT_OF_SYNC",
+        ruleId: "claude-global",
+        targetPath: "/tmp/CLAUDE.md",
+        targetContent: "# External latest",
+        descriptor: conflictDescriptor,
+      })
+      .mockResolvedValueOnce({
+        id: "claude-global",
+        content: "# Forced draft",
+        syncStatus: "synced",
+      });
+
+    const { handlers, IPC_CHANNELS } = await setupRulesIpc();
+
+    await expect(
+      handlers[IPC_CHANNELS.RULES_SAVE](null, "claude-global", "# Draft"),
+    ).resolves.toEqual({
+      conflict: true,
+      code: "RULE_OUT_OF_SYNC",
+      ruleId: "claude-global",
+      targetPath: "/tmp/CLAUDE.md",
+      syncStatus: "out-of-sync",
+      targetContent: "# External latest",
+      descriptor: conflictDescriptor,
+    });
+    expect(saveRuleContentMock).toHaveBeenNthCalledWith(
+      1,
+      "claude-global",
+      "# Draft",
+      { rejectOutOfSync: true },
+    );
+
+    await expect(
+      handlers[IPC_CHANNELS.RULES_SAVE](
+        null,
+        "claude-global",
+        "# Forced draft",
+        { forceOverwrite: true },
+      ),
+    ).resolves.toEqual(
+      expect.objectContaining({
+        id: "claude-global",
+        content: "# Forced draft",
+        syncStatus: "synced",
+      }),
+    );
+    expect(saveRuleContentMock).toHaveBeenNthCalledWith(
+      2,
+      "claude-global",
+      "# Forced draft",
+      { rejectOutOfSync: false },
+    );
   });
 
   it("rejects invalid save, rewrite, addProject, removeProject, and import payloads", async () => {
     const { handlers, IPC_CHANNELS } = await setupRulesIpc();
 
     await expect(
+      handlers[IPC_CHANNELS.RULES_SAVE](null, "invalid-id", "# Saved"),
+    ).rejects.toThrow("rules:save requires a valid ruleId");
+
+    await expect(
       handlers[IPC_CHANNELS.RULES_SAVE](null, "claude-global", 123),
     ).rejects.toThrow("rules:save requires a string content");
+
+    await expect(
+      handlers[IPC_CHANNELS.RULES_SAVE](null, "claude-global", "# Saved", null),
+    ).rejects.toThrow("rules:save options must be an object");
+
+    await expect(
+      handlers[IPC_CHANNELS.RULES_SAVE](null, "claude-global", "# Saved", []),
+    ).rejects.toThrow("rules:save options must be an object");
+
+    await expect(
+      handlers[IPC_CHANNELS.RULES_SAVE](null, "claude-global", "# Saved", {
+        forceOverwrite: "yes",
+      }),
+    ).rejects.toThrow("rules:save options.forceOverwrite must be a boolean");
 
     await expect(
       handlers[IPC_CHANNELS.RULES_REWRITE](null, { instruction: 123 }),
