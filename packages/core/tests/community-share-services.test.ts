@@ -271,6 +271,37 @@ describe("community-share core services", () => {
     expect(parseGitHubRepoForShare("git@github.com:foo/bar.git")?.repoUrl).toBe(
       "https://github.com/foo/bar",
     );
+    expect(
+      parseGitHubRepoForShare(
+        "https://github.com/acme/repo",
+        "release",
+        "skills/weekly-format",
+      ),
+    ).toMatchObject({
+      repoUrl: "https://github.com/acme/repo",
+      owner: "acme",
+      repo: "repo",
+      branch: "release",
+      subpath: "skills/weekly-format",
+    });
+    expect(
+      parseGitHubRepoForShare("https://github.com/acme/repo", "release", "."),
+    ).toMatchObject({
+      repoUrl: "https://github.com/acme/repo",
+      branch: "release",
+      subpath: undefined,
+    });
+    expect(
+      parseGitHubRepoForShare(
+        "https://github.com/acme/repo/tree/release/skills/weekly-format",
+        undefined,
+        ".",
+      ),
+    ).toMatchObject({
+      repoUrl: "https://github.com/acme/repo",
+      branch: "release",
+      subpath: "skills/weekly-format",
+    });
   });
 
   it("discovers GitHub Topic repositories as unreviewed, caches with TTL, and reports rate limits honestly", async () => {

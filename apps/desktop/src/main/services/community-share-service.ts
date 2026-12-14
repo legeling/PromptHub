@@ -50,6 +50,7 @@ import {
   isCommunityPackageShareKind,
   isCommunityShareKind,
 } from "@prompthub/shared/utils/community-share-deep-link";
+import { containsAdvertisingLink } from "@prompthub/shared/utils/community-share-rules";
 import type { PromptDB } from "../database/prompt";
 import type { SkillDB } from "../database/skill";
 import {
@@ -79,6 +80,49 @@ import {
   readRuleContent,
   saveRuleContent,
 } from "./rules-workspace";
+
+function normalizeOptionalPackageBranch(
+  branch: string | null | undefined,
+): string | undefined {
+  if (typeof branch !== "string") {
+    return undefined;
+  }
+  const trimmed = branch.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function normalizeOptionalPackageSubpath(
+  subpath: string | null | undefined,
+): string | undefined {
+  if (typeof subpath !== "string") {
+    return undefined;
+  }
+  const normalized = subpath
+    .trim()
+    .replace(/\\/gu, "/")
+    .replace(/^(?:\.\/)+/u, "")
+    .replace(/^\/+|\/+$/gu, "");
+  if (normalized.length === 0 || normalized === ".") {
+    return undefined;
+  }
+  return normalized;
+}
+
+function sanitizeAutoPackageDescription(
+  rawDescription: string | null | undefined,
+): string {
+  const trimmed = rawDescription?.trim() ?? "";
+  if (trimmed.length === 0) {
+    return "";
+  }
+  if (
+    /^installed from\s+/iu.test(trimmed) ||
+    containsAdvertisingLink(trimmed)
+  ) {
+    return "";
+  }
+  return trimmed;
+}
 
 /** 桌面主进程社区分享服务依赖注入接口（便于单测隔离）。 */
 export interface CommunityShareDesktopServiceDeps {
@@ -248,9 +292,11 @@ export function createCommunityShareDesktopService(
       }
       return {
         name: skill.name,
-        description: skill.description ?? "",
+        description: sanitizeAutoPackageDescription(skill.description),
         packageDir: skill.local_repo_path,
         sourceUrl: skill.source_url ?? undefined,
+        branch: normalizeOptionalPackageBranch(skill.source_branch),
+        subpath: normalizeOptionalPackageSubpath(skill.source_directory),
       };
     }
 
@@ -269,12 +315,12 @@ export function createCommunityShareDesktopService(
     }
     return {
       name: plugin.displayName || plugin.name,
-      description: plugin.description ?? "",
+      description: sanitizeAutoPackageDescription(plugin.description),
       packageDir,
       sourceUrl:
         plugin.repository ?? plugin.source.url ?? plugin.source.repository,
-      branch: plugin.source.branch,
-      subpath: plugin.source.packagePath,
+      branch: normalizeOptionalPackageBranch(plugin.source.branch),
+      subpath: normalizeOptionalPackageSubpath(plugin.source.packagePath),
     };
   };
 

@@ -78,6 +78,22 @@ export function parseGitHubRepoForShare(
     return undefined;
   }
   const trimmed = sourceUrl.trim();
+  const normalizedBranchOverride =
+    typeof branchOverride === "string" && branchOverride.trim().length > 0
+      ? branchOverride.trim()
+      : undefined;
+  const rawSubpathOverride =
+    typeof subpathOverride === "string"
+      ? subpathOverride
+          .trim()
+          .replace(/\\/g, "/")
+          .replace(/^(?:\.\/)+/, "")
+          .replace(/^\/+|\/+$/g, "")
+      : "";
+  const normalizedSubpathOverride =
+    rawSubpathOverride.length > 0 && rawSubpathOverride !== "."
+      ? rawSubpathOverride
+      : undefined;
 
   const sshMatch = /^git@github\.com:([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?$/i.exec(
     trimmed,
@@ -90,8 +106,8 @@ export function parseGitHubRepoForShare(
       repoUrl,
       owner,
       repo,
-      branch: branchOverride,
-      subpath: subpathOverride,
+      branch: normalizedBranchOverride,
+      subpath: normalizedSubpathOverride,
       settingsUrl: repoUrl,
     };
   }
@@ -122,8 +138,8 @@ export function parseGitHubRepoForShare(
     return undefined;
   }
 
-  let branch = branchOverride;
-  let subpath = subpathOverride;
+  let branch = normalizedBranchOverride;
+  let subpath = normalizedSubpathOverride;
   if (segments.length >= 4 && (segments[2] === "tree" || segments[2] === "blob")) {
     if (branch === undefined) {
       branch = segments[3];

@@ -123,6 +123,9 @@ describe("community-share Skill & Plugin dual-mode publish & safe install", () =
   function createService(overrides: {
     tamperDownload?: boolean;
     safetyLevel?: SkillSafetyReport["level"];
+    materializeGitSkill?: NonNullable<
+      Parameters<typeof createCommunityShareDesktopService>[0]["materializeGitSkill"]
+    >;
   } = {}) {
     const promptDB = new PromptDB(desktopDb);
     const skillDB = new SkillDB(desktopDb);
@@ -160,6 +163,7 @@ describe("community-share Skill & Plugin dual-mode publish & safe install", () =
       localStore,
       resolveEdgeBaseUrl: () => EDGE_BASE_URL,
       fetchFn,
+      materializeGitSkill: overrides.materializeGitSkill,
       saveSkillPackageFiles: async (skill, sourceDir) => {
         const dest = path.join(tempRoot, "managed-skills", skill.id);
         fs.mkdirSync(dest, { recursive: true });
@@ -399,5 +403,242 @@ describe("community-share Skill & Plugin dual-mode publish & safe install", () =
         targetAssetId: manualImported.plugin.id,
       }),
     ).rejects.toThrow(/not linked to this community share/i);
+  });
+
+  it("preserves GitHub Skill branch & subpath across inspect/publish/update/install for both separate fields and /tree/ URLs, and strips URL default descriptions", async () => {
+    const editionAContent =
+      "---\nname: weekly-format\n---\n# Weekly Format\nEdition A from release branch.\n";
+    const editionBContent =
+      "---\nname: weekly-format\n---\n# Weekly Format\nEdition B from default branch.\n";
+    const receivedMaterializeInputs: Array<{
+      repoUrl: string;
+      branch?: string;
+      directory?: string;
+    }> = [];
+
+    const { service, skillDB } = createService({
+      materializeGitSkill: async (input) => {
+        receivedMaterializeInputs.push({
+          repoUrl: input.repoUrl,
+          branch: input.branch,
+          directory: input.directory,
+        });
+        const repoPath = path.join(input.stagingRoot, "git-skill");
+        fs.mkdirSync(repoPath, { recursive: true });
+        const matchedBranchAndDir =
+          input.branch === "release" &&
+          input.directory === "skills/weekly-format";
+        fs.writeFileSync(
+          path.join(repoPath, "SKILL.md"),
+          matchedBranchAndDir ? editionAContent : editionBContent,
+          "utf8",
+        );
+        return {
+          repoPath,
+          resolvedDirectory: input.directory ?? ".",
+        };
+      },
+    });
+
+    // Case 1: Root URL with separate source_branch + source_directory and URL-containing default description
+    const separateSkillDir = path.join(tempRoot, "separate-skill");
+    fs.mkdirSync(separateSkillDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(separateSkillDir, "SKILL.md"),
+      editionAContent,
+      "utf8",
+    );
+    const separateSkill = skillDB.create({
+      name: "weekly-format",
+      description: "Installed from https://github.com/acme/weekly-skills",
+      content: editionAContent,
+      protocol_type: "skill",
+      is_favorite: false,
+      source_url: "https://github.com/acme/weekly-skills",
+      source_branch: "release",
+      source_directory: "skills/weekly-format",
+      local_repo_path: separateSkillDir,
+    });
+
+    const separateInspection = await service.inspectPackageForShare({
+      kind: "skill",
+      assetId: separateSkill.id,
+    });
+    expect(separateInspection.description).toBe("");
+    expect(separateInspection.github).toMatchObject({
+      repoUrl: "https://github.com/acme/weekly-skills",
+      owner: "acme",
+      repo: "weekly-skills",
+      branch: "release",
+      subpath: "skills/weekly-format",
+    });
+
+    const publishedSeparate = await service.publishPackageShare({
+      kind: "skill",
+      assetId: separateSkill.id,
+      sourceMode: "github",
+      title: "Weekly Format",
+      author: "alice",
+      license: "MIT",
+      visibility: "public",
+    });
+    const detailV1 = await service.fetchPackageShareDetail(
+      "skill",
+      publishedSeparate.record.shareId,
+    );
+    expect(detailV1.description).toBe("");
+    expect(detailV1.payload.github).toMatchObject({
+      repoUrl: "https://github.com/acme/weekly-skills",
+      ref: "release",
+      packagePath: "skills/weekly-format",
+    });
+    expect(detailV1.payload.readmeExcerpt).toContain("Edition A from release branch.");
+
+    // Update preserves ref and packagePath as well
+    await service.updatePackageShare({
+      shareId: publishedSeparate.record.shareId,
+      title: "Weekly Format v2",
+      description: "Structured weekly summary formatter",
+    });
+    const detailV2 = await service.fetchPackageShareDetail(
+      "skill",
+      publishedSeparate.record.shareId,
+    );
+    expect(detailV2.payload.github).toMatchObject({
+      repoUrl: "https://github.com/acme/weekly-skills",
+      ref: "release",
+      packagePath: "skills/weekly-format",
+    });
+    expect(detailV2.payload.readmeExcerpt).toContain("Edition A from release branch.");
+
+    const installedSeparate = await service.installCommunityPackage({
+      kind: "skill",
+      shareId: publishedSeparate.record.shareId,
+      confirmedRisk: true,
+    });
+    const receiverSeparate = skillDB.getById(installedSeparate.assetId)!;
+    const diskSeparate = fs.readFileSync(
+      path.join(receiverSeparate.local_repo_path!, "SKILL.md"),
+      "utf8",
+    );
+    expect(receivedMaterializeInputs[0]).toEqual({
+      repoUrl: "https://github.com/acme/weekly-skills",
+      branch: "release",
+      directory: "skills/weekly-format",
+    });
+    expect(receiverSeparate.source_branch).toBe("release");
+    expect(receiverSeparate.source_directory).toBe("skills/weekly-format");
+    expect(receiverSeparate.content).toBe(editionAContent);
+    expect(diskSeparate).toBe(editionAContent);
+
+    // Case 2: /tree/<branch>/<dir> URL with root "." directory normalized to fallback to URL path
+    const treeSkillDir = path.join(tempRoot, "tree-skill");
+    fs.mkdirSync(treeSkillDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(treeSkillDir, "SKILL.md"),
+      editionAContent,
+      "utf8",
+    );
+    const treeSkill = skillDB.create({
+      name: "weekly-format-tree",
+      description: "Tree URL weekly formatter",
+      content: editionAContent,
+      protocol_type: "skill",
+      is_favorite: false,
+      source_url:
+        "https://github.com/acme/weekly-skills/tree/release/skills/weekly-format",
+      source_directory: ".",
+      local_repo_path: treeSkillDir,
+    });
+
+    const treeInspection = await service.inspectPackageForShare({
+      kind: "skill",
+      assetId: treeSkill.id,
+    });
+    expect(treeInspection.github).toMatchObject({
+      repoUrl: "https://github.com/acme/weekly-skills",
+      branch: "release",
+      subpath: "skills/weekly-format",
+    });
+
+    const publishedTree = await service.publishPackageShare({
+      kind: "skill",
+      assetId: treeSkill.id,
+      sourceMode: "github",
+      title: "Weekly Format Tree",
+      description: "Tree URL weekly formatter",
+      author: "alice",
+      license: "MIT",
+      visibility: "public",
+    });
+    const treeDetail = await service.fetchPackageShareDetail(
+      "skill",
+      publishedTree.record.shareId,
+    );
+    expect(treeDetail.payload.github).toMatchObject({
+      repoUrl: "https://github.com/acme/weekly-skills",
+      ref: "release",
+      packagePath: "skills/weekly-format",
+    });
+    expect(treeDetail.payload.readmeExcerpt).toContain("Edition A from release branch.");
+
+    const installedTree = await service.installCommunityPackage({
+      kind: "skill",
+      shareId: publishedTree.record.shareId,
+      confirmedRisk: true,
+    });
+    const receiverTree = skillDB.getById(installedTree.assetId)!;
+    const diskTree = fs.readFileSync(
+      path.join(receiverTree.local_repo_path!, "SKILL.md"),
+      "utf8",
+    );
+    expect(receivedMaterializeInputs[1]).toEqual({
+      repoUrl: "https://github.com/acme/weekly-skills",
+      branch: "release",
+      directory: "skills/weekly-format",
+    });
+    expect(receiverTree.source_branch).toBe("release");
+    expect(receiverTree.source_directory).toBe("skills/weekly-format");
+    expect(receiverTree.content).toBe(editionAContent);
+    expect(diskTree).toBe(editionAContent);
+
+    // Case 3: Root skill (source_directory = ".") on non-default branch normalizes packagePath to undefined
+    const rootSkillDir = path.join(tempRoot, "root-skill");
+    fs.mkdirSync(rootSkillDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(rootSkillDir, "SKILL.md"),
+      editionAContent,
+      "utf8",
+    );
+    const rootSkill = skillDB.create({
+      name: "root-release-skill",
+      description: "Root skill on release branch",
+      content: editionAContent,
+      protocol_type: "skill",
+      is_favorite: false,
+      source_url: "https://github.com/acme/root-only-skill",
+      source_branch: "release",
+      source_directory: ".",
+      local_repo_path: rootSkillDir,
+    });
+    const publishedRoot = await service.publishPackageShare({
+      kind: "skill",
+      assetId: rootSkill.id,
+      sourceMode: "github",
+      title: "Root Release Skill",
+      description: "Root skill on release branch",
+      author: "alice",
+      license: "MIT",
+      visibility: "public",
+    });
+    const rootDetail = await service.fetchPackageShareDetail(
+      "skill",
+      publishedRoot.record.shareId,
+    );
+    expect(rootDetail.payload.github).toMatchObject({
+      repoUrl: "https://github.com/acme/root-only-skill",
+      ref: "release",
+    });
+    expect(rootDetail.payload.github?.packagePath).toBeUndefined();
   });
 });

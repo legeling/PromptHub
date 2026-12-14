@@ -5843,7 +5843,10 @@
       "publishSuccess": "已发布到 PromptHub 社区商店",
       "updateSuccess": "已更新到社区商店（v{{version}}）",
       "publishFailed": "发布到社区商店失败，请稍后重试或使用下方本地 ZIP 导出。",
-      "unpublishSuccess": "已从社区商店下架"
+      "unpublishSuccess": "已从社区商店下架",
+      "titleNoUrls": "标题不能包含网址或广告链接，请移除链接后再发布。",
+      "descriptionNoUrls": "简介不能包含网址或广告链接，请移除链接后再发布。",
+      "authorNoUrls": "作者署名不能包含网址或广告链接，请移除链接后再发布。"
     },
     "import": {
       "title": "从社区分享导入",

@@ -35,7 +35,7 @@ export function mapCommunityShareToPluginMarketEntry(
     displayName: item.title,
     description: item.description,
     author: { name: item.author || "Community" },
-    version: `v${item.version}`,
+    version: String(item.version),
     trustLevel: "community",
     source: {
       kind: "market",

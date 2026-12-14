@@ -282,6 +282,7 @@ describe("Skill & Plugin Community Store integration", () => {
     const entry = mapCommunityShareToPluginMarketEntry(
       createCommunityPluginListItem(),
     );
+    expect(entry.version).toBe("1");
     const onInstall = vi.fn();
     window.api.communityShare.fetchPackageShareDetail = vi
       .fn()
@@ -337,6 +338,8 @@ describe("Skill & Plugin Community Store integration", () => {
     expect(
       await screen.findByTestId("community-plugin-detail-meta"),
     ).toBeVisible();
+    expect(screen.getByText("v1")).toBeVisible();
+    expect(screen.queryByText("vv1")).not.toBeInTheDocument();
     expect(screen.getByTestId("community-share-engagement-bar")).toBeVisible();
 
     fireEvent.click(screen.getByTestId("plugin-detail-install-button"));

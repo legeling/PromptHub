@@ -5843,7 +5843,10 @@
       "publishSuccess": "PromptHub コミュニティストアに公開しました。",
       "updateSuccess": "コミュニティストアを更新しました（v{{version}}）。",
       "publishFailed": "コミュニティストアへの公開に失敗しました。再試行するか下のローカル ZIP エクスポートをご利用ください。",
-      "unpublishSuccess": "コミュニティストアから取り下げました。"
+      "unpublishSuccess": "コミュニティストアから取り下げました。",
+      "titleNoUrls": "タイトルに URL や広告リンクは含められません。リンクを削除してから公開してください。",
+      "descriptionNoUrls": "説明に URL や広告リンクは含められません。リンクを削除してから公開してください。",
+      "authorNoUrls": "作成者名に URL や広告リンクは含められません。リンクを削除してから公開してください。"
     },
     "import": {
       "title": "コミュニティ共有からインポート",

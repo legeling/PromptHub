@@ -5843,7 +5843,10 @@
       "publishSuccess": "Publié dans la boutique communautaire PromptHub.",
       "updateSuccess": "Mis à jour dans la boutique communautaire (v{{version}}).",
       "publishFailed": "Échec de la publication dans la boutique communautaire. Réessayez ou utilisez l’export ZIP local ci-dessous.",
-      "unpublishSuccess": "Retiré de la boutique communautaire."
+      "unpublishSuccess": "Retiré de la boutique communautaire.",
+      "titleNoUrls": "Le titre ne peut pas contenir d’URL ni de liens publicitaires. Supprimez les liens avant de publier.",
+      "descriptionNoUrls": "La description ne peut pas contenir d’URL ni de liens publicitaires. Supprimez les liens avant de publier.",
+      "authorNoUrls": "Le nom d’auteur ne peut pas contenir d’URL ni de liens publicitaires. Supprimez les liens avant de publier."
     },
     "import": {
       "title": "Importer depuis un partage communautaire",

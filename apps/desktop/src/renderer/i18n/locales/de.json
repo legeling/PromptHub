@@ -5843,7 +5843,10 @@
       "publishSuccess": "Im PromptHub Community-Store veröffentlicht.",
       "updateSuccess": "Im Community-Store aktualisiert (v{{version}}).",
       "publishFailed": "Veröffentlichung im Community-Store fehlgeschlagen. Bitte erneut versuchen oder lokalen ZIP-Export nutzen.",
-      "unpublishSuccess": "Aus dem Community-Store entfernt."
+      "unpublishSuccess": "Aus dem Community-Store entfernt.",
+      "titleNoUrls": "Der Titel darf keine URLs oder Werbelinks enthalten. Entfernen Sie Links vor der Veröffentlichung.",
+      "descriptionNoUrls": "Die Beschreibung darf keine URLs oder Werbelinks enthalten. Entfernen Sie Links vor der Veröffentlichung.",
+      "authorNoUrls": "Der Autorenname darf keine URLs oder Werbelinks enthalten. Entfernen Sie Links vor der Veröffentlichung."
     },
     "import": {
       "title": "Aus Community-Freigabe importieren",

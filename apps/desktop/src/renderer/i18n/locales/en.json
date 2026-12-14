@@ -5845,7 +5845,10 @@
       "publishSuccess": "Published to PromptHub Community Store.",
       "updateSuccess": "Updated in Community Store (v{{version}}).",
       "publishFailed": "Could not publish to Community Store. Retry or use local ZIP export below.",
-      "unpublishSuccess": "Removed from Community Store."
+      "unpublishSuccess": "Removed from Community Store.",
+      "titleNoUrls": "Title cannot contain URLs or advertising links. Remove any links before publishing.",
+      "descriptionNoUrls": "Description cannot contain URLs or advertising links. Remove any links before publishing.",
+      "authorNoUrls": "Author name cannot contain URLs or advertising links. Remove any links before publishing."
     },
     "import": {
       "title": "Import from Community Share",

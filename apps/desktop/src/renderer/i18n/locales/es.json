@@ -5843,7 +5843,10 @@
       "publishSuccess": "Publicado en la tienda comunitaria de PromptHub.",
       "updateSuccess": "Actualizado en la tienda comunitaria (v{{version}}).",
       "publishFailed": "No se pudo publicar en la tienda comunitaria. Vuelve a intentarlo o usa la exportación ZIP local abajo.",
-      "unpublishSuccess": "Retirado de la tienda comunitaria."
+      "unpublishSuccess": "Retirado de la tienda comunitaria.",
+      "titleNoUrls": "El título no puede contener URL ni enlaces publicitarios. Elimina los enlaces antes de publicar.",
+      "descriptionNoUrls": "La descripción no puede contener URL ni enlaces publicitarios. Elimina los enlaces antes de publicar.",
+      "authorNoUrls": "El nombre del autor no puede contener URL ni enlaces publicitarios. Elimina los enlaces antes de publicar."
     },
     "import": {
       "title": "Importar desde recurso compartido",

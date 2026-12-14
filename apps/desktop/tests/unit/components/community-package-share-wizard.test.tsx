@@ -275,4 +275,110 @@ describe("CommunityPackageShareWizard", () => {
       "/Users/alice/Downloads/commit-helper-submission.zip",
     );
   });
+
+  it("strips URL-containing default descriptions on prefill and shows localized validation errors for URLs", async () => {
+    const publishPackageShare = vi.fn().mockResolvedValue({
+      record: createPublishedRecord(),
+      shareUrl: "https://market.example.com/s/skill/ab23cd45ef67",
+      deepLinkUrl: "prompthub://share/skill/ab23cd45ef67",
+      version: 1,
+      redactions: [],
+    });
+    installWizardApi({
+      inspectPackageForShare: vi.fn().mockResolvedValue(
+        createInspection({
+          description: "Installed from https://github.com/acme/commit-helper",
+        }),
+      ),
+      publishPackageShare,
+    });
+
+    await renderWithI18n(
+      <ToastProvider>
+        <CommunityPackageShareWizard
+          isOpen
+          kind="skill"
+          assetId="skill-commit"
+          assetTitle="Commit Helper"
+          onClose={vi.fn()}
+        />
+      </ToastProvider>,
+      { language: "zh" },
+    );
+
+    expect(
+      await screen.findByTestId("community-package-github-card"),
+    ).toBeVisible();
+    const descField = screen.getByRole("textbox", {
+      name: /一句话简介/i,
+    }) as HTMLTextAreaElement;
+    expect(descField.value).toBe("");
+
+    // Typing a URL in description is blocked client-side with a localized Chinese hint
+    fireEvent.change(descField, {
+      target: { value: "详见 https://example.com/ad" },
+    });
+    fireEvent.click(screen.getByTestId("community-package-publish-button"));
+    expect(publishPackageShare).not.toHaveBeenCalled();
+    expect(
+      await screen.findByTestId("community-package-publish-error"),
+    ).toHaveTextContent("简介不能包含网址或广告链接，请移除链接后再发布。");
+
+    // Replacing with a clean description clears the error and publishes successfully
+    fireEvent.change(descField, {
+      target: { value: "帮助编写结构化提交记录" },
+    });
+    expect(
+      screen.queryByTestId("community-package-publish-error"),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("community-package-publish-button"));
+    await waitFor(() => {
+      expect(publishPackageShare).toHaveBeenCalledWith(
+        expect.objectContaining({
+          description: "帮助编写结构化提交记录",
+        }),
+      );
+    });
+  });
+
+  it("localizes server-side URL rejection errors instead of surfacing raw English messages", async () => {
+    const publishPackageShare = vi
+      .fn()
+      .mockRejectedValue(
+        new Error(
+          "Share submission rejected by security validation: description must not contain URLs or advertising links",
+        ),
+      );
+    installWizardApi({
+      inspectPackageForShare: vi.fn().mockResolvedValue(
+        createInspection({
+          description: "Clean summary",
+        }),
+      ),
+      publishPackageShare,
+    });
+
+    await renderWithI18n(
+      <ToastProvider>
+        <CommunityPackageShareWizard
+          isOpen
+          kind="skill"
+          assetId="skill-commit"
+          assetTitle="Commit Helper"
+          onClose={vi.fn()}
+        />
+      </ToastProvider>,
+      { language: "zh" },
+    );
+
+    expect(
+      await screen.findByTestId("community-package-github-card"),
+    ).toBeVisible();
+    fireEvent.click(screen.getByTestId("community-package-publish-button"));
+
+    expect(
+      await screen.findByTestId("community-package-publish-error"),
+    ).toHaveTextContent("简介不能包含网址或广告链接，请移除链接后再发布。");
+  });
 });

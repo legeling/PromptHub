@@ -423,6 +423,9 @@ export async function executeInstallCommunityPackage(
 
   try {
     let stagedPackageDir: string;
+    let resolvedGithubRepoUrl: string | undefined;
+    let resolvedGithubBranch: string | undefined;
+    let resolvedGithubPath: string | undefined;
 
     if (detail.payload.sourceMode === "zip") {
       const downloadUrl = detail.downloadUrl;
@@ -453,6 +456,10 @@ export async function executeInstallCommunityPackage(
       if (parsedGitHub === undefined) {
         throw new Error("Community package GitHub repository URL is invalid");
       }
+      resolvedGithubRepoUrl = parsedGitHub.repoUrl;
+      resolvedGithubBranch = detail.payload.github?.ref ?? parsedGitHub.branch;
+      resolvedGithubPath =
+        detail.payload.github?.packagePath ?? parsedGitHub.subpath;
 
       if (request.kind === "skill") {
         const materializeSkill =
@@ -482,9 +489,9 @@ export async function executeInstallCommunityPackage(
             ));
 
         const materialized = await materializeSkill({
-          repoUrl: parsedGitHub.repoUrl,
-          branch: detail.payload.github?.ref ?? parsedGitHub.branch,
-          directory: detail.payload.github?.packagePath ?? parsedGitHub.subpath,
+          repoUrl: resolvedGithubRepoUrl,
+          branch: resolvedGithubBranch,
+          directory: resolvedGithubPath,
           skillName: detail.payload.name ?? detail.title,
           stagingRoot,
         });
@@ -492,10 +499,9 @@ export async function executeInstallCommunityPackage(
       } else {
         const materialized =
           await deps.pluginService.materializeCommunityGitSource({
-            url: parsedGitHub.repoUrl,
-            branch: detail.payload.github?.ref ?? parsedGitHub.branch,
-            packagePath:
-              detail.payload.github?.packagePath ?? parsedGitHub.subpath,
+            url: resolvedGithubRepoUrl,
+            branch: resolvedGithubBranch,
+            packagePath: resolvedGithubPath,
           });
         pluginGitCleanupPath = materialized.cleanupPath;
         stagedPackageDir = materialized.sourcePath;
@@ -548,11 +554,11 @@ export async function executeInstallCommunityPackage(
           content: skillMdContent,
           author: detail.author || existingSkillForUpdate.author,
           tags: detail.tags,
-          source_url: detail.payload.github?.repoUrl ?? detail.shareUrl,
+          source_url: resolvedGithubRepoUrl ?? detail.shareUrl,
           source_id: expectedSourceId,
           source_label: "PromptHub Community",
-          source_branch: detail.payload.github?.ref,
-          source_directory: detail.payload.github?.packagePath,
+          source_branch: resolvedGithubBranch,
+          source_directory: resolvedGithubPath,
           local_repo_path: savedRepoPath,
           directory_fingerprint: fingerprint,
           installed_directory_fingerprint: fingerprint,
@@ -601,11 +607,11 @@ export async function executeInstallCommunityPackage(
         is_favorite: false,
         author: detail.author || "Community",
         tags: detail.tags,
-        source_url: detail.payload.github?.repoUrl ?? detail.shareUrl,
+        source_url: resolvedGithubRepoUrl ?? detail.shareUrl,
         source_id: assignedSourceId,
         source_label: "PromptHub Community",
-        source_branch: detail.payload.github?.ref,
-        source_directory: detail.payload.github?.packagePath,
+        source_branch: resolvedGithubBranch,
+        source_directory: resolvedGithubPath,
         installed_version: `v${detail.version}`,
         installed_at: nowMs,
         safetyReport,
@@ -653,9 +659,9 @@ export async function executeInstallCommunityPackage(
       description: detail.description,
       author: detail.author,
       tags: detail.tags,
-      repository: detail.payload.github?.repoUrl,
-      branch: detail.payload.github?.ref,
-      packagePath: detail.payload.github?.packagePath,
+      repository: resolvedGithubRepoUrl,
+      branch: resolvedGithubBranch,
+      packagePath: resolvedGithubPath,
     });
     deps.localStore.upsertImportedSource({
       kind: "plugin",

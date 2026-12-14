@@ -10,6 +10,7 @@ import {
 } from "@prompthub/shared/types";
 import type { McpResolvedEnvVariable } from "@prompthub/shared/types/mcp";
 import {
+  containsAdvertisingLink,
   deduplicateCommunityShareIssues,
   measureUtf8Bytes,
   validateCommunityShareMetadata,
@@ -481,6 +482,85 @@ export function getShareErrorMessage(error: unknown, fallback: string): string {
   }
 
   return cleaned;
+}
+
+/**
+ * 过滤包分享预检自动提取的占位简介或含 URL/广告外链的默认简介，避免预填非法链接导致发布被拒。
+ *
+ * @param {string | undefined} rawDescription 预检返回的默认简介
+ * @returns {string} 可安全预填到发布表单的简介文本
+ * @throws {never} 纯函数不抛出异常
+ */
+export function sanitizePrefilledPackageDescription(
+  rawDescription: string | undefined,
+): string {
+  const trimmed = rawDescription?.trim() ?? "";
+  if (trimmed.length === 0) {
+    return "";
+  }
+  if (
+    /^installed from\s+/iu.test(trimmed) ||
+    containsAdvertisingLink(trimmed)
+  ) {
+    return "";
+  }
+  return trimmed;
+}
+
+/** 社区包元数据 URL 校验错误字段类型。 */
+export type PackageMetadataUrlErrorField = "title" | "description" | "author";
+
+/**
+ * 在发布/更新包分享前校验标题、简介与作者字段是否包含网址或广告链接。
+ *
+ * @param {{ title: string; description: string; author: string }} fields 待提交表单元数据
+ * @returns {PackageMetadataUrlErrorField | null} 首个违规字段；通过返回 `null`
+ * @throws {never} 纯函数不抛出异常
+ */
+export function detectPackageMetadataUrlViolation(fields: {
+  title: string;
+  description: string;
+  author: string;
+}): PackageMetadataUrlErrorField | null {
+  if (containsAdvertisingLink(fields.title.trim())) {
+    return "title";
+  }
+  if (containsAdvertisingLink(fields.description.trim())) {
+    return "description";
+  }
+  if (containsAdvertisingLink(fields.author.trim())) {
+    return "author";
+  }
+  return null;
+}
+
+/**
+ * 识别服务端返回的元数据 URL 拦截错误，映射为本地化字段标识以便展示友好提示。
+ *
+ * @param {unknown} error 捕获的发布/更新异常
+ * @returns {PackageMetadataUrlErrorField | null} 命中的字段名或 `null`
+ * @throws {never} 纯函数不抛出异常
+ */
+export function matchServerMetadataUrlErrorField(
+  error: unknown,
+): PackageMetadataUrlErrorField | null {
+  let raw = "";
+  if (error instanceof Error) {
+    raw = error.message;
+  } else if (typeof error === "string") {
+    raw = error;
+  }
+  const lower = raw.toLowerCase();
+  if (lower.includes("description must not contain urls or advertising links")) {
+    return "description";
+  }
+  if (lower.includes("title must not contain urls or advertising links")) {
+    return "title";
+  }
+  if (lower.includes("author must not contain urls or advertising links")) {
+    return "author";
+  }
+  return null;
 }
 
 /**

@@ -5843,7 +5843,10 @@
       "publishSuccess": "已發佈至 PromptHub 社群商店",
       "updateSuccess": "已更新至社群商店（v{{version}}）",
       "publishFailed": "發佈至社群商店失敗，請稍後重試或使用下方本機 ZIP 匯出。",
-      "unpublishSuccess": "已從社群商店下架"
+      "unpublishSuccess": "已從社群商店下架",
+      "titleNoUrls": "標題不能包含網址或廣告連結，請移除連結後再發佈。",
+      "descriptionNoUrls": "簡介不能包含網址或廣告連結，請移除連結後再發佈。",
+      "authorNoUrls": "作者署名不能包含網址或廣告連結，請移除連結後再發佈。"
     },
     "import": {
       "title": "從社群分享匯入",

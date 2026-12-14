@@ -336,6 +336,9 @@ export function CommunityPackageShareBody({
                     value={description}
                     onChange={(event) => onDescriptionChange(event.target.value)}
                     maxLength={500}
+                    placeholder={t("communityShare.form.descriptionPlaceholder", {
+                      defaultValue: "Briefly describe what this does",
+                    })}
                     className="w-full rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs text-foreground"
                   />
                 </label>

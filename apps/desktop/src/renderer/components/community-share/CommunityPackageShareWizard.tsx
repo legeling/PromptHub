@@ -24,8 +24,12 @@ import { useToast } from "../ui/Toast";
 import { CommunityPackageShareBody } from "./CommunityPackageShareBody";
 import {
   buildPackageShareLink,
+  detectPackageMetadataUrlViolation,
   getShareErrorMessage,
   isSafeHttpUrl,
+  matchServerMetadataUrlErrorField,
+  sanitizePrefilledPackageDescription,
+  type PackageMetadataUrlErrorField,
 } from "./community-share-utils";
 import {
   notifyCommunityCatalogChanged,
@@ -134,7 +138,7 @@ function CommunityPackageShareCardContent({
         const existing = result.existingShare ?? null;
         setActiveRecord(existing);
         setTitle(existing?.title || result.name || assetTitle || "");
-        setDescription(result.description ?? "");
+        setDescription(sanitizePrefilledPackageDescription(result.description));
         setAuthor(existing?.author ?? "");
         setLicense(existing?.license ?? "MIT");
         setVisibility(existing?.visibility ?? "public");
@@ -221,8 +225,40 @@ function CommunityPackageShareCardContent({
     inspection?.serviceConfigured !== false &&
     typeof window.api?.communityShare?.publishPackageShare === "function";
 
+  const formatMetadataUrlError = (field: PackageMetadataUrlErrorField): string => {
+    if (field === "title") {
+      return t("communityShare.wizard.titleNoUrls", {
+        defaultValue:
+          "Title cannot contain URLs or advertising links. Remove any links before publishing.",
+      });
+    }
+    if (field === "author") {
+      return t("communityShare.wizard.authorNoUrls", {
+        defaultValue:
+          "Author name cannot contain URLs or advertising links. Remove any links before publishing.",
+      });
+    }
+    return t("communityShare.wizard.descriptionNoUrls", {
+      defaultValue:
+        "Description cannot contain URLs or advertising links. Remove any links before publishing.",
+    });
+  };
+
   const handlePublishOrUpdate = async () => {
     if (isPublishing || !inspection || inspection.blocked || !serviceConfigured) {
+      return;
+    }
+
+    const effectiveTitle = title.trim() || inspection.name;
+    const trimmedDescription = description.trim();
+    const trimmedAuthor = author.trim();
+    const urlViolationField = detectPackageMetadataUrlViolation({
+      title: effectiveTitle,
+      description: trimmedDescription,
+      author: trimmedAuthor,
+    });
+    if (urlViolationField !== null) {
+      setPublishError(formatMetadataUrlError(urlViolationField));
       return;
     }
 
@@ -234,9 +270,9 @@ function CommunityPackageShareCardContent({
         ? await window.api.communityShare.updatePackageShare({
             shareId: activeRecord.shareId,
             sourceMode: activeRecord.packageSourceMode ?? sourceMode,
-            title: title.trim() || inspection.name,
-            description: description.trim(),
-            author: author.trim(),
+            title: effectiveTitle,
+            description: trimmedDescription,
+            author: trimmedAuthor,
             license,
             visibility,
           })
@@ -244,9 +280,9 @@ function CommunityPackageShareCardContent({
             kind,
             assetId,
             sourceMode,
-            title: title.trim() || inspection.name,
-            description: description.trim(),
-            author: author.trim(),
+            title: effectiveTitle,
+            description: trimmedDescription,
+            author: trimmedAuthor,
             license,
             visibility,
           });
@@ -271,15 +307,20 @@ function CommunityPackageShareCardContent({
       if (sessionRef.current !== currentSession) {
         return;
       }
-      setPublishError(
-        getShareErrorMessage(
-          error,
-          t("communityShare.wizard.publishFailed", {
-            defaultValue:
-              "Could not publish to Community Store. You can retry or use local ZIP export below.",
-          }),
-        ),
-      );
+      const serverUrlField = matchServerMetadataUrlErrorField(error);
+      if (serverUrlField !== null) {
+        setPublishError(formatMetadataUrlError(serverUrlField));
+      } else {
+        setPublishError(
+          getShareErrorMessage(
+            error,
+            t("communityShare.wizard.publishFailed", {
+              defaultValue:
+                "Could not publish to Community Store. You can retry or use local ZIP export below.",
+            }),
+          ),
+        );
+      }
     } finally {
       if (sessionRef.current === currentSession) {
         setIsPublishing(false);
@@ -580,9 +621,18 @@ function CommunityPackageShareCardContent({
           isExporting={isExporting}
           exportResult={exportResult}
           exportError={exportError}
-          onTitleChange={setTitle}
-          onDescriptionChange={setDescription}
-          onAuthorChange={setAuthor}
+          onTitleChange={(value) => {
+            setTitle(value);
+            if (publishError) setPublishError(null);
+          }}
+          onDescriptionChange={(value) => {
+            setDescription(value);
+            if (publishError) setPublishError(null);
+          }}
+          onAuthorChange={(value) => {
+            setAuthor(value);
+            if (publishError) setPublishError(null);
+          }}
           onLicenseChange={setLicense}
           onVisibilityChange={setVisibility}
           onCopyUrl={(key, url) => {
