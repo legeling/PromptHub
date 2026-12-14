@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type {
@@ -1070,5 +1070,176 @@ describe("AgentRulesWorkspace", () => {
         screen.getByRole("textbox", { name: "Rule Content" }),
       ).toHaveValue("# Reloaded latest project content");
     });
+  });
+
+  it("blocks automatic non-readonly import after Create CLAUDE.md fails with rollback incomplete and shows readonly verification view", async () => {
+    const missingClaude = descriptor({
+      exists: false,
+      syncStatus: "target-missing",
+    });
+    const rollbackError = Object.assign(
+      new Error(
+        "qa-db-failure (rollback incomplete: EEXIST: blocked; preserved target file at /Users/test/.claude/CLAUDE.md)",
+      ),
+      {
+        code: "RULE_ROLLBACK_INCOMPLETE",
+        rollbackIncomplete: true,
+        targetPath: missingClaude.path,
+      },
+    );
+    const read = vi
+      .fn()
+      // 1. Readonly refresh immediately after failed create -> empty file exists on disk with 0 history
+      .mockResolvedValueOnce(
+        content({
+          ...missingClaude,
+          exists: true,
+          managedExists: false,
+          syncStatus: "synced",
+          content: "",
+          versions: [],
+        }),
+      )
+      // 2. User clicks "Recheck status" after clearing fault -> still unmanaged empty file -> opens conflict dialog
+      .mockResolvedValueOnce(
+        content({
+          ...missingClaude,
+          exists: true,
+          managedExists: false,
+          syncStatus: "synced",
+          content: "",
+          targetFingerprint: "v1:present:empty",
+          versions: [],
+        }),
+      );
+    const save = vi
+      .fn()
+      .mockRejectedValueOnce(rollbackError)
+      .mockResolvedValueOnce(
+        content({
+          ...missingClaude,
+          exists: true,
+          managedExists: true,
+          syncStatus: "synced",
+          content: "",
+          versions: [
+            {
+              id: "v1",
+              savedAt: "2026-12-14T00:00:00.000Z",
+              content: "",
+              source: "create",
+            },
+          ],
+        }),
+      );
+
+    installWindowMocks({
+      api: {
+        rules: {
+          list: vi.fn().mockResolvedValue([missingClaude]),
+          read,
+          save,
+        },
+      },
+    });
+
+    await act(async () => {
+      await renderWithI18n(<AgentRulesWorkspace agent={claudeAgent} />, {
+        language: "zh",
+      });
+    });
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "创建 CLAUDE.md" }),
+    );
+
+    // Must enter readonly verification view directly, NEVER auto-call non-readonly read()
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent("同步状态待核对");
+    });
+    expect(
+      screen.getByText("保存失败，目标文件可能已更新，请先核对内容"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("无法加载资产清单。")).toBeNull();
+    expect(screen.queryByText("无法创建规则文件，请重试。")).toBeNull();
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledWith("claude-global", { readonly: true });
+    expect(useRulesStore.getState().availableFiles[0]?.syncStatus).toBe(
+      "sync-error",
+    );
+    expect(useRulesStore.getState().files[0]?.syncStatus).toBe("sync-error");
+
+    // Clicking "重新核对" opens explicit confirmation dialog without silent import
+    fireEvent.click(screen.getByRole("button", { name: "重新核对" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(read).toHaveBeenNthCalledWith(2, "claude-global", {
+      readonly: true,
+    });
+    expect(useRulesStore.getState().currentFile?.versions).toEqual([]);
+
+    // Explicit overwrite confirmation writes v1
+    fireEvent.click(
+      within(dialog).getByRole("button", {
+        name: "覆盖外部文件（保存我的修改）",
+      }),
+    );
+    await waitFor(() => {
+      expect(save).toHaveBeenCalledTimes(2);
+    });
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "目标文件与 PromptHub 一致",
+    );
+  });
+
+  it("shows readonly verification view even when readonly refresh also fails after Create CLAUDE.md rollback incomplete", async () => {
+    const missingClaude = descriptor({
+      exists: false,
+      syncStatus: "target-missing",
+    });
+    const rollbackError = Object.assign(
+      new Error(
+        "qa-db-failure (rollback incomplete: EACCES: permission denied; preserved target file at /Users/test/.claude/CLAUDE.md)",
+      ),
+      {
+        code: "RULE_ROLLBACK_INCOMPLETE",
+        rollbackIncomplete: true,
+        targetPath: missingClaude.path,
+      },
+    );
+    const read = vi.fn().mockRejectedValueOnce(new Error("EACCES read failed"));
+    const save = vi.fn().mockRejectedValueOnce(rollbackError);
+
+    installWindowMocks({
+      api: {
+        rules: {
+          list: vi.fn().mockResolvedValue([missingClaude]),
+          read,
+          save,
+        },
+      },
+    });
+
+    await act(async () => {
+      await renderWithI18n(<AgentRulesWorkspace agent={claudeAgent} />, {
+        language: "zh",
+      });
+    });
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "创建 CLAUDE.md" }),
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent("同步状态待核对");
+    });
+    expect(
+      screen.getByText("保存失败，目标文件可能已更新，请先核对内容"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "重新核对" }),
+    ).toBeInTheDocument();
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledWith("claude-global", { readonly: true });
   });
 });

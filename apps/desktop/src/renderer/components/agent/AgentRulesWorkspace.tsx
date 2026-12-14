@@ -14,10 +14,11 @@ import {
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
-import type {
-  ManagedAgentSummary,
-  RuleFileDescriptor,
-  RuleFileId,
+import {
+  RULE_ROLLBACK_INCOMPLETE_ERROR_CODE,
+  type ManagedAgentSummary,
+  type RuleFileDescriptor,
+  type RuleFileId,
 } from "@prompthub/shared/types";
 import { KNOWN_RULE_FILE_TEMPLATES } from "@prompthub/shared/constants/rules";
 import { useRulesStore } from "../../stores/rules.store";
@@ -113,6 +114,7 @@ function joinRulePath(rootPath: string, relativePath: string): string {
 interface AgentRuleSyncInput {
   currentFileId?: string;
   error: string | null;
+  errorCode: typeof RULE_ROLLBACK_INCOMPLETE_ERROR_CODE | null;
   hasLoadedFiles: boolean;
   isLoading: boolean;
   loadFiles: ReturnType<typeof useRulesStore.getState>["loadFiles"];
@@ -120,6 +122,7 @@ interface AgentRuleSyncInput {
   selectedRuleId: string | null;
   selectionKey: string;
   selectRule: ReturnType<typeof useRulesStore.getState>["selectRule"];
+  syncVerificationPendingRuleIds: RuleFileId[];
   targetRule: RuleFileDescriptor | null;
 }
 
@@ -148,6 +151,7 @@ function useAgentRuleSynchronization(input: AgentRuleSyncInput): {
   const {
     currentFileId,
     error,
+    errorCode,
     hasLoadedFiles,
     isLoading,
     loadFiles,
@@ -155,6 +159,7 @@ function useAgentRuleSynchronization(input: AgentRuleSyncInput): {
     selectedRuleId,
     selectionKey,
     selectRule,
+    syncVerificationPendingRuleIds,
     targetRule,
   } = input;
   const initialLoadAttemptRef = useRef<string | null>(null);
@@ -181,6 +186,13 @@ function useAgentRuleSynchronization(input: AgentRuleSyncInput): {
       return;
     }
     if (!targetRule.exists) return;
+    // 回滚未完成/待核对态严禁自动触发普通 read() 导入磁盘内容写入历史。
+    if (
+      syncVerificationPendingRuleIds.includes(targetRule.id) ||
+      errorCode === RULE_ROLLBACK_INCOMPLETE_ERROR_CODE
+    ) {
+      return;
+    }
     const selectionPending =
       selectedRuleId === targetRule.id && (isLoading || Boolean(error));
     if (currentFileId !== targetRule.id && !selectionPending) {
@@ -189,6 +201,7 @@ function useAgentRuleSynchronization(input: AgentRuleSyncInput): {
   }, [
     currentFileId,
     error,
+    errorCode,
     hasLoadedFiles,
     isLoading,
     loadFiles,
@@ -196,6 +209,7 @@ function useAgentRuleSynchronization(input: AgentRuleSyncInput): {
     selectedRuleId,
     selectionKey,
     selectRule,
+    syncVerificationPendingRuleIds,
     targetRule,
   ]);
 
@@ -213,6 +227,10 @@ function useAgentRuleWorkspaceState(agent: ManagedAgentSummary) {
   const isLoading = useRulesStore((state) => state.isLoading);
   const isSaving = useRulesStore((state) => state.isSaving);
   const error = useRulesStore((state) => state.error);
+  const errorCode = useRulesStore((state) => state.errorCode);
+  const syncVerificationPendingRuleIds = useRulesStore(
+    (state) => state.syncVerificationPendingRuleIds,
+  );
   const loadFiles = useRulesStore((state) => state.loadFiles);
   const selectRule = useRulesStore((state) => state.selectRule);
   const createRule = useRulesStore((state) => state.createRule);
@@ -225,6 +243,7 @@ function useAgentRuleWorkspaceState(agent: ManagedAgentSummary) {
   const { hasCompletedForcedScan, retry } = useAgentRuleSynchronization({
     currentFileId: currentFile?.id,
     error,
+    errorCode,
     hasLoadedFiles,
     isLoading,
     loadFiles,
@@ -232,23 +251,40 @@ function useAgentRuleWorkspaceState(agent: ManagedAgentSummary) {
     selectedRuleId,
     selectionKey,
     selectRule,
+    syncVerificationPendingRuleIds,
     targetRule,
   });
 
+  const isTargetVerificationView = Boolean(
+    targetRule &&
+      currentFile?.id === targetRule.id &&
+      (syncVerificationPendingRuleIds.includes(targetRule.id) ||
+        errorCode === RULE_ROLLBACK_INCOMPLETE_ERROR_CODE ||
+        currentFile.syncStatus === "out-of-sync" ||
+        currentFile.syncStatus === "sync-error"),
+  );
+
   let missingRule: RuleFileDescriptor | null = null;
-  if (targetRule && !targetRule.exists) {
+  if (targetRule && !targetRule.exists && !isTargetVerificationView) {
     missingRule = targetRule;
-  } else if (!targetRule && hasLoadedFiles && hasCompletedForcedScan && !error) {
+  } else if (
+    !targetRule &&
+    hasLoadedFiles &&
+    hasCompletedForcedScan &&
+    !error
+  ) {
     missingRule = buildPendingCursorGlobalDescriptor(agent, rulePath);
   }
 
   return {
     createRule,
     error,
+    errorCode,
     isLoading: isLoading || (!hasLoadedFiles && !error),
     isSaving,
     isTargetReady:
-      Boolean(targetRule?.exists) && currentFile?.id === targetRule?.id,
+      (Boolean(targetRule?.exists) && currentFile?.id === targetRule?.id) ||
+      isTargetVerificationView,
     missingRule,
     retry,
     rulePath,
@@ -258,12 +294,14 @@ function useAgentRuleWorkspaceState(agent: ManagedAgentSummary) {
 function AgentRuleCreatePrompt({
   agentName,
   error,
+  errorCode,
   isCreating,
   onCreate,
   rule,
 }: {
   agentName: string;
   error: string | null;
+  errorCode?: typeof RULE_ROLLBACK_INCOMPLETE_ERROR_CODE | null;
   isCreating: boolean;
   onCreate: () => void;
   rule: RuleFileDescriptor;
@@ -297,10 +335,15 @@ function AgentRuleCreatePrompt({
       />
       {error ? (
         <p className="mt-3 text-sm text-destructive">
-          {t(
-            "agents.createRuleFileFailed",
-            "The rules file could not be created. Try again.",
-          )}
+          {errorCode === RULE_ROLLBACK_INCOMPLETE_ERROR_CODE
+            ? t(
+                "rules.saveRollbackIncomplete",
+                "Save failed; the target file may have been updated. Please verify its contents first.",
+              )
+            : t(
+                "agents.createRuleFileFailed",
+                "The rules file could not be created. Try again.",
+              )}
         </p>
       ) : null}
       <button
@@ -338,9 +381,11 @@ function AgentRuleLoading() {
 
 function AgentRuleStatus({
   error,
+  errorCode,
   onRetry,
 }: {
   error: string | null;
+  errorCode?: typeof RULE_ROLLBACK_INCOMPLETE_ERROR_CODE | null;
   onRetry: () => void;
 }) {
   const { t } = useTranslation();
@@ -361,7 +406,15 @@ function AgentRuleStatus({
         }`}
       >
         {error
-          ? t("agents.assetLoadFailed", "Asset inventory could not be loaded.")
+          ? errorCode === RULE_ROLLBACK_INCOMPLETE_ERROR_CODE
+            ? t(
+                "rules.saveRollbackIncomplete",
+                "Save failed; the target file may have been updated. Please verify its contents first.",
+              )
+            : t(
+                "agents.assetLoadFailed",
+                "Asset inventory could not be loaded.",
+              )
           : t(
               "agents.noRulesDetected",
               "No rules file was detected for this Agent.",
@@ -391,6 +444,10 @@ function ProjectRulesWorkspace({ agent }: { agent: ManagedAgentSummary }) {
   const isLoading = useRulesStore((state) => state.isLoading);
   const isSaving = useRulesStore((state) => state.isSaving);
   const error = useRulesStore((state) => state.error);
+  const errorCode = useRulesStore((state) => state.errorCode);
+  const syncVerificationPendingRuleIds = useRulesStore(
+    (state) => state.syncVerificationPendingRuleIds,
+  );
   const loadFiles = useRulesStore((state) => state.loadFiles);
   const selectRule = useRulesStore((state) => state.selectRule);
   const addProjectRule = useRulesStore((state) => state.addProjectRule);
@@ -421,10 +478,24 @@ function ProjectRulesWorkspace({ agent }: { agent: ManagedAgentSummary }) {
   }, [error, hasLoadedFiles, isLoading, loadFiles]);
 
   useEffect(() => {
-    if (targetRule?.exists && currentFile?.id !== targetRule.id && !isLoading) {
-      void selectRule(targetRule.id);
+    if (!targetRule?.exists || currentFile?.id === targetRule.id || isLoading) {
+      return;
     }
-  }, [currentFile?.id, isLoading, selectRule, targetRule]);
+    if (
+      syncVerificationPendingRuleIds.includes(targetRule.id) ||
+      errorCode === RULE_ROLLBACK_INCOMPLETE_ERROR_CODE
+    ) {
+      return;
+    }
+    void selectRule(targetRule.id);
+  }, [
+    currentFile?.id,
+    errorCode,
+    isLoading,
+    selectRule,
+    syncVerificationPendingRuleIds,
+    targetRule,
+  ]);
 
   if (projects.length === 0) {
     return (
@@ -476,7 +547,11 @@ function ProjectRulesWorkspace({ agent }: { agent: ManagedAgentSummary }) {
       </div>
       {!hasLoadedFiles || (isLoading && !targetRule) ? (
         <AgentRuleLoading />
-      ) : targetRule?.exists && currentFile?.id === targetRule.id ? (
+      ) : targetRule &&
+        currentFile?.id === targetRule.id &&
+        (targetRule.exists ||
+          syncVerificationPendingRuleIds.includes(targetRule.id) ||
+          errorCode === RULE_ROLLBACK_INCOMPLETE_ERROR_CODE) ? (
         <RulesManager />
       ) : targetRule?.exists ? (
         <AgentRuleLoading />
@@ -484,6 +559,7 @@ function ProjectRulesWorkspace({ agent }: { agent: ManagedAgentSummary }) {
         <AgentRuleCreatePrompt
           agentName={agent.name}
           error={error}
+          errorCode={errorCode}
           isCreating={isLoading || isSaving}
           rule={pendingRule}
           onCreate={() => {
@@ -529,6 +605,7 @@ function GlobalAgentRulesWorkspace({ agent }: { agent: ManagedAgentSummary }) {
       <AgentRuleCreatePrompt
         agentName={agent.name}
         error={state.error}
+        errorCode={state.errorCode}
         isCreating={state.isSaving}
         onCreate={() => {
           void state.createRule(state.missingRule.id).catch(() => undefined);
@@ -538,7 +615,13 @@ function GlobalAgentRulesWorkspace({ agent }: { agent: ManagedAgentSummary }) {
     );
   }
   if (state.isTargetReady) return <RulesManager />;
-  return <AgentRuleStatus error={state.error} onRetry={state.retry} />;
+  return (
+    <AgentRuleStatus
+      error={state.error}
+      errorCode={state.errorCode}
+      onRetry={state.retry}
+    />
+  );
 }
 
 type AgentRuleScopeTab = "global" | "project";

@@ -50,6 +50,8 @@ describe("rules store", () => {
       currentFile: null,
       conflictDialogRuleId: null,
       dismissedConflictRuleIds: [],
+      pendingDeletionConfirmRuleIds: [],
+      syncVerificationPendingRuleIds: [],
       draftContent: "",
       aiInstruction: "",
       aiSummary: null,
@@ -58,6 +60,7 @@ describe("rules store", () => {
       isReviewingConflict: false,
       isRewriting: false,
       error: null,
+      errorCode: null,
       hasLoadedFiles: false,
     });
     useSettingsStore.setState({

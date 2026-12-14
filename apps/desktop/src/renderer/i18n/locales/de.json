@@ -1710,6 +1710,7 @@
     "savedTargetMissing": "Entwurf in PromptHub gespeichert, aber die externe Zieldatei wurde entfernt und ist nicht synchronisiert.",
     "targetSyncPendingVerify": "Synchronisationsstatus muss geprüft werden",
     "saveRollbackIncomplete": "Speichern fehlgeschlagen; die Zieldatei wurde möglicherweise aktualisiert. Bitte prüfen Sie zuerst den Inhalt.",
+    "recheckSyncStatus": "Status erneut prüfen",
     "conflictDraftVersion": "Dein ungespeicherter Entwurf",
     "conflictDraftSourceHint": "Ungespeicherte Änderungen im Editor",
     "conflictSaveDiffLegend": "− Dein Entwurf · + Neueste Datei auf der Festplatte",

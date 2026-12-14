@@ -1710,6 +1710,7 @@
     "savedTargetMissing": "Brouillon enregistré dans PromptHub, mais le fichier cible externe a été supprimé et n’est pas synchronisé.",
     "targetSyncPendingVerify": "Statut de synchronisation à vérifier",
     "saveRollbackIncomplete": "Échec de l’enregistrement ; le fichier cible a peut-être été mis à jour. Vérifiez d’abord son contenu.",
+    "recheckSyncStatus": "Revérifier le statut",
     "conflictDraftVersion": "Votre brouillon à enregistrer",
     "conflictDraftSourceHint": "Modifications non enregistrées dans l’éditeur",
     "conflictSaveDiffLegend": "− Votre brouillon · + Dernier fichier sur le disque",

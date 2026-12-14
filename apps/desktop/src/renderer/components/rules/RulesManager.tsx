@@ -94,6 +94,12 @@ export function RulesManager() {
     setIsShareModalOpen(false);
   }, [currentFile?.id]);
 
+  const isSyncVerificationPending = Boolean(
+    currentFile && syncVerificationPendingRuleIds.includes(currentFile.id),
+  );
+  const canSaveWithoutDraftDiff =
+    isSyncVerificationPending || currentFile?.managedExists === false;
+
   // Dialog visibility is store-controlled (conflictDialogRuleId), not a pure
   // derivation of out-of-sync. Closing only clears the store flag + dismiss list.
   const syncConflictFile =
@@ -391,7 +397,11 @@ export function RulesManager() {
                   <button
                     type="button"
                     onClick={() => void handleSave()}
-                    disabled={!currentFile || isSaving || !hasChanges}
+                    disabled={
+                      !currentFile ||
+                      isSaving ||
+                      (!hasChanges && !canSaveWithoutDraftDiff)
+                    }
                     className="inline-flex h-9 items-center gap-2 rounded-lg bg-primary px-3 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <SaveIcon aria-hidden="true" className="h-4 w-4" />
@@ -433,7 +443,7 @@ export function RulesManager() {
               {currentFile?.syncStatus && (
                 <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
                   <span role="status" className="text-muted-foreground">
-                    {syncVerificationPendingRuleIds.includes(currentFile.id)
+                    {isSyncVerificationPending
                       ? t(
                           "rules.targetSyncPendingVerify",
                           "Sync status needs verification",
@@ -467,6 +477,17 @@ export function RulesManager() {
                       onClick={() => void reviewCurrentConflict()}
                     >
                       {t("rules.reviewConflict")}
+                    </Button>
+                  )}
+                  {(isSyncVerificationPending ||
+                    currentFile.syncStatus === "sync-error") && (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      disabled={isSaving || isReviewingConflict}
+                      onClick={() => void reviewCurrentConflict()}
+                    >
+                      {t("rules.recheckSyncStatus", "Recheck status")}
                     </Button>
                   )}
                 </div>

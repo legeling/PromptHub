@@ -1710,6 +1710,7 @@
     "savedTargetMissing": "Borrador guardado en PromptHub, pero el archivo de destino externo fue eliminado y no está sincronizado.",
     "targetSyncPendingVerify": "Estado de sincronización pendiente de verificación",
     "saveRollbackIncomplete": "Error al guardar; es posible que el archivo de destino se haya actualizado. Verifica primero su contenido.",
+    "recheckSyncStatus": "Volver a verificar",
     "conflictDraftVersion": "Tu borrador sin guardar",
     "conflictDraftSourceHint": "Cambios sin guardar en el editor",
     "conflictSaveDiffLegend": "− Tu borrador · + Último archivo en el disco",

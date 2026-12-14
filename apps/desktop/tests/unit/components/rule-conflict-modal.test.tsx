@@ -533,6 +533,9 @@ describe("RuleConflictModal and RulesManager external deletion UX", () => {
     expect(
       screen.getByText("保存失败，目标文件可能已更新，请先核对内容"),
     ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "重新核对" }),
+    ).toBeInTheDocument();
     expect(editor).toHaveValue("# 第八轮二版草稿");
   });
 });

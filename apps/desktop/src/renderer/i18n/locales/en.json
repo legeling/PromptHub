@@ -1655,6 +1655,7 @@
     "savedTargetMissing": "Saved to PromptHub, but the external target file was removed and is not synced.",
     "targetSyncPendingVerify": "Sync status needs verification",
     "saveRollbackIncomplete": "Save failed; the target file may have been updated. Please verify its contents first.",
+    "recheckSyncStatus": "Recheck status",
     "conflictDraftVersion": "Your unsaved draft",
     "conflictDraftSourceHint": "Unsaved edits in editor",
     "conflictSaveDiffLegend": "− Your unsaved draft · + External file version",
