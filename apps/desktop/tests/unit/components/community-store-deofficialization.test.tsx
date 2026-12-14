@@ -44,6 +44,9 @@ describe("Community store de-officialization and share launchers", () => {
       exportSubmissionBundle: vi.fn(),
       fetchSharePreview: vi.fn(),
       importShare: vi.fn(),
+      listCommunityShares: vi.fn(),
+      likeShare: vi.fn(),
+      reportShare: vi.fn(),
       onShareDeepLink: vi.fn().mockReturnValue(() => undefined),
     };
   });

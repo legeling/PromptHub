@@ -311,6 +311,102 @@ export function serializeShareDetail(
   };
 }
 
+const ALLOWED_SUMMARY_PROMPT_TYPES = new Set(["text", "image", "video"]);
+const ALLOWED_SUMMARY_MCP_TRANSPORTS = new Set(["stdio", "http", "sse"]);
+const MAX_SUMMARY_RECOMMENDED_MODELS = 8;
+
+/**
+ * 从 `payload_json` 中安全提取目录卡片所需的轻量元数据（绝不包含 Prompt 正文与系统提示词）。
+ *
+ * @param kind - 分享资产类型
+ * @param payloadJson - D1 中存储的 JSON 载荷字符串
+ * @returns 可直接合并进列表摘要项的附加元数据字段
+ * @throws {Error} 本函数不主动抛出异常
+ */
+function extractShareListSummaryMetadata(
+  kind: string,
+  payloadJson: string,
+): Record<string, unknown> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(payloadJson);
+  } catch {
+    return {};
+  }
+
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return {};
+  }
+
+  const record = parsed as Record<string, unknown>;
+
+  if (kind === "prompt") {
+    const metadata: Record<string, unknown> = {};
+    if (
+      typeof record.promptType === "string" &&
+      ALLOWED_SUMMARY_PROMPT_TYPES.has(record.promptType)
+    ) {
+      metadata.promptType = record.promptType;
+    } else {
+      metadata.promptType = "text";
+    }
+
+    if (Array.isArray(record.variables)) {
+      metadata.variableCount = record.variables.length;
+    } else {
+      metadata.variableCount = 0;
+    }
+
+    if (Array.isArray(record.models)) {
+      const models = record.models
+        .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+        .slice(0, MAX_SUMMARY_RECOMMENDED_MODELS);
+      if (models.length > 0) {
+        metadata.recommendedModels = models;
+      }
+    }
+
+    if (typeof record.aspectRatio === "string" && record.aspectRatio.trim().length > 0) {
+      metadata.aspectRatio = record.aspectRatio.trim();
+    }
+
+    return metadata;
+  }
+
+  if (kind === "mcp") {
+    const metadata: Record<string, unknown> = {};
+    if (typeof record.name === "string" && record.name.trim().length > 0) {
+      metadata.mcpName = record.name.trim();
+    }
+    if (
+      typeof record.transport === "string" &&
+      ALLOWED_SUMMARY_MCP_TRANSPORTS.has(record.transport)
+    ) {
+      metadata.mcpTransport = record.transport;
+    }
+    if (typeof record.command === "string" && record.command.trim().length > 0) {
+      metadata.mcpCommand = record.command.trim();
+    }
+    if (Array.isArray(record.args)) {
+      metadata.mcpArgs = record.args.filter(
+        (item): item is string => typeof item === "string",
+      );
+    }
+    if (typeof record.url === "string" && record.url.trim().length > 0) {
+      metadata.mcpUrl = record.url.trim();
+    }
+    if (Array.isArray(record.inputSpecs)) {
+      metadata.mcpInputCount = record.inputSpecs.length;
+      metadata.mcpInputSpecs = record.inputSpecs;
+    } else {
+      metadata.mcpInputCount = 0;
+    }
+    return metadata;
+  }
+
+  return {};
+}
+
 /**
  * 将 D1 分享记录转换为目录列表摘要项（不含完整大载荷与 `token_hash`）。
  *
@@ -328,6 +424,10 @@ export function serializeShareListItem(
   if (storedMedia.length > 0 && storedMedia[0] !== undefined) {
     coverUrl = buildMediaPublicUrl(baseUrl, row.id, storedMedia[0]);
   }
+  const summaryMetadata = extractShareListSummaryMetadata(
+    row.kind,
+    row.payload_json,
+  );
 
   return {
     shareId: row.id,
@@ -346,6 +446,7 @@ export function serializeShareListItem(
     deepLinkUrl: `prompthub://share/${row.kind}/${row.id}`,
     createdAt: new Date(row.created_at).toISOString(),
     updatedAt: new Date(row.updated_at).toISOString(),
+    ...summaryMetadata,
   };
 }
 

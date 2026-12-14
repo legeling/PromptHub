@@ -184,7 +184,7 @@ describe("Community share P1 races, Rule targets, and P2 fixes", () => {
     );
     expect(await screen.findByTestId("community-share-managed-pane")).toBeInTheDocument();
     fireEvent.click(screen.getByTestId("community-share-unpublish-button"));
-    const confirmBtns = await screen.findAllByRole("button", { name: /Stop sharing/i });
+    const confirmBtns = await screen.findAllByRole("button", { name: /Remove from store/i });
     fireEvent.click(confirmBtns[confirmBtns.length - 1]);
 
     view.rerender(

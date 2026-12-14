@@ -24,6 +24,8 @@ const DEFAULT_PAGE_SIZE = 24;
 const MAX_PAGE_SIZE = 50;
 const MAX_BATCH_IDS = 50;
 const ACTIVE_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_REPORT_REASON_LENGTH = 200;
+const MAX_REPORT_DETAILS_LENGTH = 1000;
 
 /**
  * 处理 `GET /v1/community/shares/:kind`：支持 `ids=` 批量版本查询与 `sort/q/page` 公开目录检索。
@@ -254,6 +256,73 @@ export async function handleShareInteraction(
       .run();
 
     return shareJsonResponse({ ok: true, shareId, kind, liked, likes }, 200);
+  }
+
+  if (body.reason !== undefined) {
+    if (typeof body.reason !== "string") {
+      return shareJsonResponse({ error: "Report reason must be a string" }, 400);
+    }
+    const reason = body.reason.trim();
+    if (reason.length === 0 || reason.length > MAX_REPORT_REASON_LENGTH) {
+      return shareJsonResponse(
+        {
+          error: `Report reason must be 1-${MAX_REPORT_REASON_LENGTH} characters`,
+        },
+        400,
+      );
+    }
+
+    let details = "";
+    if (body.details !== undefined) {
+      if (typeof body.details !== "string") {
+        return shareJsonResponse(
+          { error: "Report details must be a string" },
+          400,
+        );
+      }
+      details = body.details.trim();
+      if (details.length > MAX_REPORT_DETAILS_LENGTH) {
+        return shareJsonResponse(
+          {
+            error: `Report details must be at most ${MAX_REPORT_DETAILS_LENGTH} characters`,
+          },
+          400,
+        );
+      }
+    }
+
+    await db
+      .prepare(
+        `INSERT INTO community_share_reports (kind, share_id, user_hash, reason, details, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(kind, share_id, user_hash)
+         DO UPDATE SET reason = excluded.reason, details = excluded.details, created_at = excluded.created_at`,
+      )
+      .bind(kind, shareId, userHash, reason, details, nowMs)
+      .run();
+
+    const reportCountRow = await db
+      .prepare(
+        "SELECT COUNT(*) AS count FROM community_share_reports WHERE kind = ? AND share_id = ?",
+      )
+      .bind(kind, shareId)
+      .first<{ count: number }>();
+    let reports = 0;
+    if (reportCountRow !== null) {
+      reports = Number(reportCountRow.count);
+    }
+
+    return shareJsonResponse(
+      {
+        ok: true,
+        shareId,
+        kind,
+        reported: true,
+        reports,
+        uses: target.uses,
+      },
+      200,
+    );
   }
 
   const existingUse = await db

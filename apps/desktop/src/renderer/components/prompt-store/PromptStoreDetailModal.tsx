@@ -205,6 +205,9 @@ export function PromptStoreDetailModal({
               collectErrorAsset={collectErrorAsset}
               collectErrorMessage={collectErrorMessage}
               canOpenInLibrary={canOpenInLibrary}
+              communityShareId={detail.communityShareId}
+              likeCount={detail.likeCount}
+              useCount={detail.installCount}
               onTryCopy={() => {
                 void handleTryCopy();
               }}

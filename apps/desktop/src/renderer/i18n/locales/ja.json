@@ -4976,7 +4976,8 @@
     "loading": "MCP を読み込み中…",
     "noFilteredAgentMcp": "一致する MCP サーバーが見つかりません",
     "noVisibleAgentTargets": "配布可能な AI アシスタントがありません。先に設定で対象ツールを有効にしてください。",
-    "openAgentEntryDetails": "{{name}} の MCP 詳細を開く"
+    "openAgentEntryDetails": "{{name}} の MCP 詳細を開く",
+    "communitySharedSource": "コミュニティ共有"
   },
   "plugin": {
     "marketplaceFilePlaceholder": "マーケット JSON ファイル（Claude: .claude-plugin/marketplace.json、既定: .agents/plugins/marketplace.json）",
@@ -5712,10 +5713,10 @@
   "communityShare": {
     "entryButton": "コミュニティストアに共有",
     "entryShort": "共有",
-    "modalTitle": "共有",
+    "modalTitle": "コミュニティストアに公開",
     "copyFailed": "クリップボードにコピーできませんでした。",
-    "publishSuccess": "共有リンクを作成しました。",
-    "publishFailed": "共有リンクを作成できませんでした。もう一度お試しください。",
+    "publishSuccess": "コミュニティストアに公開しました。",
+    "publishFailed": "コミュニティストアへの公開に失敗しました。再試行してください。",
     "mcpRedactionsTitle": "自動で除外された機密フィールド",
     "previewTitle": "アップロード内容のプレビュー",
     "kind": {
@@ -5765,18 +5766,18 @@
       "license": "ライセンス",
       "visibility": "公開範囲",
       "publicTitle": "コミュニティストアに公開",
-      "publicDesc": "コミュニティストアで誰でも検索・インポートできます。",
+      "publicDesc": "デフォルトで PromptHub コミュニティストアに公開され、誰でも閲覧・ワンクリック保存／インストールでき、共有リンクも発行されます。",
       "unlistedTitle": "リンク限定",
       "unlistedDesc": "ストアには表示されず、リンクを知る人だけが開けます。",
-      "disclaimer": "いつでも更新・共有停止できます。",
-      "publishAction": "共有リンクを作成",
+      "disclaimer": "公開後もいつでも更新またはストアから非公開（共有停止）にできます。",
+      "publishAction": "コミュニティストアに公開",
       "descriptionPlaceholder": "どんな内容かを短く入力",
       "authorPlaceholder": "空欄の場合は匿名",
       "advancedAndPreview": "詳細設定・送信内容の確認"
     },
     "managed": {
-      "localChangedHint": "ローカル内容が変更されました。共有リンクは v{{version}} のままです。",
-      "updateVersion": "共有を更新",
+      "localChangedHint": "ローカル内容が変更されています。ストア上は v{{version}} のままです。",
+      "updateVersion": "ストアを更新",
       "updateSuccess": "v{{version}} に更新しました。",
       "updateFailed": "共有バージョンの更新に失敗しました。",
       "webLinkLabel": "共有リンク",
@@ -5785,11 +5786,11 @@
       "deepLinkHint": "PromptHub で直接開き、プレビューしてから取り込めます。",
       "copyLink": "リンクをコピー",
       "inspectPreview": "送信内容を確認",
-      "unpublish": "共有を停止",
-      "unpublishConfirmTitle": "共有を停止しますか？",
-      "unpublishConfirmMessage": "共有リンクはすぐに無効になります。ローカルのデータは残ります。",
-      "unpublishConfirmAction": "共有を停止",
-      "unpublishSuccess": "共有を停止しました。",
+      "unpublish": "ストアから削除",
+      "unpublishConfirmTitle": "コミュニティストアから削除しますか？",
+      "unpublishConfirmMessage": "ストアから即座に削除され、共有リンクも無効になります。ローカルのコピーには影響しません。",
+      "unpublishConfirmAction": "削除する",
+      "unpublishSuccess": "コミュニティストアから削除し、共有を停止しました。",
       "unpublishFailed": "共有の停止に失敗しました。"
     },
     "wizard": {
@@ -5854,9 +5855,12 @@
       "ruleTargetAutoNew": "新しいルールファイルを自動作成（推奨・上書きなし）",
       "ruleTargetHint": "既定では独立したルールファイルを作成します。特定のルール先を選んで書き込むこともできます。",
       "ruleTargetSaveNewHint": "新しいコピーとして保存すると衝突しない新規ファイルを作成し、既存のルールを上書きしません。",
-      "ruleTargetExists": "既存あり"
+      "ruleTargetExists": "既存あり",
+      "loadFailed": "コミュニティ MCP の詳細を読み込めませんでした。",
+      "missingMcpRequired": "インストール前に必須のローカル環境変数またはヘッダーを入力してください。",
+      "importFailed": "コミュニティ MCP サーバーをインストールできませんでした。"
     },
-    "publishSuccessCopied": "共有リンクを作成し、クリップボードにコピーしました。",
+    "publishSuccessCopied": "コミュニティストアに公開し、共有リンクをコピーしました。",
     "offline": {
       "unconfiguredNotice": "コミュニティ共有サービスに未接続です。サニタイズ済みの Markdown をコピーするか、共有ファイルとして書き出せます。",
       "unavailableNotice": "コミュニティ共有サービスに接続できません。サニタイズ済みの Markdown をコピーするか、共有ファイルを書き出せます。",
@@ -5865,7 +5869,19 @@
       "exportFile": "共有ファイルを書き出す",
       "exportedFile": "{{fileName}} を書き出しました。",
       "exportFailed": "共有ファイルの書き出しに失敗しました。",
-      "retryOnline": "リンク作成を再試行"
+      "retryOnline": "公開を再試行"
+    },
+    "engagement": {
+      "like": "いいね",
+      "likeFailed": "いいねを更新できませんでした。再試行してください。",
+      "usesCount": "{{count}} 回使用",
+      "report": "報告",
+      "reported": "報告済み",
+      "reportReasonPlaceholder": "報告理由（例：スパム、悪意あるコマンド、キー漏洩）",
+      "reportDetailsPlaceholder": "詳細（任意）",
+      "submitReport": "報告を送信",
+      "reportSubmitted": "報告を送信しました。ご協力ありがとうございます。",
+      "reportFailed": "報告を送信できませんでした。再試行してください。"
     }
   },
   "crossDeviceMigration": {

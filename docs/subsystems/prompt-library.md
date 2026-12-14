@@ -25,7 +25,7 @@
 | FTS5 索引 | `packages/db/src/prompt-search-index.ts` | `PROMPT_SEARCH_TABLE`、`promptSearchIndexNeedsRecovery`、`recoverPromptSearchIndex` |
 | 关联与版本 | `packages/db/src/prompt-relation.ts`、`packages/db/src/prompt-output-format.ts`、`packages/db/src/prompt-version-consistency.ts` | Prompt 关系映射、输出格式绑定与版本链自愈 |
 | Desktop IPC | `apps/desktop/src/main/ipc/prompt.ipc.ts`、`apps/desktop/src/preload/api/prompt.ts` | 桌面主进程 Prompt CRUD、条件更新、搜索、版本与媒体引用桥接 |
-| 零后端 Prompt 商店 | `packages/shared/types/market.ts`、`packages/shared/utils/market-security.ts`、`packages/core/src/market/prompt-store-seeds.ts`、`packages/core/src/market/prompt-store-service.ts`、`apps/desktop/src/main/ipc/prompt-store.ipc.ts`、`apps/desktop/src/preload/api/prompt-store.ts` | 默认空态 L0 兜底 + 社区静态索引驱动（10m SWR + 5s 镜像竞速）、相对媒体路径安全解析为受控 `https://` 预览 URL、SHA-256 媒体校验落盘、`prompthub-store:<id>@<version>` 幂等收藏及 `window.api.promptStore` / `window.api.market` Preload 契约 |
+| 零后端 Prompt 商店 | `packages/shared/types/market.ts`、`packages/shared/utils/market-security.ts`、`packages/core/src/market/prompt-store-seeds.ts`、`packages/core/src/market/prompt-store-community.ts`、`packages/core/src/market/prompt-store-service.ts`、`apps/desktop/src/main/ipc/prompt-store.ipc.ts`、`apps/desktop/src/preload/api/prompt-store.ts` | 默认空态 L0 兜底 + 静态精选索引（10m SWR + 5s 镜像竞速）并发合并 `GET /v1/community/shares/prompt` 社区公开发布列表（精选保留 `trust: "curated"`，社区上传标为 `trust: "unreviewed"` 仅现于「全部」档）、相对与受控社区媒体 URL 安全解析、SHA-256 媒体校验落盘、`prompthub-store:<id>@<version>` 幂等收藏、匿名点赞/举报及发布/下架即时刷新 |
 | Desktop 状态 | `apps/desktop/src/renderer/stores/prompt.store.ts` | `usePromptStore`（列表 `prompts`、`promptDetailCache`、`fetchPrompts`、`getPromptDetail`） |
 | 详情与复制流 | `apps/desktop/src/renderer/components/layout/PromptDetailActionBar.tsx`、`apps/desktop/src/renderer/components/layout/PromptWorkspaceDetailRoute.tsx`、`apps/desktop/src/renderer/components/layout/usePromptWorkspaceCopyFlow.ts` | 主按钮「填充并复制」（`Fill & Copy`）/「复制」（`Copy`）状态派生、变量填值弹窗与一次剪贴板写入 |
 | 快速添加与分析 | `apps/desktop/src/renderer/components/prompt/QuickAddModal.tsx`、`apps/desktop/src/renderer/components/prompt/PromptDetailModal.tsx`、`apps/desktop/src/renderer/components/prompt/useAnalysisFeedback.ts`、`apps/desktop/src/renderer/components/prompt/quick-add-utils.ts` | 快速保存、AI 标题/标签分析失败分类与重试、含花括号前言 JSON 提取 |
@@ -61,6 +61,7 @@
 - 远端索引采用 10 分钟磁盘 SWR 缓存、进程内 Single-Flight 去重与 5 秒官方宽限镜像竞速（`packages/core/src/market/market-engine.ts`）；发往可信镜像的请求强制剥离认证/Cookie 头，并拒绝不可信第三方代理域名。
 - 相对媒体路径（如 `prompts/<slug>/media/cover.png`）在 `list()` 与 `getDetail()` 返回前经 `assertSafeRelativeMediaPath` 校验并基于受控媒体基址解析为完整 `https://` URL；无受控基址或路径非法时安全置空而不抛未捕获异常。
 - 一键收藏前执行实时安全预检与媒体字节上限 + SHA-256 校验，先验证再原子落盘至 `images` / `videos` 运行目录，写入 SQLite `source = prompthub-store:<id>@<version>`；重复收藏幂等返回已有 Prompt，校验或落盘失败自动回滚已写媒体文件。
+- **社区直传上传直连与即时可见**：`PromptStoreService.list()` 在「全部」视图下并发拉取静态精选索引与 `GET /v1/community/shares/prompt`（按最新优先，社区条目以 `community-<shareId>` 命名、`trust: "unreviewed"` 展示于「全部」并自动排除出「精选」档）；社区接口离线或超时时优雅降级为空列表，不影响官方精选与本地缓存展示。详情弹窗支持正文/变量/媒体预览、免收藏填充试用、一键收藏安装、匿名点赞（`/v1/community/shares/like`）与匿名举报（`/v1/community/shares/report`）；用户通过「发布到社区商店」发布、更新或从商店下架后，通过 `catalogRevisionByKind` 信号立即触发 Prompt 商店刷新。
 
 ### 3.6 文件夹在「全部提示词」中隐藏（`hideInAll`）
 

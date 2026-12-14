@@ -4976,7 +4976,8 @@
     "loading": "MCP wird geladen…",
     "noFilteredAgentMcp": "Keine passenden MCP-Server gefunden",
     "noVisibleAgentTargets": "Keine aktivierten MCP-Ziele verfügbar. Aktivieren Sie den Assistenten zuerst in den Einstellungen.",
-    "openAgentEntryDetails": "MCP-Details für {{name}} öffnen"
+    "openAgentEntryDetails": "MCP-Details für {{name}} öffnen",
+    "communitySharedSource": "Von der Community geteilt"
   },
   "plugin": {
     "marketplaceFilePlaceholder": "Marktplatz-JSON-Datei (Claude: .claude-plugin/marketplace.json; Standard: .agents/plugins/marketplace.json)",
@@ -5712,10 +5713,10 @@
   "communityShare": {
     "entryButton": "Im Community-Store teilen",
     "entryShort": "Teilen",
-    "modalTitle": "Teilen",
+    "modalTitle": "Im Community-Store veröffentlichen",
     "copyFailed": "Konnte nicht in die Zwischenablage kopiert werden.",
-    "publishSuccess": "Freigabelink erstellt.",
-    "publishFailed": "Freigabelink konnte nicht erstellt werden. Bitte erneut versuchen.",
+    "publishSuccess": "Im Community-Store veröffentlicht.",
+    "publishFailed": "Veröffentlichung im Community-Store fehlgeschlagen. Bitte erneut versuchen.",
     "mcpRedactionsTitle": "Automatisch bereinigte sensible Felder",
     "previewTitle": "Vorschau des bereinigten Inhalts",
     "kind": {
@@ -5765,18 +5766,18 @@
       "license": "Lizenz",
       "visibility": "Zugriff",
       "publicTitle": "Öffentlich im Store",
-      "publicDesc": "Für alle im Community-Store auffindbar und importierbar.",
+      "publicDesc": "Wird standardmäßig öffentlich im PromptHub Community-Store gelistet, sodass alle es durchsuchen und per Klick speichern oder installieren können – inklusive teilbarem Link.",
       "unlistedTitle": "Nur mit Link",
       "unlistedDesc": "Nicht im Store gelistet – nur mit dem Link zugänglich.",
-      "disclaimer": "Jederzeit aktualisierbar oder beendbar.",
-      "publishAction": "Freigabelink erstellen",
+      "disclaimer": "Jederzeit aktualisierbar oder aus dem Store entfernbar.",
+      "publishAction": "Im Community-Store veröffentlichen",
       "descriptionPlaceholder": "Kurz beschreiben, wofür das gedacht ist",
       "authorPlaceholder": "Leer lassen für anonym",
       "advancedAndPreview": "Weitere Optionen & zu sendender Inhalt"
     },
     "managed": {
-      "localChangedHint": "Lokale Kopie geändert. Der Link zeigt noch v{{version}}.",
-      "updateVersion": "Freigabe aktualisieren",
+      "localChangedHint": "Lokale Kopie wurde geändert. Im Community-Store ist noch v{{version}} sichtbar.",
+      "updateVersion": "Store-Eintrag aktualisieren",
       "updateSuccess": "Geteilte Version auf v{{version}} aktualisiert.",
       "updateFailed": "Geteilte Version konnte nicht aktualisiert werden.",
       "webLinkLabel": "Freigabelink",
@@ -5785,11 +5786,11 @@
       "deepLinkHint": "Öffnet direkt in PromptHub zur Vorschau und zum Import.",
       "copyLink": "Link kopieren",
       "inspectPreview": "Zu sendenden Inhalt ansehen",
-      "unpublish": "Freigabe beenden",
-      "unpublishConfirmTitle": "Freigabe wirklich beenden?",
-      "unpublishConfirmMessage": "Der Link wird sofort ungültig. Ihre lokale Kopie bleibt unverändert.",
-      "unpublishConfirmAction": "Freigabe beenden",
-      "unpublishSuccess": "Freigabe beendet und Eintrag entfernt.",
+      "unpublish": "Aus Store entfernen",
+      "unpublishConfirmTitle": "Diesen Eintrag aus dem Community-Store entfernen?",
+      "unpublishConfirmMessage": "Der Eintrag wird sofort aus dem Community-Store entfernt und der Freigabelink deaktiviert. Ihre lokale Kopie bleibt unverändert.",
+      "unpublishConfirmAction": "Aus Store entfernen",
+      "unpublishSuccess": "Aus dem Community-Store entfernt und Freigabe beendet.",
       "unpublishFailed": "Freigabe konnte nicht beendet werden."
     },
     "wizard": {
@@ -5854,9 +5855,12 @@
       "ruleTargetAutoNew": "Neue Regeldatei erstellen (empfohlen, kein Überschreiben)",
       "ruleTargetHint": "Erstellt standardmäßig eine eigenständige Regeldatei oder schreibt in ein ausgewähltes Ziel.",
       "ruleTargetSaveNewHint": "Als neue Kopie speichern legt eine neue Datei ohne Konflikte an und überschreibt bestehende Regeln nicht.",
-      "ruleTargetExists": "vorhanden"
+      "ruleTargetExists": "vorhanden",
+      "loadFailed": "Community-MCP-Details konnten nicht geladen werden.",
+      "missingMcpRequired": "Bitte füllen Sie vor der Installation alle erforderlichen lokalen Umgebungsvariablen oder Header aus.",
+      "importFailed": "Community-MCP-Server konnte nicht installiert werden."
     },
-    "publishSuccessCopied": "Freigabelink erstellt und in die Zwischenablage kopiert.",
+    "publishSuccessCopied": "Im Community-Store veröffentlicht und Freigabelink kopiert.",
     "offline": {
       "unconfiguredNotice": "Der Community-Freigabedienst ist noch nicht verbunden. Sie können den bereinigten Markdown-Text kopieren oder eine Datei exportieren.",
       "unavailableNotice": "Der Community-Freigabedienst ist gerade nicht erreichbar. Kopieren Sie den bereinigten Markdown-Text oder exportieren Sie eine Datei.",
@@ -5865,7 +5869,19 @@
       "exportFile": "Freigabedatei exportieren",
       "exportedFile": "{{fileName}} exportiert.",
       "exportFailed": "Freigabedatei konnte nicht exportiert werden.",
-      "retryOnline": "Link erneut versuchen"
+      "retryOnline": "Erneut veröffentlichen"
+    },
+    "engagement": {
+      "like": "Gefällt mir",
+      "likeFailed": "Bewertung konnte nicht aktualisiert werden. Bitte erneut versuchen.",
+      "usesCount": "{{count}} Nutzungen",
+      "report": "Melden",
+      "reported": "Gemeldet",
+      "reportReasonPlaceholder": "Grund (z. B. Spam, schädlicher Befehl, geleakter Schlüssel)",
+      "reportDetailsPlaceholder": "Optionale Details...",
+      "submitReport": "Meldung senden",
+      "reportSubmitted": "Meldung gesendet. Vielen Dank für Ihre Mithilfe.",
+      "reportFailed": "Meldung konnte nicht gesendet werden. Bitte erneut versuchen."
     }
   },
   "crossDeviceMigration": {

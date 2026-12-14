@@ -94,7 +94,7 @@ export function CommunityShareManagedPane({
               {t("communityShare.managed.localChangedHint", {
                 version: record.version,
                 defaultValue:
-                  "Local copy changed. Shared link still shows v{{version}}.",
+                  "Local copy changed. Community Store still shows v{{version}}.",
               })}
             </span>
           </span>
@@ -114,7 +114,7 @@ export function CommunityShareManagedPane({
             )}
             <span>
               {t("communityShare.managed.updateVersion", {
-                defaultValue: "Update link",
+                defaultValue: "Update store listing",
               })}
             </span>
           </Button>

@@ -17,6 +17,7 @@ import {
 import type {
   CommunityPackageShareKind,
   CommunityShareKind,
+  CommunityShareListResponse,
   CommunityShareLocalRecord,
   CommunitySharePublishResult,
   CommunityShareRemotePreview,
@@ -24,10 +25,15 @@ import type {
   ExportSubmissionBundleResult,
   ImportCommunityShareRequest,
   ImportCommunityShareResult,
+  LikeCommunityShareRequest,
+  LikeCommunityShareResult,
+  ListCommunitySharesRequest,
   PackageShareInspectionResult,
   PrepareCommunityShareRequest,
   PreparedCommunitySharePreview,
   PublishCommunityShareRequest,
+  ReportCommunityShareRequest,
+  ReportCommunityShareResult,
   RuleFileDescriptor,
   RuleFileId,
   UpdateCommunityShareRequest,
@@ -78,7 +84,7 @@ export interface CommunityShareDesktopServiceDeps {
   fetchFn?: typeof fetch;
 }
 
-/** 桌面主进程社区分享业务服务（严格对应 9 项 Preload/IPC 方法契约）。 */
+/** 桌面主进程社区分享业务服务（对应 Preload/IPC 强类型方法契约）。 */
 export interface CommunityShareDesktopService {
   listLocalRecords: () => Promise<CommunityShareLocalRecord[]>;
   prepareShare: (
@@ -106,6 +112,15 @@ export interface CommunityShareDesktopService {
   importShare: (
     request: ImportCommunityShareRequest,
   ) => Promise<ImportCommunityShareResult>;
+  listCommunityShares: (
+    request: ListCommunitySharesRequest,
+  ) => Promise<CommunityShareListResponse>;
+  likeShare: (
+    request: LikeCommunityShareRequest,
+  ) => Promise<LikeCommunityShareResult>;
+  reportShare: (
+    request: ReportCommunityShareRequest,
+  ) => Promise<ReportCommunityShareResult>;
 }
 
 /**
@@ -396,7 +411,7 @@ export function createCommunityShareDesktopService(
     },
 
     importShare: async (request: ImportCommunityShareRequest) => {
-      return executeImportCommunityShare(
+      const result = await executeImportCommunityShare(
         {
           client,
           localStore,
@@ -411,6 +426,59 @@ export function createCommunityShareDesktopService(
         },
         request,
       );
+      void client
+        .reportShareUse(
+          request.kind,
+          request.shareId,
+          localStore.getOrCreateDeviceHash(),
+        )
+        .catch(() => {
+          // 匿名使用计数失败不阻断已完成的导入流程
+        });
+      return result;
+    },
+
+    listCommunityShares: async (request: ListCommunitySharesRequest) => {
+      return client.listCommunityShares({
+        kind: request.kind,
+        sort: request.sort,
+        query: request.query,
+        page: request.page,
+        pageSize: request.pageSize,
+      });
+    },
+
+    likeShare: async (request: LikeCommunityShareRequest) => {
+      const deviceHash = localStore.getOrCreateDeviceHash();
+      const response = await client.likeShare(
+        request.kind,
+        request.shareId,
+        deviceHash,
+        request.unlike === true,
+      );
+      return {
+        shareId: request.shareId,
+        kind: request.kind,
+        liked: response.liked,
+        likes: response.likes,
+      };
+    },
+
+    reportShare: async (request: ReportCommunityShareRequest) => {
+      const deviceHash = localStore.getOrCreateDeviceHash();
+      const response = await client.reportShareAbuse(
+        request.kind,
+        request.shareId,
+        deviceHash,
+        request.reason,
+        request.details,
+      );
+      return {
+        shareId: request.shareId,
+        kind: request.kind,
+        reported: response.reported,
+        reports: response.reports,
+      };
     },
   };
 }

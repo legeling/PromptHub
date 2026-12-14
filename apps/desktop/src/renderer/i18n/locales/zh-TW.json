@@ -4976,7 +4976,8 @@
     "loading": "正在載入 MCP…",
     "noFilteredAgentMcp": "沒有找到符合的 MCP 服務",
     "noVisibleAgentTargets": "目前沒有可分發的 AI 工具，請先在設定中啟用對應工具。",
-    "openAgentEntryDetails": "檢視 {{name}} 的 MCP 詳情"
+    "openAgentEntryDetails": "檢視 {{name}} 的 MCP 詳情",
+    "communitySharedSource": "社群使用者分享"
   },
   "plugin": {
     "marketplaceFilePlaceholder": "市集 JSON 檔案路徑（Claude：.claude-plugin/marketplace.json；預設：.agents/plugins/marketplace.json）",
@@ -5712,10 +5713,10 @@
   "communityShare": {
     "entryButton": "分享到社群商店",
     "entryShort": "分享到社群",
-    "modalTitle": "分享",
+    "modalTitle": "發佈到社群商店",
     "copyFailed": "複製失敗，請手動選取後複製。",
-    "publishSuccess": "分享連結已產生",
-    "publishFailed": "產生分享連結失敗，請稍後再試。",
+    "publishSuccess": "已發佈到社群商店",
+    "publishFailed": "發佈到社群商店失敗，請稍後重試。",
     "mcpRedactionsTitle": "已自動移除的敏感欄位",
     "previewTitle": "將上傳的脫敏內容預覽",
     "kind": {
@@ -5765,18 +5766,18 @@
       "license": "開源授權",
       "visibility": "可見方式",
       "publicTitle": "公開到社群商店",
-      "publicDesc": "公開後，大家可在社群商店搜尋並匯入。",
+      "publicDesc": "預設公開發佈至 PromptHub 社群商店，所有人皆可瀏覽並一鍵收藏或安裝，同時附帶可複製的分享短鏈。",
       "unlistedTitle": "僅憑連結存取",
       "unlistedDesc": "不會出現在商店列表，僅有連結的人可檢視與匯入。",
-      "disclaimer": "隨時可更新內容或停止分享",
-      "publishAction": "產生分享連結",
+      "disclaimer": "發佈後隨時可更新版本或從商店下架（停止分享）",
+      "publishAction": "發佈到社群商店",
       "descriptionPlaceholder": "簡單說明它的用途",
       "authorPlaceholder": "留空則以匿名分享",
       "advancedAndPreview": "進階選項 / 檢視將送出的內容"
     },
     "managed": {
-      "localChangedHint": "本機內容已變更，分享連結目前仍是 v{{version}}。",
-      "updateVersion": "更新分享",
+      "localChangedHint": "本機內容已修改，社群商店中仍是 v{{version}}。",
+      "updateVersion": "更新到社群商店",
       "updateSuccess": "已更新到 v{{version}}",
       "updateFailed": "更新已分享版本失敗，請稍後再試。",
       "webLinkLabel": "網頁分享短鏈",
@@ -5785,11 +5786,11 @@
       "deepLinkHint": "傳給同樣使用 PromptHub 的朋友，點擊可直接喚起預覽並匯入。",
       "copyLink": "複製連結",
       "inspectPreview": "檢視將送出的內容",
-      "unpublish": "停止分享",
-      "unpublishConfirmTitle": "確定要停止分享嗎？",
-      "unpublishConfirmMessage": "停止後，分享連結會立即失效，本機內容不受影響。",
-      "unpublishConfirmAction": "停止分享",
-      "unpublishSuccess": "已停止分享並從社群下架",
+      "unpublish": "從商店下架",
+      "unpublishConfirmTitle": "確定從社群商店下架嗎？",
+      "unpublishConfirmMessage": "下架後將立即從社群商店移除且分享短鏈失效，本機副本不受影響。",
+      "unpublishConfirmAction": "確認下架",
+      "unpublishSuccess": "已從社群商店下架並停止分享",
       "unpublishFailed": "停止分享失敗，請稍後再試。"
     },
     "wizard": {
@@ -5854,9 +5855,12 @@
       "ruleTargetAutoNew": "自動建立獨立規則檔案（推薦，不覆蓋現有規則）",
       "ruleTargetHint": "預設建立獨立規則檔案，也可以指定寫入本機某個規則目標。",
       "ruleTargetSaveNewHint": "另存為新副本會預設建立不衝突的新規則檔案，絕不覆蓋既有規則。",
-      "ruleTargetExists": "已有內容"
+      "ruleTargetExists": "已有內容",
+      "loadFailed": "載入社群 MCP 詳情失敗，請稍後重試。",
+      "missingMcpRequired": "請先填寫所有必填的本機環境變數或請求標頭後再安裝。",
+      "importFailed": "安裝社群 MCP 服務失敗，請稍後重試。"
     },
-    "publishSuccessCopied": "分享連結已產生並複製到剪貼簿",
+    "publishSuccessCopied": "已發佈到社群商店，分享短鏈已複製到剪貼簿。",
     "offline": {
       "unconfiguredNotice": "目前尚未連線至社群分享服務，可直接複製脫敏內容或匯出分享檔案給朋友。",
       "unavailableNotice": "暫時無法連線至社群分享服務，可以先複製脫敏內容或匯出分享檔案。",
@@ -5865,7 +5869,19 @@
       "exportFile": "匯出分享檔案",
       "exportedFile": "已匯出 {{fileName}}",
       "exportFailed": "匯出分享檔案失敗，請重試。",
-      "retryOnline": "重試產生連結"
+      "retryOnline": "重試發佈"
+    },
+    "engagement": {
+      "like": "按讚",
+      "likeFailed": "更新按讚失敗，請稍後重試。",
+      "usesCount": "{{count}} 次使用",
+      "report": "檢舉",
+      "reported": "已檢舉",
+      "reportReasonPlaceholder": "請填寫檢舉原因（如垃圾內容、惡意指令、疑似金鑰外洩）",
+      "reportDetailsPlaceholder": "補充說明（選填）",
+      "submitReport": "提交檢舉",
+      "reportSubmitted": "已提交檢舉，感謝你協助維護社群安全。",
+      "reportFailed": "提交檢舉失敗，請稍後重試。"
     }
   },
   "crossDeviceMigration": {

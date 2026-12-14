@@ -5,11 +5,15 @@ import type {
   CommunityPackageShareKind,
   CommunityShareKind,
   CommunityShareLicense,
+  CommunityShareSort,
   CommunityShareVisibility,
   ImportCommunityShareMode,
   ImportCommunityShareRequest,
+  LikeCommunityShareRequest,
+  ListCommunitySharesRequest,
   PrepareCommunityShareRequest,
   PublishCommunityShareRequest,
+  ReportCommunityShareRequest,
   UpdateCommunityShareRequest,
 } from "@prompthub/shared/types";
 import {
@@ -26,6 +30,9 @@ import {
 
 const VALID_VISIBILITIES = new Set<string>(["public", "unlisted"]);
 const VALID_IMPORT_MODES = new Set<string>(["create", "update", "save-as-new"]);
+const VALID_SORTS = new Set<string>(["top", "hot", "liked", "new"]);
+const MAX_REPORT_REASON_LENGTH = 200;
+const MAX_REPORT_DETAILS_LENGTH = 1000;
 
 /**
  * 断言入参为非空字符串。
@@ -333,6 +340,130 @@ function parseImportRequest(raw: unknown): ImportCommunityShareRequest {
 }
 
 /**
+ * 校验 `listCommunityShares` 入参。
+ *
+ * @param raw - 原始 IPC 入参
+ * @returns 强类型 `ListCommunitySharesRequest`
+ * @throws {Error} 当 `kind`、排序、页码或分页大小非法时抛出错误
+ */
+function parseListRemoteRequest(raw: unknown): ListCommunitySharesRequest {
+  const input = assertRecordObject(raw, "listCommunityShares request");
+  if (!isCommunityShareKind(input.kind)) {
+    throw new Error(`Invalid community share kind: ${String(input.kind)}`);
+  }
+  const request: ListCommunitySharesRequest = {
+    kind: input.kind,
+  };
+  if (input.sort !== undefined) {
+    if (typeof input.sort !== "string" || !VALID_SORTS.has(input.sort)) {
+      throw new Error(`Invalid community share sort: ${String(input.sort)}`);
+    }
+    request.sort = input.sort as CommunityShareSort;
+  }
+  if (input.query !== undefined) {
+    if (typeof input.query !== "string") {
+      throw new Error("query must be a string");
+    }
+    request.query = input.query;
+  }
+  if (input.page !== undefined) {
+    if (
+      typeof input.page !== "number" ||
+      !Number.isInteger(input.page) ||
+      input.page < 1
+    ) {
+      throw new Error("page must be a positive integer");
+    }
+    request.page = input.page;
+  }
+  if (input.pageSize !== undefined) {
+    if (
+      typeof input.pageSize !== "number" ||
+      !Number.isInteger(input.pageSize) ||
+      input.pageSize < 1 ||
+      input.pageSize > 50
+    ) {
+      throw new Error("pageSize must be an integer between 1 and 50");
+    }
+    request.pageSize = input.pageSize;
+  }
+  return request;
+}
+
+/**
+ * 校验 `likeShare` 入参。
+ *
+ * @param raw - 原始 IPC 入参
+ * @returns 强类型 `LikeCommunityShareRequest`
+ * @throws {Error} 当 `kind`、`shareId` 或 `unlike` 非法时抛出错误
+ */
+function parseLikeRequest(raw: unknown): LikeCommunityShareRequest {
+  const input = assertRecordObject(raw, "likeShare request");
+  if (!isCommunityShareKind(input.kind)) {
+    throw new Error(`Invalid community share kind: ${String(input.kind)}`);
+  }
+  const shareId = assertNonEmptyString(input.shareId, "shareId");
+  if (!isValidCommunityShareId(shareId)) {
+    throw new Error(`Invalid shareId: ${shareId}`);
+  }
+  const request: LikeCommunityShareRequest = {
+    kind: input.kind,
+    shareId,
+  };
+  if (input.unlike !== undefined) {
+    if (typeof input.unlike !== "boolean") {
+      throw new Error("unlike must be a boolean");
+    }
+    request.unlike = input.unlike;
+  }
+  return request;
+}
+
+/**
+ * 校验 `reportShare` 入参。
+ *
+ * @param raw - 原始 IPC 入参
+ * @returns 强类型 `ReportCommunityShareRequest`
+ * @throws {Error} 当 `kind`、`shareId`、`reason` 或 `details` 非法时抛出错误
+ */
+function parseReportRequest(raw: unknown): ReportCommunityShareRequest {
+  const input = assertRecordObject(raw, "reportShare request");
+  if (!isCommunityShareKind(input.kind)) {
+    throw new Error(`Invalid community share kind: ${String(input.kind)}`);
+  }
+  const shareId = assertNonEmptyString(input.shareId, "shareId");
+  if (!isValidCommunityShareId(shareId)) {
+    throw new Error(`Invalid shareId: ${shareId}`);
+  }
+  const reason = assertNonEmptyString(input.reason, "reason");
+  if (reason.length > MAX_REPORT_REASON_LENGTH) {
+    throw new Error(
+      `reason must be at most ${MAX_REPORT_REASON_LENGTH} characters`,
+    );
+  }
+  const request: ReportCommunityShareRequest = {
+    kind: input.kind,
+    shareId,
+    reason,
+  };
+  if (input.details !== undefined) {
+    if (typeof input.details !== "string") {
+      throw new Error("details must be a string");
+    }
+    const trimmedDetails = input.details.trim();
+    if (trimmedDetails.length > MAX_REPORT_DETAILS_LENGTH) {
+      throw new Error(
+        `details must be at most ${MAX_REPORT_DETAILS_LENGTH} characters`,
+      );
+    }
+    if (trimmedDetails.length > 0) {
+      request.details = trimmedDetails;
+    }
+  }
+  return request;
+}
+
+/**
  * 注册社区分享双轨全部 9 个主进程 IPC 处理器。
  *
  * @param promptDB - Prompt 数据库实例
@@ -420,6 +551,27 @@ export function registerCommunityShareIPC(
     IPC_CHANNELS.COMMUNITY_SHARE_IMPORT,
     async (_event, rawRequest: unknown) => {
       return service.importShare(parseImportRequest(rawRequest));
+    },
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.COMMUNITY_SHARE_LIST_REMOTE,
+    async (_event, rawRequest: unknown) => {
+      return service.listCommunityShares(parseListRemoteRequest(rawRequest));
+    },
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.COMMUNITY_SHARE_LIKE,
+    async (_event, rawRequest: unknown) => {
+      return service.likeShare(parseLikeRequest(rawRequest));
+    },
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.COMMUNITY_SHARE_REPORT,
+    async (_event, rawRequest: unknown) => {
+      return service.reportShare(parseReportRequest(rawRequest));
     },
   );
 }

@@ -41,6 +41,7 @@ import {
   loadMcpRemoteStore,
   type McpRemoteStoreResult,
 } from "../services/mcp-remote-store";
+import { loadCommunityMcpMarketPage } from "../services/mcp-community-store";
 import {
   addCustomStoreSource as addCustomStoreSourceToList,
   removeCustomStoreSource as removeCustomStoreSourceFromList,
@@ -801,20 +802,69 @@ export const useMcpStore = create<McpState>()(
         const source = state.marketSources.find(
           (item) => item.id === selectedSourceId,
         );
-        if (
-          !source ||
-          typeof window.api.mcp.fetchRemoteContent !== "function"
-        ) {
-          return;
-        }
-        if (source.id === MCP_OFFICIAL_MARKET_SOURCE_ID) {
-          set({ loadingMarketSourceId: null, marketError: null });
+        if (!source) {
           return;
         }
 
         const query = state.marketSearchQuery.trim();
         const entryKey = getMarketEntryKey(source.id, query);
         const existing = state.remoteMarketEntries[entryKey];
+
+        if (source.id === MCP_OFFICIAL_MARKET_SOURCE_ID) {
+          if (!force && existing?.loadedAt) {
+            return;
+          }
+          set((current) => ({
+            loadingMarketSourceId: source.id,
+            marketError: null,
+            remoteMarketEntries: {
+              ...current.remoteMarketEntries,
+              [entryKey]: {
+                ...(current.remoteMarketEntries[entryKey] ?? {
+                  sourceId: source.id,
+                  templates: [],
+                }),
+                loading: true,
+                error: null,
+                query,
+              },
+            },
+          }));
+          const result = await loadCommunityMcpMarketPage({
+            query,
+            page: 1,
+          });
+          const latest = get();
+          if (
+            latest.selectedMarketSourceId !== source.id ||
+            latest.marketSearchQuery.trim() !== query
+          ) {
+            return;
+          }
+          set((current) => ({
+            loadingMarketSourceId: null,
+            marketError: null,
+            remoteMarketEntries: {
+              ...current.remoteMarketEntries,
+              [entryKey]: {
+                templates: result.templates,
+                nextCursor: result.nextCursor,
+                totalCount: result.totalCount,
+                totalCountIsLowerBound: result.totalCountIsLowerBound,
+                query: result.query,
+                sourceId: source.id,
+                error: null,
+                loadedAt: Date.now(),
+                loading: false,
+              },
+            },
+          }));
+          return;
+        }
+
+        if (typeof window.api.mcp.fetchRemoteContent !== "function") {
+          return;
+        }
         if (!force && existing?.loadedAt && existing.templates.length > 0) {
           return;
         }
@@ -890,13 +940,7 @@ export const useMcpStore = create<McpState>()(
         const source = state.marketSources.find(
           (item) => item.id === selectedSourceId,
         );
-        if (
-          !source ||
-          typeof window.api.mcp.fetchRemoteContent !== "function"
-        ) {
-          return;
-        }
-        if (source.id === MCP_OFFICIAL_MARKET_SOURCE_ID) {
+        if (!source) {
           return;
         }
 
@@ -910,6 +954,59 @@ export const useMcpStore = create<McpState>()(
           state.loadingMarketSourceId === source.id ||
           state.loadingMoreMarketSourceId === source.id
         ) {
+          return;
+        }
+
+        if (source.id === MCP_OFFICIAL_MARKET_SOURCE_ID) {
+          const nextPage = Number.parseInt(cursor, 10);
+          if (!Number.isFinite(nextPage) || nextPage < 2) {
+            return;
+          }
+          set({ loadingMoreMarketSourceId: source.id, marketError: null });
+          try {
+            const result = await loadCommunityMcpMarketPage({
+              query,
+              page: nextPage,
+            });
+            const latest = get();
+            if (
+              latest.selectedMarketSourceId !== source.id ||
+              latest.marketSearchQuery.trim() !== query
+            ) {
+              return;
+            }
+            set((current) => {
+              const currentEntry =
+                current.remoteMarketEntries[entryKey] ?? existing;
+              const nextTemplates = dedupeMcpMarketTemplates([
+                ...(currentEntry?.templates ?? []),
+                ...result.templates,
+              ]);
+              return {
+                remoteMarketEntries: {
+                  ...current.remoteMarketEntries,
+                  [entryKey]: {
+                    ...(currentEntry ?? { sourceId: source.id, templates: [] }),
+                    templates: nextTemplates,
+                    nextCursor: result.nextCursor,
+                    totalCount: result.totalCount,
+                    totalCountIsLowerBound: false,
+                    query,
+                    sourceId: source.id,
+                    error: null,
+                    loadedAt: Date.now(),
+                    loading: false,
+                  },
+                },
+              };
+            });
+          } finally {
+            set({ loadingMoreMarketSourceId: null });
+          }
+          return;
+        }
+
+        if (typeof window.api.mcp.fetchRemoteContent !== "function") {
           return;
         }
 

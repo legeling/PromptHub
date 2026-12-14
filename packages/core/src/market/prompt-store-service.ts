@@ -31,7 +31,6 @@ import {
   assertValidMarketSlug,
   assertValidSha256Hex,
   buildPromptStoreSourceRef,
-  parsePromptStoreSourceRef,
   scanPromptStoreEntrySafety,
 } from "@prompthub/shared/utils/market-security";
 
@@ -52,6 +51,16 @@ import {
   downloadVerifiedAsset,
   type MarketFetchFn,
 } from "./market-fetcher";
+import {
+  extractCommunityPromptShareId,
+  fetchCommunityPromptDetail,
+  fetchCommunityPromptSummaries,
+  matchesPromptSummarySearch,
+  reportCommunityPromptUseBestEffort,
+  resolveInstalledPromptStoreId,
+  resolvePromptMediaCandidateUrls,
+  resolvePromptMediaExtension,
+} from "./prompt-store-community";
 import {
   buildBuiltInPromptStoreIndex,
   toPromptStoreSummary,
@@ -93,6 +102,7 @@ export interface PromptStoreServiceOptions {
   builtInAggregateIndex?: MarketAggregateIndexDocument;
   defaultEdgeBaseUrl?: string;
   defaultStaticDistRawBaseUrl?: string;
+  resolveCommunityDeviceHash?: () => string;
 }
 
 /** Prompt Store 与四合一市场共享核心服务接口。 */
@@ -277,41 +287,6 @@ function mergeSafetyWarnings(
 }
 
 /**
- * 判断某条目是否命中搜索关键词（不区分大小写，覆盖中英标题、简介、标签与推荐模型）。
- *
- * @param entry - 商店 Prompt 详情条目
- * @param normalizedQuery - 已小写并去首尾空格的查询词
- * @returns 是否匹配
- */
-function matchesSearchQuery(
-  entry: PromptStoreEntryDetail,
-  normalizedQuery: string,
-): boolean {
-  if (normalizedQuery.length === 0) {
-    return true;
-  }
-
-  const haystacks = [
-    entry.id,
-    entry.title.zh,
-    entry.title.en,
-    entry.description.zh,
-    entry.description.en,
-    entry.author.name,
-    ...entry.tags,
-    ...entry.recommendedModels,
-  ];
-
-  for (const field of haystacks) {
-    if (field.toLowerCase().includes(normalizedQuery)) {
-      return true;
-    }
-  }
-
-  return false;
-}
-
-/**
  * 判断四合一聚合条目是否命中搜索词。
  *
  * @param item - 聚合索引条目
@@ -436,52 +411,6 @@ function decodeVerifiedDataImage(
 
   assertSha256Match(buffer, expectedSha256, label);
   return buffer;
-}
-
-/**
- * 从媒体相对路径提取安全文件扩展名（小写，如 `.png` / `.mp4`）。
- *
- * @param relativePath - 已通过安全校验的相对路径
- * @param fallbackExt - 兜底扩展名
- * @returns 合法扩展名
- */
-function resolveSafeExtension(
-  relativePath: string,
-  fallbackExt: string,
-): string {
-  const safePath = assertSafeRelativeMediaPath(relativePath);
-  const ext = path.extname(safePath).toLowerCase();
-  if (ext.length === 0) {
-    return fallbackExt;
-  }
-  return ext;
-}
-
-/**
- * 将相对媒体路径拼接到一组基础 URL 上，返回候选下载 URL 列表。
- *
- * @param relativePath - 已校验的相对媒体路径
- * @param baseUrls - 候选基础 URL（已去尾部斜杠）
- * @returns 安全 HTTP(S) URL 数组
- */
-function buildCandidateMediaUrls(
-  relativePath: string,
-  baseUrls: string[],
-): string[] {
-  const safeRelative = assertSafeRelativeMediaPath(relativePath);
-  const urls: string[] = [];
-  const seen = new Set<string>();
-
-  for (const base of baseUrls) {
-    const normalizedBase = base.replace(/\/+$/, "");
-    const candidate = assertSafeMarketUrl(`${normalizedBase}/${safeRelative}`);
-    if (!seen.has(candidate)) {
-      seen.add(candidate);
-      urls.push(candidate);
-    }
-  }
-
-  return urls;
 }
 
 /**
@@ -947,8 +876,8 @@ export function createPromptStoreService(
   const findInstalledPromptMeta = (storeId: string): PromptSummary | null => {
     const metas = options.promptDb.getAllMeta();
     for (const meta of metas) {
-      const parsed = parsePromptStoreSourceRef(meta.source);
-      if (parsed !== null && parsed.id === storeId) {
+      const resolvedId = resolveInstalledPromptStoreId(meta.source);
+      if (resolvedId !== null && resolvedId === storeId) {
         return meta;
       }
     }
@@ -960,9 +889,9 @@ export function createPromptStoreService(
     const metas = options.promptDb.getAllMeta();
 
     for (const meta of metas) {
-      const parsed = parsePromptStoreSourceRef(meta.source);
-      if (parsed !== null) {
-        ids.add(parsed.id);
+      const resolvedId = resolveInstalledPromptStoreId(meta.source);
+      if (resolvedId !== null) {
+        ids.add(resolvedId);
       }
     }
 
@@ -972,8 +901,22 @@ export function createPromptStoreService(
   const list = async (
     query: PromptStoreListQuery = {},
   ): Promise<PromptStoreListResponse> => {
-    const loaded = await loadPromptCatalog(query.forceRefresh === true);
     const prefs = getPreferences();
+    let communityPromise: Promise<{
+      items: PromptStoreListResponse["items"];
+      failed: boolean;
+    }> = Promise.resolve({ items: [], failed: false });
+    if (query.trust !== "curated") {
+      communityPromise = fetchCommunityPromptSummaries({
+        edgeBaseUrl: prefs.edgeBaseUrl,
+        fetchFn: options.fetchFn,
+      });
+    }
+
+    const [loaded, communityResult] = await Promise.all([
+      loadPromptCatalog(query.forceRefresh === true),
+      communityPromise,
+    ]);
 
     let popularityCounts: Record<string, number> = {};
     if (prefs.edgeBaseUrl !== undefined) {
@@ -992,24 +935,53 @@ export function createPromptStoreService(
       }
     }
 
-    const tagSet = new Set<string>();
-    for (const entry of loaded.data.items) {
-      for (const tag of entry.tags) {
-        tagSet.add(tag);
-      }
-    }
-
     const preferMirrorMedia =
       loaded.status.mirrorUsed || prefs.mirrorMode === "mirror";
     const primaryMediaBaseUrl = resolveMediaBaseUrls(
       prefs,
       preferMirrorMedia,
     )[0];
+
+    const allSummaries = [];
+    const seenIds = new Set<string>();
+    const tagSet = new Set<string>();
+
+    for (const entry of loaded.data.items) {
+      for (const tag of entry.tags) {
+        tagSet.add(tag);
+      }
+      const rawCoverCandidate =
+        entry.media.coverDataUri ?? entry.coverUrl ?? entry.media.cover;
+      const resolvedCoverUrl = resolveSafeMediaPreviewUrl(
+        rawCoverCandidate,
+        primaryMediaBaseUrl,
+        true,
+      );
+      const summary = toPromptStoreSummary(
+        entry,
+        popularityCounts[entry.id],
+        resolvedCoverUrl,
+      );
+      seenIds.add(summary.id);
+      allSummaries.push(summary);
+    }
+
+    for (const communityItem of communityResult.items) {
+      if (seenIds.has(communityItem.id)) {
+        continue;
+      }
+      seenIds.add(communityItem.id);
+      for (const tag of communityItem.tags) {
+        tagSet.add(tag);
+      }
+      allSummaries.push(communityItem);
+    }
+
     const normalizedQuery = (query.query ?? "").trim().toLowerCase();
     const normalizedTag = (query.tag ?? "").trim().toLowerCase();
     const summaries = [];
 
-    for (const entry of loaded.data.items) {
+    for (const entry of allSummaries) {
       if (
         query.promptType !== undefined &&
         query.promptType !== "all" &&
@@ -1035,20 +1007,11 @@ export function createPromptStoreService(
         }
       }
 
-      if (!matchesSearchQuery(entry, normalizedQuery)) {
+      if (!matchesPromptSummarySearch(entry, normalizedQuery)) {
         continue;
       }
 
-      const rawCoverCandidate =
-        entry.media.coverDataUri ?? entry.coverUrl ?? entry.media.cover;
-      const resolvedCoverUrl = resolveSafeMediaPreviewUrl(
-        rawCoverCandidate,
-        primaryMediaBaseUrl,
-        true,
-      );
-      summaries.push(
-        toPromptStoreSummary(entry, popularityCounts[entry.id], resolvedCoverUrl),
-      );
+      summaries.push(entry);
     }
 
     return {
@@ -1064,6 +1027,23 @@ export function createPromptStoreService(
   const findRawEntryWithSafety = async (
     safeId: string,
   ): Promise<{ entry: PromptStoreEntryDetail; mirrorUsed: boolean } | null> => {
+    const communityShareId = extractCommunityPromptShareId(safeId);
+    if (communityShareId !== null) {
+      const prefs = getPreferences();
+      const communityDetail = await fetchCommunityPromptDetail({
+        edgeBaseUrl: prefs.edgeBaseUrl,
+        shareId: communityShareId,
+        fetchFn: options.fetchFn,
+      });
+      if (communityDetail === null) {
+        return null;
+      }
+      return {
+        entry: communityDetail,
+        mirrorUsed: false,
+      };
+    }
+
     const loaded = await loadPromptCatalog(false);
     const found = loaded.data.items.find((entry) => entry.id === safeId);
 
@@ -1164,7 +1144,7 @@ export function createPromptStoreService(
       throw new Error(`Missing media source path for ${params.label}`);
     }
 
-    const candidates = buildCandidateMediaUrls(
+    const candidates = resolvePromptMediaCandidateUrls(
       params.relativePath,
       resolveMediaBaseUrls(params.prefs),
     );
@@ -1251,7 +1231,7 @@ export function createPromptStoreService(
           prefs,
         });
 
-        const coverExt = resolveSafeExtension(detail.media.cover, ".png");
+        const coverExt = resolvePromptMediaExtension(detail.media.cover, ".png");
         const coverFileName = `store-${detail.id}-cover${coverExt}`;
         stagedFiles.push(
           stageVerifiedMediaTempFile(imagesDir, coverFileName, coverBytes),
@@ -1273,7 +1253,7 @@ export function createPromptStoreService(
             label: `${detail.id}:example-${slotNumber}`,
             prefs,
           });
-          const ext = resolveSafeExtension(example.path, ".png");
+          const ext = resolvePromptMediaExtension(example.path, ".png");
           const fileName = `store-${detail.id}-example-${slotNumber}${ext}`;
           stagedFiles.push(
             stageVerifiedMediaTempFile(imagesDir, fileName, exampleBytes),
@@ -1288,7 +1268,7 @@ export function createPromptStoreService(
             label: `${detail.id}:video-${slotNumber}`,
             prefs,
           });
-          const ext = resolveSafeExtension(example.path, ".mp4");
+          const ext = resolvePromptMediaExtension(example.path, ".mp4");
           const fileName = `store-${detail.id}-video-${slotNumber}${ext}`;
           stagedFiles.push(
             stageVerifiedMediaTempFile(videosDir, fileName, videoBytes),
@@ -1334,12 +1314,30 @@ export function createPromptStoreService(
       const createdPrompt = options.promptDb.create(createDto);
 
       if (prefs.edgeBaseUrl !== undefined) {
-        void reportMarketInstallEvent({
-          edgeBaseUrl: prefs.edgeBaseUrl,
-          domain: "prompt",
-          marketId: detail.id,
-          fetchFn: options.fetchFn,
-        });
+        if (detail.communityShareId !== undefined) {
+          let deviceHash = "";
+          if (options.resolveCommunityDeviceHash !== undefined) {
+            deviceHash = options.resolveCommunityDeviceHash();
+          } else {
+            deviceHash = crypto
+              .createHash("sha256")
+              .update(crypto.randomUUID())
+              .digest("hex");
+          }
+          void reportCommunityPromptUseBestEffort({
+            edgeBaseUrl: prefs.edgeBaseUrl,
+            shareId: detail.communityShareId,
+            deviceHash,
+            fetchFn: options.fetchFn,
+          });
+        } else {
+          void reportMarketInstallEvent({
+            edgeBaseUrl: prefs.edgeBaseUrl,
+            domain: "prompt",
+            marketId: detail.id,
+            fetchFn: options.fetchFn,
+          });
+        }
       }
 
       return {

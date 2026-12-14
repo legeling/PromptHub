@@ -23,7 +23,10 @@ import {
   saveRememberedShareAuthor,
   type ShareFormFields,
 } from "./community-share-utils";
-import { useCommunityShareStore } from "./useCommunityShareState";
+import {
+  notifyCommunityCatalogChanged,
+  useCommunityShareStore,
+} from "./useCommunityShareState";
 
 interface RunPrepareOptions {
   explicitSession?: number;
@@ -255,6 +258,7 @@ export function useCommunityShareModalController({
         hasPendingChanges: false,
       };
       upsertRecord(syncedRecord);
+      notifyCommunityCatalogChanged(kind);
       saveRememberedShareAuthor(trimmedAuthor);
       if (sessionRef.current !== currentSession) {
         return;
@@ -286,7 +290,8 @@ export function useCommunityShareModalController({
         setAutoCopiedShareId(result.record.shareId);
         showToast(
           t("communityShare.publishSuccessCopied", {
-            defaultValue: "Share link created and copied to clipboard.",
+            defaultValue:
+              "Published to Community Store and share link copied to clipboard.",
           }),
           "success",
         );
@@ -294,7 +299,7 @@ export function useCommunityShareModalController({
         setAutoCopiedShareId(null);
         showToast(
           t("communityShare.publishSuccess", {
-            defaultValue: "Share link created.",
+            defaultValue: "Published to Community Store.",
           }),
           "success",
         );
@@ -312,7 +317,8 @@ export function useCommunityShareModalController({
         getShareErrorMessage(
           error,
           t("communityShare.publishFailed", {
-            defaultValue: "Could not create a share link. Please try again.",
+            defaultValue:
+              "Could not publish to Community Store. Please try again.",
           }),
         ),
       );
@@ -407,6 +413,7 @@ export function useCommunityShareModalController({
         hasPendingChanges: false,
       };
       upsertRecord(syncedRecord);
+      notifyCommunityCatalogChanged(kind);
       if (sessionRef.current !== currentSession) {
         return;
       }
@@ -466,13 +473,14 @@ export function useCommunityShareModalController({
     try {
       await window.api.communityShare.unpublishShare(shareId);
       removeRecordByShareId(shareId);
+      notifyCommunityCatalogChanged(kind);
       if (sessionRef.current !== currentSession) {
         return;
       }
       setManagedRecord(null);
       showToast(
         t("communityShare.managed.unpublishSuccess", {
-          defaultValue: "Stopped sharing and removed the link.",
+          defaultValue: "Removed from Community Store and stopped sharing.",
         }),
         "success",
       );

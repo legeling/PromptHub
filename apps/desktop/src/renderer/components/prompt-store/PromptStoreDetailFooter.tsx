@@ -9,6 +9,7 @@ import {
 import { useTranslation } from "react-i18next";
 
 import { Button } from "../ui/Button";
+import { CommunityShareEngagementBar } from "../community-share/CommunityShareEngagementBar";
 import type { PromptStoreCollectStatus } from "./prompt-store-utils";
 import styles from "./PromptStoreDetailModal.module.css";
 
@@ -21,6 +22,9 @@ export interface PromptStoreDetailFooterProps {
   collectErrorAsset: string | null;
   collectErrorMessage: string | null;
   canOpenInLibrary: boolean;
+  communityShareId?: string;
+  likeCount?: number;
+  useCount?: number;
   onTryCopy: () => void;
   onCollect: () => void;
   onOpenInLibrary: () => void;
@@ -42,6 +46,9 @@ export function PromptStoreDetailFooter({
   collectErrorAsset,
   collectErrorMessage,
   canOpenInLibrary,
+  communityShareId,
+  likeCount,
+  useCount,
   onTryCopy,
   onCollect,
   onOpenInLibrary,
@@ -177,6 +184,16 @@ export function PromptStoreDetailFooter({
   return (
     <footer className={styles.footer}>
       {alertContent}
+      {communityShareId && (
+        <div className="mb-2">
+          <CommunityShareEngagementBar
+            kind="prompt"
+            shareId={communityShareId}
+            initialLikes={likeCount}
+            uses={useCount}
+          />
+        </div>
+      )}
       <div className={styles.footerActions}>
         <Button
           variant="secondary"

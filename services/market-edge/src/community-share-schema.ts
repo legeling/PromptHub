@@ -39,6 +39,17 @@ const SCHEMA_STATEMENTS: readonly string[] = [
     created_at INTEGER NOT NULL,
     PRIMARY KEY (kind, share_id, user_hash)
   )`,
+  `CREATE TABLE IF NOT EXISTS community_share_reports (
+    kind TEXT NOT NULL,
+    share_id TEXT NOT NULL,
+    user_hash TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    details TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (kind, share_id, user_hash)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_community_share_reports_share
+    ON community_share_reports (kind, share_id, created_at DESC)`,
   `CREATE TABLE IF NOT EXISTS community_rate_limits (
     scope TEXT NOT NULL,
     who_hash TEXT NOT NULL,

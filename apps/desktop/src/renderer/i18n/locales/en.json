@@ -4978,7 +4978,8 @@
     "loading": "Loading MCP...",
     "noFilteredAgentMcp": "No matching MCP servers",
     "noVisibleAgentTargets": "No enabled MCP targets are available. Enable the assistant in Settings first.",
-    "openAgentEntryDetails": "Open MCP details for {{name}}"
+    "openAgentEntryDetails": "Open MCP details for {{name}}",
+    "communitySharedSource": "Community shared"
   },
   "plugin": {
     "marketplaceFilePlaceholder": "Marketplace JSON file (Claude: .claude-plugin/marketplace.json; default: .agents/plugins/marketplace.json)",
@@ -5714,10 +5715,10 @@
   "communityShare": {
     "entryButton": "Share to Community Store",
     "entryShort": "Share",
-    "modalTitle": "Share",
+    "modalTitle": "Publish to Community Store",
     "copyFailed": "Could not copy to clipboard.",
-    "publishSuccess": "Share link created.",
-    "publishFailed": "Could not create a share link. Please try again.",
+    "publishSuccess": "Published to Community Store.",
+    "publishFailed": "Could not publish to Community Store. Please try again.",
     "mcpRedactionsTitle": "Automatically sanitized fields",
     "previewTitle": "Exact content to upload",
     "kind": {
@@ -5767,18 +5768,18 @@
       "license": "License",
       "visibility": "Who can access",
       "publicTitle": "Public in store",
-      "publicDesc": "Anyone can find and import this in the community store.",
+      "publicDesc": "Published publicly to PromptHub Community Store so anyone can browse and save or install with one click, with a shareable link included.",
       "unlistedTitle": "Link only",
       "unlistedDesc": "Hidden from the store. Only people with the link can open it.",
-      "disclaimer": "Update or stop sharing anytime.",
-      "publishAction": "Create share link",
+      "disclaimer": "Update or remove from store anytime.",
+      "publishAction": "Publish to Community Store",
       "descriptionPlaceholder": "Briefly describe what this does",
       "authorPlaceholder": "Anonymous if left blank",
       "advancedAndPreview": "Advanced options & content to send"
     },
     "managed": {
-      "localChangedHint": "Local copy changed. Shared link still shows v{{version}}.",
-      "updateVersion": "Update link",
+      "localChangedHint": "Local copy changed. Community Store still shows v{{version}}.",
+      "updateVersion": "Update store listing",
       "updateSuccess": "Updated shared version to v{{version}}.",
       "updateFailed": "Could not update shared version.",
       "webLinkLabel": "Share link",
@@ -5787,11 +5788,11 @@
       "deepLinkHint": "Opens directly in PromptHub for preview and one-click import.",
       "copyLink": "Copy link",
       "inspectPreview": "View content to send",
-      "unpublish": "Stop sharing",
-      "unpublishConfirmTitle": "Stop sharing this item?",
-      "unpublishConfirmMessage": "The share link will stop working right away. Your local copy stays untouched.",
-      "unpublishConfirmAction": "Stop sharing",
-      "unpublishSuccess": "Stopped sharing and removed the listing.",
+      "unpublish": "Remove from store",
+      "unpublishConfirmTitle": "Remove this item from Community Store?",
+      "unpublishConfirmMessage": "It will be removed from the Community Store and its share link will stop working right away. Your local copy stays untouched.",
+      "unpublishConfirmAction": "Remove from store",
+      "unpublishSuccess": "Removed from Community Store and stopped sharing.",
       "unpublishFailed": "Could not stop sharing. Please try again."
     },
     "wizard": {
@@ -5856,9 +5857,12 @@
       "ruleTargetAutoNew": "Create new rule file (recommended, no overwrite)",
       "ruleTargetHint": "Create a standalone rule file by default, or pick a specific rule target to write into.",
       "ruleTargetSaveNewHint": "Save as new copy defaults to a new rule file and will never overwrite your existing rule.",
-      "ruleTargetExists": "existing"
+      "ruleTargetExists": "existing",
+      "loadFailed": "Could not load community MCP details. Please try again.",
+      "missingMcpRequired": "Please fill in all required local environment variables or headers before installing.",
+      "importFailed": "Could not install community MCP server. Please try again."
     },
-    "publishSuccessCopied": "Share link created and copied to clipboard.",
+    "publishSuccessCopied": "Published to Community Store and share link copied to clipboard.",
     "offline": {
       "unconfiguredNotice": "Community share service isn't connected yet. Copy the sanitized Markdown or export a share file instead.",
       "unavailableNotice": "Can't reach the community share service right now. Copy the sanitized Markdown or export a share file instead.",
@@ -5867,7 +5871,19 @@
       "exportFile": "Export share file",
       "exportedFile": "Exported {{fileName}}.",
       "exportFailed": "Could not export share file.",
-      "retryOnline": "Try link again"
+      "retryOnline": "Retry publish"
+    },
+    "engagement": {
+      "like": "Like",
+      "likeFailed": "Could not update like right now. Please try again.",
+      "usesCount": "{{count}} uses",
+      "report": "Report",
+      "reported": "Reported",
+      "reportReasonPlaceholder": "Reason (e.g., spam, malicious command, leaked key)",
+      "reportDetailsPlaceholder": "Optional details...",
+      "submitReport": "Submit report",
+      "reportSubmitted": "Report submitted. Thank you for helping keep the store safe.",
+      "reportFailed": "Could not submit report right now. Please try again."
     }
   },
   "crossDeviceMigration": {

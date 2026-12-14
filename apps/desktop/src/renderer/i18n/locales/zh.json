@@ -4976,7 +4976,8 @@
     "loading": "正在加载 MCP…",
     "noFilteredAgentMcp": "没有找到匹配的 MCP 服务",
     "noVisibleAgentTargets": "暂无可分发的 AI 工具，请先在设置中启用对应工具。",
-    "openAgentEntryDetails": "查看 {{name}} 的 MCP 详情"
+    "openAgentEntryDetails": "查看 {{name}} 的 MCP 详情",
+    "communitySharedSource": "社区用户分享"
   },
   "plugin": {
     "marketplaceFilePlaceholder": "市场 JSON 文件路径（Claude：.claude-plugin/marketplace.json；默认：.agents/plugins/marketplace.json）",
@@ -5712,10 +5713,10 @@
   "communityShare": {
     "entryButton": "分享到社区商店",
     "entryShort": "分享到社区",
-    "modalTitle": "分享",
+    "modalTitle": "发布到社区商店",
     "copyFailed": "复制失败，请手动选中后复制。",
-    "publishSuccess": "分享链接已生成",
-    "publishFailed": "生成分享链接失败，请稍后重试。",
+    "publishSuccess": "已发布到社区商店",
+    "publishFailed": "发布到社区商店失败，请稍后重试。",
     "mcpRedactionsTitle": "已自动剥离的敏感字段",
     "previewTitle": "将上传的脱敏内容预览",
     "kind": {
@@ -5765,18 +5766,18 @@
       "license": "开源协议",
       "visibility": "可见方式",
       "publicTitle": "公开到社区商店",
-      "publicDesc": "公开后，大家能在社区商店搜到并导入。",
+      "publicDesc": "默认公开发布进 PromptHub 社区商店，所有人均可浏览并一键收藏或安装，同时附带可复制的分享短链。",
       "unlistedTitle": "仅凭链接访问",
       "unlistedDesc": "不上架商店列表，只有拿到链接的人能查看和导入。",
-      "disclaimer": "随时可更新内容或停止分享",
-      "publishAction": "生成分享链接",
+      "disclaimer": "发布后随时可更新版本或从商店下架（停止分享）",
+      "publishAction": "发布到社区商店",
       "descriptionPlaceholder": "简单说明它的用途",
       "authorPlaceholder": "留空则匿名分享",
       "advancedAndPreview": "高级选项 / 查看将要发送的内容"
     },
     "managed": {
-      "localChangedHint": "本地内容已修改，分享链接目前仍是 v{{version}}。",
-      "updateVersion": "更新分享",
+      "localChangedHint": "本地内容已修改，社区商店中仍是 v{{version}}。",
+      "updateVersion": "更新到社区商店",
       "updateSuccess": "已更新到 v{{version}}",
       "updateFailed": "更新已分享版本失败，请稍后重试。",
       "webLinkLabel": "网页分享短链",
@@ -5785,11 +5786,11 @@
       "deepLinkHint": "发给同样使用 PromptHub 的朋友，点击可直接唤起预览并导入。",
       "copyLink": "复制链接",
       "inspectPreview": "查看将要发送的内容",
-      "unpublish": "停止分享",
-      "unpublishConfirmTitle": "确定停止分享吗？",
-      "unpublishConfirmMessage": "停止后，分享链接会立即失效，本地内容不受影响。",
-      "unpublishConfirmAction": "停止分享",
-      "unpublishSuccess": "已停止分享并从社区下架",
+      "unpublish": "从商店下架",
+      "unpublishConfirmTitle": "确定从社区商店下架吗？",
+      "unpublishConfirmMessage": "下架后将立即从社区商店移除且分享短链失效，本地副本不受影响。",
+      "unpublishConfirmAction": "确认下架",
+      "unpublishSuccess": "已从社区商店下架并停止分享",
       "unpublishFailed": "停止分享失败，请稍后重试。"
     },
     "wizard": {
@@ -5854,9 +5855,12 @@
       "ruleTargetAutoNew": "自动新建独立规则文件（推荐，不覆盖现有规则）",
       "ruleTargetHint": "默认创建独立规则文件，也可以指定写入本地某条规则目标。",
       "ruleTargetSaveNewHint": "另存为新副本将默认创建不冲突的新规则文件，绝不覆盖已有规则。",
-      "ruleTargetExists": "已有内容"
+      "ruleTargetExists": "已有内容",
+      "loadFailed": "加载社区 MCP 详情失败，请稍后重试。",
+      "missingMcpRequired": "请先填写所有必填的本机环境变量或请求头后再安装。",
+      "importFailed": "安装社区 MCP 服务失败，请稍后重试。"
     },
-    "publishSuccessCopied": "分享链接已生成并复制到剪贴板",
+    "publishSuccessCopied": "已发布到社区商店，分享短链已复制到剪贴板。",
     "offline": {
       "unconfiguredNotice": "暂未连上社区分享服务，可以直接复制脱敏内容或导出分享文件发给朋友。",
       "unavailableNotice": "暂时连不上社区分享服务，可以先复制脱敏内容或导出分享文件。",
@@ -5865,7 +5869,19 @@
       "exportFile": "导出分享文件",
       "exportedFile": "已导出 {{fileName}}",
       "exportFailed": "导出分享文件失败，请重试。",
-      "retryOnline": "重试生成链接"
+      "retryOnline": "重试发布"
+    },
+    "engagement": {
+      "like": "点赞",
+      "likeFailed": "点赞更新失败，请稍后重试。",
+      "usesCount": "{{count}} 次使用",
+      "report": "举报",
+      "reported": "已举报",
+      "reportReasonPlaceholder": "请填写举报原因（如垃圾信息、恶意命令、疑似密钥泄露）",
+      "reportDetailsPlaceholder": "补充说明（选填）",
+      "submitReport": "提交举报",
+      "reportSubmitted": "举报已提交，感谢你帮助维护社区安全。",
+      "reportFailed": "提交举报失败，请稍后重试。"
     }
   },
   "crossDeviceMigration": {

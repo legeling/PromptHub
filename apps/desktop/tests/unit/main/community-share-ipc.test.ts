@@ -430,6 +430,7 @@ describe("communityShare 9-method IPC contract", () => {
       },
       likeShare: async () => ({ liked: true, likes: 1 }),
       reportShareUse: async () => ({ uses: 1 }),
+      reportShareAbuse: async () => ({ reported: true, reports: 1 }),
       fetchSharePreview: async () => ({
         shareId: "ab23cd45ef67",
         kind: "rule" as const,
@@ -652,5 +653,174 @@ describe("communityShare 9-method IPC contract", () => {
         process.env.PROMPTHUB_MARKET_EDGE_URL = prevMarketEnv;
       }
     }
+  });
+
+  it("lists enriched community shares for prompt & mcp without leaking prompt body and supports anonymous like & abuse report via IPC", async () => {
+    const worker = createMarketEdgeWorker();
+    const r2Objects = new Map<string, Uint8Array>();
+    const env: MarketEdgeEnv = {
+      SHARES_DB: createInMemoryD1(workerSqlite),
+      SHARE_PUBLIC_BASE_URL: "https://market.example.com",
+      MARKET_BUCKET: {
+        get: async (key: string) => {
+          const value = r2Objects.get(key);
+          if (!value) {
+            return null;
+          }
+          return {
+            arrayBuffer: async () => Uint8Array.from(value).buffer,
+            text: async () => new TextDecoder().decode(value),
+          };
+        },
+        put: async (key: string, value: ArrayBuffer | Uint8Array | string) => {
+          if (typeof value === "string") {
+            r2Objects.set(key, new TextEncoder().encode(value));
+          } else if (value instanceof Uint8Array) {
+            r2Objects.set(key, value);
+          } else {
+            r2Objects.set(key, new Uint8Array(value));
+          }
+        },
+        delete: async (keys: string | string[]) => {
+          const list = Array.isArray(keys) ? keys : [keys];
+          for (const key of list) {
+            r2Objects.delete(key);
+          }
+        },
+      } as R2BucketLike,
+    };
+
+    const edgeFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      return worker.fetch(new Request(url, init), env);
+    }) as typeof fetch;
+
+    const service = createCommunityShareDesktopService({
+      promptDB,
+      skillDB,
+      mcpLibrary,
+      localStore: createCommunityShareLocalStore({
+        secretsDir: path.join(tempRoot, "list-like-report-store"),
+      }),
+      resolveEdgeBaseUrl: () => "https://market.example.com",
+      fetchFn: edgeFetch,
+    });
+    registerCommunityShareIPC(promptDB, skillDB, service);
+
+    const prompt = promptDB.create({
+      title: "Public Prompt Listing",
+      description: "Prompt summary for store",
+      promptType: "image",
+      userPrompt: "SUPER_SECRET_BODY_SHOULD_NOT_BE_IN_LIST {{topic}}",
+      variables: [{ name: "topic", type: "text", required: true }],
+      tags: ["design", "image"],
+    });
+    const syntheticGithubToken = [
+      "ghp",
+      "1234567890abcdef1234567890abcdef1234",
+    ].join("_");
+    const mcpServer = mcpLibrary.createServer({
+      name: "demo-github-mcp",
+      displayName: "Demo GitHub MCP",
+      description: "Read-only GitHub MCP template",
+      transport: "stdio",
+      command: "npx",
+      args: ["-y", "@modelcontextprotocol/server-github"],
+      env: { GITHUB_PERSONAL_ACCESS_TOKEN: syntheticGithubToken },
+      tags: ["github"],
+    });
+
+    const publishHandler = ipcMocks.handlers.get(
+      IPC_CHANNELS.COMMUNITY_SHARE_PUBLISH,
+    )!;
+    const listRemoteHandler = ipcMocks.handlers.get(
+      IPC_CHANNELS.COMMUNITY_SHARE_LIST_REMOTE,
+    )!;
+    const likeHandler = ipcMocks.handlers.get(
+      IPC_CHANNELS.COMMUNITY_SHARE_LIKE,
+    )!;
+    const reportHandler = ipcMocks.handlers.get(
+      IPC_CHANNELS.COMMUNITY_SHARE_REPORT,
+    )!;
+
+    const publishedPrompt = (await publishHandler(
+      {},
+      {
+        kind: "prompt",
+        assetId: prompt.id,
+        license: "CC-BY-4.0",
+        visibility: "public",
+      },
+    )) as CommunitySharePublishResult;
+    const publishedMcp = (await publishHandler(
+      {},
+      {
+        kind: "mcp",
+        assetId: mcpServer.id,
+        license: "MIT",
+        visibility: "public",
+      },
+    )) as CommunitySharePublishResult;
+
+    const promptList = (await listRemoteHandler(
+      {},
+      { kind: "prompt", sort: "new", page: 1, pageSize: 20 },
+    )) as { items: Array<Record<string, unknown>> };
+    expect(promptList.items).toHaveLength(1);
+    expect(promptList.items[0].shareId).toBe(publishedPrompt.record.shareId);
+    expect(promptList.items[0].promptType).toBe("image");
+    expect(promptList.items[0].variableCount).toBe(1);
+    expect(JSON.stringify(promptList.items[0])).not.toContain(
+      "SUPER_SECRET_BODY_SHOULD_NOT_BE_IN_LIST",
+    );
+
+    const mcpList = (await listRemoteHandler(
+      {},
+      { kind: "mcp", sort: "new", page: 1, pageSize: 20 },
+    )) as { items: Array<Record<string, unknown>> };
+    expect(mcpList.items).toHaveLength(1);
+    expect(mcpList.items[0].shareId).toBe(publishedMcp.record.shareId);
+    expect(mcpList.items[0].mcpName).toBe("demo-github-mcp");
+    expect(mcpList.items[0].mcpTransport).toBe("stdio");
+    expect(mcpList.items[0].mcpCommand).toBe("npx");
+    expect(mcpList.items[0].mcpInputCount).toBe(1);
+    expect(JSON.stringify(mcpList.items[0])).not.toContain("ghp_1234567890");
+
+    const liked = (await likeHandler(
+      {},
+      { kind: "prompt", shareId: publishedPrompt.record.shareId },
+    )) as { liked: boolean; likes: number };
+    expect(liked.liked).toBe(true);
+    expect(liked.likes).toBe(1);
+
+    const unliked = (await likeHandler(
+      {},
+      { kind: "prompt", shareId: publishedPrompt.record.shareId, unlike: true },
+    )) as { liked: boolean; likes: number };
+    expect(unliked.liked).toBe(false);
+    expect(unliked.likes).toBe(0);
+
+    const reported = (await reportHandler(
+      {},
+      {
+        kind: "mcp",
+        shareId: publishedMcp.record.shareId,
+        reason: "suspicious command",
+        details: "Needs manual review",
+      },
+    )) as { reported: boolean; reports: number };
+    expect(reported.reported).toBe(true);
+    expect(reported.reports).toBe(1);
+
+    await expect(
+      reportHandler(
+        {},
+        {
+          kind: "mcp",
+          shareId: publishedMcp.record.shareId,
+          reason: "   ",
+        },
+      ),
+    ).rejects.toThrow(/reason must be a non-empty string/i);
   });
 });

@@ -4,6 +4,7 @@ import type {
   McpMarketTemplate,
 } from "@prompthub/shared/types/mcp";
 import { MCP_OFFICIAL_MARKET_SOURCE_ID } from "@prompthub/shared/constants/mcp-market";
+import { COMMUNITY_MCP_SOURCE_ID } from "../../services/mcp-community-store";
 
 export const OFFICIAL_MCP_SOURCE_ID = MCP_OFFICIAL_MARKET_SOURCE_ID;
 
@@ -13,6 +14,9 @@ export function getMcpMarketSourceLabel(
 ): string {
   if (source?.id === OFFICIAL_MCP_SOURCE_ID) {
     return t("mcp.officialMcpStore", "PromptHub Community Store");
+  }
+  if (source?.id === COMMUNITY_MCP_SOURCE_ID) {
+    return t("mcp.communitySharedSource", "Community shared");
   }
   return source?.label ?? t("mcp.mcpStore", "MCP Store");
 }

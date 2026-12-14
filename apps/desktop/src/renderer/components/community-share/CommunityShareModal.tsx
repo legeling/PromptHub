@@ -88,7 +88,7 @@ function CommunityShareModalContent({
           <Trash2Icon aria-hidden="true" className="h-3.5 w-3.5" />
           <span>
             {t("communityShare.managed.unpublish", {
-              defaultValue: "Stop sharing",
+              defaultValue: "Remove from store",
             })}
           </span>
         </Button>
@@ -166,7 +166,7 @@ function CommunityShareModalContent({
       >
         <span className={styles.hint}>
           {t("communityShare.form.disclaimer", {
-            defaultValue: "Update or stop sharing anytime.",
+            defaultValue: "Update or remove from store anytime.",
           })}
         </span>
         <div className={styles.footerActions}>
@@ -199,7 +199,7 @@ function CommunityShareModalContent({
             )}
             <span>
               {t("communityShare.form.publishAction", {
-                defaultValue: "Create share link",
+                defaultValue: "Publish to Community Store",
               })}
             </span>
           </Button>
@@ -214,7 +214,7 @@ function CommunityShareModalContent({
         isOpen={isOpen}
         onClose={onClose}
         title={t("communityShare.modalTitle", {
-          defaultValue: "Share",
+          defaultValue: "Publish to Community Store",
         })}
         subtitle={assetTitle || controller.preview?.title}
         footer={modalFooter}
@@ -281,14 +281,14 @@ function CommunityShareModalContent({
           void controller.handleUnpublish();
         }}
         title={t("communityShare.managed.unpublishConfirmTitle", {
-          defaultValue: "Stop sharing this item?",
+          defaultValue: "Remove this item from Community Store?",
         })}
         message={t("communityShare.managed.unpublishConfirmMessage", {
           defaultValue:
-            "The share link will stop working right away. Your local copy stays untouched.",
+            "It will be removed from the Community Store and its share link will stop working right away. Your local copy stays untouched.",
         })}
         confirmText={t("communityShare.managed.unpublishConfirmAction", {
-          defaultValue: "Stop sharing",
+          defaultValue: "Remove from store",
         })}
         variant="destructive"
         isLoading={controller.isUnpublishing}

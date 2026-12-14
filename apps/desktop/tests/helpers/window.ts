@@ -765,6 +765,16 @@ function createWindowApiDefaults() {
       exportSubmissionBundle: vi.fn(),
       fetchSharePreview: vi.fn(),
       importShare: vi.fn(),
+      listCommunityShares: vi.fn().mockResolvedValue({
+        kind: "mcp",
+        items: [],
+        page: 1,
+        pageSize: 50,
+        total: 0,
+        hasMore: false,
+      }),
+      likeShare: vi.fn(),
+      reportShare: vi.fn(),
       onShareDeepLink: vi.fn(() => vi.fn()),
     },
     crossDeviceMigration: {

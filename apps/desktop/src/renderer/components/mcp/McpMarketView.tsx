@@ -9,6 +9,7 @@ import {
 import { useTranslation } from "react-i18next";
 import {
   CheckIcon,
+  HeartIcon,
   Loader2Icon,
   PlusIcon,
   RefreshCwIcon,
@@ -144,6 +145,7 @@ export function McpMarketView({
   const [selectedTemplate, setSelectedTemplate] =
     useState<McpMarketTemplate | null>(null);
   const [searchDraft, setSearchDraft] = useState(searchQuery);
+  const [trustFilter, setTrustFilter] = useState<"all" | "curated">("all");
   const [isSharePickerOpen, setIsSharePickerOpen] = useState(false);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const shouldContinueLoadingRef = useRef(false);
@@ -191,9 +193,28 @@ export function McpMarketView({
       ),
     [fallbackTemplates, searchQuery],
   );
-  const visibleTemplates = isOfficialSource
-    ? localVisibleTemplates
-    : remoteTemplates;
+  const officialMergedTemplates = useMemo(() => {
+    if (trustFilter === "curated") {
+      return localVisibleTemplates;
+    }
+    const merged: McpMarketTemplate[] = [...localVisibleTemplates];
+    const seenIds = new Set(merged.map((item) => item.id));
+    for (const remoteItem of remoteTemplates) {
+      if (seenIds.has(remoteItem.id)) {
+        continue;
+      }
+      if (!matchesTemplateSearch(remoteItem, searchQuery)) {
+        continue;
+      }
+      seenIds.add(remoteItem.id);
+      merged.push(remoteItem);
+    }
+    return merged;
+  }, [localVisibleTemplates, remoteTemplates, searchQuery, trustFilter]);
+  let visibleTemplates = remoteTemplates;
+  if (isOfficialSource) {
+    visibleTemplates = officialMergedTemplates;
+  }
   useLayoutEffect(() => {
     const container = scrollContainerRef.current;
     if (!container || !scrollPosition) return;
@@ -240,6 +261,19 @@ export function McpMarketView({
   const shouldShowInitialLoading = isLoading && visibleTemplates.length === 0;
   const canLoadMore =
     hasMore && !isLoading && !isLoadingMore && Boolean(onLoadMore);
+  const showRiskBanner = !isOfficialSource || trustFilter !== "curated";
+
+  let allTrustButtonClass =
+    "rounded-md px-2 py-0.5 text-[11px] text-muted-foreground hover:text-foreground";
+  let curatedTrustButtonClass =
+    "rounded-md px-2 py-0.5 text-[11px] text-muted-foreground hover:text-foreground";
+  if (trustFilter === "all") {
+    allTrustButtonClass =
+      "rounded-md bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary";
+  } else {
+    curatedTrustButtonClass =
+      "rounded-md bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary";
+  }
   const findInstalledServer = useCallback(
     (template: McpMarketTemplate) =>
       installedServers.find(
@@ -359,6 +393,30 @@ export function McpMarketView({
             <p className="mt-1 text-[10px] text-muted-foreground/80 truncate">
               {sourceLabel}
             </p>
+            {template.communityShareId && (
+              <div
+                data-testid={`mcp-store-community-meta-${template.id}`}
+                className="mt-1 flex flex-wrap items-center gap-2 text-[10px] text-muted-foreground"
+              >
+                {template.author && (
+                  <span className="truncate">{template.author}</span>
+                )}
+                {typeof template.likeCount === "number" && (
+                  <span className="inline-flex items-center gap-0.5">
+                    <HeartIcon aria-hidden="true" className="h-3 w-3" />
+                    {template.likeCount}
+                  </span>
+                )}
+                {typeof template.useCount === "number" && (
+                  <span>
+                    {t("communityShare.engagement.usesCount", {
+                      count: template.useCount,
+                      defaultValue: "{{count}} uses",
+                    })}
+                  </span>
+                )}
+              </div>
+            )}
             <div className="mt-2 flex flex-wrap items-center gap-1">
               <MarketTrustBadge
                 trust={trust}
@@ -396,6 +454,36 @@ export function McpMarketView({
             {storeSubtitle}
           </p>
           <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+            {isOfficialSource && (
+              <div
+                role="group"
+                aria-label={t("mcp.source", "Source")}
+                className="inline-flex items-center gap-1 rounded-lg border border-border bg-background/60 p-0.5"
+              >
+                <button
+                  type="button"
+                  data-testid="mcp-store-trust-all"
+                  aria-pressed={trustFilter === "all"}
+                  onClick={() => {
+                    setTrustFilter("all");
+                  }}
+                  className={allTrustButtonClass}
+                >
+                  {t("promptStore.filterAllTrust", "All")}
+                </button>
+                <button
+                  type="button"
+                  data-testid="mcp-store-trust-curated"
+                  aria-pressed={trustFilter === "curated"}
+                  onClick={() => {
+                    setTrustFilter("curated");
+                  }}
+                  className={curatedTrustButtonClass}
+                >
+                  {t("marketTrust.curated", "Curated")}
+                </button>
+              </div>
+            )}
             {isLoading ? (
               <span className="inline-flex items-center gap-1">
                 <Loader2Icon className="h-3 w-3 animate-spin" />
@@ -526,10 +614,12 @@ export function McpMarketView({
           </div>
         ) : (
           <div className="space-y-6">
-            <MarketUnreviewedBanner
-              variant="executable"
-              testId="mcp-store-risk-banner"
-            />
+            {showRiskBanner && (
+              <MarketUnreviewedBanner
+                variant="executable"
+                testId="mcp-store-risk-banner"
+              />
+            )}
             <section data-testid="mcp-store-catalog-section">
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
                 {visibleTemplates.map((template, index) =>

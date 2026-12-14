@@ -76,6 +76,9 @@ export const IPC_CHANNELS = {
     "communityShare:exportSubmissionBundle",
   COMMUNITY_SHARE_FETCH_PREVIEW: "communityShare:fetchSharePreview",
   COMMUNITY_SHARE_IMPORT: "communityShare:importShare",
+  COMMUNITY_SHARE_LIST_REMOTE: "communityShare:listRemote",
+  COMMUNITY_SHARE_LIKE: "communityShare:like",
+  COMMUNITY_SHARE_REPORT: "communityShare:report",
   COMMUNITY_SHARE_DEEP_LINK: "communityShare:deepLink",
 
   // Version

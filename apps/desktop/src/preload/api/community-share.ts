@@ -5,16 +5,22 @@ import type {
   CommunityPackageShareKind,
   CommunityShareDeepLinkEvent,
   CommunityShareKind,
+  CommunityShareListResponse,
   CommunityShareLocalRecord,
   CommunitySharePublishResult,
   CommunityShareRemotePreview,
   ExportSubmissionBundleResult,
   ImportCommunityShareRequest,
   ImportCommunityShareResult,
+  LikeCommunityShareRequest,
+  LikeCommunityShareResult,
+  ListCommunitySharesRequest,
   PackageShareInspectionResult,
   PrepareCommunityShareRequest,
   PreparedCommunitySharePreview,
   PublishCommunityShareRequest,
+  ReportCommunityShareRequest,
+  ReportCommunityShareResult,
   UpdateCommunityShareRequest,
 } from "@prompthub/shared/types";
 import { createBufferedSubscription } from "../app-command-subscription";
@@ -158,6 +164,48 @@ export const communityShareApi = {
     request: ImportCommunityShareRequest,
   ): Promise<ImportCommunityShareResult> => {
     return ipcRenderer.invoke(IPC_CHANNELS.COMMUNITY_SHARE_IMPORT, request);
+  },
+
+  /**
+   * 拉取社区商店公开发布列表（支持 `prompt` / `mcp` / `rule` 与分页排序检索）。
+   *
+   * @param request - 类型、排序、关键词与分页参数
+   * @returns 社区公开列表响应
+   * @throws {Error} 当参数非法或边缘服务请求失败时抛出异常
+   */
+  listCommunityShares: (
+    request: ListCommunitySharesRequest,
+  ): Promise<CommunityShareListResponse> => {
+    return ipcRenderer.invoke(
+      IPC_CHANNELS.COMMUNITY_SHARE_LIST_REMOTE,
+      request,
+    );
+  },
+
+  /**
+   * 为社区分享条目执行匿名去重点赞或取消点赞。
+   *
+   * @param request - 资产类型、12 位短 ID 与可选 `unlike` 标记
+   * @returns 最新点赞状态与总数
+   * @throws {Error} 当参数非法或边缘服务拒绝时抛出异常
+   */
+  likeShare: (
+    request: LikeCommunityShareRequest,
+  ): Promise<LikeCommunityShareResult> => {
+    return ipcRenderer.invoke(IPC_CHANNELS.COMMUNITY_SHARE_LIKE, request);
+  },
+
+  /**
+   * 对社区分享条目提交匿名违规举报。
+   *
+   * @param request - 资产类型、12 位短 ID、举报原因与可选补充说明
+   * @returns 举报提交结果
+   * @throws {Error} 当参数非法或边缘服务拒绝时抛出异常
+   */
+  reportShare: (
+    request: ReportCommunityShareRequest,
+  ): Promise<ReportCommunityShareResult> => {
+    return ipcRenderer.invoke(IPC_CHANNELS.COMMUNITY_SHARE_REPORT, request);
   },
 
   /**

@@ -398,6 +398,69 @@ export interface CommunityShareListItem {
   deepLinkUrl: string;
   createdAt: string;
   updatedAt: string;
+  /** Prompt 类型（仅 `kind === "prompt"` 摘要提供，缺省按 `text` 兼容）。 */
+  promptType?: PromptType;
+  /** Prompt 变量数量（仅 `kind === "prompt"` 摘要提供）。 */
+  variableCount?: number;
+  /** Prompt 推荐模型列表（仅 `kind === "prompt"` 摘要提供）。 */
+  recommendedModels?: string[];
+  /** Prompt 画幅比例（仅 `kind === "prompt"` 摘要提供）。 */
+  aspectRatio?: string;
+  /** MCP 服务技术标识名（仅 `kind === "mcp"` 摘要提供）。 */
+  mcpName?: string;
+  /** MCP 传输协议（仅 `kind === "mcp"` 摘要提供）。 */
+  mcpTransport?: "stdio" | "http" | "sse";
+  /** MCP 脱敏启动命令（仅 `kind === "mcp"` 摘要提供）。 */
+  mcpCommand?: string;
+  /** MCP 脱敏启动参数（仅 `kind === "mcp"` 摘要提供）。 */
+  mcpArgs?: string[];
+  /** MCP 脱敏远程端点（仅 `kind === "mcp"` 摘要提供）。 */
+  mcpUrl?: string;
+  /** MCP 待填写本地变量/请求头数量（仅 `kind === "mcp"` 摘要提供）。 */
+  mcpInputCount?: number;
+  /** MCP 脱敏待填写参数规范（仅 `kind === "mcp"` 摘要提供）。 */
+  mcpInputSpecs?: CommunityShareMcpInputSpec[];
+}
+
+/** 社区公开目录查询请求（经桌面主进程转发至边缘服务）。 */
+export interface ListCommunitySharesRequest {
+  kind: CommunityShareKind;
+  sort?: CommunityShareSort;
+  query?: string;
+  page?: number;
+  pageSize?: number;
+}
+
+/** 社区分享匿名点赞请求。 */
+export interface LikeCommunityShareRequest {
+  kind: CommunityShareKind;
+  shareId: string;
+  unlike?: boolean;
+}
+
+/** 社区分享匿名点赞结果。 */
+export interface LikeCommunityShareResult {
+  shareId: string;
+  kind: CommunityShareKind;
+  liked: boolean;
+  likes: number;
+}
+
+/** 社区分享匿名举报请求。 */
+export interface ReportCommunityShareRequest {
+  kind: CommunityShareKind;
+  shareId: string;
+  reason: string;
+  details?: string;
+}
+
+/** 社区分享匿名举报结果。 */
+export interface ReportCommunityShareResult {
+  shareId: string;
+  kind: CommunityShareKind;
+  reported: boolean;
+  reports?: number;
+  uses?: number;
 }
 
 /** 社区公开目录分页列表响应。 */

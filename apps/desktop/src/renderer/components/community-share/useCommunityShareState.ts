@@ -16,9 +16,11 @@ interface CommunityShareStoreState {
   records: CommunityShareLocalRecord[];
   hasLoaded: boolean;
   isLoading: boolean;
+  catalogRevisionByKind: Record<CommunityShareKind, number>;
   loadRecords: (force?: boolean) => Promise<CommunityShareLocalRecord[]>;
   upsertRecord: (record: CommunityShareLocalRecord) => void;
   removeRecordByShareId: (shareId: string) => void;
+  notifyCatalogChanged: (kind: CommunityShareKind) => void;
   reset: () => void;
 }
 
@@ -82,6 +84,11 @@ export const useCommunityShareStore = create<CommunityShareStoreState>(
     records: [],
     hasLoaded: false,
     isLoading: false,
+    catalogRevisionByKind: {
+      prompt: 0,
+      rule: 0,
+      mcp: 0,
+    },
 
     loadRecords: async (force = false) => {
       if (!hasCommunityShareApi()) {
@@ -166,6 +173,15 @@ export const useCommunityShareStore = create<CommunityShareStoreState>(
       }));
     },
 
+    notifyCatalogChanged: (kind) => {
+      set((state) => ({
+        catalogRevisionByKind: {
+          ...state.catalogRevisionByKind,
+          [kind]: state.catalogRevisionByKind[kind] + 1,
+        },
+      }));
+    },
+
     reset: () => {
       recordsMutationSeq += 1;
       inFlightLoadPromise = null;
@@ -173,6 +189,11 @@ export const useCommunityShareStore = create<CommunityShareStoreState>(
         records: [],
         hasLoaded: false,
         isLoading: false,
+        catalogRevisionByKind: {
+          prompt: 0,
+          rule: 0,
+          mcp: 0,
+        },
       });
     },
   }),
@@ -223,6 +244,17 @@ export function refreshCommunityShareRecordsIfLoaded(): void {
   }
 
   void state.loadRecords(true);
+}
+
+/**
+ * 通知对应资产类型的社区商店列表发生发布/更新/下架变更，触发商店即时刷新。
+ *
+ * @param {CommunityShareKind} kind 发生变更的社区资产类型
+ * @returns {void}
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function notifyCommunityCatalogChanged(kind: CommunityShareKind): void {
+  useCommunityShareStore.getState().notifyCatalogChanged(kind);
 }
 
 /**

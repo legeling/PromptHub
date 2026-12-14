@@ -109,6 +109,13 @@ export interface CommunityShareClient {
     shareId: string,
     deviceHash: string,
   ) => Promise<{ uses: number }>;
+  reportShareAbuse: (
+    kind: CommunityShareKind,
+    shareId: string,
+    deviceHash: string,
+    reason: string,
+    details?: string,
+  ) => Promise<{ reported: boolean; reports: number }>;
 }
 
 /**
@@ -485,6 +492,49 @@ export function createCommunityShareClient(
         throw new Error(await readRemoteErrorMessage(response));
       }
       return (await response.json()) as { uses: number };
+    },
+
+    reportShareAbuse: async (kind, shareId, deviceHash, reason, details) => {
+      if (!isCommunityShareKind(kind) || !isValidCommunityShareId(shareId)) {
+        throw new Error("Invalid share kind or shareId");
+      }
+      const trimmedReason = reason.trim();
+      if (trimmedReason.length === 0) {
+        throw new Error("Report reason is required");
+      }
+      const endpoint = resolveSecureEdgeEndpoint(options.resolveEdgeBaseUrl());
+      const bodyPayload: Record<string, unknown> = {
+        kind,
+        shareId,
+        deviceHash,
+        reason: trimmedReason,
+      };
+      if (typeof details === "string" && details.trim().length > 0) {
+        bodyPayload.details = details.trim();
+      }
+      const response = await requestWithTimeout(
+        `${endpoint.baseUrl}/v1/community/shares/report`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(bodyPayload),
+        },
+      );
+      if (!response.ok) {
+        throw new Error(await readRemoteErrorMessage(response));
+      }
+      const data = (await response.json()) as {
+        reported?: boolean;
+        reports?: number;
+      };
+      let reports = 1;
+      if (typeof data.reports === "number") {
+        reports = data.reports;
+      }
+      return {
+        reported: data.reported !== false,
+        reports,
+      };
     },
   };
 }

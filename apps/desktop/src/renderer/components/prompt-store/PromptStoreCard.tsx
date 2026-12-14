@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import {
   BracesIcon,
   CheckIcon,
+  HeartIcon,
   ImageIcon,
   PlayIcon,
   VideoIcon,
@@ -210,6 +211,29 @@ export function PromptStoreCard({
           {title}
         </h3>
         <p className={styles.description}>{description}</p>
+
+        {entry.communityShareId && (
+          <div
+            data-testid={`prompt-store-community-meta-${entry.id}`}
+            className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground"
+          >
+            <span className="truncate">{entry.author.name}</span>
+            {typeof entry.likeCount === "number" && (
+              <span className="inline-flex items-center gap-0.5">
+                <HeartIcon aria-hidden="true" className="h-3 w-3" />
+                {entry.likeCount}
+              </span>
+            )}
+            {typeof entry.installCount === "number" && (
+              <span>
+                {t("communityShare.engagement.usesCount", {
+                  count: entry.installCount,
+                  defaultValue: "{{count}} uses",
+                })}
+              </span>
+            )}
+          </div>
+        )}
 
         <div className={styles.metaRow}>
           <div className={styles.metaLeft}>

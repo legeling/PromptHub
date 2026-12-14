@@ -4976,7 +4976,8 @@
     "loading": "Chargement de MCP…",
     "noFilteredAgentMcp": "Aucun serveur MCP correspondant",
     "noVisibleAgentTargets": "Aucun assistant IA activé n'est disponible. Activez d'abord l'assistant dans les Paramètres.",
-    "openAgentEntryDetails": "Voir les détails MCP de {{name}}"
+    "openAgentEntryDetails": "Voir les détails MCP de {{name}}",
+    "communitySharedSource": "Partagé par la communauté"
   },
   "plugin": {
     "marketplaceFilePlaceholder": "Fichier JSON du marché (Claude : .claude-plugin/marketplace.json ; défaut : .agents/plugins/marketplace.json)",
@@ -5712,10 +5713,10 @@
   "communityShare": {
     "entryButton": "Partager dans la boutique communautaire",
     "entryShort": "Partager",
-    "modalTitle": "Partager",
+    "modalTitle": "Publier dans la boutique communautaire",
     "copyFailed": "Impossible de copier dans le presse-papiers.",
-    "publishSuccess": "Lien de partage créé.",
-    "publishFailed": "Impossible de créer le lien. Veuillez réessayer.",
+    "publishSuccess": "Publié dans la boutique communautaire.",
+    "publishFailed": "Impossible de publier dans la boutique communautaire. Veuillez réessayer.",
     "mcpRedactionsTitle": "Champs sensibles retirés automatiquement",
     "previewTitle": "Aperçu exact du contenu à envoyer",
     "kind": {
@@ -5765,18 +5766,18 @@
       "license": "Licence",
       "visibility": "Accès",
       "publicTitle": "Public dans la boutique",
-      "publicDesc": "Visible et importable par tous dans la boutique communautaire.",
+      "publicDesc": "Publié publiquement dans la boutique communautaire PromptHub afin que chacun puisse le parcourir et l’enregistrer ou l’installer en un clic, avec un lien de partage inclus.",
       "unlistedTitle": "Lien uniquement",
       "unlistedDesc": "Masqué dans la boutique ; accessible uniquement via le lien.",
-      "disclaimer": "Modifiable ou révocable à tout moment.",
-      "publishAction": "Créer un lien de partage",
+      "disclaimer": "Vous pouvez mettre à jour ou retirer de la boutique à tout moment.",
+      "publishAction": "Publier dans la boutique communautaire",
       "descriptionPlaceholder": "Décrivez brièvement son utilité",
       "authorPlaceholder": "Anonyme si laissé vide",
       "advancedAndPreview": "Options avancées et contenu envoyé"
     },
     "managed": {
-      "localChangedHint": "Votre copie locale a changé. Le lien affiche encore la v{{version}}.",
-      "updateVersion": "Mettre à jour",
+      "localChangedHint": "La copie locale a changé. La boutique affiche encore la v{{version}}.",
+      "updateVersion": "Mettre à jour la fiche",
       "updateSuccess": "Version partagée mise à jour vers v{{version}}.",
       "updateFailed": "Impossible de mettre à jour la version partagée.",
       "webLinkLabel": "Lien de partage",
@@ -5785,11 +5786,11 @@
       "deepLinkHint": "S’ouvre directement dans PromptHub pour aperçu et import en un clic.",
       "copyLink": "Copier le lien",
       "inspectPreview": "Voir le contenu envoyé",
-      "unpublish": "Arrêter le partage",
-      "unpublishConfirmTitle": "Arrêter le partage ?",
-      "unpublishConfirmMessage": "Le lien cessera de fonctionner immédiatement. Votre copie locale reste intacte.",
-      "unpublishConfirmAction": "Arrêter le partage",
-      "unpublishSuccess": "Partage arrêté et fiche retirée.",
+      "unpublish": "Retirer de la boutique",
+      "unpublishConfirmTitle": "Retirer cet élément de la boutique communautaire ?",
+      "unpublishConfirmMessage": "Il sera immédiatement retiré de la boutique communautaire et le lien cessera de fonctionner. Votre copie locale reste intacte.",
+      "unpublishConfirmAction": "Retirer de la boutique",
+      "unpublishSuccess": "Retiré de la boutique communautaire et partage arrêté.",
       "unpublishFailed": "Impossible d’arrêter le partage."
     },
     "wizard": {
@@ -5854,9 +5855,12 @@
       "ruleTargetAutoNew": "Créer un nouveau fichier de règles (recommandé, sans écrasement)",
       "ruleTargetHint": "Crée par défaut un fichier de règles distinct ou écrit dans une cible spécifique.",
       "ruleTargetSaveNewHint": "Enregistrer comme nouvelle copie crée un fichier sans conflit et n’écrase jamais la règle existante.",
-      "ruleTargetExists": "existant"
+      "ruleTargetExists": "existant",
+      "loadFailed": "Impossible de charger les détails du MCP communautaire.",
+      "missingMcpRequired": "Veuillez renseigner toutes les variables d’environnement ou en-têtes locaux requis avant l’installation.",
+      "importFailed": "Impossible d’installer le serveur MCP communautaire."
     },
-    "publishSuccessCopied": "Lien créé et copié dans le presse-papiers.",
+    "publishSuccessCopied": "Publié dans la boutique communautaire et lien copié dans le presse-papiers.",
     "offline": {
       "unconfiguredNotice": "Le service de partage n’est pas encore connecté. Vous pouvez copier le Markdown nettoyé ou exporter un fichier dès maintenant.",
       "unavailableNotice": "Le service de partage est temporairement inaccessible. Copiez le Markdown nettoyé ou exportez un fichier.",
@@ -5865,7 +5869,19 @@
       "exportFile": "Exporter le fichier",
       "exportedFile": "{{fileName}} exporté.",
       "exportFailed": "Impossible d’exporter le fichier.",
-      "retryOnline": "Réessayer le lien"
+      "retryOnline": "Réessayer la publication"
+    },
+    "engagement": {
+      "like": "J’aime",
+      "likeFailed": "Impossible de mettre à jour le J’aime. Veuillez réessayer.",
+      "usesCount": "{{count}} utilisations",
+      "report": "Signaler",
+      "reported": "Signalé",
+      "reportReasonPlaceholder": "Motif (ex. spam, commande malveillante, clé exposée)",
+      "reportDetailsPlaceholder": "Détails facultatifs...",
+      "submitReport": "Envoyer le signalement",
+      "reportSubmitted": "Signalement envoyé. Merci de contribuer à la sécurité de la boutique.",
+      "reportFailed": "Impossible d’envoyer le signalement. Veuillez réessayer."
     }
   },
   "crossDeviceMigration": {

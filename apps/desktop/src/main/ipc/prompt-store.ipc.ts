@@ -1,6 +1,7 @@
 import { ipcMain } from "electron";
 
 import {
+  createCommunityShareLocalStore,
   createPromptStoreService,
   type PromptStoreService,
 } from "@prompthub/core";
@@ -218,10 +219,13 @@ export function registerPromptStoreIPC(
   promptDb: PromptDB,
   serviceOverride?: PromptStoreService,
 ): void {
+  const communityLocalStore = createCommunityShareLocalStore();
   const service =
     serviceOverride ??
     createPromptStoreService({
       promptDb,
+      resolveCommunityDeviceHash: () =>
+        communityLocalStore.getOrCreateDeviceHash(),
     });
 
   ipcMain.handle(IPC_CHANNELS.PROMPT_STORE_LIST, async (_event, rawQuery) => {

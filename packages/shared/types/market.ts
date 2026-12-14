@@ -134,6 +134,12 @@ export interface PromptStoreEntrySummary {
   license: string;
   trust: MarketTrustLevel;
   installCount?: number;
+  /** 若条目来自社区免登录直传分享，记录其 12 位 `shareId` 供点赞、举报与详情按需拉取。 */
+  communityShareId?: string;
+  /** 社区点赞计数（仅社区直传条目提供）。 */
+  likeCount?: number;
+  /** 社区条目分享页面链接。 */
+  shareUrl?: string;
 }
 
 /** 商店详情页完整载荷（支持免收藏直接走 Fill & Copy 试用）。 */

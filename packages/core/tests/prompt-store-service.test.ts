@@ -642,4 +642,217 @@ describe("prompt store production empty L0 and core service", () => {
       }
     }
   });
+
+  it("merges live community prompts with curated catalog, filters curated-only cleanly, installs verified media, and degrades gracefully offline", async () => {
+    const fixture = createIsolatedFixture();
+    const remoteIndex = buildTestPromptStoreFixtureIndex({
+      inlineDataUri: false,
+    });
+    const shareId = "ab23cd45ef67";
+    const blockedShareId = "zz23cd45ef67";
+    const edgeBaseUrl = "https://market.example.com";
+    const coverUrl = `${edgeBaseUrl}/v1/community/shares/media/${shareId}/v1/sample.png`;
+    const reportedUses: string[] = [];
+
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === `${edgeBaseUrl}/v1/index/prompts`) {
+        return createJsonResponse(remoteIndex);
+      }
+      if (url.startsWith(`${edgeBaseUrl}/v1/stats/popular`)) {
+        return createJsonResponse({
+          domain: "prompt",
+          updatedAt: "2026-12-14T00:00:00.000Z",
+          counts: {},
+        });
+      }
+      if (url.startsWith(`${edgeBaseUrl}/v1/community/shares/prompt?`)) {
+        return createJsonResponse({
+          kind: "prompt",
+          items: [
+            {
+              shareId,
+              kind: "prompt",
+              version: 2,
+              title: "Community Architecture Reviewer",
+              description: "Reviews system architecture decisions.",
+              author: "Alice",
+              license: "CC-BY-4.0",
+              tags: ["architecture", "review"],
+              trust: "unreviewed",
+              uses: 14,
+              likes: 5,
+              coverUrl,
+              shareUrl: `${edgeBaseUrl}/s/prompt/${shareId}`,
+              deepLinkUrl: `prompthub://share/prompt/${shareId}`,
+              createdAt: "2026-12-14T00:00:00.000Z",
+              updatedAt: "2026-12-14T00:00:00.000Z",
+              promptType: "image",
+              variableCount: 1,
+              recommendedModels: ["gpt-5"],
+              aspectRatio: "16:9",
+            },
+          ],
+          page: 1,
+          pageSize: 50,
+          total: 1,
+          hasMore: false,
+        });
+      }
+      if (url === `${edgeBaseUrl}/v1/community/shares/prompt/${shareId}`) {
+        return createJsonResponse({
+          shareId,
+          kind: "prompt",
+          version: 2,
+          title: "Community Architecture Reviewer",
+          description: "Reviews system architecture decisions.",
+          author: "Alice",
+          license: "CC-BY-4.0",
+          tags: ["architecture", "review"],
+          trust: "unreviewed",
+          uses: 14,
+          likes: 5,
+          shareUrl: `${edgeBaseUrl}/s/prompt/${shareId}`,
+          deepLinkUrl: `prompthub://share/prompt/${shareId}`,
+          payload: {
+            kind: "prompt",
+            promptType: "image",
+            content: "Review {{system_name}} architecture carefully.",
+            systemPrompt: "You are a principal architect.",
+            variables: [{ name: "system_name", required: true }],
+            tags: ["architecture", "review"],
+            models: ["gpt-5"],
+            aspectRatio: "16:9",
+          },
+          media: [
+            {
+              filename: "sample.png",
+              mimeType: "image/png",
+              sha256: TEST_MINIMAL_PNG_SHA256,
+              sizeBytes: TEST_MINIMAL_PNG_BYTES.byteLength,
+              url: coverUrl,
+              caption: "Sample diagram",
+            },
+          ],
+        });
+      }
+      if (
+        url === `${edgeBaseUrl}/v1/community/shares/prompt/${blockedShareId}`
+      ) {
+        return createJsonResponse({
+          shareId: blockedShareId,
+          kind: "prompt",
+          version: 1,
+          title: "Leaked Secret Prompt",
+          description: "Contains a secret token.",
+          author: "Mallory",
+          license: "MIT",
+          tags: ["unsafe"],
+          trust: "unreviewed",
+          uses: 0,
+          likes: 0,
+          payload: {
+            kind: "prompt",
+            promptType: "text",
+            content:
+              "Use key sk-ant-api03-1234567890abcdef1234567890abcdef1234567890",
+            tags: ["unsafe"],
+          },
+          media: [],
+        });
+      }
+      if (url === coverUrl) {
+        return {
+          ok: true,
+          status: 200,
+          arrayBuffer: async () =>
+            Uint8Array.from(TEST_MINIMAL_PNG_BYTES).buffer,
+        };
+      }
+      if (
+        url === `${edgeBaseUrl}/v1/community/shares/report` &&
+        init?.method === "POST"
+      ) {
+        reportedUses.push(String(init.body ?? ""));
+        return createJsonResponse({ ok: true, uses: 15 });
+      }
+      return createJsonResponse({ error: "not found" }, 404);
+    });
+
+    const service = createPromptStoreService({
+      promptDb: fixture.promptDb,
+      cacheDir: fixture.cacheDir,
+      configDir: fixture.configDir,
+      imagesDir: fixture.imagesDir,
+      videosDir: fixture.videosDir,
+      defaultEdgeBaseUrl: edgeBaseUrl,
+      fetchFn: fetchMock,
+      resolveCommunityDeviceHash: () => "a".repeat(64),
+    });
+
+    const allListed = await service.list({ forceRefresh: true });
+    const communitySummary = allListed.items.find(
+      (item) => item.id === `community-${shareId}`,
+    );
+    expect(communitySummary).toBeDefined();
+    expect(communitySummary?.trust).toBe("unreviewed");
+    expect(communitySummary?.communityShareId).toBe(shareId);
+    expect(communitySummary?.likeCount).toBe(5);
+    expect(communitySummary?.installCount).toBe(14);
+    expect(communitySummary?.promptType).toBe("image");
+    expect(communitySummary?.variableCount).toBe(1);
+    expect(allListed.availableTags).toContain("architecture");
+
+    const curatedOnly = await service.list({ trust: "curated" });
+    expect(
+      curatedOnly.items.some((item) => item.id === `community-${shareId}`),
+    ).toBe(false);
+    expect(curatedOnly.items.length).toBeGreaterThan(0);
+
+    const detail = await service.getDetail(`community-${shareId}`);
+    expect(detail?.communityShareId).toBe(shareId);
+    expect(detail?.userPrompt.zh).toContain("{{system_name}}");
+    expect(detail?.media.examples).toHaveLength(1);
+
+    const installed = await service.install({ id: `community-${shareId}` });
+    expect(installed.alreadyInstalled).toBe(false);
+    expect(installed.copiedImages).toHaveLength(1);
+    expect(service.listInstalledIds()).toContain(`community-${shareId}`);
+
+    const duplicate = await service.install({ id: `community-${shareId}` });
+    expect(duplicate.alreadyInstalled).toBe(true);
+    expect(duplicate.prompt.id).toBe(installed.prompt.id);
+
+    await expect(
+      service.install({ id: `community-${blockedShareId}` }),
+    ).rejects.toThrow(/blocked by safety check/i);
+
+    await vi.waitFor(() => {
+      expect(reportedUses.length).toBe(1);
+    });
+
+    // Graceful offline degradation: community endpoint fails, curated list still works
+    const offlineFetchMock = vi.fn(async (url: string) => {
+      if (url.includes("/v1/community/shares/prompt")) {
+        throw new Error("network timeout");
+      }
+      if (url === `${edgeBaseUrl}/v1/index/prompts`) {
+        return createJsonResponse(remoteIndex);
+      }
+      return createJsonResponse({ error: "not found" }, 404);
+    });
+    const offlineService = createPromptStoreService({
+      promptDb: fixture.promptDb,
+      cacheDir: path.join(fixture.root, "cache-offline-community"),
+      configDir: fixture.configDir,
+      imagesDir: fixture.imagesDir,
+      videosDir: fixture.videosDir,
+      defaultEdgeBaseUrl: edgeBaseUrl,
+      fetchFn: offlineFetchMock,
+    });
+    const degradedList = await offlineService.list({ forceRefresh: true });
+    expect(degradedList.items.length).toBe(remoteIndex.items.length);
+    expect(
+      degradedList.items.every((item) => item.trust === "curated"),
+    ).toBe(true);
+  });
 });

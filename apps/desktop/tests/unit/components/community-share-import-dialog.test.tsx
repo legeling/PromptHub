@@ -80,6 +80,9 @@ function installImportApi(
       mode: "create",
       savedMediaFiles: [],
     }),
+    listCommunityShares: vi.fn(),
+    likeShare: vi.fn(),
+    reportShare: vi.fn(),
     onShareDeepLink: vi.fn((cb) => {
       listener = cb;
       return () => {

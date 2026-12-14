@@ -64,6 +64,9 @@ function installWizardApi(
     }),
     fetchSharePreview: vi.fn(),
     importShare: vi.fn(),
+    listCommunityShares: vi.fn(),
+    likeShare: vi.fn(),
+    reportShare: vi.fn(),
     onShareDeepLink: vi.fn().mockReturnValue(() => undefined),
     ...overrides,
   };

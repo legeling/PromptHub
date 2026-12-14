@@ -9,6 +9,7 @@ import type {
 } from "@prompthub/shared/types";
 
 import { useToast } from "../ui/Toast";
+import { useCommunityShareStore } from "../community-share/useCommunityShareState";
 import {
   DEFAULT_FILTER_ALL,
   SEARCH_DEBOUNCE_MS,
@@ -73,6 +74,10 @@ export function usePromptStoreController(): PromptStoreController {
   const [searchDraft, setSearchDraft] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [refreshTrigger, setRefreshTrigger] = useState(0);
+  const promptCatalogRevision = useCommunityShareStore(
+    (state) => state.catalogRevisionByKind.prompt,
+  );
+  const lastCatalogRevisionRef = useRef(promptCatalogRevision);
 
   // 递增请求序号隔离并发响应；会话已收藏集合避免迟到列表快照冲掉刚完成的收藏。
   const listRequestIdRef = useRef(0);
@@ -207,6 +212,13 @@ export function usePromptStoreController(): PromptStoreController {
     forceRefreshRef.current = true;
     setRefreshTrigger((previous) => previous + 1);
   }, []);
+
+  useEffect(() => {
+    if (promptCatalogRevision > lastCatalogRevisionRef.current) {
+      lastCatalogRevisionRef.current = promptCatalogRevision;
+      refreshCatalog();
+    }
+  }, [promptCatalogRevision, refreshCatalog]);
 
   const cycleMirrorMode = useCallback(async (): Promise<void> => {
     if (isUpdatingMirror || !window.api?.market?.setPreferences) {

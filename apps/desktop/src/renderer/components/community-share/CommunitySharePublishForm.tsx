@@ -84,7 +84,8 @@ export function CommunitySharePublishForm({
   let publicBtnClass = styles.segmentedOption;
   let unlistedBtnClass = styles.segmentedOption;
   let visibilityHint = t("communityShare.form.publicDesc", {
-    defaultValue: "Anyone can find and import this in the community store.",
+    defaultValue:
+      "Published publicly to PromptHub Community Store so anyone can browse and save or install with one click, with a shareable link included.",
   });
   if (visibility === "public") {
     publicBtnClass = `${styles.segmentedOption} ${styles.segmentedOptionActive}`;
@@ -219,7 +220,7 @@ export function CommunitySharePublishForm({
               <RefreshCwIcon aria-hidden="true" className="h-3.5 w-3.5" />
               <span>
                 {t("communityShare.offline.retryOnline", {
-                  defaultValue: "Retry link",
+                  defaultValue: "Retry publish",
                 })}
               </span>
             </Button>

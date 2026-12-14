@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  AlertTriangleIcon,
   BookOpenIcon,
   CheckIcon,
   CopyIcon,
@@ -13,12 +14,25 @@ import {
   XIcon,
 } from "lucide-react";
 import type {
+  CommunityShareMcpInputSpec,
+  CommunityShareRemotePreview,
+} from "@prompthub/shared/types";
+import type {
   McpMarketTemplate,
   McpMarketUpdateCheck,
   McpMarketUpdateResult,
   McpServerConfig,
+  McpTransport,
 } from "@prompthub/shared/types/mcp";
+import { useMcpStore } from "../../stores/mcp.store";
 import { copyTextToClipboard } from "../../utils/clipboard";
+import { CommunityShareEngagementBar } from "../community-share/CommunityShareEngagementBar";
+import {
+  getShareErrorMessage,
+  mapShareInputSpecsToEnvVariables,
+  splitShareMcpInputValues,
+} from "../community-share/community-share-utils";
+import { McpAddressEnvFields } from "./McpAddressEnvFields";
 import {
   MarketTrustBadge,
   normalizeMcpTrustLevel,
@@ -216,45 +230,183 @@ export function McpMarketDetailModal({
   );
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [copyStatus, setCopyStatus] = useState(false);
+  const [communityPreview, setCommunityPreview] =
+    useState<CommunityShareRemotePreview | null>(null);
+  const [isLoadingCommunityPreview, setIsLoadingCommunityPreview] =
+    useState(false);
+  const [communityPreviewError, setCommunityPreviewError] = useState<
+    string | null
+  >(null);
+  const [communityInstallError, setCommunityInstallError] = useState<
+    string | null
+  >(null);
+  const [mcpFieldValues, setMcpFieldValues] = useState<Record<string, string>>(
+    {},
+  );
+  const [revealedMcpKeys, setRevealedMcpKeys] = useState<
+    Record<string, boolean>
+  >({});
+  const [missingMcpKeys, setMissingMcpKeys] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const isCommunityShare = Boolean(template.communityShareId);
   const isInstalled = Boolean(installedServer);
+
+  useEffect(() => {
+    setCommunityPreview(null);
+    setCommunityPreviewError(null);
+    setCommunityInstallError(null);
+    setMcpFieldValues({});
+    setRevealedMcpKeys({});
+    setMissingMcpKeys(new Set());
+
+    const shareId = template.communityShareId;
+    if (
+      !shareId ||
+      typeof window.api?.communityShare?.fetchSharePreview !== "function"
+    ) {
+      setIsLoadingCommunityPreview(false);
+      return;
+    }
+
+    let active = true;
+    setIsLoadingCommunityPreview(true);
+    void window.api.communityShare
+      .fetchSharePreview("mcp", shareId)
+      .then((preview) => {
+        if (active) {
+          setCommunityPreview(preview);
+        }
+      })
+      .catch((error) => {
+        if (active) {
+          setCommunityPreviewError(
+            getShareErrorMessage(
+              error,
+              t(
+                "communityShare.import.loadFailed",
+                "Could not load community MCP details.",
+              ),
+            ),
+          );
+        }
+      })
+      .finally(() => {
+        if (active) {
+          setIsLoadingCommunityPreview(false);
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [t, template.communityShareId]);
+
+  const effectiveTemplate = useMemo((): McpMarketTemplate => {
+    if (!communityPreview || communityPreview.payload.kind !== "mcp") {
+      return template;
+    }
+    const payload = communityPreview.payload;
+    let transport: McpTransport = "stdio";
+    if (payload.transport === "http") {
+      transport = "streamable-http";
+    } else if (payload.transport === "sse") {
+      transport = "sse";
+    }
+
+    let mergedTags = template.tags;
+    if (payload.tags.length > 0) {
+      mergedTags = payload.tags;
+    }
+
+    return {
+      ...template,
+      version: String(communityPreview.version),
+      name: payload.name || template.name,
+      displayName: communityPreview.title || template.displayName,
+      description: communityPreview.description || template.description,
+      transport,
+      command: payload.command,
+      args: payload.args,
+      url: payload.url,
+      env: payload.envPlaceholders,
+      headers: payload.headerPlaceholders,
+      tags: mergedTags,
+      author: communityPreview.author || template.author,
+      license: communityPreview.license || template.license,
+      likeCount: communityPreview.likes,
+      useCount: communityPreview.uses,
+    };
+  }, [communityPreview, template]);
+
+  const communityInputSpecs = useMemo((): CommunityShareMcpInputSpec[] => {
+    if (communityPreview && communityPreview.payload.kind === "mcp") {
+      return communityPreview.payload.inputSpecs;
+    }
+    if (!isCommunityShare || !template.requiredEnv) {
+      return [];
+    }
+    return template.requiredEnv.map((req) => {
+      let target: "env" | "header" = "env";
+      if (req.source === "headers") {
+        target = "header";
+      }
+      return {
+        key: req.name,
+        target,
+        placeholder: req.placeholder ?? `<${req.name}>`,
+        description: req.description,
+        required: req.required,
+        sensitive: true,
+      };
+    });
+  }, [communityPreview, isCommunityShare, template.requiredEnv]);
+
+  const communityEnvVariables = useMemo(
+    () => mapShareInputSpecsToEnvVariables(communityInputSpecs),
+    [communityInputSpecs],
+  );
+  const isCommunityBlocked = Boolean(communityPreview?.blocked);
   const templateTrust = normalizeMcpTrustLevel(
-    template.source?.trustLevel,
-    template.source?.id === OFFICIAL_MCP_SOURCE_ID,
-    template.source?.id,
+    effectiveTemplate.source?.trustLevel,
+    effectiveTemplate.source?.id === OFFICIAL_MCP_SOURCE_ID,
+    effectiveTemplate.source?.id,
   );
   const configContent = useMemo(
-    () => buildTemplateConfig(template),
-    [template],
+    () => buildTemplateConfig(effectiveTemplate),
+    [effectiveTemplate],
   );
   const installCommand = useMemo(
-    () => formatInstallCommand(template),
-    [template],
+    () => formatInstallCommand(effectiveTemplate),
+    [effectiveTemplate],
   );
-  const installLabel = getInstallLabel(template, t);
-  const envKeys = Object.keys(template.env ?? {}).join("\n");
-  const headerKeys = Object.keys(template.headers ?? {}).join("\n");
+  const installLabel = getInstallLabel(effectiveTemplate, t);
+  const envKeys = Object.keys(effectiveTemplate.env ?? {}).join("\n");
+  const headerKeys = Object.keys(effectiveTemplate.headers ?? {}).join("\n");
   const requiredEnvEntries = useMemo(
     () =>
-      Object.keys(template.env ?? {}).map((name) => ({
+      Object.keys(effectiveTemplate.env ?? {}).map((name) => ({
         name,
         description: getEnvDescription(name, t),
       })),
-    [t, template.env],
+    [t, effectiveTemplate.env],
   );
   const placeholderEntries = useMemo(
     () =>
       getPlaceholderDescriptions(
         [
-          ...(template.args ?? []),
-          template.url ?? "",
-          ...Object.values(template.headers ?? {}),
+          ...(effectiveTemplate.args ?? []),
+          effectiveTemplate.url ?? "",
+          ...Object.values(effectiveTemplate.headers ?? {}),
         ],
         t,
       ),
-    [t, template.args, template.headers, template.url],
+    [t, effectiveTemplate.args, effectiveTemplate.headers, effectiveTemplate.url],
   );
   const hasConfigRequirements =
-    requiredEnvEntries.length > 0 || placeholderEntries.length > 0;
+    communityInputSpecs.length > 0 ||
+    requiredEnvEntries.length > 0 ||
+    placeholderEntries.length > 0;
 
   const refreshUpdateCheck = useCallback(async () => {
     if (!installedServer) return;
@@ -274,10 +426,69 @@ export function McpMarketDetailModal({
   useEffect(() => {
     setUpdateCheck(null);
     setUpdateError(null);
-    if (installedServer) void refreshUpdateCheck();
-  }, [installedServer, refreshUpdateCheck]);
+    if (installedServer && !isCommunityShare) {
+      void refreshUpdateCheck();
+    }
+  }, [installedServer, isCommunityShare, refreshUpdateCheck]);
+
+  const handleCommunityInstall = async (
+    mode: "create" | "update",
+  ): Promise<void> => {
+    const shareId = template.communityShareId;
+    if (
+      !shareId ||
+      isInstalling ||
+      isCommunityBlocked ||
+      typeof window.api?.communityShare?.importShare !== "function"
+    ) {
+      return;
+    }
+
+    const split = splitShareMcpInputValues(communityInputSpecs, mcpFieldValues);
+    if (split.missingKeys.size > 0) {
+      setMissingMcpKeys(split.missingKeys);
+      setCommunityInstallError(
+        t(
+          "communityShare.import.missingMcpRequired",
+          "Please fill in all required local environment variables or headers before installing.",
+        ),
+      );
+      return;
+    }
+
+    setMissingMcpKeys(new Set());
+    setCommunityInstallError(null);
+    setIsInstalling(true);
+    try {
+      await window.api.communityShare.importShare({
+        kind: "mcp",
+        shareId,
+        mode,
+        targetAssetId: installedServer?.id,
+        mcpEnvValues: split.envValues,
+        mcpHeaderValues: split.headerValues,
+      });
+      await useMcpStore.getState().refreshLibrary();
+    } catch (error) {
+      setCommunityInstallError(
+        getShareErrorMessage(
+          error,
+          t(
+            "communityShare.import.importFailed",
+            "Could not install community MCP server. Please try again.",
+          ),
+        ),
+      );
+    } finally {
+      setIsInstalling(false);
+    }
+  };
 
   const handleInstall = async () => {
+    if (isCommunityShare) {
+      await handleCommunityInstall("create");
+      return;
+    }
     if (isInstalled || isInstalling) {
       return;
     }
@@ -327,7 +538,10 @@ export function McpMarketDetailModal({
         ),
       }[updateCheck.status]
     : null;
-  const canApplySafeUpdate = updateCheck?.status === "update-available";
+  const canApplyCommunityUpdate =
+    isCommunityShare && communityPreview?.existingImport?.hasUpdate === true;
+  const canApplySafeUpdate =
+    canApplyCommunityUpdate || updateCheck?.status === "update-available";
   const canForceUpdate =
     updateCheck?.status === "conflict" ||
     updateCheck?.status === "legacy-review";
@@ -472,7 +686,70 @@ export function McpMarketDetailModal({
                 {t("mcp.configuration", "Configuration")}
               </h3>
               <div className="rounded-2xl border border-border app-wallpaper-surface p-4">
-                {hasConfigRequirements ? (
+                {isCommunityShare && isLoadingCommunityPreview && (
+                  <div className="mb-3 inline-flex items-center gap-2 text-xs text-muted-foreground">
+                    <Loader2Icon aria-hidden="true" className="h-3.5 w-3.5 animate-spin" />
+                    <span>
+                      {t(
+                        "communityShare.import.loading",
+                        "Loading sanitized community configuration...",
+                      )}
+                    </span>
+                  </div>
+                )}
+                {communityPreviewError && (
+                  <div
+                    role="alert"
+                    className="mb-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300"
+                  >
+                    {communityPreviewError}
+                  </div>
+                )}
+                {communityPreview && communityPreview.safetyIssues.length > 0 && (
+                  <div className="mb-3 space-y-2">
+                    {communityPreview.safetyIssues.map((issue) => (
+                      <div
+                        key={`${issue.code}-${issue.message}`}
+                        className="flex items-start gap-2 rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+                      >
+                        <AlertTriangleIcon
+                          aria-hidden="true"
+                          className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                        />
+                        <span>{issue.message}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {isCommunityShare && communityEnvVariables.length > 0 ? (
+                  <div data-testid="mcp-community-input-fields" className="space-y-3">
+                    <McpAddressEnvFields
+                      variables={communityEnvVariables}
+                      values={mcpFieldValues}
+                      revealedKeys={revealedMcpKeys}
+                      missingRequiredNames={missingMcpKeys}
+                      disabled={isInstalling}
+                      onChangeValue={(key, value) => {
+                        setMcpFieldValues((prev) => ({ ...prev, [key]: value }));
+                        setMissingMcpKeys((prev) => {
+                          if (!prev.has(key)) {
+                            return prev;
+                          }
+                          const next = new Set(prev);
+                          next.delete(key);
+                          return next;
+                        });
+                        setCommunityInstallError(null);
+                      }}
+                      onToggleReveal={(key) => {
+                        setRevealedMcpKeys((prev) => ({
+                          ...prev,
+                          [key]: !prev[key],
+                        }));
+                      }}
+                    />
+                  </div>
+                ) : hasConfigRequirements ? (
                   <div className="space-y-4">
                     {requiredEnvEntries.length > 0 ? (
                       <div className="space-y-2">
@@ -610,37 +887,39 @@ export function McpMarketDetailModal({
               <div className="grid gap-3 sm:grid-cols-2">
                 <DetailRow
                   label={t("mcp.name", "Name")}
-                  value={template.name}
+                  value={effectiveTemplate.name}
                 />
                 <DetailRow
                   label={t("mcp.transport", "Transport")}
-                  value={template.transport}
+                  value={effectiveTemplate.transport}
                 />
                 <DetailRow
                   label={t("mcp.source", "Source")}
-                  value={getMcpTemplateSourceLabel(template, null, t)}
+                  value={getMcpTemplateSourceLabel(effectiveTemplate, null, t)}
+                />
+                <DetailRow
+                  label={t("promptStore.detailAuthor", "Author")}
+                  value={effectiveTemplate.author}
+                />
+                <DetailRow
+                  label={t("promptStore.detailLicense", "License")}
+                  value={effectiveTemplate.license}
                 />
                 <DetailRow
                   label={t("mcp.runtime", "Runtime")}
-                  value={template.runtime}
+                  value={effectiveTemplate.runtime}
                 />
                 <DetailRow
                   label={t("common.version", "Version")}
-                  value={template.version}
+                  value={effectiveTemplate.version}
                 />
                 <DetailRow
                   label={t("mcp.packageOrScript", "Package / Script")}
-                  value={template.packageName}
+                  value={effectiveTemplate.packageName}
                 />
                 <DetailRow
                   label={t("mcp.command", "Command")}
-                  value={
-                    template.transport === "stdio"
-                      ? [template.command, ...(template.args ?? [])]
-                          .filter(Boolean)
-                          .join(" ")
-                      : template.url
-                  }
+                  value={installCommand}
                 />
                 <DetailRow
                   label={t("mcp.env", "Environment")}
@@ -687,13 +966,36 @@ export function McpMarketDetailModal({
 
         <div
           data-testid="mcp-market-install-footer"
-          className="shrink-0 border-t border-border p-5"
+          className="shrink-0 space-y-3 border-t border-border p-5"
         >
+          {template.communityShareId && (
+            <CommunityShareEngagementBar
+              kind="mcp"
+              shareId={template.communityShareId}
+              initialLikes={effectiveTemplate.likeCount}
+              uses={effectiveTemplate.useCount}
+            />
+          )}
+          {communityInstallError && (
+            <div
+              role="alert"
+              data-testid="mcp-community-install-error"
+              className="rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+            >
+              {communityInstallError}
+            </div>
+          )}
           <button
             type="button"
+            data-testid="mcp-market-install-button"
             onClick={() => {
               if (!isInstalled) {
                 void handleInstall();
+              } else if (
+                isCommunityShare &&
+                communityPreview?.existingImport?.hasUpdate
+              ) {
+                void handleCommunityInstall("update");
               } else if (canApplySafeUpdate) {
                 void handleUpdate(false);
               } else if (canForceUpdate) {
@@ -706,7 +1008,12 @@ export function McpMarketDetailModal({
               isInstalling ||
               isCheckingUpdate ||
               isUpdating ||
+              (isCommunityShare && isCommunityBlocked) ||
               (isInstalled &&
+                !(
+                  isCommunityShare &&
+                  communityPreview?.existingImport?.hasUpdate
+                ) &&
                 !canApplySafeUpdate &&
                 !canForceUpdate &&
                 !updateError)

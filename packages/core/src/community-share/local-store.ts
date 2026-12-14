@@ -18,6 +18,7 @@ interface StoredAuthoredShareRecord extends CommunityShareLocalRecord {
 
 interface CommunityShareStoreFile {
   schemaVersion: 1;
+  deviceId?: string;
   authored: StoredAuthoredShareRecord[];
   imported: CommunityShareImportedSourceRecord[];
 }
@@ -34,6 +35,7 @@ export interface CommunityShareLocalStoreOptions {
  */
 export interface CommunityShareLocalStore {
   getFilePath: () => string;
+  getOrCreateDeviceHash: () => string;
   listPublicRecords: () => CommunityShareLocalRecord[];
   getPublicRecordByShareId: (shareId: string) => CommunityShareLocalRecord | null;
   getPublicRecordByAsset: (
@@ -115,8 +117,14 @@ function readStoreFile(filePath: string): CommunityShareStoreFile {
   ) {
     throw new Error(`Invalid community-shares store format at ${filePath}`);
   }
+  let deviceId: string | undefined;
+  if (typeof parsed.deviceId === "string") {
+    deviceId = parsed.deviceId;
+  }
+
   return {
     schemaVersion: STORE_SCHEMA_VERSION,
+    deviceId,
     authored: parsed.authored as StoredAuthoredShareRecord[],
     imported: parsed.imported as CommunityShareImportedSourceRecord[],
   };
@@ -171,6 +179,20 @@ export function createCommunityShareLocalStore(
 
   return {
     getFilePath: () => resolveFilePath(),
+
+    getOrCreateDeviceHash: () => {
+      const filePath = resolveFilePath();
+      const store = readStoreFile(filePath);
+      let deviceId = "";
+      if (typeof store.deviceId === "string" && store.deviceId.trim().length >= 16) {
+        deviceId = store.deviceId.trim();
+      } else {
+        deviceId = crypto.randomUUID();
+        store.deviceId = deviceId;
+        writeStoreFileAtomically(filePath, store);
+      }
+      return crypto.createHash("sha256").update(`community-device:${deviceId}`).digest("hex");
+    },
 
     listPublicRecords: () => {
       const store = readStoreFile(resolveFilePath());

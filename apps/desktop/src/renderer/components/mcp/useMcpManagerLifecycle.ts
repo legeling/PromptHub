@@ -1,4 +1,6 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
+import { MCP_OFFICIAL_MARKET_SOURCE_ID } from "@prompthub/shared/constants/mcp-market";
+import { useCommunityShareStore } from "../community-share/useCommunityShareState";
 import type { McpManagerBindings } from "./useMcpManagerBindings";
 import type { McpLibraryModel } from "./useMcpLibraryModel";
 import type { McpManagerState } from "./useMcpManagerState";
@@ -48,6 +50,11 @@ function useMcpMarketSourceLoading(bindings: McpManagerBindings) {
     selectedMarketSourceId,
     selectedTab,
   } = bindings.mcpStore;
+  const mcpCatalogRevision = useCommunityShareStore(
+    (state) => state.catalogRevisionByKind.mcp,
+  );
+  const lastCatalogRevisionRef = useRef(mcpCatalogRevision);
+
   useEffect(() => {
     if (selectedTab === "market" && marketSources.length > 0) {
       void loadMarketSource(selectedMarketSourceId);
@@ -59,6 +66,13 @@ function useMcpMarketSourceLoading(bindings: McpManagerBindings) {
     selectedMarketSourceId,
     selectedTab,
   ]);
+
+  useEffect(() => {
+    if (mcpCatalogRevision > lastCatalogRevisionRef.current) {
+      lastCatalogRevisionRef.current = mcpCatalogRevision;
+      void loadMarketSource(MCP_OFFICIAL_MARKET_SOURCE_ID, true);
+    }
+  }, [loadMarketSource, mcpCatalogRevision]);
 }
 
 function useMcpCreateModalEvent(

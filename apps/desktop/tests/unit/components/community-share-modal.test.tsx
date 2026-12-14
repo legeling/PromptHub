@@ -177,6 +177,9 @@ function installCommunityShareApi(
     exportSubmissionBundle: vi.fn(),
     fetchSharePreview: vi.fn(),
     importShare: vi.fn(),
+    listCommunityShares: vi.fn(),
+    likeShare: vi.fn(),
+    reportShare: vi.fn(),
     onShareDeepLink: vi.fn().mockReturnValue(() => undefined),
     ...overrides,
   };
@@ -418,7 +421,7 @@ describe("CommunityShareModal", () => {
     ).toBeVisible();
     expect(screen.getByTestId("community-share-export-file")).toBeVisible();
     expect(
-      screen.getByRole("button", { name: /Try link again/i }),
+      screen.getByRole("button", { name: /Retry publish/i }),
     ).toBeVisible();
   });
 
@@ -480,7 +483,7 @@ describe("CommunityShareModal", () => {
     expect(unpublishShare).not.toHaveBeenCalled();
 
     const confirmButtons = await screen.findAllByRole("button", {
-      name: /Stop sharing/i,
+      name: /Remove from store/i,
     });
     fireEvent.click(confirmButtons[confirmButtons.length - 1]);
 
@@ -544,7 +547,7 @@ describe("CommunityShareModal", () => {
     expect(
       await screen.findByTestId("community-share-offline-fallback"),
     ).toBeVisible();
-    const retryBtn = screen.getByRole("button", { name: /Try link again/i });
+    const retryBtn = screen.getByRole("button", { name: /Retry publish/i });
     expect(retryBtn).toBeVisible();
 
     // Retry succeeds with auto-filled description; drift banner must NOT falsely appear

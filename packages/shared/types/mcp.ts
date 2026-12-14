@@ -207,6 +207,18 @@ export interface McpMarketTemplate {
     trustLevel?: "official" | "verified" | "community";
   };
   requiredEnv?: McpEnvRequirement[];
+  /** 若模板来自社区直传分享，记录其 12 位 `shareId`。 */
+  communityShareId?: string;
+  /** 社区模板作者署名。 */
+  author?: string;
+  /** 社区模板开源/知识共享协议。 */
+  license?: string;
+  /** 社区模板点赞数。 */
+  likeCount?: number;
+  /** 社区模板安装/使用数。 */
+  useCount?: number;
+  /** 社区模板分享页面链接。 */
+  shareUrl?: string;
 }
 
 export type McpMarketUpdateStatus =
