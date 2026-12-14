@@ -13,6 +13,8 @@ import {
   createPrompt,
   createPromptVersion,
   deletePrompt,
+  getPrompt,
+  getPromptSummaries,
   getPromptVersionDiff,
   getPromptVersions,
   getPrompts,
@@ -135,5 +137,47 @@ describe('client prompts api', () => {
     expect(fetchWithAuthRetryMock).toHaveBeenNthCalledWith(6, `/api/prompts/${encodedId}/versions`, expect.any(Object));
     expect(fetchWithAuthRetryMock).toHaveBeenNthCalledWith(7, `/api/prompts/${encodedId}/versions/2/rollback`, expect.any(Object));
     expect(fetchWithAuthRetryMock).toHaveBeenNthCalledWith(8, `/api/prompts/${encodedId}/versions/diff?from=1&to=2`, expect.any(Object));
+  });
+
+  it('requests view=summary for getPromptSummaries and encodes ids for on-demand getPrompt', async () => {
+    fetchWithAuthRetryMock
+      .mockResolvedValueOnce(
+        createJsonResponse(200, {
+          data: [{ id: 'summary-1', title: 'Lightweight' }],
+        }),
+      )
+      .mockResolvedValueOnce(
+        createJsonResponse(200, {
+          data: { id: 'prompt/a?b#c', title: 'Full', userPrompt: 'Full body' },
+        }),
+      );
+
+    const summaries = await getPromptSummaries('token-1', {
+      scope: 'all',
+      keyword: 'needle',
+      tags: ['legal,review', 'ops'],
+      sortBy: 'createdAt',
+      sortOrder: 'desc',
+      limit: 25,
+      offset: 5,
+    });
+    const detail = await getPrompt('token-1', 'prompt/a?b#c');
+
+    expect(summaries.data).toEqual([{ id: 'summary-1', title: 'Lightweight' }]);
+    expect(detail.data.userPrompt).toBe('Full body');
+    expect(fetchWithAuthRetryMock).toHaveBeenNthCalledWith(
+      1,
+      '/api/prompts?scope=all&view=summary&keyword=needle&tag=legal%2Creview&tag=ops&sortBy=createdAt&sortOrder=desc&limit=25&offset=5',
+      {
+        headers: { Authorization: 'Bearer token-1' },
+      },
+    );
+    expect(fetchWithAuthRetryMock).toHaveBeenNthCalledWith(
+      2,
+      '/api/prompts/prompt%2Fa%3Fb%23c',
+      {
+        headers: { Authorization: 'Bearer token-1' },
+      },
+    );
   });
 });

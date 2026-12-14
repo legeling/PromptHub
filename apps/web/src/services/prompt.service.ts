@@ -8,8 +8,10 @@ import type {
   Prompt,
   PromptRelation,
   PromptRelationQuery,
-  PromptVersion,
+  PromptSummary,
   PromptTagDeleteResult,
+  PromptType,
+  PromptVersion,
   SearchQuery,
   UpdateOutputFormatItemDTO,
   UpdatePromptDTO,
@@ -31,17 +33,14 @@ interface PromptRow {
   visibility: 'private' | 'shared';
 }
 
-interface PromptListRow extends PromptRow {
+interface PromptSummaryRow extends PromptRow {
   title: string;
   description: string | null;
   prompt_type: Prompt['promptType'] | null;
-  system_prompt: string | null;
-  system_prompt_en: string | null;
-  user_prompt: string;
-  user_prompt_en: string | null;
-  variables: string | null;
   tags: string | null;
   folder_id: string | null;
+  parent_id: string | null;
+  sort_order: number | null;
   images: string | null;
   videos: string | null;
   is_favorite: number;
@@ -49,11 +48,61 @@ interface PromptListRow extends PromptRow {
   current_version: number;
   usage_count: number;
   source: string | null;
-  notes: string | null;
-  last_ai_response: string | null;
   created_at: number;
   updated_at: number;
 }
+
+interface PromptListRow extends PromptSummaryRow {
+  system_prompt: string | null;
+  system_prompt_en: string | null;
+  user_prompt: string;
+  user_prompt_en: string | null;
+  variables: string | null;
+  notes: string | null;
+  last_ai_response: string | null;
+}
+
+const DEFAULT_PROMPT_TYPE: PromptType = 'text';
+const DEFAULT_PROMPT_SORT_ORDER = 0;
+const DEFAULT_LIST_OFFSET = 0;
+
+/**
+ * 列表投影严格只选 `PromptSummary` 所需的 19 个元数据列，
+ * 与 `packages/db/src/prompt.ts` 的 `getAllMeta()` 保持字段对齐，
+ * 刻意不投影大文本与大 JSON 列（user_prompt / system_prompt / notes / last_ai_response / variables）。
+ */
+const PROMPT_SUMMARY_SELECT_COLUMNS = [
+  'id',
+  'owner_user_id',
+  'visibility',
+  'title',
+  'description',
+  'prompt_type',
+  'tags',
+  'folder_id',
+  'parent_id',
+  'sort_order',
+  'images',
+  'videos',
+  'is_favorite',
+  'is_pinned',
+  'usage_count',
+  'source',
+  'current_version',
+  'created_at',
+  'updated_at',
+].join(', ');
+
+const PROMPT_FULL_SELECT_COLUMNS = [
+  PROMPT_SUMMARY_SELECT_COLUMNS,
+  'system_prompt',
+  'system_prompt_en',
+  'user_prompt',
+  'user_prompt_en',
+  'variables',
+  'notes',
+  'last_ai_response',
+].join(', ');
 
 interface PromptTagRow extends PromptRow {
   tags: string | null;
@@ -91,8 +140,21 @@ export interface PromptListResult {
   total: number;
 }
 
+export interface PromptSummaryListResult {
+  items: PromptSummary[];
+  total: number;
+}
+
 function parseJsonArray<T>(value: string | null | undefined): T[] {
   return JSON.parse(value || '[]') as T[];
+}
+
+function resolvePromptType(rawType: Prompt['promptType'] | null): PromptType {
+  if (rawType) {
+    return rawType;
+  }
+
+  return DEFAULT_PROMPT_TYPE;
 }
 
 function escapeLikePattern(value: string): string {
@@ -128,26 +190,43 @@ export class PromptService {
     })();
   }
 
+  /**
+   * 查询当前用户可见的完整 Prompt 列表（含正文、变量、备注与 AI 响应）。
+   *
+   * 保留给导出、同步与显式请求完整记录的调用方，避免破坏既有全量契约。
+   *
+   * @param actor - 当前认证用户上下文
+   * @param query - 列表筛选、排序与分页参数
+   * @returns 完整 Prompt 列表及过滤后总条数
+   * @throws {PromptServiceError} 查询执行异常时向上传播
+   */
   list(actor: PromptActor, query: SearchQuery): PromptListResult {
-    const shouldPageInSql = query.sortBy !== 'title' && (query.limit !== undefined || query.offset !== undefined);
-    const rows = this.getVisibleRows(actor, query, shouldPageInSql);
-    const baseData = rows.map((row) => this.rowToPrompt(row));
+    return this.listWithProjection<PromptListRow, Prompt>(
+      actor,
+      query,
+      PROMPT_FULL_SELECT_COLUMNS,
+      (row) => this.rowToPrompt(row),
+    );
+  }
 
-    if (shouldPageInSql) {
-      return {
-        items: baseData,
-        total: this.countVisibleRows(actor, query),
-      };
-    }
-
-    const sorted = query.sortBy === 'title' ? this.sortPrompts(baseData, query.sortBy, query.sortOrder) : baseData;
-    const total = baseData.length;
-    const offset = query.offset ?? 0;
-    const limit = query.limit ?? sorted.length;
-    return {
-      items: sorted.slice(offset, offset + limit),
-      total,
-    };
+  /**
+   * 查询当前用户可见的轻量 PromptSummary 列表投影。
+   *
+   * SQL 层仅投影列表视图所需的元数据列，不读取也不返回正文、变量、备注与 AI 响应；
+   * WHERE 条件仍共用同一过滤逻辑，因此权限隔离、正文关键词召回、排序与分页语义与全量列表一致。
+   *
+   * @param actor - 当前认证用户上下文
+   * @param query - 列表筛选、排序与分页参数
+   * @returns 轻量 PromptSummary 列表及过滤后总条数
+   * @throws {PromptServiceError} 查询执行异常时向上传播
+   */
+  listSummaries(actor: PromptActor, query: SearchQuery): PromptSummaryListResult {
+    return this.listWithProjection<PromptSummaryRow, PromptSummary>(
+      actor,
+      query,
+      PROMPT_SUMMARY_SELECT_COLUMNS,
+      (row) => this.rowToPromptSummary(row),
+    );
   }
 
   getById(actor: PromptActor, id: string): Prompt {
@@ -513,9 +592,65 @@ export class PromptService {
     syncPromptWorkspaceFromDatabase(this.promptDb, new FolderDB(this.db));
   }
 
-  private getVisibleRows(actor: PromptActor, query: SearchQuery, paginateInSql: boolean): PromptListRow[] {
+  /**
+   * 使用指定 SQL 列投影与行映射函数执行可见 Prompt 列表查询。
+   *
+   * 标题排序依赖本地化 `localeCompare`，因此与全量查询保持一致在内存中完成排序与切片；
+   * 其他排序字段直接下推到 SQL 执行分页并单独统计过滤后总数。
+   *
+   * @param actor - 当前认证用户上下文
+   * @param query - 列表筛选、排序与分页参数
+   * @param selectColumnsSql - SELECT 子句列清单
+   * @param mapRow - 数据库行到业务对象的映射函数
+   * @returns 列表项与过滤后总条数
+   * @throws {Error} 底层 SQLite 查询异常时向上传播
+   */
+  private listWithProjection<TRow, TItem extends PromptSummary>(
+    actor: PromptActor,
+    query: SearchQuery,
+    selectColumnsSql: string,
+    mapRow: (row: TRow) => TItem,
+  ): { items: TItem[]; total: number } {
+    const hasPagination = query.limit !== undefined || query.offset !== undefined;
+    const shouldPageInSql = query.sortBy !== 'title' && hasPagination;
+    const rows = this.getVisibleRows<TRow>(
+      actor,
+      query,
+      shouldPageInSql,
+      selectColumnsSql,
+    );
+    const baseData = rows.map((row) => mapRow(row));
+
+    if (shouldPageInSql) {
+      return {
+        items: baseData,
+        total: this.countVisibleRows(actor, query),
+      };
+    }
+
+    let sorted = baseData;
+    if (query.sortBy === 'title') {
+      sorted = this.sortPrompts(baseData, query.sortBy, query.sortOrder);
+    }
+
+    const total = baseData.length;
+    const offset = query.offset ?? DEFAULT_LIST_OFFSET;
+    const limit = query.limit ?? sorted.length;
+
+    return {
+      items: sorted.slice(offset, offset + limit),
+      total,
+    };
+  }
+
+  private getVisibleRows<TRow>(
+    actor: PromptActor,
+    query: SearchQuery,
+    paginateInSql: boolean,
+    selectColumnsSql: string,
+  ): TRow[] {
     const filter = this.buildPromptListFilter(actor, query);
-    let sql = `SELECT * FROM prompts WHERE ${filter.whereSql}`;
+    let sql = `SELECT ${selectColumnsSql} FROM prompts WHERE ${filter.whereSql}`;
 
     if (query.sortBy !== 'title') {
       sql += ` ${this.getPromptListOrderSql(query)}`;
@@ -535,7 +670,7 @@ export class PromptService {
       }
     }
 
-    return this.db.prepare(sql).all(...filter.params) as PromptListRow[];
+    return this.db.prepare(sql).all(...filter.params) as TRow[];
   }
 
   private countVisibleRows(actor: PromptActor, query: SearchQuery): number {
@@ -612,33 +747,48 @@ export class PromptService {
     return `ORDER BY ${sortColumn} ${sortOrder}`;
   }
 
-  private rowToPrompt(row: PromptListRow): Prompt {
+  /**
+   * 将裁剪投影后的数据库行映射为轻量 `PromptSummary`，确保不携带任何正文或大 JSON 字段。
+   *
+   * @param row - 仅含元数据列的数据库行
+   * @returns 列表投影摘要对象
+   * @throws {SyntaxError} 持久化 JSON 列（tags/images/videos）损坏时抛出
+   */
+  private rowToPromptSummary(row: PromptSummaryRow): PromptSummary {
     return {
       id: row.id,
       ownerUserId: row.owner_user_id,
       visibility: row.visibility,
       title: row.title,
       description: row.description,
-      promptType: row.prompt_type || 'text',
+      promptType: resolvePromptType(row.prompt_type),
+      tags: parseJsonArray<string>(row.tags),
+      folderId: row.folder_id,
+      parentId: row.parent_id,
+      order: row.sort_order ?? DEFAULT_PROMPT_SORT_ORDER,
+      images: parseJsonArray<string>(row.images),
+      videos: parseJsonArray<string>(row.videos),
+      isFavorite: row.is_favorite === 1,
+      isPinned: row.is_pinned === 1,
+      usageCount: row.usage_count,
+      source: row.source,
+      version: row.current_version,
+      currentVersion: row.current_version,
+      createdAt: new Date(row.created_at).toISOString(),
+      updatedAt: new Date(row.updated_at).toISOString(),
+    };
+  }
+
+  private rowToPrompt(row: PromptListRow): Prompt {
+    return {
+      ...this.rowToPromptSummary(row),
       systemPrompt: row.system_prompt,
       systemPromptEn: row.system_prompt_en,
       userPrompt: row.user_prompt,
       userPromptEn: row.user_prompt_en,
       variables: parseJsonArray(row.variables),
-      tags: parseJsonArray(row.tags),
-      folderId: row.folder_id,
-      images: parseJsonArray(row.images),
-      videos: parseJsonArray(row.videos),
-      isFavorite: row.is_favorite === 1,
-      isPinned: row.is_pinned === 1,
-      version: row.current_version,
-      currentVersion: row.current_version,
-      usageCount: row.usage_count,
-      source: row.source,
       notes: row.notes,
       lastAiResponse: row.last_ai_response,
-      createdAt: new Date(row.created_at).toISOString(),
-      updatedAt: new Date(row.updated_at).toISOString(),
     };
   }
 
@@ -955,8 +1105,16 @@ export class PromptService {
     }
   }
 
-  private sortPrompts(prompts: Prompt[], sortBy: SearchQuery['sortBy'], sortOrder: SearchQuery['sortOrder']): Prompt[] {
-    const direction = sortOrder === 'asc' ? 1 : -1;
+  private sortPrompts<T extends PromptSummary>(
+    prompts: T[],
+    sortBy: SearchQuery['sortBy'],
+    sortOrder: SearchQuery['sortOrder'],
+  ): T[] {
+    let direction = -1;
+    if (sortOrder === 'asc') {
+      direction = 1;
+    }
+
     const copy = [...prompts];
 
     copy.sort((a, b) => {

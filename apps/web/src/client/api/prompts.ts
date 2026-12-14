@@ -1,7 +1,10 @@
-import type { Prompt, PromptVersion, UpdatePromptDTO } from '@prompthub/shared';
+import type { Prompt, PromptSummary, PromptVersion, UpdatePromptDTO } from '@prompthub/shared';
 import { fetchWithAuthRetry } from './auth-session';
 
+const PROMPT_LIST_VIEW_SUMMARY = 'summary';
+
 export interface PromptData extends Prompt {}
+export type PromptSummaryData = PromptSummary;
 
 interface ApiEnvelope<T> {
   data: T;
@@ -65,28 +68,94 @@ export interface PromptListQuery {
   offset?: number;
 }
 
-function buildQueryString(query: PromptListQuery): string {
+function buildQueryString(
+  query: PromptListQuery,
+  view?: typeof PROMPT_LIST_VIEW_SUMMARY,
+): string {
   const params = new URLSearchParams();
-  if (query.scope) params.set('scope', query.scope);
-  if (query.keyword) params.set('keyword', query.keyword);
+  if (query.scope) {
+    params.set('scope', query.scope);
+  }
+  if (view) {
+    params.set('view', view);
+  }
+  if (query.keyword) {
+    params.set('keyword', query.keyword);
+  }
   if (query.tags?.length) {
     for (const tag of query.tags) {
       params.append('tag', tag);
     }
   }
-  if (query.folderId) params.set('folderId', query.folderId);
-  if (query.isFavorite !== undefined) params.set('isFavorite', String(query.isFavorite));
-  if (query.sortBy) params.set('sortBy', query.sortBy);
-  if (query.sortOrder) params.set('sortOrder', query.sortOrder);
-  if (query.limit !== undefined) params.set('limit', String(query.limit));
-  if (query.offset !== undefined) params.set('offset', String(query.offset));
+  if (query.folderId) {
+    params.set('folderId', query.folderId);
+  }
+  if (query.isFavorite !== undefined) {
+    params.set('isFavorite', String(query.isFavorite));
+  }
+  if (query.sortBy) {
+    params.set('sortBy', query.sortBy);
+  }
+  if (query.sortOrder) {
+    params.set('sortOrder', query.sortOrder);
+  }
+  if (query.limit !== undefined) {
+    params.set('limit', String(query.limit));
+  }
+  if (query.offset !== undefined) {
+    params.set('offset', String(query.offset));
+  }
+
   const result = params.toString();
-  return result ? `?${result}` : '';
+  if (result) {
+    return `?${result}`;
+  }
+
+  return '';
 }
 
 export async function getPrompts(token: string, query: PromptListQuery = {}): Promise<ApiEnvelope<PromptData[]>> {
   return requestJson<PromptData[]>(
     `/api/prompts${buildQueryString(query)}`,
+    { headers: getHeaders(token) },
+    'Request failed',
+  );
+}
+
+/**
+ * 获取轻量 PromptSummary 列表投影（通过 `view=summary` 跳过大文本正文与大 JSON 字段）。
+ *
+ * @param token - 用户访问令牌
+ * @param query - 列表筛选、排序与分页参数
+ * @returns 轻量 PromptSummary 列表响应包
+ * @throws {Error} 接口返回非 2xx 状态时抛出异常
+ */
+export async function getPromptSummaries(
+  token: string,
+  query: PromptListQuery = {},
+): Promise<ApiEnvelope<PromptSummaryData[]>> {
+  return requestJson<PromptSummaryData[]>(
+    `/api/prompts${buildQueryString(query, PROMPT_LIST_VIEW_SUMMARY)}`,
+    { headers: getHeaders(token) },
+    'Request failed',
+  );
+}
+
+/**
+ * 按 ID 按需加载单条完整 Prompt 记录（含正文、变量、备注与 AI 响应）。
+ *
+ * @param token - 用户访问令牌
+ * @param id - Prompt ID
+ * @returns 完整 Prompt 响应包
+ * @throws {Error} 接口返回非 2xx 状态或目标不存在时抛出异常
+ */
+export async function getPrompt(
+  token: string,
+  id: string,
+): Promise<ApiEnvelope<PromptData>> {
+  const promptId = encodePathSegment(id);
+  return requestJson<PromptData>(
+    `/api/prompts/${promptId}`,
     { headers: getHeaders(token) },
     'Request failed',
   );

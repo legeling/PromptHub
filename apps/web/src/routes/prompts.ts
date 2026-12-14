@@ -17,6 +17,13 @@ const promptService = new PromptService();
 const MAX_PROMPT_LIST_KEYWORD_LENGTH = 500;
 const MAX_PROMPT_LIST_TAG_QUERY_LENGTH = 2000;
 const MAX_PROMPT_LIST_TAGS = 50;
+const MAX_PROMPT_LIST_VIEW_PARAMS = 1;
+const PROMPT_LIST_VIEW_FULL = 'full';
+const PROMPT_LIST_VIEW_SUMMARY = 'summary';
+const PROMPT_LIST_VIEWS = [
+  PROMPT_LIST_VIEW_FULL,
+  PROMPT_LIST_VIEW_SUMMARY,
+] as const;
 const MAX_PROMPT_METADATA_TAGS = 100;
 const MAX_PROMPT_METADATA_TAG_LENGTH = 100;
 const MAX_PROMPT_VARIABLES = 50;
@@ -180,6 +187,7 @@ const deleteTagSchema = z.object({
 
 const listQuerySchema = z.object({
   scope: z.enum(['private', 'shared', 'all']).optional(),
+  view: z.enum(PROMPT_LIST_VIEWS).optional(),
   keyword: z.string().max(MAX_PROMPT_LIST_KEYWORD_LENGTH).optional(),
   tags: z.string().max(MAX_PROMPT_LIST_TAG_QUERY_LENGTH).optional(),
   tag: z.string().max(MAX_PROMPT_METADATA_TAG_LENGTH).optional(),
@@ -193,6 +201,23 @@ const listQuerySchema = z.object({
 
 function getLiteralTagQueryValues(requestUrl: string): string[] {
   return new URL(requestUrl).searchParams.getAll('tag');
+}
+
+/**
+ * 校验 `view` 查询参数至多出现一次，避免重复参数导致首值掩盖非法值（HTTP 参数污染）。
+ *
+ * @param requestUrl - 原始请求 URL
+ * @throws {PromptServiceError} 当请求中出现多个 `view` 参数时抛出 422 校验错误
+ */
+function assertSingleViewQueryParam(requestUrl: string): void {
+  const viewValues = new URL(requestUrl).searchParams.getAll('view');
+  if (viewValues.length > MAX_PROMPT_LIST_VIEW_PARAMS) {
+    throw new PromptServiceError(
+      422,
+      ErrorCode.VALIDATION_ERROR,
+      'view: must be specified at most once',
+    );
+  }
 }
 
 function parseTagQuery(legacyTags: string | undefined, literalTags: string[] = []): string[] | undefined {
@@ -349,12 +374,22 @@ prompts.post('/workspace/sync', async (c) => {
 });
 
 prompts.get('/', async (c) => {
+  try {
+    assertSingleViewQueryParam(c.req.url);
+  } catch (routeError) {
+    return toPromptErrorResponse(c, routeError);
+  }
+
   const parsed = listQuerySchema.safeParse(c.req.query());
   if (!parsed.success) {
     const message = parsed.error.issues
       .map((issue) => {
         const path = issue.path.join('.');
-        return path ? `${path}: ${issue.message}` : issue.message;
+        if (path) {
+          return `${path}: ${issue.message}`;
+        }
+
+        return issue.message;
       })
       .join('; ');
     return error(c, 422, ErrorCode.VALIDATION_ERROR, message);
@@ -368,12 +403,17 @@ prompts.get('/', async (c) => {
     return toPromptErrorResponse(c, routeError);
   }
 
+  let isFavorite: boolean | undefined;
+  if (query.isFavorite !== undefined) {
+    isFavorite = query.isFavorite === 'true';
+  }
+
   const normalizedQuery = {
     scope: query.scope,
     keyword: query.keyword,
     tags,
     folderId: query.folderId,
-    isFavorite: query.isFavorite === undefined ? undefined : query.isFavorite === 'true',
+    isFavorite,
     sortBy: query.sortBy,
     sortOrder: query.sortOrder,
     limit: query.limit,
@@ -381,7 +421,17 @@ prompts.get('/', async (c) => {
   };
 
   try {
-    const result = promptService.list(getAuthUser(c), normalizedQuery);
+    const actor = getAuthUser(c);
+    if (query.view === PROMPT_LIST_VIEW_SUMMARY) {
+      const summaryResult = promptService.listSummaries(actor, normalizedQuery);
+      return paginated(c, summaryResult.items, {
+        total: summaryResult.total,
+        limit: normalizedQuery.limit ?? summaryResult.items.length,
+        offset: normalizedQuery.offset ?? 0,
+      });
+    }
+
+    const result = promptService.list(actor, normalizedQuery);
     return paginated(c, result.items, {
       total: result.total,
       limit: normalizedQuery.limit ?? result.items.length,

@@ -16,9 +16,9 @@
 
 | 端 | 源码路径 | 关键职责与符号 |
 | --- | --- | --- |
-| 自托管 Web 路由 | `apps/web/src/routes/prompts.ts`、`apps/web/src/routes/skills.ts`、`apps/web/src/routes/rules.ts`、`apps/web/src/routes/sync.ts`、`apps/web/src/routes/workspace-backups.ts`、`apps/web/src/routes/settings.ts`、`apps/web/src/routes/resource-libraries.ts` | Hono REST API、重复 `tag=` 字面筛选、嵌套设置 patch 与工作区备份路由 |
-| 自托管 Web 服务 | `apps/web/src/services/prompt.service.ts`、`apps/web/src/services/skill.service.ts`、`apps/web/src/services/sync-snapshot.ts`、`apps/web/src/services/workspace-backup-history.ts`、`apps/web/src/services/desktop-backup-store.ts`、`apps/web/src/services/agent-inventory.service.ts`、`apps/web/src/services/agent-services.service.ts` | 业务服务、v0.5.2 自定义扫描根兼容（`resolveLegacyCustomAgents`）、备份校验与存储故障区分、Agent 服务对等边界 |
-| 自托管 Web 客户端 | `apps/web/src/client/contexts/AuthContext.tsx`、`apps/web/src/client/api/prompts.ts`、`apps/web/src/client/api/endpoints.ts`、`apps/web/src/client/desktop/WebRuntimeBoundary.tsx`、`packages/shared/utils/uuid.ts` | 认证上下文（SVG captcha 载荷校验、防双击重复提交）、URL path segment 编码、桌面渲染桥接与非安全 HTTP 上下文兼容 UUID 工具（`createRandomUuid`） |
+| 自托管 Web 路由 | `apps/web/src/routes/prompts.ts`、`apps/web/src/routes/skills.ts`、`apps/web/src/routes/rules.ts`、`apps/web/src/routes/sync.ts`、`apps/web/src/routes/workspace-backups.ts`、`apps/web/src/routes/settings.ts`、`apps/web/src/routes/resource-libraries.ts` | Hono REST API、列表投影（`GET /api/prompts?view=summary`）、重复 `tag=` 字面筛选、嵌套设置 patch 与工作区备份路由 |
+| 自托管 Web 服务 | `apps/web/src/services/prompt.service.ts`、`apps/web/src/services/skill.service.ts`、`apps/web/src/services/sync-snapshot.ts`、`apps/web/src/services/workspace-backup-history.ts`、`apps/web/src/services/desktop-backup-store.ts`、`apps/web/src/services/agent-inventory.service.ts`、`apps/web/src/services/agent-services.service.ts` | 业务服务、`PromptService.listSummaries()` SQL 列裁剪投影、v0.5.2 自定义扫描根兼容（`resolveLegacyCustomAgents`）、备份校验与存储故障区分、Agent 服务对等边界 |
+| 自托管 Web 客户端 | `apps/web/src/client/contexts/AuthContext.tsx`、`apps/web/src/client/api/prompts.ts`、`apps/web/src/client/api/endpoints.ts`、`apps/web/src/client/desktop/install-bridge.ts`、`apps/web/src/client/desktop/WebRuntimeBoundary.tsx`、`packages/shared/utils/uuid.ts` | 认证上下文（SVG captcha 载荷校验、防双击重复提交）、`getPromptSummaries`/`getPrompt` 按需加载、URL path segment 编码、桌面渲染桥接与非安全 HTTP 上下文兼容 UUID 工具（`createRandomUuid`） |
 | Cloudflare Worker | `apps/web-cloudflare/src/worker.ts`、`apps/web-cloudflare/src/auth.ts`、`apps/web-cloudflare/src/sync.ts`、`apps/web-cloudflare/src/web-data.ts`、`apps/web-cloudflare/src/media.ts`、`apps/web-cloudflare/src/response.ts` | `loadSnapshot`、`saveSnapshot`（D1 CAS 条件更新 + `SnapshotConflictError` 409）、`normalizeSnapshot`（版本与容量严格校验）、注册冲突与数据库故障区分 |
 | Mobile 端 | `apps/mobile/src/storage/database.ts`、`apps/mobile/src/storage/mobileSchema.ts`、`apps/mobile/src/storage/repository.ts`、`apps/mobile/src/features/prompts/screens/PromptEditScreen.tsx`、`apps/mobile/src/i18n/resources.ts` | SQLite 本地持久化、读取就绪门禁与移动多语言资源 |
 
@@ -31,6 +31,7 @@
 - 自托管浏览器工作区（**Settings → Data**）的导出/导入面向当前账号可见的 Prompt、版本、附件与工作区设置（JSON 文件）；完整桌面快照（含桌面生图资产库）的恢复由 Desktop 客户端执行（用户指南见 [docs/web-self-hosted.md](../web-self-hosted.md)）。
 - `workspace-backups.ts` 与 `workspace-backup-history.ts` 显式区分输入校验错误（4xx）、版本冲突（409）与服务端存储故障（5xx），避免把磁盘错误误报为非法输入。
 - Web Agent 管理按 ADR-20260802-001 复用共享服务词汇，但在动作层适配或禁用浏览器不可达的本机原生操作（如本地安装到用户主机、系统托盘与原生文件弹窗）。
+- **Prompt 列表 SQL 列裁剪投影与按需加载**：`GET /api/prompts` 支持可选查询参数 `view=full|summary`（默认 `full` 以兼容全量导出/同步调用方；非法或重复 `view` 返回 HTTP 422 `VALIDATION_ERROR`）。`view=summary` 由 `PromptService.listSummaries()` 在 SQL 层仅投影 `PromptSummary` 所需的 19 个元数据列，不查询也不返回 `userPrompt`、`userPromptEn`、`systemPrompt`、`systemPromptEn`、`variables`、`notes`、`lastAiResponse`，同时保持 `scope` 权限隔离、`keyword` 正文检索召回、标签/收藏/文件夹筛选、排序与分页语义一致；`install-bridge.ts` 的 `prompt.getAllMeta()` 直接请求 `GET /api/prompts?scope=all&view=summary`，详情、编辑（含列表/画廊/看板卡片编辑入口）、变量填充复制、版本历史与导出继续按需经 `GET /api/prompts/:id` 或全量接口读取完整记录。
 
 ### 3.2 Cloudflare D1 快照 CAS 与严格校验
 
@@ -62,7 +63,7 @@
 ```bash
 # 自托管 Web 类型检查、Lint 与单测
 pnpm typecheck:web && pnpm lint:web
-pnpm --dir apps/web exec vitest run src/services/sync-snapshot.test.ts src/routes/workspace-backups.test.ts
+pnpm --dir apps/web exec vitest run src/services/prompt.service.test.ts src/routes/prompt-list-projection.test.ts src/services/sync-snapshot.test.ts src/routes/workspace-backups.test.ts
 
 # Cloudflare Worker 单测
 pnpm --dir apps/web-cloudflare exec vitest run tests/sync.test.ts tests/auth.test.ts

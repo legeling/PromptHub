@@ -307,4 +307,192 @@ describe('PromptService', () => {
       ).toThrow(/visibility must match/i);
     });
   });
+
+  describe('listSummaries SQL column projection', () => {
+    const EXCLUDED_SUMMARY_COLUMNS = [
+      'user_prompt',
+      'user_prompt_en',
+      'system_prompt',
+      'system_prompt_en',
+      'variables',
+      'notes',
+      'last_ai_response',
+    ] as const;
+
+    const EXCLUDED_SUMMARY_KEYS = [
+      'userPrompt',
+      'userPromptEn',
+      'systemPrompt',
+      'systemPromptEn',
+      'variables',
+      'notes',
+      'lastAiResponse',
+      'examples',
+      'modelConfig',
+    ] as const;
+
+    it('projects only PromptSummary columns in SQL while keeping body keyword recall and parity with full list', async () => {
+      const [{ PromptService }, { getServerDatabase }, { FolderDB }] = await Promise.all([
+        import('./prompt.service'),
+        import('../database'),
+        import('@prompthub/db'),
+      ]);
+      const db = getServerDatabase();
+      const service = new PromptService();
+      const now = Date.now();
+      const adminActor = { userId: 'proj-admin', role: 'admin' as const };
+      const userActor = { userId: 'proj-user', role: 'user' as const };
+      const otherActor = { userId: 'proj-other', role: 'user' as const };
+
+      for (const actor of [adminActor, userActor, otherActor]) {
+        db.prepare(
+          `INSERT INTO users (id, username, password_hash, role, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        ).run(actor.userId, actor.userId, 'test-password-hash', actor.role, now, now);
+      }
+
+      const folder = new FolderDB(db).create({ name: 'Projection Folder' });
+      db.prepare('UPDATE folders SET owner_user_id = ?, visibility = ? WHERE id = ?').run(
+        userActor.userId,
+        'private',
+        folder.id,
+      );
+
+      const parentPrompt = service.create(userActor, {
+        title: 'Beta Parent',
+        description: 'Parent summary description',
+        systemPrompt: 'System secret token ALPHA_SYS_NEEDLE',
+        userPrompt: 'Body secret token BETA_USER_NEEDLE',
+        userPromptEn: 'English user prompt body',
+        systemPromptEn: 'English system prompt body',
+        variables: [{ name: 'topic', type: 'text', required: true }],
+        tags: ['ops', 'release'],
+        folderId: folder.id,
+        images: ['cover.png'],
+        videos: ['demo.mp4'],
+        source: 'https://example.com/prompt',
+        notes: 'Long private notes',
+        visibility: 'private',
+      });
+      service.update(userActor, parentPrompt.id, {
+        isFavorite: true,
+        isPinned: true,
+        lastAiResponse: 'Cached AI output payload',
+      });
+
+      const childPrompt = service.create(userActor, {
+        title: 'Alpha Child',
+        userPrompt: 'Child prompt body',
+        tags: ['ops'],
+        folderId: folder.id,
+        visibility: 'private',
+      });
+      service.move(userActor, childPrompt.id, parentPrompt.id, 0);
+      db.prepare('UPDATE prompts SET sort_order = ? WHERE id = ?').run(2, childPrompt.id);
+
+      const sharedPrompt = service.create(adminActor, {
+        title: 'Gamma Shared',
+        userPrompt: 'Shared body with BETA_USER_NEEDLE',
+        tags: ['team'],
+        visibility: 'shared',
+      });
+
+      service.create(otherActor, {
+        title: 'Other Private',
+        userPrompt: 'Other user secret with BETA_USER_NEEDLE',
+        visibility: 'private',
+      });
+
+      const prepareSpy = vi.spyOn(db, 'prepare');
+      const allSummary = service.listSummaries(userActor, { scope: 'all' });
+      const selectClause = prepareSpy.mock.calls[0]?.[0]?.split(/\bFROM\s+prompts\b/i)[0] ?? '';
+
+      expect(prepareSpy).toHaveBeenCalledTimes(1);
+      expect(selectClause).not.toContain('*');
+      for (const excludedColumn of EXCLUDED_SUMMARY_COLUMNS) {
+        expect(selectClause).not.toContain(excludedColumn);
+      }
+
+      expect(allSummary.total).toBe(3);
+      expect(allSummary.items.map((item) => item.id).sort()).toEqual(
+        [parentPrompt.id, childPrompt.id, sharedPrompt.id].sort(),
+      );
+
+      const parentSummary = allSummary.items.find((item) => item.id === parentPrompt.id);
+      const childSummary = allSummary.items.find((item) => item.id === childPrompt.id);
+      expect(parentSummary).toEqual(
+        expect.objectContaining({
+          id: parentPrompt.id,
+          ownerUserId: userActor.userId,
+          visibility: 'private',
+          title: 'Beta Parent',
+          description: 'Parent summary description',
+          promptType: 'text',
+          tags: ['ops', 'release'],
+          folderId: folder.id,
+          parentId: null,
+          order: 0,
+          images: ['cover.png'],
+          videos: ['demo.mp4'],
+          isFavorite: true,
+          isPinned: true,
+          source: 'https://example.com/prompt',
+        }),
+      );
+      expect(childSummary).toEqual(
+        expect.objectContaining({
+          id: childPrompt.id,
+          parentId: parentPrompt.id,
+          order: 2,
+        }),
+      );
+
+      for (const item of allSummary.items) {
+        for (const excludedKey of EXCLUDED_SUMMARY_KEYS) {
+          expect(Object.prototype.hasOwnProperty.call(item, excludedKey)).toBe(false);
+        }
+      }
+
+      prepareSpy.mockClear();
+      const keywordSummary = service.listSummaries(userActor, {
+        scope: 'all',
+        keyword: 'BETA_USER_NEEDLE',
+      });
+      const keywordSelectClause =
+        prepareSpy.mock.calls[0]?.[0]?.split(/\bFROM\s+prompts\b/i)[0] ?? '';
+
+      expect(keywordSelectClause).not.toContain('user_prompt');
+      expect(keywordSelectClause).not.toContain('system_prompt');
+      expect(keywordSummary.total).toBe(2);
+      expect(keywordSummary.items.map((item) => item.id).sort()).toEqual(
+        [parentPrompt.id, sharedPrompt.id].sort(),
+      );
+
+      const titleSortedSummary = service.listSummaries(userActor, {
+        scope: 'all',
+        sortBy: 'title',
+        sortOrder: 'asc',
+        limit: 2,
+        offset: 1,
+      });
+      const titleSortedFull = service.list(userActor, {
+        scope: 'all',
+        sortBy: 'title',
+        sortOrder: 'asc',
+        limit: 2,
+        offset: 1,
+      });
+
+      expect(titleSortedSummary.total).toBe(titleSortedFull.total);
+      expect(titleSortedSummary.items.map((item) => item.id)).toEqual(
+        titleSortedFull.items.map((item) => item.id),
+      );
+
+      const privateOnly = service.listSummaries(userActor, { scope: 'private' });
+      const sharedOnly = service.listSummaries(userActor, { scope: 'shared' });
+      expect(privateOnly.total).toBe(2);
+      expect(sharedOnly.total).toBe(1);
+      expect(sharedOnly.items[0]?.id).toBe(sharedPrompt.id);
+    });
+  });
 });

@@ -1,6 +1,5 @@
 import { serializeHostedResourceRequest } from "@prompthub/shared/utils/hosted-resource-limits";
 import { createHostedSkillFiles } from "./skill-files";
-import { promptToSummary } from "@prompthub/shared/utils/prompt-summary";
 import { createResourceLibraryBridge } from "./resource-library";
 import type {
   AITransportRequest,
@@ -17,6 +16,7 @@ import type {
   Prompt,
   PromptRelation,
   PromptRelationQuery,
+  PromptSummary,
   PromptVersion,
   RestorePromptGraphInput,
   RestorePromptGraphResult,
@@ -52,6 +52,8 @@ const JSON_HEADERS = {
 };
 
 const WEB_APP_VERSION = `${rootPackage.version}-web`;
+const PROMPT_ALL_PATH = "/api/prompts?scope=all";
+const PROMPT_SUMMARY_LIST_PATH = "/api/prompts?scope=all&view=summary";
 
 let installed = false;
 
@@ -307,11 +309,8 @@ export function installDesktopBridge(): void {
         apiJsonBody<Prompt>("/api/prompts", "POST", data),
       get: (id: string) =>
         apiJson<Prompt>(`/api/prompts/${encodePathSegment(id)}`),
-      getAll: () => apiJson<Prompt[]>("/api/prompts?scope=all"),
-      getAllMeta: async () =>
-        (await apiJson<Prompt[]>("/api/prompts?scope=all")).map(
-          promptToSummary,
-        ),
+      getAll: () => apiJson<Prompt[]>(PROMPT_ALL_PATH),
+      getAllMeta: () => apiJson<PromptSummary[]>(PROMPT_SUMMARY_LIST_PATH),
       restoreGraph: (input: RestorePromptGraphInput) =>
         apiJsonBody<RestorePromptGraphResult>(
           "/api/prompts/graph/restore",

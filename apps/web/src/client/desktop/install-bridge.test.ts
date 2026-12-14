@@ -903,4 +903,83 @@ describe("installDesktopBridge media helpers", () => {
       expect.objectContaining({ headers: expect.any(Headers) }),
     );
   });
+
+  it("loads prompt summaries via server projection view=summary while keeping full getAll and on-demand get", async () => {
+    const installDesktopBridge = await loadInstallDesktopBridge();
+    const summaryItem = {
+      id: "prompt-1",
+      title: "Projected Summary",
+      tags: ["perf"],
+      isFavorite: false,
+      isPinned: false,
+      usageCount: 3,
+      version: 2,
+      currentVersion: 2,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-02T00:00:00.000Z",
+    };
+    const fullItem = {
+      ...summaryItem,
+      userPrompt: "Complete prompt body {{var}}",
+      systemPrompt: "System instruction",
+      variables: [{ name: "var", type: "text", required: true }],
+      notes: "Author note",
+    };
+    const fetchMock = vi.mocked(fetch);
+    fetchMock
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ data: [summaryItem] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ data: fullItem }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ data: [fullItem] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+
+    installDesktopBridge();
+    const api = Reflect.get(window, "api") as {
+      prompt: {
+        getAllMeta: () => Promise<Array<Record<string, unknown>>>;
+        get: (id: string) => Promise<Record<string, unknown>>;
+        getAll: () => Promise<Array<Record<string, unknown>>>;
+      };
+    };
+
+    const summaries = await api.prompt.getAllMeta();
+    const detail = await api.prompt.get("prompt-1");
+    const fullList = await api.prompt.getAll();
+
+    expect(summaries).toEqual([summaryItem]);
+    expect(Object.prototype.hasOwnProperty.call(summaries[0], "userPrompt")).toBe(
+      false,
+    );
+    expect(detail.userPrompt).toBe("Complete prompt body {{var}}");
+    expect(fullList[0]?.userPrompt).toBe("Complete prompt body {{var}}");
+
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      "/api/prompts?scope=all&view=summary",
+      expect.objectContaining({ headers: expect.any(Headers) }),
+    );
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      "/api/prompts/prompt-1",
+      expect.objectContaining({ headers: expect.any(Headers) }),
+    );
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      3,
+      "/api/prompts?scope=all",
+      expect.objectContaining({ headers: expect.any(Headers) }),
+    );
+  });
 });

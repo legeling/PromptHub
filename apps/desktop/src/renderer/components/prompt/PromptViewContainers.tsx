@@ -2,7 +2,6 @@ import { Suspense, lazy } from "react";
 import { Spinner } from "../ui/Spinner";
 import { PromptListHeader } from "../prompt/PromptListHeader";
 import type {
-  Prompt,
   PromptSummary,
   PromptRelation,
 } from "@prompthub/shared/types";
@@ -49,13 +48,13 @@ const loadingFallback = (
 export interface PromptCardActions {
   onSelect: (id: string) => void;
   onToggleFavorite: (id: string) => void;
-  onCopy: (prompt: Prompt) => void;
-  onEdit: (prompt: Prompt) => void;
-  onDelete: (prompt: Prompt) => void;
-  onAiTest: (prompt: Prompt, mode?: "single" | "compare" | "image") => void;
-  onVersionHistory: (prompt: Prompt) => void;
-  onViewDetail: (prompt: Prompt) => void;
-  onContextMenu: (event: React.MouseEvent, prompt: Prompt) => void;
+  onCopy: (prompt: PromptSummary) => void;
+  onEdit: (prompt: PromptSummary) => void;
+  onDelete: (prompt: PromptSummary) => void;
+  onAiTest: (prompt: PromptSummary, mode?: "single" | "compare" | "image") => void;
+  onVersionHistory: (prompt: PromptSummary) => void;
+  onViewDetail: (prompt: PromptSummary) => void;
+  onContextMenu: (event: React.MouseEvent, prompt: PromptSummary) => void;
 }
 
 /** Extra callbacks/data only the table view consumes. */
