@@ -557,6 +557,37 @@ function showPauseOutcomeToast(
 }
 
 /**
+ * 按 bindingId 合并冲突确认前后的两轮暂停/恢复结果：
+ * 首轮已完成撤回且次轮因磁盘条目已移除而返回 skipped 的目标，
+ * 保留为本次操作的 withdrawn 成果；不把原本就 skipped 的目标计为成功，
+ * 也不对恢复场景已存在的 restored 项重复累加。
+ *
+ * @param {McpSetPausedResult} initialResult 首轮默认调用返回结果
+ * @param {McpSetPausedResult} forcedResult 用户确认覆盖后次轮调用返回结果
+ * @returns {McpSetPausedResult} 合并后的单次用户操作最终结果
+ */
+function mergePauseOverwriteResult(
+  initialResult: McpSetPausedResult,
+  forcedResult: McpSetPausedResult,
+): McpSetPausedResult {
+  const initialByBindingId = new Map<string, McpPauseAffectedTarget>(
+    initialResult.affectedTargets.map((target) => [target.bindingId, target]),
+  );
+  return {
+    ...forcedResult,
+    affectedTargets: forcedResult.affectedTargets.map((target) => {
+      if (target.action === "skipped") {
+        const initialTarget = initialByBindingId.get(target.bindingId);
+        if (initialTarget?.action === "withdrawn") {
+          return initialTarget;
+        }
+      }
+      return target;
+    }),
+  };
+}
+
+/**
  * 创建 MCP 全局暂停/恢复切换处理器：暂停时保留绑定与环境变量；
  * 命中外部同名配置冲突时弹出明确确认框，让用户选择保留外部配置或仅覆盖冲突目标。
  *
@@ -600,13 +631,14 @@ function createPauseToggle(options: McpTargetActionOptions) {
           size: "md",
         });
         if (shouldOverwrite) {
-          result = await options.bindings.mcpStore.setServerPaused(
+          const forcedResult = await options.bindings.mcpStore.setServerPaused(
             serverId,
             paused,
             {
               forceBindingIds: conflictTargets.map((item) => item.bindingId),
             },
           );
+          result = mergePauseOverwriteResult(result, forcedResult);
         }
       }
       showPauseOutcomeToast(result, paused, options);

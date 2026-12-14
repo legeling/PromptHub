@@ -917,6 +917,181 @@ describe("MCP distribution enhancements (SPRINT-02 Part 2)", () => {
     );
   });
 
+  it("merges round-1 withdrawn targets by bindingId without inflating originally-skipped or double-counting restored targets on overwrite", async () => {
+    const mk = (
+      bindingId: string,
+      action: "withdrawn" | "restored" | "skipped" | "conflict" | "failed",
+      conflictKind?: "external-modified" | "external-added",
+    ) => ({
+      bindingId,
+      target: (action === "withdrawn" || action === "restored" || action === "skipped"
+        ? "codex"
+        : "claude") as "codex" | "claude",
+      path: `/tmp/${bindingId}.json`,
+      action,
+      ...(conflictKind ? { conflictKind } : {}),
+      ...(action === "failed" ? { reason: "invalid utf-8" } : {}),
+    });
+    const res = (
+      paused: boolean,
+      affectedTargets: ReturnType<typeof mk>[],
+    ) => ({
+      server: { ...sampleServer, paused },
+      paused,
+      retainedBindingCount: affectedTargets.length,
+      affectedTargets,
+    });
+
+    const showToast = vi.fn();
+    const setServerPaused = vi
+      .fn()
+      // Case A: Pause 1/1/1 -> Overwrite -> 2 withdrawn, 1 failed
+      .mockResolvedValueOnce(
+        res(true, [
+          mk("p1-ok", "withdrawn"),
+          mk("p1-c", "conflict", "external-modified"),
+          mk("p1-f", "failed"),
+        ]),
+      )
+      .mockResolvedValueOnce(
+        res(true, [
+          mk("p1-ok", "skipped"),
+          mk("p1-c", "withdrawn"),
+          mk("p1-f", "failed"),
+        ]),
+      )
+      // Case B: Pause 2/3/1 (+1 originally skipped) -> Overwrite -> 5 withdrawn, 1 failed
+      .mockResolvedValueOnce(
+        res(true, [
+          mk("p2-absent", "skipped"),
+          mk("p2-ok-1", "withdrawn"),
+          mk("p2-ok-2", "withdrawn"),
+          mk("p2-c-1", "conflict", "external-modified"),
+          mk("p2-c-2", "conflict", "external-modified"),
+          mk("p2-c-3", "conflict", "external-modified"),
+          mk("p2-f", "failed"),
+        ]),
+      )
+      .mockResolvedValueOnce(
+        res(true, [
+          mk("p2-absent", "skipped"),
+          mk("p2-ok-1", "skipped"),
+          mk("p2-ok-2", "skipped"),
+          mk("p2-c-1", "withdrawn"),
+          mk("p2-c-2", "withdrawn"),
+          mk("p2-c-3", "withdrawn"),
+          mk("p2-f", "failed"),
+        ]),
+      )
+      // Case C: Resume 1/1/1 -> Overwrite -> 2 restored, 1 failed (no double-count)
+      .mockResolvedValueOnce(
+        res(false, [
+          mk("r1-ok", "restored"),
+          mk("r1-c", "conflict", "external-added"),
+          mk("r1-f", "failed"),
+        ]),
+      )
+      .mockResolvedValueOnce(
+        res(false, [
+          mk("r1-ok", "restored"),
+          mk("r1-c", "restored"),
+          mk("r1-f", "failed"),
+        ]),
+      )
+      // Case D: Resume 2/3/1 -> Overwrite -> 5 restored, 1 failed (no double-count)
+      .mockResolvedValueOnce(
+        res(false, [
+          mk("r2-ok-1", "restored"),
+          mk("r2-ok-2", "restored"),
+          mk("r2-c-1", "conflict", "external-added"),
+          mk("r2-c-2", "conflict", "external-added"),
+          mk("r2-c-3", "conflict", "external-added"),
+          mk("r2-f", "failed"),
+        ]),
+      )
+      .mockResolvedValueOnce(
+        res(false, [
+          mk("r2-ok-1", "restored"),
+          mk("r2-ok-2", "restored"),
+          mk("r2-c-1", "restored"),
+          mk("r2-c-2", "restored"),
+          mk("r2-c-3", "restored"),
+          mk("r2-f", "failed"),
+        ]),
+      );
+
+    let toggleFn: ((serverId: string, paused: boolean) => Promise<void>) | null =
+      null;
+
+    function ActionHarness() {
+      const { t } = useTranslation();
+      const actions = useMcpTargetActions({
+        bindings: {
+          mcpStore: { setServerPaused } as never,
+          showToast,
+          t,
+          disabledPlatformIds: [],
+        } as never,
+        openServerDetail: vi.fn(),
+        reportError: vi.fn(),
+        state: {} as never,
+        targets: { visibleTargetPresets: [codexPreset, claudePreset] } as never,
+      });
+      toggleFn = actions.handleTogglePaused;
+      return <ConfirmationHost />;
+    }
+
+    await renderWithI18n(<ActionHarness />, { language: "zh" });
+
+    const runOverwrite = async (paused: boolean) => {
+      let pending: Promise<void> | undefined;
+      await act(async () => {
+        pending = toggleFn?.("mcp-1", paused);
+        await Promise.resolve();
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "覆盖冲突目标" }));
+        await pending;
+      });
+    };
+
+    await runOverwrite(true);
+    expect(setServerPaused).toHaveBeenNthCalledWith(2, "mcp-1", true, {
+      forceBindingIds: ["p1-c"],
+    });
+    expect(showToast).toHaveBeenLastCalledWith(
+      "已暂停，但有 1 个目标更新失败（已成功 2 个，3 个绑定与环境变量均已保留）",
+      "warning",
+    );
+
+    await runOverwrite(true);
+    expect(setServerPaused).toHaveBeenNthCalledWith(4, "mcp-1", true, {
+      forceBindingIds: ["p2-c-1", "p2-c-2", "p2-c-3"],
+    });
+    expect(showToast).toHaveBeenLastCalledWith(
+      "已暂停，但有 1 个目标更新失败（已成功 5 个，7 个绑定与环境变量均已保留）",
+      "warning",
+    );
+
+    await runOverwrite(false);
+    expect(setServerPaused).toHaveBeenNthCalledWith(6, "mcp-1", false, {
+      forceBindingIds: ["r1-c"],
+    });
+    expect(showToast).toHaveBeenLastCalledWith(
+      "已恢复，但有 1 个目标同步失败（已成功 2 个）",
+      "warning",
+    );
+
+    await runOverwrite(false);
+    expect(setServerPaused).toHaveBeenNthCalledWith(8, "mcp-1", false, {
+      forceBindingIds: ["r2-c-1", "r2-c-2", "r2-c-3"],
+    });
+    expect(showToast).toHaveBeenLastCalledWith(
+      "已恢复，但有 1 个目标同步失败（已成功 5 个）",
+      "warning",
+    );
+  });
+
   it("discards stale address resolve responses when input changes rapidly", async () => {
     vi.useFakeTimers();
     const firstResolve = createDeferred<McpAddressResolveResult>();
