@@ -1163,4 +1163,109 @@ describe("rules store", () => {
     expect(await useRulesStore.getState().saveCurrentRule()).toBe("saved");
     expect(freshSaveMock).toHaveBeenCalledWith("codex-global", "# Fresh rule");
   });
+
+  it("tracks pending deletion confirmation across sync-modal use-managed conflict and reverting draft before Review conflict", async () => {
+    const outOfSyncRule = content({
+      syncStatus: "out-of-sync",
+      content: "# Managed v1",
+      targetContent: "# External v1",
+      targetFingerprint: "v1:present:ext-1",
+    });
+    const resolveConflictMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        conflict: true,
+        code: "RULE_OUT_OF_SYNC",
+        ruleId: "claude-global",
+        targetPath: outOfSyncRule.path,
+        syncStatus: "out-of-sync",
+        targetContent: "",
+        targetFingerprint: "v1:missing",
+        descriptor: {
+          ...outOfSyncRule,
+          exists: false,
+          syncStatus: "out-of-sync",
+        },
+      })
+      .mockResolvedValueOnce({
+        ...outOfSyncRule,
+        exists: true,
+        syncStatus: "synced",
+        targetContent: undefined,
+        targetFingerprint: "v1:present:recreated",
+      });
+    const saveMock = vi.fn();
+    const readMock = vi
+      .fn()
+      .mockResolvedValueOnce(outOfSyncRule)
+      .mockResolvedValue({
+        ...outOfSyncRule,
+        exists: false,
+        syncStatus: "target-missing",
+        targetContent: undefined,
+        targetFingerprint: "v1:missing",
+      });
+
+    installWindowMocks({
+      api: {
+        rules: {
+          list: vi.fn().mockResolvedValue([outOfSyncRule]),
+          read: readMock,
+          save: saveMock,
+          resolveConflict: resolveConflictMock,
+        },
+      },
+    });
+
+    await useRulesStore.getState().loadFiles();
+    expect(useRulesStore.getState().conflictDialogMode).toBe("sync");
+
+    // 1. Sync-modal use-managed hits v1:missing -> records pendingDeletionConfirmRuleIds
+    expect(
+      await useRulesStore.getState().resolveCurrentRuleConflict("use-managed"),
+    ).toBe("conflict");
+    expect(useRulesStore.getState().pendingDeletionConfirmRuleIds).toContain(
+      "claude-global",
+    );
+
+    // 2. Dismiss (Esc) -> Review conflict with unchanged draft MUST reopen sync conflict modal and keep pending flag
+    useRulesStore.getState().dismissConflictDialog("claude-global");
+    await useRulesStore.getState().reviewCurrentConflict();
+    expect(useRulesStore.getState().conflictDialogRuleId).toBe("claude-global");
+    expect(useRulesStore.getState().conflictDialogMode).toBe("sync");
+    expect(useRulesStore.getState().pendingDeletionConfirmRuleIds).toContain(
+      "claude-global",
+    );
+
+    // 3. Dismiss again -> edit draft and click normal Save MUST NOT recreate silently
+    useRulesStore.getState().dismissConflictDialog("claude-global");
+    useRulesStore.getState().setDraftContent("# Edited after sync delete");
+    expect(await useRulesStore.getState().saveCurrentRule()).toBe("conflict");
+    expect(saveMock).not.toHaveBeenCalled();
+    expect(useRulesStore.getState().conflictDialogRuleId).toBe("claude-global");
+    expect(useRulesStore.getState().conflictDialogMode).toBe("save");
+
+    // 4. Dismiss -> revert draft back to managed content -> Review conflict MUST NOT clear pending deletion state
+    useRulesStore.getState().dismissConflictDialog("claude-global");
+    useRulesStore.getState().setDraftContent("# Managed v1");
+    await useRulesStore.getState().reviewCurrentConflict();
+    expect(useRulesStore.getState().conflictDialogRuleId).toBe("claude-global");
+    expect(useRulesStore.getState().pendingDeletionConfirmRuleIds).toContain(
+      "claude-global",
+    );
+
+    // 5. Dismiss -> edit again -> normal Save STILL blocks until explicitly confirmed
+    useRulesStore.getState().dismissConflictDialog("claude-global");
+    useRulesStore.getState().setDraftContent("# Second edit after revert");
+    expect(await useRulesStore.getState().saveCurrentRule()).toBe("conflict");
+    expect(saveMock).not.toHaveBeenCalled();
+
+    // 6. Explicit use-managed confirmation clears pending state
+    expect(
+      await useRulesStore.getState().resolveCurrentRuleConflict("use-managed"),
+    ).toBe("saved");
+    expect(
+      useRulesStore.getState().pendingDeletionConfirmRuleIds,
+    ).not.toContain("claude-global");
+  });
 });

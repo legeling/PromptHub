@@ -277,4 +277,120 @@ describe("RuleConflictModal and RulesManager external deletion UX", () => {
     );
     expect(showToast).not.toHaveBeenCalledWith("Saved successfully", "success");
   });
+
+  it("records pending deletion confirmation from sync-modal use-managed conflict across cancel, review, and normal save", async () => {
+    const outOfSyncFile: RuleFileContent = {
+      id: "claude-global",
+      platformId: "claude",
+      platformName: "Claude Code",
+      platformIcon: "Bot",
+      platformDescription: "Claude rules",
+      name: "CLAUDE.md",
+      description: "Claude rules",
+      path: "/Users/test/.claude/CLAUDE.md",
+      exists: true,
+      group: "assistant",
+      syncStatus: "out-of-sync",
+      content: "# Managed v1",
+      managedExists: true,
+      targetContent: "# External v1",
+      targetFingerprint: "v1:present:ext-1",
+      versions: [],
+    };
+    const resolveConflictMock = vi.fn().mockResolvedValueOnce({
+      conflict: true,
+      code: "RULE_OUT_OF_SYNC",
+      ruleId: "claude-global",
+      targetPath: outOfSyncFile.path,
+      syncStatus: "out-of-sync",
+      targetContent: "",
+      targetFingerprint: "v1:missing",
+      descriptor: {
+        ...outOfSyncFile,
+        exists: false,
+        syncStatus: "out-of-sync",
+      },
+    });
+    const saveMock = vi.fn();
+    const readMock = vi
+      .fn()
+      .mockResolvedValueOnce(outOfSyncFile)
+      .mockResolvedValue({
+        ...outOfSyncFile,
+        exists: false,
+        syncStatus: "target-missing",
+        targetContent: undefined,
+        targetFingerprint: "v1:missing",
+      });
+
+    installWindowMocks({
+      api: {
+        rules: {
+          list: vi.fn().mockResolvedValue([outOfSyncFile]),
+          read: readMock,
+          save: saveMock,
+          resolveConflict: resolveConflictMock,
+        },
+      },
+    });
+
+    await act(async () => {
+      await renderWithI18n(<RulesManager />, { language: "en" });
+    });
+
+    // Sync conflict dialog opens automatically on load -> click Keep PromptHub version -> confirm
+    const syncDialog = await screen.findByRole("dialog");
+    fireEvent.click(
+      within(syncDialog).getByRole("button", {
+        name: "Keep PromptHub version",
+      }),
+    );
+    const confirmDialog = await screen.findByRole("alertdialog");
+    fireEvent.click(
+      within(confirmDialog).getByRole("button", {
+        name: "Overwrite external",
+      }),
+    );
+
+    // Hits v1:missing -> modal updates with missing notice
+    await screen.findByTestId("rules-conflict-missing-notice");
+
+    // Cancel -> Review conflict reopens modal even with unchanged draft
+    fireEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: "Cancel",
+      }),
+    );
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("rules-conflict-missing-notice"),
+      ).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Review conflict" }));
+    await screen.findByTestId("rules-conflict-missing-notice");
+
+    // Cancel -> edit draft -> normal Save must reopen save-conflict dialog without calling rules.save
+    fireEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: "Cancel",
+      }),
+    );
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("rules-conflict-missing-notice"),
+      ).not.toBeInTheDocument();
+    });
+
+    const editor = screen.getByRole("textbox", { name: "Rule Content" });
+    fireEvent.change(editor, {
+      target: { value: "# Edited after sync deletion" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Save and sync to target" }),
+    );
+
+    await screen.findByTestId("rules-conflict-missing-notice");
+    expect(saveMock).not.toHaveBeenCalled();
+  });
 });

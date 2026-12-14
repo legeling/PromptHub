@@ -33,11 +33,13 @@ import {
   captureTargetToQuarantineOrSiblingSync,
   inspectDisplacedPriorSync,
   inspectQuarantinedLateWriteReadonly,
+  prepareQuarantineTargetPathSync,
   preserveLateWriteToRecoveredDirSync,
   reclaimWrittenTargetAndRestorePrior,
   removePriorQuarantineMetaSync,
   restoreDisplacedFileSync,
   writePriorQuarantineMetaSync,
+  type QuarantineReplacedTargetContext,
   type RulePriorQuarantineRecord,
 } from "./rules-prior-quarantine";
 import { assertPlainRuleTargetNotSymlink } from "./rules-target-safety";
@@ -662,6 +664,7 @@ function createCommittedHandle(params: {
   rulesDir?: string;
   baselineRaw?: { ino: number; size: number; rawSha256: string };
   quarantineRecord?: RulePriorQuarantineRecord;
+  quarantineReplaced?: QuarantineReplacedTargetContext;
 }): CommittedRuleTargetHandle {
   let settled = false;
 
@@ -696,6 +699,7 @@ function createCommittedHandle(params: {
           displacedPath: params.displacedPath,
           displacedMode: params.displacedMode,
           preserveDisplacedOnFailure: true,
+          quarantineReplaced: params.quarantineReplaced,
         });
         if (outcome === "restored") {
           removePriorQuarantineMetaSync(params.displacedPath);
@@ -714,7 +718,7 @@ function createCommittedHandle(params: {
         return { lateExternalWriteDetected: false };
       }
 
-      // 极少数跨盘回退同目录隐藏文件：清理前再次复核，避免删掉刚落盘的迟到写入。
+      // 极少数跨盘/隔离目录不可写回退同目录隐藏文件：清理前再次复核，避免删掉刚落盘的迟到写入。
       const finalCheck = inspectDisplacedPriorSync(
         params.displacedPath,
         params.baselineRaw,
@@ -726,6 +730,7 @@ function createCommittedHandle(params: {
           displacedPath: params.displacedPath,
           displacedMode: params.displacedMode,
           preserveDisplacedOnFailure: true,
+          quarantineReplaced: params.quarantineReplaced,
         });
         if (outcome !== "restored") {
           preserveLateWriteToRecoveredDirSync(
@@ -758,6 +763,7 @@ function createCommittedHandle(params: {
           displacedPath: params.displacedPath,
           displacedMode: params.displacedMode,
           preserveDisplacedOnFailure: displacedChanged,
+          quarantineReplaced: params.quarantineReplaced,
         });
         if (outcome === "restored") {
           if (params.displacedPath) {
@@ -1013,10 +1019,21 @@ export async function commitTargetRuleWithBaseline(
         continue;
       }
 
-      // 原子捕获当前目标到内部隔离区（同盘单步 rename，保留原 inode 且零目录污染；跨盘回退同目录隐藏名）。
-      const captured = captureTargetToQuarantineOrSiblingSync(
+      // 进入改名与排他放置背靠背临界区前先完成隔离目录创建与路径计算，将两步间空窗压至纯 node:fs 下限。
+      const preparedQuarantine = prepareQuarantineTargetPathSync(
         resolvedPath,
         options.rulesDir,
+      );
+      const quarantineReplacedContext: QuarantineReplacedTargetContext = {
+        rulesDir: options.rulesDir,
+        ruleId: meta.id,
+        carrier,
+        ...(jsonField ? { jsonField } : {}),
+      };
+
+      const captured = captureTargetToQuarantineOrSiblingSync(
+        resolvedPath,
+        preparedQuarantine,
       );
       if ("code" in captured) {
         if (captured.code === "ENOENT") {
@@ -1035,60 +1052,7 @@ export async function commitTargetRuleWithBaseline(
       displacedPath = capturedDisplacedPath;
       displacedIsQuarantined = captured.isQuarantined;
 
-      // 极短空窗内仅做 O(1) 内核 lstat 快速核验，将大文件全量读盘与 SHA-256 后置到排他放置后、publish 前，
-      // 从而把目标路径短暂空窗从数毫秒压缩到十余微秒，同时在写库前 100% 捕获挪走前及挪走后旧 fd 的写入。
-      let displacedStat: fs.Stats;
-      try {
-        displacedStat = fs.lstatSync(capturedDisplacedPath);
-        if (displacedStat.isSymbolicLink() || !displacedStat.isFile()) {
-          restoreDisplacedFileSync(capturedDisplacedPath, resolvedPath);
-          displacedPath = null;
-          return noopHandle("sync-error");
-        }
-      } catch {
-        restoreDisplacedFileSync(
-          capturedDisplacedPath,
-          resolvedPath,
-          baseline.raw.mode,
-        );
-        displacedPath = null;
-        return noopHandle("sync-error");
-      }
-
-      if (
-        displacedStat.ino !== baseline.raw.ino ||
-        displacedStat.size !== baseline.raw.size
-      ) {
-        restoreDisplacedFileSync(
-          displacedPath,
-          resolvedPath,
-          displacedStat.mode & PERMISSION_BITS_MASK,
-        );
-        displacedPath = null;
-
-        const current = captureRuleTargetSnapshot(meta);
-        if (current.kind === "invalid") {
-          return noopHandle("sync-error");
-        }
-        if (current.kind === "self-managed") {
-          return noopHandle("synced");
-        }
-        if (current.kind === "missing") {
-          if (protectedAgainstDeletion) {
-            throwMissingDeletionConflict(meta, options);
-          }
-          baseline = current;
-          continue;
-        }
-        const conflict = evaluateSaveBaselineConflict(current, options);
-        if (conflict) {
-          throwOutOfSyncFromMatch(meta, conflict, options);
-        }
-        baseline = current;
-        continue;
-      }
-
-      // 执行内核排他放置（若微秒内外部又写入新文件则返回 EEXIST 绝不覆写）。
+      // 紧邻执行内核排他放置（若微秒内外部放入新文件则返回 EEXIST 绝不覆写）；随后在 publish 前完成原件完整核验。
       const placed = placeExclusiveFileSync(
         tempPath,
         resolvedPath,
@@ -1112,7 +1076,7 @@ export async function commitTargetRuleWithBaseline(
           priorFileName: path.basename(displacedPath),
         };
 
-        // 放置后、publish 前立即逐字节核对被隔离原件：同时拦截“挪走前等长改写”与“挪走后已打开旧 fd 写入”。
+        // 放置后、publish 前立即逐字节核对被隔离原件：同时拦截“挪走前改写/替换”与“挪走后已打开旧 fd 写入”。
         const postPlaceCheck = inspectDisplacedPriorSync(displacedPath, {
           ino: baseline.raw.ino,
           size: baseline.raw.size,
@@ -1128,6 +1092,7 @@ export async function commitTargetRuleWithBaseline(
                 ? postPlaceCheck.stat.mode & PERMISSION_BITS_MASK
                 : baseline.raw.mode,
             preserveDisplacedOnFailure: true,
+            quarantineReplaced: quarantineReplacedContext,
           });
           if (rollbackOutcome !== "restored") {
             preserveLateWriteToRecoveredDirSync(
@@ -1187,6 +1152,7 @@ export async function commitTargetRuleWithBaseline(
             rawSha256: baseline.raw.rawSha256,
           },
           quarantineRecord,
+          quarantineReplaced: quarantineReplacedContext,
         });
       }
 

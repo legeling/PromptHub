@@ -706,14 +706,10 @@ export const useRulesStore = create<RulesState>((set, get) => ({
       const latestState = get();
       const hadPendingDeletion =
         latestState.pendingDeletionConfirmRuleIds.includes(refreshed.id);
-      const hasDraftForMissingConfirm =
-        latestState.draftContent !== refreshed.content ||
-        refreshed.managedExists === false;
       const preservePendingDeletionConflict =
         hadPendingDeletion &&
         !refreshed.exists &&
-        refreshed.syncStatus === "target-missing" &&
-        hasDraftForMissingConfirm;
+        refreshed.syncStatus === "target-missing";
       const effectiveFile: RuleFileContent = preservePendingDeletionConflict
         ? {
             ...refreshed,
@@ -729,7 +725,6 @@ export const useRulesStore = create<RulesState>((set, get) => ({
       );
       const stillConflicting = isOutOfSyncRule(effectiveFile);
       const mode: RuleConflictDialogMode =
-        preservePendingDeletionConflict ||
         latestState.draftContent !== effectiveFile.content ||
         effectiveFile.managedExists === false
           ? "save"
@@ -786,6 +781,10 @@ export const useRulesStore = create<RulesState>((set, get) => ({
               : get().draftContent,
           conflictDialogRuleId: isOutOfSyncRule(updated) ? updated.id : null,
           conflictDialogMode: isOutOfSyncRule(updated) ? "sync" : null,
+          pendingDeletionConfirmRuleIds:
+            get().pendingDeletionConfirmRuleIds.filter(
+              (id) => id !== updated.id,
+            ),
         });
       }
     } catch (error) {
@@ -863,6 +862,16 @@ export const useRulesStore = create<RulesState>((set, get) => ({
           dismissedConflictRuleIds: latestState.dismissedConflictRuleIds.filter(
             (id) => id !== selectedRuleId,
           ),
+          pendingDeletionConfirmRuleIds: !targetExists
+            ? Array.from(
+                new Set([
+                  ...latestState.pendingDeletionConfirmRuleIds,
+                  selectedRuleId,
+                ]),
+              )
+            : latestState.pendingDeletionConfirmRuleIds.filter(
+                (id) => id !== selectedRuleId,
+              ),
         });
         return "conflict";
       }

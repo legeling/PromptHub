@@ -89,9 +89,9 @@
 ## 9. 规则保存防外部静默覆盖必须采用「内部隔离区原子捕获 + 排他替换 + 迟到写入对账 + 全路径删除识别与回滚」
 
 - **规则**：
-  1. 单纯在 `renameSync` 前再读一次盘仍存在外部进程介入间隙，且 POSIX 下 `renameSync` 不会让其他进程已打开的旧文件描述符失效；若发布后直接 `unlink` 隔离原件，旧 fd 的迟到写入会落入孤儿 inode 被静默销毁。规则保存必须按规范化目标路径串行执行，先将原件单步原子移入 PromptHub 内部托管目录 `<rulesDir>/.prior-quarantine/`（同卷保 inode 且零目录污染），经 O(1) `lstat` 与排他放置（`fs.linkSync`/`O_EXCL`）后，在 `publish` 前与 `finalizeAfterPublish` 均须核对原件字节摘要，并在宽限期内保留内部隔离链接供只读查看、重开规则库、扫描与再次保存自动归位迟到写入（无法归位时转存 `recovered/`）。
+  1. 单纯在 `renameSync` 前再读一次盘仍存在外部进程介入间隙，且 POSIX 下 `renameSync` 不会让其他进程已打开的旧文件描述符失效；若发布后直接 `unlink` 隔离原件、恢复原件 A 时直接删除被换下的新文件 B，或用固定条数上限在宽限期内提前清理原件，旧 fd 的迟到写入都会落入孤儿 inode 被静默销毁。规则保存必须按规范化目标路径串行执行（`AsyncLocalStorage` 同异步栈可重入），先将原件单步原子移入 `<rulesDir>/.prior-quarantine/`（同卷保 inode 且零目录污染）并紧邻排他放置（`fs.linkSync`/`O_EXCL`），在 `publish` 前与 `finalizeAfterPublish` 均核对原件字节摘要；宽限期（10 分钟）内绝不按条数提前删除未变化原件，恢复原件时被换下的目标文件同样移入隔离区保护，无法直接归位的迟到写入转存 `recovered/` 永久保留；同时须如实记录纯 `node:fs` 无单步 `RENAME_SWAP`/`RENAME_EXCHANGE` 时的极端删除改名重叠边界。
   2. 原件原本存在时，准备阶段与临界区任何安全校验或 `accessSync` 遇到 `ENOENT` 均必须转为 `v1:missing` 删除冲突并在写库前退出，严禁吞成 `sync-error` 后仍落库递增版本；落盘后若托管库/SQLite 发布失败，须在核对目标未被第三方改写的前提下无损回退原件与原 inode；发布后须以最终只读快照对齐入库与返回的 `syncStatus`/`targetContent`/`targetFingerprint`，且 `target-missing` 必须弹警告而非“保存成功”。
-  3. 桌面端重开冲突弹窗（「查看冲突」）须严格只读刷新并保留未确认的删除冲突状态；默认「差异」视图与「并排」视图均需直接明确展示目标缺失而非伪造新增空白行；草稿覆盖与同步弹窗 `use-managed` 均绑定已展示的 `expectedTargetFingerprint`，取消外部删除冲突后再次普通保存必须重弹确认直到用户显式放行（同时保留首次正常创建能力）。
+  3. 桌面端草稿保存弹窗与同步弹窗两入口命中 `v1:missing` 均须统一登记待确认删除状态；「查看冲突」严格只读刷新且不因草稿暂与托管正文一致而误清该状态；默认「差异」视图与「并排」视图均需直接明确展示目标缺失而非伪造新增空白行；取消外部删除冲突后再次普通保存必须重弹确认，仅在外部恢复或用户显式确认重建/部署后清除（保留首次正常创建能力）。
 - **原因**：读盘与覆盖 `rename` 间隙可被按路径替换覆盖；POSIX 改名后立即删除原件会销毁已打开 fd 的迟到写入；`accessSync` 的 `ENOENT` 被泛捕获成 `sync-error` 会导致删除原件后仍写入新版本；`generateTextDiff(draft, "")` 会在默认 diff 视图渲染虚假 `+` 空白行并掩盖目标缺失提示。
 - **证据**：`packages/core/src/rules-prior-quarantine.ts`、`packages/core/src/rules-target-commit.ts`、`packages/core/src/rules-workspace.ts`、`apps/desktop/src/main/ipc/rules.ipc.ts`、`apps/desktop/src/renderer/stores/rules.store.ts`、`apps/desktop/src/renderer/components/rules/RuleConflictModal.tsx`、`apps/desktop/src/renderer/components/rules/RulesManager.tsx` 及对应 Core/Desktop 单测。
 - **Seen**：3（已晋升为内部原件隔离区与全载体并发/迟到写入/删除竞态自动化护栏测试）
