@@ -4931,7 +4931,15 @@
       "pausedToast": "Pausado: se conservaron {{count}} vínculo(s) y variables",
       "resumedToast": "Reanudado: {{count}} vínculo(s) de Agent restaurado(s)",
       "pausedPartialFailureToast": "En pausa, pero falló la actualización en {{failed}} destino(s) ({{succeeded}} actualizados; {{retained}} vínculos y variables conservados)",
-      "resumedPartialFailureToast": "Reanudado, pero falló la sincronización en {{failed}} destino(s) ({{succeeded}} restaurados)"
+      "resumedPartialFailureToast": "Reanudado, pero falló la sincronización en {{failed}} destino(s) ({{succeeded}} restaurados)",
+      "pauseConflictTitle": "Se detectó una configuración MCP modificada externamente",
+      "resumeConflictTitle": "Ya existe una entrada MCP con el mismo nombre",
+      "pauseConflictMessage": "{{count}} destino(s) fueron modificados fuera de PromptHub y no se retiraron para evitar perder cambios:\n{{targets}}\n\n¿Conservar la configuración externa o sobrescribir los destinos en conflicto?",
+      "resumeConflictMessage": "{{count}} destino(s) ya contienen una entrada MCP distinta con el mismo nombre y no se sobrescribieron:\n{{targets}}\n\n¿Conservar la configuración externa o sobrescribir los destinos en conflicto con PromptHub?",
+      "conflictKeepExternalButton": "Conservar configuración externa (omitir conflictos)",
+      "conflictOverwriteButton": "Sobrescribir destinos en conflicto",
+      "pausedWithKeptConflictsToast": "Se conservaron {{kept}} destino(s) modificados externamente ({{succeeded}} pausados)",
+      "resumedWithKeptConflictsToast": "Se conservaron {{kept}} destino(s) en conflicto ({{succeeded}} restaurados)"
     },
     "envDirect": "Variables de entorno",
     "envRefs": "Referencias de entorno",

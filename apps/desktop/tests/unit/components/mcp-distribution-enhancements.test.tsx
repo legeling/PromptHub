@@ -10,6 +10,7 @@ import type {
 import { McpMarketView } from "../../../src/renderer/components/mcp/McpMarketView";
 import { McpHandshakeBadge } from "../../../src/renderer/components/mcp/McpHandshakeBadge";
 import { McpServerList } from "../../../src/renderer/components/mcp/McpServerList";
+import { ConfirmationHost } from "../../../src/renderer/components/ui/ConfirmationHost";
 import { useMcpTargetActions } from "../../../src/renderer/components/mcp/useMcpTargetActions";
 import { useMcpStore } from "../../../src/renderer/stores/mcp.store";
 import { renderWithI18n } from "../../helpers/i18n";
@@ -465,6 +466,181 @@ describe("MCP distribution enhancements (SPRINT-02 Part 2)", () => {
     expect(showToast).toHaveBeenCalledWith(
       expect.stringContaining('"succeeded":1,"failed":1,"retained":2'),
       "warning",
+    );
+  });
+
+  it("shows explicit conflict dialog on pause and keeps external config when user skips conflicted targets", async () => {
+    const showToast = vi.fn();
+    const setServerPaused = vi.fn().mockResolvedValue({
+      server: { ...sampleServer, paused: true },
+      paused: true,
+      retainedBindingCount: 2,
+      affectedTargets: [
+        {
+          bindingId: "b1",
+          target: "codex",
+          path: codexPreset.path,
+          action: "withdrawn",
+        },
+        {
+          bindingId: "b2",
+          target: "claude",
+          path: claudePreset.path,
+          action: "conflict",
+          conflictKind: "external-modified",
+        },
+      ],
+    });
+
+    let toggleFn: ((serverId: string, paused: boolean) => Promise<void>) | null =
+      null;
+
+    function ActionHarness() {
+      const actions = useMcpTargetActions({
+        bindings: {
+          mcpStore: { setServerPaused } as never,
+          showToast,
+          t: ((key: string, params?: Record<string, unknown>) => {
+            if (key === "mcp.pause.conflictKeepExternalButton") {
+              return "保留外部配置（跳过冲突目标）";
+            }
+            if (key === "mcp.pause.conflictOverwriteButton") {
+              return "覆盖冲突目标";
+            }
+            return `${key}:${JSON.stringify(params ?? {})}`;
+          }) as never,
+          disabledPlatformIds: [],
+        } as never,
+        openServerDetail: vi.fn(),
+        reportError: vi.fn(),
+        state: {} as never,
+        targets: { visibleTargetPresets: [codexPreset, claudePreset] } as never,
+      });
+      toggleFn = actions.handleTogglePaused;
+      return <ConfirmationHost />;
+    }
+
+    await renderWithI18n(<ActionHarness />, { language: "zh" });
+
+    let pendingToggle: Promise<void> | undefined;
+    await act(async () => {
+      pendingToggle = toggleFn?.("mcp-1", true);
+      await Promise.resolve();
+    });
+
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+    expect(screen.getByRole("alertdialog").textContent).toContain(
+      claudePreset.path,
+    );
+
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole("button", { name: "保留外部配置（跳过冲突目标）" }),
+      );
+      await pendingToggle;
+    });
+
+    expect(setServerPaused).toHaveBeenCalledTimes(1);
+    expect(setServerPaused).toHaveBeenCalledWith("mcp-1", true);
+    expect(showToast).toHaveBeenCalledWith(
+      expect.stringContaining("mcp.pause.pausedWithKeptConflictsToast"),
+      "warning",
+    );
+  });
+
+  it("re-invokes setServerPaused with only conflicted forceBindingIds when user chooses overwrite on resume", async () => {
+    const showToast = vi.fn();
+    const setServerPaused = vi
+      .fn()
+      .mockResolvedValueOnce({
+        server: { ...sampleServer, paused: false },
+        paused: false,
+        retainedBindingCount: 2,
+        affectedTargets: [
+          {
+            bindingId: "b1",
+            target: "codex",
+            path: codexPreset.path,
+            action: "restored",
+          },
+          {
+            bindingId: "b2",
+            target: "claude",
+            path: claudePreset.path,
+            action: "conflict",
+            conflictKind: "external-added",
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        server: { ...sampleServer, paused: false },
+        paused: false,
+        retainedBindingCount: 2,
+        affectedTargets: [
+          {
+            bindingId: "b1",
+            target: "codex",
+            path: codexPreset.path,
+            action: "restored",
+          },
+          {
+            bindingId: "b2",
+            target: "claude",
+            path: claudePreset.path,
+            action: "restored",
+          },
+        ],
+      });
+
+    let toggleFn: ((serverId: string, paused: boolean) => Promise<void>) | null =
+      null;
+
+    function ActionHarness() {
+      const actions = useMcpTargetActions({
+        bindings: {
+          mcpStore: { setServerPaused } as never,
+          showToast,
+          t: ((key: string, params?: Record<string, unknown>) => {
+            if (key === "mcp.pause.conflictKeepExternalButton") {
+              return "保留外部配置（跳过冲突目标）";
+            }
+            if (key === "mcp.pause.conflictOverwriteButton") {
+              return "覆盖冲突目标";
+            }
+            return `${key}:${JSON.stringify(params ?? {})}`;
+          }) as never,
+          disabledPlatformIds: [],
+        } as never,
+        openServerDetail: vi.fn(),
+        reportError: vi.fn(),
+        state: {} as never,
+        targets: { visibleTargetPresets: [codexPreset, claudePreset] } as never,
+      });
+      toggleFn = actions.handleTogglePaused;
+      return <ConfirmationHost />;
+    }
+
+    await renderWithI18n(<ActionHarness />, { language: "zh" });
+
+    let pendingToggle: Promise<void> | undefined;
+    await act(async () => {
+      pendingToggle = toggleFn?.("mcp-1", false);
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "覆盖冲突目标" }));
+      await pendingToggle;
+    });
+
+    expect(setServerPaused).toHaveBeenCalledTimes(2);
+    expect(setServerPaused).toHaveBeenNthCalledWith(1, "mcp-1", false);
+    expect(setServerPaused).toHaveBeenNthCalledWith(2, "mcp-1", false, {
+      forceBindingIds: ["b2"],
+    });
+    expect(showToast).toHaveBeenCalledWith(
+      expect.stringContaining("mcp.pause.resumedToast"),
+      "success",
     );
   });
 

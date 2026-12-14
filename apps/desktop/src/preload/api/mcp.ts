@@ -21,6 +21,7 @@ import type {
   McpRemoveTargetNames,
   McpServerConfig,
   McpServerDraft,
+  McpSetPausedOptions,
   McpSetPausedResult,
   McpTargetKind,
   McpTargetSyncApplyResult,
@@ -175,6 +176,14 @@ export const mcpApi = {
   setPaused: (
     serverId: string,
     paused: boolean,
+    options?: McpSetPausedOptions,
   ): Promise<McpSetPausedResult> =>
-    ipcRenderer.invoke(IPC_CHANNELS.MCP_SET_PAUSED, serverId, paused),
+    options !== undefined
+      ? ipcRenderer.invoke(
+          IPC_CHANNELS.MCP_SET_PAUSED,
+          serverId,
+          paused,
+          options,
+        )
+      : ipcRenderer.invoke(IPC_CHANNELS.MCP_SET_PAUSED, serverId, paused),
 };

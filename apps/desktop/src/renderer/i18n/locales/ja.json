@@ -4931,7 +4931,15 @@
       "pausedToast": "一時停止しました（{{count}} 件の Agent 連携と環境変数を保持）",
       "resumedToast": "再開しました（{{count}} 件の Agent 連携を復元）",
       "pausedPartialFailureToast": "一時停止しましたが、{{failed}} 件の対象で更新に失敗しました（{{succeeded}} 件成功、{{retained}} 件の連携と環境変数を保持）",
-      "resumedPartialFailureToast": "再開しましたが、{{failed}} 件の対象で同期に失敗しました（{{succeeded}} 件復元）"
+      "resumedPartialFailureToast": "再開しましたが、{{failed}} 件の対象で同期に失敗しました（{{succeeded}} 件復元）",
+      "pauseConflictTitle": "外部で変更された MCP 設定を検出しました",
+      "resumeConflictTitle": "対象ツールに同名の MCP 設定があります",
+      "pauseConflictMessage": "{{count}} 件の対象設定が PromptHub の外部で変更されているため、誤削除を防ぐため取り下げを保留しました：\n{{targets}}\n\n外部設定を保持するか、競合した対象を上書きして取り下げますか？",
+      "resumeConflictMessage": "{{count}} 件の対象に内容の異なる同名 MCP 設定がすでに存在するため、上書きを保留しました：\n{{targets}}\n\n外部設定を保持するか、PromptHub の設定で競合した対象を上書きしますか？",
+      "conflictKeepExternalButton": "外部設定を保持（競合をスキップ）",
+      "conflictOverwriteButton": "競合した対象を上書き",
+      "pausedWithKeptConflictsToast": "外部変更のある {{kept}} 件を保持しました（ほか {{succeeded}} 件を一時停止）",
+      "resumedWithKeptConflictsToast": "競合のある {{kept}} 件を保持しました（ほか {{succeeded}} 件を復元）"
     },
     "envDirect": "環境変数",
     "envRefs": "環境変数の参照",

@@ -4931,7 +4931,15 @@
       "pausedToast": "Mis en pause — {{count}} liaison(s) Agent et variables conservées",
       "resumedToast": "Repris — {{count}} liaison(s) Agent restaurée(s)",
       "pausedPartialFailureToast": "Mis en pause, mais la mise à jour a échoué sur {{failed}} cible(s) ({{succeeded}} réussies ; {{retained}} liaisons et variables conservées)",
-      "resumedPartialFailureToast": "Repris, mais la synchronisation a échoué sur {{failed}} cible(s) ({{succeeded}} restaurées)"
+      "resumedPartialFailureToast": "Repris, mais la synchronisation a échoué sur {{failed}} cible(s) ({{succeeded}} restaurées)",
+      "pauseConflictTitle": "Configuration MCP modifiée en externe détectée",
+      "resumeConflictTitle": "Entrée MCP homonyme déjà présente dans la cible",
+      "pauseConflictMessage": "{{count}} configuration(s) cible(s) ont été modifiées hors de PromptHub et n’ont pas été retirées par précaution :\n{{targets}}\n\nConserver les configurations externes ou écraser les cibles en conflit ?",
+      "resumeConflictMessage": "{{count}} cible(s) contiennent déjà une entrée MCP différente portant le même nom et n’ont pas été écrasées :\n{{targets}}\n\nConserver les configurations externes ou écraser les cibles en conflit avec PromptHub ?",
+      "conflictKeepExternalButton": "Conserver la config externe (ignorer les conflits)",
+      "conflictOverwriteButton": "Écraser les cibles en conflit",
+      "pausedWithKeptConflictsToast": "{{kept}} cible(s) modifiée(s) en externe conservée(s) ({{succeeded}} mise(s) en pause)",
+      "resumedWithKeptConflictsToast": "{{kept}} cible(s) en conflit conservée(s) ({{succeeded}} restaurée(s))"
     },
     "envDirect": "Variables d’environnement",
     "envRefs": "Références d’environnement",

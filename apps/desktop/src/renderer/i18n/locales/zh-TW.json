@@ -4931,7 +4931,15 @@
       "pausedToast": "已暫停，保留了 {{count}} 個 Agent 綁定與環境變數",
       "resumedToast": "已恢復執行，{{count}} 個 Agent 綁定已同步",
       "pausedPartialFailureToast": "已暫停，但有 {{failed}} 個目標更新失敗（已成功 {{succeeded}} 個，{{retained}} 個綁定與環境變數均已保留）",
-      "resumedPartialFailureToast": "已恢復，但有 {{failed}} 個目標同步失敗（已成功 {{succeeded}} 個）"
+      "resumedPartialFailureToast": "已恢復，但有 {{failed}} 個目標同步失敗（已成功 {{succeeded}} 個）",
+      "pauseConflictTitle": "發現外部修改的 MCP 設定",
+      "resumeConflictTitle": "目標工具已有同名 MCP 設定",
+      "pauseConflictMessage": "偵測到 {{count}} 個目標設定已在外部修改，為避免誤刪已暫不撤回：\n{{targets}}\n\n請選擇保留這些外部設定，或覆蓋衝突目標並撤回。",
+      "resumeConflictMessage": "偵測到 {{count}} 個目標中已存在內容不同的同名 MCP 設定，為避免靜默覆蓋已暫不寫入：\n{{targets}}\n\n請選擇保留外部設定，或用 PromptHub 設定覆蓋衝突目標。",
+      "conflictKeepExternalButton": "保留外部設定（略過衝突目標）",
+      "conflictOverwriteButton": "覆蓋衝突目標",
+      "pausedWithKeptConflictsToast": "已保留 {{kept}} 個外部修改的目標（其餘 {{succeeded}} 個已暫停撤回）",
+      "resumedWithKeptConflictsToast": "已保留 {{kept}} 個同名衝突的目標（其餘 {{succeeded}} 個已恢復生效）"
     },
     "envDirect": "環境變數",
     "envRefs": "環境變數引用",

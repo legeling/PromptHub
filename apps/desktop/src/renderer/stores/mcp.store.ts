@@ -25,6 +25,7 @@ import type {
   McpRemoveTargetNames,
   McpServerConfig,
   McpServerDraft,
+  McpSetPausedOptions,
   McpSetPausedResult,
   McpTargetKind,
   McpTargetSyncApplyResult,
@@ -155,6 +156,7 @@ interface McpState {
   setServerPaused: (
     serverId: string,
     paused: boolean,
+    options?: McpSetPausedOptions,
   ) => Promise<McpSetPausedResult>;
   checkTargetSync: (
     identifier: string,
@@ -1115,7 +1117,7 @@ export const useMcpStore = create<McpState>()(
         }
       },
 
-      setServerPaused: async (serverId, paused) => {
+      setServerPaused: async (serverId, paused, options) => {
         if (get().pausingServerIds[serverId]) {
           throw new Error("Pause state update is already in progress");
         }
@@ -1127,7 +1129,10 @@ export const useMcpStore = create<McpState>()(
         }));
         try {
           mcpLibraryRefreshSeq += 1;
-          const result = await window.api.mcp.setPaused(serverId, paused);
+          const result =
+            options !== undefined
+              ? await window.api.mcp.setPaused(serverId, paused, options)
+              : await window.api.mcp.setPaused(serverId, paused);
           mcpLibraryRefreshSeq += 1;
           set((state) => {
             if (!state.library) {

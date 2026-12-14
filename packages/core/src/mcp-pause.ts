@@ -8,6 +8,8 @@ import type {
   McpPauseAffectedTarget,
   McpServerConfig,
   McpServerDraft,
+  McpSetPausedOptions,
+  McpSetPausedResult,
   McpTargetBinding,
   McpTargetKind,
 } from "@prompthub/shared/types/mcp";
@@ -27,6 +29,7 @@ import {
   removeTargetMcpServers,
 } from "./mcp-target-format";
 import {
+  assertMcpTargetPathNotSymlink,
   commitMcpTargetProjection,
   readMcpTargetFileStrictUtf8,
 } from "./mcp-target-projection";
@@ -66,6 +69,109 @@ import {
 } from "./mcp-goose-yaml";
 import { isZedMcpTarget, readZedMcpEntryExtraFields } from "./mcp-zed-jsonc";
 
+const PAUSE_CONFLICT_REASON_EXTERNAL_MODIFIED =
+  "目标配置中的同名 MCP 条目已在外部修改，已跳过暂停撤回以保护外部配置";
+const RESUME_CONFLICT_REASON_EXTERNAL_ENTRY =
+  "目标配置已存在内容不一致的同名 MCP 条目，已跳过恢复覆盖以保护外部配置";
+const REDACTED_SECRET_PLACEHOLDER = "[REDACTED]";
+
+export type ReadDiskMcpEntryDigest = (
+  filePath: string,
+  target: McpTargetKind,
+  serverName: string,
+) => string | undefined;
+
+export interface WithdrawPausedTargetConflictOptions {
+  /** 延迟获取预期条目基线摘要（仅在目标存在且未强制时调用） */
+  getExpectedDigest?: () => string | undefined;
+  /** 统一读取磁盘目标条目当前摘要 */
+  readDiskEntryDigest?: ReadDiskMcpEntryDigest;
+  /** 是否经用户明确确认强制撤回 */
+  force?: boolean;
+  /** 用于对异常消息做凭据脱敏的服务配置（含解封凭据或脱敏字段） */
+  getSecretSource?: () => McpServerConfig | null;
+}
+
+export interface ReconcilePausedServerTargetsOptions {
+  /** 允许强制撤回或强制覆盖的目标绑定 ID 列表 */
+  forceBindingIds?: readonly string[];
+  /** 切换前服务是否处于暂停态（用于区分 external-added 与 external-modified） */
+  wasPaused?: boolean;
+  /** 统一读取磁盘目标条目当前摘要 */
+  readDiskEntryDigest?: ReadDiskMcpEntryDigest;
+  /** 计算当前 PromptHub 服务投影到目标平台后的预期条目摘要 */
+  computeExpectedEntryDigest?: (target: McpTargetKind) => string;
+  /** 可选延迟获取完整服务配置，用于异常文案二次凭据脱敏 */
+  getSecretSource?: () => McpServerConfig | null;
+}
+
+export interface ExecuteSetServerPausedParams {
+  current: McpServerConfig;
+  boundTargets: McpTargetBinding[];
+  paused: boolean;
+  updatedAt: number;
+  options?: McpSetPausedOptions;
+  readDiskEntryDigest: ReadDiskMcpEntryDigest;
+  buildExpectedEntryDigest: (
+    target: McpTargetKind,
+    hydratedServer: McpServerConfig,
+  ) => string;
+  hydrateServer: (server: McpServerConfig) => McpServerConfig;
+  applyTarget: (target: McpApplyTarget) => void;
+  setPausedFlag: (serverId: string, paused: boolean, updatedAt: number) => void;
+  getLatestServer: (serverId: string) => McpServerConfig | null;
+  onPersistPausedExtraFields?: (
+    binding: McpTargetBinding,
+    extraFields: Record<string, unknown> | null,
+  ) => void;
+}
+
+function collectSecretValuesForRedaction(
+  server: McpServerConfig | null | undefined,
+): string[] {
+  if (!server) {
+    return [];
+  }
+  const values: string[] = [];
+  for (const map of [server.env, server.headers]) {
+    if (!map) {
+      continue;
+    }
+    for (const rawValue of Object.values(map)) {
+      if (typeof rawValue === "string" && rawValue.length >= 4) {
+        values.push(rawValue);
+      }
+    }
+  }
+  const clientSecret = server.oauth?.clientSecret;
+  if (typeof clientSecret === "string" && clientSecret.length >= 4) {
+    values.push(clientSecret);
+  }
+  return Array.from(new Set(values)).sort((a, b) => b.length - a.length);
+}
+
+function formatSafePauseErrorReason(
+  error: unknown,
+  getSecretSource?: () => McpServerConfig | null,
+): string {
+  let reason = error instanceof Error ? error.message : String(error);
+  if (!getSecretSource) {
+    return reason;
+  }
+  let secretSource: McpServerConfig | null = null;
+  try {
+    secretSource = getSecretSource();
+  } catch {
+    return reason;
+  }
+  for (const secretValue of collectSecretValuesForRedaction(secretSource)) {
+    if (reason.includes(secretValue)) {
+      reason = reason.split(secretValue).join(REDACTED_SECRET_PLACEHOLDER);
+    }
+  }
+  return reason;
+}
+
 function supportsEncryptedPausedTargetExtras(target: McpTargetKind): boolean {
   return (
     isZedMcpTarget(target) ||
@@ -94,18 +200,20 @@ export function withdrawPausedServerFromTarget(
   onPersistPausedExtraFields?: (
     extraFields: Record<string, unknown> | null,
   ) => void,
+  conflictOptions?: WithdrawPausedTargetConflictOptions,
 ): McpPauseAffectedTarget {
-  if (!fs.existsSync(binding.path)) {
-    return {
-      bindingId: binding.id,
-      target: binding.target,
-      path: binding.path,
-      action: "skipped",
-      reason: "目标配置文件不存在",
-    };
-  }
-
   try {
+    assertMcpTargetPathNotSymlink(binding.path);
+    if (!fs.existsSync(binding.path)) {
+      return {
+        bindingId: binding.id,
+        target: binding.target,
+        path: binding.path,
+        action: "skipped",
+        reason: "目标配置文件不存在",
+      };
+    }
+
     if (isPiDesktopMcpTarget(binding.target)) {
       const scan = scanPiDesktopMcpDirectory(binding.path);
       if (scan.duplicateIds.has(serverName)) {
@@ -122,6 +230,30 @@ export function withdrawPausedServerFromTarget(
           action: "skipped",
           reason: "目标配置目录当前未包含该 MCP 条目",
         };
+      }
+      if (
+        conflictOptions?.force !== true &&
+        conflictOptions?.readDiskEntryDigest !== undefined &&
+        conflictOptions?.getExpectedDigest !== undefined
+      ) {
+        const expectedDigest = conflictOptions.getExpectedDigest();
+        if (expectedDigest !== undefined) {
+          const diskDigest = conflictOptions.readDiskEntryDigest(
+            binding.path,
+            binding.target,
+            serverName,
+          );
+          if (diskDigest !== undefined && diskDigest !== expectedDigest) {
+            return {
+              bindingId: binding.id,
+              target: binding.target,
+              path: binding.path,
+              action: "conflict",
+              conflictKind: "external-modified",
+              reason: PAUSE_CONFLICT_REASON_EXTERNAL_MODIFIED,
+            };
+          }
+        }
       }
       const pausedExtraFields = readPiDesktopMcpEntryExtraFieldsFromScan(
         scan,
@@ -158,6 +290,31 @@ export function withdrawPausedServerFromTarget(
         action: "skipped",
         reason: "目标配置文件当前未包含该 MCP 条目",
       };
+    }
+
+    if (
+      conflictOptions?.force !== true &&
+      conflictOptions?.readDiskEntryDigest !== undefined &&
+      conflictOptions?.getExpectedDigest !== undefined
+    ) {
+      const expectedDigest = conflictOptions.getExpectedDigest();
+      if (expectedDigest !== undefined) {
+        const diskDigest = conflictOptions.readDiskEntryDigest(
+          binding.path,
+          binding.target,
+          serverName,
+        );
+        if (diskDigest !== undefined && diskDigest !== expectedDigest) {
+          return {
+            bindingId: binding.id,
+            target: binding.target,
+            path: binding.path,
+            action: "conflict",
+            conflictKind: "external-modified",
+            reason: PAUSE_CONFLICT_REASON_EXTERNAL_MODIFIED,
+          };
+        }
+      }
     }
 
     let pausedExtraFields: Record<string, unknown> | null = null;
@@ -242,29 +399,31 @@ export function withdrawPausedServerFromTarget(
       action: "withdrawn",
     };
   } catch (error: unknown) {
-    let reason = String(error);
-    if (error instanceof Error) {
-      reason = error.message;
-    }
     return {
       bindingId: binding.id,
       target: binding.target,
       path: binding.path,
       action: "failed",
-      reason,
+      reason: formatSafePauseErrorReason(
+        error,
+        conflictOptions?.getSecretSource,
+      ),
     };
   }
 }
 
 /**
- * 按暂停或恢复目标状态，对单个 MCP 服务的全部已绑定 Agent 目标执行撤回或自动重投。
+ * 按暂停或恢复目标状态，对单个 MCP 服务的全部已绑定 Agent 目标执行撤回或自动重投，
+ * 并在未显式强制覆盖时保护外部手工修改或新增的同名配置条目。
  *
  * @param {McpServerConfig} server 当前 MCP 服务配置
  * @param {McpTargetBinding[]} boundTargets 与该服务关联的全部目标绑定列表
  * @param {boolean} paused 目标暂停态（`true` 撤回，`false` 恢复重投）
  * @param {(target: McpApplyTarget) => void} applyTarget 恢复时调用的标准分发函数
+ * @param {(binding: McpTargetBinding, extraFields: Record<string, unknown> | null) => void} [onPersistPausedExtraFields] 加密暂停扩展字段回调
+ * @param {ReconcilePausedServerTargetsOptions} [reconcileOptions] 防冲突校验与强制覆盖控制项
  * @returns {McpPauseAffectedTarget[]} 各绑定目标的实际执行结果列表
- * @throws {Error} 本函数捕获单目标恢复异常并折算为 `action: "failed"` 返回
+ * @throws {Error} 本函数捕获单目标异常并折算为 `action: "failed"` 返回
  */
 export function reconcilePausedServerTargets(
   server: McpServerConfig,
@@ -275,10 +434,17 @@ export function reconcilePausedServerTargets(
     binding: McpTargetBinding,
     extraFields: Record<string, unknown> | null,
   ) => void,
+  reconcileOptions?: ReconcilePausedServerTargetsOptions,
 ): McpPauseAffectedTarget[] {
   const affectedTargets: McpPauseAffectedTarget[] = [];
+  const forceSet = new Set(
+    (reconcileOptions?.forceBindingIds ?? [])
+      .map((id) => id.trim())
+      .filter(Boolean),
+  );
 
   for (const binding of boundTargets) {
+    const isForced = forceSet.has(binding.id);
     if (paused) {
       let persistExtrasCallback:
         | ((extraFields: Record<string, unknown> | null) => void)
@@ -288,11 +454,20 @@ export function reconcilePausedServerTargets(
           onPersistPausedExtraFields(binding, extraFields);
         };
       }
+      const baselineDigest = binding.entryDigests?.[server.id]?.digest;
       affectedTargets.push(
         withdrawPausedServerFromTarget(
           binding,
           server.name,
           persistExtrasCallback,
+          {
+            force: isForced,
+            readDiskEntryDigest: reconcileOptions?.readDiskEntryDigest,
+            getExpectedDigest: () =>
+              baselineDigest ??
+              reconcileOptions?.computeExpectedEntryDigest?.(binding.target),
+            getSecretSource: reconcileOptions?.getSecretSource,
+          },
         ),
       );
       continue;
@@ -318,12 +493,44 @@ export function reconcilePausedServerTargets(
       continue;
     }
     try {
+      assertMcpTargetPathNotSymlink(binding.path);
+      if (
+        !isForced &&
+        fs.existsSync(binding.path) &&
+        reconcileOptions?.readDiskEntryDigest !== undefined &&
+        reconcileOptions?.computeExpectedEntryDigest !== undefined
+      ) {
+        const diskDigest = reconcileOptions.readDiskEntryDigest(
+          binding.path,
+          binding.target,
+          server.name,
+        );
+        if (diskDigest !== undefined) {
+          const expectedDigest = reconcileOptions.computeExpectedEntryDigest(
+            binding.target,
+          );
+          if (diskDigest !== expectedDigest) {
+            affectedTargets.push({
+              bindingId: binding.id,
+              target: binding.target,
+              path: binding.path,
+              action: "conflict",
+              conflictKind:
+                reconcileOptions.wasPaused === false
+                  ? "external-modified"
+                  : "external-added",
+              reason: RESUME_CONFLICT_REASON_EXTERNAL_ENTRY,
+            });
+            continue;
+          }
+        }
+      }
       applyTarget({
         target: binding.target,
         scope: binding.scope,
         path: binding.path,
         serverIds: [server.id],
-        force: true,
+        ...(isForced ? { force: true } : {}),
       });
       affectedTargets.push({
         bindingId: binding.id,
@@ -332,21 +539,104 @@ export function reconcilePausedServerTargets(
         action: "restored",
       });
     } catch (error: unknown) {
-      let reason = String(error);
-      if (error instanceof Error) {
-        reason = error.message;
-      }
       affectedTargets.push({
         bindingId: binding.id,
         target: binding.target,
         path: binding.path,
         action: "failed",
-        reason,
+        reason: formatSafePauseErrorReason(
+          error,
+          reconcileOptions?.getSecretSource,
+        ),
       });
     }
   }
 
   return affectedTargets;
+}
+
+/**
+ * 协调单个 MCP 服务的全局暂停/恢复状态落库与多目标防冲突分发：
+ * 仅当全部可操作目标均因冲突被拦截且零目标完成切换时保持原 `paused` 状态，
+ * 避免出现状态卡死或与磁盘真实状态背离。
+ *
+ * @param {ExecuteSetServerPausedParams} params 执行所需的服务、绑定与回调集合
+ * @returns {McpSetPausedResult} 最新服务态与逐目标受影响结果
+ * @throws {Error} 当底层持久化调用异常时抛出
+ */
+export function executeSetServerPaused(
+  params: ExecuteSetServerPausedParams,
+): McpSetPausedResult {
+  const {
+    current,
+    boundTargets,
+    paused,
+    updatedAt,
+    options,
+    readDiskEntryDigest,
+    buildExpectedEntryDigest,
+    hydrateServer,
+    applyTarget,
+    setPausedFlag,
+    getLatestServer,
+    onPersistPausedExtraFields,
+  } = params;
+  const previousPaused = current.paused === true;
+  let persistedPaused = previousPaused;
+  let hydratedCache: McpServerConfig | null = null;
+  const getHydratedServer = (): McpServerConfig => {
+    if (hydratedCache === null) {
+      hydratedCache = hydrateServer(current);
+    }
+    return hydratedCache;
+  };
+  const getSecretSource = (): McpServerConfig | null => hydratedCache ?? current;
+
+  const affectedTargets = reconcilePausedServerTargets(
+    current,
+    boundTargets,
+    paused,
+    (target) => {
+      if (persistedPaused !== false) {
+        setPausedFlag(current.id, false, updatedAt);
+        persistedPaused = false;
+      }
+      applyTarget(target);
+    },
+    onPersistPausedExtraFields,
+    {
+      forceBindingIds: options?.forceBindingIds,
+      wasPaused: previousPaused,
+      readDiskEntryDigest,
+      computeExpectedEntryDigest: (target) =>
+        buildExpectedEntryDigest(target, getHydratedServer()),
+      getSecretSource,
+    },
+  );
+
+  const conflictCount = affectedTargets.filter(
+    (item) => item.action === "conflict",
+  ).length;
+  const changedCount = affectedTargets.filter(
+    (item) => item.action === "withdrawn" || item.action === "restored",
+  ).length;
+  const finalPaused =
+    conflictCount > 0 && changedCount === 0 ? previousPaused : paused;
+
+  if (finalPaused !== persistedPaused || conflictCount === 0) {
+    setPausedFlag(current.id, finalPaused, updatedAt);
+  }
+
+  return {
+    server: getLatestServer(current.id) ?? {
+      ...current,
+      paused: finalPaused,
+      updatedAt,
+    },
+    paused: finalPaused,
+    retainedBindingCount: boundTargets.length,
+    affectedTargets,
+  };
 }
 
 /**

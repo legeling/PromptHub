@@ -528,16 +528,26 @@ export interface McpHandshakeProbeResult {
   errorReason?: string;
 }
 
+/** 全局暂停/恢复时的外部同名配置冲突类型。 */
+export type McpPauseConflictKind = "external-modified" | "external-added";
+
+/** `window.api.mcp.setPaused(serverId, paused, options)` 可选控制参数。 */
+export interface McpSetPausedOptions {
+  /** 经用户明确确认后，允许强制撤回或强制覆盖的冲突目标绑定 ID 列表。 */
+  forceBindingIds?: string[];
+}
+
 /** 单个 Agent 绑定目标在全局暂停/恢复中的受影响结果。 */
 export interface McpPauseAffectedTarget {
   bindingId: string;
   target: McpTargetKind;
   path: string;
-  action: "withdrawn" | "restored" | "skipped" | "failed";
+  action: "withdrawn" | "restored" | "skipped" | "conflict" | "failed";
+  conflictKind?: McpPauseConflictKind;
   reason?: string;
 }
 
-/** `window.api.mcp.setPaused(serverId, paused)` 返回结果（保留全部绑定与环境变量）。 */
+/** `window.api.mcp.setPaused(serverId, paused, options)` 返回结果（保留全部绑定与环境变量）。 */
 export interface McpSetPausedResult {
   server: McpServerConfig;
   paused: boolean;

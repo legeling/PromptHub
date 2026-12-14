@@ -85,7 +85,7 @@
 
 - **任意地址贴址即装**：`mcp-address-resolver.ts` 支持解析公开 GitHub（含 `/tree/` 与 `#subdirectory=`）、npm 与 PyPI 地址，通过 HTTPS 安全边界（拒私网与路径穿越）读取包清单与 README，自动推断启动草稿、标注敏感环境变量并生成静态安全摘要；经 `mcp:resolveAddress` / `mcp:installResolved` 暴露至桌面端。
 - **真实 MCP 协议握手探活**：`mcp-handshake.ts` 与 `mcp:probeHandshake` 对 `stdio` 临时拉起进程发送 JSON-RPC 2.0 `initialize` + `tools/list`（含严格超时与 `SIGTERM`/`SIGKILL` 子进程回收），对 `streamable-http`/`sse` 发起远端握手并识别 HTTP 401/403 + `WWW-Authenticate` OAuth 鉴权需求，无需内置代理网关。
-- **全局暂停/恢复（SQLite schema v10 `mcp-server-paused-v10`）**：`mcp:setPaused` 持久化 `mcp_servers.paused` 标记；暂停时保留全部绑定记录与加密环境变量，仅从已绑定 Agent 的 JSON/TOML 配置文件中安全撤回激活条目；恢复时按原绑定清单自动重投生效。
+- **全局暂停/恢复与外部同名冲突保护（SQLite schema v10 `mcp-server-paused-v10`）**：`mcp:setPaused` 持久化 `mcp_servers.paused` 标记并支持可选 `{ forceBindingIds?: string[] }`；暂停撤回前统一按 `McpTargetBinding.entryDigests`（无基线的历史旧绑定按当前预期投影摘要）校验磁盘条目，若外部已修改且未显式强制覆盖则原样保护目标文件与加密暂停扩展字段并返回 `action: "conflict"`（`conflictKind: "external-modified"`）；恢复重投前移除无条件强制覆盖，若目标中存在内容不一致的同名条目且未显式强制覆盖则返回 `action: "conflict"`（`conflictKind: "external-added"` / `"external-modified"`），与预期一致则幂等收敛并刷新摘要。仅当全部可操作目标因冲突被拦截且零目标切换时保持原 `paused` 状态以防状态卡死；桌面端命中冲突时复用确认弹窗提供「保留外部配置（跳过冲突目标）」与「覆盖冲突目标」二选一确认。
 - MCP 修改通过 SQLite `mcp-version-history.ts` 记录版本快照，支持在 `McpVersionHistoryModal.tsx` 中预览与回滚；向各 Agent 投影配置（`mcp-target-projection.ts`）时保留原生非 PromptHub 字段与 OAuth 脱敏边界，防止清除用户手动配置的其他 MCP 条目。
 
 ---

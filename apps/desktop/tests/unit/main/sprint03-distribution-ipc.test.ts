@@ -215,6 +215,41 @@ describe("Distribution IPC channels (MCP & Skill)", () => {
     await expect(
       handlers[IPC_CHANNELS.MCP_SET_PAUSED](null, "srv-1", "yes"),
     ).rejects.toThrow();
+
+    // 透传经去重/裁剪后的 forceBindingIds 并严格拦截非法 options
+    await handlers[IPC_CHANNELS.MCP_SET_PAUSED](null, "srv-1", true, {
+      forceBindingIds: [" b1 ", "b2", "b1"],
+    });
+    expect(serviceStub.setServerPaused).toHaveBeenLastCalledWith("srv-1", true, {
+      forceBindingIds: ["b1", "b2"],
+    });
+
+    await expect(
+      handlers[IPC_CHANNELS.MCP_SET_PAUSED](null, "srv-1", true, "bad"),
+    ).rejects.toThrow();
+    await expect(
+      handlers[IPC_CHANNELS.MCP_SET_PAUSED](null, "srv-1", true, []),
+    ).rejects.toThrow();
+    await expect(
+      handlers[IPC_CHANNELS.MCP_SET_PAUSED](null, "srv-1", true, {
+        forceBindingIds: "b1",
+      }),
+    ).rejects.toThrow();
+    await expect(
+      handlers[IPC_CHANNELS.MCP_SET_PAUSED](null, "srv-1", true, {
+        forceBindingIds: ["   "],
+      }),
+    ).rejects.toThrow();
+    await expect(
+      handlers[IPC_CHANNELS.MCP_SET_PAUSED](null, "srv-1", true, {
+        forceBindingIds: ["bad\nid"],
+      }),
+    ).rejects.toThrow();
+    await expect(
+      handlers[IPC_CHANNELS.MCP_SET_PAUSED](null, "srv-1", true, {
+        forceBindingIds: Array.from({ length: 201 }, (_, idx) => `b-${idx}`),
+      }),
+    ).rejects.toThrow();
   });
 
   it("注册 Skill 同名冲突裁决与断链清理 IPC 通道并校验参数", async () => {

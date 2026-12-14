@@ -178,7 +178,7 @@ export function ConfirmDialog({
 
         {/* Message */}
         {/* 消息 */}
-        <div id={messageId} className="text-sm text-muted-foreground text-center mb-6">
+        <div id={messageId} className="text-sm text-muted-foreground text-center whitespace-pre-line break-words mb-6">
           {message}
         </div>
 

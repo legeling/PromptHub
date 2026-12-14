@@ -32,6 +32,7 @@ import type {
   McpMarketUpdateResult,
   McpRemoveTargetNames,
   McpServerDraft,
+  McpSetPausedOptions,
   McpSetPausedResult,
   McpTargetSyncOptions,
   McpTargetKind,
@@ -110,6 +111,57 @@ function normalizeMcpTargetSyncOptions(
     recreateMissing: record.recreateMissing === true,
     forceConflicts: record.forceConflicts === true,
     targetBindingIds: normalizeStringArray(record.targetBindingIds),
+  };
+}
+
+const MAX_PAUSE_FORCE_BINDING_IDS = 200;
+const MAX_PAUSE_BINDING_ID_LENGTH = 1024;
+
+function normalizeMcpSetPausedOptions(
+  value: unknown,
+  channel: string,
+): McpSetPausedOptions | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error(`${channel} requires options to be a plain object`);
+  }
+  const record = value as Record<string, unknown>;
+  if (record.forceBindingIds === undefined) {
+    return {};
+  }
+  if (!Array.isArray(record.forceBindingIds)) {
+    throw new Error(
+      `${channel} requires options.forceBindingIds to be an array of non-empty strings`,
+    );
+  }
+  if (record.forceBindingIds.length > MAX_PAUSE_FORCE_BINDING_IDS) {
+    throw new Error(
+      `${channel} options.forceBindingIds exceeds limit (${MAX_PAUSE_FORCE_BINDING_IDS})`,
+    );
+  }
+  const normalizedIds: string[] = [];
+  for (const item of record.forceBindingIds) {
+    if (typeof item !== "string") {
+      throw new Error(
+        `${channel} options.forceBindingIds must contain only strings`,
+      );
+    }
+    const trimmed = item.trim();
+    if (
+      trimmed.length === 0 ||
+      trimmed.length > MAX_PAUSE_BINDING_ID_LENGTH ||
+      /[\0\r\n]/.test(trimmed)
+    ) {
+      throw new Error(
+        `${channel} options.forceBindingIds contains an invalid binding id`,
+      );
+    }
+    normalizedIds.push(trimmed);
+  }
+  return {
+    forceBindingIds: Array.from(new Set(normalizedIds)),
   };
 }
 
@@ -393,16 +445,29 @@ export function registerMcpIPC(
   );
   ipcMain.handle(
     IPC_CHANNELS.MCP_SET_PAUSED,
-    async (_event, serverId: string, paused: boolean) => {
+    async (
+      _event,
+      serverId: string,
+      paused: boolean,
+      options?: McpSetPausedOptions,
+    ) => {
       if (typeof paused !== "boolean") {
         throw new Error(
           `${IPC_CHANNELS.MCP_SET_PAUSED} requires paused to be a boolean`,
         );
       }
-      const result = service.setServerPaused(
-        assertNonEmptyIdentifier(serverId, IPC_CHANNELS.MCP_SET_PAUSED),
-        paused,
+      const normalizedId = assertNonEmptyIdentifier(
+        serverId,
+        IPC_CHANNELS.MCP_SET_PAUSED,
       );
+      const normalizedOptions = normalizeMcpSetPausedOptions(
+        options,
+        IPC_CHANNELS.MCP_SET_PAUSED,
+      );
+      const result =
+        normalizedOptions !== undefined
+          ? service.setServerPaused(normalizedId, paused, normalizedOptions)
+          : service.setServerPaused(normalizedId, paused);
       return redactMcpSetPausedResult(result);
     },
   );

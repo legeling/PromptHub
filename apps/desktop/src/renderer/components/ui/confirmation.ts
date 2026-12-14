@@ -1,10 +1,13 @@
 import { create } from "zustand";
+import type { ConfirmDialogSize } from "./ConfirmDialog";
 
 interface ConfirmationOptions {
   message: string;
   title?: string;
   confirmText?: string;
+  cancelText?: string;
   variant?: "default" | "destructive";
+  size?: ConfirmDialogSize;
 }
 
 interface PendingConfirmation extends ConfirmationOptions {

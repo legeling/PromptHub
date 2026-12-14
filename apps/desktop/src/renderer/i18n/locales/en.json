@@ -4933,7 +4933,15 @@
       "pausedToast": "Paused — kept {{count}} Agent binding(s) and env vars",
       "resumedToast": "Resumed — {{count}} Agent binding(s) restored",
       "pausedPartialFailureToast": "Paused, but {{failed}} target(s) failed to update ({{succeeded}} updated; {{retained}} binding(s) and env vars kept)",
-      "resumedPartialFailureToast": "Resumed, but {{failed}} target(s) failed to sync ({{succeeded}} restored)"
+      "resumedPartialFailureToast": "Resumed, but {{failed}} target(s) failed to sync ({{succeeded}} restored)",
+      "pauseConflictTitle": "Externally modified MCP config detected",
+      "resumeConflictTitle": "Conflicting MCP entry found in target",
+      "pauseConflictMessage": "{{count}} target config(s) were changed outside PromptHub and were not removed to avoid losing your edits:\n{{targets}}\n\nKeep the external configs or overwrite the conflicted targets?",
+      "resumeConflictMessage": "{{count}} target(s) already contain a different MCP entry with the same name and were not overwritten:\n{{targets}}\n\nKeep the external configs or overwrite the conflicted targets with PromptHub?",
+      "conflictKeepExternalButton": "Keep external config (skip conflicted)",
+      "conflictOverwriteButton": "Overwrite conflicted targets",
+      "pausedWithKeptConflictsToast": "Kept {{kept}} externally modified target(s) untouched ({{succeeded}} paused)",
+      "resumedWithKeptConflictsToast": "Kept {{kept}} conflicting target(s) untouched ({{succeeded}} restored)"
     },
     "envDirect": "Environment values",
     "envRefs": "Environment references",

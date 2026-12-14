@@ -3,7 +3,9 @@ import { notifyTaskResult } from "../../services/application-notifications";
 import type { McpTargetPreset } from "@prompthub/core";
 import type {
   McpApplyTarget,
+  McpPauseAffectedTarget,
   McpServerConfig,
+  McpSetPausedResult,
 } from "@prompthub/shared/types/mcp";
 import {
   buildAgentMcpImportRequest,
@@ -407,8 +409,95 @@ function createHandshakeProbe(options: McpTargetActionOptions) {
   };
 }
 
+function formatPauseConflictTargets(
+  conflictTargets: McpPauseAffectedTarget[],
+  presets?: McpTargetPreset[],
+): string {
+  return conflictTargets
+    .map((item) => {
+      const matched = presets?.find(
+        (preset) => preset.target === item.target && preset.path === item.path,
+      );
+      const label = matched?.label ?? item.target;
+      return `• ${label} (${item.path})`;
+    })
+    .join("\n");
+}
+
+function showPauseOutcomeToast(
+  result: McpSetPausedResult,
+  requestedPaused: boolean,
+  options: McpTargetActionOptions,
+): void {
+  const conflictCount = result.affectedTargets.filter(
+    (target) => target.action === "conflict",
+  ).length;
+  const failedCount = result.affectedTargets.filter(
+    (target) => target.action === "failed",
+  ).length;
+  const succeededCount = result.affectedTargets.filter(
+    (target) =>
+      target.action === "withdrawn" || target.action === "restored",
+  ).length;
+
+  if (conflictCount > 0) {
+    options.bindings.showToast(
+      options.bindings.t(
+        requestedPaused
+          ? "mcp.pause.pausedWithKeptConflictsToast"
+          : "mcp.pause.resumedWithKeptConflictsToast",
+        {
+          kept: conflictCount,
+          succeeded: succeededCount,
+        },
+      ),
+      "warning",
+    );
+    return;
+  }
+
+  if (failedCount > 0) {
+    if (result.paused) {
+      options.bindings.showToast(
+        options.bindings.t("mcp.pause.pausedPartialFailureToast", {
+          succeeded: succeededCount,
+          failed: failedCount,
+          retained: result.retainedBindingCount,
+        }),
+        "warning",
+      );
+      return;
+    }
+    options.bindings.showToast(
+      options.bindings.t("mcp.pause.resumedPartialFailureToast", {
+        succeeded: succeededCount,
+        failed: failedCount,
+      }),
+      "warning",
+    );
+    return;
+  }
+
+  if (result.paused) {
+    options.bindings.showToast(
+      options.bindings.t("mcp.pause.pausedToast", {
+        count: result.retainedBindingCount,
+      }),
+      "info",
+    );
+    return;
+  }
+  options.bindings.showToast(
+    options.bindings.t("mcp.pause.resumedToast", {
+      count: result.retainedBindingCount,
+    }),
+    "success",
+  );
+}
+
 /**
- * 创建 MCP 全局暂停/恢复切换处理器，暂停时明示已保留全部绑定与环境变量。
+ * 创建 MCP 全局暂停/恢复切换处理器：暂停时保留绑定与环境变量；
+ * 命中外部同名配置冲突时弹出明确确认框，让用户选择保留外部配置或仅覆盖冲突目标。
  *
  * @param {McpTargetActionOptions} options 动作依赖集合
  * @returns {(serverId: string, paused: boolean) => Promise<void>} 切换回调
@@ -417,55 +506,49 @@ function createHandshakeProbe(options: McpTargetActionOptions) {
 function createPauseToggle(options: McpTargetActionOptions) {
   return async (serverId: string, paused: boolean) => {
     try {
-      const result = await options.bindings.mcpStore.setServerPaused(
+      let result = await options.bindings.mcpStore.setServerPaused(
         serverId,
         paused,
       );
-      const failedCount = result.affectedTargets.filter(
-        (target) => target.action === "failed",
-      ).length;
-      const succeededCount = result.affectedTargets.filter(
-        (target) =>
-          target.action === "withdrawn" || target.action === "restored",
-      ).length;
-
-      if (failedCount > 0) {
-        if (result.paused) {
-          options.bindings.showToast(
-            options.bindings.t("mcp.pause.pausedPartialFailureToast", {
-              succeeded: succeededCount,
-              failed: failedCount,
-              retained: result.retainedBindingCount,
-            }),
-            "warning",
-          );
-          return;
-        }
-        options.bindings.showToast(
-          options.bindings.t("mcp.pause.resumedPartialFailureToast", {
-            succeeded: succeededCount,
-            failed: failedCount,
-          }),
-          "warning",
-        );
-        return;
-      }
-
-      if (result.paused) {
-        options.bindings.showToast(
-          options.bindings.t("mcp.pause.pausedToast", {
-            count: result.retainedBindingCount,
-          }),
-          "info",
-        );
-        return;
-      }
-      options.bindings.showToast(
-        options.bindings.t("mcp.pause.resumedToast", {
-          count: result.retainedBindingCount,
-        }),
-        "success",
+      const conflictTargets = result.affectedTargets.filter(
+        (target) => target.action === "conflict",
       );
+      if (conflictTargets.length > 0) {
+        const targetLines = formatPauseConflictTargets(
+          conflictTargets,
+          options.targets?.visibleTargetPresets,
+        );
+        const shouldOverwrite = await requestConfirmation({
+          title: options.bindings.t(
+            paused
+              ? "mcp.pause.pauseConflictTitle"
+              : "mcp.pause.resumeConflictTitle",
+          ),
+          message: options.bindings.t(
+            paused
+              ? "mcp.pause.pauseConflictMessage"
+              : "mcp.pause.resumeConflictMessage",
+            {
+              count: conflictTargets.length,
+              targets: targetLines,
+            },
+          ),
+          confirmText: options.bindings.t("mcp.pause.conflictOverwriteButton"),
+          cancelText: options.bindings.t("mcp.pause.conflictKeepExternalButton"),
+          variant: "destructive",
+          size: "md",
+        });
+        if (shouldOverwrite) {
+          result = await options.bindings.mcpStore.setServerPaused(
+            serverId,
+            paused,
+            {
+              forceBindingIds: conflictTargets.map((item) => item.bindingId),
+            },
+          );
+        }
+      }
+      showPauseOutcomeToast(result, paused, options);
     } catch (error) {
       options.reportError(error);
     }

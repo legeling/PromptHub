@@ -34,6 +34,7 @@ import {
   type McpRemoveResult,
   type McpRemoveTargetNames,
   type McpServerDraft,
+  type McpSetPausedOptions,
   type McpSetPausedResult,
   type McpTargetBinding,
   type McpTargetEntryDigest,
@@ -114,9 +115,9 @@ import {
 import {
   consumeEncryptedPausedTargetExtras,
   executeInstallResolvedMcp,
+  executeSetServerPaused,
   loadEncryptedPausedTargetExtras,
   persistEncryptedPausedTargetExtras,
-  reconcilePausedServerTargets,
 } from "./mcp-pause";
 import {
   mergeMcpImportedServers,
@@ -1461,39 +1462,31 @@ export class CoreMcpLibraryService {
     );
   }
 
-  setServerPaused(identifier: string, paused: boolean): McpSetPausedResult {
+  setServerPaused(
+    identifier: string,
+    paused: boolean,
+    options?: McpSetPausedOptions,
+  ): McpSetPausedResult {
     const library = this.readForTransport();
     const current = resolveServer(library, identifier);
     const updatedAt = nowMs();
-    mcpRecords(this.canonicalOptions).setServerPausedFlag(
-      current.id,
+    return executeSetServerPaused({
+      current,
+      boundTargets: library.bindings.filter((b) => b.serverIds.includes(current.id)),
       paused,
       updatedAt,
-    );
-    const boundTargets = library.bindings.filter((binding) =>
-      binding.serverIds.includes(current.id),
-    );
-    const affectedTargets = reconcilePausedServerTargets(
-      current,
-      boundTargets,
-      paused,
-      (target) => {
-        this.apply(target);
+      options,
+      readDiskEntryDigest: readTargetEntryDigest,
+      buildExpectedEntryDigest: (t, s) => buildEntryDigest(t, s).digest,
+      hydrateServer: (s) => this.hydrateSelected(s),
+      applyTarget: (t) => { this.apply(t); },
+      setPausedFlag: (id, flag, ts) => {
+        mcpRecords(this.canonicalOptions).setServerPausedFlag(id, flag, ts);
       },
-      (binding, pausedExtraFields) => {
-        persistEncryptedPausedTargetExtras(
-          this.canonicalOptions,
-          binding.id,
-          current.id,
-          pausedExtraFields,
-        );
+      getLatestServer: (id) => this.getServer(id),
+      onPersistPausedExtraFields: (b, extras) => {
+        persistEncryptedPausedTargetExtras(this.canonicalOptions, b.id, current.id, extras);
       },
-    );
-    return {
-      server: this.getServer(current.id) ?? { ...current, paused, updatedAt },
-      paused,
-      retainedBindingCount: boundTargets.length,
-      affectedTargets,
-    };
+    });
   }
 }

@@ -4931,7 +4931,15 @@
       "pausedToast": "Pausiert — {{count}} Agent-Verknüpfung(en) und Variablen behalten",
       "resumedToast": "Fortgesetzt — {{count}} Agent-Verknüpfung(en) wiederhergestellt",
       "pausedPartialFailureToast": "Pausiert, aber {{failed}} Ziel(e) konnten nicht aktualisiert werden ({{succeeded}} erfolgreich; {{retained}} Verknüpfungen und Variablen behalten)",
-      "resumedPartialFailureToast": "Fortgesetzt, aber {{failed}} Ziel(e) konnten nicht synchronisiert werden ({{succeeded}} wiederhergestellt)"
+      "resumedPartialFailureToast": "Fortgesetzt, aber {{failed}} Ziel(e) konnten nicht synchronisiert werden ({{succeeded}} wiederhergestellt)",
+      "pauseConflictTitle": "Extern geänderte MCP-Konfiguration erkannt",
+      "resumeConflictTitle": "Gleichnamiger MCP-Eintrag im Ziel gefunden",
+      "pauseConflictMessage": "{{count}} Zielkonfiguration(en) wurden außerhalb von PromptHub geändert und zum Schutz nicht entfernt:\n{{targets}}\n\nExterne Konfigurationen behalten oder Konfliktziele überschreiben?",
+      "resumeConflictMessage": "{{count}} Ziel(e) enthalten bereits einen abweichenden MCP-Eintrag mit demselben Namen und wurden nicht überschrieben:\n{{targets}}\n\nExterne Konfigurationen behalten oder Konfliktziele mit PromptHub überschreiben?",
+      "conflictKeepExternalButton": "Externe Konfiguration behalten (Konflikte überspringen)",
+      "conflictOverwriteButton": "Konfliktziele überschreiben",
+      "pausedWithKeptConflictsToast": "{{kept}} extern geänderte(s) Ziel(e) beibehalten ({{succeeded}} pausiert)",
+      "resumedWithKeptConflictsToast": "{{kept}} konflikthafte(s) Ziel(e) beibehalten ({{succeeded}} wiederhergestellt)"
     },
     "envDirect": "Umgebungsvariablen",
     "envRefs": "Umgebungsreferenzen",
