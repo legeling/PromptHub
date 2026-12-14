@@ -81,7 +81,9 @@ import {
   type SaveRuleContentOptions,
   type StoredRuleMeta,
 } from "./rules-workspace-support";
+import { reconcileQuarantinedPriorsForRule } from "./rules-prior-quarantine";
 import {
+  applyReadonlyQuarantineLateWrite,
   captureRuleTargetSnapshot,
   commitTargetRuleWithBaseline,
   evaluateSaveBaselineConflict,
@@ -494,6 +496,7 @@ export function createRulesWorkspaceService(
         repository,
         existingRecord,
       );
+      await reconcileQuarantinedPriorsForRule(deps.getRulesDir(), meta);
       const state = updateSyncStatus(
         meta,
         readManaged(meta, repository, meta),
@@ -525,6 +528,7 @@ export function createRulesWorkspaceService(
       if (meta.scope !== "project") {
         continue;
       }
+      await reconcileQuarantinedPriorsForRule(deps.getRulesDir(), meta);
       result.push(
         descriptor(
           meta,
@@ -598,7 +602,12 @@ export function createRulesWorkspaceService(
         ? readManaged(existingRecord!, repository, existingRecord!)
         : "";
       const versions = existingRecord ? repository.readVersions(ruleId) : [];
-      const state = inspectRuleSyncState(candidateMeta, content);
+      const state = applyReadonlyQuarantineLateWrite(
+        deps.getRulesDir(),
+        candidateMeta,
+        content,
+        inspectRuleSyncState(candidateMeta, content),
+      );
       return {
         ...descriptor(candidateMeta, state),
         content,
@@ -620,6 +629,10 @@ export function createRulesWorkspaceService(
     }
     const content = readManaged(meta, repository, meta);
     const versions = repository.readVersions(ruleId);
+    await withRuleTargetLock(
+      resolveRuleTargetLockKey(meta.id, meta.targetPath),
+      () => reconcileQuarantinedPriorsForRule(deps.getRulesDir(), meta),
+    );
     const state = updateSyncStatus(meta, content, repository, meta);
     const targetContent =
       state.syncStatus === "out-of-sync" ? state.targetContent : undefined;
@@ -671,6 +684,7 @@ export function createRulesWorkspaceService(
       const previousManagedContent = existingRecord
         ? readManaged(existingRecord, repository, existingRecord)
         : "";
+      await reconcileQuarantinedPriorsForRule(deps.getRulesDir(), candidateMeta);
       const baseline = captureRuleTargetSnapshot(candidateMeta);
       const policy = {
         hadManagedCopy,
@@ -717,6 +731,7 @@ export function createRulesWorkspaceService(
         baseline,
         {
           ...policy,
+          rulesDir: deps.getRulesDir(),
           onBeforeTargetCommit: options?.onBeforeTargetCommit,
           buildConflictDescriptor: (state) => descriptor(candidateMeta, state),
         },
@@ -857,6 +872,7 @@ export function createRulesWorkspaceService(
     );
     return withRuleTargetLock(lockKey, async () => {
       const meta = await resolveRuleMeta(ruleId);
+      await reconcileQuarantinedPriorsForRule(deps.getRulesDir(), meta);
       const managed = readManaged(meta);
       if (strategy === "use-managed") {
         assertStorageAvailable();
@@ -890,10 +906,20 @@ export function createRulesWorkspaceService(
           baseline,
           {
             ...policy,
+            rulesDir: deps.getRulesDir(),
             buildConflictDescriptor: (state) => descriptor(meta, state),
           },
         );
         const repository = getRuleDb();
+        try {
+          const current = repository.getById(ruleId)!;
+          repository.upsert({ ...current, syncStatus: commitHandle.status });
+        } catch (dbError) {
+          await commitHandle.rollbackOnPublishFailure();
+          throw dbError;
+        }
+        await commitHandle.finalizeAfterPublish();
+
         const postSnapshot = captureRuleTargetSnapshot(meta);
         const postInspection = inspectRuleSyncFromSnapshot(
           postSnapshot,
@@ -903,14 +929,12 @@ export function createRulesWorkspaceService(
           commitHandle.status === "synced"
             ? postInspection.syncStatus
             : commitHandle.status;
-        try {
-          const current = repository.getById(ruleId)!;
-          repository.upsert({ ...current, syncStatus: finalSyncStatus });
-        } catch (dbError) {
-          await commitHandle.rollbackOnPublishFailure();
-          throw dbError;
+        if (finalSyncStatus !== commitHandle.status) {
+          const current = repository.getById(ruleId);
+          if (current) {
+            repository.upsert({ ...current, syncStatus: finalSyncStatus });
+          }
         }
-        await commitHandle.finalizeAfterPublish();
 
         return {
           ...descriptor(meta, {

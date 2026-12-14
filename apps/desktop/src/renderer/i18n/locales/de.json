@@ -1706,6 +1706,8 @@
     "saveConflictTitle": "Externe Datei vor dem Speichern geändert",
     "saveConflictMessage": "Die Regeldatei auf der Festplatte wurde außerhalb von PromptHub geändert. Dein ungespeicherter Entwurf bleibt erhalten. Wähle das weitere Vorgehen.",
     "saveConflictExternalUpdated": "Die externe Datei wurde erneut geändert. Prüfe zuerst den aktualisierten Unterschied.",
+    "saveConflictMissingNotice": "Die externe Zieldatei wurde entfernt. Bestätige, um sie mit deinem Entwurf neu zu erstellen, oder brich ab, um weiterzubearbeiten.",
+    "savedTargetMissing": "Entwurf in PromptHub gespeichert, aber die externe Zieldatei wurde entfernt und ist nicht synchronisiert.",
     "conflictDraftVersion": "Dein ungespeicherter Entwurf",
     "conflictDraftSourceHint": "Ungespeicherte Änderungen im Editor",
     "conflictSaveDiffLegend": "− Dein Entwurf · + Neueste Datei auf der Festplatte",

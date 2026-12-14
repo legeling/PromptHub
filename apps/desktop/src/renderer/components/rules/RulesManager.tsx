@@ -155,6 +155,18 @@ export function RulesManager() {
         );
         return;
       }
+      if (
+        useRulesStore.getState().currentFile?.syncStatus === "target-missing"
+      ) {
+        showToast(
+          t(
+            "rules.savedTargetMissing",
+            "Saved to PromptHub, but the external target file was removed and is not synced.",
+          ),
+          "warning",
+        );
+        return;
+      }
       showToast(t("toast.saved", "Saved successfully"), "success");
     } catch (saveError) {
       showToast(
@@ -202,6 +214,18 @@ export function RulesManager() {
       }
       if (useRulesStore.getState().currentFile?.syncStatus === "sync-error") {
         showToast(t("rules.targetSyncError"), "error");
+        return;
+      }
+      if (
+        useRulesStore.getState().currentFile?.syncStatus === "target-missing"
+      ) {
+        showToast(
+          t(
+            "rules.savedTargetMissing",
+            "Saved to PromptHub, but the external target file was removed and is not synced.",
+          ),
+          "warning",
+        );
         return;
       }
       showToast(

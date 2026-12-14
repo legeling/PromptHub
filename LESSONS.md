@@ -86,12 +86,12 @@
 
 ---
 
-## 9. 规则保存防外部静默覆盖必须采用「原子捕获原件 + 排他替换 + 写库失败条件回滚 + 全入口指纹绑定」
+## 9. 规则保存防外部静默覆盖必须采用「内部隔离区原子捕获 + 排他替换 + 迟到写入对账 + 全路径删除识别与回滚」
 
 - **规则**：
-  1. 单纯在 `renameSync` 前再读一次盘仍存在外部进程介入的时间间隙。规则保存必须按规范化目标路径串行执行，通过单步 `fs.renameSync(target, displaced)` 原子捕获当前磁盘原件、核对隔离后的 `displaced` 与基线一致后，再以内核排他创建（`fs.linkSync` / `O_EXCL`）放置新文件；一旦发现偏离立即无损归位被捕获的新内容（不覆盖更新文件）并返回冲突。
-  2. 目标落盘后的托管库/SQLite 发布若失败，必须在核对磁盘仍与刚写入字节一致（未被第三方修改）后无损回退原件，防止磁盘与托管库分离；发布完成后必须用最终只读快照的真实 `syncStatus`、`targetContent` 与 `targetFingerprint` 对齐入库与返回体，绝不可返回旧状态配新指纹。
-  3. 桌面端重开冲突弹窗（「查看冲突」）必须以严格只读方式刷新磁盘最新外部内容与指纹；草稿保存覆盖与同步弹窗 `use-managed` 覆盖均须绑定已展示的 `expectedTargetFingerprint`（含从存在被外部删除变为 `v1:missing`），确认期间发生任何变化都必须拦截并刷新差异等待重新确认。
-- **原因**：读盘与覆盖 `rename` 之间即便无 `await` 仍可被外部进程替换丢数；仅采新指纹不改旧 `syncStatus` 会对外误报已同步；仅比对 `valid` 放行 `missing` 会静默重建已被外部删除的文件；写库报错不回滚会使磁盘领先托管库导致重试卡死冲突。
-- **证据**：`packages/core/src/rules-target-commit.ts`、`packages/core/src/rules-workspace.ts`、`apps/desktop/src/main/ipc/rules.ipc.ts`、`apps/desktop/src/renderer/stores/rules.store.ts` 及 `packages/core/tests/rules-save-conflict-protection.test.ts`。
-- **Seen**：2
+  1. 单纯在 `renameSync` 前再读一次盘仍存在外部进程介入间隙，且 POSIX 下 `renameSync` 不会让其他进程已打开的旧文件描述符失效；若发布后直接 `unlink` 隔离原件，旧 fd 的迟到写入会落入孤儿 inode 被静默销毁。规则保存必须按规范化目标路径串行执行，先将原件单步原子移入 PromptHub 内部托管目录 `<rulesDir>/.prior-quarantine/`（同卷保 inode 且零目录污染），经 O(1) `lstat` 与排他放置（`fs.linkSync`/`O_EXCL`）后，在 `publish` 前与 `finalizeAfterPublish` 均须核对原件字节摘要，并在宽限期内保留内部隔离链接供只读查看、重开规则库、扫描与再次保存自动归位迟到写入（无法归位时转存 `recovered/`）。
+  2. 原件原本存在时，准备阶段与临界区任何安全校验或 `accessSync` 遇到 `ENOENT` 均必须转为 `v1:missing` 删除冲突并在写库前退出，严禁吞成 `sync-error` 后仍落库递增版本；落盘后若托管库/SQLite 发布失败，须在核对目标未被第三方改写的前提下无损回退原件与原 inode；发布后须以最终只读快照对齐入库与返回的 `syncStatus`/`targetContent`/`targetFingerprint`，且 `target-missing` 必须弹警告而非“保存成功”。
+  3. 桌面端重开冲突弹窗（「查看冲突」）须严格只读刷新并保留未确认的删除冲突状态；默认「差异」视图与「并排」视图均需直接明确展示目标缺失而非伪造新增空白行；草稿覆盖与同步弹窗 `use-managed` 均绑定已展示的 `expectedTargetFingerprint`，取消外部删除冲突后再次普通保存必须重弹确认直到用户显式放行（同时保留首次正常创建能力）。
+- **原因**：读盘与覆盖 `rename` 间隙可被按路径替换覆盖；POSIX 改名后立即删除原件会销毁已打开 fd 的迟到写入；`accessSync` 的 `ENOENT` 被泛捕获成 `sync-error` 会导致删除原件后仍写入新版本；`generateTextDiff(draft, "")` 会在默认 diff 视图渲染虚假 `+` 空白行并掩盖目标缺失提示。
+- **证据**：`packages/core/src/rules-prior-quarantine.ts`、`packages/core/src/rules-target-commit.ts`、`packages/core/src/rules-workspace.ts`、`apps/desktop/src/main/ipc/rules.ipc.ts`、`apps/desktop/src/renderer/stores/rules.store.ts`、`apps/desktop/src/renderer/components/rules/RuleConflictModal.tsx`、`apps/desktop/src/renderer/components/rules/RulesManager.tsx` 及对应 Core/Desktop 单测。
+- **Seen**：3（已晋升为内部原件隔离区与全载体并发/迟到写入/删除竞态自动化护栏测试）

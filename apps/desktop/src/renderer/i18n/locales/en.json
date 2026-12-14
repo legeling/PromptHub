@@ -1651,6 +1651,8 @@
     "saveConflictTitle": "External file changed before saving",
     "saveConflictMessage": "The file on disk changed outside PromptHub. Your unsaved draft is still kept below. Choose how to proceed.",
     "saveConflictExternalUpdated": "The external file changed again. Review the updated diff before overwriting.",
+    "saveConflictMissingNotice": "The external target file was removed. Confirm to recreate it with your draft, or cancel to keep editing.",
+    "savedTargetMissing": "Saved to PromptHub, but the external target file was removed and is not synced.",
     "conflictDraftVersion": "Your unsaved draft",
     "conflictDraftSourceHint": "Unsaved edits in editor",
     "conflictSaveDiffLegend": "− Your unsaved draft · + External file version",

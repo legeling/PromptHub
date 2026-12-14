@@ -1706,6 +1706,8 @@
     "saveConflictTitle": "El archivo externo cambió antes de guardar",
     "saveConflictMessage": "El archivo de reglas en el disco cambió fuera de PromptHub. Tu borrador sin guardar sigue intacto. Elige cómo continuar.",
     "saveConflictExternalUpdated": "El archivo externo volvió a cambiar. Revisa la diferencia actualizada antes de sobrescribir.",
+    "saveConflictMissingNotice": "El archivo de destino externo fue eliminado. Confirma para recrearlo con tu borrador o cancela para seguir editando.",
+    "savedTargetMissing": "Borrador guardado en PromptHub, pero el archivo de destino externo fue eliminado y no está sincronizado.",
     "conflictDraftVersion": "Tu borrador sin guardar",
     "conflictDraftSourceHint": "Cambios sin guardar en el editor",
     "conflictSaveDiffLegend": "− Tu borrador · + Último archivo en el disco",

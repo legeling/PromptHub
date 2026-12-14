@@ -1016,4 +1016,151 @@ describe("rules store", () => {
       "# Immediate post-save external write",
     );
   });
+
+  it("requires explicit confirmation to recreate after dismissing v1:missing conflict, reopens review modal, and keeps first create working", async () => {
+    const existingRule = content({
+      syncStatus: "synced",
+      content: "# Managed v1",
+      targetFingerprint: "v1:present:base",
+    });
+    const saveMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        conflict: true,
+        code: "RULE_OUT_OF_SYNC",
+        ruleId: "claude-global",
+        targetPath: existingRule.path,
+        syncStatus: "out-of-sync",
+        targetContent: "",
+        targetFingerprint: "v1:missing",
+        descriptor: {
+          ...existingRule,
+          exists: false,
+          syncStatus: "out-of-sync",
+        },
+      })
+      .mockResolvedValueOnce({
+        ...existingRule,
+        exists: true,
+        content: "# Draft after deletion",
+        syncStatus: "synced",
+        targetFingerprint: "v1:present:recreated",
+      });
+    const readMock = vi
+      .fn()
+      .mockResolvedValueOnce(existingRule)
+      .mockResolvedValueOnce({
+        ...existingRule,
+        exists: false,
+        syncStatus: "target-missing",
+        targetContent: undefined,
+        targetFingerprint: "v1:missing",
+      })
+      .mockResolvedValueOnce({
+        ...existingRule,
+        exists: false,
+        syncStatus: "target-missing",
+        targetContent: undefined,
+        targetFingerprint: "v1:missing",
+      });
+
+    installWindowMocks({
+      api: {
+        rules: {
+          list: vi.fn().mockResolvedValue([existingRule]),
+          read: readMock,
+          save: saveMock,
+        },
+      },
+    });
+
+    await useRulesStore.getState().loadFiles();
+    useRulesStore.getState().setDraftContent("# Draft after deletion");
+
+    // 1. Mid-save external deletion hits v1:missing conflict
+    expect(await useRulesStore.getState().saveCurrentRule()).toBe("conflict");
+    expect(useRulesStore.getState().conflictDialogRuleId).toBe("claude-global");
+    expect(useRulesStore.getState().currentFile?.exists).toBe(false);
+    expect(useRulesStore.getState().pendingDeletionConfirmRuleIds).toContain(
+      "claude-global",
+    );
+
+    // 2. Dismiss (Esc) -> clicking normal Save again MUST re-open conflict modal without calling rules.save
+    useRulesStore.getState().dismissConflictDialog("claude-global");
+    expect(useRulesStore.getState().conflictDialogRuleId).toBeNull();
+    expect(await useRulesStore.getState().saveCurrentRule()).toBe("conflict");
+    expect(saveMock).toHaveBeenCalledTimes(1);
+    expect(useRulesStore.getState().conflictDialogRuleId).toBe("claude-global");
+    expect(useRulesStore.getState().conflictDialogMode).toBe("save");
+
+    // 3. Dismiss again -> clicking "Review conflict" must reopen missing-file comparison modal
+    useRulesStore.getState().dismissConflictDialog("claude-global");
+    await useRulesStore.getState().reviewCurrentConflict();
+    expect(useRulesStore.getState().conflictDialogRuleId).toBe("claude-global");
+    expect(useRulesStore.getState().conflictDialogMode).toBe("save");
+    expect(useRulesStore.getState().currentFile?.exists).toBe(false);
+    expect(useRulesStore.getState().currentFile?.targetFingerprint).toBe(
+      "v1:missing",
+    );
+
+    // 4. Explicit overwrite confirmation recreates file with v1:missing fingerprint and clears pending state
+    expect(
+      await useRulesStore
+        .getState()
+        .saveCurrentRule({ forceOverwrite: true }),
+    ).toBe("saved");
+    expect(saveMock).toHaveBeenNthCalledWith(
+      2,
+      "claude-global",
+      "# Draft after deletion",
+      {
+        forceOverwrite: true,
+        expectedTargetFingerprint: "v1:missing",
+      },
+    );
+    expect(useRulesStore.getState().pendingDeletionConfirmRuleIds).not.toContain(
+      "claude-global",
+    );
+
+    // 5. Fresh missing rule (never hit deletion conflict) still creates directly without interruption
+    const freshMissing = content({
+      id: "codex-global",
+      platformId: "codex",
+      platformName: "Codex",
+      name: "AGENTS.md",
+      path: "/Users/test/.codex/AGENTS.md",
+      exists: false,
+      managedExists: false,
+      syncStatus: "target-missing",
+      content: "",
+      targetFingerprint: "v1:missing",
+    });
+    const freshSaveMock = vi.fn().mockResolvedValueOnce({
+      ...freshMissing,
+      exists: true,
+      managedExists: true,
+      content: "# Fresh rule",
+      syncStatus: "synced",
+    });
+    installWindowMocks({
+      api: {
+        rules: {
+          list: vi.fn().mockResolvedValue([freshMissing]),
+          read: vi.fn().mockResolvedValue(freshMissing),
+          save: freshSaveMock,
+        },
+      },
+    });
+    useRulesStore.setState({
+      hasLoadedFiles: false,
+      selectedRuleId: null,
+      currentFile: null,
+      draftContent: "",
+      pendingDeletionConfirmRuleIds: [],
+    });
+    await useRulesStore.getState().loadFiles();
+    useRulesStore.getState().setDraftContent("# Fresh rule");
+    expect(await useRulesStore.getState().saveCurrentRule()).toBe("saved");
+    expect(freshSaveMock).toHaveBeenCalledWith("codex-global", "# Fresh rule");
+  });
 });

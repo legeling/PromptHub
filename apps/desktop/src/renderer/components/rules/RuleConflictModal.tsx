@@ -56,6 +56,7 @@ export function RuleConflictModal({
   }, [conflictFile?.id, mode]);
 
   const isSaveConflict = mode === "save";
+  const isTargetMissing = Boolean(conflictFile && !conflictFile.exists);
   const localContent = isSaveConflict
     ? draftContent
     : (conflictFile?.content ?? "");
@@ -63,8 +64,19 @@ export function RuleConflictModal({
 
   const conflictDiff = useMemo(() => {
     if (!conflictFile) return null;
+    if (isTargetMissing) {
+      if (localContent.length === 0) {
+        return [];
+      }
+      return localContent.split("\n").map((line, index) => ({
+        type: "remove" as const,
+        content: line,
+        oldLineNum: index + 1,
+        newLineNum: undefined,
+      }));
+    }
     return generateTextDiff(localContent, externalContent);
-  }, [conflictFile, externalContent, localContent]);
+  }, [conflictFile, externalContent, isTargetMissing, localContent]);
 
   const conflictDiffStats = useMemo(() => {
     if (!conflictDiff) return { added: 0, removed: 0 };
@@ -109,15 +121,20 @@ export function RuleConflictModal({
             : t("rules.conflictTitle", "Rule conflict")
         }
         subtitle={
-          isSaveConflict
+          isTargetMissing
             ? t(
-                "rules.saveConflictMessage",
-                "The file on disk changed outside PromptHub. Your unsaved draft is still kept below. Choose how to proceed.",
+                "rules.saveConflictMissingNotice",
+                "The external target file was removed. Confirm to recreate it with your draft, or cancel to keep editing.",
               )
-            : t(
-                "rules.conflictMessage",
-                "Choose which version to keep. The other will be overwritten.",
-              )
+            : isSaveConflict
+              ? t(
+                  "rules.saveConflictMessage",
+                  "The file on disk changed outside PromptHub. Your unsaved draft is still kept below. Choose how to proceed.",
+                )
+              : t(
+                  "rules.conflictMessage",
+                  "Choose which version to keep. The other will be overwritten.",
+                )
         }
         size="full"
         closeOnBackdrop={!isBusy}
@@ -234,7 +251,9 @@ export function RuleConflictModal({
                         )}
                       </div>
                       <div className="truncate text-[11px] text-muted-foreground">
-                        {t("rules.conflictExternalSourceHint", "File on disk")}
+                        {isTargetMissing
+                          ? t("rules.targetMissing", "Target missing")
+                          : t("rules.conflictExternalSourceHint", "File on disk")}
                       </div>
                     </div>
                     <span className="shrink-0 font-mono text-xs font-semibold text-emerald-600 dark:text-emerald-400">
@@ -263,19 +282,39 @@ export function RuleConflictModal({
                   <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border/70 bg-muted/20 px-3 py-2 text-[11px] text-muted-foreground">
                     <span>{diffLegend}</span>
                     <span>
-                      {conflictDiffStats.added === 0 &&
-                      conflictDiffStats.removed === 0
-                        ? t("rules.conflictNoDiff", "No line differences")
-                        : t(
-                            "rules.conflictDiffCount",
-                            "{{added}} added · {{removed}} removed",
-                            {
-                              added: conflictDiffStats.added,
-                              removed: conflictDiffStats.removed,
-                            },
-                          )}
+                      {isTargetMissing
+                        ? t("rules.targetMissing", "Target missing")
+                        : conflictDiffStats.added === 0 &&
+                            conflictDiffStats.removed === 0
+                          ? t("rules.conflictNoDiff", "No line differences")
+                          : t(
+                              "rules.conflictDiffCount",
+                              "{{added}} added · {{removed}} removed",
+                              {
+                                added: conflictDiffStats.added,
+                                removed: conflictDiffStats.removed,
+                              },
+                            )}
                     </span>
                   </div>
+                  {isTargetMissing ? (
+                    <div
+                      role="status"
+                      data-testid="rules-conflict-missing-notice"
+                      className="border-b border-border/70 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+                    >
+                      <span className="font-semibold">
+                        {t("rules.targetMissing", "Target missing")}
+                      </span>
+                      {" · "}
+                      <span>
+                        {t(
+                          "rules.saveConflictMissingNotice",
+                          "The external target file was removed. Confirm to recreate it with your draft, or cancel to keep editing.",
+                        )}
+                      </span>
+                    </div>
+                  ) : null}
                   <div data-testid="rules-conflict-diff-content">
                     <div className="font-mono text-xs leading-relaxed">
                       {conflictDiff.map((line, idx) => (
@@ -358,8 +397,9 @@ export function RuleConflictModal({
                         {t("rules.conflictExternalVersion", "External file")}
                       </span>
                       <span className="text-[11px] text-muted-foreground">
-                        {externalContent.split("\n").length}{" "}
-                        {t("rules.conflictLines", "lines")}
+                        {isTargetMissing
+                          ? t("rules.targetMissing", "Target missing")
+                          : `${externalContent.split("\n").length} ${t("rules.conflictLines", "lines")}`}
                       </span>
                     </div>
                     <pre

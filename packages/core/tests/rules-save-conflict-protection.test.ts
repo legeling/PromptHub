@@ -1056,4 +1056,321 @@ describe("saveRuleContent external conflict protection across rule carriers", ()
       "# Draft that fails DB\n",
     );
   });
+
+  it("preserves and recovers late writes through pre-opened file descriptors across all 4 carriers even after reopen", async () => {
+    const { root, fakeHome, service } = createWorkspace("ph-rules-open-fd-");
+    const userDataPath = path.join(root, "user-data");
+    const pad512k = "L".repeat(512 * 1024);
+
+    const carriers: Array<{
+      ruleId:
+        | "claude-global"
+        | "cursor-global"
+        | "workbuddy-global"
+        | "alma-global";
+      targetPath: string;
+      seedFile?: () => void;
+      baselineDraft: string;
+      newDraft: string;
+      makeExternalRaw: (label: string) => string;
+      extractLogical: (raw: string) => string;
+    }> = [
+      {
+        ruleId: "claude-global",
+        targetPath: path.join(fakeHome, ".claude", "CLAUDE.md"),
+        baselineDraft: `# Claude OpenFD Base\n${pad512k}\n`,
+        newDraft: `# Claude OpenFD Draft\n${pad512k}\n`,
+        makeExternalRaw: (label) => `# Claude OpenFD ${label}\n${pad512k}\n`,
+        extractLogical: (raw) => raw,
+      },
+      {
+        ruleId: "cursor-global",
+        targetPath: path.join(fakeHome, ".cursor", "rules", "prompthub.mdc"),
+        baselineDraft: `# Cursor OpenFD Base\n${pad512k}\n`,
+        newDraft: `# Cursor OpenFD Draft\n${pad512k}\n`,
+        makeExternalRaw: (label) =>
+          `---\ndescription: OpenFD ${label}\nalwaysApply: false\n---\n# Cursor OpenFD ${label}\n${pad512k}\n`,
+        extractLogical: (raw) => raw,
+      },
+      {
+        ruleId: "workbuddy-global",
+        targetPath: path.join(fakeHome, ".workbuddy", "settings.json"),
+        seedFile: () => {
+          fs.mkdirSync(path.join(fakeHome, ".workbuddy"), { recursive: true });
+          fs.writeFileSync(
+            path.join(fakeHome, ".workbuddy", "settings.json"),
+            JSON.stringify({ theme: "dark" }, null, 2),
+            "utf8",
+          );
+        },
+        baselineDraft: `WB OpenFD Base ${pad512k}`,
+        newDraft: `WB OpenFD Draft ${pad512k}`,
+        makeExternalRaw: (label) =>
+          JSON.stringify(
+            {
+              theme: "dark",
+              personalization: { customPrompt: `WB OpenFD ${label} ${pad512k}` },
+            },
+            null,
+            2,
+          ),
+        extractLogical: (raw) =>
+          (JSON.parse(raw) as { personalization?: { customPrompt?: string } })
+            .personalization?.customPrompt ?? "",
+      },
+      {
+        ruleId: "alma-global",
+        targetPath: path.join(fakeHome, ".config", "alma", "USER.md"),
+        seedFile: () => {
+          fs.mkdirSync(path.join(fakeHome, ".config", "alma"), {
+            recursive: true,
+          });
+          fs.writeFileSync(
+            path.join(fakeHome, ".config", "alma", "USER.md"),
+            "---\nowner: alice\n---\n# Profile\n",
+            "utf8",
+          );
+        },
+        baselineDraft: `Alma OpenFD Base ${pad512k}`,
+        newDraft: `Alma OpenFD Draft ${pad512k}`,
+        makeExternalRaw: (label) =>
+          `---\nowner: alice\n---\n# Profile\n\n${ALMA_MANAGED_RULE_BLOCK_START}\nAlma OpenFD ${label} ${pad512k}\n${ALMA_MANAGED_RULE_BLOCK_END}\n`,
+        extractLogical: (raw) => {
+          const start = raw.indexOf(ALMA_MANAGED_RULE_BLOCK_START);
+          const end = raw.indexOf(ALMA_MANAGED_RULE_BLOCK_END);
+          if (start < 0 || end < 0) return "";
+          return raw
+            .slice(start + ALMA_MANAGED_RULE_BLOCK_START.length, end)
+            .trim();
+        },
+      },
+    ];
+
+    const expectedAfterReopen = new Map<
+      string,
+      {
+        targetPath: string;
+        externalLogical: string;
+        draftContent: string;
+        originalIno: number;
+        extractLogical: (raw: string) => string;
+      }
+    >();
+
+    for (const entry of carriers) {
+      entry.seedFile?.();
+      await service.saveRuleContent(entry.ruleId, entry.baselineDraft, {
+        rejectOutOfSync: false,
+      });
+
+      // Open the existing target inode BEFORE save begins (simulating an external editor holding an open fd)
+      const originalIno = fs.lstatSync(entry.targetPath).ino;
+      const preOpenedFd = fs.openSync(entry.targetPath, "r+");
+      try {
+        const saved = await service.saveRuleContent(
+          entry.ruleId,
+          entry.newDraft,
+          { rejectOutOfSync: true },
+        );
+        expect(saved.syncStatus).toBe("synced");
+
+        // No hidden temp/prior files pollute the target directory
+        expect(
+          fs
+            .readdirSync(path.dirname(entry.targetPath))
+            .filter((name) => name.includes(".ph-")),
+        ).toEqual([]);
+
+        // External editor writes late through the pre-opened fd, fsyncs, and closes AFTER save returned
+        const lateRaw = entry.makeExternalRaw("LATE-WRITE");
+        const lateBuf = Buffer.from(lateRaw, "utf8");
+        fs.ftruncateSync(preOpenedFd, 0);
+        fs.writeSync(preOpenedFd, lateBuf, 0, lateBuf.length, 0);
+        fs.fsyncSync(preOpenedFd);
+
+        // Readonly inspect must immediately see the late write as out-of-sync without touching disk
+        const readonlyView = await service.readRuleContent(entry.ruleId, {
+          readonly: true,
+        });
+        expect(readonlyView.syncStatus).toBe("out-of-sync");
+        expect(readonlyView.targetContent).toBe(entry.extractLogical(lateRaw));
+
+        expectedAfterReopen.set(entry.ruleId, {
+          targetPath: entry.targetPath,
+          externalLogical: entry.extractLogical(lateRaw),
+          draftContent: entry.newDraft,
+          originalIno,
+          extractLogical: entry.extractLogical,
+        });
+      } finally {
+        fs.closeSync(preOpenedFd);
+      }
+    }
+
+    // Close DB and reopen a brand-new workspace service instance -> all 4 late writes must recover cleanly
+    closeDatabase();
+    resetRuntimePaths();
+    configureRuntimePaths({ userDataPath });
+    const reopenedDb = initDatabase();
+    const reopenedService = createRulesWorkspaceService({
+      getRulesDir,
+      createRuleDb: () => new RuleDB(reopenedDb),
+      getPlatformGlobalRulePath: (platform) => {
+        if (platform.id === "claude") {
+          return path.join(fakeHome, ".claude", "CLAUDE.md");
+        }
+        if (platform.id === "cursor") {
+          return path.join(fakeHome, ".cursor", "rules", "prompthub.mdc");
+        }
+        if (platform.id === "workbuddy") {
+          return path.join(fakeHome, ".workbuddy", "settings.json");
+        }
+        if (platform.id === "alma") {
+          return path.join(fakeHome, ".config", "alma", "USER.md");
+        }
+        return path.join(fakeHome, `.${platform.id}`, "AGENTS.md");
+      },
+      getPlatformRootDir: (platform) =>
+        platform.id === "alma"
+          ? path.join(fakeHome, ".config", "alma")
+          : path.join(fakeHome, `.${platform.id}`),
+    });
+
+    for (const [ruleId, expected] of expectedAfterReopen.entries()) {
+      const recovered = await reopenedService.readRuleContent(
+        ruleId as
+          | "claude-global"
+          | "cursor-global"
+          | "workbuddy-global"
+          | "alma-global",
+      );
+      expect(recovered.syncStatus).toBe("out-of-sync");
+      expect(recovered.content).toBe(expected.draftContent);
+      expect(recovered.targetContent).toBe(expected.externalLogical);
+      expect(
+        expected.extractLogical(fs.readFileSync(expected.targetPath, "utf8")),
+      ).toBe(expected.externalLogical);
+      expect(fs.lstatSync(expected.targetPath).ino).toBe(expected.originalIno);
+    }
+  }, 30000);
+
+  it("never falls into sync-error + version-write when external deletion races with save across all 4 carriers", async () => {
+    const { fakeHome, service } = createWorkspace("ph-rules-delete-race-");
+    const pad512k = "D".repeat(512 * 1024);
+
+    const targets: Array<{
+      ruleId:
+        | "claude-global"
+        | "cursor-global"
+        | "workbuddy-global"
+        | "alma-global";
+      targetPath: string;
+      seed?: () => void;
+    }> = [
+      {
+        ruleId: "claude-global",
+        targetPath: path.join(fakeHome, ".claude", "CLAUDE.md"),
+      },
+      {
+        ruleId: "cursor-global",
+        targetPath: path.join(fakeHome, ".cursor", "rules", "prompthub.mdc"),
+      },
+      {
+        ruleId: "workbuddy-global",
+        targetPath: path.join(fakeHome, ".workbuddy", "settings.json"),
+        seed: () => {
+          fs.mkdirSync(path.join(fakeHome, ".workbuddy"), { recursive: true });
+          fs.writeFileSync(
+            path.join(fakeHome, ".workbuddy", "settings.json"),
+            JSON.stringify({ theme: "dark" }, null, 2),
+            "utf8",
+          );
+        },
+      },
+      {
+        ruleId: "alma-global",
+        targetPath: path.join(fakeHome, ".config", "alma", "USER.md"),
+        seed: () => {
+          fs.mkdirSync(path.join(fakeHome, ".config", "alma"), {
+            recursive: true,
+          });
+          fs.writeFileSync(
+            path.join(fakeHome, ".config", "alma", "USER.md"),
+            "---\nowner: alice\n---\n# Profile\n",
+            "utf8",
+          );
+        },
+      },
+    ];
+
+    for (const target of targets) {
+      target.seed?.();
+      for (const delayMs of [0, 0.2, 0.5, 1, 2]) {
+        await service.saveRuleContent(
+          target.ruleId,
+          `Base ${delayMs} ${pad512k}`,
+          { rejectOutOfSync: false },
+        );
+        const before = await service.readRuleContent(target.ruleId);
+
+        const deleter = spawn(
+          process.execPath,
+          [
+            "-e",
+            `
+            const fs = require("node:fs");
+            const targetPath = process.argv[1];
+            const delayMs = Number(process.argv[2]);
+            process.stdout.write("READY\\n");
+            const start = process.hrtime.bigint();
+            const waitNs = BigInt(Math.round(delayMs * 1e6));
+            while (process.hrtime.bigint() - start < waitNs) {}
+            try { fs.unlinkSync(targetPath); } catch {}
+            `,
+            target.targetPath,
+            String(delayMs),
+          ],
+          { stdio: ["ignore", "pipe", "pipe"] },
+        );
+
+        await new Promise<void>((resolve, reject) => {
+          deleter.stdout.once("data", () => resolve());
+          deleter.once("error", reject);
+        });
+
+        const outcome = await service
+          .saveRuleContent(target.ruleId, `Draft ${delayMs} ${pad512k}`, {
+            rejectOutOfSync: true,
+          })
+          .then((value) => ({ ok: true as const, value }))
+          .catch((error: unknown) => ({ ok: false as const, error }));
+
+        await new Promise<void>((resolve) => {
+          if (deleter.exitCode !== null) {
+            resolve();
+            return;
+          }
+          deleter.once("exit", () => resolve());
+        });
+
+        if ("error" in outcome) {
+          expect(outcome.error).toBeInstanceOf(RuleOutOfSyncError);
+          expect((outcome.error as RuleOutOfSyncError).targetFingerprint).toBe(
+            "v1:missing",
+          );
+          const after = await service.readRuleContent(target.ruleId, {
+            readonly: true,
+          });
+          expect(after.versions).toEqual(before.versions);
+          expect(after.content).toBe(before.content);
+        } else {
+          // Never misclassify mid-save ENOENT as sync-error while writing a new version!
+          expect(outcome.value.syncStatus).not.toBe("sync-error");
+          if (!fs.existsSync(target.targetPath)) {
+            expect(outcome.value.syncStatus).toBe("target-missing");
+          }
+        }
+      }
+    }
+  }, 30000);
 });

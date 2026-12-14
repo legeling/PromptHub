@@ -1,0 +1,787 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import fsp from "node:fs/promises";
+import path from "node:path";
+
+import type { RuleFileId } from "@prompthub/shared/types";
+
+import { parseAlmaProfileRawText } from "./rules-alma-profile";
+import { parseJsonFieldRuleRawText } from "./rules-json-field";
+import {
+  hashContent,
+  normalizeComparableRulePath,
+  type StoredRuleMeta,
+} from "./rules-workspace-support";
+
+const PERMISSION_BITS_MASK = 0o777;
+const QUARANTINE_DIR_NAME = ".prior-quarantine";
+const RECOVERED_SUBDIR_NAME = "recovered";
+const QUARANTINE_DIR_MODE = 0o700;
+const QUARANTINE_META_MODE = 0o600;
+const PRIOR_FILE_SUFFIX = ".prior";
+const META_FILE_SUFFIX = ".meta.json";
+const MAX_UNCHANGED_RECORDS_PER_TARGET = 8;
+const PRIOR_QUARANTINE_RETENTION_MS = 10 * 60 * 1000;
+const STRICT_UTF8_DECODER = new TextDecoder("utf-8", {
+  fatal: true,
+  ignoreBOM: true,
+});
+
+/** 规则外部目标文件类型。 */
+export type QuarantineRuleCarrier =
+  | "plain"
+  | "cursor-mdc"
+  | "json-field"
+  | "alma-profile";
+
+/** 写入内部隔离区的原件元数据记录。 */
+export interface RulePriorQuarantineRecord {
+  version: 1;
+  ruleId: RuleFileId;
+  targetPath: string;
+  normalizedTargetPath: string;
+  carrier: QuarantineRuleCarrier;
+  jsonField?: string;
+  baselineIno: number;
+  baselineSize: number;
+  baselineRawSha256: string;
+  baselineMode: number;
+  writtenSha256: string;
+  createdAtMs: number;
+  priorFileName: string;
+}
+
+/** 隔离原件变化检测结果。 */
+export interface DisplacedPriorCheckResult {
+  exists: boolean;
+  changed: boolean;
+  invalid: boolean;
+  stat?: fs.Stats;
+  bytes?: Buffer;
+  sha256?: string;
+}
+
+/** 只读检查隔离区发现的迟到写入快照。 */
+export type QuarantinedLateWriteSnapshot =
+  | { kind: "invalid" }
+  | {
+      kind: "valid";
+      carrier: QuarantineRuleCarrier;
+      jsonField?: string;
+      targetContent: string;
+      hasManagedBlock?: boolean;
+      targetFingerprint: string;
+    };
+
+function getFsErrorCode(error: unknown): string | undefined {
+  if (typeof error === "object" && error !== null && "code" in error) {
+    const code = (error as { code?: unknown }).code;
+    return typeof code === "string" ? code : undefined;
+  }
+  return undefined;
+}
+
+function isNotFoundError(error: unknown): boolean {
+  return getFsErrorCode(error) === "ENOENT";
+}
+
+function computeRawSha256(bytes: Buffer): string {
+  return crypto.createHash("sha256").update(bytes).digest("hex");
+}
+
+function targetHashPrefix(normalizedTargetPath: string): string {
+  return crypto
+    .createHash("sha256")
+    .update(normalizedTargetPath)
+    .digest("hex")
+    .slice(0, 16);
+}
+
+function buildHiddenSiblingPath(resolvedPath: string, suffix: string): string {
+  const dir = path.dirname(resolvedPath);
+  const base = path.basename(resolvedPath);
+  return path.join(dir, `.${base}.${process.pid}.${crypto.randomUUID()}.${suffix}`);
+}
+
+function computePresentTargetFingerprint(
+  carrier: QuarantineRuleCarrier,
+  targetContent: string,
+  hasManagedBlock?: boolean,
+): string {
+  if (carrier === "alma-profile") {
+    const mode = hasManagedBlock ? "block" : "plain";
+    return `v1:alma:${mode}:${hashContent(targetContent)}`;
+  }
+  return `v1:present:${hashContent(targetContent)}`;
+}
+
+/**
+ * 返回 PromptHub 内部原件隔离区目录路径（位于托管规则存储根目录内部，绝不污染用户项目目录）。
+ *
+ * @param rulesDir - PromptHub 规则托管根目录
+ * @returns 隔离区绝对路径
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function getRulePriorQuarantineDir(rulesDir: string): string {
+  return path.join(rulesDir, QUARANTINE_DIR_NAME);
+}
+
+function ensurePrivateDirSync(dirPath: string): void {
+  fs.mkdirSync(dirPath, { recursive: true, mode: QUARANTINE_DIR_MODE });
+  if (process.platform !== "win32") {
+    try {
+      fs.chmodSync(dirPath, QUARANTINE_DIR_MODE);
+    } catch {
+      // Best-effort directory permission hardening.
+    }
+  }
+}
+
+/**
+ * 原子将原件挪入 PromptHub 内部隔离区（同卷单步 `renameSync`，保留原 inode 且不污染目标目录）；
+ * 仅在跨挂载点（`EXDEV`）或未提供 `rulesDir` 时回退同目录隐藏文件 `.ph-prior`。
+ *
+ * @param resolvedPath - 外部规则目标绝对路径
+ * @param rulesDir - PromptHub 规则托管根目录（可选）
+ * @returns 原子捕获结果（含是否位于内部隔离区）
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function captureTargetToQuarantineOrSiblingSync(
+  resolvedPath: string,
+  rulesDir?: string,
+):
+  | {
+      ok: true;
+      displacedPath: string;
+      isQuarantined: boolean;
+    }
+  | {
+      ok: false;
+      code: string;
+    } {
+  if (rulesDir && rulesDir.trim().length > 0) {
+    try {
+      const quarantineDir = getRulePriorQuarantineDir(rulesDir);
+      ensurePrivateDirSync(quarantineDir);
+      const normalized = normalizeComparableRulePath(resolvedPath);
+      const fileName = `${targetHashPrefix(normalized)}-${Date.now()}-${process.pid}-${crypto.randomUUID()}${PRIOR_FILE_SUFFIX}`;
+      const quarantinePath = path.join(quarantineDir, fileName);
+      fs.renameSync(resolvedPath, quarantinePath);
+      return {
+        ok: true,
+        displacedPath: quarantinePath,
+        isQuarantined: true,
+      };
+    } catch (error) {
+      const code = getFsErrorCode(error) ?? "ERR";
+      if (code === "ENOENT") {
+        return { ok: false, code: "ENOENT" };
+      }
+      if (code !== "EXDEV") {
+        // 非跨设备错误（如隔离目录不可写）时尝试回退同目录隐藏文件，确保原子提交不因辅助目录受限而降级。
+      }
+    }
+  }
+
+  const siblingPath = buildHiddenSiblingPath(resolvedPath, "ph-prior");
+  try {
+    fs.renameSync(resolvedPath, siblingPath);
+    return {
+      ok: true,
+      displacedPath: siblingPath,
+      isQuarantined: false,
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      code: getFsErrorCode(error) ?? "ERR",
+    };
+  }
+}
+
+/**
+ * 为已挪入内部隔离区的原件原子写入元数据描述文件，用于后续发布后与重开规则库时的迟到写入检测与恢复。
+ *
+ * @param priorPath - 隔离原件绝对路径
+ * @param record - 隔离原件元数据
+ * @throws {never} 写元数据失败时静默返回 false，不影响已落盘原件的物理保全
+ */
+export function writePriorQuarantineMetaSync(
+  priorPath: string,
+  record: RulePriorQuarantineRecord,
+): boolean {
+  const metaPath = `${priorPath}${META_FILE_SUFFIX}`;
+  const tempMetaPath = `${metaPath}.${process.pid}.${crypto.randomUUID()}.tmp`;
+  try {
+    fs.writeFileSync(tempMetaPath, JSON.stringify(record), {
+      encoding: "utf8",
+      flag: "wx",
+      mode: QUARANTINE_META_MODE,
+    });
+    fs.renameSync(tempMetaPath, metaPath);
+    return true;
+  } catch {
+    try {
+      fs.unlinkSync(tempMetaPath);
+    } catch {
+      // Ignore cleanup error.
+    }
+    return false;
+  }
+}
+
+/**
+ * 清理指定隔离原件对应的元数据文件。
+ *
+ * @param priorPath - 隔离原件绝对路径
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function removePriorQuarantineMetaSync(priorPath: string): void {
+  try {
+    fs.unlinkSync(`${priorPath}${META_FILE_SUFFIX}`);
+  } catch {
+    // Ignore cleanup error.
+  }
+}
+
+/**
+ * 精确检测被挪走的原件是否已偏离基线（包括外部进程通过提前打开的旧文件描述符进行的原地写入）。
+ *
+ * @param priorPath - 隔离原件绝对路径
+ * @param baseline - 原始基线（`ino`/`size`/`rawSha256`）
+ * @returns 原件存在性、是否发生变化及读取到的最新字节
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function inspectDisplacedPriorSync(
+  priorPath: string,
+  baseline: { ino: number; size: number; rawSha256: string },
+): DisplacedPriorCheckResult {
+  let stat: fs.Stats;
+  try {
+    stat = fs.lstatSync(priorPath);
+  } catch (error) {
+    if (isNotFoundError(error)) {
+      return { exists: false, changed: false, invalid: false };
+    }
+    return { exists: true, changed: false, invalid: true };
+  }
+  if (stat.isSymbolicLink() || !stat.isFile()) {
+    return { exists: true, changed: false, invalid: true, stat };
+  }
+
+  let bytes: Buffer;
+  try {
+    bytes = fs.readFileSync(priorPath);
+  } catch (error) {
+    if (isNotFoundError(error)) {
+      return { exists: false, changed: false, invalid: false };
+    }
+    return { exists: true, changed: false, invalid: true, stat };
+  }
+
+  const sha256 = computeRawSha256(bytes);
+  const changed =
+    stat.ino !== baseline.ino ||
+    stat.size !== baseline.size ||
+    sha256 !== baseline.rawSha256;
+
+  return {
+    exists: true,
+    changed,
+    invalid: false,
+    stat,
+    bytes,
+    sha256,
+  };
+}
+
+/**
+ * 将被挪走的原件无损归位回目标路径（优先同 inode `linkSync` + `unlinkSync`，绝不覆盖目标处已出现的更新文件）。
+ *
+ * @param displacedPath - 隔离原件路径
+ * @param resolvedPath - 目标规则绝对路径
+ * @param originalMode - 原文件权限位（可选）
+ * @param preserveOnNewerExists - 若目标路径已出现更新文件，是否保留 `displacedPath`（用于保全迟到写入）
+ * @returns 归位状态
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function restoreDisplacedFileSync(
+  displacedPath: string,
+  resolvedPath: string,
+  originalMode?: number,
+  preserveOnNewerExists = false,
+): "restored" | "newer-exists" | "failed" {
+  try {
+    fs.linkSync(displacedPath, resolvedPath);
+    if (process.platform !== "win32" && originalMode !== undefined) {
+      try {
+        fs.chmodSync(resolvedPath, originalMode);
+      } catch {
+        // Best-effort mode restore.
+      }
+    }
+    try {
+      fs.unlinkSync(displacedPath);
+    } catch {
+      // Ignore cleanup error after restore succeeded.
+    }
+    return "restored";
+  } catch (error) {
+    const code = getFsErrorCode(error);
+    if (code === "EEXIST") {
+      if (!preserveOnNewerExists) {
+        try {
+          fs.unlinkSync(displacedPath);
+        } catch {
+          // Ignore cleanup error.
+        }
+      }
+      return "newer-exists";
+    }
+    if (
+      code === "EOPNOTSUPP" ||
+      code === "ENOTSUP" ||
+      code === "ENOSYS" ||
+      code === "EXDEV"
+    ) {
+      try {
+        fs.lstatSync(resolvedPath);
+        if (!preserveOnNewerExists) {
+          try {
+            fs.unlinkSync(displacedPath);
+          } catch {
+            // Ignore cleanup error.
+          }
+        }
+        return "newer-exists";
+      } catch (statError) {
+        if (isNotFoundError(statError)) {
+          try {
+            fs.renameSync(displacedPath, resolvedPath);
+            if (process.platform !== "win32" && originalMode !== undefined) {
+              try {
+                fs.chmodSync(resolvedPath, originalMode);
+              } catch {
+                // Best-effort mode restore.
+              }
+            }
+            return "restored";
+          } catch {
+            return "failed";
+          }
+        }
+        return "failed";
+      }
+    }
+    return "failed";
+  }
+}
+
+/**
+ * 安全撤回 PromptHub 刚写入的新目标文件并无损归位原件：
+ * 仅在 `resolvedPath` 当前仍严格匹配 `writtenSha256`（经过挪移到 `scrapPath` 二次校验确认未被第三方替换）时，
+ * 才将 `displacedPath`（保持原 inode）归位回 `resolvedPath`；若目标已被第三方改写或删除，绝不覆盖。
+ *
+ * @param params - 目标路径、已写入摘要与隔离原件信息
+ * @returns 归位结果
+ * @throws {never} 本函数不主动抛出异常
+ */
+export async function reclaimWrittenTargetAndRestorePrior(params: {
+  resolvedPath: string;
+  writtenSha256: string;
+  displacedPath: string | null;
+  displacedMode?: number;
+  preserveDisplacedOnFailure?: boolean;
+}): Promise<"restored" | "target-changed" | "failed"> {
+  let currentStat: fs.Stats;
+  try {
+    currentStat = fs.lstatSync(params.resolvedPath);
+  } catch {
+    return "target-changed";
+  }
+  if (currentStat.isSymbolicLink() || !currentStat.isFile()) {
+    return "target-changed";
+  }
+
+  let currentBytes: Buffer;
+  try {
+    currentBytes = fs.readFileSync(params.resolvedPath);
+  } catch {
+    return "target-changed";
+  }
+  if (computeRawSha256(currentBytes) !== params.writtenSha256) {
+    return "target-changed";
+  }
+
+  const scrapPath = buildHiddenSiblingPath(params.resolvedPath, "ph-rollback");
+  try {
+    fs.renameSync(params.resolvedPath, scrapPath);
+  } catch {
+    return "target-changed";
+  }
+
+  try {
+    const scrapStat = fs.lstatSync(scrapPath);
+    const scrapBytes = fs.readFileSync(scrapPath);
+    if (
+      scrapStat.isSymbolicLink() ||
+      !scrapStat.isFile() ||
+      computeRawSha256(scrapBytes) !== params.writtenSha256
+    ) {
+      restoreDisplacedFileSync(
+        scrapPath,
+        params.resolvedPath,
+        scrapStat.mode & PERMISSION_BITS_MASK,
+      );
+      return "target-changed";
+    }
+
+    if (!params.displacedPath) {
+      return "restored";
+    }
+
+    const restoreOutcome = restoreDisplacedFileSync(
+      params.displacedPath,
+      params.resolvedPath,
+      params.displacedMode,
+      params.preserveDisplacedOnFailure === true,
+    );
+    if (restoreOutcome === "restored") {
+      return "restored";
+    }
+    if (restoreOutcome === "newer-exists") {
+      return "target-changed";
+    }
+    // 归位原件失败时，把刚挪走的 scrapPath 放回避免意外丢失目标文件。
+    restoreDisplacedFileSync(
+      scrapPath,
+      params.resolvedPath,
+      scrapStat.mode & PERMISSION_BITS_MASK,
+    );
+    return "failed";
+  } finally {
+    await fsp.rm(scrapPath, { force: true }).catch(() => undefined);
+  }
+}
+
+/**
+ * 将无法直接归位回原路径（因原路径同时被第三方改写或删除）的迟到写入原件转存到内部永久可恢复目录，绝不静默丢弃。
+ *
+ * @param rulesDir - 规则托管根目录
+ * @param priorPath - 含迟到写入的隔离原件路径
+ * @param record - 对应元数据
+ * @returns 可恢复目录内的新路径（失败返回 `null`）
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function preserveLateWriteToRecoveredDirSync(
+  rulesDir: string | undefined,
+  priorPath: string,
+  record?: RulePriorQuarantineRecord,
+): string | null {
+  if (!rulesDir || rulesDir.trim().length === 0) {
+    return null;
+  }
+  try {
+    const recoveredDir = path.join(
+      getRulePriorQuarantineDir(rulesDir),
+      RECOVERED_SUBDIR_NAME,
+    );
+    ensurePrivateDirSync(recoveredDir);
+    const destName = `${path.basename(priorPath, PRIOR_FILE_SUFFIX)}.recovered${PRIOR_FILE_SUFFIX}`;
+    const destPath = path.join(recoveredDir, destName);
+    fs.renameSync(priorPath, destPath);
+    if (record) {
+      writePriorQuarantineMetaSync(destPath, {
+        ...record,
+        priorFileName: destName,
+      });
+    }
+    removePriorQuarantineMetaSync(priorPath);
+    return destPath;
+  } catch {
+    return null;
+  }
+}
+
+function parseQuarantineRecord(
+  metaPath: string,
+): RulePriorQuarantineRecord | null {
+  try {
+    const raw = fs.readFileSync(metaPath, "utf8");
+    const parsed = JSON.parse(raw) as Partial<RulePriorQuarantineRecord>;
+    if (
+      parsed.version !== 1 ||
+      typeof parsed.ruleId !== "string" ||
+      typeof parsed.targetPath !== "string" ||
+      typeof parsed.normalizedTargetPath !== "string" ||
+      typeof parsed.carrier !== "string" ||
+      typeof parsed.baselineIno !== "number" ||
+      typeof parsed.baselineSize !== "number" ||
+      typeof parsed.baselineRawSha256 !== "string" ||
+      typeof parsed.baselineMode !== "number" ||
+      typeof parsed.writtenSha256 !== "string" ||
+      typeof parsed.createdAtMs !== "number" ||
+      typeof parsed.priorFileName !== "string"
+    ) {
+      return null;
+    }
+    return parsed as RulePriorQuarantineRecord;
+  } catch {
+    return null;
+  }
+}
+
+function listQuarantineEntriesForTarget(
+  rulesDir: string,
+  targetPath: string,
+  ruleId: RuleFileId,
+): Array<{
+  metaPath: string;
+  priorPath: string;
+  record: RulePriorQuarantineRecord;
+}> {
+  const quarantineDir = getRulePriorQuarantineDir(rulesDir);
+  let names: string[];
+  try {
+    names = fs.readdirSync(quarantineDir);
+  } catch {
+    return [];
+  }
+
+  const normalized = normalizeComparableRulePath(targetPath);
+  const prefix = `${targetHashPrefix(normalized)}-`;
+  const matched: Array<{
+    metaPath: string;
+    priorPath: string;
+    record: RulePriorQuarantineRecord;
+  }> = [];
+
+  for (const name of names) {
+    if (!name.endsWith(META_FILE_SUFFIX)) {
+      continue;
+    }
+    if (!name.startsWith(prefix)) {
+      continue;
+    }
+    const metaPath = path.join(quarantineDir, name);
+    const record = parseQuarantineRecord(metaPath);
+    if (!record) {
+      continue;
+    }
+    if (
+      record.normalizedTargetPath !== normalized &&
+      record.ruleId !== ruleId
+    ) {
+      continue;
+    }
+    const priorPath = path.join(quarantineDir, record.priorFileName);
+    matched.push({ metaPath, priorPath, record });
+  }
+
+  matched.sort((left, right) => right.record.createdAtMs - left.record.createdAtMs);
+  return matched;
+}
+
+function parseLateWriteBytesForCarrier(
+  bytes: Buffer,
+  record: RulePriorQuarantineRecord,
+): QuarantinedLateWriteSnapshot {
+  let rawText: string;
+  try {
+    rawText = STRICT_UTF8_DECODER.decode(bytes);
+  } catch {
+    return { kind: "invalid" };
+  }
+
+  if (record.carrier === "alma-profile") {
+    const parsed = parseAlmaProfileRawText(rawText);
+    if (parsed.invalid || parsed.content === null) {
+      return { kind: "invalid" };
+    }
+    return {
+      kind: "valid",
+      carrier: record.carrier,
+      targetContent: parsed.content,
+      hasManagedBlock: parsed.hasManagedBlock,
+      targetFingerprint: computePresentTargetFingerprint(
+        record.carrier,
+        parsed.content,
+        parsed.hasManagedBlock,
+      ),
+    };
+  }
+
+  if (record.carrier === "json-field" && record.jsonField) {
+    const parsed = parseJsonFieldRuleRawText(rawText, record.jsonField);
+    if (parsed.invalid || parsed.content === null) {
+      return { kind: "invalid" };
+    }
+    return {
+      kind: "valid",
+      carrier: record.carrier,
+      jsonField: record.jsonField,
+      targetContent: parsed.content,
+      targetFingerprint: computePresentTargetFingerprint(
+        record.carrier,
+        parsed.content,
+      ),
+    };
+  }
+
+  return {
+    kind: "valid",
+    carrier: record.carrier,
+    targetContent: rawText,
+    targetFingerprint: computePresentTargetFingerprint(record.carrier, rawText),
+  };
+}
+
+/**
+ * 严格只读检测内部隔离区是否存在已发生迟到写入的原件（用于 `readRuleContent(..., { readonly: true })`，零写盘、零写库）。
+ *
+ * @param rulesDir - PromptHub 规则托管根目录
+ * @param meta - 规则元数据
+ * @returns 若发现尚未归位的迟到写入则返回其解析快照，否则返回 `null`
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function inspectQuarantinedLateWriteReadonly(
+  rulesDir: string,
+  meta: StoredRuleMeta,
+): QuarantinedLateWriteSnapshot | null {
+  if (!meta.targetPath) {
+    return null;
+  }
+  const entries = listQuarantineEntriesForTarget(
+    rulesDir,
+    meta.targetPath,
+    meta.id,
+  );
+  if (entries.length === 0) {
+    return null;
+  }
+
+  let currentDiskSha256: string | null = null;
+  try {
+    const stat = fs.lstatSync(meta.targetPath);
+    if (stat.isFile() && !stat.isSymbolicLink()) {
+      currentDiskSha256 = computeRawSha256(fs.readFileSync(meta.targetPath));
+    }
+  } catch {
+    currentDiskSha256 = null;
+  }
+
+  for (const entry of entries) {
+    const check = inspectDisplacedPriorSync(entry.priorPath, {
+      ino: entry.record.baselineIno,
+      size: entry.record.baselineSize,
+      rawSha256: entry.record.baselineRawSha256,
+    });
+    if (!check.exists || check.invalid || !check.changed || !check.bytes) {
+      continue;
+    }
+    if (currentDiskSha256 !== entry.record.writtenSha256) {
+      continue;
+    }
+    return parseLateWriteBytesForCarrier(check.bytes, entry.record);
+  }
+  return null;
+}
+
+/**
+ * 对账并恢复指定规则在内部隔离区内的历史原件：
+ * - 若任意隔离原件在保存返回后收到了外部旧文件描述符的迟到写入，自动在核验磁盘未被他人改写的前提下无损归位回目标路径（或转存至 `recovered/` 永久保留）；
+ * - 对宽限期内仍未变化的原件继续保留；仅对超出宽限期或超过每目标保留上限且二次核验仍未变化的陈旧原件执行清理。
+ *
+ * @param rulesDir - PromptHub 规则托管根目录
+ * @param meta - 规则元数据
+ * @returns 是否将迟到写入归位回了目标文件
+ * @throws {never} 本函数不主动抛出异常
+ */
+export async function reconcileQuarantinedPriorsForRule(
+  rulesDir: string,
+  meta: StoredRuleMeta,
+): Promise<{ restoredLateWrite: boolean }> {
+  if (!meta.targetPath) {
+    return { restoredLateWrite: false };
+  }
+  const entries = listQuarantineEntriesForTarget(
+    rulesDir,
+    meta.targetPath,
+    meta.id,
+  );
+  if (entries.length === 0) {
+    return { restoredLateWrite: false };
+  }
+
+  const resolvedTarget = path.resolve(meta.targetPath);
+  const now = Date.now();
+  let restoredLateWrite = false;
+  let keptUnchangedCount = 0;
+
+  for (const entry of entries) {
+    const check = inspectDisplacedPriorSync(entry.priorPath, {
+      ino: entry.record.baselineIno,
+      size: entry.record.baselineSize,
+      rawSha256: entry.record.baselineRawSha256,
+    });
+
+    if (!check.exists) {
+      removePriorQuarantineMetaSync(entry.priorPath);
+      continue;
+    }
+    if (check.invalid) {
+      continue;
+    }
+
+    if (check.changed) {
+      if (!restoredLateWrite) {
+        const outcome = await reclaimWrittenTargetAndRestorePrior({
+          resolvedPath: resolvedTarget,
+          writtenSha256: entry.record.writtenSha256,
+          displacedPath: entry.priorPath,
+          displacedMode: entry.record.baselineMode,
+          preserveDisplacedOnFailure: true,
+        });
+        if (outcome === "restored") {
+          removePriorQuarantineMetaSync(entry.priorPath);
+          restoredLateWrite = true;
+          continue;
+        }
+      }
+      // 目标路径已被更新或已有更新的迟到写入归位，绝不丢弃此份迟到写入，转存永久可恢复目录。
+      preserveLateWriteToRecoveredDirSync(
+        rulesDir,
+        entry.priorPath,
+        entry.record,
+      );
+      continue;
+    }
+
+    // 未变化的原件：宽限期内且未超数量上限时继续保留，等待可能的已打开 fd 迟到写入。
+    const ageMs = now - entry.record.createdAtMs;
+    const isFresh = ageMs < PRIOR_QUARANTINE_RETENTION_MS;
+    if (isFresh && keptUnchangedCount < MAX_UNCHANGED_RECORDS_PER_TARGET) {
+      keptUnchangedCount += 1;
+      continue;
+    }
+
+    // 清理过期未变化原件前做最后一次核验，绝不删掉刚收到迟到写入的文件。
+    const recheck = inspectDisplacedPriorSync(entry.priorPath, {
+      ino: entry.record.baselineIno,
+      size: entry.record.baselineSize,
+      rawSha256: entry.record.baselineRawSha256,
+    });
+    if (recheck.changed) {
+      preserveLateWriteToRecoveredDirSync(
+        rulesDir,
+        entry.priorPath,
+        entry.record,
+      );
+      continue;
+    }
+    await fsp.rm(entry.priorPath, { force: true }).catch(() => undefined);
+    removePriorQuarantineMetaSync(entry.priorPath);
+  }
+
+  return { restoredLateWrite };
+}

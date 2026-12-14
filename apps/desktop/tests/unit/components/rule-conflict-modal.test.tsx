@@ -1,0 +1,280 @@
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { RuleFileContent } from "@prompthub/shared/types";
+
+import { RuleConflictModal } from "../../../src/renderer/components/rules/RuleConflictModal";
+import { RulesManager } from "../../../src/renderer/components/rules/RulesManager";
+import { useRulesStore } from "../../../src/renderer/stores/rules.store";
+import { useSettingsStore } from "../../../src/renderer/stores/settings.store";
+import { renderWithI18n } from "../../helpers/i18n";
+import { installWindowMocks } from "../../helpers/window";
+
+const showToast = vi.fn();
+
+vi.mock("../../../src/renderer/components/ui/Toast", () => ({
+  useToast: () => ({ showToast }),
+}));
+
+vi.mock("../../../src/renderer/components/skill/SkillCodeEditor", () => ({
+  SkillCodeEditor: ({
+    ariaLabel,
+    editable,
+    onChange,
+    testId,
+    value,
+  }: {
+    ariaLabel: string;
+    editable: boolean;
+    onChange: (value: string) => void;
+    testId: string;
+    value: string;
+  }) => (
+    <textarea
+      aria-label={ariaLabel}
+      data-testid={testId}
+      readOnly={!editable}
+      value={value}
+      onChange={(event) => onChange(event.target.value)}
+    />
+  ),
+}));
+
+const SUPPORTED_LANGUAGES = [
+  "en",
+  "zh",
+  "zh-TW",
+  "ja",
+  "de",
+  "fr",
+  "es",
+] as const;
+
+function makeMissingConflictFile(): RuleFileContent {
+  return {
+    id: "claude-global",
+    platformId: "claude",
+    platformName: "Claude Code",
+    platformIcon: "Bot",
+    platformDescription: "Claude rules",
+    name: "CLAUDE.md",
+    description: "Claude rules",
+    path: "/Users/test/.claude/CLAUDE.md",
+    exists: false,
+    group: "assistant",
+    syncStatus: "out-of-sync",
+    content: "# Saved v1",
+    managedExists: true,
+    targetContent: "",
+    targetFingerprint: "v1:missing",
+    versions: [],
+  };
+}
+
+describe("RuleConflictModal and RulesManager external deletion UX", () => {
+  beforeEach(() => {
+    showToast.mockReset();
+    useSettingsStore.setState({ disabledPlatformIds: [] });
+    useRulesStore.setState({
+      availableFiles: [],
+      files: [],
+      selectedRuleId: null,
+      currentFile: null,
+      conflictDialogRuleId: null,
+      conflictDialogMode: null,
+      dismissedConflictRuleIds: [],
+      pendingDeletionConfirmRuleIds: [],
+      searchQuery: "",
+      draftContent: "",
+      aiInstruction: "",
+      aiSummary: null,
+      isLoading: false,
+      isSaving: false,
+      isReviewingConflict: false,
+      isRewriting: false,
+      error: null,
+      hasLoadedFiles: false,
+    });
+  });
+
+  it("shows explicit missing-target notice in default diff view with zero fake added blank lines across all 7 languages", async () => {
+    for (const language of SUPPORTED_LANGUAGES) {
+      let unmount!: () => void;
+      await act(async () => {
+        const rendered = await renderWithI18n(
+          <RuleConflictModal
+            conflictFile={makeMissingConflictFile()}
+            draftContent={"# My draft line 1\n# My draft line 2"}
+            isBusy={false}
+            mode="save"
+            onDismiss={vi.fn()}
+            onForceSaveDraft={vi.fn(async () => undefined)}
+            onResolveSyncConflict={vi.fn(async () => undefined)}
+          />,
+          { language },
+        );
+        unmount = rendered.unmount;
+      });
+
+      const notice = screen.getByTestId("rules-conflict-missing-notice");
+      expect(notice).toBeVisible();
+      expect(notice.textContent).not.toContain("rules.");
+
+      const externalCard = screen.getByTestId("rules-conflict-external-source");
+      expect(externalCard.textContent).toContain("+0");
+
+      const diffContent = screen.getByTestId("rules-conflict-diff-content");
+      const plusMarkers = Array.from(
+        diffContent.querySelectorAll("span"),
+      ).filter((span) => span.textContent === "+");
+      expect(plusMarkers).toHaveLength(0);
+
+      // Discard draft & use disk button must remain disabled when target is missing
+      const buttons = screen.getAllByRole("button");
+      const disabledButtons = buttons.filter((button) =>
+        button.hasAttribute("disabled"),
+      );
+      expect(disabledButtons.length).toBeGreaterThanOrEqual(1);
+
+      unmount();
+    }
+  });
+
+  it("blocks normal save after dismissing v1:missing conflict until explicitly confirmed, and warns when target disappears right after save", async () => {
+    const baseFile: RuleFileContent = {
+      id: "claude-global",
+      platformId: "claude",
+      platformName: "Claude Code",
+      platformIcon: "Bot",
+      platformDescription: "Claude rules",
+      name: "CLAUDE.md",
+      description: "Claude rules",
+      path: "/Users/test/.claude/CLAUDE.md",
+      exists: true,
+      group: "assistant",
+      syncStatus: "synced",
+      content: "# Managed v1",
+      managedExists: true,
+      targetFingerprint: "v1:present:base",
+      versions: [],
+    };
+    const saveMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        conflict: true,
+        code: "RULE_OUT_OF_SYNC",
+        ruleId: "claude-global",
+        targetPath: baseFile.path,
+        syncStatus: "out-of-sync",
+        targetContent: "",
+        targetFingerprint: "v1:missing",
+        descriptor: {
+          ...baseFile,
+          exists: false,
+          syncStatus: "out-of-sync",
+        },
+      })
+      .mockResolvedValueOnce({
+        ...baseFile,
+        exists: false,
+        content: "# Draft needing recreate",
+        syncStatus: "target-missing",
+        targetFingerprint: "v1:missing",
+      });
+    const readMock = vi
+      .fn()
+      .mockResolvedValueOnce(baseFile)
+      .mockResolvedValue({
+        ...baseFile,
+        exists: false,
+        syncStatus: "target-missing",
+        targetFingerprint: "v1:missing",
+      });
+
+    installWindowMocks({
+      api: {
+        rules: {
+          list: vi.fn().mockResolvedValue([baseFile]),
+          read: readMock,
+          save: saveMock,
+        },
+      },
+    });
+
+    await act(async () => {
+      await renderWithI18n(<RulesManager />, { language: "en" });
+    });
+
+    const editor = await screen.findByRole("textbox", { name: "Rule Content" });
+    fireEvent.change(editor, {
+      target: { value: "# Draft needing recreate" },
+    });
+
+    const saveButton = screen.getByRole("button", {
+      name: "Save and sync to target",
+    });
+    fireEvent.click(saveButton);
+
+    // 1. Default diff view opens with explicit missing notice
+    await screen.findByTestId("rules-conflict-missing-notice");
+
+    // 2. Dismiss via Cancel -> clicking normal Save re-opens conflict modal without calling rules.save again
+    const dialog = screen.getByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("rules-conflict-missing-notice"),
+      ).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(saveButton);
+    await screen.findByTestId("rules-conflict-missing-notice");
+    expect(saveMock).toHaveBeenCalledTimes(1);
+
+    // 3. Dismiss again -> clicking "Review conflict" reopens the comparison dialog
+    fireEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: "Cancel",
+      }),
+    );
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("rules-conflict-missing-notice"),
+      ).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Review conflict" }));
+    await screen.findByTestId("rules-conflict-missing-notice");
+
+    // 4. Confirm overwrite -> if external process immediately deletes newly placed file (syncStatus: target-missing),
+    // toast must warn instead of reporting "Saved successfully"
+    fireEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: "Overwrite external file (save my changes)",
+      }),
+    );
+
+    await waitFor(() => {
+      expect(saveMock).toHaveBeenCalledTimes(2);
+    });
+    expect(saveMock).toHaveBeenNthCalledWith(
+      2,
+      "claude-global",
+      "# Draft needing recreate",
+      {
+        forceOverwrite: true,
+        expectedTargetFingerprint: "v1:missing",
+      },
+    );
+    expect(showToast).toHaveBeenCalledWith(
+      "Saved to PromptHub, but the external target file was removed and is not synced.",
+      "warning",
+    );
+    expect(showToast).not.toHaveBeenCalledWith("Saved successfully", "success");
+  });
+});

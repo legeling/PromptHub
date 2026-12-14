@@ -42,6 +42,8 @@ interface RulesState {
   conflictDialogMode: RuleConflictDialogMode | null;
   /** Rules the user closed without resolving; do not auto-prompt again this session. */
   dismissedConflictRuleIds: RuleFileId[];
+  /** Rules that hit an external-deletion (v1:missing) conflict and await explicit recreate confirmation. */
+  pendingDeletionConfirmRuleIds: RuleFileId[];
   searchQuery: string;
   draftContent: string;
   aiInstruction: string;
@@ -171,6 +173,7 @@ export const useRulesStore = create<RulesState>((set, get) => ({
   conflictDialogRuleId: null,
   conflictDialogMode: null,
   dismissedConflictRuleIds: [],
+  pendingDeletionConfirmRuleIds: [],
   searchQuery: "",
   draftContent: "",
   aiInstruction: "",
@@ -219,6 +222,7 @@ export const useRulesStore = create<RulesState>((set, get) => ({
             ? selectedRuleId
             : null,
           conflictDialogMode: isOutOfSyncRule(currentFile) ? "sync" : null,
+          pendingDeletionConfirmRuleIds: [],
         });
         return !!before.selectedRuleId && !selectedRuleId;
       },
@@ -336,6 +340,9 @@ export const useRulesStore = create<RulesState>((set, get) => ({
         isLoading: false,
         conflictDialogRuleId: shouldPromptConflict ? file.id : null,
         conflictDialogMode: shouldPromptConflict ? "sync" : null,
+        pendingDeletionConfirmRuleIds: get().pendingDeletionConfirmRuleIds.filter(
+          (id) => id !== file.id,
+        ),
       });
     } catch (error) {
       if (
@@ -408,6 +415,16 @@ export const useRulesStore = create<RulesState>((set, get) => ({
           dismissedConflictRuleIds: get().dismissedConflictRuleIds.filter(
             (id) => id !== conflictFile.id,
           ),
+          pendingDeletionConfirmRuleIds: !targetExists
+            ? Array.from(
+                new Set([
+                  ...get().pendingDeletionConfirmRuleIds,
+                  conflictFile.id,
+                ]),
+              )
+            : get().pendingDeletionConfirmRuleIds.filter(
+                (id) => id !== conflictFile.id,
+              ),
         });
         return "conflict";
       }
@@ -429,6 +446,9 @@ export const useRulesStore = create<RulesState>((set, get) => ({
         dismissedConflictRuleIds: get().dismissedConflictRuleIds.filter(
           (id) => id !== result.id,
         ),
+        pendingDeletionConfirmRuleIds: get().pendingDeletionConfirmRuleIds.filter(
+          (id) => id !== result.id,
+        ),
       });
       scheduleAllSaveSync("rules:create");
       return "saved";
@@ -446,6 +466,9 @@ export const useRulesStore = create<RulesState>((set, get) => ({
     }
     const draftAtSave = stateBeforeSave.draftContent;
     const forceOverwrite = options?.forceOverwrite === true;
+    const hasPendingDeletionConfirm =
+      !forceOverwrite &&
+      stateBeforeSave.pendingDeletionConfirmRuleIds.includes(selectedRuleId);
     const shownFingerprint =
       options?.expectedTargetFingerprint ??
       (forceOverwrite &&
@@ -465,6 +488,65 @@ export const useRulesStore = create<RulesState>((set, get) => ({
 
     set({ isSaving: true, error: null });
     try {
+      if (hasPendingDeletionConfirm) {
+        let stillMissing = true;
+        let missingFingerprint = "v1:missing";
+        if (typeof window.api?.rules?.read === "function") {
+          const refreshed = await window.api.rules.read(selectedRuleId, {
+            readonly: true,
+          });
+          if (refreshed.exists && refreshed.syncStatus !== "target-missing") {
+            stillMissing = false;
+          } else if (typeof refreshed.targetFingerprint === "string") {
+            missingFingerprint = refreshed.targetFingerprint;
+          }
+        }
+        if (stillMissing) {
+          const latestState = get();
+          const existingDescriptor = latestState.availableFiles.find(
+            (file) => file.id === selectedRuleId,
+          );
+          const nextDescriptor: RuleFileDescriptor | null = existingDescriptor
+            ? {
+                ...existingDescriptor,
+                exists: false,
+                syncStatus: "out-of-sync",
+              }
+            : null;
+          const availableFiles = nextDescriptor
+            ? updateRuleDescriptor(latestState.availableFiles, nextDescriptor)
+            : latestState.availableFiles;
+          const nextCurrentFile: RuleFileContent | null =
+            latestState.currentFile?.id === selectedRuleId
+              ? {
+                  ...latestState.currentFile,
+                  exists: false,
+                  syncStatus: "out-of-sync",
+                  targetContent: "",
+                  targetFingerprint: missingFingerprint,
+                }
+              : latestState.currentFile;
+          const isStillSelected = latestState.selectedRuleId === selectedRuleId;
+          set({
+            availableFiles,
+            files: filterVisibleRuleFiles(availableFiles),
+            currentFile: nextCurrentFile,
+            isSaving: false,
+            error: null,
+            conflictDialogRuleId: isStillSelected
+              ? selectedRuleId
+              : latestState.conflictDialogRuleId,
+            conflictDialogMode: isStillSelected
+              ? "save"
+              : latestState.conflictDialogMode,
+            dismissedConflictRuleIds: latestState.dismissedConflictRuleIds.filter(
+              (id) => id !== selectedRuleId,
+            ),
+          });
+          return "conflict";
+        }
+      }
+
       const result =
         saveOptions !== undefined
           ? await window.api.rules.save(
@@ -528,6 +610,16 @@ export const useRulesStore = create<RulesState>((set, get) => ({
           dismissedConflictRuleIds: latestState.dismissedConflictRuleIds.filter(
             (id) => id !== selectedRuleId,
           ),
+          pendingDeletionConfirmRuleIds: !targetExists
+            ? Array.from(
+                new Set([
+                  ...latestState.pendingDeletionConfirmRuleIds,
+                  selectedRuleId,
+                ]),
+              )
+            : latestState.pendingDeletionConfirmRuleIds.filter(
+                (id) => id !== selectedRuleId,
+              ),
         });
         return "conflict";
       }
@@ -564,6 +656,10 @@ export const useRulesStore = create<RulesState>((set, get) => ({
         dismissedConflictRuleIds: latestState.dismissedConflictRuleIds.filter(
           (id) => id !== result.id,
         ),
+        pendingDeletionConfirmRuleIds:
+          latestState.pendingDeletionConfirmRuleIds.filter(
+            (id) => id !== result.id,
+          ),
       });
       scheduleAllSaveSync("rules:save");
       refreshCommunityShareRecordIfShared("rule", result.id);
@@ -608,28 +704,53 @@ export const useRulesStore = create<RulesState>((set, get) => ({
         return;
       }
       const latestState = get();
+      const hadPendingDeletion =
+        latestState.pendingDeletionConfirmRuleIds.includes(refreshed.id);
+      const hasDraftForMissingConfirm =
+        latestState.draftContent !== refreshed.content ||
+        refreshed.managedExists === false;
+      const preservePendingDeletionConflict =
+        hadPendingDeletion &&
+        !refreshed.exists &&
+        refreshed.syncStatus === "target-missing" &&
+        hasDraftForMissingConfirm;
+      const effectiveFile: RuleFileContent = preservePendingDeletionConflict
+        ? {
+            ...refreshed,
+            exists: false,
+            syncStatus: "out-of-sync",
+            targetContent: "",
+            targetFingerprint: refreshed.targetFingerprint ?? "v1:missing",
+          }
+        : refreshed;
       const availableFiles = updateRuleDescriptor(
         latestState.availableFiles,
-        refreshed,
+        effectiveFile,
       );
-      const stillConflicting = isOutOfSyncRule(refreshed);
+      const stillConflicting = isOutOfSyncRule(effectiveFile);
       const mode: RuleConflictDialogMode =
-        latestState.draftContent !== refreshed.content ||
-        refreshed.managedExists === false
+        preservePendingDeletionConflict ||
+        latestState.draftContent !== effectiveFile.content ||
+        effectiveFile.managedExists === false
           ? "save"
           : "sync";
       set({
         availableFiles,
         files: filterVisibleRuleFiles(availableFiles),
-        currentFile: refreshed,
+        currentFile: effectiveFile,
         isReviewingConflict: false,
-        conflictDialogRuleId: stillConflicting ? refreshed.id : null,
+        conflictDialogRuleId: stillConflicting ? effectiveFile.id : null,
         conflictDialogMode: stillConflicting ? mode : null,
         dismissedConflictRuleIds: stillConflicting
           ? latestState.dismissedConflictRuleIds.filter(
-              (id) => id !== refreshed.id,
+              (id) => id !== effectiveFile.id,
             )
           : latestState.dismissedConflictRuleIds,
+        pendingDeletionConfirmRuleIds: preservePendingDeletionConflict
+          ? latestState.pendingDeletionConfirmRuleIds
+          : latestState.pendingDeletionConfirmRuleIds.filter(
+              (id) => id !== effectiveFile.id,
+            ),
       });
     } catch (error) {
       if (
@@ -761,6 +882,9 @@ export const useRulesStore = create<RulesState>((set, get) => ({
         conflictDialogRuleId: postResolveConflict ? updated.id : null,
         conflictDialogMode: postResolveConflict ? "sync" : null,
         dismissedConflictRuleIds: get().dismissedConflictRuleIds.filter(
+          (id) => id !== updated.id,
+        ),
+        pendingDeletionConfirmRuleIds: get().pendingDeletionConfirmRuleIds.filter(
           (id) => id !== updated.id,
         ),
       });

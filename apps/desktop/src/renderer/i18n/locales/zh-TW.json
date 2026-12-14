@@ -1706,6 +1706,8 @@
     "saveConflictTitle": "外部檔案已變更，無法直接覆蓋",
     "saveConflictMessage": "磁碟上的規則檔案已在外部被修改。你的未儲存草稿已完整保留，請選擇如何處理。",
     "saveConflictExternalUpdated": "外部檔案已再次更新，請先核對最新差異後再確認覆蓋。",
+    "saveConflictMissingNotice": "外部目標檔案已被刪除。確認後將依目前草稿重新建立該檔案，或按取消繼續編輯。",
+    "savedTargetMissing": "草稿已儲存至 PromptHub，目標檔案已被刪除，尚未同步。",
     "conflictDraftVersion": "目前待儲存編輯（草稿）",
     "conflictDraftSourceHint": "編輯器中尚未儲存的修改",
     "conflictSaveDiffLegend": "− 目前待儲存草稿 · + 外部磁碟最新內容",
