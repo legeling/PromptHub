@@ -43,6 +43,21 @@ import {
 } from "./package-validation";
 import { normalizePluginSafetyReport } from "./normalization";
 import { parseGitHubRepositoryRef } from "./marketplace";
+import {
+  buildDualTransportPluginGitError,
+  materializePluginFromPublicGitArchive,
+  resolvePublicPluginGitArchiveUrl,
+  type PluginGitArchiveFetchFn,
+} from "./git-archive-fallback";
+
+export interface PluginGitMaterializationOptions {
+  fetchArchive?: PluginGitArchiveFetchFn;
+  runGitCommand?: (
+    args: string[],
+    cwd?: string,
+    sourceUrl?: string,
+  ) => Promise<void>;
+}
 
 function getPluginMaterializationDir(): string {
   return path.join(getCacheDir(), "plugin-materializations");
@@ -493,12 +508,31 @@ export function sanitizePluginSourceUrl(value: string): string {
 export function sanitizePluginSourceDiagnostic(value: unknown): string {
   const message = value instanceof Error ? value.message : String(value ?? "");
   return message
-    .replace(/(https?:\/\/)[^\s/@]+(?::[^\s/@]*)?@/gi, "$1[REDACTED]@")
+    .replace(/((?:https?|ssh):\/\/)[^\s/@]+(?::[^\s/@]*)?@/gi, "$1[REDACTED]@")
     .replace(/([?&](?:token|secret|password|key)=)[^&\s]+/gi, "$1[REDACTED]")
     .replace(/\b(token|secret|password|api[_-]?key)=\S+/gi, "$1=[REDACTED]")
+    .replace(/\b(authorization:\s*(?:bearer|basic)\s+)\S+/gi, "$1[REDACTED]")
+    .replace(/\b(private-token:\s*)\S+/gi, "$1[REDACTED]")
+    .replace(/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{10,}\b/g, "[REDACTED]")
+    .replace(/\bgithub_pat_[A-Za-z0-9_]{10,}\b/g, "[REDACTED]")
+    .replace(/\bglpat-[A-Za-z0-9_-]{10,}\b/g, "[REDACTED]")
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 500);
+}
+
+const GIT_UNAVAILABLE_BASE_MESSAGE =
+  "GIT_EXECUTABLE_UNAVAILABLE: Git is not installed or is not available in PATH";
+const GIT_UNAVAILABLE_NON_PUBLIC_MESSAGE =
+  "GIT_EXECUTABLE_UNAVAILABLE: Git is not installed or is not available in PATH; this source cannot use public HTTPS archive fallback — install Git and retry";
+
+function isGitExecutableMissingError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    (error as NodeJS.ErrnoException).code === "ENOENT"
+  );
 }
 
 function runGit(
@@ -509,7 +543,9 @@ function runGit(
   return new Promise((resolve, reject) => {
     const proc = childProcess.spawn("git", args, {
       cwd,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
       stdio: ["ignore", "ignore", "pipe"],
+      windowsHide: true,
     });
     let stderr = "";
     let settled = false;
@@ -533,6 +569,12 @@ function runGit(
       stderr += chunk.toString("utf8");
     });
     proc.on("error", (error) => {
+      if (isGitExecutableMissingError(error)) {
+        rejectOnce(
+          new CorePluginError("GIT_UNAVAILABLE", GIT_UNAVAILABLE_BASE_MESSAGE),
+        );
+        return;
+      }
       rejectOnce(
         new CorePluginError(
           "GIT_FAILED",
@@ -635,6 +677,7 @@ export function normalizePluginSourceImportRequest(
 
 export async function materializeGitSourcePackage(
   request: NormalizedPluginSourceRequest,
+  options?: PluginGitMaterializationOptions,
 ): Promise<MaterializedPluginSourcePackage> {
   const tempRoot = path.join(
     getManagedPluginsDir(),
@@ -644,7 +687,7 @@ export async function materializeGitSourcePackage(
   try {
     fs.rmSync(tempRoot, { recursive: true, force: true });
     fs.mkdirSync(path.dirname(tempRoot), { recursive: true });
-    await checkoutGitPackage(request.url, repoDir, request);
+    await checkoutGitPackage(request.url, repoDir, request, options);
 
     const sourcePath = request.packagePath
       ? path.join(repoDir, ...request.packagePath.split("/"))
@@ -684,44 +727,91 @@ async function checkoutGitPackage(
     NormalizedPluginSourceRequest,
     "packagePath" | "branch" | "revision"
   >,
+  transportOptions?: PluginGitMaterializationOptions,
 ): Promise<void> {
   const pattern =
     source.packagePath && source.packagePath !== "."
       ? gitPackageDirectoryPattern(source.packagePath)
       : undefined;
-  await runGit(
-    [
-      "clone",
-      "--depth",
-      "1",
-      "--filter=blob:none",
-      "--no-checkout",
-      ...(source.branch && !source.revision ? ["--branch", source.branch] : []),
-      "--",
+  const execGit = transportOptions?.runGitCommand ?? runGit;
+  try {
+    await execGit(
+      [
+        "clone",
+        "--depth",
+        "1",
+        "--filter=blob:none",
+        "--no-checkout",
+        ...(source.branch && !source.revision
+          ? ["--branch", source.branch]
+          : []),
+        "--",
+        repository,
+        repoDir,
+      ],
+      undefined,
       repository,
-      repoDir,
-    ],
-    undefined,
-    repository,
-  );
-  if (pattern)
-    await runGit(
-      ["sparse-checkout", "set", "--no-cone", "--", pattern],
+    );
+    if (pattern)
+      await execGit(
+        ["sparse-checkout", "set", "--no-cone", "--", pattern],
+        repoDir,
+        repository,
+      );
+    if (source.revision) {
+      await execGit(
+        ["fetch", "--depth", "1", "origin", source.revision],
+        repoDir,
+        repository,
+      );
+    }
+    await execGit(
+      source.revision ? ["checkout", "--detach", "FETCH_HEAD"] : ["checkout"],
       repoDir,
       repository,
     );
-  if (source.revision) {
-    await runGit(
-      ["fetch", "--depth", "1", "origin", source.revision],
-      repoDir,
+  } catch (gitError) {
+    const isGitFailure =
+      gitError instanceof CorePluginError &&
+      (gitError.code === "GIT_UNAVAILABLE" || gitError.code === "GIT_FAILED");
+    const isMissingExecutable =
+      (gitError instanceof CorePluginError &&
+        gitError.code === "GIT_UNAVAILABLE") ||
+      isGitExecutableMissingError(gitError);
+    if (!isGitFailure && !isMissingExecutable) {
+      throw gitError;
+    }
+    const normalizedGitError: CorePluginError = isMissingExecutable
+      ? new CorePluginError("GIT_UNAVAILABLE", GIT_UNAVAILABLE_BASE_MESSAGE)
+      : (gitError as CorePluginError);
+    const archiveUrl = resolvePublicPluginGitArchiveUrl(
       repository,
+      source.revision ?? source.branch,
     );
+    if (!archiveUrl) {
+      if (normalizedGitError.code === "GIT_UNAVAILABLE") {
+        throw new CorePluginError(
+          "GIT_UNAVAILABLE",
+          GIT_UNAVAILABLE_NON_PUBLIC_MESSAGE,
+        );
+      }
+      throw normalizedGitError;
+    }
+    try {
+      await materializePluginFromPublicGitArchive(repository, repoDir, {
+        branch: source.branch,
+        revision: source.revision,
+        packagePath: source.packagePath,
+        fetchArchive: transportOptions?.fetchArchive,
+      });
+    } catch (archiveError) {
+      throw buildDualTransportPluginGitError(
+        normalizedGitError,
+        archiveError,
+        sanitizePluginSourceDiagnostic,
+      );
+    }
   }
-  await runGit(
-    source.revision ? ["checkout", "--detach", "FETCH_HEAD"] : ["checkout"],
-    repoDir,
-    repository,
-  );
 }
 
 function finalizeMarketGitPackage(
@@ -760,6 +850,7 @@ function finalizeMarketGitPackage(
 export async function materializeGitPackage(
   entry: PluginMarketEntry,
   pluginId: string,
+  options?: PluginGitMaterializationOptions,
 ): Promise<MaterializedPluginPackage> {
   const source = getMarketGitPackageSource(entry);
   const pluginRoot = path.join(
@@ -771,14 +862,19 @@ export async function materializeGitPackage(
   try {
     fs.rmSync(tempRoot, { recursive: true, force: true });
     fs.mkdirSync(path.dirname(pluginRoot), { recursive: true });
-    await checkoutGitPackage(source.repository, repoDir, {
-      packagePath: source.packagePath,
-      branch:
-        entry.source.branch ??
-        parseGitHubRepositoryRef(source.repository, entry.source.rawJsonUrl)
-          ?.branch,
-      revision: entry.source.revision,
-    });
+    await checkoutGitPackage(
+      source.repository,
+      repoDir,
+      {
+        packagePath: source.packagePath,
+        branch:
+          entry.source.branch ??
+          parseGitHubRepositoryRef(source.repository, entry.source.rawJsonUrl)
+            ?.branch,
+        revision: entry.source.revision,
+      },
+      options,
+    );
     return finalizeMarketGitPackage(
       entry,
       pluginRoot,

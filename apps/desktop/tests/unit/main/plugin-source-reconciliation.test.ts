@@ -422,9 +422,11 @@ describe("Plugin source reconciliation", () => {
       const request = normalizePluginSourceImportRequest({
         url: "https://github.com/openai/plugins",
       });
-      const error = await materializeGitSourcePackage(request).catch(
-        (reason: unknown) => reason,
-      );
+      const error = await materializeGitSourcePackage(request, {
+        fetchArchive: async () => {
+          throw new Error("CONNECT tunnel failed, response 503");
+        },
+      }).catch((reason: unknown) => reason);
       const spawnOptions = vi.mocked(childProcess.spawn).mock.calls[0]?.[2] as
         | childProcess.SpawnOptions
         | undefined;
@@ -432,7 +434,16 @@ describe("Plugin source reconciliation", () => {
       expect(error).toBeInstanceOf(Error);
       expect((error as Error).message).toContain("CONNECT tunnel failed");
       expect(childProcess.spawn).toHaveBeenCalledTimes(1);
-      expect(spawnOptions?.env).toBeUndefined();
+      expect(spawnOptions?.env?.GIT_TERMINAL_PROMPT).toBe("0");
+      expect(spawnOptions?.env?.HTTP_PROXY).toBe(
+        "http://broken-proxy.test:8080",
+      );
+      expect(spawnOptions?.env?.HTTPS_PROXY).toBe(
+        "http://broken-proxy.test:8080",
+      );
+      expect(spawnOptions?.env?.ALL_PROXY).toBe(
+        "http://broken-proxy.test:8080",
+      );
       expect(process.env.HTTP_PROXY).toBe("http://broken-proxy.test:8080");
       expect(process.env.http_proxy).toBe("http://broken-proxy.test:8080");
     } finally {

@@ -502,9 +502,22 @@ export class CorePluginLibraryService {
                 copyPluginPackageToManagedPath(packagePath, id),
               options.fetchArchiveFn ?? fetchPluginArchive,
             )
-          : materializeGitPackage(entry, id));
+          : materializeGitPackage(
+              entry,
+              id,
+              options.fetchArchiveFn
+                ? { fetchArchive: options.fetchArchiveFn }
+                : undefined,
+            ));
     this.materializeSourcePackageFn =
-      options.materializeSourcePackageFn ?? materializeGitSourcePackage;
+      options.materializeSourcePackageFn ??
+      ((request) =>
+        materializeGitSourcePackage(
+          request,
+          options.fetchArchiveFn
+            ? { fetchArchive: options.fetchArchiveFn }
+            : undefined,
+        ));
     this.resolvePluginTargetPath = options.resolvePluginTargetPath;
   }
 

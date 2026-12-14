@@ -87,6 +87,61 @@ describe("Plugin install error presentation", () => {
       "PromptHub could not run Git to download the Plugin. Check that Git is available and the source can be reached.",
     );
     expect(message).not.toContain("ENOENT");
+
+    const unavailableMessage = getPluginInstallErrorMessage(
+      new Error(
+        "Error invoking remote method 'plugin:source:import': CorePluginError: GIT_EXECUTABLE_UNAVAILABLE: Git is not installed or is not available in PATH; this source cannot use public HTTPS archive fallback — install Git and retry",
+      ),
+      t,
+    );
+    expect(unavailableMessage).toBe(
+      "PromptHub could not run Git to download the Plugin. Check that Git is available and the source can be reached.",
+    );
+    expect(unavailableMessage).not.toContain("GIT_EXECUTABLE_UNAVAILABLE");
+  });
+
+  it("classifies dual-transport network, SSRF source, and archive validation errors accurately", () => {
+    expect(
+      getPluginInstallErrorMessage(
+        new Error(
+          "CorePluginError: HTTPS archive fallback failed: Remote content request timed out; Git transport failed: GIT_EXECUTABLE_UNAVAILABLE: Git is not installed",
+        ),
+        t,
+      ),
+    ).toBe(
+      "Could not download the Plugin. Check the proxy mode in Settings > Network Settings, then try again.",
+    );
+
+    expect(
+      getPluginInstallErrorMessage(
+        new Error(
+          "CorePluginError: Access to internal or local network addresses is not allowed for Plugin archive fallback",
+        ),
+        t,
+      ),
+    ).toBe(
+      "Plugin source is unavailable or access was denied. Check the repository address and permissions, then try again.",
+    );
+
+    expect(
+      getPluginInstallErrorMessage(
+        new Error(
+          "CorePluginError: Plugin archive contains unsupported symbolic link or special file",
+        ),
+        t,
+      ),
+    ).toBe(
+      "The Plugin package failed validation. Its manifest, size, or file paths are invalid; choose another source or report the store item.",
+    );
+
+    expect(
+      getPluginInstallErrorMessage(
+        new Error("CorePluginError: Plugin archive is not a valid ZIP file"),
+        t,
+      ),
+    ).toBe(
+      "The Plugin package failed validation. Its manifest, size, or file paths are invalid; choose another source or report the store item.",
+    );
   });
 
   it("keeps an actionable sanitized reason for unexpected failures", () => {

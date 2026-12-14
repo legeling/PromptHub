@@ -86,22 +86,28 @@ function isPluginDownloadNetworkError(message: string): boolean {
   return (
     /CONNECT tunnel failed/i.test(message) ||
     /could not resolve host/i.test(message) ||
+    /failed to resolve remote host/i.test(message) ||
     /failed to connect/i.test(message) ||
     /network is unreachable/i.test(message) ||
     /connection (?:reset|timed out)/i.test(message) ||
     /Git (?:clone|command).*timed out/i.test(message) ||
+    /Remote content (?:request |transfer )?timed out/i.test(message) ||
+    /ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up/i.test(
+      message,
+    ) ||
+    /HTTP (?:502|503|504) fetching remote content/i.test(message) ||
     /proxy(?:connect| connection)?[^.]{0,80}(?:502|503|504)/i.test(message)
   );
 }
 
 function isPluginSourceAccessError(message: string): boolean {
-  return /authentication failed|access denied|could not read username|repository .*not found|fatal: repository|401 unauthorized|403 forbidden|MISSING_SOURCE|INVALID_SOURCE|来源不存在|source (?:is )?(?:missing|invalid)/i.test(
+  return /authentication failed|access denied|could not read username|repository .*not found|fatal: repository|401 unauthorized|403 forbidden|HTTP (?:401|403|404) fetching remote content|MISSING_SOURCE|INVALID_SOURCE|internal(?: or local)? network addresses is not allowed|local network addresses is not allowed|Only HTTPS URLs are allowed|Too many redirects|来源不存在|source (?:is )?(?:missing|invalid)/i.test(
     message,
   );
 }
 
 function isPluginPackageValidationError(message: string): boolean {
-  return /MISSING_MANIFEST|INVALID_(?:JSON|PATH|PACKAGE)|PACKAGE_TOO_LARGE|manifest (?:is )?invalid|manifest.*(?:not found|missing|regular file|exceeds)|没有找到.*manifest|下载后没有找到|不是 JSON|路径不安全|unsafe path|package too large/i.test(
+  return /MISSING_MANIFEST|INVALID_(?:JSON|PATH|PACKAGE|ARCHIVE)|ARCHIVE_INTEGRITY|PACKAGE_TOO_LARGE|manifest (?:is )?invalid|manifest.*(?:not found|missing|regular file|exceeds)|没有找到.*manifest|下载后没有找到|不是 JSON|路径不安全|unsafe(?: Plugin archive)? path|symbolic link|Path traversal|Git archive must contain one repository root directory|not a valid ZIP|Corrupted Plugin archive|Duplicate Plugin archive path|exceeds (?:package|maximum|size) limit|package too large/i.test(
     message,
   );
 }
@@ -143,7 +149,9 @@ function classifyPluginInstallFailure(
   if (isPluginSourceAccessError(message)) return "source";
   if (isPluginPackageValidationError(message)) return "package";
   if (
-    /GIT_FAILED|Git 命令执行失败|Git command failed|spawn git/i.test(message)
+    /GIT_UNAVAILABLE|GIT_EXECUTABLE_UNAVAILABLE|GIT_FAILED|Git 命令执行失败|Git command failed|spawn git|Git is not installed|HTTPS archive fallback failed/i.test(
+      message,
+    )
   ) {
     return "git";
   }
