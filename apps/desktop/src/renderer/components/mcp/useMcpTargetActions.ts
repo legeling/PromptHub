@@ -439,8 +439,55 @@ function showPauseOutcomeToast(
     (target) =>
       target.action === "withdrawn" || target.action === "restored",
   ).length;
+  const stayedUnchanged = result.paused !== requestedPaused;
+
+  if (conflictCount > 0 && failedCount > 0) {
+    if (stayedUnchanged) {
+      options.bindings.showToast(
+        options.bindings.t(
+          requestedPaused
+            ? "mcp.pause.pauseMixedNoSuccessToast"
+            : "mcp.pause.resumeMixedNoSuccessToast",
+          {
+            kept: conflictCount,
+            failed: failedCount,
+          },
+        ),
+        "warning",
+      );
+      return;
+    }
+    options.bindings.showToast(
+      options.bindings.t(
+        requestedPaused
+          ? "mcp.pause.pausedMixedOutcomeToast"
+          : "mcp.pause.resumedMixedOutcomeToast",
+        {
+          succeeded: succeededCount,
+          kept: conflictCount,
+          failed: failedCount,
+        },
+      ),
+      "warning",
+    );
+    return;
+  }
 
   if (conflictCount > 0) {
+    if (stayedUnchanged) {
+      options.bindings.showToast(
+        options.bindings.t(
+          requestedPaused
+            ? "mcp.pause.pauseAllConflictsKeptToast"
+            : "mcp.pause.resumeAllConflictsKeptToast",
+          {
+            kept: conflictCount,
+          },
+        ),
+        "warning",
+      );
+      return;
+    }
     options.bindings.showToast(
       options.bindings.t(
         requestedPaused
@@ -457,6 +504,20 @@ function showPauseOutcomeToast(
   }
 
   if (failedCount > 0) {
+    if (stayedUnchanged) {
+      options.bindings.showToast(
+        options.bindings.t(
+          requestedPaused
+            ? "mcp.pause.pauseAllFailedToast"
+            : "mcp.pause.resumeAllFailedToast",
+          {
+            failed: failedCount,
+          },
+        ),
+        "error",
+      );
+      return;
+    }
     if (requestedPaused) {
       options.bindings.showToast(
         options.bindings.t("mcp.pause.pausedPartialFailureToast", {

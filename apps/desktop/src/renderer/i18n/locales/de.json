@@ -4939,7 +4939,15 @@
       "conflictKeepExternalButton": "Externe Konfiguration behalten (Konflikte überspringen)",
       "conflictOverwriteButton": "Konfliktziele überschreiben",
       "pausedWithKeptConflictsToast": "{{kept}} extern geänderte(s) Ziel(e) beibehalten ({{succeeded}} pausiert)",
-      "resumedWithKeptConflictsToast": "{{kept}} konflikthafte(s) Ziel(e) beibehalten ({{succeeded}} wiederhergestellt)"
+      "resumedWithKeptConflictsToast": "{{kept}} konflikthafte(s) Ziel(e) beibehalten ({{succeeded}} wiederhergestellt)",
+      "pauseAllFailedToast": "Pausieren fehlgeschlagen — Dienst bleibt aktiv ({{failed}} Ziel(e) konnten nicht aktualisiert werden; Dateien prüfen und erneut versuchen)",
+      "resumeAllFailedToast": "Fortsetzen fehlgeschlagen — Dienst bleibt pausiert ({{failed}} Ziel(e) konnten nicht synchronisiert werden; Dateien prüfen und erneut versuchen)",
+      "pauseAllConflictsKeptToast": "Alle {{kept}} extern geänderten Ziel(e) beibehalten — Dienst bleibt aktiv",
+      "resumeAllConflictsKeptToast": "Alle {{kept}} konflikthaften Ziel(e) beibehalten — Dienst bleibt pausiert",
+      "pausedMixedOutcomeToast": "Teilweise pausiert: {{succeeded}} pausiert, {{kept}} externe Konfiguration(en) beibehalten, {{failed}} fehlgeschlagen",
+      "resumedMixedOutcomeToast": "Teilweise fortgesetzt: {{succeeded}} wiederhergestellt, {{kept}} externe Konfiguration(en) beibehalten, {{failed}} fehlgeschlagen",
+      "pauseMixedNoSuccessToast": "Pausieren nicht wirksam — Dienst bleibt aktiv: {{kept}} externe Konfiguration(en) beibehalten, {{failed}} fehlgeschlagen (Dateien prüfen und erneut versuchen)",
+      "resumeMixedNoSuccessToast": "Fortsetzen nicht wirksam — Dienst bleibt pausiert: {{kept}} externe Konfiguration(en) beibehalten, {{failed}} fehlgeschlagen (Dateien prüfen und erneut versuchen)"
     },
     "envDirect": "Umgebungsvariablen",
     "envRefs": "Umgebungsreferenzen",

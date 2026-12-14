@@ -629,7 +629,7 @@ export function reconcilePausedServerTargets(
 
 /**
  * 协调单个 MCP 服务的全局暂停/恢复状态落库与多目标防冲突分发：
- * 仅当全部可操作目标均因冲突被拦截且零目标完成切换时保持原 `paused` 状态，
+ * 仅当零目标完成切换且存在冲突或失败时保持原 `paused` 状态，
  * 避免出现状态卡死或与磁盘真实状态背离。
  *
  * @param {ExecuteSetServerPausedParams} params 执行所需的服务、绑定与回调集合

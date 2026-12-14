@@ -4939,7 +4939,15 @@
       "conflictKeepExternalButton": "保留外部配置（跳过冲突目标）",
       "conflictOverwriteButton": "覆盖冲突目标",
       "pausedWithKeptConflictsToast": "已保留 {{kept}} 个存在外部修改的目标（其余 {{succeeded}} 个已暂停撤回）",
-      "resumedWithKeptConflictsToast": "已保留 {{kept}} 个存在同名冲突的目标（其余 {{succeeded}} 个已恢复生效）"
+      "resumedWithKeptConflictsToast": "已保留 {{kept}} 个存在同名冲突的目标（其余 {{succeeded}} 个已恢复生效）",
+      "pauseAllFailedToast": "暂停失败，服务仍在运行（{{failed}} 个目标更新失败，请检查文件后重试）",
+      "resumeAllFailedToast": "恢复失败，服务仍处于暂停状态（{{failed}} 个目标同步失败，请检查文件后重试）",
+      "pauseAllConflictsKeptToast": "已保留全部 {{kept}} 个存在外部修改的目标，服务仍在运行",
+      "resumeAllConflictsKeptToast": "已保留全部 {{kept}} 个存在同名冲突的目标，服务仍处于暂停状态",
+      "pausedMixedOutcomeToast": "已部分暂停：成功 {{succeeded}} 个，保留外部配置 {{kept}} 个，失败 {{failed}} 个",
+      "resumedMixedOutcomeToast": "已部分恢复：成功 {{succeeded}} 个，保留外部配置 {{kept}} 个，失败 {{failed}} 个",
+      "pauseMixedNoSuccessToast": "暂停未生效，服务仍在运行：保留外部配置 {{kept}} 个，失败 {{failed}} 个（请检查失败文件后重试）",
+      "resumeMixedNoSuccessToast": "恢复未生效，服务仍处于暂停状态：保留外部配置 {{kept}} 个，失败 {{failed}} 个（请检查失败文件后重试）"
     },
     "envDirect": "环境变量",
     "envRefs": "环境变量引用",

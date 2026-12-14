@@ -4939,7 +4939,15 @@
       "conflictKeepExternalButton": "外部設定を保持（競合をスキップ）",
       "conflictOverwriteButton": "競合した対象を上書き",
       "pausedWithKeptConflictsToast": "外部変更のある {{kept}} 件を保持しました（ほか {{succeeded}} 件を一時停止）",
-      "resumedWithKeptConflictsToast": "競合のある {{kept}} 件を保持しました（ほか {{succeeded}} 件を復元）"
+      "resumedWithKeptConflictsToast": "競合のある {{kept}} 件を保持しました（ほか {{succeeded}} 件を復元）",
+      "pauseAllFailedToast": "一時停止に失敗しました。サービスは稼働中です（{{failed}} 件の対象で更新失敗。ファイルを確認して再試行してください）",
+      "resumeAllFailedToast": "再開に失敗しました。サービスは一時停止中です（{{failed}} 件の対象で同期失敗。ファイルを確認して再試行してください）",
+      "pauseAllConflictsKeptToast": "外部変更のある全 {{kept}} 件を保持しました。サービスは稼働中です",
+      "resumeAllConflictsKeptToast": "競合のある全 {{kept}} 件を保持しました。サービスは一時停止中です",
+      "pausedMixedOutcomeToast": "一部を一時停止しました：{{succeeded}} 件成功、{{kept}} 件の外部設定を保持、{{failed}} 件失敗",
+      "resumedMixedOutcomeToast": "一部を再開しました：{{succeeded}} 件復元、{{kept}} 件の外部設定を保持、{{failed}} 件失敗",
+      "pauseMixedNoSuccessToast": "一時停止は反映されずサービスは稼働中です：{{kept}} 件の外部設定を保持、{{failed}} 件失敗（ファイルを確認して再試行してください）",
+      "resumeMixedNoSuccessToast": "再開は反映されずサービスは一時停止中です：{{kept}} 件の外部設定を保持、{{failed}} 件失敗（ファイルを確認して再試行してください）"
     },
     "envDirect": "環境変数",
     "envRefs": "環境変数の参照",

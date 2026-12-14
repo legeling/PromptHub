@@ -4939,7 +4939,15 @@
       "conflictKeepExternalButton": "Conserver la config externe (ignorer les conflits)",
       "conflictOverwriteButton": "Écraser les cibles en conflit",
       "pausedWithKeptConflictsToast": "{{kept}} cible(s) modifiée(s) en externe conservée(s) ({{succeeded}} mise(s) en pause)",
-      "resumedWithKeptConflictsToast": "{{kept}} cible(s) en conflit conservée(s) ({{succeeded}} restaurée(s))"
+      "resumedWithKeptConflictsToast": "{{kept}} cible(s) en conflit conservée(s) ({{succeeded}} restaurée(s))",
+      "pauseAllFailedToast": "Échec de la mise en pause — le service reste actif ({{failed}} cible(s) en échec ; vérifiez les fichiers puis réessayez)",
+      "resumeAllFailedToast": "Échec de la reprise — le service reste en pause ({{failed}} cible(s) en échec ; vérifiez les fichiers puis réessayez)",
+      "pauseAllConflictsKeptToast": "Toutes les {{kept}} cible(s) modifiée(s) en externe ont été conservées — le service reste actif",
+      "resumeAllConflictsKeptToast": "Toutes les {{kept}} cible(s) en conflit ont été conservées — le service reste en pause",
+      "pausedMixedOutcomeToast": "Mise en pause partielle : {{succeeded}} réussies, {{kept}} config(s) externe(s) conservée(s), {{failed}} en échec",
+      "resumedMixedOutcomeToast": "Reprise partielle : {{succeeded}} restaurées, {{kept}} config(s) externe(s) conservée(s), {{failed}} en échec",
+      "pauseMixedNoSuccessToast": "Mise en pause sans effet — le service reste actif : {{kept}} config(s) externe(s) conservée(s), {{failed}} en échec (vérifiez les fichiers puis réessayez)",
+      "resumeMixedNoSuccessToast": "Reprise sans effet — le service reste en pause : {{kept}} config(s) externe(s) conservée(s), {{failed}} en échec (vérifiez les fichiers puis réessayez)"
     },
     "envDirect": "Variables d’environnement",
     "envRefs": "Références d’environnement",

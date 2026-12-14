@@ -4939,7 +4939,15 @@
       "conflictKeepExternalButton": "保留外部設定（略過衝突目標）",
       "conflictOverwriteButton": "覆蓋衝突目標",
       "pausedWithKeptConflictsToast": "已保留 {{kept}} 個外部修改的目標（其餘 {{succeeded}} 個已暫停撤回）",
-      "resumedWithKeptConflictsToast": "已保留 {{kept}} 個同名衝突的目標（其餘 {{succeeded}} 個已恢復生效）"
+      "resumedWithKeptConflictsToast": "已保留 {{kept}} 個同名衝突的目標（其餘 {{succeeded}} 個已恢復生效）",
+      "pauseAllFailedToast": "暫停失敗，服務仍在執行（{{failed}} 個目標更新失敗，請檢查檔案後重試）",
+      "resumeAllFailedToast": "恢復失敗，服務仍處於暫停狀態（{{failed}} 個目標同步失敗，請檢查檔案後重試）",
+      "pauseAllConflictsKeptToast": "已保留全部 {{kept}} 個外部修改的目標，服務仍在執行",
+      "resumeAllConflictsKeptToast": "已保留全部 {{kept}} 個同名衝突的目標，服務仍處於暫停狀態",
+      "pausedMixedOutcomeToast": "已部分暫停：成功 {{succeeded}} 個，保留外部設定 {{kept}} 個，失敗 {{failed}} 個",
+      "resumedMixedOutcomeToast": "已部分恢復：成功 {{succeeded}} 個，保留外部設定 {{kept}} 個，失敗 {{failed}} 個",
+      "pauseMixedNoSuccessToast": "暫停未生效，服務仍在執行：保留外部設定 {{kept}} 個，失敗 {{failed}} 個（請檢查失敗檔案後重試）",
+      "resumeMixedNoSuccessToast": "恢復未生效，服務仍處於暫停狀態：保留外部設定 {{kept}} 個，失敗 {{failed}} 個（請檢查失敗檔案後重試）"
     },
     "envDirect": "環境變數",
     "envRefs": "環境變數引用",

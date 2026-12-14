@@ -4939,7 +4939,15 @@
       "conflictKeepExternalButton": "Conservar configuración externa (omitir conflictos)",
       "conflictOverwriteButton": "Sobrescribir destinos en conflicto",
       "pausedWithKeptConflictsToast": "Se conservaron {{kept}} destino(s) modificados externamente ({{succeeded}} pausados)",
-      "resumedWithKeptConflictsToast": "Se conservaron {{kept}} destino(s) en conflicto ({{succeeded}} restaurados)"
+      "resumedWithKeptConflictsToast": "Se conservaron {{kept}} destino(s) en conflicto ({{succeeded}} restaurados)",
+      "pauseAllFailedToast": "No se pudo pausar: el servicio sigue activo (falló la actualización en {{failed}} destino(s); revisa los archivos y vuelve a intentarlo)",
+      "resumeAllFailedToast": "No se pudo reanudar: el servicio sigue en pausa (falló la sincronización en {{failed}} destino(s); revisa los archivos y vuelve a intentarlo)",
+      "pauseAllConflictsKeptToast": "Se conservaron los {{kept}} destino(s) modificados externamente: el servicio sigue activo",
+      "resumeAllConflictsKeptToast": "Se conservaron los {{kept}} destino(s) en conflicto: el servicio sigue en pausa",
+      "pausedMixedOutcomeToast": "Pausa parcial: {{succeeded}} pausados, {{kept}} configuración(es) externa(s) conservada(s), {{failed}} con error",
+      "resumedMixedOutcomeToast": "Reanudación parcial: {{succeeded}} restaurados, {{kept}} configuración(es) externa(s) conservada(s), {{failed}} con error",
+      "pauseMixedNoSuccessToast": "La pausa no se aplicó y el servicio sigue activo: {{kept}} configuración(es) externa(s) conservada(s), {{failed}} con error (revisa los archivos y vuelve a intentarlo)",
+      "resumeMixedNoSuccessToast": "La reanudación no se aplicó y el servicio sigue en pausa: {{kept}} configuración(es) externa(s) conservada(s), {{failed}} con error (revisa los archivos y vuelve a intentarlo)"
     },
     "envDirect": "Variables de entorno",
     "envRefs": "Referencias de entorno",

@@ -1,4 +1,5 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { useTranslation } from "react-i18next";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { McpTargetPreset } from "@prompthub/core";
 import type {
@@ -644,7 +645,7 @@ describe("MCP distribution enhancements (SPRINT-02 Part 2)", () => {
     );
   });
 
-  it("keeps conflict dialog buttons pinned with scrollable message region for 15+ long target paths and uses requested direction on all-failed pause", async () => {
+  it("keeps conflict dialog buttons pinned with scrollable message region for 15+ long target paths and renders accurate real-locale toasts for all-failed, all-conflict, and mixed outcomes", async () => {
     const showToast = vi.fn();
     const manyConflicts = Array.from({ length: 15 }, (_, idx) => ({
       bindingId: `b-${idx}`,
@@ -653,23 +654,131 @@ describe("MCP distribution enhancements (SPRINT-02 Part 2)", () => {
       action: "conflict" as const,
       conflictKind: "external-modified" as const,
     }));
+    const manyFailed = Array.from({ length: 15 }, (_, idx) => ({
+      bindingId: `b-${idx}`,
+      target: "claude" as const,
+      path: `/Users/example/very/long/workspace/path/segment-${idx}/nested/config/mcp_servers.json`,
+      action: "failed" as const,
+      reason: "invalid utf-8",
+    }));
     const setServerPaused = vi
       .fn()
+      // 1. All 15 conflicts on pause -> paused stays false
       .mockResolvedValueOnce({
         server: { ...sampleServer, paused: false },
         paused: false,
         retainedBindingCount: 15,
         affectedTargets: manyConflicts,
       })
+      // 2. All 15 failed on pause -> paused stays false
       .mockResolvedValueOnce({
         server: { ...sampleServer, paused: false },
         paused: false,
-        retainedBindingCount: 1,
+        retainedBindingCount: 15,
+        affectedTargets: manyFailed,
+      })
+      // 3. All 15 failed on resume -> paused stays true
+      .mockResolvedValueOnce({
+        server: { ...sampleServer, paused: true },
+        paused: true,
+        retainedBindingCount: 15,
+        affectedTargets: manyFailed,
+      })
+      // 4. Mixed pause: 1 withdrawn, 1 conflict, 1 failed -> paused becomes true
+      .mockResolvedValueOnce({
+        server: { ...sampleServer, paused: true },
+        paused: true,
+        retainedBindingCount: 3,
         affectedTargets: [
           {
-            bindingId: "b-0",
+            bindingId: "b-ok",
+            target: "codex",
+            path: codexPreset.path,
+            action: "withdrawn",
+          },
+          {
+            bindingId: "b-conflict",
             target: "claude",
             path: claudePreset.path,
+            action: "conflict",
+            conflictKind: "external-modified",
+          },
+          {
+            bindingId: "b-fail",
+            target: "claude",
+            path: "/tmp/broken.json",
+            action: "failed",
+            reason: "invalid utf-8",
+          },
+        ],
+      })
+      // 5. Mixed resume: 1 restored, 1 conflict, 1 failed -> paused becomes false
+      .mockResolvedValueOnce({
+        server: { ...sampleServer, paused: false },
+        paused: false,
+        retainedBindingCount: 3,
+        affectedTargets: [
+          {
+            bindingId: "b-ok",
+            target: "codex",
+            path: codexPreset.path,
+            action: "restored",
+          },
+          {
+            bindingId: "b-conflict",
+            target: "claude",
+            path: claudePreset.path,
+            action: "conflict",
+            conflictKind: "external-added",
+          },
+          {
+            bindingId: "b-fail",
+            target: "claude",
+            path: "/tmp/broken.json",
+            action: "failed",
+            reason: "invalid utf-8",
+          },
+        ],
+      })
+      // 6. Mixed no-success pause: 0 withdrawn, 1 conflict, 1 failed -> paused stays false
+      .mockResolvedValueOnce({
+        server: { ...sampleServer, paused: false },
+        paused: false,
+        retainedBindingCount: 2,
+        affectedTargets: [
+          {
+            bindingId: "b-conflict",
+            target: "claude",
+            path: claudePreset.path,
+            action: "conflict",
+            conflictKind: "external-modified",
+          },
+          {
+            bindingId: "b-fail",
+            target: "codex",
+            path: codexPreset.path,
+            action: "failed",
+            reason: "invalid utf-8",
+          },
+        ],
+      })
+      // 7. Mixed no-success resume: 0 restored, 1 conflict, 1 failed -> paused stays true
+      .mockResolvedValueOnce({
+        server: { ...sampleServer, paused: true },
+        paused: true,
+        retainedBindingCount: 2,
+        affectedTargets: [
+          {
+            bindingId: "b-conflict",
+            target: "claude",
+            path: claudePreset.path,
+            action: "conflict",
+            conflictKind: "external-added",
+          },
+          {
+            bindingId: "b-fail",
+            target: "codex",
+            path: codexPreset.path,
             action: "failed",
             reason: "invalid utf-8",
           },
@@ -680,25 +789,18 @@ describe("MCP distribution enhancements (SPRINT-02 Part 2)", () => {
       null;
 
     function ActionHarness() {
+      const { t } = useTranslation();
       const actions = useMcpTargetActions({
         bindings: {
           mcpStore: { setServerPaused } as never,
           showToast,
-          t: ((key: string, params?: Record<string, unknown>) => {
-            if (key === "mcp.pause.conflictKeepExternalButton") {
-              return "保留外部配置（跳过冲突目标）";
-            }
-            if (key === "mcp.pause.conflictOverwriteButton") {
-              return "覆盖冲突目标";
-            }
-            return `${key}:${JSON.stringify(params ?? {})}`;
-          }) as never,
+          t,
           disabledPlatformIds: [],
         } as never,
         openServerDetail: vi.fn(),
         reportError: vi.fn(),
         state: {} as never,
-        targets: { visibleTargetPresets: [claudePreset] } as never,
+        targets: { visibleTargetPresets: [codexPreset, claudePreset] } as never,
       });
       toggleFn = actions.handleTogglePaused;
       return <ConfirmationHost />;
@@ -706,6 +808,7 @@ describe("MCP distribution enhancements (SPRINT-02 Part 2)", () => {
 
     await renderWithI18n(<ActionHarness />, { language: "zh" });
 
+    // 1. All 15 conflicts kept on pause -> scrollable dialog + accurate "still running" toast
     let pendingToggle: Promise<void> | undefined;
     await act(async () => {
       pendingToggle = toggleFn?.("mcp-1", true);
@@ -726,13 +829,90 @@ describe("MCP distribution enhancements (SPRINT-02 Part 2)", () => {
       );
       await pendingToggle;
     });
+    expect(showToast).toHaveBeenLastCalledWith(
+      "已保留全部 15 个存在外部修改的目标，服务仍在运行",
+      "warning",
+    );
 
-    // All-failed pause keeps paused=false, toast still uses requested direction (pause)
+    // 2. All 15 failed on pause -> state stayed running, error toast must not claim paused
     await act(async () => {
       await toggleFn?.("mcp-1", true);
     });
     expect(showToast).toHaveBeenLastCalledWith(
-      expect.stringContaining("mcp.pause.pausedPartialFailureToast"),
+      "暂停失败，服务仍在运行（15 个目标更新失败，请检查文件后重试）",
+      "error",
+    );
+
+    // 3. All 15 failed on resume -> state stayed paused, error toast must not claim resumed
+    await act(async () => {
+      await toggleFn?.("mcp-1", false);
+    });
+    expect(showToast).toHaveBeenLastCalledWith(
+      "恢复失败，服务仍处于暂停状态（15 个目标同步失败，请检查文件后重试）",
+      "error",
+    );
+
+    // 4. Mixed pause (1 succeeded, 1 kept, 1 failed) -> reports all three counts
+    await act(async () => {
+      pendingToggle = toggleFn?.("mcp-1", true);
+      await Promise.resolve();
+    });
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole("button", { name: "保留外部配置（跳过冲突目标）" }),
+      );
+      await pendingToggle;
+    });
+    expect(showToast).toHaveBeenLastCalledWith(
+      "已部分暂停：成功 1 个，保留外部配置 1 个，失败 1 个",
+      "warning",
+    );
+
+    // 5. Mixed resume (1 succeeded, 1 kept, 1 failed) -> reports all three counts
+    await act(async () => {
+      pendingToggle = toggleFn?.("mcp-1", false);
+      await Promise.resolve();
+    });
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole("button", { name: "保留外部配置（跳过冲突目标）" }),
+      );
+      await pendingToggle;
+    });
+    expect(showToast).toHaveBeenLastCalledWith(
+      "已部分恢复：成功 1 个，保留外部配置 1 个，失败 1 个",
+      "warning",
+    );
+
+    // 6. Mixed no-success pause (0 succeeded, 1 kept, 1 failed) -> reports still running + kept + failed
+    await act(async () => {
+      pendingToggle = toggleFn?.("mcp-1", true);
+      await Promise.resolve();
+    });
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole("button", { name: "保留外部配置（跳过冲突目标）" }),
+      );
+      await pendingToggle;
+    });
+    expect(showToast).toHaveBeenLastCalledWith(
+      "暂停未生效，服务仍在运行：保留外部配置 1 个，失败 1 个（请检查失败文件后重试）",
+      "warning",
+    );
+
+    // 7. Mixed no-success resume (0 succeeded, 1 kept, 1 failed) -> reports still paused + kept + failed
+    await act(async () => {
+      pendingToggle = toggleFn?.("mcp-1", false);
+      await Promise.resolve();
+    });
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole("button", { name: "保留外部配置（跳过冲突目标）" }),
+      );
+      await pendingToggle;
+    });
+    expect(showToast).toHaveBeenLastCalledWith(
+      "恢复未生效，服务仍处于暂停状态：保留外部配置 1 个，失败 1 个（请检查失败文件后重试）",
       "warning",
     );
   });

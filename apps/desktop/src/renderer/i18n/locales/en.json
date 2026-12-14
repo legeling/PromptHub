@@ -4941,7 +4941,15 @@
       "conflictKeepExternalButton": "Keep external config (skip conflicted)",
       "conflictOverwriteButton": "Overwrite conflicted targets",
       "pausedWithKeptConflictsToast": "Kept {{kept}} externally modified target(s) untouched ({{succeeded}} paused)",
-      "resumedWithKeptConflictsToast": "Kept {{kept}} conflicting target(s) untouched ({{succeeded}} restored)"
+      "resumedWithKeptConflictsToast": "Kept {{kept}} conflicting target(s) untouched ({{succeeded}} restored)",
+      "pauseAllFailedToast": "Pause failed — server is still active ({{failed}} target(s) failed to update; check files and retry)",
+      "resumeAllFailedToast": "Resume failed — server is still paused ({{failed}} target(s) failed to sync; check files and retry)",
+      "pauseAllConflictsKeptToast": "Kept all {{kept}} externally modified target(s) untouched — server is still active",
+      "resumeAllConflictsKeptToast": "Kept all {{kept}} conflicting target(s) untouched — server is still paused",
+      "pausedMixedOutcomeToast": "Partially paused: {{succeeded}} paused, {{kept}} external config(s) kept, {{failed}} failed",
+      "resumedMixedOutcomeToast": "Partially resumed: {{succeeded}} restored, {{kept}} external config(s) kept, {{failed}} failed",
+      "pauseMixedNoSuccessToast": "Pause did not take effect — server is still active: {{kept}} external config(s) kept, {{failed}} failed (check failed files and retry)",
+      "resumeMixedNoSuccessToast": "Resume did not take effect — server is still paused: {{kept}} external config(s) kept, {{failed}} failed (check failed files and retry)"
     },
     "envDirect": "Environment values",
     "envRefs": "Environment references",
