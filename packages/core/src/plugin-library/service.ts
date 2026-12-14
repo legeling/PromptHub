@@ -50,6 +50,7 @@ import {
   type SourcePackageMaterializer,
   type GitHubRepositoryRef,
   createPluginId,
+  ensureInsideDirectory,
   getManagedPluginsDir,
   getPluginLocalPackagePath,
   isGitTransportSourceKind,
@@ -87,6 +88,7 @@ import {
 import {
   checkInstalledPluginPackage,
   extractLocalPluginInventory,
+  findLocalPluginMarker,
   findLocalPluginMarkers,
   getLocalPluginNativeTargetIds,
   inspectLocalPluginNativeTargets,
@@ -104,6 +106,7 @@ import {
   materializeGitPackage,
   materializeGitSourcePackage,
   normalizePluginSourceImportRequest,
+  removePluginMaterialization,
 } from "./package-materialization";
 import {
   assertReadableDirectory,
@@ -474,6 +477,57 @@ function buildPackageSourcePreview(
   };
 }
 
+function assertMaterializedMarketManifestMatchesPreview(
+  preview: PluginMarketPreview,
+  materialized: MaterializedPluginPackage,
+): void {
+  const localPackagePath = materialized.localPackagePath;
+  if (!localPackagePath || !fs.existsSync(localPackagePath)) {
+    return;
+  }
+  const manifestRelPath = preview.entry.source.manifestPath;
+  const candidateFromRepo =
+    manifestRelPath && materialized.localRepositoryPath
+      ? path.join(
+          materialized.localRepositoryPath,
+          ...manifestRelPath.split("/"),
+        )
+      : undefined;
+  const marker =
+    candidateFromRepo && fs.existsSync(candidateFromRepo)
+      ? candidateFromRepo
+      : findLocalPluginMarker(localPackagePath);
+  if (!marker || !fs.existsSync(marker)) {
+    removePluginMaterialization(materialized.managedPath);
+    throw new CorePluginError(
+      "MISSING_MANIFEST",
+      `${preview.displayName} 下载后没有找到 Plugin manifest`,
+    );
+  }
+  try {
+    ensureInsideDirectory(localPackagePath, marker);
+    const { manifest } = readLocalPluginManifest(marker);
+    const diskName = safeString(manifest.name);
+    if (diskName && preview.entry.name && diskName !== preview.entry.name) {
+      throw new CorePluginError(
+        "MANIFEST_MISMATCH",
+        `Downloaded Plugin manifest name (${diskName}) does not match preview (${preview.entry.name})`,
+      );
+    }
+    const diskVersion = safeString(manifest.version);
+    const previewVersion = safeString(preview.version);
+    if (diskVersion !== previewVersion) {
+      throw new CorePluginError(
+        "MANIFEST_MISMATCH",
+        `Downloaded Plugin manifest version (${diskVersion ?? "unversioned"}) does not match preview (${previewVersion ?? "unversioned"})`,
+      );
+    }
+  } catch (error) {
+    removePluginMaterialization(materialized.managedPath);
+    throw error;
+  }
+}
+
 export class CorePluginLibraryService {
   private marketSources: PluginMarketSource[];
   private materializePackages: boolean;
@@ -624,6 +678,9 @@ export class CorePluginLibraryService {
             ? copyPluginPackageToManagedPath(preparedPackagePath, id)
             : await this.materializePackageFn(preview.entry, id)
           : undefined;
+        if (materialized) {
+          assertMaterializedMarketManifestMatchesPreview(preview, materialized);
+        }
         const source: PluginPackageSource = {
           ...preview.entry.source,
           localRepositoryPath: materialized?.localRepositoryPath,

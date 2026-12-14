@@ -25,6 +25,7 @@ import {
 import {
   applyPreviewCacheToEntry,
   buildGitHubTreeUrl,
+  buildMarketRawJsonUrl,
   buildRawPluginFileUrl,
   extractGitHubTreePaths,
   extractPluginInventoryFromManifest,
@@ -36,6 +37,7 @@ import {
   parseGitHubRepositoryRef,
   readLocalPromptHubMarketplace,
   resolveManifestAssetUrl,
+  resolveMarketPluginGitTarget,
 } from "./marketplace";
 import {
   classifyPluginInventory,
@@ -82,17 +84,17 @@ function findMarketSource(
       !entry.source.revision)
   )
     return source;
-  const ref = parseGitHubRepositoryRef(repository);
-  if (!ref)
+  const target = resolveMarketPluginGitTarget(entry);
+  const rawJsonUrl = buildMarketRawJsonUrl(target, source.marketplaceFile);
+  if (!rawJsonUrl)
     throw new CorePluginError(
       "UNSUPPORTED_SOURCE",
       "Remote Plugin manifest preview requires a supported repository URL",
     );
-  const branch = entry.source.revision ?? entry.source.branch ?? ref.branch;
   return {
     ...source,
     repository,
-    rawJsonUrl: `https://raw.githubusercontent.com/${ref.owner}/${ref.repo}/${encodeURIComponent(branch)}/${source.marketplaceFile}`,
+    rawJsonUrl,
   };
 }
 

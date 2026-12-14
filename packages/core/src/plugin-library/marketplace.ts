@@ -1,5 +1,6 @@
 import fs from "fs";
 import path from "path";
+import { parseGitRepo } from "@prompthub/shared/utils/git-repo";
 import { normalizeMarketplaceSource } from "./marketplace-source";
 
 import type {
@@ -152,17 +153,197 @@ export function looksLikeDirectoryManifestPath(value: string): boolean {
   return !path.posix.basename(normalized).includes(".");
 }
 
+export interface ParsedRawManifestRepositoryRef {
+  provider: "github" | "gitlab";
+  host: string;
+  owner: string;
+  repo: string;
+  branch: string;
+}
+
+export interface ResolvedMarketPluginGitTarget {
+  provider: "github" | "gitlab" | "other";
+  host?: string;
+  owner?: string;
+  repo?: string;
+  branch?: string;
+  revision?: string;
+}
+
+function safeDecodePathSegment(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+function isSameRepositoryIdentity(
+  left: { host: string; owner: string; repo: string },
+  right: { host: string; owner: string; repo: string },
+): boolean {
+  return (
+    left.host.toLowerCase() === right.host.toLowerCase() &&
+    left.owner.toLowerCase() === right.owner.toLowerCase() &&
+    left.repo.toLowerCase() === right.repo.toLowerCase()
+  );
+}
+
+/**
+ * 解析商店索引 `rawJsonUrl` 中包含的仓库坐标与分支引用，
+ * 同时支持 GitHub（`raw.githubusercontent.com/<owner>/<repo>/<ref>/...`）
+ * 与 GitLab（`<host>/<owner...>/<repo>/-/raw/<ref>/...`，含多级子群组）。
+ *
+ * @param {string | undefined} rawJsonUrl 商店索引原始文件 URL
+ * @returns {ParsedRawManifestRepositoryRef | null} 解析出的仓库与分支信息；不匹配时返回 `null`
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function parseRawManifestRepositoryRef(
+  rawJsonUrl: string | undefined,
+): ParsedRawManifestRepositoryRef | null {
+  if (!rawJsonUrl) {
+    return null;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(rawJsonUrl);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    return null;
+  }
+  const hostname = parsed.hostname.toLowerCase();
+  if (hostname === "raw.githubusercontent.com") {
+    const parts = parsed.pathname.split("/").filter(Boolean);
+    if (parts.length < 3) {
+      return null;
+    }
+    return {
+      provider: "github",
+      host: "github.com",
+      owner: safeDecodePathSegment(parts[0]),
+      repo: safeDecodePathSegment(parts[1]),
+      branch: safeDecodePathSegment(parts[2]),
+    };
+  }
+  const rawMarker = "/-/raw/";
+  const markerIndex = parsed.pathname.indexOf(rawMarker);
+  if (markerIndex <= 0) {
+    return null;
+  }
+  const repoPath = parsed.pathname.slice(0, markerIndex);
+  const afterRaw = parsed.pathname.slice(markerIndex + rawMarker.length);
+  const refParts = afterRaw.split("/").filter(Boolean);
+  if (refParts.length < 2) {
+    return null;
+  }
+  const parsedRepo = parseGitRepo(
+    `${parsed.protocol}//${parsed.host}${repoPath}`,
+  );
+  if (!parsedRepo) {
+    return null;
+  }
+  return {
+    provider: "gitlab",
+    host: parsedRepo.host,
+    owner: parsedRepo.owner,
+    repo: parsedRepo.repo,
+    branch: safeDecodePathSegment(refParts[0]),
+  };
+}
+
+/**
+ * 统一解析商店 Plugin 条目的目标仓库与版本引用（供预览、安装下载与更新检查三处共用）：
+ * 优先级为 `revision` > `entry.source.branch` > 同仓 `rawJsonUrl` 分支 > GitHub/GitLab 默认 `"main"`；
+ * 严格禁止跨仓库继承商店自身 `rawJsonUrl` 的分支。
+ *
+ * @param {PluginMarketEntry} entry 商店 Plugin 条目
+ * @returns {ResolvedMarketPluginGitTarget} 解析后的目标提供方、仓库坐标与有效引用
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function resolveMarketPluginGitTarget(
+  entry: PluginMarketEntry,
+): ResolvedMarketPluginGitTarget {
+  const repository = entry.source.repository?.trim();
+  const revision = safeString(entry.source.revision);
+  const explicitBranch = safeString(entry.source.branch);
+  const rawRef = parseRawManifestRepositoryRef(entry.source.rawJsonUrl);
+  const parsedRepo = repository ? parseGitRepo(repository) : null;
+
+  if (!parsedRepo) {
+    return {
+      provider: "other",
+      branch: explicitBranch,
+      revision,
+    };
+  }
+
+  const sameRepoRawRef =
+    rawRef && isSameRepositoryIdentity(parsedRepo, rawRef) ? rawRef : null;
+  let provider: "github" | "gitlab" | "other" = "other";
+  if (parsedRepo.host === "github.com") {
+    provider = "github";
+  } else if (
+    parsedRepo.host === "gitlab.com" ||
+    sameRepoRawRef?.provider === "gitlab"
+  ) {
+    provider = "gitlab";
+  }
+
+  const branch = revision
+    ? explicitBranch
+    : (explicitBranch ??
+      sameRepoRawRef?.branch ??
+      (provider === "github" || provider === "gitlab" ? "main" : undefined));
+
+  return {
+    provider,
+    host: parsedRepo.host,
+    owner: parsedRepo.owner,
+    repo: parsedRepo.repo,
+    branch,
+    revision,
+  };
+}
+
+/**
+ * 根据已解析的商店目标仓库与引用构造原始清单基础 URL（支持 GitHub 与 GitLab 多级子群组）。
+ *
+ * @param {ResolvedMarketPluginGitTarget} target 已解析的商店仓库目标
+ * @param {string} marketplaceFile 商店清单相对路径
+ * @returns {string | null} 对应的原始清单 URL；不支持的仓库类型返回 `null`
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function buildMarketRawJsonUrl(
+  target: ResolvedMarketPluginGitTarget,
+  marketplaceFile: string,
+): string | null {
+  const effectiveRef = target.revision ?? target.branch;
+  if (!effectiveRef || !target.owner || !target.repo) {
+    return null;
+  }
+  const encodedRef = encodeURIComponent(effectiveRef);
+  if (target.provider === "github") {
+    return `https://raw.githubusercontent.com/${encodeURIComponent(target.owner)}/${encodeURIComponent(target.repo)}/${encodedRef}/${marketplaceFile}`;
+  }
+  if (target.provider === "gitlab" && target.host) {
+    const encodedOwner = target.owner
+      .split("/")
+      .map((segment) => encodeURIComponent(segment))
+      .join("/");
+    return `https://${target.host}/${encodedOwner}/${encodeURIComponent(target.repo)}/-/raw/${encodedRef}/${marketplaceFile}`;
+  }
+  return null;
+}
+
 export function parseGitHubRepositoryRef(
   repository: string | undefined,
   rawJsonUrl?: string,
 ): GitHubRepositoryRef | null {
   const rawRepositoryRef = parseGitHubRawUrlRepositoryRef(rawJsonUrl);
-  if (rawRepositoryRef) {
-    return rawRepositoryRef;
-  }
-
   if (!repository) {
-    return null;
+    return rawRepositoryRef;
   }
 
   const trimmed = repository.trim();
@@ -170,7 +351,15 @@ export function parseGitHubRepositoryRef(
     trimmed,
   );
   if (sshMatch) {
-    return { owner: sshMatch[1], repo: sshMatch[2], branch: "main" };
+    const owner = sshMatch[1];
+    const repo = sshMatch[2];
+    const branch =
+      rawRepositoryRef &&
+      rawRepositoryRef.owner.toLowerCase() === owner.toLowerCase() &&
+      rawRepositoryRef.repo.toLowerCase() === repo.toLowerCase()
+        ? rawRepositoryRef.branch
+        : "main";
+    return { owner, repo, branch };
   }
 
   try {
@@ -185,11 +374,15 @@ export function parseGitHubRepositoryRef(
     if (parts.length < 2) {
       return null;
     }
-    return {
-      owner: parts[0],
-      repo: parts[1].replace(/\.git$/i, ""),
-      branch: "main",
-    };
+    const owner = parts[0];
+    const repo = parts[1].replace(/\.git$/i, "");
+    const branch =
+      rawRepositoryRef &&
+      rawRepositoryRef.owner.toLowerCase() === owner.toLowerCase() &&
+      rawRepositoryRef.repo.toLowerCase() === repo.toLowerCase()
+        ? rawRepositoryRef.branch
+        : "main";
+    return { owner, repo, branch };
   } catch {
     return null;
   }

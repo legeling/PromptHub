@@ -101,13 +101,13 @@ function isPluginDownloadNetworkError(message: string): boolean {
 }
 
 function isPluginSourceAccessError(message: string): boolean {
-  return /authentication failed|access denied|could not read username|repository .*not found|fatal: repository|401 unauthorized|403 forbidden|HTTP (?:401|403|404) fetching remote content|MISSING_SOURCE|INVALID_SOURCE|internal(?: or local)? network addresses is not allowed|local network addresses is not allowed|Only HTTPS URLs are allowed|Too many redirects|来源不存在|source (?:is )?(?:missing|invalid)/i.test(
+  return /authentication failed|access denied|could not read username|repository .*not found|fatal: repository|401 unauthorized|403 forbidden|HTTP (?:401|403|404) fetching remote content|MISSING_SOURCE|INVALID_SOURCE|UNSUPPORTED_SOURCE|Unsupported Plugin marketplace source|requires a supported repository URL|internal(?: or local)? network addresses is not allowed|local network addresses is not allowed|Only HTTPS URLs are allowed|Too many redirects|来源不存在|source (?:is )?(?:missing|invalid)/i.test(
     message,
   );
 }
 
 function isPluginPackageValidationError(message: string): boolean {
-  return /MISSING_MANIFEST|INVALID_(?:JSON|PATH|PACKAGE|ARCHIVE)|ARCHIVE_INTEGRITY|PACKAGE_TOO_LARGE|manifest (?:is )?invalid|manifest.*(?:not found|missing|regular file|exceeds)|没有找到.*manifest|下载后没有找到|不是 JSON|路径不安全|unsafe(?: Plugin archive)? path|symbolic link|Path traversal|Git archive must contain one repository root directory|not a valid ZIP|Corrupted Plugin archive|Duplicate Plugin archive path|exceeds (?:package|maximum|size) limit|package too large/i.test(
+  return /MISSING_MANIFEST|MANIFEST_MISMATCH|INVALID_(?:JSON|PATH|PACKAGE|ARCHIVE)|ARCHIVE_INTEGRITY|PACKAGE_TOO_LARGE|manifest (?:is )?invalid|manifest.*(?:not found|missing|regular file|exceeds|does not match)|没有找到.*manifest|下载后没有找到|不是 JSON|路径不安全|unsafe(?: Plugin archive)? path|symbolic link|Path traversal|Git archive must contain one repository root directory|not a valid ZIP|Corrupted Plugin archive|Duplicate Plugin archive path|exceeds (?:package|maximum|size) (?:file count|limit)|total extracted size exceeds limit|package too large/i.test(
     message,
   );
 }

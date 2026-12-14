@@ -5,11 +5,18 @@ import os from "node:os";
 import path from "node:path";
 import { zipSync } from "fflate";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { PluginMarketEntry } from "@prompthub/shared/types/plugin";
+import type {
+  PluginMarketEntry,
+  PluginMarketSource,
+} from "@prompthub/shared/types/plugin";
+import { closeDatabase } from "@prompthub/db";
 import {
   configureRuntimePaths,
+  getCacheDir,
   resetRuntimePaths,
 } from "../src/runtime-paths";
+import { initDatabase } from "../src/database";
+import { CorePluginLibraryService } from "../src/plugin-library/service";
 import {
   CorePluginError,
   getManagedPluginsDir,
@@ -24,6 +31,7 @@ import {
   MAX_PLUGIN_GIT_ARCHIVE_BYTES,
   MAX_PLUGIN_GIT_ARCHIVE_FILE_BYTES,
   MAX_PLUGIN_GIT_ARCHIVE_FILES,
+  MAX_PLUGIN_GIT_ARCHIVE_TOTAL_BYTES,
   extractPluginGitArchiveToRepoDir,
   fetchPublicPluginGitArchive,
   resolvePublicPluginGitArchiveUrl,
@@ -616,6 +624,37 @@ describe("Plugin Git archive security boundaries (SSRF, redirects, ZIP validatio
     expect(() =>
       extractPluginGitArchiveToRepoDir(manyFilesZip, repoDir),
     ).toThrow(/exceeds package file count/i);
+
+    // Total decompressed size > 25 MiB (each file < 5 MiB) preserves PACKAGE_TOO_LARGE (not INVALID_ARCHIVE)
+    const chunkSize = 4 * 1024 * 1024 + 512 * 1024; // 4.5 MiB each (< 5 MiB file limit)
+    const totalOverflowEntries: Record<string, Uint8Array> = {};
+    let plannedBytes = 0;
+    let fileIdx = 0;
+    while (plannedBytes <= MAX_PLUGIN_GIT_ARCHIVE_TOTAL_BYTES) {
+      const size =
+        plannedBytes + chunkSize > MAX_PLUGIN_GIT_ARCHIVE_TOTAL_BYTES
+          ? MAX_PLUGIN_GIT_ARCHIVE_TOTAL_BYTES - plannedBytes + 1
+          : chunkSize;
+      totalOverflowEntries[`repo-main/part-${fileIdx}.bin`] = Buffer.alloc(
+        size,
+        0x42,
+      );
+      plannedBytes += size;
+      fileIdx += 1;
+    }
+    const totalOverflowZip = zipSync(totalOverflowEntries, { level: 9 });
+    const overflowOutDir = path.join(root, "total-overflow-out");
+    let overflowError: unknown;
+    try {
+      extractPluginGitArchiveToRepoDir(totalOverflowZip, overflowOutDir);
+    } catch (error) {
+      overflowError = error;
+    }
+    expect(overflowError).toBeInstanceOf(CorePluginError);
+    expect((overflowError as CorePluginError).code).toBe("PACKAGE_TOO_LARGE");
+    expect((overflowError as Error).message).toMatch(
+      /total extracted size exceeds limit/i,
+    );
   });
 
   it("redacts SSH, HTTP, header, and token secrets in sanitizePluginSourceDiagnostic", () => {
@@ -626,5 +665,317 @@ describe("Plugin Git archive security boundaries (SSRF, redirects, ZIP validatio
     expect(sanitized).not.toContain("tok123");
     expect(sanitized).not.toContain("ghp_abc1234567890xyz");
     expect(sanitized).not.toContain("glpat-xyz9876543210");
+  });
+});
+
+describe("End-to-end marketplace preview + archive fallback install consistency (offline, empty PATH)", () => {
+  function mockFetchJson(files: Record<string, unknown>) {
+    return vi.fn(async (url: string) => ({
+      ok: url in files,
+      status: url in files ? 200 : 404,
+      statusText: url in files ? "OK" : "Not Found",
+      text: async () => JSON.stringify(files[url]),
+    }));
+  }
+
+  function makeZipWithManifest(
+    rootDir: string,
+    packagePath: string,
+    manifestData: Record<string, unknown>,
+  ): Uint8Array {
+    const prefix = packagePath === "." ? "" : `${packagePath}/`;
+    return buildRepoZip(rootDir, {
+      [`${prefix}.claude-plugin/plugin.json`]: Buffer.from(
+        JSON.stringify(manifestData),
+      ),
+      [`${prefix}commands/run.md`]: Buffer.from("Run command"),
+    });
+  }
+
+  async function withEmptyPathAndDb<T>(fn: () => Promise<T>): Promise<T> {
+    const emptyBin = path.join(root, "empty-bin-market");
+    fs.mkdirSync(emptyBin, { recursive: true });
+    vi.stubEnv("PATH", emptyBin);
+    initDatabase();
+    try {
+      return await fn();
+    } finally {
+      closeDatabase();
+      vi.unstubAllEnvs();
+    }
+  }
+
+  it("does not inherit catalog branch onto external GitHub repo and keeps DB & disk versions aligned", async () => {
+    await withEmptyPathAndDb(async () => {
+      const catalog: PluginMarketSource = {
+        id: "gh-catalog",
+        displayName: "GitHub Catalog",
+        trustLevel: "custom",
+        repository: "https://github.com/org/catalog",
+        marketplaceFile: ".claude-plugin/marketplace.json",
+        rawJsonUrl:
+          "https://raw.githubusercontent.com/org/catalog/catalog-v2/.claude-plugin/marketplace.json",
+      };
+      const fetchFn = mockFetchJson({
+        [catalog.rawJsonUrl]: {
+          plugins: [
+            {
+              name: "ext-review",
+              source: {
+                source: "github",
+                repo: "other/ext-plugin",
+                path: "plugins/ext-review",
+              },
+            },
+          ],
+        },
+        "https://raw.githubusercontent.com/other/ext-plugin/main/plugins/ext-review/.claude-plugin/plugin.json":
+          { name: "ext-review", version: "1.0.0", commands: ["./commands/run.md"] },
+      });
+      const fetchArchiveFn = vi.fn(async (url: string) => {
+        if (url === "https://codeload.github.com/other/ext-plugin/zip/main") {
+          return makeZipWithManifest("ext-plugin-main", "plugins/ext-review", {
+            name: "ext-review",
+            version: "1.0.0",
+            commands: ["./commands/run.md"],
+          });
+        }
+        return makeZipWithManifest(
+          "ext-plugin-catalog-v2",
+          "plugins/ext-review",
+          {
+            name: "ext-review",
+            version: "2.0.0",
+            commands: ["./commands/run.md"],
+          },
+        );
+      });
+
+      const service = new CorePluginLibraryService({
+        marketSources: [catalog],
+        materializePackages: true,
+        fetchFn,
+        fetchArchiveFn,
+      });
+      await service.installMarketPlugin("gh-catalog:ext-review");
+      expect(fetchArchiveFn).toHaveBeenCalledWith(
+        "https://codeload.github.com/other/ext-plugin/zip/main",
+      );
+
+      closeDatabase();
+      initDatabase();
+      const installed = service.read().plugins[0];
+      expect(installed.version).toBe("1.0.0");
+      const diskManifest = JSON.parse(
+        fs.readFileSync(
+          path.join(installed.localPackagePath!, ".claude-plugin/plugin.json"),
+          "utf8",
+        ),
+      ) as { version: string };
+      expect(diskManifest.version).toBe("1.0.0");
+    });
+  });
+
+  it("supports GitLab same-repo catalog branch and all 5 GitLab external/pinned marketplace entries", async () => {
+    const sha = "b".repeat(40);
+    await withEmptyPathAndDb(async () => {
+      const glCatalog: PluginMarketSource = {
+        id: "gl-catalog",
+        displayName: "GitLab Catalog",
+        trustLevel: "custom",
+        repository: "https://gitlab.com/org/catalog",
+        marketplaceFile: ".claude-plugin/marketplace.json",
+        rawJsonUrl:
+          "https://gitlab.com/org/catalog/-/raw/stable/.claude-plugin/marketplace.json",
+      };
+      const fetchFn = mockFetchJson({
+        [glCatalog.rawJsonUrl]: {
+          plugins: [
+            { name: "same-rel", source: "./plugins/same-rel" },
+            {
+              name: "same-branch",
+              source: {
+                source: "local",
+                path: "plugins/same-branch",
+                ref: "release",
+              },
+            },
+            {
+              name: "same-sha",
+              source: {
+                source: "local",
+                path: "plugins/same-sha",
+                sha,
+              },
+            },
+            {
+              name: "ext-default",
+              source: {
+                source: "git-subdir",
+                url: "https://gitlab.com/ext/group/plugs",
+                path: "plugins/ext-default",
+              },
+            },
+            {
+              name: "ext-branch",
+              source: {
+                source: "git-subdir",
+                url: "https://gitlab.com/ext/group/plugs",
+                path: "plugins/ext-branch",
+                ref: "release",
+              },
+            },
+            {
+              name: "ext-sha",
+              source: {
+                source: "git-subdir",
+                url: "https://gitlab.com/ext/group/plugs",
+                path: "plugins/ext-sha",
+                sha,
+              },
+            },
+          ],
+        },
+        "https://gitlab.com/org/catalog/-/raw/stable/plugins/same-rel/.claude-plugin/plugin.json":
+          { name: "same-rel", version: "1.0.0", commands: ["./commands/run.md"] },
+        "https://gitlab.com/org/catalog/-/raw/release/plugins/same-branch/.claude-plugin/plugin.json":
+          { name: "same-branch", version: "1.1.0", commands: ["./commands/run.md"] },
+        [`https://gitlab.com/org/catalog/-/raw/${sha}/plugins/same-sha/.claude-plugin/plugin.json`]:
+          { name: "same-sha", version: "1.2.0", commands: ["./commands/run.md"] },
+        "https://gitlab.com/ext/group/plugs/-/raw/main/plugins/ext-default/.claude-plugin/plugin.json":
+          { name: "ext-default", version: "2.0.0", commands: ["./commands/run.md"] },
+        "https://gitlab.com/ext/group/plugs/-/raw/release/plugins/ext-branch/.claude-plugin/plugin.json":
+          { name: "ext-branch", version: "2.1.0", commands: ["./commands/run.md"] },
+        [`https://gitlab.com/ext/group/plugs/-/raw/${sha}/plugins/ext-sha/.claude-plugin/plugin.json`]:
+          { name: "ext-sha", version: "2.2.0", commands: ["./commands/run.md"] },
+      });
+
+      const archives: Record<string, Uint8Array> = {
+        "https://gitlab.com/org/catalog/-/archive/stable/catalog-stable.zip":
+          makeZipWithManifest("catalog-stable", "plugins/same-rel", {
+            name: "same-rel",
+            version: "1.0.0",
+            commands: ["./commands/run.md"],
+          }),
+        "https://gitlab.com/org/catalog/-/archive/release/catalog-release.zip":
+          makeZipWithManifest("catalog-release", "plugins/same-branch", {
+            name: "same-branch",
+            version: "1.1.0",
+            commands: ["./commands/run.md"],
+          }),
+        [`https://gitlab.com/org/catalog/-/archive/${sha}/catalog-${sha}.zip`]:
+          makeZipWithManifest(`catalog-${sha}`, "plugins/same-sha", {
+            name: "same-sha",
+            version: "1.2.0",
+            commands: ["./commands/run.md"],
+          }),
+        "https://gitlab.com/ext/group/plugs/-/archive/main/plugs-main.zip":
+          makeZipWithManifest("plugs-main", "plugins/ext-default", {
+            name: "ext-default",
+            version: "2.0.0",
+            commands: ["./commands/run.md"],
+          }),
+        "https://gitlab.com/ext/group/plugs/-/archive/release/plugs-release.zip":
+          makeZipWithManifest("plugs-release", "plugins/ext-branch", {
+            name: "ext-branch",
+            version: "2.1.0",
+            commands: ["./commands/run.md"],
+          }),
+        [`https://gitlab.com/ext/group/plugs/-/archive/${sha}/plugs-${sha}.zip`]:
+          makeZipWithManifest(`plugs-${sha}`, "plugins/ext-sha", {
+            name: "ext-sha",
+            version: "2.2.0",
+            commands: ["./commands/run.md"],
+          }),
+      };
+      const fetchArchiveFn = vi.fn(async (url: string) => {
+        const bytes = archives[url];
+        if (!bytes) throw new Error(`Unexpected archive URL: ${url}`);
+        return bytes;
+      });
+
+      const service = new CorePluginLibraryService({
+        marketSources: [glCatalog],
+        materializePackages: true,
+        fetchFn,
+        fetchArchiveFn,
+      });
+
+      const cases: Array<[string, string]> = [
+        ["gl-catalog:same-rel", "1.0.0"],
+        ["gl-catalog:same-branch", "1.1.0"],
+        ["gl-catalog:same-sha", "1.2.0"],
+        ["gl-catalog:ext-default", "2.0.0"],
+        ["gl-catalog:ext-branch", "2.1.0"],
+        ["gl-catalog:ext-sha", "2.2.0"],
+      ];
+      for (const [id, expectedVersion] of cases) {
+        await service.installMarketPlugin(id);
+      }
+
+      closeDatabase();
+      initDatabase();
+      const installedById = new Map(
+        service.read().plugins.map((item) => [item.id, item]),
+      );
+      for (const [id, expectedVersion] of cases) {
+        const plugin = installedById.get(id);
+        expect(plugin?.version).toBe(expectedVersion);
+        const disk = JSON.parse(
+          fs.readFileSync(
+            path.join(plugin!.localPackagePath!, ".claude-plugin/plugin.json"),
+            "utf8",
+          ),
+        ) as { version: string };
+        expect(disk.version).toBe(expectedVersion);
+      }
+    });
+  });
+
+  it("aborts and cleans materialized files when downloaded manifest version diverges from preview", async () => {
+    await withEmptyPathAndDb(async () => {
+      const catalog: PluginMarketSource = {
+        id: "drift-market",
+        displayName: "Drift Market",
+        trustLevel: "custom",
+        repository: "https://github.com/org/drift",
+        marketplaceFile: ".claude-plugin/marketplace.json",
+        rawJsonUrl:
+          "https://raw.githubusercontent.com/org/drift/main/.claude-plugin/marketplace.json",
+      };
+      const fetchFn = mockFetchJson({
+        [catalog.rawJsonUrl]: {
+          plugins: [{ name: "drifter", source: "./plugins/drifter" }],
+        },
+        "https://raw.githubusercontent.com/org/drift/main/plugins/drifter/.claude-plugin/plugin.json":
+          { name: "drifter", version: "1.0.0", commands: ["./commands/run.md"] },
+      });
+      const fetchArchiveFn = vi.fn(async () =>
+        makeZipWithManifest("drift-main", "plugins/drifter", {
+          name: "drifter",
+          version: "2.0.0",
+          commands: ["./commands/run.md"],
+        }),
+      );
+
+      const service = new CorePluginLibraryService({
+        marketSources: [catalog],
+        materializePackages: true,
+        fetchFn,
+        fetchArchiveFn,
+      });
+
+      await expect(
+        service.installMarketPlugin("drift-market:drifter"),
+      ).rejects.toMatchObject({ code: "MANIFEST_MISMATCH" });
+
+      closeDatabase();
+      initDatabase();
+      expect(service.read().plugins).toEqual([]);
+      const matDir = path.join(getCacheDir(), "plugin-materializations");
+      if (fs.existsSync(matDir)) {
+        expect(fs.readdirSync(matDir)).toEqual([]);
+      }
+    });
   });
 });

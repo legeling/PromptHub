@@ -33,6 +33,7 @@ import {
   nowMs,
   safePluginUserNotes,
   safePluginUserTags,
+  safeString,
 } from "./shared";
 import {
   getLocalPluginNativeTargetIds,
@@ -42,7 +43,7 @@ import {
   inspectLocalPluginNativeTargets,
 } from "./package-validation";
 import { normalizePluginSafetyReport } from "./normalization";
-import { parseGitHubRepositoryRef } from "./marketplace";
+import { resolveMarketPluginGitTarget } from "./marketplace";
 import {
   buildDualTransportPluginGitError,
   materializePluginFromPublicGitArchive,
@@ -833,10 +834,22 @@ function finalizeMarketGitPackage(
     );
   }
   ensureInsideDirectory(localPackagePath, marker);
-  validateLocalPluginPackage(
-    localPackagePath,
-    readLocalPluginManifest(marker).manifest,
-  );
+  const diskManifest = readLocalPluginManifest(marker).manifest;
+  validateLocalPluginPackage(localPackagePath, diskManifest);
+  const diskName = safeString(diskManifest.name);
+  if (diskName && entry.name && diskName !== entry.name) {
+    throw new CorePluginError(
+      "MANIFEST_MISMATCH",
+      `Downloaded Plugin manifest name (${diskName}) does not match preview (${entry.name})`,
+    );
+  }
+  const diskVersion = safeString(diskManifest.version);
+  if (entry.version !== undefined && diskVersion !== entry.version) {
+    throw new CorePluginError(
+      "MANIFEST_MISMATCH",
+      `Downloaded Plugin manifest version (${diskVersion ?? "unversioned"}) does not match preview (${entry.version})`,
+    );
+  }
   getLocalPluginNativeTargetIds(localPackagePath);
   fs.rmSync(pluginRoot, { recursive: true, force: true });
   fs.renameSync(tempRoot, pluginRoot);
@@ -862,16 +875,14 @@ export async function materializeGitPackage(
   try {
     fs.rmSync(tempRoot, { recursive: true, force: true });
     fs.mkdirSync(path.dirname(pluginRoot), { recursive: true });
+    const resolvedTarget = resolveMarketPluginGitTarget(entry);
     await checkoutGitPackage(
       source.repository,
       repoDir,
       {
         packagePath: source.packagePath,
-        branch:
-          entry.source.branch ??
-          parseGitHubRepositoryRef(source.repository, entry.source.rawJsonUrl)
-            ?.branch,
-        revision: entry.source.revision,
+        branch: resolvedTarget.branch,
+        revision: resolvedTarget.revision,
       },
       options,
     );

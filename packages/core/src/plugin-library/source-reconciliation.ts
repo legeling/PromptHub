@@ -8,6 +8,7 @@ import type {
 import type { SourcePackageMaterializer } from "./shared";
 import { CorePluginError } from "./shared";
 import { assertReadableDirectory } from "./distribution";
+import { resolveMarketPluginGitTarget } from "./marketplace";
 import {
   computePluginPackageFingerprint,
   normalizePluginSourceImportRequest,
@@ -60,9 +61,10 @@ export async function attachMarketSourcePackageHash(
   if (preview.entry.source.archive) return preview;
   if (!repository || !packagePath) return preview;
 
+  const resolvedTarget = resolveMarketPluginGitTarget(preview.entry);
   const request = normalizePluginSourceImportRequest({
-    branch: preview.entry.source.branch,
-    revision: preview.entry.source.revision,
+    branch: resolvedTarget.branch,
+    revision: resolvedTarget.revision,
     packagePath,
     url: repository,
   });

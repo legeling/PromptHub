@@ -142,6 +142,50 @@ describe("Plugin install error presentation", () => {
     ).toBe(
       "The Plugin package failed validation. Its manifest, size, or file paths are invalid; choose another source or report the store item.",
     );
+
+    expect(
+      getPluginInstallErrorMessage(
+        new Error(
+          "Error invoking remote method 'plugin:market:install': CorePluginError: Plugin archive exceeds package file count",
+        ),
+        t,
+      ),
+    ).toBe(
+      "The Plugin package failed validation. Its manifest, size, or file paths are invalid; choose another source or report the store item.",
+    );
+
+    expect(
+      getPluginInstallErrorMessage(
+        new Error(
+          "CorePluginError: Plugin archive total extracted size exceeds limit",
+        ),
+        t,
+      ),
+    ).toBe(
+      "The Plugin package failed validation. Its manifest, size, or file paths are invalid; choose another source or report the store item.",
+    );
+
+    expect(
+      getPluginInstallErrorMessage(
+        new Error(
+          "CorePluginError: Downloaded Plugin manifest version (2.0.0) does not match preview (1.0.0)",
+        ),
+        t,
+      ),
+    ).toBe(
+      "The Plugin package failed validation. Its manifest, size, or file paths are invalid; choose another source or report the store item.",
+    );
+
+    expect(
+      getPluginInstallErrorMessage(
+        new Error(
+          "Error invoking remote method 'plugin:market:preview': CorePluginError: Remote Plugin manifest preview requires a supported repository URL",
+        ),
+        t,
+      ),
+    ).toBe(
+      "Plugin source is unavailable or access was denied. Check the repository address and permissions, then try again.",
+    );
   });
 
   it("keeps an actionable sanitized reason for unexpected failures", () => {

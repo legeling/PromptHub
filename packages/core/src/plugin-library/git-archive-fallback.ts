@@ -476,16 +476,18 @@ function writeStreamingArchiveFile(
   repoDir: string,
   innerPath: string,
   openFiles: Set<number>,
-  budget: { totalBytes: number },
+  budget: { totalBytes: number; streamError?: CorePluginError },
 ): void {
   if (
     file.originalSize !== undefined &&
     file.originalSize > MAX_PLUGIN_GIT_ARCHIVE_FILE_BYTES
   ) {
-    throw new CorePluginError(
+    const err = new CorePluginError(
       "PACKAGE_TOO_LARGE",
       "Plugin archive file exceeds package limit",
     );
+    budget.streamError ??= err;
+    throw err;
   }
   const target = path.join(repoDir, ...innerPath.split("/"));
   ensureInsideDirectory(repoDir, target);
@@ -495,24 +497,37 @@ function writeStreamingArchiveFile(
   let fileBytes = 0;
   file.ondata = (error, data, final) => {
     if (error) {
-      throw new CorePluginError(
+      if (budget.streamError) {
+        throw budget.streamError;
+      }
+      if (error instanceof CorePluginError) {
+        budget.streamError = error;
+        throw error;
+      }
+      const err = new CorePluginError(
         "INVALID_ARCHIVE",
         `Corrupted Plugin archive entry: ${error.message}`,
       );
+      budget.streamError = err;
+      throw err;
     }
     fileBytes += data.length;
     if (fileBytes > MAX_PLUGIN_GIT_ARCHIVE_FILE_BYTES) {
-      throw new CorePluginError(
+      const err = new CorePluginError(
         "PACKAGE_TOO_LARGE",
         "Plugin archive file exceeds package limit",
       );
+      budget.streamError ??= err;
+      throw err;
     }
     budget.totalBytes += data.length;
     if (budget.totalBytes > MAX_PLUGIN_GIT_ARCHIVE_TOTAL_BYTES) {
-      throw new CorePluginError(
+      const err = new CorePluginError(
         "PACKAGE_TOO_LARGE",
         "Plugin archive total extracted size exceeds limit",
       );
+      budget.streamError ??= err;
+      throw err;
     }
     let offset = 0;
     while (offset < data.length) {
@@ -577,7 +592,9 @@ export function extractPluginGitArchiveToRepoDir(
   const roots = new Set<string>();
   const identities = new Set<string>();
   const openFiles = new Set<number>();
-  const budget = { totalBytes: 0 };
+  const budget: { totalBytes: number; streamError?: CorePluginError } = {
+    totalBytes: 0,
+  };
   let fileCount = 0;
 
   fs.mkdirSync(repoDir, { recursive: true });
@@ -667,6 +684,9 @@ export function extractPluginGitArchiveToRepoDir(
       );
     }
   } catch (error) {
+    if (budget.streamError) {
+      throw budget.streamError;
+    }
     if (error instanceof CorePluginError) {
       throw error;
     }
