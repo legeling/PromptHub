@@ -275,18 +275,28 @@ export function SkillStore() {
   const selectedStoreTotalCount = visibleRemoteEntry?.totalCount;
   const selectedStoreMatchedCount = visibleRemoteEntry?.matchedCount;
   const selectedStoreLoadedCount = getRemoteStoreSkillCount(visibleRemoteEntry);
+  const officialMergedSkills = useMemo(() => {
+    const officialSkills = getRemoteStoreSkills(visibleRemoteEntry);
+    if (selectedStoreSourceId !== "official" || officialTrustFilter !== "all" || communitySkills.length === 0) {
+      return { baseSkills: officialSkills, extraCommunityCount: 0 };
+    }
+    const seen = new Set(officialSkills.map((item) => item.source_id?.toLowerCase()).filter(Boolean));
+    const uniqueCommunity = communitySkills.filter((item) => !item.source_id || !seen.has(item.source_id.toLowerCase()));
+    return { baseSkills: [...officialSkills, ...uniqueCommunity], extraCommunityCount: uniqueCommunity.length };
+  }, [communitySkills, officialTrustFilter, selectedStoreSourceId, visibleRemoteEntry]);
+  const selectedStoreEffectiveLoadedCount =
+    selectedStoreLoadedCount + officialMergedSkills.extraCommunityCount;
   const selectedStoreHasKnownTotal =
     typeof selectedStoreMatchedCount === "number" ||
     typeof selectedStoreTotalCount === "number";
   const displayedStoreCount =
-    selectedStoreMatchedCount ??
-    selectedStoreTotalCount ??
-    selectedStoreLoadedCount;
+    (selectedStoreMatchedCount ?? selectedStoreTotalCount ?? selectedStoreLoadedCount) +
+    officialMergedSkills.extraCommunityCount;
   const displayedStoreCountLabel =
     selectedStoreHasKnownTotal || !visibleRemoteEntry
       ? `${displayedStoreCount} ${t("skill.skillsCount", "skills")}`
       : t("skill.storeLoadedCount", "Loaded {{count}}", {
-          count: selectedStoreLoadedCount,
+          count: selectedStoreEffectiveLoadedCount,
         });
   const isSelectedSourceRemote =
     selectedStoreSourceId === "claude-code" ||
@@ -321,31 +331,7 @@ export function SkillStore() {
   ]);
 
   const sourceRegistrySkills = useMemo(() => {
-    const officialSkills: RegistrySkill[] =
-      getRemoteStoreSkills(visibleRemoteEntry);
-    let baseSkills: RegistrySkill[] = officialSkills;
-    if (
-      selectedStoreSourceId === "official" &&
-      officialTrustFilter === "all" &&
-      communitySkills.length > 0
-    ) {
-      const seenSourceIds = new Set(
-        officialSkills
-          .map((item) => item.source_id?.toLowerCase())
-          .filter((value): value is string => Boolean(value)),
-      );
-      const uniqueCommunity = communitySkills.filter((item) => {
-        const key = item.source_id?.toLowerCase();
-        return !key || !seenSourceIds.has(key);
-      });
-      baseSkills = [...officialSkills, ...uniqueCommunity];
-    }
-
-    // Centralized filter — see `skill-store-search.ts`. The previous
-    // inline implementation only matched name / description / tags with
-    // a naive `.toLowerCase().includes(...)` and could not find skills
-    // by slug, install_name, or author, nor when the user typed
-    // "hello world" for a slug called "hello-world" (issue #88).
+    const baseSkills = officialMergedSkills.baseSkills;
     const searchQueryForLocalFilter =
       (selectedStoreSourceId === "clawhub" ||
         selectedStoreSourceId === "community") &&
@@ -361,14 +347,11 @@ export function SkillStore() {
       searchQuery: searchQueryForLocalFilter,
     });
   }, [
-    communitySkills,
     hasReliableStoreCategoryFilter,
-    officialTrustFilter,
-    registrySkills,
+    officialMergedSkills.baseSkills,
     selectedStoreSourceId,
     storeCategory,
     storeSearchQuery,
-    visibleRemoteEntry,
   ]);
 
   const selectedDetailSkill = useMemo(() => {
@@ -983,7 +966,7 @@ export function SkillStore() {
     selectedStoreSourceId === "official" &&
     !shouldShowInitialLoading &&
     !currentRemoteError &&
-    selectedStoreLoadedCount === 0 &&
+    selectedStoreEffectiveLoadedCount === 0 &&
     sourceRegistrySkills.length === 0;
   const shouldShowCustomStoreEmpty =
     Boolean(selectedCustomSource) &&
@@ -1064,20 +1047,20 @@ export function SkillStore() {
 
   return (
     <div className="flex-1 flex flex-col h-full app-wallpaper-section overflow-hidden">
-      <div className="px-6 py-4 border-b border-border shrink-0 app-wallpaper-panel-strong z-10 flex items-start justify-between gap-4">
-        <div className="min-w-0 space-y-1">
-          <div className="flex items-center gap-2">
-            <h2 className="text-lg font-semibold">{sourceMeta.title}</h2>
-            <span className="shrink-0 rounded-full bg-accent/50 px-2 py-0.5 text-[11px] font-medium text-muted-foreground border border-white/5">
+      <div className="px-6 py-4 border-b border-border shrink-0 app-wallpaper-panel-strong z-10 flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1 basis-56 space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-lg font-semibold leading-snug">{sourceMeta.title}</h2>
+            <span className="shrink-0 whitespace-nowrap rounded-full bg-accent/50 px-2 py-0.5 text-[11px] font-medium text-muted-foreground border border-white/5">
               {sourceMeta.countLabel}
             </span>
             {storeProgressLabel && (
-              <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground border border-border">
+              <span className="shrink-0 whitespace-nowrap rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground border border-border">
                 {storeProgressLabel}
               </span>
             )}
             {isRefreshingCachedSource && (
-              <span className="shrink-0 inline-flex items-center gap-1 rounded-full border border-border bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+              <span className="shrink-0 whitespace-nowrap inline-flex items-center gap-1 rounded-full border border-border bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
                 <Loader2Icon
                   aria-hidden="true"
                   className="h-3 w-3 animate-spin"
@@ -1091,7 +1074,7 @@ export function SkillStore() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
           <Button
             variant="secondary"
             size="sm"
@@ -1099,9 +1082,9 @@ export function SkillStore() {
             onClick={() => {
               setIsSharePickerOpen(true);
             }}
-            className="rounded-lg font-medium"
+            className="rounded-lg font-medium whitespace-nowrap shrink-0"
           >
-            <UploadCloudIcon aria-hidden="true" className="h-3.5 w-3.5" />
+            <UploadCloudIcon aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
             <span>
               {t("communityShare.storeEntry.shareSkill", {
                 defaultValue: "Share my Skill",
@@ -1116,13 +1099,13 @@ export function SkillStore() {
               aria-pressed={isStoreBatchMode}
               aria-label={t("skill.batchStoreManage", "Batch manage store")}
               title={t("skill.batchStoreManage", "Batch manage store")}
-              className={`inline-flex items-center gap-2 rounded-lg p-2 text-sm transition-colors disabled:opacity-40 ${
+              className={`inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-lg px-2.5 py-2 text-sm transition-colors disabled:opacity-40 ${
                 isStoreBatchMode
                   ? "bg-primary text-primary-foreground shadow-sm"
                   : "text-muted-foreground hover:bg-accent hover:text-foreground"
               }`}
             >
-              <ListChecksIcon aria-hidden="true" className="h-4 w-4" />
+              <ListChecksIcon aria-hidden="true" className="h-4 w-4 shrink-0" />
               <span>{t("skill.batchStoreManage")}</span>
             </button>
           )}
@@ -1137,7 +1120,7 @@ export function SkillStore() {
               }}
               disabled={loadingSourceId === selectedStoreSourceId}
               aria-label={t("common.refresh", "Refresh")}
-              className="p-2 rounded-lg text-muted-foreground hover:text-foreground hover:bg-accent transition-colors disabled:opacity-40"
+              className="shrink-0 p-2 rounded-lg text-muted-foreground hover:text-foreground hover:bg-accent transition-colors disabled:opacity-40"
               title={t("common.refresh", "Refresh")}
             >
               <RefreshCwIcon
@@ -1150,9 +1133,9 @@ export function SkillStore() {
             <button
               type="button"
               onClick={() => setEditingCustomSourceId(selectedCustomSource.id)}
-              className="inline-flex items-center gap-2 rounded-lg border border-border bg-accent/50 px-3 py-2 text-sm text-foreground hover:bg-accent transition-colors"
+              className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-lg border border-border bg-accent/50 px-3 py-2 text-sm text-foreground hover:bg-accent transition-colors"
             >
-              <Settings2Icon aria-hidden="true" className="w-4 h-4" />
+              <Settings2Icon aria-hidden="true" className="w-4 h-4 shrink-0" />
               {t("common.edit", "Edit")}
             </button>
           ) : null}
@@ -1357,7 +1340,10 @@ export function SkillStore() {
 
         <SkillStoreSourceOverview
           selectedStoreSourceId={selectedStoreSourceId}
-          hasCatalogItems={selectedStoreLoadedCount > 0}
+          hasCatalogItems={
+            selectedStoreEffectiveLoadedCount > 0 ||
+            sourceRegistrySkills.length > 0
+          }
           t={t}
           onShareSkill={() => {
             setIsSharePickerOpen(true);

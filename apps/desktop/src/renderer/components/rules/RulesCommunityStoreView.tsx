@@ -19,7 +19,10 @@ import type {
 
 import { useRulesStore } from "../../stores/rules.store";
 import { StoreShareLauncher } from "../community-share/StoreShareLauncher";
-import { getShareErrorMessage } from "../community-share/community-share-utils";
+import {
+  getShareErrorMessage,
+  isShareServiceUnavailableError,
+} from "../community-share/community-share-utils";
 import { useCommunityShareStore } from "../community-share/useCommunityShareState";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
@@ -162,14 +165,14 @@ export function RulesCommunityStoreView(): JSX.Element {
           setTotal(0);
           setHasMore(false);
         }
+        const offlineFallback = t("rules.store.offlineNotice", {
+          defaultValue:
+            "Community Rules Store is unavailable right now. Your local rules are unaffected.",
+        });
         setLoadError(
-          getShareErrorMessage(
-            error,
-            t("rules.store.offlineNotice", {
-              defaultValue:
-                "Community Rules Store is unavailable right now. Your local rules are unaffected.",
-            }),
-          ),
+          isShareServiceUnavailableError(error)
+            ? offlineFallback
+            : getShareErrorMessage(error, offlineFallback),
         );
       } finally {
         if (requestSeqRef.current === seq) {

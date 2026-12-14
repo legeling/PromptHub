@@ -26,6 +26,7 @@ interface ConfirmDialogProps {
   cancelText?: string;
   variant?: 'default' | 'destructive';
   size?: ConfirmDialogSize;
+  messageAlign?: 'center' | 'left';
   isLoading?: boolean;
   confirmDisabled?: boolean;
 }
@@ -58,6 +59,7 @@ export function ConfirmDialog({
   cancelText,
   variant = 'default',
   size = 'sm',
+  messageAlign = 'center',
   isLoading = false,
   confirmDisabled = false,
 }: ConfirmDialogProps) {
@@ -178,7 +180,10 @@ export function ConfirmDialog({
 
         {/* Message */}
         {/* 消息 */}
-        <div id={messageId} className="min-h-0 flex-1 overflow-y-auto text-sm text-muted-foreground text-center whitespace-pre-line break-words mb-6">
+        <div
+          id={messageId}
+          className={`min-h-0 flex-1 overflow-y-auto text-sm text-muted-foreground ${messageAlign === 'left' ? 'text-left' : 'text-center'} whitespace-pre-line break-words mb-6`}
+        >
           {message}
         </div>
 

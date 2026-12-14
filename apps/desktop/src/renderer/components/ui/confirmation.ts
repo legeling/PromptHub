@@ -8,6 +8,7 @@ interface ConfirmationOptions {
   cancelText?: string;
   variant?: "default" | "destructive";
   size?: ConfirmDialogSize;
+  messageAlign?: "center" | "left";
 }
 
 interface PendingConfirmation extends ConfirmationOptions {

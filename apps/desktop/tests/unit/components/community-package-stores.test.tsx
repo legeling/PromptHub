@@ -9,6 +9,8 @@ import type {
 } from "@prompthub/shared/types";
 
 import { CommunitySkillDetailPanel } from "../../../src/renderer/components/skill/CommunitySkillDetailPanel";
+import { SkillStore } from "../../../src/renderer/components/skill/SkillStore";
+import { McpMarketView } from "../../../src/renderer/components/mcp/McpMarketView";
 import { PluginStoreDetailModal } from "../../../src/renderer/components/plugin/PluginStoreViews";
 import {
   buildCommunitySkillSourceId,
@@ -350,5 +352,95 @@ describe("Skill & Plugin Community Store integration", () => {
     });
     fireEvent.click(confirmBtn);
     expect(onInstall).toHaveBeenCalledWith(entry);
+  });
+
+  it("includes community skills in official SkillStore count, hides empty box when community items exist, and prevents header button wrapping", async () => {
+    const communityItem = createCommunitySkillListItem();
+    window.api.communityShare.listCommunityShares = vi.fn().mockResolvedValue({
+      kind: "skill",
+      items: [communityItem],
+      page: 1,
+      pageSize: 50,
+      total: 1,
+      hasMore: false,
+    });
+    useSkillStore.setState({
+      skills: [],
+      selectedStoreSourceId: "official",
+      remoteStoreEntries: {},
+      customStoreSources: [],
+      storeCategory: "all",
+      storeSearchQuery: "",
+      selectedRegistrySlug: null,
+    });
+
+    await renderWithI18n(
+      <ToastProvider>
+        <SkillStore />
+      </ToastProvider>,
+      { language: "zh" },
+    );
+
+    expect(await screen.findByText("Deploy Helper")).toBeVisible();
+    expect(screen.getByText("1 个 Skill")).toBeVisible();
+    expect(screen.queryByText("0 个 Skill")).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("skill-community-store-empty"),
+    ).not.toBeInTheDocument();
+
+    // Header action buttons stay single-line and non-shrinking on narrow viewports
+    expect(screen.getByTestId("skill-store-share-trigger")).toHaveClass(
+      "whitespace-nowrap",
+      "shrink-0",
+    );
+    const batchButton = screen.getByRole("button", { name: "批量管理商店" });
+    expect(batchButton).toHaveClass("whitespace-nowrap", "shrink-0");
+
+    // Switching to Curated excludes unreviewed community uploads
+    fireEvent.click(screen.getByTestId("skill-store-trust-curated"));
+    expect(await screen.findByText("0 个 Skill")).toBeVisible();
+    expect(screen.queryByText("Deploy Helper")).not.toBeInTheDocument();
+  });
+
+  it("renders McpMarketView header with wrapping responsive controls and non-wrapping action buttons", async () => {
+    await renderWithI18n(
+      <ToastProvider>
+        <McpMarketView
+          templates={[]}
+          remoteTemplates={[]}
+          sources={[
+            {
+              id: "prompthub-official",
+              label: "PromptHub 社区商店",
+              url: "https://market.example.com",
+              description: "社区共建的 MCP 目录",
+              trustLevel: "official",
+            },
+          ]}
+          selectedSourceId="prompthub-official"
+          installedServers={[]}
+          onInstall={vi.fn().mockResolvedValue(undefined)}
+          onCheckUpdate={vi.fn()}
+          onUpdate={vi.fn()}
+        />
+      </ToastProvider>,
+      { language: "zh" },
+    );
+
+    expect(screen.getByTestId("mcp-store-share-trigger")).toHaveClass(
+      "whitespace-nowrap",
+      "shrink-0",
+    );
+    expect(screen.getByTestId("mcp-store-trust-all")).toHaveClass(
+      "whitespace-nowrap",
+      "shrink-0",
+    );
+    expect(screen.getByTestId("mcp-store-trust-curated")).toHaveClass(
+      "whitespace-nowrap",
+      "shrink-0",
+    );
+    const searchInput = screen.getByRole("textbox");
+    expect(searchInput.closest("form")).toHaveClass("flex-1", "min-w-48");
+    expect(searchInput.closest("form")).not.toHaveClass("min-w-[21rem]");
   });
 });

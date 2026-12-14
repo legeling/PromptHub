@@ -1,3 +1,4 @@
+import { getPlatformById } from "@prompthub/shared/constants/platforms";
 import { requestConfirmation } from "../ui/confirmation";
 import { notifyTaskResult } from "../../services/application-notifications";
 import type { McpTargetPreset } from "@prompthub/core";
@@ -409,16 +410,34 @@ function createHandshakeProbe(options: McpTargetActionOptions) {
   };
 }
 
+function resolvePauseConflictTargetLabel(
+  item: McpPauseAffectedTarget,
+  presets?: McpTargetPreset[],
+): string {
+  const exactMatch = presets?.find(
+    (preset) => preset.target === item.target && preset.path === item.path,
+  );
+  if (exactMatch?.label) {
+    return exactMatch.label;
+  }
+  const targetMatch = presets?.find((preset) => preset.target === item.target);
+  if (targetMatch?.label) {
+    return targetMatch.label;
+  }
+  const platformName = getPlatformById(item.target)?.name;
+  if (platformName) {
+    return platformName;
+  }
+  return item.target;
+}
+
 function formatPauseConflictTargets(
   conflictTargets: McpPauseAffectedTarget[],
   presets?: McpTargetPreset[],
 ): string {
   return conflictTargets
     .map((item) => {
-      const matched = presets?.find(
-        (preset) => preset.target === item.target && preset.path === item.path,
-      );
-      const label = matched?.label ?? item.target;
+      const label = resolvePauseConflictTargetLabel(item, presets);
       return `• ${label} (${item.path})`;
     })
     .join("\n");
@@ -606,9 +625,13 @@ function createPauseToggle(options: McpTargetActionOptions) {
         (target) => target.action === "conflict",
       );
       if (conflictTargets.length > 0) {
+        const availablePresets = [
+          ...(options.targets?.visibleTargetPresets ?? []),
+          ...(options.bindings.mcpStore?.targetPresets ?? []),
+        ];
         const targetLines = formatPauseConflictTargets(
           conflictTargets,
-          options.targets?.visibleTargetPresets,
+          availablePresets,
         );
         const shouldOverwrite = await requestConfirmation({
           title: options.bindings.t(
@@ -629,6 +652,7 @@ function createPauseToggle(options: McpTargetActionOptions) {
           cancelText: options.bindings.t("mcp.pause.conflictKeepExternalButton"),
           variant: "destructive",
           size: "md",
+          messageAlign: "left",
         });
         if (shouldOverwrite) {
           const forcedResult = await options.bindings.mcpStore.setServerPaused(
@@ -641,6 +665,7 @@ function createPauseToggle(options: McpTargetActionOptions) {
           result = mergePauseOverwriteResult(result, forcedResult);
         }
       }
+      await options.targets?.refreshVisibleTargetStatus?.();
       showPauseOutcomeToast(result, paused, options);
     } catch (error) {
       options.reportError(error);

@@ -137,6 +137,7 @@ export function RuleConflictModal({
                 )
         }
         size="full"
+        contentClassName="flex flex-col overflow-hidden p-0"
         closeOnBackdrop={!isBusy}
         closeOnEscape={!isBusy}
         headerActions={
@@ -166,7 +167,7 @@ export function RuleConflictModal({
       >
         {conflictFile ? (
           <div
-            className="-mx-6 -mb-6 -mt-2 flex h-[calc(85vh-5.5rem)] min-h-0 flex-col overflow-hidden"
+            className="flex min-h-0 flex-1 flex-col overflow-hidden pt-4"
             data-testid="rules-conflict-layout"
           >
             <div className="shrink-0 space-y-2.5 px-6 pb-3">
@@ -419,7 +420,7 @@ export function RuleConflictModal({
               )}
             </div>
 
-            <div className="flex shrink-0 flex-col-reverse gap-2 border-t border-border bg-card px-6 py-4 sm:flex-row sm:justify-end">
+            <div className="flex shrink-0 flex-col-reverse flex-wrap gap-2 border-t border-border bg-card px-6 py-3.5 sm:flex-row sm:justify-end">
               <Button
                 type="button"
                 variant="secondary"

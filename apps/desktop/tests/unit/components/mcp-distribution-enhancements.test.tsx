@@ -551,6 +551,7 @@ describe("MCP distribution enhancements (SPRINT-02 Part 2)", () => {
 
   it("re-invokes setServerPaused with only conflicted forceBindingIds when user chooses overwrite on resume", async () => {
     const showToast = vi.fn();
+    const refreshVisibleTargetStatus = vi.fn().mockResolvedValue(undefined);
     const setServerPaused = vi
       .fn()
       .mockResolvedValueOnce({
@@ -566,8 +567,15 @@ describe("MCP distribution enhancements (SPRINT-02 Part 2)", () => {
           },
           {
             bindingId: "b2",
+            target: "claude-desktop",
+            path: "/Users/example/Library/Application Support/Claude/claude_desktop_config.json",
+            action: "conflict",
+            conflictKind: "external-added",
+          },
+          {
+            bindingId: "b3",
             target: "claude",
-            path: claudePreset.path,
+            path: "/Users/example/.claude.json",
             action: "conflict",
             conflictKind: "external-added",
           },
@@ -586,8 +594,14 @@ describe("MCP distribution enhancements (SPRINT-02 Part 2)", () => {
           },
           {
             bindingId: "b2",
+            target: "claude-desktop",
+            path: "/Users/example/Library/Application Support/Claude/claude_desktop_config.json",
+            action: "restored",
+          },
+          {
+            bindingId: "b3",
             target: "claude",
-            path: claudePreset.path,
+            path: "/Users/example/.claude.json",
             action: "restored",
           },
         ],
@@ -599,7 +613,7 @@ describe("MCP distribution enhancements (SPRINT-02 Part 2)", () => {
     function ActionHarness() {
       const actions = useMcpTargetActions({
         bindings: {
-          mcpStore: { setServerPaused } as never,
+          mcpStore: { setServerPaused, targetPresets: [codexPreset] } as never,
           showToast,
           t: ((key: string, params?: Record<string, unknown>) => {
             if (key === "mcp.pause.conflictKeepExternalButton") {
@@ -615,7 +629,10 @@ describe("MCP distribution enhancements (SPRINT-02 Part 2)", () => {
         openServerDetail: vi.fn(),
         reportError: vi.fn(),
         state: {} as never,
-        targets: { visibleTargetPresets: [codexPreset, claudePreset] } as never,
+        targets: {
+          visibleTargetPresets: [codexPreset],
+          refreshVisibleTargetStatus,
+        } as never,
       });
       toggleFn = actions.handleTogglePaused;
       return <ConfirmationHost />;
@@ -629,6 +646,19 @@ describe("MCP distribution enhancements (SPRINT-02 Part 2)", () => {
       await Promise.resolve();
     });
 
+    // Conflict path list must be left-aligned and map internal slugs to readable platform names
+    const dialog = screen.getByRole("alertdialog");
+    const messageEl = dialog.querySelector<HTMLElement>("[id]");
+    const describedById = dialog.getAttribute("aria-describedby");
+    const messageContainer = describedById
+      ? document.getElementById(describedById)
+      : messageEl;
+    expect(messageContainer).toHaveClass("text-left");
+    expect(dialog.textContent).toContain("Claude Desktop");
+    expect(dialog.textContent).toContain("Claude Code");
+    expect(dialog.textContent).not.toContain("• claude-desktop (");
+    expect(dialog.textContent).not.toContain("• claude (");
+
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "覆盖冲突目标" }));
       await pendingToggle;
@@ -637,8 +667,9 @@ describe("MCP distribution enhancements (SPRINT-02 Part 2)", () => {
     expect(setServerPaused).toHaveBeenCalledTimes(2);
     expect(setServerPaused).toHaveBeenNthCalledWith(1, "mcp-1", false);
     expect(setServerPaused).toHaveBeenNthCalledWith(2, "mcp-1", false, {
-      forceBindingIds: ["b2"],
+      forceBindingIds: ["b2", "b3"],
     });
+    expect(refreshVisibleTargetStatus).toHaveBeenCalledTimes(1);
     expect(showToast).toHaveBeenCalledWith(
       expect.stringContaining("mcp.pause.resumedToast"),
       "success",

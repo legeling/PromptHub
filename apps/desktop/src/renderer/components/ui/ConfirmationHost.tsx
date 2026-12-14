@@ -15,6 +15,7 @@ export function ConfirmationHost(): ReactElement | null {
       message={pending.message}
       variant={pending.variant}
       size={pending.size}
+      messageAlign={pending.messageAlign}
       confirmText={pending.confirmText ?? t("common.confirm")}
       cancelText={pending.cancelText ?? t("common.cancel")}
       onConfirm={() => settleConfirmation(true)}

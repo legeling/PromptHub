@@ -208,13 +208,15 @@ describe("RulesCommunityStoreView & RulesCommunityDetailModal", () => {
     );
   });
 
-  it("degrades gracefully when community catalog is offline and lets user return to local Rules editor", async () => {
+  it("degrades gracefully when community catalog is offline and hides raw net::ERR_* codes", async () => {
     installWindowMocks({
       api: {
         communityShare: {
           listCommunityShares: vi
             .fn()
-            .mockRejectedValue(new Error("Network offline")),
+            .mockRejectedValue(
+              new Error("Error: net::ERR_CONNECTION_REFUSED"),
+            ),
         },
       },
     });
@@ -226,7 +228,13 @@ describe("RulesCommunityStoreView & RulesCommunityDetailModal", () => {
       { language: "zh" },
     );
 
-    expect(await screen.findByTestId("rules-store-error")).toBeVisible();
+    const errorPanel = await screen.findByTestId("rules-store-error");
+    expect(errorPanel).toBeVisible();
+    expect(errorPanel).toHaveTextContent(
+      "暂时无法连接 Rules 社区商店，你的本地规则编辑区不受影响。",
+    );
+    expect(errorPanel).not.toHaveTextContent("ERR_CONNECTION_REFUSED");
+    expect(errorPanel).not.toHaveTextContent("net::");
     fireEvent.click(screen.getByTestId("rules-store-back-editor"));
     expect(useRulesStore.getState().activeView).toBe("editor");
   });

@@ -269,10 +269,11 @@ describe("RulesManager", () => {
     });
 
     expect(conflictLayout).toHaveClass(
-      "h-[calc(85vh-5.5rem)]",
+      "flex-1",
       "min-h-0",
       "overflow-hidden",
     );
+    expect(conflictLayout).not.toHaveClass("h-[calc(85vh-5.5rem)]");
     expect(comparisonRegion).toHaveClass(
       "min-h-0",
       "overflow-y-auto",

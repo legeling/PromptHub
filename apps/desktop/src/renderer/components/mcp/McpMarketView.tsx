@@ -264,15 +264,15 @@ export function McpMarketView({
   const showRiskBanner = !isOfficialSource || trustFilter !== "curated";
 
   let allTrustButtonClass =
-    "rounded-md px-2 py-0.5 text-[11px] text-muted-foreground hover:text-foreground";
+    "whitespace-nowrap shrink-0 rounded-md px-2 py-0.5 text-[11px] text-muted-foreground hover:text-foreground";
   let curatedTrustButtonClass =
-    "rounded-md px-2 py-0.5 text-[11px] text-muted-foreground hover:text-foreground";
+    "whitespace-nowrap shrink-0 rounded-md px-2 py-0.5 text-[11px] text-muted-foreground hover:text-foreground";
   if (trustFilter === "all") {
     allTrustButtonClass =
-      "rounded-md bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary";
+      "whitespace-nowrap shrink-0 rounded-md bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary";
   } else {
     curatedTrustButtonClass =
-      "rounded-md bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary";
+      "whitespace-nowrap shrink-0 rounded-md bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary";
   }
   const findInstalledServer = useCallback(
     (template: McpMarketTemplate) => {
@@ -456,73 +456,83 @@ export function McpMarketView({
 
   return (
     <div className="flex-1 flex flex-col h-full app-wallpaper-section overflow-hidden">
-      <div className="px-6 py-4 border-b border-border shrink-0 app-wallpaper-panel-strong z-10 flex items-start justify-between gap-4">
-        <div className="min-w-0 space-y-1">
-          <div className="flex items-center gap-2">
-            <h2 className="text-lg font-semibold">{storeTitle}</h2>
+      <div className="px-5 py-4 border-b border-border shrink-0 app-wallpaper-panel-strong z-10 space-y-3">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0 flex-1 basis-52 space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-lg font-semibold leading-snug">
+                {storeTitle}
+              </h2>
+            </div>
+            <p className="text-xs text-muted-foreground mt-0.5">
+              {storeSubtitle}
+            </p>
           </div>
-          <p className="text-xs text-muted-foreground mt-0.5">
-            {storeSubtitle}
-          </p>
-          <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
-            {isOfficialSource && (
-              <div
-                role="group"
-                aria-label={t("mcp.source", "Source")}
-                className="inline-flex items-center gap-1 rounded-lg border border-border bg-background/60 p-0.5"
-              >
-                <button
-                  type="button"
-                  data-testid="mcp-store-trust-all"
-                  aria-pressed={trustFilter === "all"}
-                  onClick={() => {
-                    setTrustFilter("all");
-                  }}
-                  className={allTrustButtonClass}
-                >
-                  {t("promptStore.filterAllTrust", "All")}
-                </button>
-                <button
-                  type="button"
-                  data-testid="mcp-store-trust-curated"
-                  aria-pressed={trustFilter === "curated"}
-                  onClick={() => {
-                    setTrustFilter("curated");
-                  }}
-                  className={curatedTrustButtonClass}
-                >
-                  {t("marketTrust.curated", "Curated")}
-                </button>
-              </div>
-            )}
-            {isLoading ? (
-              <span className="inline-flex items-center gap-1">
-                <Loader2Icon className="h-3 w-3 animate-spin" />
-                {t("mcp.loadingRemoteStore", "Loading remote MCP catalog...")}
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              data-testid="mcp-store-share-trigger"
+              onClick={() => {
+                setIsSharePickerOpen(true);
+              }}
+              className="h-9 rounded-xl font-medium whitespace-nowrap shrink-0"
+            >
+              <UploadCloudIcon
+                aria-hidden="true"
+                className="h-4 w-4 shrink-0"
+              />
+              <span>
+                {t("communityShare.storeEntry.shareMcp", {
+                  defaultValue: "Share my MCP",
+                })}
               </span>
-            ) : (
-              <span>{countTitle}</span>
-            )}
-            {!isLoading && loadedProgressLabel ? (
-              <span className="rounded-full border border-border bg-muted px-2 py-0.5">
-                {loadedProgressLabel}
-              </span>
-            ) : null}
-            {error && !isOfficialSource ? (
-              <span className="text-destructive">
-                {t(
-                  "mcp.remoteStoreLoadFailed",
-                  "Remote MCP catalog failed to load",
-                )}
-              </span>
-            ) : null}
+            </Button>
+            <button
+              type="button"
+              onClick={onRefresh}
+              disabled={isLoading}
+              className="inline-flex h-9 shrink-0 items-center gap-2 whitespace-nowrap rounded-xl border border-border bg-background/60 px-3 text-xs font-medium text-muted-foreground transition hover:border-primary/40 hover:text-primary disabled:opacity-50"
+            >
+              <RefreshCwIcon
+                className={`h-4 w-4 shrink-0 ${isLoading ? "animate-spin" : ""}`}
+              />
+              {t("common.refresh", "Refresh")}
+            </button>
           </div>
         </div>
-        <div className="flex shrink-0 items-center gap-2">
-          <form
-            onSubmit={submitSearch}
-            className="relative w-96 min-w-[21rem] max-w-[46vw]"
-          >
+        <div className="flex flex-wrap items-center gap-2">
+          {isOfficialSource && (
+            <div
+              role="group"
+              aria-label={t("mcp.source", "Source")}
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-border bg-background/60 p-0.5"
+            >
+              <button
+                type="button"
+                data-testid="mcp-store-trust-all"
+                aria-pressed={trustFilter === "all"}
+                onClick={() => {
+                  setTrustFilter("all");
+                }}
+                className={allTrustButtonClass}
+              >
+                {t("promptStore.filterAllTrust", "All")}
+              </button>
+              <button
+                type="button"
+                data-testid="mcp-store-trust-curated"
+                aria-pressed={trustFilter === "curated"}
+                onClick={() => {
+                  setTrustFilter("curated");
+                }}
+                className={curatedTrustButtonClass}
+              >
+                {t("marketTrust.curated", "Curated")}
+              </button>
+            </div>
+          )}
+          <form onSubmit={submitSearch} className="relative min-w-48 flex-1">
             <SearchIcon className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
             <input
               value={searchDraft}
@@ -548,33 +558,29 @@ export function McpMarketView({
               </button>
             ) : null}
           </form>
-          <Button
-            variant="secondary"
-            size="sm"
-            data-testid="mcp-store-share-trigger"
-            onClick={() => {
-              setIsSharePickerOpen(true);
-            }}
-            className="h-9 rounded-xl font-medium"
-          >
-            <UploadCloudIcon aria-hidden="true" className="h-4 w-4" />
-            <span>
-              {t("communityShare.storeEntry.shareMcp", {
-                defaultValue: "Share my MCP",
-              })}
-            </span>
-          </Button>
-          <button
-            type="button"
-            onClick={onRefresh}
-            disabled={isLoading}
-            className="inline-flex h-9 items-center gap-2 rounded-xl border border-border bg-background/60 px-3 text-xs font-medium text-muted-foreground transition hover:border-primary/40 hover:text-primary disabled:opacity-50"
-          >
-            <RefreshCwIcon
-              className={`h-4 w-4 ${isLoading ? "animate-spin" : ""}`}
-            />
-            {t("common.refresh", "Refresh")}
-          </button>
+          <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+            {isLoading ? (
+              <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                <Loader2Icon className="h-3 w-3 animate-spin" />
+                {t("mcp.loadingRemoteStore", "Loading remote MCP catalog...")}
+              </span>
+            ) : (
+              <span className="whitespace-nowrap">{countTitle}</span>
+            )}
+            {!isLoading && loadedProgressLabel ? (
+              <span className="whitespace-nowrap rounded-full border border-border bg-muted px-2 py-0.5">
+                {loadedProgressLabel}
+              </span>
+            ) : null}
+            {error && !isOfficialSource ? (
+              <span className="text-destructive">
+                {t(
+                  "mcp.remoteStoreLoadFailed",
+                  "Remote MCP catalog failed to load",
+                )}
+              </span>
+            ) : null}
+          </div>
         </div>
       </div>
 
