@@ -19,6 +19,22 @@ async function createRoot(): Promise<string> {
   return root;
 }
 
+function interceptFirstTargetRename(
+  targetPath: string,
+  onTarget: () => Promise<void>,
+): void {
+  const realRename = fs.rename.bind(fs);
+  const expectedPath = path.resolve(targetPath);
+  let intercepted = false;
+  vi.spyOn(fs, "rename").mockImplementation((oldPath, newPath) => {
+    if (!intercepted && path.resolve(String(newPath)) === expectedPath) {
+      intercepted = true;
+      return onTarget();
+    }
+    return realRename(oldPath, newPath);
+  });
+}
+
 afterEach(async () => {
   vi.restoreAllMocks();
   await Promise.all(
@@ -394,7 +410,9 @@ describe("expanded native model configuration adapters", () => {
     );
 
     const beforeFailure = await fs.readFile(configPath, "utf8");
-    vi.spyOn(fs, "rename").mockRejectedValueOnce(new Error("disk full"));
+    interceptFirstTargetRename(configPath, () =>
+      Promise.reject(new Error("disk full")),
+    );
     await expect(
       updateAgentModelConfig(
         { agentId: "hermes", rootPath: root, model: "openrouter/broken" },
@@ -409,7 +427,7 @@ describe("expanded native model configuration adapters", () => {
     const configPath = path.join(root, "config.yaml");
     const original = "model:\n  default: provider/old\n";
     await fs.writeFile(configPath, original);
-    vi.spyOn(fs, "rename").mockResolvedValueOnce(undefined);
+    interceptFirstTargetRename(configPath, () => Promise.resolve(undefined));
 
     await expect(
       updateAgentModelConfig(
@@ -593,7 +611,9 @@ describe("expanded native model configuration adapters", () => {
     );
     const original = await fs.readFile(targetPath, "utf8");
 
-    vi.spyOn(fs, "rename").mockRejectedValueOnce(new Error("disk full"));
+    interceptFirstTargetRename(targetPath, () =>
+      Promise.reject(new Error("disk full")),
+    );
     await expect(
       updateAgentModelConfig(
         { agentId: "copaw", rootPath: root, model: "provider/second" },

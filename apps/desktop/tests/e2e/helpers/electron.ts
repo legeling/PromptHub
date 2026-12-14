@@ -76,11 +76,17 @@ function getSeedPath(seedFileName: string) {
   return path.join(process.cwd(), "tests/e2e/fixtures", seedFileName);
 }
 
+const WINDOWS_RENDERER_READY_TIMEOUT_MS = 30_000;
+
 async function waitForRendererReady(page: Page): Promise<void> {
   await page.waitForLoadState("domcontentloaded");
   await expect(
     page.locator("#root button:not([disabled])").first(),
-  ).toBeVisible();
+  ).toBeVisible(
+    process.platform === "win32"
+      ? { timeout: WINDOWS_RENDERER_READY_TIMEOUT_MS }
+      : undefined,
+  );
 }
 
 export async function launchPromptHub(

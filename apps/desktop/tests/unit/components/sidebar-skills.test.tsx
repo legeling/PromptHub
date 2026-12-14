@@ -54,6 +54,7 @@ vi.mock("../../../src/renderer/components/layout/tree/SortableTree", () => ({
 
 vi.mock("../../../src/renderer/components/ui/Toast", () => ({
   useToast: () => ({ showToast: showToastMock }),
+  useOptionalToast: () => ({ showToast: showToastMock }),
 }));
 
 describe("Sidebar", () => {

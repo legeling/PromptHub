@@ -155,9 +155,9 @@ describe("release workflow secret guards", () => {
       'if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then',
     );
     expect(workflowSource).toContain(
-      'IS_DRAFT=$(gh release view "${GITHUB_REF_NAME}" --json isDraft -q .isDraft)',
+      'EXISTING_IS_DRAFT=$(gh release view "${GITHUB_REF_NAME}" --json isDraft -q .isDraft)',
     );
-    expect(workflowSource).toContain("--draft=${IS_DRAFT}");
+    expect(workflowSource).toContain("--draft=${EXISTING_IS_DRAFT}");
     expect(workflowSource).toContain('gh release upload "${GITHUB_REF_NAME}"');
     expect(workflowSource).toContain("--clobber");
     expect(workflowSource).toContain("--draft=true");

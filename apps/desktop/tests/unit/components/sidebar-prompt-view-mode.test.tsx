@@ -30,6 +30,7 @@ vi.mock("../../../src/renderer/components/folder", () => ({
 }));
 vi.mock("../../../src/renderer/components/ui/Toast", () => ({
   useToast: () => ({ showToast: vi.fn() }),
+  useOptionalToast: () => ({ showToast: vi.fn() }),
 }));
 
 const layouts = [
