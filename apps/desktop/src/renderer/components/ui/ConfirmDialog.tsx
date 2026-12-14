@@ -158,12 +158,12 @@ export function ConfirmDialog({
         aria-labelledby={title ? titleId : undefined}
         aria-label={title ? undefined : confirmLabel}
         aria-describedby={messageId}
-        className={`relative app-wallpaper-panel-strong rounded-xl shadow-2xl border border-border w-full ${dialogSizeClassName} p-6 animate-in fade-in zoom-in-95 duration-base`}
+        className={`relative app-wallpaper-panel-strong rounded-xl shadow-2xl border border-border w-full ${dialogSizeClassName} max-h-[85vh] flex flex-col p-6 animate-in fade-in zoom-in-95 duration-base`}
       >
         {/* Icon */}
         {/* 图标 */}
         {variant === 'destructive' && (
-          <div className="flex justify-center mb-4">
+          <div className="flex justify-center mb-4 shrink-0">
             <div className="w-12 h-12 rounded-full bg-red-100 dark:bg-red-900/30 flex items-center justify-center">
               <AlertTriangleIcon aria-hidden="true" className="w-6 h-6 text-red-600 dark:text-red-400" />
             </div>
@@ -173,18 +173,18 @@ export function ConfirmDialog({
         {/* Title */}
         {/* 标题 */}
         {title && (
-          <h3 id={titleId} className="text-lg font-semibold text-center mb-2">{title}</h3>
+          <h3 id={titleId} className="text-lg font-semibold text-center mb-2 shrink-0">{title}</h3>
         )}
 
         {/* Message */}
         {/* 消息 */}
-        <div id={messageId} className="text-sm text-muted-foreground text-center whitespace-pre-line break-words mb-6">
+        <div id={messageId} className="min-h-0 flex-1 overflow-y-auto text-sm text-muted-foreground text-center whitespace-pre-line break-words mb-6">
           {message}
         </div>
 
         {/* Buttons */}
         {/* 按钮 */}
-        <div className="flex flex-wrap gap-3">
+        <div className="flex flex-wrap gap-3 shrink-0">
           <button
             type="button"
             ref={cancelButtonRef}

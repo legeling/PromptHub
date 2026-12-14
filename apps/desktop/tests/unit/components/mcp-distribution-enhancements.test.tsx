@@ -644,6 +644,99 @@ describe("MCP distribution enhancements (SPRINT-02 Part 2)", () => {
     );
   });
 
+  it("keeps conflict dialog buttons pinned with scrollable message region for 15+ long target paths and uses requested direction on all-failed pause", async () => {
+    const showToast = vi.fn();
+    const manyConflicts = Array.from({ length: 15 }, (_, idx) => ({
+      bindingId: `b-${idx}`,
+      target: "claude" as const,
+      path: `/Users/example/very/long/workspace/path/segment-${idx}/nested/config/mcp_servers.json`,
+      action: "conflict" as const,
+      conflictKind: "external-modified" as const,
+    }));
+    const setServerPaused = vi
+      .fn()
+      .mockResolvedValueOnce({
+        server: { ...sampleServer, paused: false },
+        paused: false,
+        retainedBindingCount: 15,
+        affectedTargets: manyConflicts,
+      })
+      .mockResolvedValueOnce({
+        server: { ...sampleServer, paused: false },
+        paused: false,
+        retainedBindingCount: 1,
+        affectedTargets: [
+          {
+            bindingId: "b-0",
+            target: "claude",
+            path: claudePreset.path,
+            action: "failed",
+            reason: "invalid utf-8",
+          },
+        ],
+      });
+
+    let toggleFn: ((serverId: string, paused: boolean) => Promise<void>) | null =
+      null;
+
+    function ActionHarness() {
+      const actions = useMcpTargetActions({
+        bindings: {
+          mcpStore: { setServerPaused } as never,
+          showToast,
+          t: ((key: string, params?: Record<string, unknown>) => {
+            if (key === "mcp.pause.conflictKeepExternalButton") {
+              return "保留外部配置（跳过冲突目标）";
+            }
+            if (key === "mcp.pause.conflictOverwriteButton") {
+              return "覆盖冲突目标";
+            }
+            return `${key}:${JSON.stringify(params ?? {})}`;
+          }) as never,
+          disabledPlatformIds: [],
+        } as never,
+        openServerDetail: vi.fn(),
+        reportError: vi.fn(),
+        state: {} as never,
+        targets: { visibleTargetPresets: [claudePreset] } as never,
+      });
+      toggleFn = actions.handleTogglePaused;
+      return <ConfirmationHost />;
+    }
+
+    await renderWithI18n(<ActionHarness />, { language: "zh" });
+
+    let pendingToggle: Promise<void> | undefined;
+    await act(async () => {
+      pendingToggle = toggleFn?.("mcp-1", true);
+      await Promise.resolve();
+    });
+
+    const dialog = screen.getByRole("alertdialog");
+    expect(dialog.className).toContain("max-h-[85vh]");
+    expect(dialog.className).toContain("flex-col");
+    const messageId = dialog.getAttribute("aria-describedby")!;
+    const messageEl = document.getElementById(messageId)!;
+    expect(messageEl.className).toContain("overflow-y-auto");
+    expect(messageEl.className).toContain("min-h-0");
+
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole("button", { name: "保留外部配置（跳过冲突目标）" }),
+      );
+      await pendingToggle;
+    });
+
+    // All-failed pause keeps paused=false, toast still uses requested direction (pause)
+    await act(async () => {
+      await toggleFn?.("mcp-1", true);
+    });
+    expect(showToast).toHaveBeenLastCalledWith(
+      expect.stringContaining("mcp.pause.pausedPartialFailureToast"),
+      "warning",
+    );
+  });
+
   it("discards stale address resolve responses when input changes rapidly", async () => {
     vi.useFakeTimers();
     const firstResolve = createDeferred<McpAddressResolveResult>();

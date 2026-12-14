@@ -231,6 +231,12 @@ describe("Distribution IPC channels (MCP & Skill)", () => {
       handlers[IPC_CHANNELS.MCP_SET_PAUSED](null, "srv-1", true, []),
     ).rejects.toThrow();
     await expect(
+      handlers[IPC_CHANNELS.MCP_SET_PAUSED](null, "srv-1", true, new Date()),
+    ).rejects.toThrow();
+    await expect(
+      handlers[IPC_CHANNELS.MCP_SET_PAUSED](null, "srv-1", true, new Map()),
+    ).rejects.toThrow();
+    await expect(
       handlers[IPC_CHANNELS.MCP_SET_PAUSED](null, "srv-1", true, {
         forceBindingIds: "b1",
       }),
@@ -243,6 +249,16 @@ describe("Distribution IPC channels (MCP & Skill)", () => {
     await expect(
       handlers[IPC_CHANNELS.MCP_SET_PAUSED](null, "srv-1", true, {
         forceBindingIds: ["bad\nid"],
+      }),
+    ).rejects.toThrow();
+    await expect(
+      handlers[IPC_CHANNELS.MCP_SET_PAUSED](null, "srv-1", true, {
+        forceBindingIds: ["b1\n"],
+      }),
+    ).rejects.toThrow();
+    await expect(
+      handlers[IPC_CHANNELS.MCP_SET_PAUSED](null, "srv-1", true, {
+        forceBindingIds: ["b1\r\n"],
       }),
     ).rejects.toThrow();
     await expect(

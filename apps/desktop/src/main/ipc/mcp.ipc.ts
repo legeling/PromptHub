@@ -127,6 +127,10 @@ function normalizeMcpSetPausedOptions(
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new Error(`${channel} requires options to be a plain object`);
   }
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) {
+    throw new Error(`${channel} requires options to be a plain object`);
+  }
   const record = value as Record<string, unknown>;
   if (record.forceBindingIds === undefined) {
     return {};
@@ -148,12 +152,13 @@ function normalizeMcpSetPausedOptions(
         `${channel} options.forceBindingIds must contain only strings`,
       );
     }
+    if (/[\0\r\n]/.test(item)) {
+      throw new Error(
+        `${channel} options.forceBindingIds contains an invalid binding id`,
+      );
+    }
     const trimmed = item.trim();
-    if (
-      trimmed.length === 0 ||
-      trimmed.length > MAX_PAUSE_BINDING_ID_LENGTH ||
-      /[\0\r\n]/.test(trimmed)
-    ) {
+    if (trimmed.length === 0 || trimmed.length > MAX_PAUSE_BINDING_ID_LENGTH) {
       throw new Error(
         `${channel} options.forceBindingIds contains an invalid binding id`,
       );

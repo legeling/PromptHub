@@ -25,7 +25,7 @@ import {
 import { redactMcpServerConfig } from "@prompthub/shared/utils/mcp-config";
 import { mcpRecords, type McpStorageOptions } from "./mcp-storage";
 import {
-  listTargetMcpServerNames,
+  hasTargetMcpServerKey,
   removeTargetMcpServers,
 } from "./mcp-target-format";
 import {
@@ -75,6 +75,17 @@ const RESUME_CONFLICT_REASON_EXTERNAL_ENTRY =
   "目标配置已存在内容不一致的同名 MCP 条目，已跳过恢复覆盖以保护外部配置";
 const REDACTED_SECRET_PLACEHOLDER = "[REDACTED]";
 
+export type DiskMcpEntryInspection =
+  | { state: "absent" }
+  | { state: "comparable"; digest: string }
+  | { state: "non-comparable" };
+
+export type InspectDiskMcpEntry = (
+  filePath: string,
+  target: McpTargetKind,
+  serverName: string,
+) => DiskMcpEntryInspection;
+
 export type ReadDiskMcpEntryDigest = (
   filePath: string,
   target: McpTargetKind,
@@ -84,7 +95,9 @@ export type ReadDiskMcpEntryDigest = (
 export interface WithdrawPausedTargetConflictOptions {
   /** 延迟获取预期条目基线摘要（仅在目标存在且未强制时调用） */
   getExpectedDigest?: () => string | undefined;
-  /** 统一读取磁盘目标条目当前摘要 */
+  /** 统一三态检测磁盘目标条目（缺失 / 可比较 / 同名不可比较） */
+  inspectDiskEntry?: InspectDiskMcpEntry;
+  /** 兼容旧版回调：统一读取磁盘目标条目当前摘要 */
   readDiskEntryDigest?: ReadDiskMcpEntryDigest;
   /** 是否经用户明确确认强制撤回 */
   force?: boolean;
@@ -97,10 +110,16 @@ export interface ReconcilePausedServerTargetsOptions {
   forceBindingIds?: readonly string[];
   /** 切换前服务是否处于暂停态（用于区分 external-added 与 external-modified） */
   wasPaused?: boolean;
-  /** 统一读取磁盘目标条目当前摘要 */
+  /** 统一三态检测磁盘目标条目（缺失 / 可比较 / 同名不可比较） */
+  inspectDiskEntry?: InspectDiskMcpEntry;
+  /** 兼容旧版回调：统一读取磁盘目标条目当前摘要 */
   readDiskEntryDigest?: ReadDiskMcpEntryDigest;
   /** 计算当前 PromptHub 服务投影到目标平台后的预期条目摘要 */
   computeExpectedEntryDigest?: (target: McpTargetKind) => string;
+  /** 判断目标是否仍有待合回的加密暂停扩展字段 */
+  hasPendingPausedExtras?: (binding: McpTargetBinding) => boolean;
+  /** 恢复时磁盘已与预期一致且无待合回扩展字段，仅刷新绑定摘要不改写原文件 */
+  onConvergeDigestOnly?: (binding: McpTargetBinding) => void;
   /** 可选延迟获取完整服务配置，用于异常文案二次凭据脱敏 */
   getSecretSource?: () => McpServerConfig | null;
 }
@@ -111,19 +130,44 @@ export interface ExecuteSetServerPausedParams {
   paused: boolean;
   updatedAt: number;
   options?: McpSetPausedOptions;
-  readDiskEntryDigest: ReadDiskMcpEntryDigest;
+  inspectDiskEntry: InspectDiskMcpEntry;
   buildExpectedEntryDigest: (
     target: McpTargetKind,
     hydratedServer: McpServerConfig,
   ) => string;
   hydrateServer: (server: McpServerConfig) => McpServerConfig;
   applyTarget: (target: McpApplyTarget) => void;
+  hasPendingPausedExtras: (binding: McpTargetBinding) => boolean;
+  convergeBindingDigest: (
+    binding: McpTargetBinding,
+    hydratedServer: McpServerConfig,
+    updatedAt: number,
+  ) => void;
   setPausedFlag: (serverId: string, paused: boolean, updatedAt: number) => void;
   getLatestServer: (serverId: string) => McpServerConfig | null;
   onPersistPausedExtraFields?: (
     binding: McpTargetBinding,
     extraFields: Record<string, unknown> | null,
   ) => void;
+}
+
+function resolveDiskEntryInspection(
+  filePath: string,
+  target: McpTargetKind,
+  serverName: string,
+  inspectDiskEntry?: InspectDiskMcpEntry,
+  readDiskEntryDigest?: ReadDiskMcpEntryDigest,
+): DiskMcpEntryInspection | null {
+  if (inspectDiskEntry !== undefined) {
+    return inspectDiskEntry(filePath, target, serverName);
+  }
+  if (readDiskEntryDigest !== undefined) {
+    const digest = readDiskEntryDigest(filePath, target, serverName);
+    return digest === undefined
+      ? { state: "absent" }
+      : { state: "comparable", digest };
+  }
+  return null;
 }
 
 function collectSecretValuesForRedaction(
@@ -233,17 +277,22 @@ export function withdrawPausedServerFromTarget(
       }
       if (
         conflictOptions?.force !== true &&
-        conflictOptions?.readDiskEntryDigest !== undefined &&
         conflictOptions?.getExpectedDigest !== undefined
       ) {
-        const expectedDigest = conflictOptions.getExpectedDigest();
-        if (expectedDigest !== undefined) {
-          const diskDigest = conflictOptions.readDiskEntryDigest(
-            binding.path,
-            binding.target,
-            serverName,
-          );
-          if (diskDigest !== undefined && diskDigest !== expectedDigest) {
+        const inspection = resolveDiskEntryInspection(
+          binding.path,
+          binding.target,
+          serverName,
+          conflictOptions.inspectDiskEntry,
+          conflictOptions.readDiskEntryDigest,
+        );
+        if (inspection !== null && inspection.state !== "absent") {
+          const expectedDigest = conflictOptions.getExpectedDigest();
+          if (
+            inspection.state === "non-comparable" ||
+            (expectedDigest !== undefined &&
+              inspection.digest !== expectedDigest)
+          ) {
             return {
               bindingId: binding.id,
               target: binding.target,
@@ -277,12 +326,7 @@ export function withdrawPausedServerFromTarget(
     }
 
     const existingContent = readMcpTargetFileStrictUtf8(binding.path);
-    const existingNames = listTargetMcpServerNames(
-      binding.target,
-      existingContent,
-    );
-
-    if (!existingNames.includes(serverName)) {
+    if (!hasTargetMcpServerKey(binding.target, existingContent, serverName)) {
       return {
         bindingId: binding.id,
         target: binding.target,
@@ -294,17 +338,22 @@ export function withdrawPausedServerFromTarget(
 
     if (
       conflictOptions?.force !== true &&
-      conflictOptions?.readDiskEntryDigest !== undefined &&
       conflictOptions?.getExpectedDigest !== undefined
     ) {
-      const expectedDigest = conflictOptions.getExpectedDigest();
-      if (expectedDigest !== undefined) {
-        const diskDigest = conflictOptions.readDiskEntryDigest(
-          binding.path,
-          binding.target,
-          serverName,
-        );
-        if (diskDigest !== undefined && diskDigest !== expectedDigest) {
+      const inspection = resolveDiskEntryInspection(
+        binding.path,
+        binding.target,
+        serverName,
+        conflictOptions.inspectDiskEntry,
+        conflictOptions.readDiskEntryDigest,
+      );
+      if (inspection !== null && inspection.state !== "absent") {
+        const expectedDigest = conflictOptions.getExpectedDigest();
+        if (
+          inspection.state === "non-comparable" ||
+          (expectedDigest !== undefined &&
+            inspection.digest !== expectedDigest)
+        ) {
           return {
             bindingId: binding.id,
             target: binding.target,
@@ -372,11 +421,7 @@ export function withdrawPausedServerFromTarget(
         if (written !== nextContent) {
           throw new Error("撤回写入字节校验不一致");
         }
-        const remainingNames = listTargetMcpServerNames(
-          binding.target,
-          written,
-        );
-        if (remainingNames.includes(serverName)) {
+        if (hasTargetMcpServerKey(binding.target, written, serverName)) {
           throw new Error(`撤回校验失败，目标配置仍残留 ${serverName}`);
         }
       },
@@ -462,6 +507,7 @@ export function reconcilePausedServerTargets(
           persistExtrasCallback,
           {
             force: isForced,
+            inspectDiskEntry: reconcileOptions?.inspectDiskEntry,
             readDiskEntryDigest: reconcileOptions?.readDiskEntryDigest,
             getExpectedDigest: () =>
               baselineDigest ??
@@ -497,29 +543,55 @@ export function reconcilePausedServerTargets(
       if (
         !isForced &&
         fs.existsSync(binding.path) &&
-        reconcileOptions?.readDiskEntryDigest !== undefined &&
         reconcileOptions?.computeExpectedEntryDigest !== undefined
       ) {
-        const diskDigest = reconcileOptions.readDiskEntryDigest(
+        const inspection = resolveDiskEntryInspection(
           binding.path,
           binding.target,
           server.name,
+          reconcileOptions.inspectDiskEntry,
+          reconcileOptions.readDiskEntryDigest,
         );
-        if (diskDigest !== undefined) {
-          const expectedDigest = reconcileOptions.computeExpectedEntryDigest(
-            binding.target,
-          );
-          if (diskDigest !== expectedDigest) {
+        if (inspection !== null && inspection.state !== "absent") {
+          const conflictKind =
+            reconcileOptions.wasPaused === false
+              ? "external-modified"
+              : "external-added";
+          if (inspection.state === "non-comparable") {
             affectedTargets.push({
               bindingId: binding.id,
               target: binding.target,
               path: binding.path,
               action: "conflict",
-              conflictKind:
-                reconcileOptions.wasPaused === false
-                  ? "external-modified"
-                  : "external-added",
+              conflictKind,
               reason: RESUME_CONFLICT_REASON_EXTERNAL_ENTRY,
+            });
+            continue;
+          }
+          const expectedDigest = reconcileOptions.computeExpectedEntryDigest(
+            binding.target,
+          );
+          if (inspection.digest !== expectedDigest) {
+            affectedTargets.push({
+              bindingId: binding.id,
+              target: binding.target,
+              path: binding.path,
+              action: "conflict",
+              conflictKind,
+              reason: RESUME_CONFLICT_REASON_EXTERNAL_ENTRY,
+            });
+            continue;
+          }
+          if (
+            reconcileOptions.onConvergeDigestOnly !== undefined &&
+            reconcileOptions.hasPendingPausedExtras?.(binding) !== true
+          ) {
+            reconcileOptions.onConvergeDigestOnly(binding);
+            affectedTargets.push({
+              bindingId: binding.id,
+              target: binding.target,
+              path: binding.path,
+              action: "restored",
             });
             continue;
           }
@@ -573,10 +645,12 @@ export function executeSetServerPaused(
     paused,
     updatedAt,
     options,
-    readDiskEntryDigest,
+    inspectDiskEntry,
     buildExpectedEntryDigest,
     hydrateServer,
     applyTarget,
+    hasPendingPausedExtras,
+    convergeBindingDigest,
     setPausedFlag,
     getLatestServer,
     onPersistPausedExtraFields,
@@ -607,9 +681,17 @@ export function executeSetServerPaused(
     {
       forceBindingIds: options?.forceBindingIds,
       wasPaused: previousPaused,
-      readDiskEntryDigest,
+      inspectDiskEntry,
       computeExpectedEntryDigest: (target) =>
         buildExpectedEntryDigest(target, getHydratedServer()),
+      hasPendingPausedExtras,
+      onConvergeDigestOnly: (binding) => {
+        if (persistedPaused !== false) {
+          setPausedFlag(current.id, false, updatedAt);
+          persistedPaused = false;
+        }
+        convergeBindingDigest(binding, getHydratedServer(), updatedAt);
+      },
       getSecretSource,
     },
   );
@@ -617,13 +699,21 @@ export function executeSetServerPaused(
   const conflictCount = affectedTargets.filter(
     (item) => item.action === "conflict",
   ).length;
+  const failedCount = affectedTargets.filter(
+    (item) => item.action === "failed",
+  ).length;
   const changedCount = affectedTargets.filter(
     (item) => item.action === "withdrawn" || item.action === "restored",
   ).length;
   const finalPaused =
-    conflictCount > 0 && changedCount === 0 ? previousPaused : paused;
+    (conflictCount > 0 || failedCount > 0) && changedCount === 0
+      ? previousPaused
+      : paused;
 
-  if (finalPaused !== persistedPaused || conflictCount === 0) {
+  if (
+    finalPaused !== persistedPaused ||
+    (conflictCount === 0 && failedCount === 0)
+  ) {
     setPausedFlag(current.id, finalPaused, updatedAt);
   }
 
@@ -674,6 +764,29 @@ export function persistEncryptedPausedTargetExtras(
     !records.hasSecretsForKey(state.keyId),
   );
   records.upsertSecret(encrypted);
+}
+
+/**
+ * 判断指定目标绑定与服务在本地加密凭据库中是否仍有待合回的暂停扩展字段记录（不触发主密钥解密）。
+ *
+ * @param {McpStorageOptions} options MCP 存储上下文
+ * @param {McpTargetKind} target 目标平台类型
+ * @param {string} bindingId 目标绑定 ID
+ * @param {string} serverId MCP 服务 ID
+ * @returns {boolean} 是否存在待合回的加密扩展字段记录
+ * @throws {Error} 当数据库未初始化时抛出异常
+ */
+export function hasPendingEncryptedPausedTargetExtras(
+  options: McpStorageOptions,
+  target: McpTargetKind,
+  bindingId: string,
+  serverId: string,
+): boolean {
+  if (!supportsEncryptedPausedTargetExtras(target)) {
+    return false;
+  }
+  const ref = buildPausedTargetExtrasSecretRef(bindingId, serverId);
+  return mcpRecords(options).secret(ref) !== null;
 }
 
 /**

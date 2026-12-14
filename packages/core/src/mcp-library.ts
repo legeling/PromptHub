@@ -60,6 +60,7 @@ import {
   assertValidTomlMcpConfig,
   buildTargetMcpPreview,
   getTargetMcpEntryObject,
+  hasTargetMcpServerKey,
   isTomlMcpTarget,
   listTargetMcpServerNames,
   mergeTargetMcpContent,
@@ -114,8 +115,10 @@ import {
 } from "./mcp-handshake";
 import {
   consumeEncryptedPausedTargetExtras,
+  type DiskMcpEntryInspection,
   executeInstallResolvedMcp,
   executeSetServerPaused,
+  hasPendingEncryptedPausedTargetExtras,
   loadEncryptedPausedTargetExtras,
   persistEncryptedPausedTargetExtras,
 } from "./mcp-pause";
@@ -343,44 +346,32 @@ function buildEntryDigest(
   );
 }
 
-function readTargetEntryDigest(
-  filePath: string,
-  target: McpTargetKind,
-  serverName: string,
-): string | undefined {
-  const entry = readTargetEntryObject(filePath, target, serverName);
-  return entry
-    ? computeMcpTargetEntryDigest(target, entry, nowMs(), serverName).digest
-    : undefined;
+function inspectTargetEntryDigest(filePath: string, target: McpTargetKind, serverName: string): DiskMcpEntryInspection {
+  if (isPiDesktopMcpTarget(target)) {
+    const entry = readPiDesktopMcpEntryObjectFromDir(filePath, serverName);
+    return entry ? { state: "comparable", digest: computeMcpTargetEntryDigest(target, entry, nowMs(), serverName).digest } : { state: "absent" };
+  }
+  const content = readTargetConfigStrictUtf8(filePath);
+  const entry = readTargetEntryObjectFromContent(content, target, serverName);
+  if (entry) return { state: "comparable", digest: computeMcpTargetEntryDigest(target, entry, nowMs(), serverName).digest };
+  return hasTargetMcpServerKey(target, content, serverName) ? { state: "non-comparable" } : { state: "absent" };
 }
 
-function readTargetEntryObject(
-  filePath: string,
-  target: McpTargetKind,
-  serverName: string,
-): Record<string, unknown> | null {
-  if (isPiDesktopMcpTarget(target)) return readPiDesktopMcpEntryObjectFromDir(filePath, serverName);
-  const content = readTargetConfigStrictUtf8(filePath);
+function readTargetEntryDigest(filePath: string, target: McpTargetKind, serverName: string): string | undefined {
+  const inspected = inspectTargetEntryDigest(filePath, target, serverName);
+  return inspected.state === "comparable" ? inspected.digest : undefined;
+}
+
+function readTargetEntryObjectFromContent(content: string, target: McpTargetKind, serverName: string): Record<string, unknown> | null {
   const yamlEntry = readYamlTargetMcpEntryObject(target, content, serverName);
-  if (yamlEntry !== undefined) {
-    return yamlEntry;
-  }
+  if (yamlEntry !== undefined) return yamlEntry;
   if (isTomlMcpTarget(target)) {
     assertValidTomlMcpConfig(content);
     return readCodexTomlEntryObject(content, serverName);
   }
-  const raw = assertValidMcpJsonTargetConfig(
-    parseMcpJsonConfigContent(content),
-    target,
-  );
-  const targetEntries = getMcpJsonServerEntries(raw, target);
-  if (!targetEntries) {
-    return null;
-  }
-  const entry = targetEntries[serverName];
-  return entry && typeof entry === "object" && !Array.isArray(entry)
-    ? (entry as Record<string, unknown>)
-    : null;
+  const targetEntries = getMcpJsonServerEntries(assertValidMcpJsonTargetConfig(parseMcpJsonConfigContent(content), target), target);
+  const entry = targetEntries?.[serverName];
+  return entry && typeof entry === "object" && !Array.isArray(entry) ? (entry as Record<string, unknown>) : null;
 }
 
 function readCodexTomlEntryObject(
@@ -1476,17 +1467,21 @@ export class CoreMcpLibraryService {
       paused,
       updatedAt,
       options,
-      readDiskEntryDigest: readTargetEntryDigest,
+      inspectDiskEntry: inspectTargetEntryDigest,
       buildExpectedEntryDigest: (t, s) => buildEntryDigest(t, s).digest,
       hydrateServer: (s) => this.hydrateSelected(s),
       applyTarget: (t) => { this.apply(t); },
-      setPausedFlag: (id, flag, ts) => {
-        mcpRecords(this.canonicalOptions).setServerPausedFlag(id, flag, ts);
+      hasPendingPausedExtras: (b) => hasPendingEncryptedPausedTargetExtras(this.canonicalOptions, b.target, b.id, current.id),
+      convergeBindingDigest: (b, s, ts) => {
+        const latest = this.readForTransport();
+        const currentBinding = latest.bindings.find((item) => item.id === b.id) ?? b;
+        const applied = { [current.id]: buildEntryDigest(b.target, s, ts) };
+        const updatedPrimary = { ...currentBinding, entryDigests: { ...(currentBinding.entryDigests ?? {}), ...applied }, updatedAt: ts };
+        this.write({ ...latest, bindings: [updatedPrimary, ...syncSiblingBindingEntryDigests(latest.bindings, b.id, b.path, applied, ts)] });
       },
+      setPausedFlag: (id, flag, ts) => { mcpRecords(this.canonicalOptions).setServerPausedFlag(id, flag, ts); },
       getLatestServer: (id) => this.getServer(id),
-      onPersistPausedExtraFields: (b, extras) => {
-        persistEncryptedPausedTargetExtras(this.canonicalOptions, b.id, current.id, extras);
-      },
+      onPersistPausedExtraFields: (b, extras) => { persistEncryptedPausedTargetExtras(this.canonicalOptions, b.id, current.id, extras); },
     });
   }
 }

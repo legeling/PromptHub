@@ -3,6 +3,7 @@ import type { McpServerConfig, McpTargetKind } from "@prompthub/shared/types/mcp
 import {
   assertValidMcpJsonTargetConfig,
   buildMcpConfigPreview,
+  getMcpJsonServerEntries,
   getMcpTargetEntryObject,
   listMcpServerNamesInJson,
   listMcpServerNamesInToml,
@@ -91,6 +92,7 @@ import {
 } from "./mcp-dsh-yaml";
 import {
   buildGooseMcpPreview,
+  hasGooseMcpServerKey,
   isGooseMcpTarget,
   listMcpServerNamesInGooseYaml,
   mergeGooseMcpYaml,
@@ -207,6 +209,70 @@ export function assertValidTomlMcpConfig(existingContent: string): void {
  * @returns 服务名列表
  * @throws {Error} 当目标文件格式损坏时抛出异常
  */
+/**
+ * 判断目标配置文本中是否存在指定服务名的原始键（包含值为数组、字符串、布尔、null 等非对象条目），
+ * 用于暂停/恢复防冲突保护区分「键缺失」与「同名键存在但不可比较」。
+ *
+ * @param target - MCP 分发目标类型
+ * @param content - 目标配置文件文本
+ * @param serverName - 服务名
+ * @returns 是否存在同名键
+ * @throws {McpConfigError} 当目标文件语法或根容器结构非法时抛出异常
+ */
+export function hasTargetMcpServerKey(
+  target: McpTargetKind,
+  content: string,
+  serverName: string,
+): boolean {
+  if (isDshMcpTarget(target)) {
+    return listMcpServerNamesInDshYaml(content).includes(serverName);
+  }
+  if (isHermesMcpTarget(target)) {
+    return listMcpServerNamesInHermesYaml(content).includes(serverName);
+  }
+  if (isGooseMcpTarget(target)) {
+    return hasGooseMcpServerKey(content, serverName);
+  }
+  if (isTomlMcpTarget(target)) {
+    assertValidTomlMcpConfig(content);
+    const { body } = splitLeadingUtf8Bom(content);
+    if (body.trim().length === 0) {
+      return false;
+    }
+    const parsed = parseToml(body) as Record<string, unknown>;
+    const servers = parsed.mcp_servers;
+    return (
+      Boolean(servers) &&
+      typeof servers === "object" &&
+      !Array.isArray(servers) &&
+      Object.prototype.hasOwnProperty.call(servers, serverName)
+    );
+  }
+  const { body } = splitLeadingUtf8Bom(content);
+  if (body.trim().length === 0) {
+    return false;
+  }
+  const parsed = parseMcpJsonConfigContent(body);
+  if (isCrushMcpTarget(target)) {
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return false;
+    }
+    const servers = (parsed as Record<string, unknown>).mcp;
+    return (
+      Boolean(servers) &&
+      typeof servers === "object" &&
+      !Array.isArray(servers) &&
+      Object.prototype.hasOwnProperty.call(servers, serverName)
+    );
+  }
+  const root = assertValidMcpJsonTargetConfig(parsed, target);
+  const entries = getMcpJsonServerEntries(root, target);
+  return (
+    entries !== undefined &&
+    Object.prototype.hasOwnProperty.call(entries, serverName)
+  );
+}
+
 export function listTargetMcpServerNames(
   target: McpTargetKind,
   existingContent: string,

@@ -555,11 +555,283 @@ describe("MCP pause/resume external conflict protection", () => {
 
       const paused = service.setServerPaused(server.id, true);
       expect(paused.affectedTargets[0]?.action).toBe("failed");
+      expect(paused.paused).toBe(false);
+      expect(service.getServer(server.id)?.paused !== true).toBe(true);
       expect(fs.readFileSync(outsidePath, "utf8")).toBe(outsideOriginal);
+
+      // Pause cleanly first via non-symlink target, then replace with dangling symlink to verify resume all-failed keeps paused=true
+      fs.rmSync(targetPath);
+      const pausedClean = service.setServerPaused(server.id, true);
+      expect(pausedClean.paused).toBe(true);
+      fs.symlinkSync(path.join(tempDir, "does-not-exist.json"), targetPath);
 
       const resumed = service.setServerPaused(server.id, false);
       expect(resumed.affectedTargets[0]?.action).toBe("failed");
-      expect(fs.readFileSync(outsidePath, "utf8")).toBe(outsideOriginal);
+      expect(resumed.paused).toBe(true);
+      expect(service.getServer(server.id)?.paused).toBe(true);
     },
   );
+
+  it("protects non-object same-name values (array/boolean/string/null) on both pause and resume across JSON/JSONC/YAML/TOML", () => {
+    const { tempDir, service } = setupService();
+    const server = service.createServer({
+      name: "alpha",
+      transport: "stdio",
+      command: "npx",
+      args: ["-y", "@acme/alpha"],
+      enabled: true,
+    });
+
+    const targets: Array<{
+      target: "claude" | "vscode" | "cursor" | "zed" | "minimax-code" | "crush" | "droid" | "goose" | "codex";
+      filePath: string;
+      mutatedContent: string;
+    }> = [
+      {
+        target: "claude",
+        filePath: path.join(tempDir, "claude.json"),
+        mutatedContent: '{"mcpServers":{"alpha":["custom-array"]}}\n',
+      },
+      {
+        target: "vscode",
+        filePath: path.join(tempDir, "vscode.json"),
+        mutatedContent: '{"servers":{"alpha":false}}\n',
+      },
+      {
+        target: "cursor",
+        filePath: path.join(tempDir, "cursor.json"),
+        mutatedContent: '{"mcpServers":{"alpha":"external-string"}}\n',
+      },
+      {
+        target: "zed",
+        filePath: path.join(tempDir, "zed.json"),
+        mutatedContent: '{"context_servers":{"alpha":null}}\n',
+      },
+      {
+        target: "minimax-code",
+        filePath: path.join(tempDir, "minimax.json"),
+        mutatedContent: '{"mcpServers":{"alpha":["minimax-arr"]}}\n',
+      },
+      {
+        target: "crush",
+        filePath: path.join(tempDir, "crush.json"),
+        mutatedContent: '{"mcp":{"alpha":["crush-arr"]}}\n',
+      },
+      {
+        target: "droid",
+        filePath: path.join(tempDir, "droid.json"),
+        mutatedContent: '{"mcpServers":{"alpha":123}}\n',
+      },
+      {
+        target: "goose",
+        filePath: path.join(tempDir, "goose.yaml"),
+        mutatedContent: "extensions:\n  alpha:\n    - external-item\n",
+      },
+      {
+        target: "codex",
+        filePath: path.join(tempDir, "codex.toml"),
+        mutatedContent: '[mcp_servers]\nalpha = ["external-toml"]\n',
+      },
+    ];
+
+    for (const item of targets) {
+      service.apply({
+        target: item.target,
+        scope: "global",
+        path: item.filePath,
+        serverIds: [server.id],
+      });
+      fs.writeFileSync(item.filePath, item.mutatedContent, "utf8");
+    }
+
+    // Pause without force: EVERY target returns conflict, ZERO bytes modified, server stays active
+    const pauseBlocked = service.setServerPaused(server.id, true);
+    expect(pauseBlocked.paused).toBe(false);
+    expect(service.getServer(server.id)?.paused !== true).toBe(true);
+    for (const item of targets) {
+      expect(
+        pauseBlocked.affectedTargets.find((t) => t.target === item.target),
+      ).toMatchObject({
+        action: "conflict",
+        conflictKind: "external-modified",
+      });
+      expect(fs.readFileSync(item.filePath, "utf8")).toBe(item.mutatedContent);
+    }
+
+    // Pause WITH forceBindingIds withdraws all JSON/JSONC targets; Goose/Codex refuse deleting non-MCP/non-table shapes safely
+    const jsonTargets = targets.filter(
+      (item) => item.target !== "goose" && item.target !== "codex",
+    );
+    const jsonBindingIds = service
+      .readForTransport()
+      .bindings.filter((b) =>
+        jsonTargets.some((item) => item.target === b.target),
+      )
+      .map((b) => b.id);
+    const pauseForced = service.setServerPaused(server.id, true, {
+      forceBindingIds: jsonBindingIds,
+    });
+    expect(pauseForced.paused).toBe(true);
+    for (const item of jsonTargets) {
+      expect(
+        pauseForced.affectedTargets.find((t) => t.target === item.target)
+          ?.action,
+      ).toBe("withdrawn");
+    }
+
+    // Put non-object values back while paused -> resume without force protects EVERY target (all 9) byte-for-byte
+    for (const item of targets) {
+      fs.writeFileSync(item.filePath, item.mutatedContent, "utf8");
+    }
+    const resumeBlocked = service.setServerPaused(server.id, false);
+    expect(resumeBlocked.paused).toBe(true);
+    expect(service.getServer(server.id)?.paused).toBe(true);
+    for (const item of targets) {
+      expect(
+        resumeBlocked.affectedTargets.find((t) => t.target === item.target),
+      ).toMatchObject({
+        action: "conflict",
+        conflictKind: "external-added",
+      });
+      expect(fs.readFileSync(item.filePath, "utf8")).toBe(item.mutatedContent);
+    }
+
+    // Resume WITH forceBindingIds overwrites general JSON/JSONC targets (claude/vscode/cursor/zed) and converges them to synced;
+    // strict schema targets (e.g. minimax-code) may intentionally fail closed on invalid non-object shapes without corrupting disk
+    const generalJsonTargets = targets.filter((item) =>
+      ["claude", "vscode", "cursor", "zed"].includes(item.target),
+    );
+    const generalJsonBindingIds = service
+      .readForTransport()
+      .bindings.filter((b) =>
+        generalJsonTargets.some((item) => item.target === b.target),
+      )
+      .map((b) => b.id);
+    const resumeForced = service.setServerPaused(server.id, false, {
+      forceBindingIds: generalJsonBindingIds,
+    });
+    expect(resumeForced.paused).toBe(false);
+    for (const item of generalJsonTargets) {
+      expect(
+        resumeForced.affectedTargets.find((t) => t.target === item.target),
+      ).toMatchObject({
+        target: item.target,
+        action: "restored",
+      });
+    }
+    const syncedTargets = service
+      .checkServerTargetSync(server.id)
+      .filter((check) =>
+        generalJsonTargets.some((item) => item.target === check.target),
+      );
+    expect(syncedTargets.every((check) => check.status === "synced")).toBe(
+      true,
+    );
+  });
+
+  it("preserves UTF-8 BOM and JSONC comments byte-for-byte when resuming matching entries on VS Code, Cursor, and Claude", () => {
+    const { tempDir, service } = setupService();
+    const server = service.createServer({
+      name: "alpha",
+      transport: "stdio",
+      command: "npx",
+      args: ["-y", "@acme/alpha"],
+      enabled: true,
+    });
+
+    const vscodePath = path.join(tempDir, "vscode-mcp.json");
+    const cursorPath = path.join(tempDir, "cursor-mcp.json");
+    const claudePath = path.join(tempDir, "claude-mcp.json");
+
+    for (const [target, filePath] of [
+      ["vscode", vscodePath],
+      ["cursor", cursorPath],
+      ["claude", claudePath],
+    ] as const) {
+      service.apply({
+        target,
+        scope: "global",
+        path: filePath,
+        serverIds: [server.id],
+      });
+    }
+
+    const appliedVscodeBody = fs.readFileSync(vscodePath, "utf8");
+    const appliedCursorBody = fs.readFileSync(cursorPath, "utf8");
+    const appliedClaudeBody = fs.readFileSync(claudePath, "utf8");
+
+    const paused = service.setServerPaused(server.id, true);
+    expect(paused.affectedTargets.every((t) => t.action === "withdrawn")).toBe(
+      true,
+    );
+
+    const vscodeJsonc = `\uFEFF${appliedVscodeBody.replace(
+      "{",
+      "{\n  // keep-vscode-comment",
+    )}`;
+    const cursorJsonc = `\uFEFF${appliedCursorBody.replace(
+      "{",
+      "{\n  // keep-cursor-comment",
+    )}`;
+    const claudeJsonc = `\uFEFF${appliedClaudeBody.replace(
+      "{",
+      "{\n  /* keep-claude-comment */",
+    )}`;
+
+    fs.writeFileSync(vscodePath, vscodeJsonc, "utf8");
+    fs.writeFileSync(cursorPath, cursorJsonc, "utf8");
+    fs.writeFileSync(claudePath, claudeJsonc, "utf8");
+
+    const resumed = service.setServerPaused(server.id, false);
+    expect(resumed.paused).toBe(false);
+    expect(resumed.affectedTargets.every((t) => t.action === "restored")).toBe(
+      true,
+    );
+    expect(fs.readFileSync(vscodePath, "utf8")).toBe(vscodeJsonc);
+    expect(fs.readFileSync(cursorPath, "utf8")).toBe(cursorJsonc);
+    expect(fs.readFileSync(claudePath, "utf8")).toBe(claudeJsonc);
+    expect(
+      service
+        .checkServerTargetSync(server.id)
+        .every((check) => check.status === "synced"),
+    ).toBe(true);
+  });
+
+  it("keeps server.paused unchanged when all targets fail with invalid UTF-8 on pause or resume", () => {
+    const { tempDir, service } = setupService();
+    const server = service.createServer({
+      name: "utf8-guard",
+      transport: "stdio",
+      command: "npx",
+      args: ["-y", "@acme/utf8-guard"],
+      enabled: true,
+    });
+    const targetPath = path.join(tempDir, "claude.json");
+    service.apply({
+      target: "claude",
+      scope: "global",
+      path: targetPath,
+      serverIds: [server.id],
+    });
+
+    const invalidBytes = Buffer.from([0x7b, 0xff, 0xfe, 0x7d]);
+    fs.writeFileSync(targetPath, invalidBytes);
+
+    const failedPause = service.setServerPaused(server.id, true);
+    expect(failedPause.affectedTargets[0]?.action).toBe("failed");
+    expect(failedPause.paused).toBe(false);
+    expect(service.getServer(server.id)?.paused !== true).toBe(true);
+    expect(fs.readFileSync(targetPath).equals(invalidBytes)).toBe(true);
+
+    // Pause cleanly first, then corrupt file with invalid UTF-8 and attempt resume
+    fs.rmSync(targetPath);
+    expect(service.setServerPaused(server.id, true).paused).toBe(true);
+    fs.writeFileSync(targetPath, invalidBytes);
+
+    const failedResume = service.setServerPaused(server.id, false);
+    expect(failedResume.affectedTargets[0]?.action).toBe("failed");
+    expect(failedResume.paused).toBe(true);
+    expect(service.getServer(server.id)?.paused).toBe(true);
+    expect(fs.readFileSync(targetPath).equals(invalidBytes)).toBe(true);
+  });
 });

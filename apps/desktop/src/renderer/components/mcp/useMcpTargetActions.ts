@@ -457,7 +457,7 @@ function showPauseOutcomeToast(
   }
 
   if (failedCount > 0) {
-    if (result.paused) {
+    if (requestedPaused) {
       options.bindings.showToast(
         options.bindings.t("mcp.pause.pausedPartialFailureToast", {
           succeeded: succeededCount,

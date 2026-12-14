@@ -245,6 +245,18 @@ export function toGooseMcpEntryObject(
  * @returns MCP 服务名数组
  * @throws {McpConfigError} 当 YAML 语法损坏、根节点非法或 `extensions` 非映射时抛出异常
  */
+export function hasGooseMcpServerKey(
+  content: string,
+  serverName: string,
+): boolean {
+  const doc = parseGooseDocument(content);
+  const extensionsNode = getValidatedGooseExtensionsMap(doc);
+  if (!extensionsNode) {
+    return false;
+  }
+  return extensionsNode.has(serverName);
+}
+
 export function listMcpServerNamesInGooseYaml(content: string): string[] {
   const doc = parseGooseDocument(content);
   const extensionsNode = getValidatedGooseExtensionsMap(doc);
