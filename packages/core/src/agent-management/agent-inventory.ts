@@ -317,6 +317,7 @@ export async function buildCliManagedAgentInventory(
         : settings.builtinAgentOverrides[platform.id];
       const root = await resolveAgentPlatformRoot(platform, override, options);
       const targetPlatform = options.platform ?? process.platform;
+      const targetPathApi = getTargetPlatformPathApi(targetPlatform);
       const environment = options.environment ?? process.env;
       const homeDir = resolveInventoryHomeDir(environment, targetPlatform);
       const rootConfigured = isPlatformRootConfigured(platform, root, {
@@ -342,6 +343,7 @@ export async function buildCliManagedAgentInventory(
             homeDir,
             environment,
             rootConfigured,
+            targetPlatform,
           );
         } else if (
           (platform.id === "trae" || platform.id === "trae-cn") &&
@@ -382,7 +384,7 @@ export async function buildCliManagedAgentInventory(
         ) {
           const ruleFileName = resolvePlatformGlobalRuleFileName(root, platform);
           if (ruleFileName) {
-            resolvedGlobalRulePath = path.join(root, ruleFileName);
+            resolvedGlobalRulePath = targetPathApi.join(root, ruleFileName);
           }
         }
       }

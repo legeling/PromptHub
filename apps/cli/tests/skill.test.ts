@@ -639,18 +639,38 @@ describe("CLI skill commands", () => {
       ]),
     );
 
-    // Windows backslash relative paths must normalize to POSIX "/" across repo commands.
+    // Windows backslash relative paths must normalize to POSIX "/" across repo commands and receipts.
+    const winMkdirRes = await execCli([
+      ...withDataDir(root),
+      "skill",
+      "repo-mkdir",
+      "writer-skill",
+      "--path",
+      "notes\\win sub",
+    ]);
+    expect(winMkdirRes.exitCode).toBe(0);
+    expect(winMkdirRes.json).toEqual({
+      created: true,
+      skillId: installRes.json.id,
+      path: "notes/win sub",
+    });
+
     const winWriteRes = await execCli([
       ...withDataDir(root),
       "skill",
       "repo-write",
       "writer-skill",
       "--path",
-      "notes\\win-draft.md",
+      "notes\\win sub\\win-draft.md",
       "--content",
       "Windows relative path",
     ]);
     expect(winWriteRes.exitCode).toBe(0);
+    expect(winWriteRes.json).toEqual({
+      written: true,
+      skillId: installRes.json.id,
+      path: "notes/win sub/win-draft.md",
+    });
 
     const winRenameRes = await execCli([
       ...withDataDir(root),
@@ -658,11 +678,17 @@ describe("CLI skill commands", () => {
       "repo-rename",
       "writer-skill",
       "--from",
-      "notes\\win-draft.md",
+      "notes\\win sub\\win-draft.md",
       "--to",
-      "notes\\win-final.md",
+      "notes\\win sub\\win-final.md",
     ]);
     expect(winRenameRes.exitCode).toBe(0);
+    expect(winRenameRes.json).toEqual({
+      renamed: true,
+      skillId: installRes.json.id,
+      from: "notes/win sub/win-draft.md",
+      to: "notes/win sub/win-final.md",
+    });
 
     const winReadRes = await execCli([
       ...withDataDir(root),
@@ -670,11 +696,11 @@ describe("CLI skill commands", () => {
       "repo-read",
       "writer-skill",
       "--path",
-      "notes\\win-final.md",
+      "notes\\win sub\\win-final.md",
     ]);
     expect(winReadRes.exitCode).toBe(0);
     expect(winReadRes.json).toEqual({
-      path: "notes/win-final.md",
+      path: "notes/win sub/win-final.md",
       content: "Windows relative path",
       encoding: "text",
       isDirectory: false,
@@ -695,7 +721,11 @@ describe("CLI skill commands", () => {
     expect(winRepoFilesRes.json).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
-          path: "notes/win-final.md",
+          path: "notes/win sub",
+          isDirectory: true,
+        }),
+        expect.objectContaining({
+          path: "notes/win sub/win-final.md",
           isDirectory: false,
         }),
       ]),
@@ -707,9 +737,27 @@ describe("CLI skill commands", () => {
       "repo-delete",
       "writer-skill",
       "--path",
-      "notes\\win-final.md",
+      "notes\\win sub\\win-final.md",
     ]);
     expect(winDeleteRes.exitCode).toBe(0);
+    expect(winDeleteRes.json).toEqual({
+      deleted: true,
+      skillId: installRes.json.id,
+      path: "notes/win sub/win-final.md",
+    });
+
+    const afterWinDeleteFilesRes = await execCli([
+      ...withDataDir(root),
+      "skill",
+      "repo-files",
+      "writer-skill",
+    ]);
+    expect(afterWinDeleteFilesRes.exitCode).toBe(0);
+    expect(
+      (afterWinDeleteFilesRes.json as Array<{ path: string }>).some(
+        (entry) => entry.path === "notes/win sub/win-final.md",
+      ),
+    ).toBe(false);
 
     const badTraversalRes = await execCli([
       ...withDataDir(root),

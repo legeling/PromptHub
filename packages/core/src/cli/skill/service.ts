@@ -173,10 +173,17 @@ export function createCliSkillService(
       realBasePath: await normalizeExistingPath(repoPath),
       onEntry: async ({ relativePath, fullPath, isDirectory }) => {
         if (isDirectory) {
-          return { path: relativePath, isDirectory: true };
+          return {
+            path: relativePath,
+            isDirectory: true,
+          };
         }
         const stat = await fs.stat(fullPath);
-        return { path: relativePath, isDirectory: false, size: stat.size };
+        return {
+          path: relativePath,
+          isDirectory: false,
+          size: stat.size,
+        };
       },
     });
   }
@@ -191,7 +198,11 @@ export function createCliSkillService(
       realBasePath: await normalizeExistingPath(repoPath),
       onEntry: async ({ relativePath, fullPath, isDirectory, dirent }) => {
         if (isDirectory) {
-          return { path: relativePath, content: "", isDirectory: true };
+          return {
+            path: relativePath,
+            content: "",
+            isDirectory: true,
+          };
         }
         const contentInfo = await readFileContent(fullPath, dirent.name);
         return {
@@ -219,7 +230,11 @@ export function createCliSkillService(
     }
     const stat = await fs.stat(fullPath);
     if (stat.isDirectory()) {
-      return { path: normalizedPath, content: "", isDirectory: true };
+      return {
+        path: normalizedPath,
+        content: "",
+        isDirectory: true,
+      };
     }
     const contentInfo = await readFileContent(
       fullPath,
@@ -317,12 +332,18 @@ export function createCliSkillService(
     const { fullPath: oldFullPath } = await resolveRepoTargetPath(
       repoPath,
       normalizedOldPath,
-      { ensureBaseExists: false, allowOutsideSkillsDir: true },
+      {
+        ensureBaseExists: false,
+        allowOutsideSkillsDir: true,
+      },
     );
     const { fullPath: newFullPath } = await resolveRepoTargetPath(
       repoPath,
       normalizedNewPath,
-      { ensureBaseExists: true, allowOutsideSkillsDir: true },
+      {
+        ensureBaseExists: true,
+        allowOutsideSkillsDir: true,
+      },
     );
     await fs.mkdir(path.dirname(newFullPath), { recursive: true });
     await fs.rename(oldFullPath, newFullPath);

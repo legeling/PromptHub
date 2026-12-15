@@ -13,6 +13,7 @@ import {
 } from "./types";
 import { SKILL_HELP } from "./help";
 import type { CliSkillService } from "./skill";
+import { normalizeSkillRepoRelativePath } from "./skill/paths";
 import { emitSuccess } from "./io";
 import {
   skillOutputPayload,
@@ -461,16 +462,17 @@ export async function handleSkillCommand(
       );
     }
     const { skill } = resolveSkillIdentifier(skillDb, identifier);
+    const normalizedPath = normalizeSkillRepoRelativePath(relativePath.trim());
     await context.skills.writeLocalFile(
       skillDb,
       skill.id,
-      relativePath.trim(),
+      normalizedPath,
       content,
     );
     emitSuccess(context, {
       written: true,
       skillId: skill.id,
-      path: relativePath.trim(),
+      path: normalizedPath,
     });
     return;
   }
@@ -488,15 +490,16 @@ export async function handleSkillCommand(
       );
     }
     const { skill } = resolveSkillIdentifier(skillDb, identifier);
+    const normalizedPath = normalizeSkillRepoRelativePath(relativePath.trim());
     await context.skills.deleteLocalFile(
       skillDb,
       skill.id,
-      relativePath.trim(),
+      normalizedPath,
     );
     emitSuccess(context, {
       deleted: true,
       skillId: skill.id,
-      path: relativePath.trim(),
+      path: normalizedPath,
     });
     return;
   }
@@ -514,11 +517,12 @@ export async function handleSkillCommand(
       );
     }
     const { skill } = resolveSkillIdentifier(skillDb, identifier);
-    await context.skills.createLocalDir(skillDb, skill.id, relativePath.trim());
+    const normalizedPath = normalizeSkillRepoRelativePath(relativePath.trim());
+    await context.skills.createLocalDir(skillDb, skill.id, normalizedPath);
     emitSuccess(context, {
       created: true,
       skillId: skill.id,
-      path: relativePath.trim(),
+      path: normalizedPath,
     });
     return;
   }
@@ -537,17 +541,19 @@ export async function handleSkillCommand(
       );
     }
     const { skill } = resolveSkillIdentifier(skillDb, identifier);
+    const normalizedFrom = normalizeSkillRepoRelativePath(oldPath.trim());
+    const normalizedTo = normalizeSkillRepoRelativePath(newPath.trim());
     await context.skills.renameLocalPath(
       skillDb,
       skill.id,
-      oldPath.trim(),
-      newPath.trim(),
+      normalizedFrom,
+      normalizedTo,
     );
     emitSuccess(context, {
       renamed: true,
       skillId: skill.id,
-      from: oldPath.trim(),
-      to: newPath.trim(),
+      from: normalizedFrom,
+      to: normalizedTo,
     });
     return;
   }

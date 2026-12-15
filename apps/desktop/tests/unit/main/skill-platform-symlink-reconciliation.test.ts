@@ -12,19 +12,60 @@ import {
   getManagedDirectoryLinkType,
   normalizeReconciliationPath,
   reconcileManagedSkillSymlinks,
+  resolveManagedSymlinkReplaceStrategy,
   resolveStoredLinkTarget,
   stripWindowsExtendedPrefix,
 } from "../../../src/main/services/skill-platform-symlink-reconciliation";
 import { reconcileManagedSkillSymlinksOnStartup } from "../../../src/main/services/skill-platform-symlink-startup";
 
 const roots: string[] = [];
-const skill = { id: "skill-1", name: "design-system" };
+const skill = {
+  id: "skill-1",
+  name: "design-system",
+};
 const DIRECTORY_LINK_TYPE = getManagedDirectoryLinkType();
+const REBIND_ARTIFACT_MARKER = "prompthub-rebind";
+const REBIND_STAGE_MARKER = ".stage";
+const REBIND_BACKUP_MARKER = ".backup";
+const ERROR_CODE_ENOENT = "ENOENT";
+const ERROR_CODE_EPERM = "EPERM";
 
 function readNormalizedLinkTarget(linkPath: string): string {
   return normalizeReconciliationPath(
     resolveStoredLinkTarget(linkPath, fs.readlinkSync(linkPath)),
   );
+}
+
+/**
+ * 通过 `lstat` 判断链接路径本身是否仍存在，避免 `existsSync`/`stat` 跟随悬空符号链接而误判为不存在。
+ *
+ * @param targetPath - 待检测的链接路径
+ * @returns 路径条目存在时返回 `true`，`ENOENT` 时返回 `false`
+ * @throws {Error} 除 `ENOENT` 外的底层文件系统错误向上抛出
+ */
+async function hasLinkEntry(targetPath: string): Promise<boolean> {
+  try {
+    await fsPromises.lstat(targetPath);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === ERROR_CODE_ENOENT) {
+      return false;
+    }
+    throw error;
+  }
+}
+
+/**
+ * 列出平台 Skills 目录中残留的软链重绑暂存或备份条目。
+ *
+ * @param platformSkillsDir - 平台 Skills 根目录
+ * @returns 残留条目文件名数组
+ * @throws {Error} 目录读取失败时抛出底层文件系统错误
+ */
+function listRebindArtifacts(platformSkillsDir: string): string[] {
+  return fs
+    .readdirSync(platformSkillsDir)
+    .filter((entry) => entry.includes(REBIND_ARTIFACT_MARKER));
 }
 
 function createFixture() {
@@ -450,9 +491,61 @@ describe("managed Skill symlink reconciliation", () => {
     );
   });
 
-  it("handles Windows junction path semantics and backup-slot swap fallback cleanly", async () => {
+  it("falls back to backup-slot swap when direct rename over an occupied target fails with EPERM", async () => {
+    const fixture = createFixture();
+    writeActivations(fixture.platformSkillsDir);
+    const { linkPath } = createLegacyLink(
+      fixture.platformSkillsDir,
+      fixture.managedSkillsRoot,
+    );
+    const actualRename = fsPromises.rename.bind(fsPromises);
+    let directReplaceFailedOnce = false;
+    vi.spyOn(fsPromises, "rename").mockImplementation(async (oldPath, newPath) => {
+      const isStagePublish =
+        String(oldPath).includes(REBIND_STAGE_MARKER) &&
+        normalizeReconciliationPath(String(newPath)) ===
+          normalizeReconciliationPath(linkPath);
+      if (!directReplaceFailedOnce && isStagePublish) {
+        const targetOccupied = await hasLinkEntry(linkPath);
+        if (targetOccupied) {
+          directReplaceFailedOnce = true;
+          throw Object.assign(new Error("EPERM: cannot overwrite existing link"), {
+            code: ERROR_CODE_EPERM,
+          });
+        }
+      }
+      return actualRename(oldPath, newPath);
+    });
+
+    await expect(
+      reconcileManagedSkillSymlinks({
+        ...reconcileOptions(fixture),
+        symlinkReplaceStrategy: "direct-with-fallback",
+      }),
+    ).resolves.toMatchObject({
+      inspected: 1,
+      rebound: 1,
+      healthy: 0,
+      skipped: 0,
+      failed: 0,
+    });
+    expect(directReplaceFailedOnce).toBe(true);
+    expect(readNormalizedLinkTarget(linkPath)).toBe(
+      normalizeReconciliationPath(fixture.workspace),
+    );
+    expect(listRebindArtifacts(fixture.platformSkillsDir)).toEqual([]);
+  });
+
+  it("swaps proactively via backup slot on win32 without overwriting an occupied link", async () => {
     expect(getManagedDirectoryLinkType("win32")).toBe("junction");
     expect(getManagedDirectoryLinkType("darwin")).toBe("dir");
+    expect(resolveManagedSymlinkReplaceStrategy("win32")).toBe("backup-first");
+    expect(resolveManagedSymlinkReplaceStrategy("darwin")).toBe(
+      "direct-with-fallback",
+    );
+    expect(resolveManagedSymlinkReplaceStrategy("linux")).toBe(
+      "direct-with-fallback",
+    );
     expect(stripWindowsExtendedPrefix("\\\\?\\C:\\Users\\Dev\\workspace\\")).toBe(
       "C:\\Users\\Dev\\workspace\\",
     );
@@ -467,7 +560,6 @@ describe("managed Skill symlink reconciliation", () => {
       normalizeReconciliationPath("C:\\Users\\Dev\\Skill\\", "win32"),
     ).toBe(normalizeReconciliationPath("\\\\?\\c:\\users\\dev\\skill", "win32"));
 
-    // Simulate Windows MoveFileExW refusing direct rename over an existing directory link.
     const fixture = createFixture();
     writeActivations(fixture.platformSkillsDir);
     const { linkPath } = createLegacyLink(
@@ -475,34 +567,118 @@ describe("managed Skill symlink reconciliation", () => {
       fixture.managedSkillsRoot,
     );
     const actualRename = fsPromises.rename.bind(fsPromises);
-    let directReplaceFailedOnce = false;
+    const renameSteps: string[] = [];
+    let occupiedTargetRejected = false;
     vi.spyOn(fsPromises, "rename").mockImplementation(async (oldPath, newPath) => {
+      const normalizedOld = normalizeReconciliationPath(String(oldPath));
+      const normalizedNew = normalizeReconciliationPath(String(newPath));
+      const normalizedLink = normalizeReconciliationPath(linkPath);
+
       if (
-        !directReplaceFailedOnce &&
-        String(oldPath).includes(".stage") &&
-        normalizeReconciliationPath(String(newPath)) ===
-          normalizeReconciliationPath(linkPath)
+        normalizedOld === normalizedLink &&
+        String(newPath).includes(REBIND_BACKUP_MARKER)
       ) {
-        directReplaceFailedOnce = true;
-        throw Object.assign(new Error("EPERM: cannot overwrite existing link"), {
-          code: "EPERM",
-        });
+        renameSteps.push("backup-old");
+      } else if (
+        String(oldPath).includes(REBIND_STAGE_MARKER) &&
+        normalizedNew === normalizedLink
+      ) {
+        renameSteps.push("publish-stage");
+        if (await hasLinkEntry(linkPath)) {
+          occupiedTargetRejected = true;
+          throw Object.assign(new Error("EPERM: target link is still occupied"), {
+            code: ERROR_CODE_EPERM,
+          });
+        }
+      }
+
+      return actualRename(oldPath, newPath);
+    });
+
+    await expect(
+      reconcileManagedSkillSymlinks({
+        ...reconcileOptions(fixture),
+        symlinkReplaceStrategy: "backup-first",
+      }),
+    ).resolves.toMatchObject({
+      inspected: 1,
+      rebound: 1,
+      healthy: 0,
+      skipped: 0,
+      failed: 0,
+    });
+    expect(occupiedTargetRejected).toBe(false);
+    expect(renameSteps).toEqual(["backup-old", "publish-stage"]);
+    expect(readNormalizedLinkTarget(linkPath)).toBe(
+      normalizeReconciliationPath(fixture.workspace),
+    );
+    expect(listRebindArtifacts(fixture.platformSkillsDir)).toEqual([]);
+  });
+
+  it("rolls back to the original link when publish fails after backup and succeeds on retry", async () => {
+    const fixture = createFixture();
+    writeActivations(fixture.platformSkillsDir);
+    const { linkPath, legacyTarget } = createLegacyLink(
+      fixture.platformSkillsDir,
+      fixture.managedSkillsRoot,
+    );
+    const actualRename = fsPromises.rename.bind(fsPromises);
+    let publishFailedOnce = false;
+    vi.spyOn(fsPromises, "rename").mockImplementation(async (oldPath, newPath) => {
+      const isStagePublish =
+        String(oldPath).includes(REBIND_STAGE_MARKER) &&
+        normalizeReconciliationPath(String(newPath)) ===
+          normalizeReconciliationPath(linkPath);
+      if (!publishFailedOnce && isStagePublish) {
+        const targetStillPresent = await hasLinkEntry(linkPath);
+        if (!targetStillPresent) {
+          publishFailedOnce = true;
+          throw Object.assign(
+            new Error("EPERM: simulated publish failure after backup"),
+            {
+              code: ERROR_CODE_EPERM,
+            },
+          );
+        }
       }
       return actualRename(oldPath, newPath);
     });
 
     await expect(
-      reconcileManagedSkillSymlinks(reconcileOptions(fixture)),
-    ).resolves.toMatchObject({ inspected: 1, rebound: 1, failed: 0 });
-    expect(directReplaceFailedOnce).toBe(true);
+      reconcileManagedSkillSymlinks({
+        ...reconcileOptions(fixture),
+        symlinkReplaceStrategy: "backup-first",
+      }),
+    ).resolves.toMatchObject({
+      inspected: 1,
+      rebound: 0,
+      healthy: 0,
+      skipped: 0,
+      failed: 1,
+    });
+    expect(publishFailedOnce).toBe(true);
+    expect(fs.lstatSync(linkPath).isSymbolicLink()).toBe(true);
+    expect(readNormalizedLinkTarget(linkPath)).toBe(
+      normalizeReconciliationPath(legacyTarget),
+    );
+    expect(listRebindArtifacts(fixture.platformSkillsDir)).toEqual([]);
+
+    await expect(
+      reconcileManagedSkillSymlinks({
+        ...reconcileOptions(fixture),
+        symlinkReplaceStrategy: "backup-first",
+      }),
+    ).resolves.toMatchObject({
+      inspected: 1,
+      rebound: 1,
+      healthy: 0,
+      skipped: 0,
+      failed: 0,
+    });
     expect(readNormalizedLinkTarget(linkPath)).toBe(
       normalizeReconciliationPath(fixture.workspace),
     );
-    expect(
-      fs
-        .readdirSync(fixture.platformSkillsDir)
-        .filter((entry) => entry.includes("prompthub-rebind")),
-    ).toEqual([]);
+    expect(listRebindArtifacts(fixture.platformSkillsDir)).toEqual([]);
   });
 });
 

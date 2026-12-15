@@ -20,6 +20,10 @@ import {
 
 const MAX_PLATFORM_ACTIVATION_BYTES = 1024 * 1024;
 const WINDOWS_EXTENDED_DRIVE_PREFIX = /^\\\\\?\\([A-Za-z]:[\\/])/u;
+const SYMLINK_REPLACE_STRATEGY_AUTO = "auto" as const;
+const SYMLINK_REPLACE_STRATEGY_DIRECT_WITH_FALLBACK =
+  "direct-with-fallback" as const;
+const SYMLINK_REPLACE_STRATEGY_BACKUP_FIRST = "backup-first" as const;
 const WINDOWS_RENAME_REPLACE_ERROR_CODES = new Set([
   "EPERM",
   "EEXIST",
@@ -27,6 +31,29 @@ const WINDOWS_RENAME_REPLACE_ERROR_CODES = new Set([
   "ENOTEMPTY",
   "EACCES",
 ]);
+
+export type ManagedSymlinkReplaceStrategy =
+  | typeof SYMLINK_REPLACE_STRATEGY_AUTO
+  | typeof SYMLINK_REPLACE_STRATEGY_DIRECT_WITH_FALLBACK
+  | typeof SYMLINK_REPLACE_STRATEGY_BACKUP_FIRST;
+
+/**
+ * 按目标操作系统平台返回托管目录链接的默认替换策略：
+ * Windows 默认先将旧链接移入备份槽再发布新链接，POSIX 优先直接原子替换并在目标冲突错误码时回退备份槽。
+ *
+ * @param targetPlatform - 目标操作系统平台
+ * @returns 目标平台对应的默认替换策略
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function resolveManagedSymlinkReplaceStrategy(
+  targetPlatform: NodeJS.Platform = process.platform,
+): Exclude<ManagedSymlinkReplaceStrategy, "auto"> {
+  if (targetPlatform === "win32") {
+    return SYMLINK_REPLACE_STRATEGY_BACKUP_FIRST;
+  }
+
+  return SYMLINK_REPLACE_STRATEGY_DIRECT_WITH_FALLBACK;
+}
 
 /**
  * 返回当前平台用于目录链接的 `fs.symlink` 类型：
@@ -126,6 +153,8 @@ export interface ReconcileManagedSkillSymlinksOptions {
   platforms: readonly ManagedSkillSymlinkPlatform[];
   injectBeforePublish?: (linkPath: string) => void;
   openActivationFile?: typeof fs.open;
+  /** 可选替换策略覆写（默认 `"auto"` 按宿主平台自动决策，主要用于跨平台单元测试覆盖两条分支）。 */
+  symlinkReplaceStrategy?: ManagedSymlinkReplaceStrategy;
 }
 
 export interface ManagedSkillSymlinkReconciliationResult {
@@ -257,12 +286,21 @@ async function replaceManagedSymlink(input: {
   storedTarget: string;
   workspacePath: string;
   injectBeforePublish?: (linkPath: string) => void;
+  symlinkReplaceStrategy?: ManagedSymlinkReplaceStrategy;
 }): Promise<void> {
   const suffix = `prompthub-rebind-${process.pid}-${randomUUID()}`;
   const stagePath = `${input.linkPath}.${suffix}.stage`;
   const backupPath = `${input.linkPath}.${suffix}.backup`;
   const linkType = getManagedDirectoryLinkType();
   const resolvedWorkspace = path.resolve(input.workspacePath);
+  let effectiveStrategy = input.symlinkReplaceStrategy;
+  if (
+    !effectiveStrategy ||
+    effectiveStrategy === SYMLINK_REPLACE_STRATEGY_AUTO
+  ) {
+    effectiveStrategy = resolveManagedSymlinkReplaceStrategy(process.platform);
+  }
+
   let stageExists = false;
   let backupExists = false;
   try {
@@ -273,7 +311,7 @@ async function replaceManagedSymlink(input: {
       throw new Error("Managed Skill link changed during reconciliation");
     }
 
-    if (process.platform === "win32") {
+    if (effectiveStrategy === SYMLINK_REPLACE_STRATEGY_BACKUP_FIRST) {
       await fs.rename(input.linkPath, backupPath);
       backupExists = true;
       await fs.rename(stagePath, input.linkPath);
@@ -518,6 +556,7 @@ export async function reconcileManagedSkillSymlinks(
           storedTarget: storedTarget!,
           workspacePath,
           injectBeforePublish: options.injectBeforePublish,
+          symlinkReplaceStrategy: options.symlinkReplaceStrategy,
         });
         result.rebound += 1;
       } catch {

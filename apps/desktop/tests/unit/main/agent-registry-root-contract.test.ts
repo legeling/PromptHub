@@ -6,8 +6,15 @@ import {
   getPlatformMcpRelativePath,
   getPlatformRootEnvironmentVariables,
 } from "@prompthub/shared/constants/platforms";
-import { getDefaultPlatformRootDir } from "@prompthub/core/platform-paths";
-import { resolveAgentPlatformRoot } from "@prompthub/core/agent-management/agent-inventory";
+import {
+  getDefaultPlatformGlobalRulePath,
+  getDefaultPlatformRootDir,
+} from "@prompthub/core/platform-paths";
+import {
+  buildCliManagedAgentInventory,
+  resolveAgentPlatformRoot,
+} from "@prompthub/core/agent-management/agent-inventory";
+import type { AgentManagementSettings } from "@prompthub/core/agent-management/agent-settings-repository";
 import { getMcpTargetPresets } from "@prompthub/core/mcp-target-presets";
 import { createAgentUsageService } from "../../../src/main/services/agent-usage-service";
 
@@ -16,9 +23,22 @@ const POSIX_HOME = "/fixture/home";
 const POSIX_ENVIRONMENT_ROOT = "/fixture/environment";
 const WINDOWS_HOME = "C:\\fixture\\home";
 const WINDOWS_ENVIRONMENT_ROOT = "C:\\fixture\\environment";
+const WINDOWS_CUSTOM_APPDATA = "D:\\Roaming";
+const WINDOWS_CUSTOM_LOCAL_APPDATA = "D:\\Local";
+const EMPTY_AGENT_SETTINGS: AgentManagementSettings = {
+  builtinAgentOverrides: {},
+  customAgents: [],
+  disabledPlatformIds: [],
+  agentIdentityPreferences: {},
+};
 const POSIX_CONTRACT_PLATFORMS: readonly NodeJS.Platform[] = [
   "darwin",
   "linux",
+];
+const ALL_CONTRACT_PLATFORMS: readonly NodeJS.Platform[] = [
+  "darwin",
+  "linux",
+  "win32",
 ];
 
 function getPlatformFixtureHome(targetPlatform: NodeJS.Platform): string {
@@ -100,12 +120,20 @@ it.each(
     expect(
       await resolveAgentPlatformRoot(
         platform,
-        { rootPath: root },
-        { environment, platform: hostPlatform },
+        {
+          rootPath: root,
+        },
+        {
+          environment,
+          platform: hostPlatform,
+        },
       ),
     ).toBe(root);
     const preset = getMcpTargetPresets(hostHome, hostPlatform, environment, {
-      [id]: { rootPath: root, mcpRelativePath: "selected-mcp.json" },
+      [id]: {
+        rootPath: root,
+        mcpRelativePath: "selected-mcp.json",
+      },
     }).find((p) => p.id === id);
     if (preset) {
       expect(preset.path).toBe(path.join(root, "selected-mcp.json"));
@@ -129,12 +157,20 @@ it.each(
     expect(
       await resolveAgentPlatformRoot(
         platform,
-        { rootPath: winRoot },
-        { environment: winEnv, platform: "win32" },
+        {
+          rootPath: winRoot,
+        },
+        {
+          environment: winEnv,
+          platform: "win32",
+        },
       ),
     ).toBe(winRoot);
     const winPreset = getMcpTargetPresets(WINDOWS_HOME, "win32", winEnv, {
-      [id]: { rootPath: winRoot, mcpRelativePath: "selected-mcp.json" },
+      [id]: {
+        rootPath: winRoot,
+        mcpRelativePath: "selected-mcp.json",
+      },
     }).find((p) => p.id === id);
     if (winPreset) {
       expect(winPreset.path).toBe(
@@ -288,4 +324,116 @@ it("scopes Codex quota cache and its read to the captured selected root", async 
   root = accountBRoot;
   expect((await service.getUsage("codex")).plan).toBe(`Bearer ${accountBRoot}`);
   expect(reads).toContain(path.join(accountBRoot, "auth.json"));
+});
+
+it("builds the full built-in agent inventory with separator-consistent paths matching presets across darwin, linux, and win32", async () => {
+  const builtinPlatforms = AGENT_DEFINITIONS.map(({ platform }) => platform);
+  const platformById = new Map(
+    builtinPlatforms.map((platform) => [platform.id, platform]),
+  );
+
+  for (const targetPlatform of ALL_CONTRACT_PLATFORMS) {
+    const targetHome = getPlatformFixtureHome(targetPlatform);
+    let extraEnv: NodeJS.ProcessEnv = {};
+    if (targetPlatform === "win32") {
+      extraEnv = {
+        APPDATA: WINDOWS_CUSTOM_APPDATA,
+        LOCALAPPDATA: WINDOWS_CUSTOM_LOCAL_APPDATA,
+      };
+    }
+    const targetEnv = createPlatformEnvironment(targetPlatform, extraEnv);
+    const inventory = await buildCliManagedAgentInventory(
+      builtinPlatforms,
+      EMPTY_AGENT_SETTINGS,
+      {
+        platform: targetPlatform,
+        environment: targetEnv,
+        includeDisabled: true,
+        pathExists: async () => false,
+      },
+    );
+    const presetsById = new Map(
+      getMcpTargetPresets(targetHome, targetPlatform, targetEnv).map(
+        (preset) => [preset.id, preset],
+      ),
+    );
+
+    expect(inventory).toHaveLength(builtinPlatforms.length);
+
+    for (const agent of inventory) {
+      const platform = platformById.get(agent.id);
+      expect(platform).toBeDefined();
+
+      const absolutePaths = [
+        agent.paths.root,
+        agent.paths.skills,
+        agent.paths.profiles,
+        agent.paths.mcp,
+        agent.paths.plugins,
+        agent.paths.rules,
+        ...agent.paths.configFiles,
+      ].filter((candidate): candidate is string =>
+        Boolean(candidate && candidate.trim().length > 0),
+      );
+
+      for (const candidatePath of absolutePaths) {
+        if (targetPlatform === "win32") {
+          expect(candidatePath, `${agent.id} win32 path`).not.toContain("/");
+        } else {
+          expect(candidatePath, `${agent.id} ${targetPlatform} path`).not.toContain(
+            "\\",
+          );
+        }
+      }
+
+      const expectedRoot = getDefaultPlatformRootDir(
+        platform!,
+        targetPlatform,
+        targetEnv,
+        targetHome,
+      );
+      expect(agent.paths.root).toBe(expectedRoot);
+
+      const preset = presetsById.get(agent.id);
+      if (preset) {
+        expect(agent.paths.mcp, `${agent.id} ${targetPlatform} mcp`).toBe(
+          preset.path,
+        );
+      }
+
+      const expectedRulePath = getDefaultPlatformGlobalRulePath(
+        platform!,
+        targetPlatform,
+        targetEnv,
+        targetHome,
+      );
+      if (expectedRulePath) {
+        expect(agent.paths.rules, `${agent.id} ${targetPlatform} rules`).toBe(
+          expectedRulePath,
+        );
+      }
+    }
+
+    if (targetPlatform === "win32") {
+      const byId = new Map(inventory.map((agent) => [agent.id, agent]));
+      expect(byId.get("codebuddy")?.paths.mcp).toBe(
+        path.win32.join(WINDOWS_HOME, ".codebuddy", ".mcp.json"),
+      );
+      expect(byId.get("trae")?.paths.mcp).toBe(
+        path.win32.join(WINDOWS_CUSTOM_APPDATA, "Trae", "User", "mcp.json"),
+      );
+      expect(byId.get("trae-cn")?.paths.mcp).toBe(
+        path.win32.join(WINDOWS_CUSTOM_APPDATA, "Trae CN", "User", "mcp.json"),
+      );
+      expect(byId.get("devin")?.paths.rules).toBe(
+        path.win32.join(WINDOWS_CUSTOM_APPDATA, "devin", "AGENTS.md"),
+      );
+      expect(byId.get("qoder")?.paths.rules).toBe(
+        path.win32.join(WINDOWS_HOME, ".qoder", "AGENTS.md"),
+      );
+      expect(byId.get("qoder-cn")?.paths.rules).toBe(
+        path.win32.join(WINDOWS_HOME, ".qoder-cn", "AGENTS.md"),
+      );
+    }
+  }
 });
