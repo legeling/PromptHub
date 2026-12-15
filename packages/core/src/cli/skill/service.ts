@@ -69,6 +69,7 @@ import {
   isInternalSkillRepoEntry,
   isPathWithin,
   normalizeExistingPath,
+  normalizeSkillRepoRelativePath,
   readFileContent,
   validateRepoPackageInventory,
   resolvePlatformPath,
@@ -207,8 +208,9 @@ export function createCliSkillService(
     skillId: string,
     relativePath: string,
   ): Promise<SkillLocalFileEntry | null> {
+    const normalizedPath = normalizeSkillRepoRelativePath(relativePath);
     const repoPath = await resolveRepoPathForSkill(skillDb, skillId);
-    const { fullPath } = await resolveRepoTargetPath(repoPath, relativePath, {
+    const { fullPath } = await resolveRepoTargetPath(repoPath, normalizedPath, {
       ensureBaseExists: false,
       allowOutsideSkillsDir: true,
     });
@@ -217,7 +219,7 @@ export function createCliSkillService(
     }
     const stat = await fs.stat(fullPath);
     if (stat.isDirectory()) {
-      return { path: relativePath, content: "", isDirectory: true };
+      return { path: normalizedPath, content: "", isDirectory: true };
     }
     const contentInfo = await readFileContent(
       fullPath,
@@ -227,7 +229,7 @@ export function createCliSkillService(
       },
     );
     return {
-      path: relativePath,
+      path: normalizedPath,
       ...contentInfo,
       isDirectory: false,
     };
@@ -239,16 +241,18 @@ export function createCliSkillService(
     relativePath: string,
     content: string,
   ): Promise<void> {
+    const normalizedPath = normalizeSkillRepoRelativePath(relativePath);
     if (
       await mutateSkillPackage(skillDb, skillId, {
         kind: "write",
-        relativePath,
+        relativePath: normalizedPath,
         content,
       })
-    )
+    ) {
       return;
+    }
     const repoPath = await resolveRepoPathForSkill(skillDb, skillId);
-    const { fullPath } = await resolveRepoTargetPath(repoPath, relativePath, {
+    const { fullPath } = await resolveRepoTargetPath(repoPath, normalizedPath, {
       ensureBaseExists: true,
       allowOutsideSkillsDir: true,
     });
@@ -261,15 +265,17 @@ export function createCliSkillService(
     skillId: string,
     relativePath: string,
   ): Promise<void> {
+    const normalizedPath = normalizeSkillRepoRelativePath(relativePath);
     if (
       await mutateSkillPackage(skillDb, skillId, {
         kind: "delete",
-        relativePath,
+        relativePath: normalizedPath,
       })
-    )
+    ) {
       return;
+    }
     const repoPath = await resolveRepoPathForSkill(skillDb, skillId);
-    const { fullPath } = await resolveRepoTargetPath(repoPath, relativePath, {
+    const { fullPath } = await resolveRepoTargetPath(repoPath, normalizedPath, {
       ensureBaseExists: false,
       allowOutsideSkillsDir: true,
     });
@@ -281,8 +287,9 @@ export function createCliSkillService(
     skillId: string,
     relativePath: string,
   ): Promise<void> {
+    const normalizedPath = normalizeSkillRepoRelativePath(relativePath);
     const repoPath = await resolveRepoPathForSkill(skillDb, skillId);
-    const { fullPath } = await resolveRepoTargetPath(repoPath, relativePath, {
+    const { fullPath } = await resolveRepoTargetPath(repoPath, normalizedPath, {
       ensureBaseExists: true,
       allowOutsideSkillsDir: true,
     });
@@ -295,23 +302,26 @@ export function createCliSkillService(
     oldRelativePath: string,
     newRelativePath: string,
   ): Promise<void> {
+    const normalizedOldPath = normalizeSkillRepoRelativePath(oldRelativePath);
+    const normalizedNewPath = normalizeSkillRepoRelativePath(newRelativePath);
     if (
       await mutateSkillPackage(skillDb, skillId, {
         kind: "rename",
-        relativePath: oldRelativePath,
-        newRelativePath,
+        relativePath: normalizedOldPath,
+        newRelativePath: normalizedNewPath,
       })
-    )
+    ) {
       return;
+    }
     const repoPath = await resolveRepoPathForSkill(skillDb, skillId);
     const { fullPath: oldFullPath } = await resolveRepoTargetPath(
       repoPath,
-      oldRelativePath,
+      normalizedOldPath,
       { ensureBaseExists: false, allowOutsideSkillsDir: true },
     );
     const { fullPath: newFullPath } = await resolveRepoTargetPath(
       repoPath,
-      newRelativePath,
+      normalizedNewPath,
       { ensureBaseExists: true, allowOutsideSkillsDir: true },
     );
     await fs.mkdir(path.dirname(newFullPath), { recursive: true });

@@ -30,10 +30,9 @@ export async function cliSkillPlatforms(): Promise<SkillPlatformService> {
             darwin: agent.paths.root,
             linux: agent.paths.root,
           },
-          skillsRelativePath: path.relative(
-            agent.paths.root,
-            agent.paths.skills!,
-          ),
+          skillsRelativePath: path
+            .relative(agent.paths.root, agent.paths.skills!)
+            .replace(/\\/g, "/"),
         }
       );
     });

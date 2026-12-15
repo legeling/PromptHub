@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import type { Dirent, Stats } from "node:fs";
 import { execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
@@ -35,10 +36,41 @@ describe("Skill snapshot capacity and IO failures", () => {
     await expect(
       readSkillFileSnapshots(path.join(root, "plain")),
     ).rejects.toThrow(/not a directory/);
-    await fs.symlink(
-      path.join(root, "plain"),
-      path.join(root, ".prompthubignore"),
-    );
+
+    const ignorePath = path.join(root, ".prompthubignore");
+    await fs.mkdir(ignorePath);
+    await expect(readSkillFileSnapshots(root)).rejects.toThrow(/unsafe file/);
+    await fs.rm(ignorePath, { recursive: true, force: true });
+
+    let symlinkCreated = false;
+    try {
+      await fs.symlink(path.join(root, "plain"), ignorePath);
+      symlinkCreated = true;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (process.platform !== "win32" || code !== "EPERM") {
+        throw error;
+      }
+    }
+
+    if (!symlinkCreated) {
+      const realIgnorePath = path.join(
+        await fs.realpath(root),
+        ".prompthubignore",
+      );
+      const actualLstat = fs.lstat.bind(fs);
+      vi.spyOn(fs, "lstat").mockImplementation(async (...args) => {
+        if (path.resolve(String(args[0])) === path.resolve(realIgnorePath)) {
+          return {
+            isSymbolicLink: () => true,
+            isFile: () => false,
+            isDirectory: () => false,
+          } as unknown as Stats;
+        }
+        return actualLstat(...args);
+      });
+    }
+
     await expect(readSkillFileSnapshots(root)).rejects.toThrow();
   });
   it("honors explicit ignores and does not snapshot the derived bundle marker", async () => {
@@ -67,10 +99,48 @@ describe("Skill snapshot capacity and IO failures", () => {
       /total byte limit/,
     );
   });
-  it("rejects non-regular entries without opening a FIFO", async () => {
-    execFileSync("mkfifo", [path.join(root, "fifo")], { timeout: 5_000 });
+  it("rejects non-regular directory entries across all platforms without opening them", async () => {
+    const fakeEntry = {
+      name: "device-pipe",
+      isFile: () => false,
+      isDirectory: () => false,
+      isSymbolicLink: () => false,
+      isFIFO: () => true,
+      isSocket: () => false,
+      isCharacterDevice: () => false,
+      isBlockDevice: () => false,
+    } as unknown as Dirent;
+    const realRoot = await fs.realpath(root);
+    const actualReaddir = fs.readdir.bind(fs);
+    const openSpy = vi.spyOn(fs, "open");
+    vi.spyOn(fs, "readdir").mockImplementation(
+      (async (...args: Parameters<typeof fs.readdir>) => {
+        if (path.resolve(String(args[0])) === path.resolve(realRoot)) {
+          return [fakeEntry];
+        }
+        return actualReaddir(...args);
+      }) as typeof fs.readdir,
+    );
+
     await expect(readSkillFileSnapshots(root)).rejects.toThrow(/unsafe file/);
+    const openedPipe = openSpy.mock.calls.some(
+      (call) => path.basename(String(call[0])) === "device-pipe",
+    );
+    expect(openedPipe).toBe(false);
   });
+
+  it.skipIf(process.platform === "win32")(
+    "rejects a real POSIX FIFO without opening it",
+    async () => {
+      const openSpy = vi.spyOn(fs, "open");
+      execFileSync("mkfifo", [path.join(root, "fifo")], { timeout: 5_000 });
+      await expect(readSkillFileSnapshots(root)).rejects.toThrow(/unsafe file/);
+      const openedFifo = openSpy.mock.calls.some(
+        (call) => path.basename(String(call[0])) === "fifo",
+      );
+      expect(openedFifo).toBe(false);
+    },
+  );
   it("stops a file that grows beyond the initial stat and still closes it", async () => {
     const target = path.join(root, "growing");
     await fs.writeFile(target, "");

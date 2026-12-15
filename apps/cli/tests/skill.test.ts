@@ -625,6 +625,11 @@ describe("CLI skill commands", () => {
       "writer-skill",
     ]);
     expect(repoFilesRes.exitCode).toBe(0);
+    expect(
+      (repoFilesRes.json as Array<{ path: string }>).every(
+        (entry) => !entry.path.includes("\\"),
+      ),
+    ).toBe(true);
     expect(repoFilesRes.json).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ path: "SKILL.md", isDirectory: false }),
@@ -633,6 +638,98 @@ describe("CLI skill commands", () => {
         expect.objectContaining({ path: "notes/final.md", isDirectory: false }),
       ]),
     );
+
+    // Windows backslash relative paths must normalize to POSIX "/" across repo commands.
+    const winWriteRes = await execCli([
+      ...withDataDir(root),
+      "skill",
+      "repo-write",
+      "writer-skill",
+      "--path",
+      "notes\\win-draft.md",
+      "--content",
+      "Windows relative path",
+    ]);
+    expect(winWriteRes.exitCode).toBe(0);
+
+    const winRenameRes = await execCli([
+      ...withDataDir(root),
+      "skill",
+      "repo-rename",
+      "writer-skill",
+      "--from",
+      "notes\\win-draft.md",
+      "--to",
+      "notes\\win-final.md",
+    ]);
+    expect(winRenameRes.exitCode).toBe(0);
+
+    const winReadRes = await execCli([
+      ...withDataDir(root),
+      "skill",
+      "repo-read",
+      "writer-skill",
+      "--path",
+      "notes\\win-final.md",
+    ]);
+    expect(winReadRes.exitCode).toBe(0);
+    expect(winReadRes.json).toEqual({
+      path: "notes/win-final.md",
+      content: "Windows relative path",
+      encoding: "text",
+      isDirectory: false,
+    });
+
+    const winRepoFilesRes = await execCli([
+      ...withDataDir(root),
+      "skill",
+      "repo-files",
+      "writer-skill",
+    ]);
+    expect(winRepoFilesRes.exitCode).toBe(0);
+    expect(
+      (winRepoFilesRes.json as Array<{ path: string }>).every(
+        (entry) => !entry.path.includes("\\"),
+      ),
+    ).toBe(true);
+    expect(winRepoFilesRes.json).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          path: "notes/win-final.md",
+          isDirectory: false,
+        }),
+      ]),
+    );
+
+    const winDeleteRes = await execCli([
+      ...withDataDir(root),
+      "skill",
+      "repo-delete",
+      "writer-skill",
+      "--path",
+      "notes\\win-final.md",
+    ]);
+    expect(winDeleteRes.exitCode).toBe(0);
+
+    const badTraversalRes = await execCli([
+      ...withDataDir(root),
+      "skill",
+      "repo-read",
+      "writer-skill",
+      "--path",
+      "..\\escape.md",
+    ]);
+    expect(badTraversalRes.exitCode).not.toBe(0);
+
+    const badDriveRes = await execCli([
+      ...withDataDir(root),
+      "skill",
+      "repo-read",
+      "writer-skill",
+      "--path",
+      "C:\\escape.md",
+    ]);
+    expect(badDriveRes.exitCode).not.toBe(0);
 
     const syncedSkillMd = [
       "---",

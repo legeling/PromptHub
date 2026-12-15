@@ -46,6 +46,55 @@ function useZoomCenter(
   }, [index, viewportRef]);
 }
 
+/**
+ * 安全尝试开启指针捕获，兼容缺少指针捕获原语的测试环境及失效指针 ID。
+ *
+ * @param target - 绑定指针事件的容器元素
+ * @param pointerId - 当前指针 ID
+ * @returns 无返回值
+ * @throws {never} 本函数捕获并忽略不支持的指针捕获异常
+ */
+function trySetViewportPointerCapture(
+  target: HTMLElement,
+  pointerId: number,
+): void {
+  if (typeof target.setPointerCapture !== "function") {
+    return;
+  }
+  try {
+    target.setPointerCapture(pointerId);
+  } catch {
+    // 合成事件或已释放指针不支持捕获时安全降级。
+  }
+}
+
+/**
+ * 安全尝试释放指针捕获，避免缺少原语或捕获已丢失时抛出未捕获异常。
+ *
+ * @param target - 绑定指针事件的容器元素
+ * @param pointerId - 当前指针 ID
+ * @returns 无返回值
+ * @throws {never} 本函数捕获并忽略释放阶段异常
+ */
+function tryReleaseViewportPointerCapture(
+  target: HTMLElement,
+  pointerId: number,
+): void {
+  if (typeof target.releasePointerCapture !== "function") {
+    return;
+  }
+  try {
+    if (typeof target.hasPointerCapture === "function") {
+      if (!target.hasPointerCapture(pointerId)) {
+        return;
+      }
+    }
+    target.releasePointerCapture(pointerId);
+  } catch {
+    // 捕获已提前释放时忽略异常。
+  }
+}
+
 function useImagePan(enabled: boolean) {
   const drag = useRef<{
     id: number;
@@ -55,7 +104,9 @@ function useImagePan(enabled: boolean) {
     top: number;
   } | null>(null);
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
-    if (!enabled || event.button !== 0) return;
+    if (!enabled || event.button !== 0) {
+      return;
+    }
     event.preventDefault();
     drag.current = {
       id: event.pointerId,
@@ -64,19 +115,19 @@ function useImagePan(enabled: boolean) {
       left: event.currentTarget.scrollLeft,
       top: event.currentTarget.scrollTop,
     };
-    event.currentTarget.setPointerCapture(event.pointerId);
+    trySetViewportPointerCapture(event.currentTarget, event.pointerId);
   };
   const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
     const start = drag.current;
-    if (!start || start.id !== event.pointerId) return;
+    if (!start || start.id !== event.pointerId) {
+      return;
+    }
     event.currentTarget.scrollLeft = start.left + start.x - event.clientX;
     event.currentTarget.scrollTop = start.top + start.y - event.clientY;
   };
   const onPointerUp = (event: PointerEvent<HTMLDivElement>) => {
     drag.current = null;
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId);
-    }
+    tryReleaseViewportPointerCapture(event.currentTarget, event.pointerId);
   };
   return {
     onPointerDown,

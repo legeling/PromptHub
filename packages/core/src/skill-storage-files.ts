@@ -87,19 +87,38 @@ export function collectSkillPackageFiles(
   return files.sort((a, b) => a.path.localeCompare(b.path));
 }
 
+const UNSAFE_ENTRYPOINT_ERROR = "Skill entrypoint is unsafe or too large";
+
+/**
+ * 同步读取并校验 Skill 入口文件或 `.prompthubignore`，在 Windows 无 `O_NOFOLLOW`
+ * 时同样通过前置 `lstatSync` 拒绝软链与非常规文件。
+ *
+ * @param file - 待读取的绝对文件路径
+ * @returns UTF-8 文本内容
+ * @throws {Error} 路径为软链、非常规文件、超过大小上限或非有效 UTF-8 时抛出异常
+ */
 export function readSkillEntrypoint(file: string): string {
-  const descriptor = fs.openSync(
-    file,
-    fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW,
-  );
+  const entryStat = fs.lstatSync(file);
+  if (entryStat.isSymbolicLink() || !entryStat.isFile()) {
+    throw new Error(UNSAFE_ENTRYPOINT_ERROR);
+  }
+
+  let openFlags = fs.constants.O_RDONLY;
+  if (typeof fs.constants.O_NOFOLLOW === "number") {
+    openFlags = openFlags | fs.constants.O_NOFOLLOW;
+  }
+
+  const descriptor = fs.openSync(file, openFlags);
   try {
     const stat = fs.fstatSync(descriptor);
-    if (!stat.isFile() || stat.size > MAX_SKILL_PACKAGE_FILE_BYTES)
-      throw new Error("Skill entrypoint is unsafe or too large");
+    if (!stat.isFile() || stat.size > MAX_SKILL_PACKAGE_FILE_BYTES) {
+      throw new Error(UNSAFE_ENTRYPOINT_ERROR);
+    }
     const bytes = fs.readFileSync(descriptor);
     const content = bytes.toString("utf8");
-    if (!Buffer.from(content, "utf8").equals(bytes))
+    if (!Buffer.from(content, "utf8").equals(bytes)) {
       throw new Error("Skill entrypoint must be UTF-8");
+    }
     return content;
   } finally {
     fs.closeSync(descriptor);

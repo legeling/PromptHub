@@ -16,15 +16,37 @@ import {
   MAX_SKILL_PACKAGE_TOTAL_BYTES,
 } from "@prompthub/shared/constants/skill-package";
 
+const UNSAFE_FILE_OR_LIMIT_ERROR =
+  "Skill snapshot file limit exceeded or unsafe file";
+
+/**
+ * 构造跨平台只读打开标志：POSIX 平台附加 `O_NOFOLLOW` 防止打开时软链 TOCTOU，
+ * Windows 平台无 `O_NOFOLLOW` 常量时回退为 `O_RDONLY` 并由前置 `lstat` 阻断软链。
+ *
+ * @returns `fs.open` 标志位
+ * @throws {never} 本函数不主动抛出异常
+ */
+function buildNoFollowReadFlags(): number {
+  let flags = constants.O_RDONLY;
+  if (typeof constants.O_NOFOLLOW === "number") {
+    flags = flags | constants.O_NOFOLLOW;
+  }
+  return flags;
+}
+
 async function readBoundedFile(filePath: string): Promise<Buffer> {
-  const handle = await fs.open(
-    filePath,
-    constants.O_RDONLY | constants.O_NOFOLLOW,
-  );
+  // Windows 的 fs.open 不支持 O_NOFOLLOW，需在打开前通过 lstat 拦截软链与非常规文件。
+  const entryStat = await fs.lstat(filePath);
+  if (entryStat.isSymbolicLink() || !entryStat.isFile()) {
+    throw new Error(UNSAFE_FILE_OR_LIMIT_ERROR);
+  }
+
+  const handle = await fs.open(filePath, buildNoFollowReadFlags());
   try {
     const stat = await handle.stat();
-    if (!stat.isFile() || stat.size > MAX_SKILL_PACKAGE_FILE_BYTES)
-      throw new Error("Skill snapshot file limit exceeded or unsafe file");
+    if (!stat.isFile() || stat.size > MAX_SKILL_PACKAGE_FILE_BYTES) {
+      throw new Error(UNSAFE_FILE_OR_LIMIT_ERROR);
+    }
     const chunks: Buffer[] = [];
     let size = 0;
     while (size <= MAX_SKILL_PACKAGE_FILE_BYTES) {
@@ -32,7 +54,9 @@ async function readBoundedFile(filePath: string): Promise<Buffer> {
         Math.min(64 * 1024, MAX_SKILL_PACKAGE_FILE_BYTES + 1 - size),
       );
       const { bytesRead } = await handle.read(chunk, 0, chunk.length, size);
-      if (!bytesRead) return Buffer.concat(chunks, size);
+      if (!bytesRead) {
+        return Buffer.concat(chunks, size);
+      }
       size += bytesRead;
       chunks.push(chunk.subarray(0, bytesRead));
     }

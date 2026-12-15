@@ -109,6 +109,37 @@ function expandRootTemplate(
     .replace(/%LOCALAPPDATA%/gi, () => localAppData);
 }
 
+/**
+ * 按目标平台返回对应的 Node 路径实现，确保跨平台解析时不混入宿主分隔符。
+ *
+ * @param targetPlatform - 目标操作系统平台
+ * @returns `path.win32` 或 `path.posix`
+ * @throws {never} 本函数不主动抛出异常
+ */
+function getTargetPlatformPathApi(
+  targetPlatform: NodeJS.Platform,
+): path.PlatformPath {
+  if (targetPlatform === "win32") {
+    return path.win32;
+  }
+  return path.posix;
+}
+
+/**
+ * 判断目标平台与当前宿主进程是否同属一个路径/文件系统家族（win32 vs POSIX），
+ * 避免跨平台契约测试或配置解析误对异构路径执行宿主 `lstat`。
+ *
+ * @param targetPlatform - 目标操作系统平台
+ * @returns 同属一个文件系统家族时返回 `true`
+ * @throws {never} 本函数不主动抛出异常
+ */
+function isSameFilesystemFamily(targetPlatform: NodeJS.Platform): boolean {
+  if (targetPlatform === process.platform) {
+    return true;
+  }
+  return targetPlatform !== "win32" && process.platform !== "win32";
+}
+
 function normalizeEnvironmentRoot(
   value: string | undefined,
   environment: NodeJS.ProcessEnv,
@@ -116,19 +147,20 @@ function normalizeEnvironmentRoot(
   cwd: string,
   targetPlatform: NodeJS.Platform = process.platform,
 ): string | null {
-  if (!value?.trim() || value.includes("\0")) return null;
+  if (!value?.trim() || value.includes("\0")) {
+    return null;
+  }
   const expanded = expandRootTemplate(
     value.trim(),
     environment,
     targetPlatform,
   );
-  let pathApi = path.posix;
-  if (targetPlatform === "win32") {
-    pathApi = path.win32;
+  const pathApi = getTargetPlatformPathApi(targetPlatform);
+  if (pathApi.isAbsolute(expanded)) {
+    return pathApi.normalize(expanded);
   }
-  if (pathApi.isAbsolute(expanded)) return pathApi.normalize(expanded);
   if (allowRelative) {
-    return path.resolve(cwd, expanded);
+    return pathApi.resolve(cwd, expanded);
   }
   return null;
 }
@@ -150,9 +182,11 @@ export async function resolveAgentPlatformRoot(
   const environment = options.environment ?? process.env;
   const cwd = options.cwd ?? process.cwd();
   const targetPlatform = options.platform ?? process.platform;
+  const targetPathApi = getTargetPlatformPathApi(targetPlatform);
+  const sameFilesystemFamily = isSameFilesystemFamily(targetPlatform);
   const pathExists = options.pathExists ?? defaultPathExists;
   if (override?.rootPath?.trim()) {
-    return path.normalize(
+    return targetPathApi.normalize(
       expandRootTemplate(override.rootPath.trim(), environment, targetPlatform),
     );
   }
@@ -193,7 +227,7 @@ export async function resolveAgentPlatformRoot(
   }
 
   const platformKey = osKey(targetPlatform);
-  const primary = path.normalize(
+  const primary = targetPathApi.normalize(
     expandRootTemplate(
       platform.rootDir[platformKey] || platform.rootDir.linux,
       environment,
@@ -210,7 +244,9 @@ export async function resolveAgentPlatformRoot(
   if (currentEnvironmentRoot) {
     return currentEnvironmentRoot;
   }
-  if (await pathExists(primary)) return primary;
+  if (await pathExists(primary)) {
+    return primary;
+  }
 
   const legacyEnvironmentRoot = normalizeEnvironmentRoot(
     environment[platform.legacyRootEnvironmentVariable || ""],
@@ -221,16 +257,19 @@ export async function resolveAgentPlatformRoot(
   );
   if (
     legacyEnvironmentRoot &&
-    !hasUnsafeEnvironmentRootSymlink(legacyEnvironmentRoot)
+    (!sameFilesystemFamily ||
+      !hasUnsafeEnvironmentRootSymlink(legacyEnvironmentRoot))
   ) {
     return legacyEnvironmentRoot;
   }
 
   for (const fallback of platform.rootDirFallbacks?.[platformKey] ?? []) {
-    const candidate = path.normalize(
+    const candidate = targetPathApi.normalize(
       expandRootTemplate(fallback, environment, targetPlatform),
     );
-    if (await pathExists(candidate)) return candidate;
+    if (await pathExists(candidate)) {
+      return candidate;
+    }
   }
   return primary;
 }

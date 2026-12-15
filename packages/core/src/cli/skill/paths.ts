@@ -159,7 +159,43 @@ export function isInternalSkillRepoEntry(relativePath: string): boolean {
 
 export function isPathWithin(basePath: string, targetPath: string): boolean {
   const relative = path.relative(basePath, targetPath);
-  return !relative.startsWith("..") && !path.isAbsolute(relative);
+  if (relative === "..") {
+    return false;
+  }
+  if (relative.startsWith(`..${path.sep}`)) {
+    return false;
+  }
+  return !path.isAbsolute(relative);
+}
+
+/**
+ * 校验并将 Skill 仓库相对路径规范化为统一的 POSIX `/` 分隔形式，
+ * 确保 Windows 宿主传入的 `\` 分隔相对路径在读写与枚举输出时严格满足跨平台 POSIX 契约。
+ *
+ * @param relativePath - 原始仓库相对路径
+ * @returns 规范化后的 POSIX 相对路径
+ * @throws {Error} 路径为空、含空字节、`..`、驱动器前缀或绝对路径前缀时抛出异常
+ */
+export function normalizeSkillRepoRelativePath(relativePath: string): string {
+  validateRelativePath(relativePath);
+  const normalized = relativePath
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/^\.\/+/, "")
+    .replace(/\/+/g, "/")
+    .replace(/\/+$/, "");
+  if (normalized.length === 0 || normalized === ".") {
+    throw new Error("Invalid relative path: must not be empty");
+  }
+  const segments = normalized.split("/");
+  for (const segment of segments) {
+    if (segment === "" || segment === "." || segment === "..") {
+      throw new Error(
+        `Invalid relative path: must not contain invalid segment: ${relativePath}`,
+      );
+    }
+  }
+  return normalized;
 }
 
 export function validateRelativePath(relativePath: string): void {
@@ -481,8 +517,7 @@ export async function walkRepoDir<T>(opts: {
 
       const relativePath = path
         .relative(baseDir, fullPath)
-        .split(path.sep)
-        .join("/");
+        .replace(/\\/g, "/");
       if (shouldIgnore(relativePath)) {
         continue;
       }

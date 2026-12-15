@@ -388,9 +388,46 @@ export function gitGetCurrentBranch(repoDir: string): Promise<string | null> {
   });
 }
 
+/**
+ * 按当前目标平台返回对应 Node 路径模块（`win32` 返回 `path.win32`，其余返回 `path.posix`），
+ * 确保跨平台路径拼接不会混入宿主平台分隔符。
+ *
+ * @returns 当前平台对应的 `path` 实现
+ * @throws {never} 本函数不主动抛出异常
+ */
+function getCurrentPlatformPathApi(): path.PlatformPath {
+  if (process.platform === "win32") {
+    return path.win32;
+  }
+  return path.posix;
+}
+
+/**
+ * 按当前目标平台解析用户主目录：`win32` 优先读取 `USERPROFILE` 再回退 `os.homedir()`，
+ * POSIX 平台优先读取 `HOME` 再回退 `os.homedir()`，保证跨平台环境与单测模拟行为一致。
+ *
+ * @returns 解析后的用户主目录路径
+ * @throws {never} 本函数不主动抛出异常
+ */
+function resolveCurrentPlatformHomeDir(): string {
+  if (process.platform === "win32") {
+    const userProfile = process.env.USERPROFILE?.trim();
+    if (userProfile) {
+      return userProfile;
+    }
+    return os.homedir();
+  }
+  const posixHome = process.env.HOME?.trim();
+  if (posixHome) {
+    return posixHome;
+  }
+  return os.homedir();
+}
+
 export function resolvePlatformPath(template: string): string {
-  const home = os.homedir();
-  const appData = process.env.APPDATA || path.join(home, "AppData", "Roaming");
+  const home = resolveCurrentPlatformHomeDir();
+  const appData =
+    process.env.APPDATA || path.win32.join(home, "AppData", "Roaming");
   const localAppData =
     process.env.LOCALAPPDATA || path.win32.join(home, "AppData", "Local");
   return template
@@ -409,7 +446,8 @@ let builtinAgentOverridesLoadedAtMs = 0;
 export const BUILTIN_AGENT_OVERRIDES_CACHE_TTL_MS = 5000;
 
 function joinRootRelativePath(rootDir: string, relativePath: string): string {
-  return path.join(rootDir, ...relativePath.split(/[\\/]+/).filter(Boolean));
+  const pathApi = getCurrentPlatformPathApi();
+  return pathApi.join(rootDir, ...relativePath.split(/[\\/]+/).filter(Boolean));
 }
 
 export function getDefaultMcpRelativePath(

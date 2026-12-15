@@ -307,7 +307,7 @@ describe("TRAE IDE & TRAE IDE CN JSONC MCP adapter", () => {
       resolveTraeMcpConfigPath("trae", "C:\\Users\\alice", "win32", {
         APPDATA: "D:\\Roaming",
       }),
-    ).toBe(path.join("D:\\Roaming", "Trae", "User", "mcp.json"));
+    ).toBe(path.win32.join("D:\\Roaming", "Trae", "User", "mcp.json"));
 
     const macPresets = getMcpTargetPresets("/Users/alice", "darwin", {});
     expect(macPresets.find((preset) => preset.id === "trae-cn")?.path).toBe(

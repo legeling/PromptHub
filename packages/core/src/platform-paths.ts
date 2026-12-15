@@ -342,11 +342,14 @@ export function resolvePlatformEnvironmentRootDir(
     }
 
     if (platform.environmentRootRelativeToCwd) {
-      const resolvedRelative = path.resolve(
-        cwd,
-        expanded,
-        platform.rootEnvironmentSubdirectory ?? "",
-      );
+      let resolvedRelative = pathApi.resolve(cwd, expanded);
+      if (platform.rootEnvironmentSubdirectory) {
+        resolvedRelative = pathApi.resolve(
+          cwd,
+          expanded,
+          platform.rootEnvironmentSubdirectory,
+        );
+      }
       if (
         !sameFilesystemFamily ||
         !hasUnsafeEnvironmentRootSymlink(resolvedRelative)
@@ -572,16 +575,21 @@ export function isPlatformRootConfigured(
     targetPlatform?: NodeJS.Platform;
   } = {},
 ): boolean {
-  if (options.rootOverride?.trim()) return true;
+  if (options.rootOverride?.trim()) {
+    return true;
+  }
   const homeDir = options.homeDir ?? os.homedir();
   const targetPlatform = options.targetPlatform ?? process.platform;
   const environment = options.environment ?? process.env;
+  const pathApi = getPlatformPathApi(targetPlatform);
   const declared = getDefaultPlatformRootDir(
     platform,
     targetPlatform,
     {},
     homeDir,
   );
+  const normalizedRoot = pathApi.normalize(rootPath);
+  const normalizedDeclared = pathApi.normalize(declared);
   if (platform.id === VIBE_PLATFORM_ID) {
     const validVibeEnvRoot = resolveValidVibeHomeEnvDirWithGuard({
       targetPlatform,
@@ -589,10 +597,7 @@ export function isPlatformRootConfigured(
       homeDir,
       isUnsafeSymlink: hasUnsafeEnvironmentRootSymlink,
     });
-    return (
-      validVibeEnvRoot !== null ||
-      path.normalize(rootPath) !== path.normalize(declared)
-    );
+    return validVibeEnvRoot !== null || normalizedRoot !== normalizedDeclared;
   }
   if (platform.id === DEVECO_PLATFORM_ID) {
     const validDevecoEnvRoot = resolveValidDevecoEnvDirWithGuard({
@@ -601,10 +606,7 @@ export function isPlatformRootConfigured(
       homeDir,
       isUnsafeSymlink: hasUnsafeEnvironmentRootSymlink,
     });
-    return (
-      validDevecoEnvRoot !== null ||
-      path.normalize(rootPath) !== path.normalize(declared)
-    );
+    return validDevecoEnvRoot !== null || normalizedRoot !== normalizedDeclared;
   }
   if (platform.id === STEPCODE_PLATFORM_ID) {
     const validStepCodeEnv = resolveValidStepCodeEnvPathsWithGuard({
@@ -613,10 +615,7 @@ export function isPlatformRootConfigured(
       homeDir,
       isUnsafeSymlink: hasUnsafeEnvironmentRootSymlink,
     });
-    return (
-      validStepCodeEnv !== null ||
-      path.normalize(rootPath) !== path.normalize(declared)
-    );
+    return validStepCodeEnv !== null || normalizedRoot !== normalizedDeclared;
   }
   if (platform.id === PI_DESKTOP_PLATFORM_ID) {
     const validPiDesktopEnv = resolveValidPiDesktopAgentsEnvDirWithGuard({
@@ -625,10 +624,7 @@ export function isPlatformRootConfigured(
       homeDir,
       isUnsafeSymlink: hasUnsafeEnvironmentRootSymlink,
     });
-    return (
-      validPiDesktopEnv !== null ||
-      path.normalize(rootPath) !== path.normalize(declared)
-    );
+    return validPiDesktopEnv !== null || normalizedRoot !== normalizedDeclared;
   }
   const hasEnvironmentRoot =
     resolvePlatformEnvironmentRootDir(
@@ -637,9 +633,7 @@ export function isPlatformRootConfigured(
       environment,
       homeDir,
     ) !== null;
-  return (
-    hasEnvironmentRoot || path.normalize(rootPath) !== path.normalize(declared)
-  );
+  return hasEnvironmentRoot || normalizedRoot !== normalizedDeclared;
 }
 
 /**
@@ -737,6 +731,7 @@ export function getDefaultPlatformGlobalRulePath(
 ): string | null {
   const trimmedRulesOverride = rulesRelativePathOverride?.trim();
   const trimmedRootOverride = rootOverride?.trim();
+  const pathApi = getPlatformPathApi(targetPlatform);
   if (trimmedRulesOverride) {
     const rootDir = getDefaultPlatformRootDir(
       platform,
@@ -745,13 +740,12 @@ export function getDefaultPlatformGlobalRulePath(
       homeDir,
       trimmedRootOverride,
     );
-    return path.join(rootDir, trimmedRulesOverride);
+    return pathApi.join(rootDir, trimmedRulesOverride);
   }
   if (!platform.globalRuleFile) {
     return null;
   }
   const osKey = getPlatformOsKey(targetPlatform);
-  const pathApi = getPlatformPathApi(targetPlatform);
   if (!trimmedRootOverride && platform.id === STEPCODE_PLATFORM_ID) {
     const stepCodeAgentDir = resolveStepCodeAgentDir({
       targetPlatform,

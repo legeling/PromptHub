@@ -85,6 +85,22 @@ function toPlatformOsKey(targetPlatform: NodeJS.Platform): SkillPlatformOsKey {
   return "linux";
 }
 
+/**
+ * 按目标操作系统返回对应的 Node 路径实现，防止跨平台预设生成混入宿主分隔符。
+ *
+ * @param targetPlatform - 目标操作系统
+ * @returns `path.win32` 或 `path.posix`
+ * @throws {never} 本函数不主动抛出异常
+ */
+function getPresetPathApi(
+  targetPlatform: NodeJS.Platform,
+): path.PlatformPath {
+  if (targetPlatform === "win32") {
+    return path.win32;
+  }
+  return path.posix;
+}
+
 type PrimaryMcpTargetId = (typeof PRIMARY_TARGET_IDS)[number];
 
 /**
@@ -116,6 +132,7 @@ function buildPrimaryMcpTargetPreset(
     override?.rootPath,
   );
   const osKey = toPlatformOsKey(targetPlatform);
+  const pathApi = getPresetPathApi(targetPlatform);
   const rootConfigured = isPlatformRootConfigured(platform, root, {
     rootOverride: override?.rootPath,
     environment,
@@ -130,17 +147,18 @@ function buildPrimaryMcpTargetPreset(
     targetPlatform,
   );
   if (override?.mcpRelativePath) {
-    targetPath = path.join(root, override.mcpRelativePath);
+    targetPath = pathApi.join(root, override.mcpRelativePath);
   } else if (environmentMcpPath) {
     targetPath = environmentMcpPath;
   } else if (id === "deepseek-harness") {
-    targetPath = discoverDshMcpConfigPath(root);
+    targetPath = discoverDshMcpConfigPath(root, targetPlatform);
   } else if (id === "codebuddy") {
     targetPath = discoverCodebuddyMcpConfigPath(
       root,
       homeDir,
       environment,
       rootConfigured,
+      targetPlatform,
     );
   } else if ((id === "trae" || id === "trae-cn") && !rootConfigured) {
     targetPath = resolveTraeMcpConfigPath(
@@ -158,7 +176,7 @@ function buildPrimaryMcpTargetPreset(
     if (!relativePath) {
       throw new Error(`Missing MCP configuration path: ${id}`);
     }
-    targetPath = path.join(root, relativePath);
+    targetPath = pathApi.join(root, relativePath);
   }
   return {
     id,
@@ -214,19 +232,27 @@ export function getMcpTargetPresets(
   );
   const applications = applicationTargets(homeDir, targetPlatform);
   return primary.flatMap((preset) => {
-    if (preset.id === "pi") return [sharedCompatibilityTarget(homeDir), preset];
-    if (preset.id === "cursor") return [preset, ...applications];
+    if (preset.id === "pi") {
+      return [sharedCompatibilityTarget(homeDir, targetPlatform), preset];
+    }
+    if (preset.id === "cursor") {
+      return [preset, ...applications];
+    }
     return [preset];
   });
 }
 
-function sharedCompatibilityTarget(homeDir: string): McpTargetPreset {
+function sharedCompatibilityTarget(
+  homeDir: string,
+  targetPlatform: NodeJS.Platform,
+): McpTargetPreset {
+  const pathApi = getPresetPathApi(targetPlatform);
   return {
     id: SHARED_MCP_PRESET_ID,
     target: "pi",
     scope: "global",
     label: "Shared MCP (~/.agents/mcp/mcp.json)",
-    path: path.join(homeDir, SHARED_MCP_RELATIVE_PATH),
+    path: pathApi.join(homeDir, SHARED_MCP_RELATIVE_PATH),
     platformId: "pi",
   };
 }
@@ -235,19 +261,22 @@ function applicationTargets(
   homeDir: string,
   targetPlatform: NodeJS.Platform,
 ): McpTargetPreset[] {
-  const applicationRoot =
-    targetPlatform === "darwin"
-      ? path.join(homeDir, "Library", "Application Support")
-      : targetPlatform === "win32"
-        ? path.join(homeDir, "AppData", "Roaming")
-        : path.join(homeDir, ".config");
+  const pathApi = getPresetPathApi(targetPlatform);
+  let applicationRoot: string;
+  if (targetPlatform === "darwin") {
+    applicationRoot = pathApi.join(homeDir, "Library", "Application Support");
+  } else if (targetPlatform === "win32") {
+    applicationRoot = pathApi.join(homeDir, "AppData", "Roaming");
+  } else {
+    applicationRoot = pathApi.join(homeDir, ".config");
+  }
   return [
     {
       id: "vscode",
       target: "vscode",
       scope: "global",
       label: "VS Code",
-      path: path.join(applicationRoot, "Code", "User", "mcp.json"),
+      path: pathApi.join(applicationRoot, "Code", "User", "mcp.json"),
     },
   ];
 }

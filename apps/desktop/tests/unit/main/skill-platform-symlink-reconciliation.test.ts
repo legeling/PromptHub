@@ -2,16 +2,30 @@
  * @vitest-environment node
  */
 import fs from "node:fs";
+import fsPromises from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { reconcileManagedSkillSymlinks } from "../../../src/main/services/skill-platform-symlink-reconciliation";
+import {
+  getManagedDirectoryLinkType,
+  normalizeReconciliationPath,
+  reconcileManagedSkillSymlinks,
+  resolveStoredLinkTarget,
+  stripWindowsExtendedPrefix,
+} from "../../../src/main/services/skill-platform-symlink-reconciliation";
 import { reconcileManagedSkillSymlinksOnStartup } from "../../../src/main/services/skill-platform-symlink-startup";
 
 const roots: string[] = [];
 const skill = { id: "skill-1", name: "design-system" };
+const DIRECTORY_LINK_TYPE = getManagedDirectoryLinkType();
+
+function readNormalizedLinkTarget(linkPath: string): string {
+  return normalizeReconciliationPath(
+    resolveStoredLinkTarget(linkPath, fs.readlinkSync(linkPath)),
+  );
+}
 
 function createFixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "skill-link-reconcile-"));
@@ -54,7 +68,7 @@ function createLegacyLink(
     "design-system--12345678",
     "repo",
   );
-  fs.symlinkSync(legacyTarget, linkPath, "dir");
+  fs.symlinkSync(legacyTarget, linkPath, DIRECTORY_LINK_TYPE);
   return { linkPath, legacyTarget };
 }
 
@@ -85,16 +99,18 @@ describe("managed Skill symlink reconciliation", () => {
     fs.mkdirSync(legacyTarget, { recursive: true });
     fs.writeFileSync(path.join(legacyTarget, "SKILL.md"), "# Stale copy\n");
     fs.rmSync(linkPath);
-    fs.symlinkSync(
-      path.relative(path.dirname(linkPath), legacyTarget),
-      linkPath,
-      "dir",
-    );
+    let legacyLinkSource = legacyTarget;
+    if (process.platform !== "win32") {
+      legacyLinkSource = path.relative(path.dirname(linkPath), legacyTarget);
+    }
+    fs.symlinkSync(legacyLinkSource, linkPath, DIRECTORY_LINK_TYPE);
 
     await expect(
       reconcileManagedSkillSymlinks(reconcileOptions(fixture)),
     ).resolves.toMatchObject({ inspected: 1, rebound: 1, failed: 0 });
-    expect(fs.readlinkSync(linkPath)).toBe(fixture.workspace);
+    expect(readNormalizedLinkTarget(linkPath)).toBe(
+      normalizeReconciliationPath(fixture.workspace),
+    );
     expect(fs.readFileSync(path.join(linkPath, "SKILL.md"), "utf8")).toBe(
       "# Design system\n",
     );
@@ -109,12 +125,14 @@ describe("managed Skill symlink reconciliation", () => {
     writeActivations(fixture.platformSkillsDir);
     const linkPath = path.join(fixture.platformSkillsDir, skill.name);
     const externalTarget = path.join(fixture.root, "external", "missing");
-    fs.symlinkSync(externalTarget, linkPath, "dir");
+    fs.symlinkSync(externalTarget, linkPath, DIRECTORY_LINK_TYPE);
 
     await expect(
       reconcileManagedSkillSymlinks(reconcileOptions(fixture)),
     ).resolves.toMatchObject({ rebound: 0, skipped: 1, failed: 0 });
-    expect(fs.readlinkSync(linkPath)).toBe(externalTarget);
+    expect(readNormalizedLinkTarget(linkPath)).toBe(
+      normalizeReconciliationPath(externalTarget),
+    );
 
     fs.rmSync(linkPath);
     fs.mkdirSync(linkPath);
@@ -124,7 +142,7 @@ describe("managed Skill symlink reconciliation", () => {
     expect(fs.lstatSync(linkPath).isDirectory()).toBe(true);
 
     fs.rmSync(linkPath, { recursive: true });
-    fs.symlinkSync(linkPath, linkPath, "dir");
+    fs.symlinkSync(linkPath, linkPath, DIRECTORY_LINK_TYPE);
     await expect(
       reconcileManagedSkillSymlinks(reconcileOptions(fixture)),
     ).resolves.toMatchObject({ rebound: 0, failed: 1 });
@@ -143,19 +161,23 @@ describe("managed Skill symlink reconciliation", () => {
     await expect(
       reconcileManagedSkillSymlinks(reconcileOptions(fixture)),
     ).resolves.toMatchObject({ rebound: 0, skipped: 1 });
-    expect(fs.readlinkSync(linkPath)).toBe(legacyTarget);
+    expect(readNormalizedLinkTarget(linkPath)).toBe(
+      normalizeReconciliationPath(legacyTarget),
+    );
 
     writeActivations(fixture.platformSkillsDir);
     fs.rmSync(fixture.workspace, { recursive: true, force: true });
     const externalWorkspace = path.join(fixture.root, "external-workspace");
     fs.mkdirSync(externalWorkspace);
     fs.writeFileSync(path.join(externalWorkspace, "SKILL.md"), "# External\n");
-    fs.symlinkSync(externalWorkspace, fixture.workspace, "dir");
+    fs.symlinkSync(externalWorkspace, fixture.workspace, DIRECTORY_LINK_TYPE);
 
     await expect(
       reconcileManagedSkillSymlinks(reconcileOptions(fixture)),
     ).resolves.toMatchObject({ rebound: 0, skipped: 1 });
-    expect(fs.readlinkSync(linkPath)).toBe(legacyTarget);
+    expect(readNormalizedLinkTarget(linkPath)).toBe(
+      normalizeReconciliationPath(legacyTarget),
+    );
 
     const escapedSkill = { id: "../escaped", name: skill.name };
     const escapedWorkspace = path.join(
@@ -186,14 +208,38 @@ describe("managed Skill symlink reconciliation", () => {
     const [symlinked, malformed, oversized, unbounded, stateDirectory] =
       fixtures;
     const externalState = path.join(symlinked.root, "external-state.json");
-    fs.writeFileSync(externalState, JSON.stringify({}));
-    fs.symlinkSync(
-      externalState,
-      path.join(
-        symlinked.platformSkillsDir,
-        ".prompthub-platform-activations.json",
-      ),
+    const symlinkedStatePath = path.join(
+      symlinked.platformSkillsDir,
+      ".prompthub-platform-activations.json",
     );
+    fs.writeFileSync(externalState, JSON.stringify({}));
+    let fileSymlinkCreated = false;
+    try {
+      fs.symlinkSync(externalState, symlinkedStatePath);
+      fileSymlinkCreated = true;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (process.platform !== "win32" || code !== "EPERM") {
+        throw error;
+      }
+    }
+    if (!fileSymlinkCreated) {
+      writeActivations(symlinked.platformSkillsDir);
+      const actualLstat = fsPromises.lstat.bind(fsPromises);
+      vi.spyOn(fsPromises, "lstat").mockImplementation(async (...args) => {
+        if (
+          normalizeReconciliationPath(String(args[0])) ===
+          normalizeReconciliationPath(symlinkedStatePath)
+        ) {
+          return {
+            isSymbolicLink: () => true,
+            isFile: () => false,
+            isDirectory: () => false,
+          } as unknown as fs.Stats;
+        }
+        return actualLstat(...args);
+      });
+    }
     fs.writeFileSync(
       path.join(
         malformed.platformSkillsDir,
@@ -268,7 +314,9 @@ describe("managed Skill symlink reconciliation", () => {
         },
       }),
     ).resolves.toMatchObject({ rebound: 0, failed: 1 });
-    expect(fs.readlinkSync(linkPath)).toBe(legacyTarget);
+    expect(readNormalizedLinkTarget(linkPath)).toBe(
+      normalizeReconciliationPath(legacyTarget),
+    );
     expect(
       fs
         .readdirSync(fixture.platformSkillsDir)
@@ -291,11 +339,13 @@ describe("managed Skill symlink reconciliation", () => {
         ...reconcileOptions(fixture),
         injectBeforePublish: (candidate) => {
           fs.rmSync(candidate);
-          fs.symlinkSync(replacementTarget, candidate, "dir");
+          fs.symlinkSync(replacementTarget, candidate, DIRECTORY_LINK_TYPE);
         },
       }),
     ).resolves.toMatchObject({ rebound: 0, failed: 1 });
-    expect(fs.readlinkSync(linkPath)).toBe(replacementTarget);
+    expect(readNormalizedLinkTarget(linkPath)).toBe(
+      normalizeReconciliationPath(replacementTarget),
+    );
     expect(
       fs
         .readdirSync(fixture.platformSkillsDir)
@@ -351,7 +401,7 @@ describe("managed Skill symlink reconciliation", () => {
     const canonicalFixture = createFixture();
     writeActivations(canonicalFixture.platformSkillsDir);
     const canonicalLink = path.join(canonicalFixture.platformSkillsDir, skill.name);
-    fs.symlinkSync(canonicalFixture.workspace, canonicalLink, "dir");
+    fs.symlinkSync(canonicalFixture.workspace, canonicalLink, DIRECTORY_LINK_TYPE);
 
     await expect(
       reconcileManagedSkillSymlinks({
@@ -379,7 +429,7 @@ describe("managed Skill symlink reconciliation", () => {
     const externalDir = path.join(fixture.root, "external-dir");
     fs.mkdirSync(externalDir);
     const linkPath = path.join(fixture.platformSkillsDir, skill.name);
-    fs.symlinkSync(externalDir, linkPath, "dir");
+    fs.symlinkSync(externalDir, linkPath, DIRECTORY_LINK_TYPE);
 
     await expect(
       reconcileManagedSkillSymlinks({
@@ -395,7 +445,64 @@ describe("managed Skill symlink reconciliation", () => {
         ],
       }),
     ).resolves.toMatchObject({ inspected: 1, rebound: 0, healthy: 0, skipped: 1, failed: 0 });
-    expect(fs.readlinkSync(linkPath)).toBe(externalDir);
+    expect(readNormalizedLinkTarget(linkPath)).toBe(
+      normalizeReconciliationPath(externalDir),
+    );
+  });
+
+  it("handles Windows junction path semantics and backup-slot swap fallback cleanly", async () => {
+    expect(getManagedDirectoryLinkType("win32")).toBe("junction");
+    expect(getManagedDirectoryLinkType("darwin")).toBe("dir");
+    expect(stripWindowsExtendedPrefix("\\\\?\\C:\\Users\\Dev\\workspace\\")).toBe(
+      "C:\\Users\\Dev\\workspace\\",
+    );
+    expect(
+      resolveStoredLinkTarget(
+        "C:\\Users\\Dev\\.codex\\skills\\design-system",
+        "\\\\?\\C:\\Users\\Dev\\cache\\skill-workspaces\\skill-1\\",
+        "win32",
+      ),
+    ).toBe("C:\\Users\\Dev\\cache\\skill-workspaces\\skill-1");
+    expect(
+      normalizeReconciliationPath("C:\\Users\\Dev\\Skill\\", "win32"),
+    ).toBe(normalizeReconciliationPath("\\\\?\\c:\\users\\dev\\skill", "win32"));
+
+    // Simulate Windows MoveFileExW refusing direct rename over an existing directory link.
+    const fixture = createFixture();
+    writeActivations(fixture.platformSkillsDir);
+    const { linkPath } = createLegacyLink(
+      fixture.platformSkillsDir,
+      fixture.managedSkillsRoot,
+    );
+    const actualRename = fsPromises.rename.bind(fsPromises);
+    let directReplaceFailedOnce = false;
+    vi.spyOn(fsPromises, "rename").mockImplementation(async (oldPath, newPath) => {
+      if (
+        !directReplaceFailedOnce &&
+        String(oldPath).includes(".stage") &&
+        normalizeReconciliationPath(String(newPath)) ===
+          normalizeReconciliationPath(linkPath)
+      ) {
+        directReplaceFailedOnce = true;
+        throw Object.assign(new Error("EPERM: cannot overwrite existing link"), {
+          code: "EPERM",
+        });
+      }
+      return actualRename(oldPath, newPath);
+    });
+
+    await expect(
+      reconcileManagedSkillSymlinks(reconcileOptions(fixture)),
+    ).resolves.toMatchObject({ inspected: 1, rebound: 1, failed: 0 });
+    expect(directReplaceFailedOnce).toBe(true);
+    expect(readNormalizedLinkTarget(linkPath)).toBe(
+      normalizeReconciliationPath(fixture.workspace),
+    );
+    expect(
+      fs
+        .readdirSync(fixture.platformSkillsDir)
+        .filter((entry) => entry.includes("prompthub-rebind")),
+    ).toEqual([]);
   });
 });
 

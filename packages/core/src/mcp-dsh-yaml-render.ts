@@ -381,27 +381,46 @@ export function redactDshMcpYamlContent(content: string): string {
  * 无 profile 时回退旧版 `$DSH_HOME/config.yaml`）。
  *
  * @param dshRootDir - `$DSH_HOME` 根目录绝对路径
+ * @param targetPlatform - 目标操作系统平台（默认当前运行平台）
  * @returns 补丁文件绝对路径数组
  * @throws {never} 本函数不主动抛出异常
  */
-export function discoverDshPatchFiles(dshRootDir: string): string[] {
-  const profilesDir = path.join(dshRootDir, "profiles");
+export function discoverDshPatchFiles(
+  dshRootDir: string,
+  targetPlatform: NodeJS.Platform = process.platform,
+): string[] {
+  let pathApi = path.posix;
+  if (targetPlatform === "win32") {
+    pathApi = path.win32;
+  }
+  const canProbeHostFilesystem =
+    targetPlatform === process.platform ||
+    (targetPlatform !== "win32" && process.platform !== "win32");
+  const profilesDir = pathApi.join(dshRootDir, "profiles");
   const found: string[] = [];
-  if (fs.existsSync(profilesDir)) {
+  if (canProbeHostFilesystem && fs.existsSync(profilesDir)) {
     try {
       const entries = fs.readdirSync(profilesDir, { withFileTypes: true });
       const names = entries
         .filter((entry) => entry.isDirectory())
         .map((entry) => entry.name)
         .sort((left, right) => {
-          if (left === "desktop") return -1;
-          if (right === "desktop") return 1;
-          if (left === "web") return -1;
-          if (right === "web") return 1;
+          if (left === "desktop") {
+            return -1;
+          }
+          if (right === "desktop") {
+            return 1;
+          }
+          if (left === "web") {
+            return -1;
+          }
+          if (right === "web") {
+            return 1;
+          }
           return left.localeCompare(right);
         });
       for (const name of names) {
-        const patchPath = path.join(profilesDir, name, "cordis.patch.yml");
+        const patchPath = pathApi.join(profilesDir, name, "cordis.patch.yml");
         if (fs.existsSync(patchPath)) {
           found.push(patchPath);
         }
@@ -413,11 +432,11 @@ export function discoverDshPatchFiles(dshRootDir: string): string[] {
   if (found.length > 0) {
     return found;
   }
-  const legacyConfig = path.join(dshRootDir, "config.yaml");
-  if (fs.existsSync(legacyConfig)) {
+  const legacyConfig = pathApi.join(dshRootDir, "config.yaml");
+  if (canProbeHostFilesystem && fs.existsSync(legacyConfig)) {
     return [legacyConfig];
   }
-  return [path.join(profilesDir, "web", "cordis.patch.yml")];
+  return [pathApi.join(profilesDir, "web", "cordis.patch.yml")];
 }
 
 /**
@@ -426,9 +445,13 @@ export function discoverDshPatchFiles(dshRootDir: string): string[] {
  * 其他已初始化 profile 或旧版 `config.yaml`；全部不存在时回退默认 `profiles/web/cordis.patch.yml`。
  *
  * @param dshRootDir - `$DSH_HOME` 根目录绝对路径
+ * @param targetPlatform - 目标操作系统平台（默认当前运行平台）
  * @returns 首选 MCP 配置文件绝对路径
  * @throws {never} 本函数不主动抛出异常
  */
-export function discoverDshMcpConfigPath(dshRootDir: string): string {
-  return discoverDshPatchFiles(dshRootDir)[0];
+export function discoverDshMcpConfigPath(
+  dshRootDir: string,
+  targetPlatform: NodeJS.Platform = process.platform,
+): string {
+  return discoverDshPatchFiles(dshRootDir, targetPlatform)[0];
 }

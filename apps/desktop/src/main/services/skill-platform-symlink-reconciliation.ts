@@ -19,6 +19,95 @@ import {
 } from "./skill-installer-platform";
 
 const MAX_PLATFORM_ACTIVATION_BYTES = 1024 * 1024;
+const WINDOWS_EXTENDED_DRIVE_PREFIX = /^\\\\\?\\([A-Za-z]:[\\/])/u;
+const WINDOWS_RENAME_REPLACE_ERROR_CODES = new Set([
+  "EPERM",
+  "EEXIST",
+  "EISDIR",
+  "ENOTEMPTY",
+  "EACCES",
+]);
+
+/**
+ * 返回当前平台用于目录链接的 `fs.symlink` 类型：
+ * Windows 使用无需管理员权限的 `"junction"`，POSIX 平台使用 `"dir"`。
+ *
+ * @param targetPlatform - 目标操作系统平台
+ * @returns 目录符号链接类型
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function getManagedDirectoryLinkType(
+  targetPlatform: NodeJS.Platform = process.platform,
+): "dir" | "junction" {
+  if (targetPlatform === "win32") {
+    return "junction";
+  }
+  return "dir";
+}
+
+/**
+ * 去除 Windows 扩展长度驱动器前缀（如 `\\?\C:\...`），保证 `readlink` 返回的联接目标可与普通路径一致比对。
+ *
+ * @param rawPath - 原始路径字符串
+ * @returns 去除扩展前缀后的路径
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function stripWindowsExtendedPrefix(rawPath: string): string {
+  return rawPath.replace(WINDOWS_EXTENDED_DRIVE_PREFIX, "$1");
+}
+
+/**
+ * 将路径按目标平台解析并规范化为可比对形式（Windows 下忽略大小写并去除扩展前缀与尾部斜杠）。
+ *
+ * @param targetPath - 待规范化路径
+ * @param targetPlatform - 目标操作系统平台
+ * @returns 规范化比对键
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function normalizeReconciliationPath(
+  targetPath: string,
+  targetPlatform: NodeJS.Platform = process.platform,
+): string {
+  const cleaned = stripWindowsExtendedPrefix(targetPath);
+  if (targetPlatform === "win32") {
+    return path.win32.resolve(cleaned).toLowerCase();
+  }
+  return path.posix.resolve(cleaned);
+}
+
+/**
+ * 判断两个路径在目标平台上是否指向同一位置。
+ *
+ * @param leftPath - 左侧路径
+ * @param rightPath - 右侧路径
+ * @param targetPlatform - 目标操作系统平台
+ * @returns 指向同一路径时返回 `true`
+ * @throws {never} 本函数不主动抛出异常
+ */
+function isSameReconciliationPath(
+  leftPath: string,
+  rightPath: string,
+  targetPlatform: NodeJS.Platform = process.platform,
+): boolean {
+  return (
+    normalizeReconciliationPath(leftPath, targetPlatform) ===
+    normalizeReconciliationPath(rightPath, targetPlatform)
+  );
+}
+
+/**
+ * 构造跨平台只读防跟随打开标志，兼容 Windows 缺失 `O_NOFOLLOW` 常量的运行时。
+ *
+ * @returns `fs.open` 标志位
+ * @throws {never} 本函数不主动抛出异常
+ */
+function buildNoFollowOpenFlags(): number {
+  let flags = fsConstants.O_RDONLY;
+  if (typeof fsConstants.O_NOFOLLOW === "number") {
+    flags = flags | fsConstants.O_NOFOLLOW;
+  }
+  return flags;
+}
 
 type SkillIdentity = Pick<Skill, "id" | "name">;
 
@@ -51,30 +140,62 @@ function emptyResult(): ManagedSkillSymlinkReconciliationResult {
   return { inspected: 0, rebound: 0, healthy: 0, skipped: 0, failed: 0 };
 }
 
-function isDirectChild(rootPath: string, candidatePath: string): boolean {
-  const root = path.resolve(rootPath);
-  const candidate = path.resolve(candidatePath);
-  return path.dirname(candidate) === root && candidate !== root;
+function isDirectChild(
+  rootPath: string,
+  candidatePath: string,
+  targetPlatform: NodeJS.Platform = process.platform,
+): boolean {
+  let pathApi = path.posix;
+  if (targetPlatform === "win32") {
+    pathApi = path.win32;
+  }
+  const root = normalizeReconciliationPath(rootPath, targetPlatform);
+  const candidate = normalizeReconciliationPath(candidatePath, targetPlatform);
+  return pathApi.dirname(candidate) === root && candidate !== root;
 }
 
-function resolveStoredLinkTarget(
+/**
+ * 解析 `readlink` 读取出的软链或 Windows junction 指向目标，兼容相对路径、`\\?\` 前缀及尾部反斜杠。
+ *
+ * @param linkPath - 链接自身路径
+ * @param storedTarget - `readlink` 返回的原始目标字符串
+ * @param targetPlatform - 目标操作系统平台
+ * @returns 解析后的绝对目标路径
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function resolveStoredLinkTarget(
   linkPath: string,
   storedTarget: string,
+  targetPlatform: NodeJS.Platform = process.platform,
 ): string {
-  return path.resolve(
-    path.isAbsolute(storedTarget)
-      ? storedTarget
-      : path.join(path.dirname(linkPath), storedTarget),
-  );
+  let pathApi = path.posix;
+  if (targetPlatform === "win32") {
+    pathApi = path.win32;
+  }
+  const cleanedTarget = stripWindowsExtendedPrefix(storedTarget);
+  if (pathApi.isAbsolute(cleanedTarget)) {
+    return pathApi.resolve(cleanedTarget);
+  }
+  return pathApi.resolve(pathApi.dirname(linkPath), cleanedTarget);
 }
 
 function isLegacyManagedRepoTarget(
   managedSkillsRoot: string,
   targetPath: string,
+  targetPlatform: NodeJS.Platform = process.platform,
 ): boolean {
+  let pathApi = path.posix;
+  if (targetPlatform === "win32") {
+    pathApi = path.win32;
+  }
+  const baseName = pathApi.basename(targetPath);
+  let isRepoSegment = baseName === "repo";
+  if (targetPlatform === "win32") {
+    isRepoSegment = baseName.toLowerCase() === "repo";
+  }
   return (
-    path.basename(targetPath) === "repo" &&
-    isDirectChild(managedSkillsRoot, path.dirname(targetPath))
+    isRepoSegment &&
+    isDirectChild(managedSkillsRoot, pathApi.dirname(targetPath), targetPlatform)
   );
 }
 
@@ -87,7 +208,7 @@ async function readBoundedActivationState(
   const statePath = path.join(skillsDir, PLATFORM_ACTIVATION_STATE_FILE);
   const stateStats = await fs.lstat(statePath).catch(() => null);
   if (!stateStats?.isFile()) return null;
-  const flags = fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW;
+  const flags = buildNoFollowOpenFlags();
   const handle = await openFile(statePath, flags).catch(() => null);
   if (!handle) return null;
   try {
@@ -122,6 +243,15 @@ async function isSafeCanonicalWorkspace(
   );
 }
 
+/**
+ * 安全替换既有的托管目录符号链接或 Windows junction：
+ * - POSIX 优先通过同目录暂存链接单次 `rename` 原子替换；
+ * - Windows（或直替返回目标冲突错误码）改走「备份槽移出 -> 暂存迁入 -> 清理备份」流程，并在失败时回滚恢复原链接。
+ *
+ * @param input - 链接路径、期望原目标、规范工作区路径与可选测试注入钩子
+ * @returns 无返回值
+ * @throws {Error} 检测到并发变更或文件系统替换失败时抛出异常
+ */
 async function replaceManagedSymlink(input: {
   linkPath: string;
   storedTarget: string;
@@ -130,18 +260,53 @@ async function replaceManagedSymlink(input: {
 }): Promise<void> {
   const suffix = `prompthub-rebind-${process.pid}-${randomUUID()}`;
   const stagePath = `${input.linkPath}.${suffix}.stage`;
+  const backupPath = `${input.linkPath}.${suffix}.backup`;
+  const linkType = getManagedDirectoryLinkType();
+  const resolvedWorkspace = path.resolve(input.workspacePath);
   let stageExists = false;
+  let backupExists = false;
   try {
-    await fs.symlink(input.workspacePath, stagePath, "dir");
+    await fs.symlink(resolvedWorkspace, stagePath, linkType);
     stageExists = true;
     input.injectBeforePublish?.(input.linkPath);
     if ((await fs.readlink(input.linkPath)) !== input.storedTarget) {
       throw new Error("Managed Skill link changed during reconciliation");
     }
-    await fs.rename(stagePath, input.linkPath);
-    stageExists = false;
+
+    if (process.platform === "win32") {
+      await fs.rename(input.linkPath, backupPath);
+      backupExists = true;
+      await fs.rename(stagePath, input.linkPath);
+      stageExists = false;
+      await fs.rm(backupPath, { force: true });
+      backupExists = false;
+      return;
+    }
+
+    try {
+      await fs.rename(stagePath, input.linkPath);
+      stageExists = false;
+    } catch (renameError) {
+      const code = getErrorCode(renameError);
+      if (!code || !WINDOWS_RENAME_REPLACE_ERROR_CODES.has(code)) {
+        throw renameError;
+      }
+      await fs.rename(input.linkPath, backupPath);
+      backupExists = true;
+      await fs.rename(stagePath, input.linkPath);
+      stageExists = false;
+      await fs.rm(backupPath, { force: true });
+      backupExists = false;
+    }
+  } catch (error) {
+    if (backupExists) {
+      await fs.rename(backupPath, input.linkPath).catch(() => undefined);
+    }
+    throw error;
   } finally {
-    if (stageExists) await fs.rm(stagePath, { force: true });
+    if (stageExists) {
+      await fs.rm(stagePath, { force: true });
+    }
   }
 }
 
@@ -284,12 +449,13 @@ export async function reconcileManagedSkillSymlinks(
       );
       if (copyOnly) {
         const isManagedCanonicalLink = Boolean(
-          resolvedTarget && resolvedTarget === path.resolve(workspacePath),
+          resolvedTarget &&
+            isSameReconciliationPath(resolvedTarget, workspacePath),
         );
         const isManagedSourceLink = Boolean(
           resolvedTarget &&
-          activation.sourcePath &&
-          resolvedTarget === path.resolve(activation.sourcePath),
+            activation.sourcePath &&
+            isSameReconciliationPath(resolvedTarget, activation.sourcePath),
         );
         const isManagedCopyOnlyLink =
           isLegacyManagedTarget || isManagedCanonicalLink || isManagedSourceLink;

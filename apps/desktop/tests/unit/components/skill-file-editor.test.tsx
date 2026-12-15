@@ -1406,6 +1406,31 @@ describe("SkillFileEditor", () => {
     );
     expect(fullscreenStage).toHaveStyle({ width: "125%", height: "125%" });
 
+    const fullscreenViewport = fullscreenImage.closest(
+      ".skill-file-editor__resource-image-viewport",
+    ) as HTMLElement;
+    expect(fullscreenViewport).not.toBeNull();
+    // Panning without jsdom pointer-capture primitives must not throw.
+    fireEvent.pointerDown(fullscreenViewport, {
+      pointerId: 2,
+      button: 0,
+      clientX: 50,
+      clientY: 40,
+    });
+    expect(fullscreenViewport).toHaveClass(
+      "skill-file-editor__resource-image-viewport--panning",
+    );
+    fireEvent.pointerMove(fullscreenViewport, {
+      pointerId: 2,
+      clientX: 30,
+      clientY: 25,
+    });
+    expect(fullscreenStage).toHaveStyle({ translate: "-20px -15px" });
+    fireEvent.pointerUp(fullscreenViewport, { pointerId: 2 });
+    expect(fullscreenViewport).not.toHaveClass(
+      "skill-file-editor__resource-image-viewport--panning",
+    );
+
     fireEvent.click(
       within(fullscreenDialog).getByRole("button", { name: "Reset zoom" }),
     );

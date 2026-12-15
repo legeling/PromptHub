@@ -69,7 +69,7 @@ export function resolveTraeMcpConfigPath(
     appFolder = "Trae CN";
   }
   if (targetPlatform === "darwin") {
-    return path.join(
+    return path.posix.join(
       homeDir,
       "Library",
       "Application Support",
@@ -80,12 +80,13 @@ export function resolveTraeMcpConfigPath(
   }
   if (targetPlatform === "win32") {
     const appData =
-      environment.APPDATA?.trim() || path.join(homeDir, "AppData", "Roaming");
-    return path.join(appData, appFolder, "User", "mcp.json");
+      environment.APPDATA?.trim() ||
+      path.win32.join(homeDir, "AppData", "Roaming");
+    return path.win32.join(appData, appFolder, "User", "mcp.json");
   }
   const configHome =
-    environment.XDG_CONFIG_HOME?.trim() || path.join(homeDir, ".config");
-  return path.join(configHome, appFolder, "User", "mcp.json");
+    environment.XDG_CONFIG_HOME?.trim() || path.posix.join(homeDir, ".config");
+  return path.posix.join(configHome, appFolder, "User", "mcp.json");
 }
 
 /**
@@ -128,7 +129,7 @@ export function resolveCodebuddyMcpCandidatePaths(
     }
   }
 
-  let joinPath = path.join;
+  let joinPath = path.posix.join;
   if (targetPlatform === "win32") {
     joinPath = path.win32.join;
   }
@@ -150,6 +151,7 @@ export function resolveCodebuddyMcpCandidatePaths(
  * @param homeDir - 用户主目录
  * @param environment - 环境变量映射
  * @param rootConfigured - 是否已通过覆盖项或环境变量显式配置根目录
+ * @param targetPlatform - 目标操作系统平台（默认当前运行平台）
  * @returns 命中的 MCP 配置文件绝对路径
  * @throws {never} 本函数不主动抛出异常
  */
@@ -158,16 +160,23 @@ export function discoverCodebuddyMcpConfigPath(
   homeDir: string,
   environment: NodeJS.ProcessEnv = process.env,
   rootConfigured = false,
+  targetPlatform: NodeJS.Platform = process.platform,
 ): string {
   const candidates = resolveCodebuddyMcpCandidatePaths(
     codebuddyRootDir,
     homeDir,
     environment,
     rootConfigured,
+    targetPlatform,
   );
-  for (const candidate of candidates) {
-    if (fs.existsSync(candidate)) {
-      return candidate;
+  const canProbeHostFilesystem =
+    targetPlatform === process.platform ||
+    (targetPlatform !== "win32" && process.platform !== "win32");
+  if (canProbeHostFilesystem) {
+    for (const candidate of candidates) {
+      if (fs.existsSync(candidate)) {
+        return candidate;
+      }
     }
   }
   return candidates[0];
