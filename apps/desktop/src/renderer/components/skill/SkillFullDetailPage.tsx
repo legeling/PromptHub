@@ -1052,7 +1052,7 @@ export function SkillFullDetailPage({
   };
 
   return (
-    <div className="flex-1 flex flex-col h-full app-wallpaper-section overflow-hidden animate-in fade-in slide-in-from-right-4 duration-smooth">
+    <div className="flex-1 min-w-0 flex flex-col h-full app-wallpaper-section overflow-hidden animate-in fade-in slide-in-from-right-4 duration-smooth">
       <SkillDetailHeader
         agentActions={agentActions}
         agentContext={agentContext}

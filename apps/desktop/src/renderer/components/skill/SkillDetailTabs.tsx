@@ -40,7 +40,7 @@ export function SkillDetailTabs({
   const canScan = getRuntimeCapabilities().skillSafetyScan;
   const scanEnabled = settingEnabled && canScan;
   return (
-    <div className="flex items-center px-6 gap-6 border-b border-border bg-accent/20">
+    <div className="flex flex-wrap items-center px-6 gap-x-6 gap-y-1 border-b border-border bg-accent/20">
       <TabButton
         active={activeTab === "preview"}
         icon={<BookOpenIcon className="w-4 h-4" aria-hidden="true" />}

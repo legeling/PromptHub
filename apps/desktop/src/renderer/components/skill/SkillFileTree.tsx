@@ -206,12 +206,16 @@ function SkillFileTreeView(props: SkillFileTreeProps) {
             type="button"
             className="skill-file-editor__open-explorer-btn"
             onClick={() => void props.onOpenInExplorer()}
+            title={props.t("skill.openInExplorer", "Open in File Manager")}
           >
             <ExternalLinkIcon
               aria-hidden="true"
+              className="shrink-0"
               style={{ width: "0.75rem", height: "0.75rem" }}
             />
-            {props.t("skill.openInExplorer", "Open in File Manager")}
+            <span className="truncate">
+              {props.t("skill.openInExplorer", "Open in File Manager")}
+            </span>
           </button>
         </div>
       ) : null}

@@ -1170,9 +1170,12 @@ export function SkillFileEditor({
             <>
               {/* Editor header */}
               <div className="skill-file-editor__editor-header">
-                <div className="skill-file-editor__editor-file-name">
+                <div
+                  className="skill-file-editor__editor-file-name"
+                  title={currentFile.path}
+                >
                   {getFileIcon(currentFile.path, false, false)}
-                  {currentFile.path}
+                  <span className="truncate">{currentFile.path}</span>
                   {isModified(selectedFile) && (
                     <span className="skill-file-editor__tree-item-dot" />
                   )}

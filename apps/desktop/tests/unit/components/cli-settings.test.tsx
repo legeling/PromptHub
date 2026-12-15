@@ -710,4 +710,51 @@ describe("CLISettings", () => {
     });
     expect(showToast).toHaveBeenCalledWith("Install command copied", "success");
   });
+
+  it("renders plain CLI status descriptions without literal Markdown backticks across all 7 locales", async () => {
+    const localeModules = await Promise.all([
+      import("../../../src/renderer/i18n/locales/zh.json"),
+      import("../../../src/renderer/i18n/locales/zh-TW.json"),
+      import("../../../src/renderer/i18n/locales/en.json"),
+      import("../../../src/renderer/i18n/locales/ja.json"),
+      import("../../../src/renderer/i18n/locales/de.json"),
+      import("../../../src/renderer/i18n/locales/fr.json"),
+      import("../../../src/renderer/i18n/locales/es.json"),
+    ]);
+
+    for (const mod of localeModules) {
+      const settings = mod.default.settings;
+      for (const key of [
+        "cliCheckingStatus",
+        "cliInstalledDesc",
+        "cliNotInstalledDesc",
+      ] as const) {
+        expect(settings[key]).toContain("prompthub");
+        expect(settings[key]).not.toContain("`");
+      }
+    }
+
+    installWindowMocks({
+      electron: {
+        cli: {
+          getStatus: vi.fn().mockResolvedValue({
+            ...FALLBACK_CLI_STATUS,
+            installed: false,
+            packageManager: "pnpm",
+            packageManagerVersion: "12.5.1",
+          }),
+          install: vi.fn(),
+        },
+      },
+    });
+
+    await act(async () => {
+      await renderWithI18n(<CLISettings />, { language: "zh" });
+    });
+
+    expect(
+      await screen.findByText("当前机器还没有可用的 prompthub 命令。"),
+    ).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("`prompthub`");
+  });
 });

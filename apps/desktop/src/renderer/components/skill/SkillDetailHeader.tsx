@@ -86,29 +86,37 @@ export function SkillDetailHeader({
     });
   }
   return (
-    <div className="flex items-center justify-between px-6 py-4 border-b border-border sticky top-0 app-wallpaper-panel-strong z-10">
-      <div className="flex items-center gap-4">
+    <div
+      data-testid="skill-detail-header"
+      className="flex flex-wrap items-center justify-between gap-3 px-6 py-4 border-b border-border sticky top-0 app-wallpaper-panel-strong z-10"
+    >
+      <div
+        className="flex min-w-0 flex-1 items-center gap-4"
+        style={{ flexBasis: "14rem" }}
+      >
         <button
           type="button"
           onClick={onBack}
-          className="p-2 -ml-2 text-muted-foreground hover:text-foreground hover:bg-accent rounded-lg transition-all active:scale-press-in"
+          className="shrink-0 p-2 -ml-2 text-muted-foreground hover:text-foreground hover:bg-accent rounded-lg transition-all active:scale-press-in"
           aria-label={t("common.back", "Back")}
           title={t("common.back", "Back")}
         >
           <ArrowLeftIcon className="w-5 h-5" aria-hidden="true" />
         </button>
-        <SkillIcon
-          iconUrl={selectedSkill.icon_url}
-          iconEmoji={selectedSkill.icon_emoji}
-          backgroundColor={selectedSkill.icon_background}
-          name={selectedSkill.name}
-          size="lg"
-        />
-        <div>
+        <div className="shrink-0">
+          <SkillIcon
+            iconUrl={selectedSkill.icon_url}
+            iconEmoji={selectedSkill.icon_emoji}
+            backgroundColor={selectedSkill.icon_background}
+            name={selectedSkill.name}
+            size="lg"
+          />
+        </div>
+        <div className="min-w-0 flex-1">
           <h2 className="leading-tight">
             <button
               type="button"
-              className="block max-w-full cursor-default rounded-md text-left text-xl font-bold text-foreground transition-colors hover:text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+              className="block max-w-full break-words cursor-default rounded-md text-left text-xl font-bold text-foreground transition-colors hover:text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:ring-offset-2 focus-visible:ring-offset-background"
               onClick={() => void onCopyTitle()}
               title={t("skill.copyTitle", {
                 name: selectedSkill.name,
@@ -136,7 +144,10 @@ export function SkillDetailHeader({
           </div>
         </div>
       </div>
-      <div className="flex items-center gap-2">
+      <div
+        data-testid="skill-detail-header-actions"
+        className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1.5"
+      >
         {isProjectDetail && projectContext ? (
           <ProjectHeaderActions
             actions={projectActions}
