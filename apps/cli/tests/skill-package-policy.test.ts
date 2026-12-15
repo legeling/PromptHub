@@ -373,42 +373,41 @@ describe("Skill package policy", () => {
     ).toBe(SKILL_SECRET_SCAN_MAX_FILE_BYTES + 1);
   });
 
-  it("fails closed when the filtered package exceeds the entry budget", async () => {
+  it("imports large local Skill packages beyond the retired 500-file cap without losing files", async () => {
     const root = makeTempRoot(tempDirs);
-    const skillDir = writeSkill(root, "entry-limit-skill");
-    for (let index = 0; index < 500; index += 1) {
+    const skillDir = writeSkill(root, "large-local-skill");
+    const templateFileCount = 600;
+    for (let index = 0; index < templateFileCount; index += 1) {
       fs.writeFileSync(
         path.join(skillDir, `note-${String(index).padStart(3, "0")}.txt`),
         "safe",
         "utf8",
       );
     }
-    fs.writeFileSync(
-      path.join(skillDir, "zz-secret.txt"),
-      "node_password=correct-horse-battery-staple",
-      "utf8",
-    );
 
     const result = await execCli([
       ...withDataDir(root),
+      "--full",
       "skill",
       "import",
       skillDir,
     ]);
 
-    expect(result.exitCode).toBe(4);
-    expect(result.errorJson.error).toMatchObject({
-      code: "SKILL_PACKAGE_ENTRY_LIMIT_EXCEEDED",
-      details: {
-        limitEntries: 500,
-      },
-    });
-    expect(result.joinedStderr).not.toContain("correct-horse");
+    expect(result.exitCode).toBe(0);
+    expect(result.json.name).toBe("large-local-skill");
+
+    const filesRes = await execCli([
+      ...withDataDir(root),
+      "skill",
+      "repo-files",
+      "large-local-skill",
+    ]);
+    expect(filesRes.exitCode).toBe(0);
     expect(
-      fs.existsSync(
-        path.join(root, "user-data", "data", "skills", "entry-limit-skill"),
+      (filesRes.json as Array<{ isDirectory: boolean }>).filter(
+        (entry) => !entry.isDirectory,
       ),
-    ).toBe(false);
+    ).toHaveLength(templateFileCount + 1);
   });
 
   it("imports Git content without source or credential assessments", async () => {

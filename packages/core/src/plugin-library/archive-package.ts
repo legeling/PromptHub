@@ -11,8 +11,8 @@ import {
 } from "../skills/network-settings";
 import {
   CorePluginError,
-  MAX_PLUGIN_PACKAGE_SNAPSHOT_FILES,
-  MAX_PLUGIN_PACKAGE_SNAPSHOT_FILE_BYTES,
+  MAX_REMOTE_PLUGIN_ARCHIVE_FILES,
+  MAX_REMOTE_PLUGIN_ARCHIVE_FILE_BYTES,
   PLUGIN_PACKAGE_SNAPSHOT_IGNORED_DIRS,
   normalizeRelativePosixPath,
   ensureInsideDirectory,
@@ -47,7 +47,7 @@ function extractFile(
 ): void {
   if (
     file.originalSize !== undefined &&
-    file.originalSize > MAX_PLUGIN_PACKAGE_SNAPSHOT_FILE_BYTES
+    file.originalSize > MAX_REMOTE_PLUGIN_ARCHIVE_FILE_BYTES
   ) {
     throw new CorePluginError(
       "PACKAGE_TOO_LARGE",
@@ -63,7 +63,7 @@ function extractFile(
   file.ondata = (error, data, final) => {
     if (error) throw error;
     size += data.length;
-    if (size > MAX_PLUGIN_PACKAGE_SNAPSHOT_FILE_BYTES) {
+    if (size > MAX_REMOTE_PLUGIN_ARCHIVE_FILE_BYTES) {
       throw new CorePluginError(
         "PACKAGE_TOO_LARGE",
         "Plugin archive file exceeds package limit",
@@ -100,7 +100,7 @@ function extractArchive(bytes: Uint8Array, directory: string): void {
         "Duplicate Plugin archive path",
       );
     identities.add(identity);
-    if (++fileCount > MAX_PLUGIN_PACKAGE_SNAPSHOT_FILES)
+    if (++fileCount > MAX_REMOTE_PLUGIN_ARCHIVE_FILES)
       throw new CorePluginError(
         "PACKAGE_TOO_LARGE",
         "Plugin archive exceeds package file count",

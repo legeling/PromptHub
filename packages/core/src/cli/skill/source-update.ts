@@ -12,14 +12,18 @@ async function readSource(
   skill: Skill,
   deps: CliSkillServiceDeps,
 ): Promise<SkillFileSnapshot[]> {
-  if (skill.source_url && resolveSkillGitSource(skill.source_url))
+  if (skill.source_url && resolveSkillGitSource(skill.source_url)) {
     return withSelectedGitSkill(
       skill.source_url,
-      { branch: skill.source_branch, directory: skill.source_directory },
+      {
+        branch: skill.source_branch,
+        directory: skill.source_directory,
+      },
       deps.gitCloneImpl ?? gitClone,
-      readSkillFileSnapshots,
+      (directory) => readSkillFileSnapshots(directory),
       deps.fetchArchive,
     );
+  }
   const source = skill.content_url || skill.source_url;
   if (!source) throw new Error("Skill has no update source");
   if (/^https:\/\//i.test(source))

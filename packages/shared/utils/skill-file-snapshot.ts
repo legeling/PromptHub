@@ -38,46 +38,86 @@ function base64ByteLength(content: string): number {
   return (content.length / 4) * 3 - padding;
 }
 
-export function skillSnapshotByteLength(value: SkillFileSnapshot): number {
-  if (!value || typeof value.content !== "string")
+export interface SkillSnapshotLimits {
+  maxFiles: number;
+  maxFileBytes: number;
+  maxTotalBytes: number;
+}
+
+const DEFAULT_SKILL_SNAPSHOT_LIMITS: Readonly<SkillSnapshotLimits> =
+  Object.freeze({
+    maxFiles: MAX_SKILL_PACKAGE_FILES,
+    maxFileBytes: MAX_SKILL_PACKAGE_FILE_BYTES,
+    maxTotalBytes: MAX_SKILL_PACKAGE_TOTAL_BYTES,
+  });
+
+function resolveSkillSnapshotLimits(
+  overrides?: Partial<SkillSnapshotLimits>,
+): SkillSnapshotLimits {
+  if (!overrides) {
+    return DEFAULT_SKILL_SNAPSHOT_LIMITS;
+  }
+
+  return {
+    maxFiles: overrides.maxFiles ?? DEFAULT_SKILL_SNAPSHOT_LIMITS.maxFiles,
+    maxFileBytes:
+      overrides.maxFileBytes ?? DEFAULT_SKILL_SNAPSHOT_LIMITS.maxFileBytes,
+    maxTotalBytes:
+      overrides.maxTotalBytes ?? DEFAULT_SKILL_SNAPSHOT_LIMITS.maxTotalBytes,
+  };
+}
+
+export function skillSnapshotByteLength(
+  value: SkillFileSnapshot,
+  limits?: Partial<SkillSnapshotLimits>,
+): number {
+  const resolvedLimits = resolveSkillSnapshotLimits(limits);
+  if (!value || typeof value.content !== "string") {
     throw new Error("Invalid Skill snapshot content");
+  }
   validateSkillSnapshotPath(value.relativePath);
   let size: number;
   if (value.encoding === "base64") {
     if (
       value.content.length >
-      Math.ceil(MAX_SKILL_PACKAGE_FILE_BYTES / 3) * 4
+      Math.ceil(resolvedLimits.maxFileBytes / 3) * 4
     ) {
       throw new Error("Skill snapshot file limit exceeded");
     }
     size = base64ByteLength(value.content);
   } else if (value.encoding === undefined || value.encoding === "utf8") {
-    if (value.content.length > MAX_SKILL_PACKAGE_FILE_BYTES)
+    if (value.content.length > resolvedLimits.maxFileBytes) {
       throw new Error("Skill snapshot file limit exceeded");
+    }
     size = encoder.encode(value.content).byteLength;
   } else {
     throw new Error("Unsupported Skill snapshot encoding");
   }
-  if (size > MAX_SKILL_PACKAGE_FILE_BYTES)
+  if (size > resolvedLimits.maxFileBytes) {
     throw new Error("Skill snapshot file limit exceeded");
+  }
   return size;
 }
 
 export function validateSkillFileSnapshots(
   values: readonly SkillFileSnapshot[],
+  limits?: Partial<SkillSnapshotLimits>,
 ): void {
-  if (!Array.isArray(values) || values.length > MAX_SKILL_PACKAGE_FILES) {
+  const resolvedLimits = resolveSkillSnapshotLimits(limits);
+  if (!Array.isArray(values) || values.length > resolvedLimits.maxFiles) {
     throw new Error("Skill snapshot file count limit exceeded");
   }
   const paths = new Set<string>();
   let size = 0;
   for (const value of values) {
-    size += skillSnapshotByteLength(value);
-    if (paths.has(value.relativePath))
+    size += skillSnapshotByteLength(value, resolvedLimits);
+    if (paths.has(value.relativePath)) {
       throw new Error("Skill snapshot duplicate file path");
+    }
     paths.add(value.relativePath);
-    if (size > MAX_SKILL_PACKAGE_TOTAL_BYTES)
+    if (size > resolvedLimits.maxTotalBytes) {
       throw new Error("Skill snapshot total byte limit exceeded");
+    }
   }
 }
 
@@ -107,10 +147,13 @@ export function withSkillSnapshotEntrypoint(
 export function encodeSkillFileSnapshot(
   relativePath: string,
   bytes: Uint8Array,
+  limits?: Partial<SkillSnapshotLimits>,
 ): SkillFileSnapshot {
+  const resolvedLimits = resolveSkillSnapshotLimits(limits);
   validateSkillSnapshotPath(relativePath);
-  if (bytes.byteLength > MAX_SKILL_PACKAGE_FILE_BYTES)
+  if (bytes.byteLength > resolvedLimits.maxFileBytes) {
     throw new Error("Skill snapshot file limit exceeded");
+  }
   if (!bytes.includes(0)) {
     try {
       return {

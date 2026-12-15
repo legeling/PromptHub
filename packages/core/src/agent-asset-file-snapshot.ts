@@ -2,8 +2,8 @@ import fs from "fs";
 import path from "path";
 import type { AgentAssetFileSnapshot } from "@prompthub/shared/types/sync";
 
-const MAX_AGENT_ASSET_FILE_BYTES = 5 * 1024 * 1024;
-const MAX_AGENT_ASSET_FILE_COUNT = 5000;
+const MAX_AGENT_ASSET_FILE_BYTES = 512 * 1024 * 1024;
+const MAX_AGENT_ASSET_FILE_COUNT = 50_000;
 const IGNORED_DIRECTORIES = new Set([
   ".git",
   "node_modules",

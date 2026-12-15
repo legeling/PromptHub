@@ -8,10 +8,13 @@ import { strToU8, zipSync } from "fflate";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { extractSkillZipArchive } from "../../../src/main/services/skill-archive-extractor";
 import {
-  MAX_SKILL_PACKAGE_DEPTH,
-  MAX_SKILL_PACKAGE_FILE_BYTES,
-  MAX_SKILL_PACKAGE_FILES,
-} from "../../../src/main/services/skill-package-validation";
+  MAX_REMOTE_SKILL_ARCHIVE_DEPTH,
+  MAX_REMOTE_SKILL_ARCHIVE_FILE_BYTES,
+  MAX_REMOTE_SKILL_ARCHIVE_FILES,
+} from "@prompthub/shared/constants/skill-package";
+
+const TEST_ARCHIVE_FILE_LIMIT = 40;
+const TEST_ARCHIVE_FILE_BYTES_LIMIT = 4 * 1024;
 
 describe("Skill Zip extraction", () => {
   let tempDir: string;
@@ -50,10 +53,14 @@ describe("Skill Zip extraction", () => {
         0, 128, 255,
       ]),
     };
-    for (let i = 0; i <= MAX_SKILL_PACKAGE_FILES; i++)
+    for (let i = 0; i <= TEST_ARCHIVE_FILE_LIMIT; i += 1) {
       files[`skills-main/other/${i}.md`] = strToU8("other");
+    }
     await extractSkillZipArchive(zipSync(files), tempDir, {
       repositoryDirectory: "skills/.curated/meeting",
+      limits: {
+        maxFiles: TEST_ARCHIVE_FILE_LIMIT,
+      },
     });
     const target = path.join(tempDir, "skills-main/skills/.curated/meeting");
     expect(
@@ -69,9 +76,15 @@ describe("Skill Zip extraction", () => {
 
   it("keeps the selected package limit and rejects ambiguous or unsafe repository roots", async () => {
     const files: Record<string, Uint8Array> = {};
-    for (let i = 0; i <= MAX_SKILL_PACKAGE_FILES; i++)
+    for (let i = 0; i <= TEST_ARCHIVE_FILE_LIMIT; i += 1) {
       files[`repo/skills/meeting/${i}.md`] = strToU8("x");
-    const options = { repositoryDirectory: "skills/meeting" };
+    }
+    const options = {
+      repositoryDirectory: "skills/meeting",
+      limits: {
+        maxFiles: TEST_ARCHIVE_FILE_LIMIT,
+      },
+    };
     await expect(
       extractSkillZipArchive(zipSync(files), tempDir, options),
     ).rejects.toThrow(/too many files/);
@@ -120,32 +133,44 @@ describe("Skill Zip extraction", () => {
     const archive = zipSync(
       {
         "SKILL.md": strToU8("# Skill\n"),
-        "large.bin": new Uint8Array(MAX_SKILL_PACKAGE_FILE_BYTES + 1),
+        "large.bin": new Uint8Array(TEST_ARCHIVE_FILE_BYTES_LIMIT + 1),
       },
       { level: 9 },
     );
 
-    await expect(extractSkillZipArchive(archive, tempDir)).rejects.toThrow(
-      /file size limit/,
+    await expect(
+      extractSkillZipArchive(archive, tempDir, {
+        limits: {
+          maxFileBytes: TEST_ARCHIVE_FILE_BYTES_LIMIT,
+        },
+      }),
+    ).rejects.toThrow(/file size limit/);
+    expect(MAX_REMOTE_SKILL_ARCHIVE_FILE_BYTES).toBeGreaterThanOrEqual(
+      100 * 1024 * 1024,
     );
   });
 
-  it("rejects archive inventories beyond the package file limit", async () => {
+  it("rejects archive inventories beyond the remote zip bomb file limit", async () => {
     const files: Record<string, Uint8Array> = {
       "SKILL.md": strToU8("# Skill\n"),
     };
-    for (let index = 0; index < MAX_SKILL_PACKAGE_FILES; index += 1) {
+    for (let index = 0; index < TEST_ARCHIVE_FILE_LIMIT; index += 1) {
       files[`files/${index}.txt`] = strToU8("x");
     }
 
     await expect(
-      extractSkillZipArchive(zipSync(files), tempDir),
+      extractSkillZipArchive(zipSync(files), tempDir, {
+        limits: {
+          maxFiles: TEST_ARCHIVE_FILE_LIMIT,
+        },
+      }),
     ).rejects.toThrow(/too many files/);
+    expect(MAX_REMOTE_SKILL_ARCHIVE_FILES).toBeGreaterThanOrEqual(10_000);
   });
 
   it("rejects over-deep paths before writing archive entries", async () => {
     const tooDeepPath = `${Array.from(
-      { length: MAX_SKILL_PACKAGE_DEPTH + 2 },
+      { length: MAX_REMOTE_SKILL_ARCHIVE_DEPTH + 2 },
       (_, index) => `level-${index}`,
     ).join("/")}/g.txt`;
     const archive = zipSync({

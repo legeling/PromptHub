@@ -32,6 +32,7 @@ import {
   SKILL_PACKAGE_FINGERPRINT_ALGORITHM,
 } from "@prompthub/shared/utils/skill-source-update";
 import { installSkillFromSource } from "../../../../../packages/core/src/skills/install-flow";
+import { computeSkillDirectoryFingerprintStreaming } from "@prompthub/core/skills/file-snapshot";
 import { materializeRemoteGitRepository } from "@prompthub/core/skills/git-materialize";
 import {
   resolveSkillGitSource,
@@ -309,6 +310,33 @@ export class SkillInstaller {
   static readLocalRepoFiles = readLocalRepoFiles;
   static readLocalRepoFilesByPath = readLocalRepoFilesByPath;
   static readLocalRepoFileBuffersByPath = readLocalRepoFileBuffersByPath;
+
+  /**
+   * 计算本地 Skill 目录的 V1 确定性指纹：默认走流式原生 SHA-256 避免大素材整包载入内存；
+   * 若测试显式替换了 `readLocalRepoFileBuffersByPath`，则回退至该方法保持测试桩兼容。
+   *
+   * @param directoryPath - Skill 目录绝对路径
+   * @returns 小写 SHA-256 目录指纹
+   * @throws {Error} 目录读取或安全校验失败时抛出异常
+   */
+  private static async computePackageDirectoryFingerprintByPath(
+    directoryPath: string,
+  ): Promise<string> {
+    if (this.readLocalRepoFileBuffersByPath !== readLocalRepoFileBuffersByPath) {
+      return computePackageDirectoryFingerprint(
+        await this.readLocalRepoFileBuffersByPath(directoryPath),
+      );
+    }
+
+    try {
+      return await computeSkillDirectoryFingerprintStreaming(directoryPath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        return computePackageDirectoryFingerprint([]);
+      }
+      throw error;
+    }
+  }
   static listLocalRepoFiles = listLocalRepoFiles;
   static listLocalRepoFilesByPath = listLocalRepoFilesByPath;
   static readLocalRepoFile = readLocalRepoFile;
@@ -440,7 +468,8 @@ export class SkillInstaller {
       );
 
       // Canonical storage publishes the selected package and owns rollback.
-      const repoFiles = await this.readLocalRepoFileBuffersByPath(skillDir);
+      const directoryFingerprint =
+        await this.computePackageDirectoryFingerprintByPath(skillDir);
       const sourceDirectory =
         path
           .relative(await fs.realpath(installDir), await fs.realpath(skillDir))
@@ -460,9 +489,7 @@ export class SkillInstaller {
         canonical_skill_path:
           sourceDirectory !== "." ? `${sourceDirectory}/SKILL.md` : "SKILL.md",
         local_repo_path: skillDir,
-        ...buildSkillFingerprintFields(
-          computePackageDirectoryFingerprint(repoFiles),
-        ),
+        ...buildSkillFingerprintFields(directoryFingerprint),
         is_favorite: false,
         tags: [],
         original_tags: manifest.tags || ["github"],
@@ -622,21 +649,17 @@ export class SkillInstaller {
     }
 
     if (localRepoPath && createdSkill.local_repo_path !== localRepoPath) {
-      const repoFiles =
-        await this.readLocalRepoFileBuffersByPath(localRepoPath);
+      const directoryFingerprint =
+        await this.computePackageDirectoryFingerprintByPath(localRepoPath);
       db.update(createdSkill.id, {
         local_repo_path: localRepoPath,
-        ...buildSkillFingerprintFields(
-          computePackageDirectoryFingerprint(repoFiles),
-        ),
+        ...buildSkillFingerprintFields(directoryFingerprint),
       });
     } else if (localRepoPath) {
-      const repoFiles =
-        await this.readLocalRepoFileBuffersByPath(localRepoPath);
+      const directoryFingerprint =
+        await this.computePackageDirectoryFingerprintByPath(localRepoPath);
       db.update(createdSkill.id, {
-        ...buildSkillFingerprintFields(
-          computePackageDirectoryFingerprint(repoFiles),
-        ),
+        ...buildSkillFingerprintFields(directoryFingerprint),
       });
     }
 
@@ -966,9 +989,8 @@ export class SkillInstaller {
             source_branch: normalizedBranch,
             source_directory: sourceDirectory,
             canonical_skill_path: canonicalSkillPath,
-            directory_fingerprint: computePackageDirectoryFingerprint(
-              await this.readLocalRepoFileBuffersByPath(skillDir),
-            ),
+            directory_fingerprint:
+              await this.computePackageDirectoryFingerprintByPath(skillDir),
             description,
             category: builtin?.category || "general",
             icon_url: builtin?.icon_url,
@@ -1252,9 +1274,10 @@ export class SkillInstaller {
                 await this.getScannedSkillInstallMetadata(skillFolderPath);
 
               skillMap.set(skillFolderPath, {
-                directory_fingerprint: computePackageDirectoryFingerprint(
-                  await this.readLocalRepoFileBuffersByPath(skillFolderPath),
-                ),
+                directory_fingerprint:
+                  await this.computePackageDirectoryFingerprintByPath(
+                    skillFolderPath,
+                  ),
                 name: sanitized.name!,
                 description: sanitized.description || manifest.description,
                 version: sanitized.version,

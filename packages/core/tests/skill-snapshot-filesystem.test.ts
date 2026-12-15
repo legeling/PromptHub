@@ -132,14 +132,21 @@ describe("Skill snapshot filesystem", () => {
     await handle.close();
     await expect(readSkillFileSnapshots(root)).rejects.toThrow(/limit/);
     await fs.unlink(large);
-    const start = performance.now();
-    for (let index = 0; index < MAX_SKILL_PACKAGE_FILES; index++)
+
+    const tightLimits = {
+      maxFiles: 12,
+      maxEntries: 20,
+    };
+    for (let index = 0; index < tightLimits.maxFiles; index += 1) {
       await fs.writeFile(path.join(root, `file-${index}`), "content");
-    expect(await readSkillFileSnapshots(root)).toHaveLength(
-      MAX_SKILL_PACKAGE_FILES,
+    }
+    expect(await readSkillFileSnapshots(root, tightLimits)).toHaveLength(
+      tightLimits.maxFiles,
     );
-    expect(performance.now() - start).toBeLessThan(15_000);
     await fs.writeFile(path.join(root, "overflow"), "extra");
-    await expect(readSkillFileSnapshots(root)).rejects.toThrow(/file count/);
+    await expect(
+      readSkillFileSnapshots(root, tightLimits),
+    ).rejects.toThrow(/file count/);
+    expect(MAX_SKILL_PACKAGE_FILES).toBeGreaterThanOrEqual(50_000);
   });
 });

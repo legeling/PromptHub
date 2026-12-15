@@ -31,7 +31,7 @@ const UNSAFE_NAME_PATTERN = /[/\\\0:]/u;
 const LEGACY_REPO_DIR_NAME = "repo";
 const RECOVERY_DIR_NAME = "recovery";
 const MAX_FINGERPRINT_WALK_DEPTH = 32;
-const MAX_FINGERPRINT_ENTRIES = 4096;
+const MAX_FINGERPRINT_ENTRIES = 50_000;
 
 type SkillIdentity = Pick<Skill, "id" | "name" | "local_repo_path">;
 

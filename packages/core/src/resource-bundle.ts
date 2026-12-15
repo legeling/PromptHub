@@ -18,10 +18,10 @@ export interface ResourceBundleLimits {
 
 export const DEFAULT_RESOURCE_BUNDLE_LIMITS: Readonly<ResourceBundleLimits> =
   Object.freeze({
-    maxManifestBytes: 1024 * 1024,
-    maxPayloadFiles: 10_000,
-    maxPayloadFileBytes: 256 * 1024 * 1024,
-    maxTotalPayloadBytes: 2 * 1024 * 1024 * 1024,
+    maxManifestBytes: 32 * 1024 * 1024,
+    maxPayloadFiles: 100_000,
+    maxPayloadFileBytes: 1024 * 1024 * 1024,
+    maxTotalPayloadBytes: 10 * 1024 * 1024 * 1024,
     maxRelativePathBytes: 1024,
   });
 

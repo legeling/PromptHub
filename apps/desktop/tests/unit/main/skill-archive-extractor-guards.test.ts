@@ -4,8 +4,8 @@
 import path from "path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  MAX_REMOTE_SKILL_ARCHIVE_TOTAL_BYTES,
   MAX_SKILL_PACKAGE_PATH_LENGTH,
-  MAX_SKILL_PACKAGE_TOTAL_BYTES,
 } from "@prompthub/shared/constants/skill-package";
 
 const mocks = vi.hoisted(() => ({
@@ -94,7 +94,7 @@ describe("Skill Zip extraction defensive guards", () => {
   });
 
   it("rejects an archive whose advertised files exceed the total budget", async () => {
-    const fileSize = Math.ceil(MAX_SKILL_PACKAGE_TOTAL_BYTES / 6);
+    const fileSize = Math.ceil(MAX_REMOTE_SKILL_ARCHIVE_TOTAL_BYTES / 6);
     mocks.unzipSync.mockImplementation((_bytes, options) =>
       runFilter(
         options,
@@ -111,7 +111,7 @@ describe("Skill Zip extraction defensive guards", () => {
   });
 
   it("rechecks the actual expanded byte budget", async () => {
-    const fileSize = Math.ceil(MAX_SKILL_PACKAGE_TOTAL_BYTES / 6);
+    const fileSize = Math.ceil(MAX_REMOTE_SKILL_ARCHIVE_TOTAL_BYTES / 6);
     mocks.unzipSync.mockImplementation((_bytes, options) => {
       const files = runFilter(
         options,

@@ -4,7 +4,6 @@ import path from "node:path";
 
 import type { Skill, SkillFileSnapshot, SkillVersion } from "@prompthub/shared/types";
 import { hasEncodedSkillSnapshots, validateSkillFileSnapshots } from "@prompthub/shared/utils/skill-file-snapshot";
-import { MAX_SKILL_PACKAGE_TOTAL_BYTES } from "@prompthub/shared/constants/skill-package";
 
 import {
   readResourceBundle,
@@ -21,7 +20,7 @@ export const SKILL_RESOURCE_KIND = "prompthub-skill-resource";
 export const SKILL_VERSION_RESOURCE_KIND = "prompthub-skill-version-resource";
 export const SKILL_RESOURCE_SCHEMA_VERSION = 1;
 
-const MAX_DOCUMENT_BYTES = 2 * MAX_SKILL_PACKAGE_TOTAL_BYTES + 8 * 1024 * 1024;
+const MAX_DOCUMENT_BYTES = 64 * 1024 * 1024;
 const PROTOCOL_TYPES = new Set(["skill", "mcp", "claude-code"]);
 const VISIBILITIES = new Set(["private", "shared"]);
 

@@ -62,7 +62,7 @@ describe("materialized Skill package validation", () => {
     const dependencyDir = path.join(tempDir, "node_modules");
     await fs.mkdir(dependencyDir);
     await Promise.all(
-      Array.from({ length: MAX_SKILL_PACKAGE_FILES }, (_, index) =>
+      Array.from({ length: 600 }, (_, index) =>
         fs.writeFile(path.join(dependencyDir, `${index}.js`), "ignored\n"),
       ),
     );
@@ -73,6 +73,37 @@ describe("materialized Skill package validation", () => {
     });
   });
 
+  it("accepts large ppt-master style local Skill packages with 2,500+ files and >20 MiB assets", async () => {
+    await fs.writeFile(path.join(tempDir, "SKILL.md"), "# PPT Master\n");
+    const templatesDir = path.join(tempDir, "templates");
+    await fs.mkdir(templatesDir, { recursive: true });
+    const largeTemplatePath = path.join(templatesDir, "master-deck.pptx");
+    const handle = await fs.open(largeTemplatePath, "w");
+    try {
+      await handle.truncate(24 * 1024 * 1024);
+    } finally {
+      await handle.close();
+    }
+
+    const totalAssetFiles = 2_505;
+    for (let batchStart = 0; batchStart < totalAssetFiles; batchStart += 250) {
+      const batchEnd = Math.min(batchStart + 250, totalAssetFiles);
+      await Promise.all(
+        Array.from({ length: batchEnd - batchStart }, (_, offset) => {
+          const index = batchStart + offset;
+          return fs.writeFile(
+            path.join(templatesDir, `icon-${index}.svg`),
+            `<svg id="${index}"/>`,
+          );
+        }),
+      );
+    }
+
+    const inventory = await validateMaterializedSkillPackage(tempDir);
+    expect(inventory.fileCount).toBe(totalAssetFiles + 2);
+    expect(inventory.totalBytes).toBeGreaterThan(24 * 1024 * 1024);
+  });
+
   it("rejects packages missing a regular root SKILL.md", async () => {
     await fs.writeFile(path.join(tempDir, "README.md"), "missing\n");
 
@@ -81,22 +112,26 @@ describe("materialized Skill package validation", () => {
     );
   });
 
-  it("rejects package inventories beyond the fingerprint walk limit", async () => {
+  it("rejects package inventories beyond the configured extreme file limit", async () => {
     await fs.writeFile(path.join(tempDir, "SKILL.md"), "# Skill\n");
     const filesDir = path.join(tempDir, "files");
     await fs.mkdir(filesDir);
+    const tightFileLimit = 25;
     await Promise.all(
-      Array.from({ length: MAX_SKILL_PACKAGE_FILES }, (_, index) =>
+      Array.from({ length: tightFileLimit }, (_, index) =>
         fs.writeFile(path.join(filesDir, `${index}.txt`), "x"),
       ),
     );
 
-    await expect(validateMaterializedSkillPackage(tempDir)).rejects.toThrow(
-      /too many files/,
-    );
+    await expect(
+      validateMaterializedSkillPackage(tempDir, {
+        maxFiles: tightFileLimit,
+      }),
+    ).rejects.toThrow(/too many files/);
+    expect(MAX_SKILL_PACKAGE_FILES).toBeGreaterThanOrEqual(50_000);
   });
 
-  it("rejects oversized files before fingerprinting them into memory", async () => {
+  it("rejects oversized files beyond the extreme per-file limit before fingerprinting them into memory", async () => {
     await fs.writeFile(path.join(tempDir, "SKILL.md"), "# Skill\n");
     const oversized = path.join(tempDir, "large.bin");
     await fs.writeFile(oversized, "x");
@@ -107,23 +142,27 @@ describe("materialized Skill package validation", () => {
     );
   });
 
-  it("rejects packages whose directory inventory exceeds the entry limit", async () => {
+  it("rejects packages whose directory inventory exceeds the configured extreme entry limit", async () => {
     await fs.writeFile(path.join(tempDir, "SKILL.md"), "# Skill\n");
+    const tightEntryLimit = 25;
     await Promise.all(
-      Array.from({ length: MAX_SKILL_PACKAGE_ENTRIES }, (_, index) =>
+      Array.from({ length: tightEntryLimit }, (_, index) =>
         fs.mkdir(path.join(tempDir, `dir-${index}`)),
       ),
     );
 
-    await expect(validateMaterializedSkillPackage(tempDir)).rejects.toThrow(
-      /too many filesystem entries/,
-    );
+    await expect(
+      validateMaterializedSkillPackage(tempDir, {
+        maxEntries: tightEntryLimit,
+      }),
+    ).rejects.toThrow(/too many filesystem entries/);
+    expect(MAX_SKILL_PACKAGE_ENTRIES).toBeGreaterThanOrEqual(100_000);
   });
 
-  it("rejects packages whose individually valid files exceed the total budget", async () => {
+  it("rejects packages whose individually valid files exceed the extreme total budget", async () => {
     await fs.writeFile(path.join(tempDir, "SKILL.md"), "# Skill\n");
-    const sparseFileSize = Math.ceil(MAX_SKILL_PACKAGE_TOTAL_BYTES / 6);
-    for (let index = 0; index < 6; index += 1) {
+    const sparseFileSize = Math.ceil(MAX_SKILL_PACKAGE_TOTAL_BYTES / 10);
+    for (let index = 0; index < 10; index += 1) {
       const filePath = path.join(tempDir, `sparse-${index}.bin`);
       await fs.writeFile(filePath, "x");
       await fs.truncate(filePath, sparseFileSize);
@@ -134,7 +173,7 @@ describe("materialized Skill package validation", () => {
     );
   });
 
-  it("rejects content deeper than the fingerprint walk can represent", async () => {
+  it("rejects content deeper than the extreme directory depth bound", async () => {
     await fs.writeFile(path.join(tempDir, "SKILL.md"), "# Skill\n");
     const deepDir = path.join(
       tempDir,

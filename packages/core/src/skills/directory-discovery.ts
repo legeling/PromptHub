@@ -2,9 +2,9 @@ import * as fs from "node:fs/promises";
 import path from "node:path";
 import { shouldIgnoreSkillDirectoryEntry } from "@prompthub/shared/utils/skill-identity";
 
-// Existing discovery bounds shared by Desktop and Git imports in the CLI.
-const MAX_SKILL_DISCOVERY_DEPTH = 8;
-const MAX_SKILL_DISCOVERY_DIRECTORIES = 1_000;
+// 面向本地与 Git 仓库的目录发现极端防御上限，避免大型模板素材库被过低目录计数误拦。
+const MAX_SKILL_DISCOVERY_DEPTH = 32;
+const MAX_SKILL_DISCOVERY_DIRECTORIES = 50_000;
 const SKILL_ENTRY_FILE_NAME = "SKILL.md";
 
 interface SkillDirectoryDiscoveryOptions {

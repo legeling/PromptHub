@@ -14,6 +14,7 @@ import type {
 } from "@prompthub/shared/types";
 import {
   MAX_SKILL_PACKAGE_DEPTH,
+  MAX_SKILL_PACKAGE_FILES,
   MAX_SKILL_PACKAGE_PATH_LENGTH,
   MAX_SKILL_PACKAGE_TEXT_BYTES,
 } from "@prompthub/shared/constants/skill-package";
@@ -188,6 +189,7 @@ describe("Skill package operation policy", () => {
         installRequest({ safetyScan: { mode: "disabled" } }),
       ).safetyScan,
     ).toEqual({ mode: "disabled" });
+    // 500+ 文件的正常大型 Skill 不再被旧 500 文件硬上限拦截。
     expect(() =>
       validateSkillPackageOperationRequest(
         installRequest({
@@ -196,7 +198,7 @@ describe("Skill package operation policy", () => {
             sourceUrl: "https://cloud.example.com/writer",
             files: [
               { path: "SKILL.md", content: "# Writer" },
-              ...Array.from({ length: 500 }, (_, index) => ({
+              ...Array.from({ length: 600 }, (_, index) => ({
                 path: `files/${index}.txt`,
                 content: "x",
               })),
@@ -204,7 +206,27 @@ describe("Skill package operation policy", () => {
           },
         }),
       ),
-    ).toThrow(/exceeds 500 entries/);
+    ).not.toThrow();
+    expect(() =>
+      validateSkillPackageOperationRequest(
+        installRequest({
+          source: {
+            kind: "files",
+            sourceUrl: "https://cloud.example.com/writer",
+            files: [
+              { path: "SKILL.md", content: "# Writer" },
+              ...Array.from(
+                { length: MAX_SKILL_PACKAGE_FILES },
+                (_, index) => ({
+                  path: `files/${index}.txt`,
+                  content: "x",
+                }),
+              ),
+            ],
+          },
+        }),
+      ),
+    ).toThrow(new RegExp(`exceeds ${MAX_SKILL_PACKAGE_FILES} entries`));
     expect(() =>
       validateSkillPackageOperationRequest(
         installRequest({

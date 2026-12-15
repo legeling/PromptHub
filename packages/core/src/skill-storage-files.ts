@@ -13,6 +13,7 @@ import {
   MAX_SKILL_PACKAGE_ENTRIES,
   MAX_SKILL_PACKAGE_FILES,
   MAX_SKILL_PACKAGE_FILE_BYTES,
+  MAX_SKILL_PACKAGE_TEXT_BYTES,
   MAX_SKILL_PACKAGE_TOTAL_BYTES,
 } from "@prompthub/shared/constants/skill-package";
 import { encodeCanonicalResourceDirectory } from "./canonical-resource-path";
@@ -111,7 +112,7 @@ export function readSkillEntrypoint(file: string): string {
   const descriptor = fs.openSync(file, openFlags);
   try {
     const stat = fs.fstatSync(descriptor);
-    if (!stat.isFile() || stat.size > MAX_SKILL_PACKAGE_FILE_BYTES) {
+    if (!stat.isFile() || stat.size > MAX_SKILL_PACKAGE_TEXT_BYTES) {
       throw new Error(UNSAFE_ENTRYPOINT_ERROR);
     }
     const bytes = fs.readFileSync(descriptor);

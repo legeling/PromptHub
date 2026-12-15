@@ -6,8 +6,8 @@ import type {
   PluginVersion,
 } from "../types/plugin";
 import { PLUGIN_INVENTORY_KEYS } from "../types/plugin";
-const MAX_SNAPSHOT_FILES = 2_000;
-const MAX_SNAPSHOT_FILE_BYTES = 5 * 1024 * 1024;
+const MAX_SNAPSHOT_FILES = 50_000;
+const MAX_SNAPSHOT_FILE_BYTES = 512 * 1024 * 1024;
 const TRUST_LEVELS = new Set(["official", "verified", "community", "custom"]);
 const SOURCE_KINDS = new Set(["market", "git", "ssh", "http", "local"]);
 const CLASSIFICATIONS = new Set([

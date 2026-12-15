@@ -839,25 +839,70 @@ describe("SkillInstaller external repo by-path access", () => {
     ).rejects.toThrow();
   });
 
-  it("reads every file when a valid package reaches the file-count limit", async () => {
-    const repoPath = path.join(tmpDir, "project", "skills", "large-skill");
-    const docsPath = path.join(repoPath, "docs");
-    await fs.mkdir(docsPath, { recursive: true });
-    await fs.writeFile(path.join(repoPath, "SKILL.md"), "# Large Skill\n");
-    await Promise.all(
-      Array.from({ length: MAX_SKILL_PACKAGE_FILES - 1 }, (_, index) =>
-        fs.writeFile(
-          path.join(docsPath, `file-${index.toString().padStart(3, "0")}.txt`),
-          String(index),
-        ),
-      ),
+  it("lists, reads, and distributes a large ppt-master style Skill with 2,500+ files and >20 MiB assets without truncation", async () => {
+    const repoPath = path.join(tmpDir, "project", "skills", "ppt-master");
+    const templatesPath = path.join(repoPath, "templates");
+    const binaryAssetPath = path.join(templatesPath, "deck-master.pptx");
+    await fs.mkdir(templatesPath, { recursive: true });
+    await fs.writeFile(
+      path.join(repoPath, "SKILL.md"),
+      "---\nname: ppt-master\n---\n# PPT Master\n",
+    );
+    const largeHandle = await fs.open(binaryAssetPath, "w");
+    try {
+      await largeHandle.truncate(22 * 1024 * 1024);
+    } finally {
+      await largeHandle.close();
+    }
+
+    const templateCount = 2_505;
+    for (let batchStart = 0; batchStart < templateCount; batchStart += 250) {
+      const batchEnd = Math.min(batchStart + 250, templateCount);
+      await Promise.all(
+        Array.from({ length: batchEnd - batchStart }, (_, offset) => {
+          const index = batchStart + offset;
+          return fs.writeFile(
+            path.join(
+              templatesPath,
+              `slide-${index.toString().padStart(4, "0")}.svg`,
+            ),
+            `<svg data-index="${index}"/>`,
+          );
+        }),
+      );
+    }
+
+    const listedFiles = await SkillInstaller.listLocalRepoFilesByPath(repoPath);
+    const nonDirFiles = listedFiles.filter((file) => !file.isDirectory);
+    expect(nonDirFiles).toHaveLength(templateCount + 2);
+    expect(MAX_SKILL_PACKAGE_FILES).toBeGreaterThanOrEqual(50_000);
+
+    const skillEntry = await SkillInstaller.readLocalRepoFileByPath(
+      repoPath,
+      "SKILL.md",
+    );
+    expect(skillEntry?.content).toContain("# PPT Master");
+
+    const agentSkillsRoot = path.join(tmpDir, "agent-target");
+    const agentTargetDir = await SkillInstaller.copyRepoByPathToDirectory(
+      repoPath,
+      "ppt-master",
+      agentSkillsRoot,
+      {
+        mode: "copy",
+        ifExists: "overwrite",
+      },
     );
 
-    const files = await SkillInstaller.readLocalRepoFilesByPath(repoPath);
-
-    expect(files.filter((file) => !file.isDirectory)).toHaveLength(
-      MAX_SKILL_PACKAGE_FILES,
+    const distributedFiles =
+      await SkillInstaller.listLocalRepoFilesByPath(agentTargetDir);
+    expect(distributedFiles.filter((file) => !file.isDirectory)).toHaveLength(
+      templateCount + 2,
     );
+    const distributedAssetStat = await fs.stat(
+      path.join(agentTargetDir, "templates", "deck-master.pptx"),
+    );
+    expect(distributedAssetStat.size).toBe(22 * 1024 * 1024);
   });
 
   it("accepts a SKILL.md file path as the by-path repo base", async () => {

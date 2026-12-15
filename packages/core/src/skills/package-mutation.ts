@@ -3,18 +3,14 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { SkillDB } from "@prompthub/db";
 import type { SkillFileSnapshot } from "@prompthub/shared/types";
-import {
-  decodeSkillFileSnapshot,
-  validateSkillSnapshotPath,
-} from "@prompthub/shared/utils/skill-file-snapshot";
-import {
-  computeSkillPackageFingerprintV1Sync,
-  SKILL_PACKAGE_FINGERPRINT_ALGORITHM,
-} from "@prompthub/shared/utils/skill-source-update";
+import { validateSkillSnapshotPath } from "@prompthub/shared/utils/skill-file-snapshot";
+import { SKILL_PACKAGE_FINGERPRINT_ALGORITHM } from "@prompthub/shared/utils/skill-source-update";
 import { getOperationsDir } from "../runtime-paths";
 import { isExternalSkillRepoPath } from "../skill-local-repo-ownership";
+import { readSkillEntrypoint } from "../skill-storage-files";
 import {
-  readSkillFileSnapshots,
+  computeSkillDirectoryFingerprintStreaming,
+  copySkillPackageDirectorySafe,
   writeSkillFileSnapshots,
 } from "./file-snapshot";
 
@@ -35,6 +31,40 @@ function isInternalPath(relativePath: string): boolean {
         ".canonical-bundle-hash",
       ].includes(part),
     );
+}
+
+/**
+ * 读取并校验暂存包根目录下的 `SKILL.md`（大小写不敏感匹配根文件），确保入口为非空合法 UTF-8 文本。
+ *
+ * @param stageDir - 暂存包根目录绝对路径
+ * @returns `SKILL.md` 文本内容
+ * @throws {Error} 缺失根目录 `SKILL.md`、为软链/非常规文件或非有效 UTF-8 时抛出异常
+ */
+async function readStageSkillEntrypoint(stageDir: string): Promise<string> {
+  const rootEntries = await fs.readdir(stageDir, { withFileTypes: true });
+  const entry = rootEntries.find(
+    (item) =>
+      !item.isDirectory() &&
+      !item.isSymbolicLink() &&
+      item.name.toLowerCase() === "skill.md",
+  );
+  if (!entry) {
+    throw new Error("Skill package requires a UTF-8 SKILL.md entrypoint");
+  }
+
+  const entrypointPath = path.join(stageDir, entry.name);
+  let content: string;
+  try {
+    content = readSkillEntrypoint(entrypointPath);
+  } catch {
+    throw new Error("Skill package requires a UTF-8 SKILL.md entrypoint");
+  }
+
+  if (content.includes("\0")) {
+    throw new Error("Skill package requires a UTF-8 SKILL.md entrypoint");
+  }
+
+  return content;
 }
 
 async function applyMutation(
@@ -59,7 +89,9 @@ async function applyMutation(
       await fs.lstat(next);
       throw new Error("Skill rename destination already exists");
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        throw error;
+      }
     }
     await fs.mkdir(path.dirname(next), { recursive: true });
     await fs.rename(target, next);
@@ -73,8 +105,12 @@ export async function mutateSkillPackage(
   mutation: SkillPackageMutation,
 ): Promise<boolean> {
   const skill = db.getById(skillId);
-  if (!skill) throw new Error("Skill not found");
-  if (isExternalSkillRepoPath(skillId, skill.local_repo_path)) return false;
+  if (!skill) {
+    throw new Error("Skill not found");
+  }
+  if (isExternalSkillRepoPath(skillId, skill.local_repo_path)) {
+    return false;
+  }
   if (mutation.kind !== "replace") {
     validateSkillSnapshotPath(mutation.relativePath);
     if (mutation.kind === "rename") {
@@ -82,50 +118,47 @@ export async function mutateSkillPackage(
       if (
         isInternalPath(mutation.newRelativePath) !==
         isInternalPath(mutation.relativePath)
-      )
+      ) {
         throw new Error(
           "Cannot rename across the Skill package metadata boundary",
         );
+      }
     }
-    if (isInternalPath(mutation.relativePath)) return false;
+    if (isInternalPath(mutation.relativePath)) {
+      return false;
+    }
   }
-  if (mutation.kind !== "replace" && !skill.local_repo_path)
+  if (mutation.kind !== "replace" && !skill.local_repo_path) {
     throw new Error("Skill package entrypoint is missing");
+  }
   await fs.mkdir(getOperationsDir(), { recursive: true });
   const stage = await fs.mkdtemp(path.join(getOperationsDir(), "skill-edit-"));
   try {
-    if (mutation.kind !== "replace")
-      await writeSkillFileSnapshots(
-        stage,
-        await readSkillFileSnapshots(skill.local_repo_path!),
-      );
+    if (mutation.kind !== "replace") {
+      // 按路径安全复制至暂存目录，避免将大型二进制素材整包读入内存或编码为 base64。
+      await copySkillPackageDirectorySafe(skill.local_repo_path!, stage);
+    }
     await applyMutation(stage, mutation);
-    const files = await readSkillFileSnapshots(stage);
-    const entry = files.find(
-      (file) => file.relativePath.toLowerCase() === "skill.md",
-    );
-    if (!entry || entry.encoding === "base64")
-      throw new Error("Skill package requires a UTF-8 SKILL.md entrypoint");
-    const fingerprint = computeSkillPackageFingerprintV1Sync(
-      files.map((file) => ({
-        path: file.relativePath,
-        data: decodeSkillFileSnapshot(file),
-      })),
-    ).fingerprint;
-    if (!isDeepStrictEqual(db.getById(skillId), skill))
+    const entryContent = await readStageSkillEntrypoint(stage);
+    const fingerprint = await computeSkillDirectoryFingerprintStreaming(stage);
+    if (!isDeepStrictEqual(db.getById(skillId), skill)) {
       throw new Error("Skill package changed during editing; reload and retry");
+    }
     const result = db.update(skillId, {
       local_repo_path: stage,
-      content: entry.content,
-      instructions: entry.content,
+      content: entryContent,
+      instructions: entryContent,
       directory_fingerprint: fingerprint,
       fingerprint_algorithm: SKILL_PACKAGE_FINGERPRINT_ALGORITHM,
     });
-    if (!result) throw new Error("Skill disappeared during editing");
+    if (!result) {
+      throw new Error("Skill disappeared during editing");
+    }
     return true;
   } finally {
     // Raw storage adapters can retain the stage; only its owner may remove it.
-    if (db.getById(skillId)?.local_repo_path !== stage)
+    if (db.getById(skillId)?.local_repo_path !== stage) {
       await fs.rm(stage, { recursive: true, force: true });
+    }
   }
 }

@@ -7,7 +7,7 @@ import type {
   SkillSafetyScanInput,
 } from "@prompthub/shared/types";
 import { scanSkillContent } from "@prompthub/shared/utils/skill-content-scan";
-import { readSkillFileSnapshots } from "@prompthub/core/skills/file-snapshot";
+import { readSkillTextEntriesForSafetyScan } from "@prompthub/core/skills/file-snapshot";
 import { chatCompletion } from "./ai-client";
 import { isInternalSkillRepoEntry } from "./skill-installer-repo";
 
@@ -22,11 +22,7 @@ interface ScanDeps {
 async function readRepoFilesFromPath(
   absolutePath: string,
 ): Promise<SkillLocalFileEntry[]> {
-  return (await readSkillFileSnapshots(absolutePath)).map((file) => ({
-    path: file.relativePath,
-    isDirectory: false,
-    content: file.encoding === "base64" ? "[binary file]" : file.content,
-  }));
+  return readSkillTextEntriesForSafetyScan(absolutePath);
 }
 
 function assertScanEnabled(input: SkillSafetyScanInput): void {

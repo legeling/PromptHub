@@ -46,7 +46,7 @@ import type {
 
 import type DatabaseAdapter from "../database/sqlite";
 
-const MAX_PACKAGE_FILES = 20_000;
+const MAX_PACKAGE_FILES = 50_000;
 const MAX_PACKAGE_BYTES = 10 * 1024 * 1024 * 1024;
 const MAX_DOMAIN_RESOURCES = 100_000;
 const MAX_RULE_FILE_BYTES = 16 * 1024 * 1024;

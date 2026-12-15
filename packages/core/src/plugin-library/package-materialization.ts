@@ -305,6 +305,8 @@ export function computePluginEntryManifestFingerprint(
   return sha256Text(stableJson(getPluginFingerprintPayload(plugin)));
 }
 
+const FINGERPRINT_STREAM_CHUNK_BYTES = 64 * 1024;
+
 export function computePluginPackageFingerprint(
   packagePath: string | undefined,
   ignoredFiles: readonly string[] = [],
@@ -347,7 +349,27 @@ export function computePluginPackageFingerprint(
         throw new CorePluginError("PACKAGE_TOO_LARGE", root);
       }
       hash.update(`file:${relativePath}:${stat.size}\n`);
-      hash.update(fs.readFileSync(entryPath));
+      const descriptor = fs.openSync(entryPath, "r");
+      try {
+        const chunkBuffer = Buffer.allocUnsafe(FINGERPRINT_STREAM_CHUNK_BYTES);
+        let offset = 0;
+        while (true) {
+          const bytesRead = fs.readSync(
+            descriptor,
+            chunkBuffer,
+            0,
+            chunkBuffer.length,
+            offset,
+          );
+          if (bytesRead === 0) {
+            break;
+          }
+          hash.update(chunkBuffer.subarray(0, bytesRead));
+          offset += bytesRead;
+        }
+      } finally {
+        fs.closeSync(descriptor);
+      }
       hash.update("\n");
     }
   }

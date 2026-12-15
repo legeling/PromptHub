@@ -174,42 +174,58 @@ describe("lossless Skill file snapshot contract", () => {
     expect(hasEncodedSkillSnapshots("text")).toBe(false);
   });
 
-  it("enforces the existing per-file and aggregate capacity without preview limits", () => {
-    const plain = "x".repeat(MAX_SKILL_PACKAGE_FILE_BYTES);
+  it("enforces configurable per-file and aggregate capacity while allowing large local packages by default", () => {
+    const tightLimits = {
+      maxFiles: 4,
+      maxFileBytes: 12,
+      maxTotalBytes: 24,
+    };
+    const plain = "x".repeat(tightLimits.maxFileBytes);
     expect(() =>
-      validateSkillFileSnapshots([{ relativePath: "x", content: plain + "x" }]),
-    ).toThrow(/file limit/);
-    expect(() =>
-      validateSkillFileSnapshots([
-        {
-          relativePath: "x",
-          content: "中".repeat(Math.ceil(MAX_SKILL_PACKAGE_FILE_BYTES / 3)),
-        },
-      ]),
-    ).toThrow(/file limit/);
-    expect(() =>
-      validateSkillFileSnapshots([
-        {
-          relativePath: "x",
-          content: "A".repeat(
-            Math.ceil(MAX_SKILL_PACKAGE_FILE_BYTES / 3) * 4 + 4,
-          ),
-          encoding: "base64",
-        },
-      ]),
-    ).toThrow(/file limit/);
-    expect(() =>
-      encodeSkillFileSnapshot(
-        "x",
-        new Uint8Array(MAX_SKILL_PACKAGE_FILE_BYTES + 1),
+      validateSkillFileSnapshots(
+        [{ relativePath: "x", content: `${plain}x` }],
+        tightLimits,
       ),
     ).toThrow(/file limit/);
     expect(() =>
       validateSkillFileSnapshots(
-        Array.from({ length: MAX_SKILL_PACKAGE_FILES + 1 }, (_, i) => ({
+        [
+          {
+            relativePath: "x",
+            content: "中".repeat(Math.ceil(tightLimits.maxFileBytes / 3) + 1),
+          },
+        ],
+        tightLimits,
+      ),
+    ).toThrow(/file limit/);
+    expect(() =>
+      validateSkillFileSnapshots(
+        [
+          {
+            relativePath: "x",
+            content: "A".repeat(
+              Math.ceil(tightLimits.maxFileBytes / 3) * 4 + 4,
+            ),
+            encoding: "base64",
+          },
+        ],
+        tightLimits,
+      ),
+    ).toThrow(/file limit/);
+    expect(() =>
+      encodeSkillFileSnapshot(
+        "x",
+        new Uint8Array(tightLimits.maxFileBytes + 1),
+        tightLimits,
+      ),
+    ).toThrow(/file limit/);
+    expect(() =>
+      validateSkillFileSnapshots(
+        Array.from({ length: tightLimits.maxFiles + 1 }, (_, i) => ({
           relativePath: `${i}`,
           content: "",
         })),
+        tightLimits,
       ),
     ).toThrow(/count/);
     expect(() => validateSkillFileSnapshots(null as never)).toThrow(/count/);
@@ -218,14 +234,28 @@ describe("lossless Skill file snapshot contract", () => {
         Array.from(
           {
             length:
-              Math.floor(
-                MAX_SKILL_PACKAGE_TOTAL_BYTES / MAX_SKILL_PACKAGE_FILE_BYTES,
-              ) + 1,
+              Math.floor(tightLimits.maxTotalBytes / tightLimits.maxFileBytes) +
+              1,
           },
           (_, i) => ({ relativePath: `${i}`, content: plain }),
         ),
+        tightLimits,
       ),
     ).toThrow(/total byte/);
+
+    // 默认本地边界放行 2,500+ 文件的大型 Skill，不再受旧 500 文件硬上限拦截。
+    const largeLocalFiles = Array.from({ length: 2_505 }, (_, index) => ({
+      relativePath: `templates/slide-${index}.md`,
+      content: `# Slide ${index}\n`,
+    }));
+    expect(() => validateSkillFileSnapshots(largeLocalFiles)).not.toThrow();
+    expect(MAX_SKILL_PACKAGE_FILES).toBeGreaterThanOrEqual(50_000);
+    expect(MAX_SKILL_PACKAGE_FILE_BYTES).toBeGreaterThanOrEqual(
+      512 * 1024 * 1024,
+    );
+    expect(MAX_SKILL_PACKAGE_TOTAL_BYTES).toBeGreaterThanOrEqual(
+      4 * 1024 * 1024 * 1024,
+    );
   });
 
   it("rejects an encoded package with conflicting entries before restoration", () => {

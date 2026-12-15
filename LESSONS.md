@@ -95,3 +95,15 @@
 - **原因**：读盘与覆盖 `rename` 间隙可被按路径替换覆盖；POSIX 改名后立即删除原件会销毁已打开 fd 的迟到写入；`accessSync` 的 `ENOENT` 被泛捕获成 `sync-error` 会导致删除原件后仍写入新版本；`generateTextDiff(draft, "")` 会在默认 diff 视图渲染虚假 `+` 空白行并掩盖目标缺失提示。
 - **证据**：`packages/core/src/rules-prior-quarantine.ts`、`packages/core/src/rules-target-commit.ts`、`packages/core/src/rules-workspace.ts`、`apps/desktop/src/main/ipc/rules.ipc.ts`、`apps/desktop/src/renderer/stores/rules.store.ts`、`apps/desktop/src/renderer/components/rules/RuleConflictModal.tsx`、`apps/desktop/src/renderer/components/rules/RulesManager.tsx` 及对应 Core/Desktop 单测。
 - **Seen**：3（已晋升为内部原件隔离区与全载体并发/迟到写入/删除竞态自动化护栏测试）
+
+---
+
+## 10. 禁止对本地资产导入、托管与分发设置脱离真实规模的过低文件数/体积硬上限
+
+- **规则**：
+  1. 本地 Skill、Plugin 与 Agent 资产的导入、扫描、复制托管、目录指纹、文件树读取、编辑保存与分发，本质是管理用户本机文件，**严禁设置 500 文件 / 1,000 项 / 5 MiB / 20 MiB 之类低天花板硬拦截正常大型素材包**（如含数千模板与大型二进制素材的演示文稿/设计类 Skill）。
+  2. 只守真正安全底线：符号链接/硬链接逃逸、目录穿越（`..` / 绝对路径 / 控制字符）、非常规目录项（FIFO/socket）拦截，以及远端不可信 ZIP 解压炸弹（Zip-Slip、失控深度、异常膨胀）的独立边界；防内存 OOM 一律通过**按路径流式复制、分块原生 SHA-256 指纹、按需读取单文件**解决，而不是把整包二进制塞入内存或粗暴拒绝导入。
+  3. 仅在非核心展示与远端上传环节实施温和边界保护：IPC diff 预览与静态文本安全扫描遇到超大文件、二进制或超出扫描配额时按需跳过正文或截断预览，绝不阻断本地添加、托管与分发；社区在线直传保留服务端存储包体约束并清晰说明。
+- **原因**：将面向不可信网络压缩包的 500 文件 / 5–20 MiB 硬上限直接套用到本地目录导入、文件树遍历、托管编辑（全量 base64 读回）与静态安全扫描上，导致包含大量模板与素材文件的真实大型 Skill/Plugin 无法添加或在编辑、扫描时崩溃/静默截断。
+- **证据**：`packages/shared/constants/skill-package.ts`、`packages/core/src/skills/file-snapshot.ts`、`packages/core/src/skills/package-mutation.ts`、`packages/core/src/canonical-plugin-library.ts`、`packages/core/src/agent-asset-file-snapshot.ts`、`apps/desktop/src/main/services/skill-safety-scan.ts`、`packages/core/tests/large-local-asset-limits.test.ts` 与 `apps/desktop/tests/unit/main/skill-installer-repository-files.test.ts`。
+- **Seen**：1

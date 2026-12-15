@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { MAX_SKILL_PACKAGE_FILE_BYTES } from "@prompthub/shared/constants/skill-package";
 import { encodeSkillFileSnapshot } from "@prompthub/shared/utils/skill-file-snapshot";
 
 import { closeDatabase, initDatabase, SkillDB } from "../src/database";
@@ -700,8 +701,9 @@ describe("Core npx skills import and reverse export", () => {
       existing.local_repo_path!,
       "huge-attachment.bin",
     );
+    const oversizedAttachmentBytes = MAX_SKILL_PACKAGE_FILE_BYTES + 1;
     await fs.writeFile(oversizedAttachment, Buffer.alloc(0));
-    await fs.truncate(oversizedAttachment, 21 * 1024 * 1024);
+    await fs.truncate(oversizedAttachment, oversizedAttachmentBytes);
 
     // 修改源目录为 v2 后尝试覆写
     await writeSkillPackageFiles(skillDir, "heavy-skill", "Updated v2");
@@ -720,7 +722,7 @@ describe("Core npx skills import and reverse export", () => {
       versionsBefore.length,
     );
     const attachmentStat = await fs.stat(oversizedAttachment);
-    expect(attachmentStat.size).toBe(21 * 1024 * 1024);
+    expect(attachmentStat.size).toBe(oversizedAttachmentBytes);
   });
 
   it("treats explicit empty filter arrays as empty selections rather than full import or export (P1-3)", async () => {

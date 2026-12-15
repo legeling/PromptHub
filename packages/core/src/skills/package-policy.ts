@@ -1,3 +1,4 @@
+import { MAX_SKILL_PACKAGE_FILES } from "@prompthub/shared/constants/skill-package";
 import {
   MAX_SKILL_PACKAGE_SECRET_FINDINGS,
   scanSkillPackageSecrets,
@@ -5,9 +6,12 @@ import {
   type SkillPackageTextEntry,
 } from "@prompthub/shared/utils/skill-package-policy";
 
+/** 单文件正文敏感信息扫描上限（超出时跳过正文正则扫描，不阻断本地 Skill 导入与托管）。 */
 export const SKILL_SECRET_SCAN_MAX_FILE_BYTES = 2 * 1_048_576;
+/** 单包正文敏感信息累计扫描配额（超出时跳过剩余文件正文扫描，不阻断本地 Skill 导入与托管）。 */
 export const SKILL_SECRET_SCAN_MAX_TOTAL_BYTES = 16 * 1_048_576;
-export const SKILL_PACKAGE_MAX_ENTRIES = 500;
+/** 本地 Skill 包极端防死循环条目上限，与共享 Skill 包上限对齐。 */
+export const SKILL_PACKAGE_MAX_ENTRIES = MAX_SKILL_PACKAGE_FILES;
 
 export class SkillPackageSecretsError extends Error {
   readonly findings: SkillPackageSecretFinding[];

@@ -48,8 +48,12 @@ export function getPluginNativeSourceRoot(
   );
 }
 export const MAX_LOCAL_PLUGIN_MANIFEST_BYTES = 1024 * 1024;
-export const MAX_PLUGIN_PACKAGE_SNAPSHOT_FILES = 2000;
-export const MAX_PLUGIN_PACKAGE_SNAPSHOT_FILE_BYTES = 5 * 1024 * 1024;
+/** 本地 Plugin 托管与指纹计算的极端防死循环上限（不再用 2,000 文件 / 5 MiB 阻断真实大型本地 Plugin）。 */
+export const MAX_PLUGIN_PACKAGE_SNAPSHOT_FILES = 50_000;
+export const MAX_PLUGIN_PACKAGE_SNAPSHOT_FILE_BYTES = 512 * 1024 * 1024;
+/** 远端不可信 Plugin ZIP 压缩包解压防炸弹上限（独立于本地目录托管上限）。 */
+export const MAX_REMOTE_PLUGIN_ARCHIVE_FILES = 10_000;
+export const MAX_REMOTE_PLUGIN_ARCHIVE_FILE_BYTES = 100 * 1024 * 1024;
 export const PLUGIN_PACKAGE_SNAPSHOT_IGNORED_DIRS = new Set([
   ".git",
   "node_modules",

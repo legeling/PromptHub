@@ -1,3 +1,4 @@
+import { computeSkillDirectoryFingerprintStreaming } from "@prompthub/core/skills/file-snapshot";
 import type { Skill, UpdateSkillParams } from "@prompthub/shared/types";
 import {
   computeSkillPackageFingerprintV1Sync,
@@ -5,6 +6,7 @@ import {
 } from "@prompthub/shared/utils/skill-source-update";
 import { sanitizeImportedSkillDraft } from "./skill-import-sanitize";
 import { parseSkillMd } from "./skill-validator";
+import { readLocalRepoFileBuffersByPath } from "./skill-installer-repo";
 import { SkillInstaller } from "./skill-installer";
 
 function arraysEqual(left?: string[], right?: string[]) {
@@ -127,9 +129,27 @@ export function buildSkillSyncUpdateFromRepo(
   return changed ? update : null;
 }
 
+const EMPTY_PACKAGE_FINGERPRINT =
+  "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
 export async function computeRepoDirectoryFingerprint(
   repoPath: string,
 ): Promise<string> {
-  const entries = await SkillInstaller.readLocalRepoFileBuffersByPath(repoPath);
-  return computeSkillPackageFingerprintV1Sync(entries).fingerprint;
+  if (
+    SkillInstaller.readLocalRepoFileBuffersByPath !==
+    readLocalRepoFileBuffersByPath
+  ) {
+    const entries =
+      await SkillInstaller.readLocalRepoFileBuffersByPath(repoPath);
+    return computeSkillPackageFingerprintV1Sync(entries).fingerprint;
+  }
+
+  try {
+    return await computeSkillDirectoryFingerprintStreaming(repoPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return EMPTY_PACKAGE_FINGERPRINT;
+    }
+    throw error;
+  }
 }

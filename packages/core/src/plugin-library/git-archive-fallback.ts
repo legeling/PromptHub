@@ -16,8 +16,6 @@ import {
 } from "../skills/remote-fetch";
 import {
   CorePluginError,
-  MAX_PLUGIN_PACKAGE_SNAPSHOT_FILES,
-  MAX_PLUGIN_PACKAGE_SNAPSHOT_FILE_BYTES,
   PLUGIN_PACKAGE_SNAPSHOT_IGNORED_DIRS,
   ensureInsideDirectory,
   normalizeRelativePosixPath,
@@ -27,11 +25,10 @@ import {
 export const MAX_PLUGIN_GIT_ARCHIVE_BYTES = 10 * 1024 * 1024;
 /** 归档解压后的总字节数上限（防高压缩比 ZIP 炸弹）。 */
 export const MAX_PLUGIN_GIT_ARCHIVE_TOTAL_BYTES = 25 * 1024 * 1024;
-/** 归档解压后的最大文件数上限。 */
-export const MAX_PLUGIN_GIT_ARCHIVE_FILES = MAX_PLUGIN_PACKAGE_SNAPSHOT_FILES;
-/** 归档内单文件解压上限。 */
-export const MAX_PLUGIN_GIT_ARCHIVE_FILE_BYTES =
-  MAX_PLUGIN_PACKAGE_SNAPSHOT_FILE_BYTES;
+/** 归档解压后的最大文件数上限（远端不可信压缩包防炸弹边界，独立于本地 Plugin 托管上限）。 */
+export const MAX_PLUGIN_GIT_ARCHIVE_FILES = 2_000;
+/** 归档内单文件解压上限（远端不可信压缩包防炸弹边界）。 */
+export const MAX_PLUGIN_GIT_ARCHIVE_FILE_BYTES = 5 * 1024 * 1024;
 /** 归档内相对路径最大长度。 */
 const MAX_PLUGIN_GIT_ARCHIVE_PATH_LENGTH = 512;
 /** 归档内最大目录嵌套深度。 */

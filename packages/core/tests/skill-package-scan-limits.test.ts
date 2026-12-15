@@ -31,18 +31,27 @@ describe("package capacity independent of content scanning", () => {
     for (const root of roots.splice(0))
       await fs.rm(root, { recursive: true, force: true });
   });
-  it("allows empty inventories and content beyond the retired scan budget", async () => {
+  it("allows large local Skill asset inventories beyond retired 500-file / 20 MiB limits", async () => {
     const root = await makeRoot();
     await expect(validateRepoPackageInventory(root)).resolves.toBeUndefined();
-    await fs.mkdir(path.join(root, "nested"));
-    await sparseFile(path.join(root, "nested", "file.bin"), 3 * 1024 * 1024);
+    await fs.mkdir(path.join(root, "templates"), { recursive: true });
+    await sparseFile(
+      path.join(root, "templates", "deck-template.pptx"),
+      25 * 1024 * 1024,
+    );
     await fs.writeFile(
       path.join(root, "credentials.txt"),
       "password=correct-horse-battery-staple",
     );
+    await Promise.all(
+      Array.from({ length: 600 }, (_, index) =>
+        fs.writeFile(path.join(root, "templates", `icon-${index}.svg`), "<svg/>"),
+      ),
+    );
     await expect(validateRepoPackageInventory(root)).resolves.toBeUndefined();
   });
-  it("rejects oversized binary and text packages using metadata only", async () => {
+
+  it("rejects extreme binary and total byte overflows using metadata only", async () => {
     const root = await makeRoot();
     const file = path.join(root, "large.bin");
     await sparseFile(file, MAX_SKILL_PACKAGE_FILE_BYTES + 1);
@@ -52,13 +61,14 @@ describe("package capacity independent of content scanning", () => {
     await fs.unlink(file);
     for (
       let i = 0;
-      i < MAX_SKILL_PACKAGE_TOTAL_BYTES / MAX_SKILL_PACKAGE_FILE_BYTES + 1;
-      i++
-    )
+      i < Math.floor(MAX_SKILL_PACKAGE_TOTAL_BYTES / MAX_SKILL_PACKAGE_FILE_BYTES) + 1;
+      i += 1
+    ) {
       await sparseFile(
-        path.join(root, i + ".bin"),
+        path.join(root, `${i}.bin`),
         MAX_SKILL_PACKAGE_FILE_BYTES,
       );
+    }
     await expect(validateRepoPackageInventory(root)).rejects.toThrow(
       "capacity",
     );

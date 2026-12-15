@@ -1,6 +1,9 @@
 import fs from "fs/promises";
 import {
+  MAX_SKILL_PACKAGE_DEPTH,
+  MAX_SKILL_PACKAGE_ENTRIES,
   MAX_SKILL_PACKAGE_FILE_BYTES,
+  MAX_SKILL_PACKAGE_FILES,
   MAX_SKILL_PACKAGE_TOTAL_BYTES,
 } from "@prompthub/shared/constants/skill-package";
 import os from "os";
@@ -14,21 +17,18 @@ import type {
   SkillLocalFileBufferEntry,
   SkillLocalFileEntry,
 } from "@prompthub/shared/types";
-import { computeSkillPackageFingerprintV1Sync } from "@prompthub/shared/utils/skill-source-update";
 import {
   createSkillPackageIgnoreMatcher,
   type SkillPackageIgnoreMatcher,
 } from "@prompthub/shared/utils/skill-package-policy";
 import { getSkillsDir } from "../../runtime-paths";
-import {
-  SKILL_PACKAGE_MAX_ENTRIES,
-  SkillPackageEntryLimitError,
-} from "../../skills/package-policy";
+import { computeSkillDirectoryFingerprintStreaming } from "../../skills/file-snapshot";
+import { SkillPackageEntryLimitError } from "../../skills/package-policy";
 import { validateSkillName } from "./parse";
 
 export const INTERNAL_REPO_DIRS = new Set([".git", ".prompthub"]);
-export const MAX_WALK_DEPTH = 5;
-export const MAX_WALK_FILES = 500;
+export const MAX_WALK_DEPTH = MAX_SKILL_PACKAGE_DEPTH;
+export const MAX_WALK_FILES = MAX_SKILL_PACKAGE_FILES;
 export const MAX_FILE_SIZE_BYTES = 1_048_576;
 export const MAX_PREVIEW_FILE_SIZE_BYTES = 5 * 1_048_576;
 export const GIT_CLONE_TIMEOUT_MS = 60_000;
@@ -409,7 +409,7 @@ export async function readRepoFileBuffers(
 
   return walkRepoDir<SkillLocalFileBufferEntry>({
     baseDir: resolvedBasePath,
-    entryLimit: SKILL_PACKAGE_MAX_ENTRIES,
+    entryLimit: MAX_SKILL_PACKAGE_ENTRIES,
     realBasePath,
     onEntryLimit: ({ relativePath, limit }) => {
       throw new SkillPackageEntryLimitError({
@@ -431,10 +431,20 @@ export async function readRepoFileBuffers(
   });
 }
 
+export interface RepoPackageInventoryLimits {
+  maxEntries: number;
+  maxFileBytes: number;
+  maxTotalBytes: number;
+}
+
 /** Capacity validation reads metadata only; content assessment is a separate action. */
 export async function validateRepoPackageInventory(
   absoluteBasePath: string,
+  limits?: Partial<RepoPackageInventoryLimits>,
 ): Promise<void> {
+  const maxEntries = limits?.maxEntries ?? MAX_SKILL_PACKAGE_ENTRIES;
+  const maxFileBytes = limits?.maxFileBytes ?? MAX_SKILL_PACKAGE_FILE_BYTES;
+  const maxTotalBytes = limits?.maxTotalBytes ?? MAX_SKILL_PACKAGE_TOTAL_BYTES;
   const { resolvedBasePath, realBasePath } = await resolveRepoBasePath(
     absoluteBasePath,
     { allowOutsideSkillsDir: true },
@@ -443,7 +453,7 @@ export async function validateRepoPackageInventory(
   await walkRepoDir<void>({
     baseDir: resolvedBasePath,
     realBasePath,
-    entryLimit: SKILL_PACKAGE_MAX_ENTRIES,
+    entryLimit: maxEntries,
     onEntryLimit: ({ relativePath, limit }) => {
       throw new SkillPackageEntryLimitError({
         path: relativePath,
@@ -452,13 +462,12 @@ export async function validateRepoPackageInventory(
       });
     },
     onEntry: async ({ fullPath, isDirectory }) => {
-      if (isDirectory) return null;
+      if (isDirectory) {
+        return null;
+      }
       const { size } = await fs.stat(fullPath);
       totalBytes += size;
-      if (
-        size > MAX_SKILL_PACKAGE_FILE_BYTES ||
-        totalBytes > MAX_SKILL_PACKAGE_TOTAL_BYTES
-      ) {
+      if (size > maxFileBytes || totalBytes > maxTotalBytes) {
         throw new Error("Skill package exceeds capacity limits");
       }
       return null;
@@ -469,8 +478,16 @@ export async function validateRepoPackageInventory(
 export async function computeRepoDirectoryFingerprintByPath(
   absoluteBasePath: string,
 ): Promise<string> {
-  const entries = await readRepoFileBuffers(absoluteBasePath);
-  return computeSkillPackageFingerprintV1Sync(entries).fingerprint;
+  const { resolvedBasePath } = await resolveRepoBasePath(absoluteBasePath, {
+    allowOutsideSkillsDir: true,
+  });
+  if (!(await fileExists(resolvedBasePath))) {
+    return computeSkillDirectoryFingerprintStreaming(resolvedBasePath).catch(
+      () =>
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    );
+  }
+  return computeSkillDirectoryFingerprintStreaming(resolvedBasePath);
 }
 
 export async function walkRepoDir<T>(opts: {
