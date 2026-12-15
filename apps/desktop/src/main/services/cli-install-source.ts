@@ -80,11 +80,27 @@ function normalizeTrustedR2Base(rawBase: unknown): string | null {
   }
 }
 
+function hasControlOrWhitespaceChar(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code <= 0x20 || code === 0x7f) return true;
+  }
+  return /\s/.test(value);
+}
+
+/**
+ * 校验仅供 `HEAD` 探测使用的 GitHub 资产跳转目标地址：
+ * 仅允许官方 `https://github.com` 与 `https://*.githubusercontent.com` 主机，
+ * 允许带正常签名查询参数（`?` / `&`），但拒绝空白、控制字符、带凭据或非官方域名。
+ * 该跳转地址绝不作为最终安装命令返回给包管理器。
+ */
 function isAllowedGitHubAssetRedirectUrl(rawUrl: string): boolean {
-  if (!rawUrl || SHELL_UNSAFE_RE.test(rawUrl)) return false;
+  if (!rawUrl || hasControlOrWhitespaceChar(rawUrl)) return false;
   try {
     const parsed = new URL(rawUrl);
-    if (parsed.protocol !== "https:") return false;
+    if (parsed.protocol !== "https:" || parsed.username || parsed.password) {
+      return false;
+    }
     return (
       parsed.hostname === "github.com" ||
       parsed.hostname.endsWith(".githubusercontent.com")

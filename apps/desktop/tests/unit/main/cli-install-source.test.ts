@@ -36,8 +36,17 @@ function redirectToTag(tag: string): Response {
   });
 }
 
+const SIGNED_ASSET_REDIRECT_URL =
+  "https://release-assets.githubusercontent.com/github-production-release-asset/123456/prompthub-cli-0.7.1.tgz?jwt=eyJhbGciOiJIUzI1NiJ9.payload.sig&se=2026-12-15T04%3A00%3A00Z&sp=r&sv=2025-07-05&sr=b&rscd=attachment%3B+filename%3Dprompthub-cli-0.7.1.tgz&sig=abc%2F123%3D";
+
+function responseWithUrl(body: BodyInit | null, init: ResponseInit, url: string): Response {
+  const response = new Response(body, init);
+  Object.defineProperty(response, "url", { value: url });
+  return response;
+}
+
 describe("latest published CLI source", () => {
-  it("resolves directly from GitHub /releases/latest redirect without calling api.github.com", async () => {
+  it("resolves directly from GitHub /releases/latest redirect (302 with signed query params) without calling api.github.com", async () => {
     const fetcher = vi.fn<typeof fetch>(async (input) => {
       const url = String(input);
       if (url === "https://github.com/legeling/PromptHub/releases/latest") {
@@ -50,10 +59,51 @@ describe("latest published CLI source", () => {
         return new Response(null, {
           status: 302,
           headers: {
-            location:
-              "https://objects.githubusercontent.com/github-production-release-asset/prompthub-cli-0.7.1.tgz",
+            location: SIGNED_ASSET_REDIRECT_URL,
           },
         });
+      }
+      if (url.startsWith("https://api.github.com/")) {
+        return new Response("API rate limit exceeded", { status: 403 });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+
+    await expect(resolveCliInstallSource(fetcher)).resolves.toEqual({
+      releaseTag: "v0.7.1",
+      location:
+        "https://github.com/legeling/PromptHub/releases/download/v0.7.1/prompthub-cli-0.7.1.tgz",
+      origin: "github-latest-redirect",
+      fallback: false,
+    });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(
+      fetcher.mock.calls.some(([url]) => String(url).includes("api.github.com")),
+    ).toBe(false);
+  });
+
+  it("resolves directly when HEAD follows redirect to 200 on signed GitHub asset URL without calling api.github.com", async () => {
+    const fetcher = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url === "https://github.com/legeling/PromptHub/releases/latest") {
+        return responseWithUrl(
+          null,
+          { status: 200 },
+          "https://github.com/legeling/PromptHub/releases/tag/v0.7.1",
+        );
+      }
+      if (
+        url ===
+        "https://github.com/legeling/PromptHub/releases/download/v0.7.1/prompthub-cli-0.7.1.tgz"
+      ) {
+        return responseWithUrl(
+          null,
+          { status: 200 },
+          SIGNED_ASSET_REDIRECT_URL,
+        );
+      }
+      if (url.startsWith("https://api.github.com/")) {
+        return new Response("API rate limit exceeded", { status: 403 });
       }
       throw new Error(`Unexpected URL: ${url}`);
     });
@@ -316,7 +366,7 @@ describe("latest published CLI source", () => {
       if (url.endsWith(".tgz")) {
         return new Response(null, {
           status: 302,
-          headers: { location: "https://wifi.portal.local/captive" },
+          headers: { location: "https://wifi.portal.local/captive?jwt=1&a=2" },
         });
       }
       return new Response("rate limited", { status: 403 });
@@ -326,6 +376,31 @@ describe("latest published CLI source", () => {
     );
     expect(portalResult.origin).toBe("bundled-fallback");
     expect(portalResult.warningMessage).toContain(
+      "Invalid CLI release asset redirect URL",
+    );
+
+    // Non-HTTPS or whitespace/control-char asset redirects are also rejected.
+    const insecureAssetRedirectFetcher = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url === "https://github.com/legeling/PromptHub/releases/latest") {
+        return redirectToTag("v0.7.1");
+      }
+      if (url.endsWith(".tgz")) {
+        return new Response(null, {
+          status: 302,
+          headers: {
+            location:
+              "http://release-assets.githubusercontent.com/prompthub-cli-0.7.1.tgz?jwt=1",
+          },
+        });
+      }
+      return new Response("rate limited", { status: 403 });
+    });
+    const insecureResult = await resolveCliInstallSource(
+      insecureAssetRedirectFetcher,
+    );
+    expect(insecureResult.origin).toBe("bundled-fallback");
+    expect(insecureResult.warningMessage).toContain(
       "Invalid CLI release asset redirect URL",
     );
   });
@@ -385,6 +460,11 @@ describe("latest published CLI source", () => {
     expect(() =>
       assertTrustedCliDownloadUrl(
         "https://github.com/legeling/PromptHub/releases/download/v0.7.0/prompthub-cli-0.7.0.tgz;id",
+      ),
+    ).toThrow("Invalid CLI release asset URL");
+    expect(() =>
+      assertTrustedCliDownloadUrl(
+        "https://github.com/legeling/PromptHub/releases/download/v0.7.0/prompthub-cli-0.7.0.tgz?jwt=1&sig=2",
       ),
     ).toThrow("Invalid CLI release asset URL");
   });
