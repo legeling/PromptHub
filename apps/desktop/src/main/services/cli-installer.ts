@@ -485,6 +485,11 @@ async function getCliStatusInEnvironment(
     installCommand,
     manualInstallCommands: getManualInstallCommands(installSource),
     installSource,
+    installSourceOrigin: release.source?.origin,
+    releaseLookupFallback:
+      release.source?.fallback === true ? true : undefined,
+    releaseLookupWarningCode: release.source?.warningCode,
+    releaseLookupWarning: release.source?.warningMessage,
     error: release.error,
     legacyCommandPath,
   };
@@ -517,12 +522,12 @@ async function performCliInstall(
   const status = await getCliStatusInEnvironment(true, env);
   const installMethod = method ?? status.packageManager;
 
-  if (status.error)
+  if (!status.installSource)
     return {
       success: false,
       method: installMethod ?? "npm",
       command: "",
-      error: status.error,
+      error: status.error || "No published CLI install source is available.",
       errorCode: "network",
     };
 

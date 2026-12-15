@@ -23,7 +23,7 @@
 | Agent 注册表 | `packages/shared/constants/platforms.ts`、`packages/shared/constants/agent-definitions/index.ts`、`packages/shared/constants/agent-platform-capabilities.ts` | 平台 ID、全局规则文件、Skill/MCP/Plugin 支持能力矩阵 |
 | Core Agent 管理 | `packages/core/src/agent-management/agent-inventory.ts`、`packages/core/src/agent-management/agent-root-config.ts`、`packages/core/src/agent-management/agent-settings-repository.ts`、`packages/core/src/agent-management/agent-provider-profile-service.ts` | Agent 发现、自定义根目录解析、4 项设置键读写与供应商配置档案 |
 | 历史设置迁移 | `packages/core/src/migrations/agent-settings-v1.ts`、`packages/core/src/migrations/legacy-custom-agents.ts` | v0.5.2 自定义扫描根目录兼容转换与旧字段一次性升级 |
-| Desktop CLI 安装 | `apps/desktop/src/main/services/cli-installer.ts`、`apps/desktop/src/main/ipc/cli.ipc.ts`、`apps/desktop/src/preload/api/cli.ts` | Desktop 内安装/检测全局 `prompthub` CLI 可执行入口 |
+| Desktop CLI 安装 | `apps/desktop/src/main/services/cli-install-source.ts`、`apps/desktop/src/main/services/cli-installer.ts`、`apps/desktop/src/main/ipc/cli.ipc.ts`、`apps/desktop/src/preload/api/cli.ts` | Desktop 内多线路解析已发布 CLI 安装源（R2 镜像/GitHub 最新重定向/Releases API/随包稳定版保底）并安装/检测全局 `prompthub` CLI 可执行入口 |
 
 ---
 
@@ -65,6 +65,15 @@
 
 - `prompthub skill import-npx [--lock <path>] [--project <dir>] [--strategy skip|overwrite|rename] [--skills <names>] [--include-remote] [--dry-run] [--json]` 复用 Core `npx skills` 引擎，支持受管目录复制导入、三种冲突策略、`--dry-run` 预览与可选安全远端拉取；未传 `--lock` 与 `--project` 时，若当前工作目录存在非软链普通文件 `skills-lock.json` 会自动将其与全局锁一并扫描（Desktop Core API 不隐式读取 `cwd`）。显式传入空 `--skills` 过滤按用法错误退出；当存在失败条目（`summary.failed > 0`）时，先输出完整结构化结果再返回非零退出码。
 - `prompthub skill export-npx [--out <path>] [--skill <name>] [--overwrite] [--json]` 将受管 Skill 导出为对齐上游 `vercel-labs/skills` v1 SHA-256 规范的 `skills-lock.json`（排除 `.git`、`node_modules` 与托管元数据，绝不泄露凭据或本机私密路径），显式传入空 `--skill` 过滤按用法错误退出，目标文件已存在且未传 `--overwrite` 时返回冲突退出码。
+
+### 3.5 Desktop 内置 CLI 安装源解析与降级契约
+
+- `apps/desktop/src/main/services/cli-install-source.ts` 解除对匿名 `api.github.com/repos/legeling/PromptHub/releases` 的单点强依赖，按以下顺序解析稳定版 `prompthub-cli-<ver>.tgz`（全链路严格校验官方域名白名单并拦截草稿、预发布与 shell 元字符）：
+  1. 当 `release-channels.json` 开启 R2 镜像（`mirrors.cdnMirrorOptIn === true`）且域名匹配白名单时，优先查询 R2 `latest/latest.json` 并指向对应版本归档 `v<ver>/prompthub-cli-<ver>.tgz`；
+  2. 轻量查询 `https://github.com/legeling/PromptHub/releases/latest` 重定向并通过 `HEAD` 校验 tarball 存在性，绕开匿名 GitHub API 60 次/小时限流；
+  3. 当最新 Release 未附带 CLI 包或重定向受限时，回退查询 GitHub Releases API 检索最近包含 CLI 资产的稳定版；
+  4. 若全部在线探测均触发 403 限流、超时或断网，保底返回随应用打包的 `release-channels.json` 中已发布稳定版（`published === true` 且 `>= 0.7.0`）的确定性 tarball 地址，同时标记 `releaseLookupFallback: true` 与分类提示码（不写入 24 小时成功缓存，也不清空 `installSource`）。
+- `apps/desktop/src/renderer/components/settings/CLISettings.tsx` 严格分离「本地环境探测失败」与「远端版本检查降级」：当本地已检出 `pnpm`/`npm` 或旧版桌面包装器时，绝不再笼统报「加载 PromptHub CLI 状态失败」，而是展示清晰的 7 语降级提示并保留「使用 pnpm/npm 安装或替换」按钮可点击、手动安装命令始终展示可复制与刷新重试入口；仅在本机确实未检测到 `pnpm`/`npm` 时才禁用一键安装按钮。
 
 ---
 

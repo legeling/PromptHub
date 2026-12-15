@@ -105,6 +105,21 @@ describe("CLI observation cache", () => {
     probe.mockResolvedValueOnce({ ...status, error: "release unavailable" });
     expect((await cache.get(true)).error).toBe("release unavailable");
     expect((await cache.get()).error).toBeUndefined();
+    probe.mockResolvedValueOnce({
+      ...status,
+      installed: false,
+      version: null,
+      releaseTag: "v0.7.0",
+      installSource:
+        "https://github.com/legeling/PromptHub/releases/download/v0.7.0/prompthub-cli-0.7.0.tgz",
+      installSourceOrigin: "bundled-fallback",
+      releaseLookupFallback: true,
+      releaseLookupWarningCode: "rate-limited",
+      releaseLookupWarning: "CLI release lookup failed: HTTP 403",
+    });
+    const degraded = await cache.get(true);
+    expect(degraded.releaseLookupFallback).toBe(true);
+    expect((await cache.get()).releaseLookupFallback).toBeUndefined();
   });
 
   it("recovers corrupt snapshots and reports write failures without losing live results", async () => {

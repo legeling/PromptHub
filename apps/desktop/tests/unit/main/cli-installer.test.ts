@@ -148,7 +148,7 @@ describe("cli-installer", () => {
     },
   );
 
-  it("reports release lookup failure without building or installing a guessed source", async () => {
+  it("reports release lookup failure without building or installing a guessed source when no fallback exists", async () => {
     releaseLookup.mockRejectedValue(
       new Error("CLI release lookup failed: HTTP 403"),
     );
@@ -164,6 +164,67 @@ describe("cli-installer", () => {
         ["add", "install", "pack"].includes(args[0]),
       ),
     ).toBe(false);
+  });
+
+  it("keeps manual commands and replaces the legacy wrapper when release lookup falls back after HTTP 403 or timeout", async () => {
+    const wrapperPath = writeLegacyWrapper();
+    const fallbackUrl =
+      "https://github.com/legeling/PromptHub/releases/download/v0.7.0/prompthub-cli-0.7.0.tgz";
+    releaseLookup.mockResolvedValue({
+      releaseTag: "v0.7.0",
+      location: fallbackUrl,
+      origin: "bundled-fallback",
+      fallback: true,
+      warningCode: "rate-limited",
+      warningMessage: "CLI release lookup failed: HTTP 403",
+    });
+    execFileMock.mockImplementation(
+      (
+        command: string,
+        args: string[],
+        _options: unknown,
+        callback: (error: Error | null, stdout: string, stderr: string) => void,
+      ) => {
+        if (command === "pnpm" && args[0] === "--version") {
+          callback(null, "12.29.0\n", "");
+          return;
+        }
+        if (command === "pnpm" && args[0] === "add") {
+          expect(args).toEqual(["add", "-g", fallbackUrl]);
+          callback(null, "installed\n", "");
+          return;
+        }
+        callback(new Error("command not found"), "", "");
+      },
+    );
+
+    const status = await getCliStatus();
+    expect(status).toMatchObject({
+      installed: false,
+      packageManager: "pnpm",
+      packageManagerVersion: "12.29.0",
+      legacyCommandPath: wrapperPath,
+      releaseTag: "v0.7.0",
+      installSource: fallbackUrl,
+      installSourceOrigin: "bundled-fallback",
+      releaseLookupFallback: true,
+      releaseLookupWarningCode: "rate-limited",
+      releaseLookupWarning: "CLI release lookup failed: HTTP 403",
+      error: undefined,
+      manualInstallCommands: {
+        pnpm: `pnpm add -g ${fallbackUrl}`,
+        npm: `npm install -g ${fallbackUrl}`,
+      },
+    });
+
+    const installResult = await installCli("pnpm");
+    expect(installResult).toMatchObject({
+      success: true,
+      method: "pnpm",
+      command: `pnpm add -g ${fallbackUrl}`,
+      removedLegacyCommand: true,
+    });
+    expect(fs.existsSync(wrapperPath)).toBe(false);
   });
 
   it("installs with the pnpm home on the child PATH and detects the installed command there", async () => {

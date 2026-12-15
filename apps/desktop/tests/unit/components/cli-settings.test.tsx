@@ -66,7 +66,140 @@ describe("CLISettings", () => {
     );
   });
 
-  it("shows release discovery errors while retaining local detection and allowing refresh", async () => {
+  it("keeps install/replace buttons enabled and manual commands copyable when GitHub API returns 403 rate limit", async () => {
+    const fallbackUrl =
+      "https://github.com/legeling/PromptHub/releases/download/v0.7.0/prompthub-cli-0.7.0.tgz";
+    const legacyCommandPath =
+      "/Users/demo/Library/Application Support/PromptHub/bin/prompthub";
+    const writeText = vi
+      .spyOn(navigator.clipboard, "writeText")
+      .mockResolvedValue(undefined);
+    const install = vi.fn().mockResolvedValue({
+      success: true,
+      method: "pnpm",
+      command: `pnpm add -g ${fallbackUrl}`,
+      removedLegacyCommand: true,
+    });
+    const getStatus = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ...FALLBACK_CLI_STATUS,
+        packageManager: "pnpm",
+        packageManagerVersion: "12.29.0",
+        legacyCommandPath,
+        releaseTag: "v0.7.0",
+        installSource: fallbackUrl,
+        installSourceOrigin: "bundled-fallback",
+        installCommand: `pnpm add -g ${fallbackUrl}`,
+        manualInstallCommands: {
+          pnpm: `pnpm add -g ${fallbackUrl}`,
+          npm: `npm install -g ${fallbackUrl}`,
+        },
+        releaseLookupFallback: true,
+        releaseLookupWarningCode: "rate-limited",
+        releaseLookupWarning: "CLI release lookup failed: HTTP 403",
+      })
+      .mockResolvedValueOnce({
+        ...FALLBACK_CLI_STATUS,
+        installed: true,
+        version: "0.7.0",
+        packageManager: "pnpm",
+        packageManagerVersion: "12.29.0",
+        legacyCommandPath: null,
+      });
+
+    installWindowMocks({ electron: { cli: { getStatus, install } } });
+    await act(async () => {
+      await renderWithI18n(<CLISettings />, { language: "zh" });
+    });
+
+    const notice = await screen.findByTestId("cli-release-fallback-notice");
+    expect(notice).toHaveTextContent("GitHub API 限流");
+    expect(notice).toHaveTextContent("v0.7.0");
+    expect(notice).toHaveTextContent("HTTP 403");
+    expect(
+      screen.queryByText("加载 PromptHub CLI 状态失败"),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    const replacePnpm = screen.getByRole("button", { name: "使用 pnpm 替换" });
+    const replaceNpm = screen.getByRole("button", { name: "使用 npm 替换" });
+    expect(replacePnpm).toBeEnabled();
+    expect(replaceNpm).toBeEnabled();
+    expect(screen.getByRole("button", { name: "刷新状态" })).toBeEnabled();
+    expect(screen.getByText(`pnpm add -g ${fallbackUrl}`)).toBeInTheDocument();
+    expect(
+      screen.getByText(`npm install -g ${fallbackUrl}`),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "复制 pnpm 命令" }));
+    await waitFor(() =>
+      expect(writeText).toHaveBeenCalledWith(`pnpm add -g ${fallbackUrl}`),
+    );
+
+    fireEvent.click(replacePnpm);
+    await waitFor(() => expect(install).toHaveBeenCalledWith("pnpm"));
+    expect(await screen.findByText("已安装")).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("cli-release-fallback-notice"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows a timeout fallback notice without locking install buttons or hiding manual commands", async () => {
+    const fallbackUrl =
+      "https://github.com/legeling/PromptHub/releases/download/v0.7.0/prompthub-cli-0.7.0.tgz";
+    installWindowMocks({
+      electron: {
+        cli: {
+          getStatus: vi.fn().mockResolvedValue({
+            ...FALLBACK_CLI_STATUS,
+            packageManager: "pnpm",
+            packageManagerVersion: "12.29.0",
+            releaseTag: "v0.7.0",
+            installSource: fallbackUrl,
+            installSourceOrigin: "bundled-fallback",
+            installCommand: `pnpm add -g ${fallbackUrl}`,
+            manualInstallCommands: {
+              pnpm: `pnpm add -g ${fallbackUrl}`,
+              npm: `npm install -g ${fallbackUrl}`,
+            },
+            releaseLookupFallback: true,
+            releaseLookupWarningCode: "timeout",
+            releaseLookupWarning: "The operation was aborted due to timeout",
+          }),
+          install: vi.fn(),
+        },
+      },
+    });
+
+    await act(async () => {
+      await renderWithI18n(<CLISettings />, { language: "en" });
+    });
+
+    const notice = await screen.findByTestId("cli-release-fallback-notice");
+    expect(notice).toHaveTextContent(/timed out/i);
+    expect(notice).toHaveTextContent("v0.7.0");
+    expect(
+      screen.queryByText("Failed to load PromptHub CLI status"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /Install with pnpm/i }),
+    ).toBeEnabled();
+    expect(
+      screen.getByRole("button", { name: /Install with npm/i }),
+    ).toBeEnabled();
+    expect(screen.getByText(`pnpm add -g ${fallbackUrl}`)).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /Refresh Status/i }),
+    ).toBeEnabled();
+  });
+
+  it("keeps install button enabled to retry when remote release lookup returns an error without fallback", async () => {
+    const install = vi.fn().mockResolvedValue({
+      success: true,
+      method: "pnpm",
+      command: "pnpm add -g cli.tgz",
+    });
     installWindowMocks({
       electron: {
         cli: {
@@ -75,6 +208,46 @@ describe("CLISettings", () => {
             packageManager: "pnpm",
             error: "CLI release lookup failed: HTTP 403",
           }),
+          install,
+        },
+      },
+    });
+    await act(async () => {
+      await renderWithI18n(<CLISettings />, { language: "en" });
+    });
+    const notice = await screen.findByTestId("cli-release-fallback-notice");
+    expect(notice).toHaveTextContent("HTTP 403");
+    expect(
+      screen.queryByText("Failed to load PromptHub CLI status"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /Install with pnpm/i }),
+    ).toBeEnabled();
+    expect(
+      screen.getByRole("button", { name: /Refresh Status/i }),
+    ).toBeEnabled();
+  });
+
+  it("disables one-click install only when no package manager is detected while keeping fallback manual commands", async () => {
+    const fallbackUrl =
+      "https://github.com/legeling/PromptHub/releases/download/v0.7.0/prompthub-cli-0.7.0.tgz";
+    installWindowMocks({
+      electron: {
+        cli: {
+          getStatus: vi.fn().mockResolvedValue({
+            ...FALLBACK_CLI_STATUS,
+            packageManager: null,
+            releaseTag: "v0.7.0",
+            installSource: fallbackUrl,
+            installSourceOrigin: "bundled-fallback",
+            manualInstallCommands: {
+              pnpm: `pnpm add -g ${fallbackUrl}`,
+              npm: `npm install -g ${fallbackUrl}`,
+            },
+            releaseLookupFallback: true,
+            releaseLookupWarningCode: "network",
+            releaseLookupWarning: "fetch failed",
+          }),
           install: vi.fn(),
         },
       },
@@ -82,13 +255,25 @@ describe("CLISettings", () => {
     await act(async () => {
       await renderWithI18n(<CLISettings />, { language: "en" });
     });
-    expect(await screen.findByRole("alert")).toHaveTextContent("HTTP 403");
+
+    expect(
+      await screen.findByTestId("cli-release-fallback-notice"),
+    ).toHaveTextContent("v0.7.0");
     expect(
       screen.getByRole("button", { name: /Install with pnpm/i }),
     ).toBeDisabled();
     expect(
-      screen.getByRole("button", { name: /Refresh Status/i }),
-    ).toBeEnabled();
+      screen.getByRole("button", { name: /Install with npm/i }),
+    ).toBeDisabled();
+    expect(
+      screen.getByText(
+        "PromptHub could not see pnpm or npm from this app window. You can still copy a command and run it in your terminal.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText(`pnpm add -g ${fallbackUrl}`)).toBeInTheDocument();
+    expect(
+      screen.getByText(`npm install -g ${fallbackUrl}`),
+    ).toBeInTheDocument();
   });
   beforeEach(() => {
     vi.clearAllMocks();

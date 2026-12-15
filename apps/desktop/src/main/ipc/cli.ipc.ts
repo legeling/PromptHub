@@ -26,7 +26,9 @@ export function registerCliIPC(): void {
           durationMs: Date.now() - started,
           installed: status.installed,
           packageManager: status.packageManager,
-          releaseLookupFailed: Boolean(status.error),
+          releaseLookupFailed: Boolean(
+            status.error || status.releaseLookupFallback,
+          ),
         });
         return status;
       } catch (error) {

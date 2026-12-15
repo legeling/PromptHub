@@ -14,9 +14,18 @@ const runtime = vi.hoisted(() => ({
     string,
     (event: unknown, ...args: unknown[]) => Promise<unknown>
   >(),
+  fetchOverride: null as null | typeof fetch,
 }));
 vi.mock("electron", () => ({
   app: { getPath: () => runtime.userData },
+  net: {
+    fetch: (input: RequestInfo | URL, init?: RequestInit) => {
+      if (!runtime.fetchOverride) {
+        throw new Error("Unexpected net.fetch call");
+      }
+      return runtime.fetchOverride(input, init);
+    },
+  },
   ipcMain: {
     handle: (
       channel: string,
@@ -38,13 +47,30 @@ vi.mock("../../../src/main/startup-log", () => ({ logStartupEvent: vi.fn() }));
 vi.mock("../../../src/renderer/components/ui/Toast", () => ({
   useToast: () => ({ showToast: vi.fn() }),
 }));
-vi.mock("../../../src/main/services/cli-install-source", () => ({
-  resolveCliInstallSource: async () => ({
-    releaseTag: "v0.6.1",
-    location:
-      "https://github.com/legeling/PromptHub/releases/download/v0.6.1/prompthub-cli-0.6.1.tgz",
-  }),
-}));
+vi.mock(
+  "../../../src/main/services/cli-install-source",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("../../../src/main/services/cli-install-source")
+      >();
+    return {
+      ...actual,
+      resolveCliInstallSource: async (fetcher?: typeof fetch) => {
+        if (runtime.fetchOverride) {
+          return actual.resolveCliInstallSource(
+            fetcher ?? runtime.fetchOverride,
+          );
+        }
+        return {
+          releaseTag: "v0.6.1",
+          location:
+            "https://github.com/legeling/PromptHub/releases/download/v0.6.1/prompthub-cli-0.6.1.tgz",
+        };
+      },
+    };
+  },
+);
 
 import {
   getCliStatus,
@@ -85,6 +111,7 @@ describe.skipIf(process.platform === "win32")(
       vi.stubEnv("PNPM_HOME", "");
       expect(os.homedir()).toBe(root);
       runtime.handlers.clear();
+      runtime.fetchOverride = null;
       useCLIStatusStore.setState({
         status: null,
         error: null,
@@ -97,6 +124,7 @@ describe.skipIf(process.platform === "win32")(
     afterEach(() => {
       cleanup();
       runtime.handlers.clear();
+      runtime.fetchOverride = null;
       vi.unstubAllEnvs();
       fs.rmSync(root, { recursive: true, force: true });
     });
@@ -200,5 +228,74 @@ else if (args[0] === 'add' || args[0] === 'install') {
         fromCache: true,
       });
     });
+
+    it.each([
+      {
+        name: "GitHub 403 rate limit",
+        fetcher: async () => new Response("rate limited", { status: 403 }),
+        expectedNotice: /GitHub API 限流/,
+      },
+      {
+        name: "network timeout",
+        fetcher: async () => {
+          throw new DOMException(
+            "The operation was aborted due to timeout",
+            "TimeoutError",
+          );
+        },
+        expectedNotice: /超时/,
+      },
+    ])(
+      "keeps replace buttons enabled, shows manual commands, and removes the legacy wrapper end-to-end on $name",
+      async ({ fetcher, expectedNotice }) => {
+        runtime.fetchOverride = fetcher;
+        configureShell("/bin/bash");
+        writePackageManager("pnpm");
+        registerCliIPC();
+        installWindowMocks({ electron: { cli: cliApi } });
+
+        await renderWithI18n(createElement(CLISettings), { language: "zh" });
+
+        const notice = await screen.findByTestId(
+          "cli-release-fallback-notice",
+          {},
+          { timeout: DESKTOP_TEST_TIMEOUT_MS },
+        );
+        expect(notice).toHaveTextContent(expectedNotice);
+        expect(
+          screen.queryByText("加载 PromptHub CLI 状态失败"),
+        ).not.toBeInTheDocument();
+        expect(
+          screen.getByText(
+            /pnpm add -g https:\/\/github\.com\/legeling\/PromptHub\/releases\/download\/v0\.7\.\d+\/prompthub-cli-0\.7\.\d+\.tgz/,
+          ),
+        ).toBeInTheDocument();
+        expect(
+          screen.getByText(
+            /npm install -g https:\/\/github\.com\/legeling\/PromptHub\/releases\/download\/v0\.7\.\d+\/prompthub-cli-0\.7\.\d+\.tgz/,
+          ),
+        ).toBeInTheDocument();
+
+        const replacePnpm = screen.getByRole("button", {
+          name: "使用 pnpm 替换",
+        });
+        const replaceNpm = screen.getByRole("button", {
+          name: "使用 npm 替换",
+        });
+        expect(replacePnpm).toBeEnabled();
+        expect(replaceNpm).toBeEnabled();
+
+        fireEvent.click(replacePnpm);
+        await screen.findByText(
+          "已安装",
+          {},
+          { timeout: DESKTOP_TEST_TIMEOUT_MS },
+        );
+        expect(fs.existsSync(wrapper)).toBe(false);
+        expect(
+          fs.readFileSync(path.join(globalBin, "prompthub"), "utf8"),
+        ).toContain('console.log("0.6.1")');
+      },
+    );
   },
 );

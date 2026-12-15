@@ -1,5 +1,17 @@
 export type CliInstallMethod = "pnpm" | "npm";
 
+export type CliInstallSourceOrigin =
+  | "r2-mirror"
+  | "github-latest-redirect"
+  | "github-releases-api"
+  | "bundled-fallback";
+
+export type CliReleaseLookupWarningCode =
+  | "rate-limited"
+  | "timeout"
+  | "network"
+  | "unavailable";
+
 export interface CliStatus {
   checkedAt?: number;
   fromCache?: boolean;
@@ -19,6 +31,10 @@ export interface CliStatus {
   installCommand: string | null;
   manualInstallCommands: Record<CliInstallMethod, string>;
   installSource: string;
+  installSourceOrigin?: CliInstallSourceOrigin;
+  releaseLookupFallback?: boolean;
+  releaseLookupWarningCode?: CliReleaseLookupWarningCode;
+  releaseLookupWarning?: string;
   legacyCommandPath?: string | null;
   globalBinDirectory?: string | null;
   error?: string;

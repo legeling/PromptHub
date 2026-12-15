@@ -13,6 +13,13 @@ function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+const VALID_SOURCE_ORIGINS = new Set([
+  "r2-mirror",
+  "github-latest-redirect",
+  "github-releases-api",
+  "bundled-fallback",
+]);
+
 function isStatus(value: unknown): value is CliStatus {
   if (
     !record(value) ||
@@ -36,6 +43,13 @@ function isStatus(value: unknown): value is CliStatus {
   ]) {
     if (value[key] != null && typeof value[key] !== "string") return false;
   }
+  if (
+    value.installSourceOrigin !== undefined &&
+    (typeof value.installSourceOrigin !== "string" ||
+      !VALID_SOURCE_ORIGINS.has(value.installSourceOrigin))
+  )
+    return false;
+  if (value.releaseLookupFallback === true) return false;
   return (
     typeof value.releaseTag === "string" &&
     typeof value.installSource === "string" &&
@@ -81,7 +95,12 @@ export class CliStatusCache {
       .then(this.probe)
       .then((status) => {
         const result = { ...status, checkedAt: this.now(), fromCache: false };
-        if (!status.error && generation === this.generation) this.write(result);
+        if (
+          !status.error &&
+          !status.releaseLookupFallback &&
+          generation === this.generation
+        )
+          this.write(result);
         return result;
       })
       .finally(() => {

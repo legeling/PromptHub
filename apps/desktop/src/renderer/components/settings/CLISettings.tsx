@@ -12,6 +12,7 @@ import { useTranslation } from "react-i18next";
 import type {
   CliInstallMethod,
   CliInstallResult,
+  CliReleaseLookupWarningCode,
   CliStatus,
 } from "@prompthub/shared/types";
 import { SettingItem, SettingSection } from "./shared";
@@ -47,6 +48,12 @@ const INSTALL_ERROR_KEYS: Record<
   timeout: "settings.cliInstallTimeoutError",
   network: "settings.cliInstallNetworkError",
   failed: "settings.cliInstallFailed",
+};
+const RELEASE_FALLBACK_KEYS: Record<CliReleaseLookupWarningCode, string> = {
+  "rate-limited": "settings.cliReleaseLookupFallbackRateLimited",
+  timeout: "settings.cliReleaseLookupFallbackTimeout",
+  network: "settings.cliReleaseLookupFallbackNetwork",
+  unavailable: "settings.cliReleaseLookupFallbackUnavailable",
 };
 
 export function CLISettings() {
@@ -132,19 +139,37 @@ export function CLISettings() {
   const hasDetectedPackageManager = Boolean(status.packageManager);
   const displayedFailure =
     installFailure ??
-    (statusError || status.error
+    (statusError
       ? {
           message: t("settings.cliStatusLoadFailed"),
-          details: statusError || status.error,
+          details: statusError,
         }
       : null);
+  const releaseLookupNotice =
+    !statusError && !status.installed
+      ? status.releaseLookupFallback
+        ? {
+            message: t(
+              RELEASE_FALLBACK_KEYS[
+                status.releaseLookupWarningCode ?? "unavailable"
+              ],
+              { tag: status.releaseTag || UNKNOWN_LABEL },
+            ),
+            details: status.releaseLookupWarning,
+          }
+        : status.error
+          ? {
+              message: t("settings.cliReleaseLookupFailed"),
+              details: status.error,
+            }
+          : null
+      : null;
   const hasLegacyWrapper = Boolean(status.legacyCommandPath);
   const primaryInstallMethod = status.packageManager ?? "pnpm";
   const canInstallCli =
     !isLoading &&
     !isInstalling &&
     !statusError &&
-    !status.error &&
     !status.installed &&
     hasDetectedPackageManager;
   const manualCommands = Object.entries(
@@ -236,6 +261,25 @@ export function CLISettings() {
                   </summary>
                   <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-all text-xs">
                     {displayedFailure.details}
+                  </pre>
+                </details>
+              )}
+            </div>
+          )}
+          {releaseLookupNotice && (
+            <div
+              role="status"
+              data-testid="cli-release-fallback-notice"
+              className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-amber-900 dark:text-amber-200"
+            >
+              <p>{releaseLookupNotice.message}</p>
+              {releaseLookupNotice.details && (
+                <details className="mt-2 text-amber-800 dark:text-amber-300">
+                  <summary className="cursor-pointer text-xs">
+                    {t("settings.cliInstallErrorDetails")}
+                  </summary>
+                  <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-all text-xs">
+                    {releaseLookupNotice.details}
                   </pre>
                 </details>
               )}

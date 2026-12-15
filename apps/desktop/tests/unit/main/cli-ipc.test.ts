@@ -82,5 +82,28 @@ describe("CLI status IPC diagnostics", () => {
       }),
     );
     expect(JSON.stringify(log.mock.calls)).not.toContain("private diagnostic");
+
+    log.mockClear();
+    getStatus.mockResolvedValueOnce({
+      installed: false,
+      packageManager: "pnpm",
+      releaseTag: "v0.7.0",
+      releaseLookupFallback: true,
+      releaseLookupWarningCode: "rate-limited",
+      releaseLookupWarning: "secret rate limit detail",
+    });
+    await expect(handler()).resolves.toMatchObject({
+      releaseTag: "v0.7.0",
+      releaseLookupFallback: true,
+    });
+    expect(log).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: "cli:status_completed",
+        releaseLookupFailed: true,
+      }),
+    );
+    expect(JSON.stringify(log.mock.calls)).not.toContain(
+      "secret rate limit detail",
+    );
   });
 });
