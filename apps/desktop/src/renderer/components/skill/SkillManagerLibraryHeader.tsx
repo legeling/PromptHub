@@ -40,8 +40,10 @@ interface SkillManagerLibraryHeaderProps {
   galleryColumnOptions: SelectOption[];
   galleryColumns: SkillGalleryColumnMode;
   hasActiveSourceFilter: boolean;
+  hasActiveUpdateFilter?: boolean;
   headerSubtitle: string;
   headerTitle: string;
+  isCheckingUpdates?: boolean;
   isDistributionView: boolean;
   isRefreshingLibrary: boolean;
   isSelectionMode: boolean;
@@ -50,6 +52,7 @@ interface SkillManagerLibraryHeaderProps {
   onBatchDeploy: () => void;
   onBatchFavorite: () => void;
   onBatchTags: () => void;
+  onCheckUpdates?: () => void;
   onFilterChange: (filter: SkillFilterType) => void;
   onGalleryColumnsChange: (columns: SkillGalleryColumnMode) => void;
   onOpenNpxExport?: () => void;
@@ -79,7 +82,9 @@ function LibraryHeaderSummary(props: HeaderProps) {
   const countLabel = props.isDistributionView
     ? props.distributionStatsLabel
     : `${props.filteredCount}${
-        props.effectiveFilterType !== "all" ? ` / ${props.totalSkillCount}` : ""
+        props.effectiveFilterType !== "all" || props.hasActiveUpdateFilter
+          ? ` / ${props.totalSkillCount}`
+          : ""
       }`;
   const showPageSummary = props.filteredCount > 0 && props.totalPages > 1;
   return (
@@ -204,9 +209,41 @@ function ExportNpxLockButton(props: HeaderProps) {
   );
 }
 
+function CheckUpdatesButton(props: HeaderProps) {
+  if (
+    props.effectiveStoreView !== "my-skills" ||
+    props.webSkillLibraryMode ||
+    !props.onCheckUpdates ||
+    props.isSelectionMode
+  ) {
+    return null;
+  }
+  const label = props.isCheckingUpdates
+    ? props.t("skill.checkingUpdates", "Checking")
+    : props.t("skill.checkSourceUpdates", "Check Updates");
+  return (
+    <button
+      type="button"
+      data-testid="skill-check-updates-button"
+      onClick={props.onCheckUpdates}
+      disabled={Boolean(props.isCheckingUpdates)}
+      className="inline-flex items-center gap-2 rounded-xl border border-border app-wallpaper-surface px-3 py-2 text-sm font-medium text-foreground transition-colors hover:border-primary/25 hover:bg-accent disabled:opacity-50"
+      title={label}
+      aria-label={label}
+    >
+      <RefreshCwIcon
+        aria-hidden="true"
+        className={`h-4 w-4 text-muted-foreground ${props.isCheckingUpdates ? "animate-spin" : ""}`}
+      />
+      <span>{label}</span>
+    </button>
+  );
+}
+
 function LibraryHeaderControls(props: HeaderProps) {
   return (
     <div className="flex flex-wrap items-center gap-2 self-start lg:self-center lg:justify-end">
+      <CheckUpdatesButton {...props} />
       <ExportNpxLockButton {...props} />
       <SelectionModeButton {...props} />
       <GalleryLayoutControls {...props} />

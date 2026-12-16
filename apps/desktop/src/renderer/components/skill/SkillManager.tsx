@@ -42,13 +42,12 @@ import type { SkillPlatform } from "@prompthub/shared/constants/platforms";
 import { updateSkillTags, type SkillBatchTagMode } from "./batch-utils";
 import { filterVisibleSkills } from "../../services/skill-filter";
 import { buildSkillTagCandidates } from "../../services/skill-stats";
-import { buildMySkillSourceBadges } from "../../services/skill-source-badges";
-import { getRemoteStoreSkills } from "../../services/remote-store-entry";
-import { getSkillsWithStoreUpdates } from "../../services/skill-library-update-status";
 import { getRuntimeCapabilities } from "../../runtime";
 import { filterVisiblePlatforms } from "../../services/platform-visibility";
 import { SkillManagerLibraryHeader } from "./SkillManagerLibraryHeader";
 import { SkillManagerLibraryContent } from "./SkillManagerLibraryContent";
+import { SkillUpdateBanner } from "./SkillUpdateBanner";
+import { useSkillLibraryUpdateCheck } from "./useSkillLibraryUpdateCheck";
 import { SkillViewTransition } from "./SkillViewTransition";
 import {
   SkillDeleteConfirmDialog,
@@ -65,6 +64,8 @@ import {
   EMPTY_DELETE_DISTRIBUTION_SUMMARY,
   LOCAL_SKILL_SCAN_TIMEOUT_MS,
   SKILL_GALLERY_COLUMNS,
+  buildSourceFilterEntries,
+  filterSkillsBySourceAndUpdates,
   getNpxExportSelectedIds,
   getSkillGalleryGridStyle,
   getVisiblePageNumbers,
@@ -109,15 +110,6 @@ const SkillNpxExportDialog = lazy(() =>
     default: m.SkillNpxExportDialog,
   })),
 );
-
-function getPrimarySkillSourceBadge(
-  skill: Skill,
-  t: ReturnType<typeof useTranslation>["t"],
-) {
-  return buildMySkillSourceBadges(skill, t).find(
-    (badge) => !badge.key.startsWith("source-branch-"),
-  );
-}
 
 export function SkillManager() {
   const { t } = useTranslation();
@@ -287,7 +279,33 @@ export function SkillManager() {
       }>,
     [skillDistributionCounts, t],
   );
+  const [sourceFilterKey, setSourceFilterKey] = useState(
+    ALL_SKILL_SOURCE_FILTER,
+  );
+  const [currentPage, setCurrentPage] = useState(1);
+  const remoteStoreEntries = useSkillStore((state) => state.remoteStoreEntries);
+  const registrySkills = useSkillStore((state) => state.registrySkills);
+  const loadRegistry = useSkillStore((state) => state.loadRegistry);
+  const handleResetFiltersForUpdates = useCallback(() => {
+    setFilterType("all");
+    setSourceFilterKey(ALL_SKILL_SOURCE_FILTER);
+    clearSkillFilterTags();
+    setCurrentPage(1);
+  }, [clearSkillFilterTags, setFilterType]);
+  const updateCheck = useSkillLibraryUpdateCheck({
+    skills,
+    registrySkills,
+    remoteStoreEntries,
+    enabled:
+      effectiveStoreView === "my-skills" &&
+      !webSkillLibraryMode &&
+      !selectedSkillId,
+    t,
+    showToast,
+    onResetLibraryFilters: handleResetFiltersForUpdates,
+  });
   const handleMySkillFilterChange = (nextFilter: SkillFilterType) => {
+    updateCheck.resetShowUpdatesOnly();
     setStoreView("my-skills");
     setFilterType(nextFilter);
     selectSkill(null);
@@ -317,10 +335,6 @@ export function SkillManager() {
     [skillTagFilterIncludeFrontmatter, skills],
   );
 
-  const [sourceFilterKey, setSourceFilterKey] = useState(
-    ALL_SKILL_SOURCE_FILTER,
-  );
-
   // Get filtered skills - filter directly in useMemo instead of using store function
   // 直接在 useMemo 中过滤，而不是使用 store 函数（避免函数引用作为依赖）
   const baseFilteredSkills = useMemo(() => {
@@ -344,26 +358,10 @@ export function SkillManager() {
     skills,
   ]);
 
-  const sourceFilterEntries = useMemo(() => {
-    const entries = new Map<string, { label: string; count: number }>();
-
-    for (const skill of baseFilteredSkills) {
-      const badge = getPrimarySkillSourceBadge(skill, t);
-      if (!badge) {
-        continue;
-      }
-
-      const current = entries.get(badge.key);
-      entries.set(badge.key, {
-        label: String(badge.label),
-        count: (current?.count ?? 0) + 1,
-      });
-    }
-
-    return Array.from(entries.entries())
-      .map(([value, entry]) => ({ value, ...entry }))
-      .sort((left, right) => left.label.localeCompare(right.label));
-  }, [baseFilteredSkills, t]);
+  const sourceFilterEntries = useMemo(
+    () => buildSourceFilterEntries(baseFilteredSkills, t),
+    [baseFilteredSkills, t],
+  );
 
   const hasActiveSourceFilter = sourceFilterKey !== ALL_SKILL_SOURCE_FILTER;
   const activeSourceFilterKey = sourceFilterEntries.some(
@@ -400,16 +398,23 @@ export function SkillManager() {
     [baseFilteredSkills.length, sourceFilterEntries, t],
   );
 
-  const filteredSkills = useMemo(() => {
-    if (activeSourceFilterKey === ALL_SKILL_SOURCE_FILTER) {
-      return baseFilteredSkills;
-    }
-
-    return baseFilteredSkills.filter(
-      (skill) =>
-        getPrimarySkillSourceBadge(skill, t)?.key === activeSourceFilterKey,
-    );
-  }, [activeSourceFilterKey, baseFilteredSkills, t]);
+  const filteredSkills = useMemo(
+    () =>
+      filterSkillsBySourceAndUpdates(
+        baseFilteredSkills,
+        activeSourceFilterKey,
+        updateCheck.showUpdatesOnly,
+        updateCheck.skillsWithUpdates,
+        t,
+      ),
+    [
+      activeSourceFilterKey,
+      baseFilteredSkills,
+      updateCheck.showUpdatesOnly,
+      updateCheck.skillsWithUpdates,
+      t,
+    ],
+  );
 
   // Quick install state
   // 快速安装状态
@@ -428,7 +433,6 @@ export function SkillManager() {
   const [isRefreshingLibrary, setIsRefreshingLibrary] = useState(false);
   const [isSelectionMode, setIsSelectionMode] = useState(false);
   const [isDropTargetActive, setIsDropTargetActive] = useState(false);
-  const [currentPage, setCurrentPage] = useState(1);
   const [selectedSkillIds, setSelectedSkillIds] = useState<Set<string>>(
     new Set(),
   );
@@ -441,22 +445,11 @@ export function SkillManager() {
     y: number;
     skill: Skill;
   } | null>(null);
-  const remoteStoreEntries = useSkillStore((state) => state.remoteStoreEntries);
-  const registrySkills = useSkillStore((state) => state.registrySkills);
-  const loadRegistry = useSkillStore((state) => state.loadRegistry);
 
   const scanLocalPreview = useSkillStore((state) => state.scanLocalPreview);
   const importScannedSkills = useSkillStore(
     (state) => state.importScannedSkills,
   );
-  const skillsWithStoreUpdates = useMemo(() => {
-    return getSkillsWithStoreUpdates(skills, [
-      ...(registrySkills ?? []),
-      ...Object.values(remoteStoreEntries).flatMap((entry) =>
-        getRemoteStoreSkills(entry),
-      ),
-    ]);
-  }, [registrySkills, remoteStoreEntries, skills]);
 
   // Delete confirmation dialog state
   // 删除确认对话框状态
@@ -1284,8 +1277,10 @@ export function SkillManager() {
           galleryColumnOptions={galleryColumnOptions}
           galleryColumns={galleryColumns ?? "auto"}
           hasActiveSourceFilter={hasActiveSourceFilter}
+          hasActiveUpdateFilter={updateCheck.showUpdatesOnly}
           headerSubtitle={headerSubtitle}
           headerTitle={headerTitle}
+          isCheckingUpdates={updateCheck.isCheckingUpdates}
           isDistributionView={isDistributionView}
           isRefreshingLibrary={isRefreshingLibrary}
           isSelectionMode={isSelectionMode}
@@ -1294,6 +1289,7 @@ export function SkillManager() {
           onBatchDeploy={handleBatchDeploy}
           onBatchFavorite={() => void handleBatchFavorite()}
           onBatchTags={handleBatchTags}
+          onCheckUpdates={() => void updateCheck.handleManualCheckUpdates()}
           onClearSkillTags={handleClearSkillTags}
           onToggleSkillTag={handleToggleSkillTag}
           skillActiveTags={skillFilterTags}
@@ -1319,6 +1315,15 @@ export function SkillManager() {
           webSkillLibraryMode={webSkillLibraryMode}
         />
 
+        {updateCheck.isBannerVisible && (
+          <SkillUpdateBanner
+            updatableCount={updateCheck.updatableCount}
+            showUpdatesOnly={updateCheck.showUpdatesOnly}
+            onToggleShowUpdatesOnly={updateCheck.handleToggleShowUpdatesOnly}
+            onDismiss={updateCheck.handleDismissBanner}
+            t={t}
+          />
+        )}
         {runtimeCapabilities.skillDistribution && (
           <ResourceDistributionNotice
             unknown={skillDistributionCounts.unknown}
@@ -1348,7 +1353,7 @@ export function SkillManager() {
           pageSize={pageSize}
           selectedSkillIds={selectedSkillIds}
           skillGalleryGridStyle={skillGalleryGridStyle}
-          skillsWithStoreUpdates={skillsWithStoreUpdates}
+          skillsWithStoreUpdates={updateCheck.skillsWithUpdates}
           danglingSkillIds={danglingSkillIds}
           t={t}
           totalPages={totalPages}

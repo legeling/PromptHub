@@ -6,6 +6,7 @@ import type {
   RegistrySkillUpdateCheck,
   RegistrySkillUpdateStatus,
 } from "../../services/skill-store-update";
+import { recordSkillRemoteUpdateCacheEntry } from "../../services/skill-library-batch-update";
 import { useSettingsStore } from "../../stores/settings.store";
 import { useSkillStore } from "../../stores/skill.store";
 import { useToast } from "../ui/Toast";
@@ -184,6 +185,14 @@ function createCheckAction(
     try {
       const result = await dependencies.getUpdateStatus(selectedSkill.id);
       const status = result?.status ?? "source-unavailable";
+      recordSkillRemoteUpdateCacheEntry(
+        result?.installedSkill ?? selectedSkill,
+        status,
+        {
+          remoteVersion: result?.registrySkill?.version,
+          sourceError: result?.sourceError,
+        },
+      );
       state.setStatus(status);
       if (result && requiresSourceReview(status)) {
         state.setSourceReviewCheck(result);

@@ -7,6 +7,7 @@ import type {
   SkillPackageOperationRequest,
 } from "@prompthub/shared/types";
 import { filterVisibleSkills } from "../../services/skill-filter";
+import { invalidateSkillRemoteUpdateCache } from "../../services/skill-library-batch-update";
 import {
   normalizeSkill,
   normalizeSkills,
@@ -371,6 +372,31 @@ async function createSkill(
   }
 }
 
+const SOURCE_OR_CONTENT_UPDATE_KEYS = new Set<string>([
+  "source_id",
+  "source_url",
+  "content_url",
+  "source_branch",
+  "source_directory",
+  "source_binding_state",
+  "registry_slug",
+  "installed_version",
+  "version",
+  "installed_content_hash",
+  "installed_directory_fingerprint",
+  "directory_fingerprint",
+  "content",
+  "instructions",
+]);
+
+function hasSourceOrContentUpdateField(
+  data: Parameters<SkillLibrarySlice["updateSkill"]>[1],
+): boolean {
+  return Object.keys(data).some((key) =>
+    SOURCE_OR_CONTENT_UPDATE_KEYS.has(key),
+  );
+}
+
 async function updateSkill(
   set: SkillStoreSet,
   id: string,
@@ -383,6 +409,9 @@ async function updateSkill(
     set((state) => ({
       skills: state.skills.map((item) => (item.id === id ? skill : item)),
     }));
+    if (hasSourceOrContentUpdateField(data)) {
+      invalidateSkillRemoteUpdateCache(id);
+    }
     scheduleAllSaveSync("skill:update");
     return skill;
   } catch (error) {
@@ -420,6 +449,7 @@ async function deleteSkill(
         ? await window.api.skill.delete(id)
         : await window.api.skill.delete(id, options);
     if (!success) return false;
+    invalidateSkillRemoteUpdateCache(id);
     set((state) => ({
       skills: state.skills.filter((skill) => skill.id !== id),
       selectedSkillId:

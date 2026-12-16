@@ -62,7 +62,14 @@ export async function loadBuiltinSkillRegistry(): Promise<RegistrySkill[]> {
   return BUILTIN_SKILL_REGISTRY.map(ensureRegistrySkillSourceId);
 }
 
-function getRegistrySkillCandidates(state: SkillState): RegistrySkill[] {
+type RegistryCandidateState = Pick<
+  SkillState,
+  "registrySkills" | "remoteStoreEntries"
+>;
+
+function getRegistrySkillCandidates(
+  state: RegistryCandidateState,
+): RegistrySkill[] {
   const remoteSkills = Object.values(state.remoteStoreEntries).flatMap(
     (entry) => getRemoteStoreSkills(entry),
   );
@@ -70,7 +77,7 @@ function getRegistrySkillCandidates(state: SkillState): RegistrySkill[] {
 }
 
 export function findRegistrySkillCandidateByKey(
-  state: SkillState,
+  state: RegistryCandidateState,
   key: string,
 ): RegistrySkill | null {
   const normalizedKey = key.trim().toLowerCase();
@@ -99,7 +106,7 @@ function normalizeSourceMatchValue(value?: string | null): string {
 }
 
 function findRegistrySkillByExactField(
-  state: SkillState,
+  state: RegistryCandidateState,
   field: "source_id" | "content_url" | "slug",
   value?: string | null,
 ): RegistrySkill | null {
@@ -144,7 +151,7 @@ function scoreInstalledRegistryCandidate(
 }
 
 function findRegistrySkillBySharedSourceUrl(
-  state: SkillState,
+  state: RegistryCandidateState,
   installedSkill: Skill,
 ): RegistrySkill | null {
   const sourceUrl = normalizeSourceMatchValue(installedSkill.source_url);
@@ -252,7 +259,7 @@ function buildInstalledSkillSourceCandidate(
 }
 
 export function findInstalledSkillSourceCandidate(
-  state: SkillState,
+  state: RegistryCandidateState,
   skill: Skill,
 ): RegistrySkill | null {
   const installedSourceCandidate = buildInstalledSkillSourceCandidate(skill);

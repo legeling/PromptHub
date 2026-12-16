@@ -81,6 +81,9 @@ function hasUnambiguousUpdate(
   installedSkill: Skill,
   registrySkills: RegistrySkill[],
 ): boolean {
+  if (installedSkill.source_binding_state === "detached") {
+    return false;
+  }
   const ranked = registrySkills
     .map((registrySkill) => ({
       rank: getMatchRank(installedSkill, registrySkill),

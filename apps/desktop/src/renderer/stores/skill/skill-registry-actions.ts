@@ -21,6 +21,10 @@ import {
 } from "../../services/skill-store-source";
 import { normalizeSkill } from "../../services/skill-normalize";
 import {
+  invalidateSkillRemoteUpdateCache,
+  markSkillUpToDateInRemoteUpdateCache,
+} from "../../services/skill-library-batch-update";
+import {
   getCloudSkillMarkdown,
   getCloudStorePackage,
   isCloudRegistrySkill,
@@ -335,9 +339,11 @@ function updateRegistrySkillInMemory(
   set: SkillStoreSet,
   updatedSkill: Skill,
 ): void {
+  const normalized = normalizeSkill(updatedSkill);
+  markSkillUpToDateInRemoteUpdateCache(normalized);
   set((state) => ({
     skills: state.skills.map((skill) =>
-      skill.id === updatedSkill.id ? normalizeSkill(updatedSkill) : skill,
+      skill.id === normalized.id ? normalized : skill,
     ),
   }));
 }
@@ -688,7 +694,10 @@ function createRegistryInstallActions(get: SkillStoreGet) {
       if (!skill) return false;
       try {
         const success = await window.api.skill.delete(skill.id);
-        if (success) await get().loadSkills();
+        if (success) {
+          invalidateSkillRemoteUpdateCache(skill.id);
+          await get().loadSkills();
+        }
         return success;
       } catch (error) {
         console.error("Failed to uninstall registry skill:", error);

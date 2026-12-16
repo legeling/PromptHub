@@ -1,5 +1,10 @@
+import type { TFunction } from "i18next";
 import { RESOURCE_GALLERY_COLUMNS } from "@prompthub/shared/constants/resource-library";
-import type { SkillPlatformInstallStatusMap } from "@prompthub/shared/types";
+import type {
+  Skill,
+  SkillPlatformInstallStatusMap,
+} from "@prompthub/shared/types";
+import { buildMySkillSourceBadges } from "../../services/skill-source-badges";
 import { AUTO_GALLERY_GRID_STYLE } from "../ui/gallery-layout";
 import type {
   SkillGalleryColumnMode,
@@ -144,4 +149,48 @@ export function mergeDeleteDistributionSummaries(
     }),
     EMPTY_DELETE_DISTRIBUTION_SUMMARY,
   );
+}
+
+export function getPrimarySkillSourceBadge(skill: Skill, t: TFunction) {
+  return buildMySkillSourceBadges(skill, t).find(
+    (badge) => !badge.key.startsWith("source-branch-"),
+  );
+}
+
+export function buildSourceFilterEntries(
+  skills: Skill[],
+  t: TFunction,
+): Array<{ value: string; label: string; count: number }> {
+  const entries = new Map<string, { label: string; count: number }>();
+  for (const skill of skills) {
+    const badge = getPrimarySkillSourceBadge(skill, t);
+    if (!badge) continue;
+    const current = entries.get(badge.key);
+    entries.set(badge.key, {
+      label: String(badge.label),
+      count: (current?.count ?? 0) + 1,
+    });
+  }
+  return Array.from(entries.entries())
+    .map(([value, entry]) => ({ value, ...entry }))
+    .sort((left, right) => left.label.localeCompare(right.label));
+}
+
+export function filterSkillsBySourceAndUpdates(
+  skills: Skill[],
+  activeSourceFilterKey: string,
+  showUpdatesOnly: boolean,
+  updatableSkillIds: ReadonlySet<string>,
+  t: TFunction,
+): Skill[] {
+  const sourceFiltered =
+    activeSourceFilterKey === ALL_SKILL_SOURCE_FILTER
+      ? skills
+      : skills.filter(
+          (skill) =>
+            getPrimarySkillSourceBadge(skill, t)?.key === activeSourceFilterKey,
+        );
+  return showUpdatesOnly
+    ? sourceFiltered.filter((skill) => updatableSkillIds.has(skill.id))
+    : sourceFiltered;
 }
