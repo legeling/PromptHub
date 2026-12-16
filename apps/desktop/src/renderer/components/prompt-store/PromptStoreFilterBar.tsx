@@ -25,6 +25,7 @@ import {
 } from "./prompt-store-constants";
 import {
   getMirrorModeCopy,
+  getPromptStoreBannerCopy,
   shouldShowPromptStoreOfflineBanner,
   type PromptStoreTrustFilter,
   type PromptStoreTypeFilter,
@@ -128,18 +129,14 @@ export function PromptStoreFilterBar({
     isBrowserOnline,
   );
 
-  let offlineMessage = t("promptStore.offlineBanner", {
-    defaultValue:
-      "Showing cached picks while offline. Some online examples and community prompts are temporarily unavailable.",
+  const offlineBannerCopy = getPromptStoreBannerCopy(
+    fetchStatus,
+    isBrowserOnline,
+    totalCount,
+  );
+  const offlineMessage = t(offlineBannerCopy.key, {
+    defaultValue: offlineBannerCopy.fallback,
   });
-  if (fetchStatus?.warning && fetchStatus.warning.trim().length > 0) {
-    offlineMessage = fetchStatus.warning;
-  } else if (totalCount === 0) {
-    offlineMessage = t("promptStore.offlineEmptyBanner", {
-      defaultValue:
-        "You are offline. Refresh once connected to load curated prompts.",
-    });
-  }
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>): void => {
     event.preventDefault();

@@ -5722,6 +5722,8 @@
     "sourceOffline": "Copia sin conexión",
     "offlineBanner": "Mostrando selección sin conexión. Algunos ejemplos en línea y aportes de la comunidad no están disponibles.",
     "offlineEmptyBanner": "Sin conexión. Actualiza cuando te conectes para cargar las plantillas seleccionadas.",
+    "networkErrorCachedBanner": "No se pudo conectar con la tienda en línea. Mostrando contenido en caché. Comprueba tu red o proxy y actualiza.",
+    "networkErrorEmptyBanner": "No se pudo conectar con el servicio de la tienda. Comprueba tu red o proxy y haz clic en Actualizar para reintentar.",
     "retryOnline": "Actualizar",
     "emptyCatalogTitle": "Las selecciones de la comunidad se están sincronizando",
     "emptyCatalogHint": "Actualiza para comprobar si hay novedades o comparte tu propio prompt con la comunidad.",

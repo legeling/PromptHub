@@ -3,6 +3,7 @@ import { ipcMain } from "electron";
 import {
   createCommunityShareLocalStore,
   createPromptStoreService,
+  type MarketFetchFn,
   type PromptStoreService,
 } from "@prompthub/core";
 import { IPC_CHANNELS } from "@prompthub/shared/constants/ipc-channels";
@@ -14,6 +15,7 @@ import type {
 } from "@prompthub/shared/types";
 
 import type { PromptDB } from "../database/prompt";
+import { fetchWithNetworkProxy } from "../services/network-proxy";
 
 const VALID_PROMPT_TYPE_FILTERS = new Set(["all", "text", "image", "video"]);
 const VALID_TRUST_FILTERS = new Set([
@@ -209,6 +211,24 @@ function parsePreferencesPatch(
 }
 
 /**
+ * 将桌面端统一代理网络栈适配为 `MarketFetchFn`，确保 Prompt 商店请求遵循系统/应用代理配置，
+ * 并完整透传安全重定向策略与超时取消信号。
+ *
+ * @param {string} url 请求目标地址
+ * @param {Parameters<MarketFetchFn>[1]} init 请求方法、请求头、重定向模式与中止信号
+ * @returns {ReturnType<MarketFetchFn>} 经由代理网络栈返回的 HTTP 响应
+ * @throws {Error} 当底层网络连接失败、被中止或代理不可达时抛出异常
+ */
+const fetchMarketWithNetworkProxy: MarketFetchFn = async (url, init) => {
+  return fetchWithNetworkProxy(url, {
+    method: init.method,
+    headers: init.headers,
+    redirect: init.redirect,
+    signal: init.signal,
+  });
+};
+
+/**
  * 注册零后端 Prompt Store 与四合一市场偏好/上游聚合 IPC 处理器。
  *
  * @param promptDb - Desktop 主进程 SQLite PromptDB 实例
@@ -220,10 +240,13 @@ export function registerPromptStoreIPC(
   serviceOverride?: PromptStoreService,
 ): void {
   const communityLocalStore = createCommunityShareLocalStore();
-  const service =
-    serviceOverride ??
-    createPromptStoreService({
+  let service: PromptStoreService;
+  if (serviceOverride !== undefined) {
+    service = serviceOverride;
+  } else {
+    service = createPromptStoreService({
       promptDb,
+      fetchFn: fetchMarketWithNetworkProxy,
       resolveCommunityDeviceHash: () =>
         communityLocalStore.getOrCreateDeviceHash(),
       onCommunityPromptInstalled: ({ shareId, assetId, importedVersion }) => {
@@ -236,6 +259,7 @@ export function registerPromptStoreIPC(
         });
       },
     });
+  }
 
   ipcMain.handle(IPC_CHANNELS.PROMPT_STORE_LIST, async (_event, rawQuery) => {
     const query = parseListQuery(rawQuery);

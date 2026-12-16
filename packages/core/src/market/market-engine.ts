@@ -25,6 +25,67 @@ const FALLBACK_L0_FETCHED_AT = "1970-01-01T00:00:00.000Z";
 const DEFAULT_STATS_LIMIT = 50;
 const DEFAULT_MAX_INDEX_BYTES = 4 * 1024 * 1024;
 const MAX_STATS_RESPONSE_BYTES = 512 * 1024;
+export const DEFAULT_FAILURE_COOLDOWN_MS = 45_000;
+export const DEFAULT_POPULARITY_TIMEOUT_MS = 3_000;
+
+export interface MarketFailureRecord {
+  failedAtMs: number;
+  warning: string;
+}
+
+export interface MarketFailureCooldownStore {
+  get: (
+    key: string,
+    nowMs: number,
+    cooldownMs: number,
+  ) => MarketFailureRecord | null;
+  recordFailure: (key: string, failedAtMs: number, warning: string) => void;
+  clearKey: (key: string) => void;
+  clearAll: () => void;
+}
+
+/**
+ * 创建进程内短时失败冷却状态表，避免远端持续不可用时反复触发完整超时竞速。
+ *
+ * @returns {MarketFailureCooldownStore} 失败冷却状态读写器
+ * @throws {Error} 本函数不主动抛出异常
+ */
+export function createMarketFailureCooldownStore(): MarketFailureCooldownStore {
+  const records = new Map<string, MarketFailureRecord>();
+
+  return {
+    get: (key, nowMs, cooldownMs) => {
+      if (cooldownMs <= 0) {
+        return null;
+      }
+
+      const record = records.get(key);
+      if (record === undefined) {
+        return null;
+      }
+
+      const elapsedMs = nowMs - record.failedAtMs;
+      if (elapsedMs < 0 || elapsedMs >= cooldownMs) {
+        records.delete(key);
+        return null;
+      }
+
+      return record;
+    },
+    recordFailure: (key, failedAtMs, warning) => {
+      records.set(key, {
+        failedAtMs,
+        warning,
+      });
+    },
+    clearKey: (key) => {
+      records.delete(key);
+    },
+    clearAll: () => {
+      records.clear();
+    },
+  };
+}
 
 export interface StaticMarketEngineOptions<TData> {
   cacheKey: string;
@@ -36,6 +97,9 @@ export interface StaticMarketEngineOptions<TData> {
   mirrorMode?: MarketMirrorMode;
   graceMs?: number;
   timeoutMs?: number;
+  failureCooldownMs?: number;
+  failureStore?: MarketFailureCooldownStore;
+  memoryCache?: Map<string, StaticMarketLoadResult<TData>>;
   headers?: Record<string, string>;
   loadBuiltinSnapshot: () => TData;
   parseRemotePayload: (rawJson: unknown) => TData;
@@ -46,6 +110,7 @@ export interface StaticMarketEngineOptions<TData> {
 
 export interface StaticMarketLoadOptions {
   forceRefresh?: boolean;
+  preferCachedSnapshot?: boolean;
   mirrorMode?: MarketMirrorMode;
   officialUrl?: string;
   mirrorUrls?: string[];
@@ -70,6 +135,8 @@ export interface PopularityStatsFetchOptions {
   limit?: number;
   ttlMs?: number;
   timeoutMs?: number;
+  failureCooldownMs?: number;
+  failureStore?: MarketFailureCooldownStore;
   forceRefresh?: boolean;
   fetchFn?: MarketFetchFn;
   nowMs?: () => number;
@@ -137,14 +204,30 @@ export function createStaticMarketEngine<TData>(
   options: StaticMarketEngineOptions<TData>,
 ): StaticMarketEngine<TData> {
   const ttlMs = options.ttlMs ?? MARKET_DEFAULTS.CATALOG_TTL_MS;
+  const failureCooldownMs =
+    options.failureCooldownMs ?? DEFAULT_FAILURE_COOLDOWN_MS;
+  const failureStore =
+    options.failureStore ?? createMarketFailureCooldownStore();
+  const memoryCache = options.memoryCache;
   const singleFlight = options.singleFlight ?? createSingleFlightRunner();
   const getNowMs = options.nowMs ?? (() => Date.now());
+
+  const rememberResult = (
+    key: string,
+    result: StaticMarketLoadResult<TData>,
+  ): StaticMarketLoadResult<TData> => {
+    if (memoryCache !== undefined) {
+      memoryCache.set(key, result);
+    }
+    return result;
+  };
 
   const load = async (
     loadOptions: StaticMarketLoadOptions = {},
   ): Promise<StaticMarketLoadResult<TData>> => {
     const nowMs = getNowMs();
     const forceRefresh = loadOptions.forceRefresh === true;
+    const preferCachedSnapshot = loadOptions.preferCachedSnapshot === true;
     const officialUrl = loadOptions.officialUrl ?? options.officialUrl;
     const mirrorUrls = loadOptions.mirrorUrls ?? options.mirrorUrls ?? [];
     const mirrorMode = loadOptions.mirrorMode ?? options.mirrorMode ?? "auto";
@@ -155,6 +238,13 @@ export function createStaticMarketEngine<TData>(
       mirrorUrls,
     );
 
+    if (!forceRefresh && preferCachedSnapshot && memoryCache !== undefined) {
+      const remembered = memoryCache.get(scopedCacheKey);
+      if (remembered !== undefined) {
+        return remembered;
+      }
+    }
+
     const cached = readMarketDiskCache<TData>(
       options.cacheDir,
       scopedCacheKey,
@@ -163,21 +253,25 @@ export function createStaticMarketEngine<TData>(
       options.parseRemotePayload,
     );
 
-    if (!forceRefresh && cached !== null && cached.isFresh) {
-      return {
+    if (
+      !forceRefresh &&
+      cached !== null &&
+      (cached.isFresh || preferCachedSnapshot)
+    ) {
+      return rememberResult(scopedCacheKey, {
         data: cached.envelope.data,
         status: {
           sourceLayer: "cache",
           fetchedAt: cached.envelope.fetchedAt,
-          stale: false,
+          stale: !cached.isFresh,
           mirrorUsed: cached.envelope.mirrorUsed,
         },
-      };
+      });
     }
 
     if (!officialUrl && mirrorUrls.length === 0) {
       if (cached !== null) {
-        return {
+        return rememberResult(scopedCacheKey, {
           data: cached.envelope.data,
           status: {
             sourceLayer: "cache",
@@ -185,10 +279,10 @@ export function createStaticMarketEngine<TData>(
             stale: true,
             mirrorUsed: cached.envelope.mirrorUsed,
           },
-        };
+        });
       }
 
-      return {
+      return rememberResult(scopedCacheKey, {
         data: options.loadBuiltinSnapshot(),
         status: {
           sourceLayer: "l0",
@@ -196,7 +290,40 @@ export function createStaticMarketEngine<TData>(
           stale: false,
           mirrorUsed: false,
         },
-      };
+      });
+    }
+
+    if (!forceRefresh) {
+      const cooldownRecord = failureStore.get(
+        scopedCacheKey,
+        nowMs,
+        failureCooldownMs,
+      );
+      if (cooldownRecord !== null) {
+        if (cached !== null) {
+          return rememberResult(scopedCacheKey, {
+            data: cached.envelope.data,
+            status: {
+              sourceLayer: "cache",
+              fetchedAt: cached.envelope.fetchedAt,
+              stale: true,
+              mirrorUsed: cached.envelope.mirrorUsed,
+              warning: cooldownRecord.warning,
+            },
+          });
+        }
+
+        return rememberResult(scopedCacheKey, {
+          data: options.loadBuiltinSnapshot(),
+          status: {
+            sourceLayer: "l0",
+            fetchedAt: FALLBACK_L0_FETCHED_AT,
+            stale: true,
+            mirrorUsed: false,
+            warning: cooldownRecord.warning,
+          },
+        });
+      }
     }
 
     let effectiveOfficialUrl = mirrorUrls[0]!;
@@ -225,6 +352,8 @@ export function createStaticMarketEngine<TData>(
         const completedAtMs = getNowMs();
         const completedAtIso = new Date(completedAtMs).toISOString();
 
+        failureStore.clearKey(scopedCacheKey);
+
         try {
           writeMarketDiskCache(options.cacheDir, scopedCacheKey, {
             fetchedAtMs: completedAtMs,
@@ -237,7 +366,7 @@ export function createStaticMarketEngine<TData>(
           // 缓存目录不可写时保留本次成功结果，不因缓存 I/O 阻断正常展示。
         }
 
-        return {
+        return rememberResult(scopedCacheKey, {
           data: validatedData,
           status: {
             sourceLayer: fetched.sourceLayer,
@@ -245,12 +374,13 @@ export function createStaticMarketEngine<TData>(
             stale: false,
             mirrorUsed: fetched.mirrorUsed,
           },
-        };
+        });
       } catch (error) {
         const warning = formatEngineError(error);
+        failureStore.recordFailure(scopedCacheKey, getNowMs(), warning);
 
         if (cached !== null) {
-          return {
+          return rememberResult(scopedCacheKey, {
             data: cached.envelope.data,
             status: {
               sourceLayer: "cache",
@@ -259,10 +389,10 @@ export function createStaticMarketEngine<TData>(
               mirrorUsed: cached.envelope.mirrorUsed,
               warning,
             },
-          };
+          });
         }
 
-        return {
+        return rememberResult(scopedCacheKey, {
           data: options.loadBuiltinSnapshot(),
           status: {
             sourceLayer: "l0",
@@ -271,7 +401,7 @@ export function createStaticMarketEngine<TData>(
             mirrorUsed: false,
             warning,
           },
-        };
+        });
       }
     });
   };
@@ -360,7 +490,9 @@ export async function fetchMarketPopularityStats(
     maxBytes: MAX_STATS_RESPONSE_BYTES,
     officialUrl: statsUrl,
     mirrorMode: "official",
-    timeoutMs: options.timeoutMs,
+    timeoutMs: options.timeoutMs ?? DEFAULT_POPULARITY_TIMEOUT_MS,
+    failureCooldownMs: options.failureCooldownMs,
+    failureStore: options.failureStore,
     fetchFn: options.fetchFn,
     nowMs: options.nowMs,
     singleFlight: options.singleFlight,

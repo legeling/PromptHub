@@ -606,4 +606,111 @@ describe("PromptStoreView", () => {
     expect(videoPill).toHaveAttribute("title", "veo-3 · slow orbit");
     expect(videoPill.className).toContain("mediaOverlayPillWithDuration");
   });
+
+  it("never exposes raw English fetchStatus.warning text and shows localized human copy across all 7 locales", async () => {
+    const RAW_ENGLISH_WARNING =
+      "All market sources failed (official: fetch failed; mirror: All market mirrors failed: fetch failed)";
+
+    const localeExpectations: ReadonlyArray<{
+      language: "zh" | "zh-TW" | "en" | "ja" | "de" | "fr" | "es";
+      cachedSubstring: string;
+      emptySubstring: string;
+    }> = [
+      {
+        language: "zh",
+        cachedSubstring: "暂时无法连接线上商店，当前显示已缓存内容",
+        emptySubstring: "暂时无法连接商店服务",
+      },
+      {
+        language: "zh-TW",
+        cachedSubstring: "暫時無法連線至線上商店，目前顯示已快取內容",
+        emptySubstring: "暫時無法連線至商店服務",
+      },
+      {
+        language: "en",
+        cachedSubstring: "Could not reach the online store. Showing cached items",
+        emptySubstring: "Could not reach the store service right now",
+      },
+      {
+        language: "ja",
+        cachedSubstring: "オンラインストアに接続できないため",
+        emptySubstring: "ストアサービスに接続できませんでした",
+      },
+      {
+        language: "de",
+        cachedSubstring: "Der Online-Store ist derzeit nicht erreichbar",
+        emptySubstring: "Der Store-Dienst ist derzeit nicht erreichbar",
+      },
+      {
+        language: "fr",
+        cachedSubstring: "Impossible de joindre la boutique en ligne",
+        emptySubstring: "Impossible de joindre le service de la boutique",
+      },
+      {
+        language: "es",
+        cachedSubstring: "No se pudo conectar con la tienda en línea",
+        emptySubstring: "No se pudo conectar con el servicio de la tienda",
+      },
+    ];
+
+    for (const entry of localeExpectations) {
+      api.list.mockResolvedValueOnce({
+        items: [TEXT_SUMMARY],
+        installedIds: [],
+        availableTags: ["code"],
+        status: {
+          sourceLayer: "cache",
+          fetchedAt: "2026-12-16T00:00:00.000Z",
+          stale: true,
+          mirrorUsed: false,
+          warning: RAW_ENGLISH_WARNING,
+        },
+      });
+
+      const cachedRender = await renderWithI18n(
+        <ToastProvider>
+          <PromptStoreView />
+        </ToastProvider>,
+        { language: entry.language },
+      );
+
+      const cachedBanner = await screen.findByTestId(
+        "prompt-store-offline-banner",
+      );
+      expect(cachedBanner.textContent).toContain(entry.cachedSubstring);
+      expect(cachedBanner.textContent).not.toContain("All market sources failed");
+      expect(cachedBanner.textContent).not.toContain("fetch failed");
+      expect(cachedBanner.textContent).not.toContain("`");
+      cachedRender.unmount();
+
+      api.list.mockResolvedValueOnce({
+        items: [],
+        installedIds: [],
+        availableTags: [],
+        status: {
+          sourceLayer: "l0",
+          fetchedAt: "1970-01-01T00:00:00.000Z",
+          stale: true,
+          mirrorUsed: false,
+          warning: RAW_ENGLISH_WARNING,
+        },
+      });
+
+      const emptyRender = await renderWithI18n(
+        <ToastProvider>
+          <PromptStoreView />
+        </ToastProvider>,
+        { language: entry.language },
+      );
+
+      const emptyBanner = await screen.findByTestId(
+        "prompt-store-offline-banner",
+      );
+      expect(emptyBanner.textContent).toContain(entry.emptySubstring);
+      expect(emptyBanner.textContent).not.toContain("All market sources failed");
+      expect(emptyBanner.textContent).not.toContain("fetch failed");
+      expect(emptyBanner.textContent).not.toContain("`");
+      emptyRender.unmount();
+    }
+  });
 });

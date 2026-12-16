@@ -36,6 +36,7 @@ const ipcMocks = vi.hoisted(() => {
     handle: vi.fn((channel: string, listener: IpcHandlerFn) => {
       handlers.set(channel, listener);
     }),
+    fetchWithNetworkProxy: vi.fn(),
   };
 });
 
@@ -43,6 +44,10 @@ vi.mock("electron", () => ({
   ipcMain: {
     handle: ipcMocks.handle,
   },
+}));
+
+vi.mock("../../../src/main/services/network-proxy", () => ({
+  fetchWithNetworkProxy: ipcMocks.fetchWithNetworkProxy,
 }));
 
 import { registerPromptStoreIPC } from "../../../src/main/ipc/prompt-store.ipc";
@@ -119,6 +124,7 @@ describe("prompt-store IPC handlers", () => {
   beforeEach(() => {
     ipcMocks.handlers.clear();
     ipcMocks.handle.mockClear();
+    ipcMocks.fetchWithNetworkProxy.mockReset();
 
     tempRoot = fs.mkdtempSync(
       path.join(os.tmpdir(), "prompthub-prompt-store-ipc-"),
@@ -273,5 +279,86 @@ describe("prompt-store IPC handlers", () => {
     await expect(
       installHandler?.(null, { id: "ipc-fixture-video", locale: "fr" }),
     ).rejects.toThrow(/Invalid locale/i);
+  });
+
+  it("injects fetchWithNetworkProxy by default when no serviceOverride is provided", async () => {
+    const fixtureIndex = buildIpcTestFixtureIndex();
+    ipcMocks.fetchWithNetworkProxy.mockImplementation(
+      async (url: string) => {
+        if (url.endsWith("/v1/index/prompts")) {
+          const payload = Buffer.from(JSON.stringify(fixtureIndex), "utf8");
+          return {
+            ok: true,
+            status: 200,
+            arrayBuffer: async () => Uint8Array.from(payload).buffer,
+          };
+        }
+
+        if (url.includes("/v1/stats/popular")) {
+          const payload = Buffer.from(
+            JSON.stringify({
+              domain: "prompt",
+              updatedAt: "2026-12-16T00:00:00.000Z",
+              counts: {
+                "ipc-fixture-video": 42,
+              },
+            }),
+            "utf8",
+          );
+          return {
+            ok: true,
+            status: 200,
+            arrayBuffer: async () => Uint8Array.from(payload).buffer,
+          };
+        }
+
+        const emptyCommunity = Buffer.from(
+          JSON.stringify({
+            items: [],
+            page: 1,
+            pageSize: 50,
+            total: 0,
+            hasMore: false,
+          }),
+          "utf8",
+        );
+        return {
+          ok: true,
+          status: 200,
+          arrayBuffer: async () => Uint8Array.from(emptyCommunity).buffer,
+        };
+      },
+    );
+
+    const prevEnv = process.env.PROMPTHUB_MARKET_EDGE_URL;
+    process.env.PROMPTHUB_MARKET_EDGE_URL = "https://market.example.test";
+    try {
+      registerPromptStoreIPC(promptDb);
+
+      const listHandler = ipcMocks.handlers.get(IPC_CHANNELS.PROMPT_STORE_LIST);
+      const listResult = (await listHandler?.(null, {
+        forceRefresh: true,
+      })) as PromptStoreListResponse;
+
+      expect(listResult.items).toHaveLength(1);
+      expect(listResult.items[0]?.id).toBe("ipc-fixture-video");
+      expect(listResult.items[0]?.installCount).toBe(42);
+      expect(ipcMocks.fetchWithNetworkProxy).toHaveBeenCalled();
+
+      const indexCall = ipcMocks.fetchWithNetworkProxy.mock.calls.find(
+        (call) => call[0] === "https://market.example.test/v1/index/prompts",
+      );
+      expect(indexCall).toBeDefined();
+      expect(indexCall?.[1]).toMatchObject({
+        method: "GET",
+        redirect: "manual",
+      });
+    } finally {
+      if (prevEnv === undefined) {
+        delete process.env.PROMPTHUB_MARKET_EDGE_URL;
+      } else {
+        process.env.PROMPTHUB_MARKET_EDGE_URL = prevEnv;
+      }
+    }
   });
 });

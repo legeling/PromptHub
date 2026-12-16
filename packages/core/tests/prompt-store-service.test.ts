@@ -871,4 +871,199 @@ describe("prompt store production empty L0 and core service", () => {
       degradedList.items.every((item) => item.trust === "curated"),
     ).toBe(true);
   });
+
+  it("applies failure cooldown, serves getDetail immediately from cached or L0 snapshot without network blocking, and allows forceRefresh bypass", async () => {
+    const fixture = createIsolatedFixture();
+    const edgeBaseUrl = "https://market.example.test";
+    const builtInIndex = buildTestPromptStoreFixtureIndex({
+      inlineDataUri: true,
+    });
+    const remoteIndex = buildTestPromptStoreFixtureIndex({
+      inlineDataUri: false,
+    });
+
+    const FAILURE_COOLDOWN_MS = 45_000;
+    const WITHIN_COOLDOWN_STEP_MS = 10_000;
+    const AFTER_COOLDOWN_STEP_MS = 50_000;
+    let currentTimeMs = 1_760_000_000_000;
+    let networkOnline = false;
+    let indexFetchCount = 0;
+    let communityFetchCount = 0;
+
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.includes("/v1/index/prompts") || url.endsWith("prompts-index.json")) {
+        indexFetchCount += 1;
+        if (!networkOnline) {
+          throw new TypeError("fetch failed");
+        }
+        return createJsonResponse(remoteIndex);
+      }
+
+      if (url.includes("/v1/community/shares/prompt")) {
+        communityFetchCount += 1;
+        if (!networkOnline) {
+          throw new TypeError("fetch failed");
+        }
+        return createJsonResponse({
+          items: [],
+          page: 1,
+          pageSize: 50,
+          total: 0,
+          hasMore: false,
+        });
+      }
+
+      if (url.includes("/v1/stats/popular")) {
+        if (!networkOnline) {
+          throw new TypeError("fetch failed");
+        }
+        return createJsonResponse({
+          domain: "prompt",
+          updatedAt: "2026-12-16T00:00:00.000Z",
+          counts: {},
+        });
+      }
+
+      throw new TypeError("fetch failed");
+    });
+
+    const service = createPromptStoreService({
+      promptDb: fixture.promptDb,
+      cacheDir: fixture.cacheDir,
+      configDir: fixture.configDir,
+      imagesDir: fixture.imagesDir,
+      videosDir: fixture.videosDir,
+      defaultEdgeBaseUrl: edgeBaseUrl,
+      defaultStaticDistRawBaseUrl: "",
+      builtInIndex,
+      failureCooldownMs: FAILURE_COOLDOWN_MS,
+      nowMs: () => currentTimeMs,
+      fetchFn: fetchMock,
+    });
+
+    // 首轮拉取失败，降级返回 L0 内置快照并进入冷却期
+    const firstList = await service.list();
+    expect(firstList.status.sourceLayer).toBe("l0");
+    expect(firstList.status.stale).toBe(true);
+    expect(firstList.status.warning).toMatch(/fetch failed/i);
+    expect(firstList.items.length).toBe(builtInIndex.items.length);
+
+    const callsAfterFirstFailure = fetchMock.mock.calls.length;
+    const indexCallsAfterFailure = indexFetchCount;
+    const communityCallsAfterFailure = communityFetchCount;
+
+    // 紧接着点开详情与冷却期内再次切筛选：零额外网络请求秒返
+    currentTimeMs += WITHIN_COOLDOWN_STEP_MS;
+    const detail = await service.getDetail("fixture-code-review");
+    expect(detail?.id).toBe("fixture-code-review");
+    expect(fetchMock.mock.calls.length).toBe(callsAfterFirstFailure);
+
+    const cooledList = await service.list({ promptType: "image" });
+    expect(cooledList.status.sourceLayer).toBe("l0");
+    expect(cooledList.status.warning).toMatch(/fetch failed/i);
+    expect(indexFetchCount).toBe(indexCallsAfterFailure);
+    expect(communityFetchCount).toBe(communityCallsAfterFailure);
+
+    // 用户主动点击刷新（forceRefresh: true）立即穿透冷却并恢复远端数据
+    networkOnline = true;
+    const refreshedList = await service.list({ forceRefresh: true });
+    expect(refreshedList.status.sourceLayer).toBe("official");
+    expect(refreshedList.status.stale).toBe(false);
+    expect(indexFetchCount).toBeGreaterThan(indexCallsAfterFailure);
+
+    // 磁盘缓存过期后若远端再次失败，点击详情仍秒返旧缓存且零额外网络阻塞
+    currentTimeMs += MARKET_DEFAULTS.CATALOG_TTL_MS + AFTER_COOLDOWN_STEP_MS;
+    networkOnline = false;
+    const staleCachedList = await service.list();
+    expect(staleCachedList.status.sourceLayer).toBe("cache");
+    expect(staleCachedList.status.stale).toBe(true);
+
+    const callsBeforeStaleDetail = fetchMock.mock.calls.length;
+    const staleDetail = await service.getDetail("fixture-image-poster");
+    expect(staleDetail?.id).toBe("fixture-image-poster");
+    expect(fetchMock.mock.calls.length).toBe(callsBeforeStaleDetail);
+  });
+
+  it("fetches popularity stats concurrently with catalog and does not serially block list rendering", async () => {
+    const fixture = createIsolatedFixture();
+    const edgeBaseUrl = "https://market.example.test";
+    const remoteIndex = buildTestPromptStoreFixtureIndex({
+      inlineDataUri: false,
+    });
+
+    let resolveCatalog!: (response: MarketHttpResponse) => void;
+    let resolvePopularity!: (response: MarketHttpResponse) => void;
+    let catalogStarted = false;
+    let popularityStarted = false;
+    let catalogResolved = false;
+
+    const fetchMock = vi.fn((url: string) => {
+      if (url === `${edgeBaseUrl}/v1/index/prompts`) {
+        catalogStarted = true;
+        return new Promise<MarketHttpResponse>((resolve) => {
+          resolveCatalog = (response) => {
+            catalogResolved = true;
+            resolve(response);
+          };
+        });
+      }
+
+      if (url.includes("/v1/stats/popular")) {
+        popularityStarted = true;
+        return new Promise<MarketHttpResponse>((resolve) => {
+          resolvePopularity = resolve;
+        });
+      }
+
+      if (url.includes("/v1/community/shares/prompt")) {
+        return Promise.resolve(
+          createJsonResponse({
+            items: [],
+            page: 1,
+            pageSize: 50,
+            total: 0,
+            hasMore: false,
+          }),
+        );
+      }
+
+      return Promise.resolve(createJsonResponse({ error: "not found" }, 404));
+    });
+
+    const service = createPromptStoreService({
+      promptDb: fixture.promptDb,
+      cacheDir: fixture.cacheDir,
+      configDir: fixture.configDir,
+      imagesDir: fixture.imagesDir,
+      videosDir: fixture.videosDir,
+      defaultEdgeBaseUrl: edgeBaseUrl,
+      defaultStaticDistRawBaseUrl: "",
+      fetchFn: fetchMock,
+    });
+
+    const listPromise = service.list({ forceRefresh: true });
+
+    await vi.waitFor(() => {
+      expect(catalogStarted).toBe(true);
+      expect(popularityStarted).toBe(true);
+      expect(catalogResolved).toBe(false);
+    });
+
+    resolvePopularity(
+      createJsonResponse({
+        domain: "prompt",
+        updatedAt: "2026-12-16T00:00:00.000Z",
+        counts: {
+          "fixture-code-review": 88,
+        },
+      }),
+    );
+    resolveCatalog(createJsonResponse(remoteIndex));
+
+    const result = await listPromise;
+    const targetItem = result.items.find(
+      (item) => item.id === "fixture-code-review",
+    );
+    expect(targetItem?.installCount).toBe(88);
+  });
 });

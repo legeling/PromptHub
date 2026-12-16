@@ -44,6 +44,8 @@ const COMMUNITY_PROMPT_ID_PREFIX = "community-";
 const COMMUNITY_SHARE_PROMPT_SOURCE_PREFIX = "community-share:prompt:";
 const COMMUNITY_PROMPT_LIST_PAGE_SIZE = 50;
 const COMMUNITY_PROMPT_FETCH_TIMEOUT_MS = 8_000;
+const COMMUNITY_SUMMARY_SUCCESS_TTL_MS = 60_000;
+const COMMUNITY_SUMMARY_FAILURE_COOLDOWN_MS = 45_000;
 const DEFAULT_COMMUNITY_AUTHOR = "Community";
 const DEFAULT_COMMUNITY_LICENSE = "CC-BY-4.0";
 const ALLOWED_PROMPT_TYPES = new Set<PromptType>(["text", "image", "video"]);
@@ -362,6 +364,113 @@ export async function fetchCommunityPromptSummaries(params: {
   } finally {
     clearTimeout(timer);
   }
+}
+
+export interface CommunityPromptSummaryLoader {
+  load: (params: {
+    edgeBaseUrl?: string;
+    forceRefresh: boolean;
+  }) => Promise<{ items: PromptStoreEntrySummary[]; failed: boolean }>;
+  clear: () => void;
+}
+
+/**
+ * 创建带短时内存缓存与失败冷却的社区 Prompt 列表加载器，避免切换筛选时反复重复请求远端或卡在失败超时上。
+ *
+ * @param params - 自定义网络函数、时钟函数与冷却时长
+ * @returns 带缓存和冷却的社区列表加载器
+ * @throws {Error} 本函数不主动抛出异常
+ */
+export function createCommunityPromptSummaryLoader(params: {
+  fetchFn?: MarketFetchFn;
+  nowMs: () => number;
+  failureCooldownMs?: number;
+}): CommunityPromptSummaryLoader {
+  const failureCooldownMs =
+    params.failureCooldownMs ?? COMMUNITY_SUMMARY_FAILURE_COOLDOWN_MS;
+  let cachedEntry: {
+    edgeBaseUrl: string;
+    fetchedAtMs: number;
+    items: PromptStoreEntrySummary[];
+    failed: boolean;
+  } | null = null;
+  let inFlight: {
+    edgeBaseUrl: string;
+    promise: Promise<{ items: PromptStoreEntrySummary[]; failed: boolean }>;
+  } | null = null;
+
+  return {
+    load: async ({ edgeBaseUrl, forceRefresh }) => {
+      if (edgeBaseUrl === undefined || edgeBaseUrl.trim().length === 0) {
+        return { items: [], failed: false };
+      }
+
+      const normalizedBase = edgeBaseUrl.trim().replace(/\/+$/, "");
+      const nowMs = params.nowMs();
+
+      if (
+        !forceRefresh &&
+        cachedEntry !== null &&
+        cachedEntry.edgeBaseUrl === normalizedBase
+      ) {
+        const ageMs = nowMs - cachedEntry.fetchedAtMs;
+        let ttlMs = COMMUNITY_SUMMARY_SUCCESS_TTL_MS;
+        if (cachedEntry.failed) {
+          ttlMs = failureCooldownMs;
+        }
+        if (ageMs >= 0 && ageMs < ttlMs) {
+          return {
+            items: cachedEntry.items,
+            failed: cachedEntry.failed,
+          };
+        }
+      }
+
+      if (!forceRefresh && inFlight !== null && inFlight.edgeBaseUrl === normalizedBase) {
+        return inFlight.promise;
+      }
+
+      const requestPromise = fetchCommunityPromptSummaries({
+        edgeBaseUrl: normalizedBase,
+        fetchFn: params.fetchFn,
+      })
+        .then((result) => {
+          let nextItems = result.items;
+          if (
+            result.failed &&
+            cachedEntry !== null &&
+            cachedEntry.edgeBaseUrl === normalizedBase &&
+            cachedEntry.items.length > 0
+          ) {
+            nextItems = cachedEntry.items;
+          }
+          cachedEntry = {
+            edgeBaseUrl: normalizedBase,
+            fetchedAtMs: params.nowMs(),
+            items: nextItems,
+            failed: result.failed,
+          };
+          return {
+            items: nextItems,
+            failed: result.failed,
+          };
+        })
+        .finally(() => {
+          if (inFlight !== null && inFlight.promise === requestPromise) {
+            inFlight = null;
+          }
+        });
+
+      inFlight = {
+        edgeBaseUrl: normalizedBase,
+        promise: requestPromise,
+      };
+      return requestPromise;
+    },
+    clear: () => {
+      cachedEntry = null;
+    },
+  };
 }
 
 interface RemoteCommunityPromptShareResponse {

@@ -5722,6 +5722,8 @@
     "sourceOffline": "Offline-Stand",
     "offlineBanner": "Es werden kuratierte Offline-Inhalte angezeigt. Online-Beispiele und Community-Prompts sind derzeit nicht verfügbar.",
     "offlineEmptyBanner": "Derzeit offline. Nach erneuter Verbindung aktualisieren, um kuratierte Vorlagen zu laden.",
+    "networkErrorCachedBanner": "Der Online-Store ist derzeit nicht erreichbar. Es werden zwischengespeicherte Einträge angezeigt. Prüfe Netzwerk oder Proxy und aktualisiere.",
+    "networkErrorEmptyBanner": "Der Store-Dienst ist derzeit nicht erreichbar. Prüfe deine Netzwerk- oder Proxy-Einstellungen und klicke auf Aktualisieren.",
     "retryOnline": "Aktualisieren",
     "emptyCatalogTitle": "Community-Empfehlungen werden synchronisiert",
     "emptyCatalogHint": "Aktualisiere für neue Inhalte oder teile deinen eigenen Prompt mit der Community.",

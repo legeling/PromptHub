@@ -5722,6 +5722,8 @@
     "sourceOffline": "Instantané hors ligne",
     "offlineBanner": "Affichage de la sélection hors ligne. Certains exemples en ligne et prompts communautaires sont indisponibles.",
     "offlineEmptyBanner": "Hors ligne. Actualisez une fois connecté pour charger la sélection de prompts.",
+    "networkErrorCachedBanner": "Impossible de joindre la boutique en ligne. Affichage du contenu en cache. Vérifiez votre réseau ou votre proxy, puis actualisez.",
+    "networkErrorEmptyBanner": "Impossible de joindre le service de la boutique pour le moment. Vérifiez votre réseau ou votre proxy, puis cliquez sur Actualiser.",
     "retryOnline": "Actualiser",
     "emptyCatalogTitle": "Synchronisation des sélections de la communauté en cours",
     "emptyCatalogHint": "Actualisez pour vérifier les nouveautés ou partagez votre propre prompt avec la communauté.",

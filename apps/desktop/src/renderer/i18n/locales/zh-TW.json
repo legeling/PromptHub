@@ -5722,6 +5722,8 @@
     "sourceOffline": "離線快照",
     "offlineBanner": "目前顯示離線精選內容，部分線上範例與社群範本暫時無法使用。",
     "offlineEmptyBanner": "目前處於離線狀態，聯網重新整理後會載入精選範本。",
+    "networkErrorCachedBanner": "暫時無法連線至線上商店，目前顯示已快取內容。請檢查網路或代理設定後點擊重新整理重試。",
+    "networkErrorEmptyBanner": "暫時無法連線至商店服務，請檢查網路或代理設定後點擊重新整理重試。",
     "retryOnline": "重新整理",
     "emptyCatalogTitle": "社群精選仍在同步中",
     "emptyCatalogHint": "你可以先重新整理看看，或把自己的提示詞分享給大家。",

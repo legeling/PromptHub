@@ -40,11 +40,17 @@ import {
   getImagesDir,
   getVideosDir,
 } from "../runtime-paths";
-import { createSingleFlightRunner } from "./market-cache";
 import {
+  createSingleFlightRunner,
+  stageVerifiedMediaTempFile,
+  writeFileAtomically,
+} from "./market-cache";
+import {
+  createMarketFailureCooldownStore,
   createStaticMarketEngine,
   fetchMarketPopularityStats,
   reportMarketInstallEvent,
+  type StaticMarketLoadResult,
 } from "./market-engine";
 import {
   assertSha256Match,
@@ -52,9 +58,9 @@ import {
   type MarketFetchFn,
 } from "./market-fetcher";
 import {
+  createCommunityPromptSummaryLoader,
   extractCommunityPromptShareId,
   fetchCommunityPromptDetail,
-  fetchCommunityPromptSummaries,
   matchesPromptSummarySearch,
   reportCommunityPromptUseBestEffort,
   resolveInstalledPromptStoreId,
@@ -95,6 +101,8 @@ export interface PromptStoreServiceOptions {
   videosDir?: string;
   fetchFn?: MarketFetchFn;
   nowMs?: () => number;
+  failureCooldownMs?: number;
+  popularityTimeoutMs?: number;
   promptSource?: MarketSourceDescriptor;
   aggregateSource?: MarketSourceDescriptor;
   mediaBaseUrls?: string[];
@@ -125,59 +133,6 @@ export interface PromptStoreService {
   listUpstream: (
     query?: MarketUpstreamQuery,
   ) => Promise<MarketUpstreamListResponse>;
-}
-
-/**
- * 原子写入字节数据到目标文件路径（临时文件写入后重命名），避免半写脏文件。
- *
- * @param targetPath - 最终落盘路径
- * @param payload - 待写入字节或 UTF-8 文本
- * @throws {Error} 当目录创建或文件系统写入失败时抛出错误
- */
-function writeFileAtomically(
-  targetPath: string,
-  payload: Buffer | string,
-): void {
-  const dir = path.dirname(targetPath);
-  fs.mkdirSync(dir, { recursive: true });
-  const tempPath = `${targetPath}.${process.pid}.${crypto.randomUUID()}.tmp`;
-
-  try {
-    fs.writeFileSync(tempPath, payload);
-    fs.renameSync(tempPath, targetPath);
-  } catch (error) {
-    if (fs.existsSync(tempPath)) {
-      fs.unlinkSync(tempPath);
-    }
-    throw error;
-  }
-}
-
-/**
- * 将已校验通过的媒体字节写入本次安装专属临时文件，便于全量校验通过后再统一原子落盘。
- *
- * @param targetDir - 目标图片或视频目录
- * @param finalFileName - 目标落盘文件名
- * @param payload - 已通过 SHA-256 校验的字节内容
- * @returns 本次暂存文件与最终目标路径记录
- * @throws {Error} 当目录创建或临时文件写入失败时抛出错误
- */
-function stageVerifiedMediaTempFile(
-  targetDir: string,
-  finalFileName: string,
-  payload: Buffer,
-): { tempPath: string; finalPath: string } {
-  fs.mkdirSync(targetDir, { recursive: true });
-  const finalPath = path.join(targetDir, finalFileName);
-  const tempPath = path.join(
-    targetDir,
-    `.${finalFileName}.${process.pid}.${crypto.randomUUID()}.tmp`,
-  );
-  fs.writeFileSync(tempPath, payload);
-  return {
-    tempPath,
-    finalPath,
-  };
 }
 
 /**
@@ -642,8 +597,18 @@ export function createPromptStoreService(
   };
 
   const singleFlight = createSingleFlightRunner();
+  const failureStore = createMarketFailureCooldownStore();
+  const promptMemoryCache = new Map<
+    string,
+    StaticMarketLoadResult<PromptStoreIndexDocument>
+  >();
   const inFlightInstalls = new Map<string, Promise<PromptStoreInstallResult>>();
   const getNowMs = options.nowMs ?? (() => Date.now());
+  const communitySummaryLoader = createCommunityPromptSummaryLoader({
+    fetchFn: options.fetchFn,
+    nowMs: getNowMs,
+    failureCooldownMs: options.failureCooldownMs,
+  });
   const builtInPromptIndex =
     options.builtInIndex ?? buildBuiltInPromptStoreIndex();
   const builtInAggregateIndex: MarketAggregateIndexDocument =
@@ -787,6 +752,9 @@ export function createPromptStoreService(
       getPreferencesPath(),
       `${JSON.stringify(next, null, 2)}\n`,
     );
+    failureStore.clearAll();
+    promptMemoryCache.clear();
+    communitySummaryLoader.clear();
     return next;
   };
 
@@ -857,7 +825,10 @@ export function createPromptStoreService(
     };
   };
 
-  const loadPromptCatalog = async (forceRefresh: boolean) => {
+  const loadPromptCatalog = async (
+    forceRefresh: boolean,
+    preferCachedSnapshot = false,
+  ) => {
     const prefs = getPreferences();
     const urls = resolvePromptSourceUrls(prefs);
     const engine = createStaticMarketEngine<PromptStoreIndexDocument>({
@@ -865,6 +836,9 @@ export function createPromptStoreService(
       cacheDir: resolveCacheDir(),
       loadBuiltinSnapshot: () => builtInPromptIndex,
       parseRemotePayload: parseRemotePromptIndex,
+      failureCooldownMs: options.failureCooldownMs,
+      failureStore,
+      memoryCache: promptMemoryCache,
       fetchFn: options.fetchFn,
       nowMs: getNowMs,
       singleFlight,
@@ -872,6 +846,7 @@ export function createPromptStoreService(
 
     return engine.load({
       forceRefresh,
+      preferCachedSnapshot,
       mirrorMode: prefs.mirrorMode,
       officialUrl: urls.officialUrl,
       mirrorUrls: urls.mirrorUrls,
@@ -907,38 +882,39 @@ export function createPromptStoreService(
     query: PromptStoreListQuery = {},
   ): Promise<PromptStoreListResponse> => {
     const prefs = getPreferences();
+    const forceRefresh = query.forceRefresh === true;
     let communityPromise: Promise<{
       items: PromptStoreListResponse["items"];
       failed: boolean;
     }> = Promise.resolve({ items: [], failed: false });
     if (query.trust !== "curated") {
-      communityPromise = fetchCommunityPromptSummaries({
+      communityPromise = communitySummaryLoader.load({
         edgeBaseUrl: prefs.edgeBaseUrl,
-        fetchFn: options.fetchFn,
+        forceRefresh,
       });
     }
 
-    const [loaded, communityResult] = await Promise.all([
-      loadPromptCatalog(query.forceRefresh === true),
-      communityPromise,
-    ]);
-
-    let popularityCounts: Record<string, number> = {};
+    let popularityPromise: Promise<Record<string, number>> = Promise.resolve({});
     if (prefs.edgeBaseUrl !== undefined) {
-      try {
-        popularityCounts = await fetchMarketPopularityStats({
-          edgeBaseUrl: prefs.edgeBaseUrl,
-          domain: "prompt",
-          cacheDir: resolveCacheDir(),
-          forceRefresh: query.forceRefresh === true,
-          fetchFn: options.fetchFn,
-          nowMs: getNowMs,
-          singleFlight,
-        });
-      } catch {
-        popularityCounts = {};
-      }
+      popularityPromise = fetchMarketPopularityStats({
+        edgeBaseUrl: prefs.edgeBaseUrl,
+        domain: "prompt",
+        cacheDir: resolveCacheDir(),
+        timeoutMs: options.popularityTimeoutMs,
+        failureCooldownMs: options.failureCooldownMs,
+        failureStore,
+        forceRefresh,
+        fetchFn: options.fetchFn,
+        nowMs: getNowMs,
+        singleFlight,
+      }).catch(() => ({}));
     }
+
+    const [loaded, communityResult, popularityCounts] = await Promise.all([
+      loadPromptCatalog(forceRefresh, false),
+      communityPromise,
+      popularityPromise,
+    ]);
 
     const preferMirrorMedia =
       loaded.status.mirrorUsed || prefs.mirrorMode === "mirror";
@@ -1049,8 +1025,13 @@ export function createPromptStoreService(
       };
     }
 
-    const loaded = await loadPromptCatalog(false);
-    const found = loaded.data.items.find((entry) => entry.id === safeId);
+    let loaded = await loadPromptCatalog(false, true);
+    let found = loaded.data.items.find((entry) => entry.id === safeId);
+
+    if (found === undefined && loaded.status.warning === undefined) {
+      loaded = await loadPromptCatalog(false, false);
+      found = loaded.data.items.find((entry) => entry.id === safeId);
+    }
 
     if (found === undefined) {
       return null;
@@ -1417,6 +1398,8 @@ export function createPromptStoreService(
       cacheDir: resolveCacheDir(),
       loadBuiltinSnapshot: () => builtInAggregateIndex,
       parseRemotePayload: parseRemoteAggregateIndex,
+      failureCooldownMs: options.failureCooldownMs,
+      failureStore,
       fetchFn: options.fetchFn,
       nowMs: getNowMs,
       singleFlight,

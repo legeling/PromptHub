@@ -222,6 +222,60 @@ export function shouldShowPromptStoreOfflineBanner(
 }
 
 /**
+ * 将离线或远端网络拉取异常映射为多语言人话横幅文案描述符，
+ * 严禁将底层英文 `status.warning`（如 `All market sources failed`、`fetch failed`）直接暴露给用户。
+ *
+ * @param {MarketFetchStatus | null} status 最近一次拉取状态
+ * @param {boolean} isOnline 当前运行环境是否联网（对应 `navigator.onLine !== false`）
+ * @param {number} totalCount 当前可见条目数量
+ * @returns {CopyDescriptor} 翻译键与英文兜底文案
+ * @throws {never} 纯函数不抛出异常
+ */
+export function getPromptStoreBannerCopy(
+  status: MarketFetchStatus | null,
+  isOnline: boolean,
+  totalCount: number,
+): CopyDescriptor {
+  if (!isOnline) {
+    if (totalCount === 0) {
+      return {
+        key: "promptStore.offlineEmptyBanner",
+        fallback:
+          "You are offline. Refresh once connected to load curated prompts.",
+      };
+    }
+
+    return {
+      key: "promptStore.offlineBanner",
+      fallback:
+        "Showing offline curated picks. Online examples and community prompts are temporarily unavailable.",
+    };
+  }
+
+  if (totalCount === 0) {
+    return {
+      key: "promptStore.networkErrorEmptyBanner",
+      fallback:
+        "Could not reach the store service right now. Check your network or proxy settings, then click Refresh to try again.",
+    };
+  }
+
+  if (status?.sourceLayer === "cache" || status?.sourceLayer === "l0") {
+    return {
+      key: "promptStore.networkErrorCachedBanner",
+      fallback:
+        "Could not reach the online store. Showing cached items for now. Check your network or proxy settings, then click Refresh.",
+    };
+  }
+
+  return {
+    key: "promptStore.networkErrorCachedBanner",
+    fallback:
+      "Could not reach the online store. Showing cached items for now. Check your network or proxy settings, then click Refresh.",
+  };
+}
+
+/**
  * 解析线路模式按钮的人话标签键。
  *
  * @param {MarketMirrorMode} mode 当前线路模式

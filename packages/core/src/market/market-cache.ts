@@ -156,6 +156,64 @@ export function writeMarketDiskCache<TData>(
 }
 
 /**
+ * 原子写入字节数据到目标文件路径（临时文件写入后重命名），避免半写脏文件。
+ *
+ * @param {string} targetPath 最终落盘路径
+ * @param {Buffer | string} payload 待写入字节或 UTF-8 文本
+ * @returns {void}
+ * @throws {Error} 当目录创建或文件系统写入失败时抛出错误
+ */
+export function writeFileAtomically(
+  targetPath: string,
+  payload: Buffer | string,
+): void {
+  const dir = path.dirname(targetPath);
+  fs.mkdirSync(dir, {
+    recursive: true,
+  });
+  const tempPath = `${targetPath}.${process.pid}.${crypto.randomUUID()}${TEMP_FILE_SUFFIX}`;
+
+  try {
+    fs.writeFileSync(tempPath, payload);
+    fs.renameSync(tempPath, targetPath);
+  } catch (error) {
+    if (fs.existsSync(tempPath)) {
+      fs.unlinkSync(tempPath);
+    }
+    throw error;
+  }
+}
+
+/**
+ * 将已校验通过的媒体字节写入本次安装专属临时文件，便于全量校验通过后再统一原子落盘。
+ *
+ * @param {string} targetDir 目标图片或视频目录
+ * @param {string} finalFileName 目标落盘文件名
+ * @param {Buffer} payload 已通过 SHA-256 校验的字节内容
+ * @returns {{ tempPath: string; finalPath: string }} 本次暂存文件与最终目标路径记录
+ * @throws {Error} 当目录创建或临时文件写入失败时抛出错误
+ */
+export function stageVerifiedMediaTempFile(
+  targetDir: string,
+  finalFileName: string,
+  payload: Buffer,
+): { tempPath: string; finalPath: string } {
+  fs.mkdirSync(targetDir, {
+    recursive: true,
+  });
+  const finalPath = path.join(targetDir, finalFileName);
+  const tempPath = path.join(
+    targetDir,
+    `.${finalFileName}.${process.pid}.${crypto.randomUUID()}${TEMP_FILE_SUFFIX}`,
+  );
+  fs.writeFileSync(tempPath, payload);
+  return {
+    tempPath,
+    finalPath,
+  };
+}
+
+/**
  * 创建进程内单飞去重器（single-flight），合并同一缓存键的并发在途请求。
  *
  * 防止页面切换、窗口失焦回焦或多组件同时挂载时对同一远端清单发起重复网络请求。

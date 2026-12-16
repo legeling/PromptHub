@@ -272,6 +272,7 @@ export function createCommunityShareDesktopService(
       }
       const storeService = createPromptStoreService({
         promptDb: deps.promptDB,
+        fetchFn,
       });
       return storeService.getPreferences().edgeBaseUrl ?? "";
     });

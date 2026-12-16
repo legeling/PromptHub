@@ -5722,6 +5722,8 @@
     "sourceOffline": "离线快照",
     "offlineBanner": "当前显示离线精选内容，部分在线样例和社区模板暂不可用。",
     "offlineEmptyBanner": "当前处于离线状态，联网刷新后会加载精选模板。",
+    "networkErrorCachedBanner": "暂时无法连接线上商店，当前显示已缓存内容。请检查网络或代理设置后点击刷新重试。",
+    "networkErrorEmptyBanner": "暂时无法连接商店服务，请检查网络或代理设置后点击刷新重试。",
     "retryOnline": "刷新",
     "emptyCatalogTitle": "社区精选还在同步中",
     "emptyCatalogHint": "你可以先刷新看看，或把自己的提示词分享给大家。",
