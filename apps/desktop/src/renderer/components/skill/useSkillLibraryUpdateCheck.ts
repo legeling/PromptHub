@@ -11,8 +11,11 @@ import type { RegistrySkill, Skill } from "@prompthub/shared/types";
 import { getRemoteStoreSkills } from "../../services/remote-store-entry";
 import {
   checkInstalledSkillsRemoteUpdatesBatch,
+  clearSkillUpdateBannerDismissal,
+  dismissSkillUpdateBannerForSession,
   getSkillRemoteUpdateCacheVersion,
   hasStaleTrackableSkills,
+  isSkillUpdateBannerDismissedForSet,
   mergeSkillsWithUpdates,
   subscribeSkillRemoteUpdateCache,
 } from "../../services/skill-library-batch-update";
@@ -68,9 +71,7 @@ export function useSkillLibraryUpdateCheck({
 
   const [isCheckingUpdates, setIsCheckingUpdates] = useState(false);
   const [showUpdatesOnly, setShowUpdatesOnly] = useState(false);
-  const [isBannerDismissed, setIsBannerDismissed] = useState(false);
   const manualCheckInFlightRef = useRef(false);
-  const prevUpdatableCountRef = useRef(0);
 
   const allRegistrySkills = useMemo(
     () => [
@@ -93,17 +94,15 @@ export function useSkillLibraryUpdateCheck({
   }, [cacheVersion, catalogUpdatableIds, skills]);
 
   const updatableCount = skillsWithUpdates.size;
+  const isBannerDismissed = isSkillUpdateBannerDismissedForSet(skillsWithUpdates);
   const effectiveShowUpdatesOnly = showUpdatesOnly && updatableCount > 0;
   const isBannerVisible = enabled && updatableCount > 0 && !isBannerDismissed;
 
   useEffect(() => {
     if (updatableCount === 0) {
       setShowUpdatesOnly(false);
-      setIsBannerDismissed(false);
-    } else if (updatableCount > prevUpdatableCountRef.current) {
-      setIsBannerDismissed(false);
+      clearSkillUpdateBannerDismissal();
     }
-    prevUpdatableCountRef.current = updatableCount;
   }, [updatableCount]);
 
   useEffect(() => {
@@ -138,7 +137,7 @@ export function useSkillLibraryUpdateCheck({
       ).size;
 
       if (latestMergedCount > 0) {
-        setIsBannerDismissed(false);
+        clearSkillUpdateBannerDismissal();
         if (summary.unavailableCount > 0) {
           showToast(
             t("skill.batchCheckUpdatesFoundWithUnavailable", {
@@ -161,12 +160,37 @@ export function useSkillLibraryUpdateCheck({
         return;
       }
 
+      if (summary.unavailableCount > 0 && summary.baselineMissingCount > 0) {
+        showToast(
+          t("skill.batchCheckUpdatesPartialUnavailableAndBaselineMissing", {
+            unavailable: summary.unavailableCount,
+            baselineMissing: summary.baselineMissingCount,
+            defaultValue:
+              "No updates found; {{unavailable}} sources could not be reached and {{baselineMissing}} Skills lack a version baseline and need review in details",
+          }),
+          "warning",
+        );
+        return;
+      }
+
       if (summary.unavailableCount > 0) {
         showToast(
           t("skill.batchCheckUpdatesPartialUnavailable", {
             unavailable: summary.unavailableCount,
             defaultValue:
               "No updates found; {{unavailable}} sources could not be reached",
+          }),
+          "warning",
+        );
+        return;
+      }
+
+      if (summary.baselineMissingCount > 0) {
+        showToast(
+          t("skill.batchCheckUpdatesBaselineMissing", {
+            count: summary.baselineMissingCount,
+            defaultValue:
+              "No updates confirmed; {{count}} Skills lack a version baseline, open details to verify",
           }),
           "warning",
         );
@@ -214,9 +238,9 @@ export function useSkillLibraryUpdateCheck({
   }, [effectiveShowUpdatesOnly, onResetLibraryFilters, updatableCount]);
 
   const handleDismissBanner = useCallback(() => {
-    setIsBannerDismissed(true);
+    dismissSkillUpdateBannerForSession(skillsWithUpdates);
     setShowUpdatesOnly(false);
-  }, []);
+  }, [skillsWithUpdates]);
 
   const resetShowUpdatesOnly = useCallback(() => {
     setShowUpdatesOnly(false);

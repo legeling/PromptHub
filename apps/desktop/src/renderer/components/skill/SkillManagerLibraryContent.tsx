@@ -221,10 +221,11 @@ export function SkillManagerLibraryContent(
   return (
     <>
       <div
+        data-testid="skill-library-content-area"
         className={
           props.viewMode === "list"
-            ? "flex-1 overflow-hidden scrollbar-hide app-wallpaper-panel"
-            : "flex-1 overflow-y-auto scrollbar-hide"
+            ? "flex-1 min-h-64 overflow-hidden scrollbar-hide app-wallpaper-panel"
+            : "flex-1"
         }
       >
         {props.viewMode === "list" ? (

@@ -3664,6 +3664,8 @@
     "batchCheckUpdatesFoundWithUnavailable": "{{count}} 件の Skill に更新があります（{{unavailable}} 件のソースに接続できませんでした）",
     "batchCheckUpdatesAllUpToDate": "追跡中の Skill はすべて最新です",
     "batchCheckUpdatesPartialUnavailable": "更新は見つかりませんでした（{{unavailable}} 件のソースに接続できませんでした）",
+    "batchCheckUpdatesBaselineMissing": "更新は確認できませんでした（{{count}} 件の Skill は基準バージョンが未記録のため詳細画面で確認してください）",
+    "batchCheckUpdatesPartialUnavailableAndBaselineMissing": "更新は確認できませんでした（{{unavailable}} 件のソースに接続できず、{{baselineMissing}} 件の Skill は基準バージョン未記録のため詳細で確認が必要です）",
     "batchCheckUpdatesNoneTrackable": "追跡対象のリモートソースを持つ Skill はありません",
     "updateFromSource": "ソースから更新",
     "updatingFromSource": "更新中",

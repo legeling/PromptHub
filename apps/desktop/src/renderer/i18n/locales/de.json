@@ -3664,6 +3664,8 @@
     "batchCheckUpdatesFoundWithUnavailable": "Updates für {{count}} Skill verfügbar ({{unavailable}} Quellen nicht erreichbar)",
     "batchCheckUpdatesAllUpToDate": "Alle verfolgten Skills sind aktuell",
     "batchCheckUpdatesPartialUnavailable": "Keine Updates gefunden; {{unavailable}} Quellen waren nicht erreichbar",
+    "batchCheckUpdatesBaselineMissing": "Keine Updates bestätigt; bei {{count}} Skills fehlt eine Vergleichsbasis, bitte in den Details prüfen",
+    "batchCheckUpdatesPartialUnavailableAndBaselineMissing": "Keine Updates bestätigt; {{unavailable}} Quellen waren nicht erreichbar und bei {{baselineMissing}} Skills fehlt eine Vergleichsbasis für die Prüfung in den Details",
     "batchCheckUpdatesNoneTrackable": "Keine installierten Skills verfügen über eine verfolgbare Remote-Quelle",
     "updateFromSource": "Aus Quelle aktualisieren",
     "updatingFromSource": "Aktualisieren",

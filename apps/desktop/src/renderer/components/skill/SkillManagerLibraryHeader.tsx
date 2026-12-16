@@ -88,7 +88,10 @@ function LibraryHeaderSummary(props: HeaderProps) {
       }`;
   const showPageSummary = props.filteredCount > 0 && props.totalPages > 1;
   return (
-    <div className="min-w-0 flex-1">
+    <div
+      data-testid="skill-library-header-summary"
+      className="min-w-56 max-w-full flex-1"
+    >
       <div className="flex flex-wrap items-center gap-3">
         <div className="flex items-center gap-2">
           <CuboidIcon className="h-5 w-5 text-primary" />
@@ -114,7 +117,7 @@ function LibraryHeaderSummary(props: HeaderProps) {
           </span>
         ) : null}
       </div>
-      <p className="mt-1.5 text-xs text-muted-foreground">
+      <p className="mt-1.5 break-words text-xs text-muted-foreground">
         {props.headerSubtitle}
       </p>
     </div>
@@ -242,7 +245,10 @@ function CheckUpdatesButton(props: HeaderProps) {
 
 function LibraryHeaderControls(props: HeaderProps) {
   return (
-    <div className="flex flex-wrap items-center gap-2 self-start lg:self-center lg:justify-end">
+    <div
+      data-testid="skill-library-header-controls"
+      className="flex min-w-0 max-w-full flex-wrap items-center gap-2"
+    >
       <CheckUpdatesButton {...props} />
       <ExportNpxLockButton {...props} />
       <SelectionModeButton {...props} />
@@ -267,7 +273,7 @@ function LibraryFilterBar(props: HeaderProps) {
             type="button"
             onClick={() => props.onFilterChange(option.value)}
             aria-pressed={isActive}
-            className={`inline-flex h-9 min-w-[8rem] items-center justify-center gap-2 rounded-xl border px-4 text-sm font-medium transition-colors ${
+            className={`inline-flex h-9 min-w-[8rem] items-center justify-center gap-2 rounded-xl border px-3 text-sm font-medium transition-colors ${
               isActive
                 ? "border-primary/30 bg-primary/10 text-primary"
                 : "border-border app-wallpaper-surface text-muted-foreground hover:border-primary/25 hover:bg-accent hover:text-foreground"
@@ -430,9 +436,12 @@ function BatchActions(props: HeaderProps) {
 
 export function SkillManagerLibraryHeader(props: HeaderProps) {
   return (
-    <div className="z-10 border-b border-border app-wallpaper-panel-strong px-4 py-4 sm:px-6">
-      <div className="flex flex-col gap-4">
-        <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
+    <div className="shrink-0 z-10 border-b border-border app-wallpaper-panel-strong px-4 py-3 sm:px-6">
+      <div className="flex flex-col gap-3">
+        <div
+          data-testid="skill-library-header-top-row"
+          className="flex flex-wrap items-start justify-between gap-3"
+        >
           <LibraryHeaderSummary {...props} />
           <LibraryHeaderControls {...props} />
         </div>

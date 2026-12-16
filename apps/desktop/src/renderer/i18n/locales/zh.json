@@ -3664,6 +3664,8 @@
     "batchCheckUpdatesFoundWithUnavailable": "发现 {{count}} 个 Skill 有更新（另有 {{unavailable}} 个来源暂不可达）",
     "batchCheckUpdatesAllUpToDate": "全部已追踪的 Skill 均为最新版本",
     "batchCheckUpdatesPartialUnavailable": "暂未发现可用更新，有 {{unavailable}} 个来源暂不可达",
+    "batchCheckUpdatesBaselineMissing": "暂未确认可用更新，有 {{count}} 个 Skill 缺少版本基线，请进入详情核对",
+    "batchCheckUpdatesPartialUnavailableAndBaselineMissing": "暂未确认可用更新，有 {{unavailable}} 个来源暂不可达，另有 {{baselineMissing}} 个 Skill 缺少版本基线需进入详情核对",
     "batchCheckUpdatesNoneTrackable": "当前没有可追踪远端来源的 Skill",
     "updateFromSource": "从来源更新",
     "updatingFromSource": "更新中",

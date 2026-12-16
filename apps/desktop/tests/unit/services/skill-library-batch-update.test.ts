@@ -460,4 +460,228 @@ describe("skill-library-batch-update", () => {
     invalidateSkillRemoteUpdateCache(skill.id);
     expect(mergeSkillsWithUpdates([skill], new Set())).toEqual(new Set());
   });
+
+  it("keeps true concurrency <= 3 when slow sources time out before settling", async () => {
+    let active = 0;
+    let peakActive = 0;
+    const getRemoteGitPackageFingerprint = vi.fn(
+      async (pkg: { directory?: string }) => {
+        active += 1;
+        peakActive = Math.max(peakActive, active);
+        try {
+          if (pkg.directory?.startsWith("skills/slow-")) {
+            await new Promise((resolve) => setTimeout(resolve, 90));
+            return "fp-v2";
+          }
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          if (pkg.directory === "skills/err-403") {
+            throw new Error("HTTP 403 rate limit exceeded");
+          }
+          return "fp-v2";
+        } finally {
+          active -= 1;
+        }
+      },
+    );
+    installWindowMocks({
+      api: { skill: { getRemoteGitPackageFingerprint } },
+    });
+
+    const skills = [
+      createGitHubSkill({
+        id: "slow-1",
+        source_directory: "skills/slow-1",
+        source_url: "https://github.com/owner/repo/tree/main/skills/slow-1",
+      }),
+      createGitHubSkill({
+        id: "slow-2",
+        source_directory: "skills/slow-2",
+        source_url: "https://github.com/owner/repo/tree/main/skills/slow-2",
+      }),
+      createGitHubSkill({
+        id: "slow-3",
+        source_directory: "skills/slow-3",
+        source_url: "https://github.com/owner/repo/tree/main/skills/slow-3",
+      }),
+      createGitHubSkill({
+        id: "fast-ok-1",
+        source_directory: "skills/fast-ok-1",
+        source_url: "https://github.com/owner/repo/tree/main/skills/fast-ok-1",
+      }),
+      createGitHubSkill({
+        id: "fast-ok-2",
+        source_directory: "skills/fast-ok-2",
+        source_url: "https://github.com/owner/repo/tree/main/skills/fast-ok-2",
+      }),
+      createGitHubSkill({
+        id: "err-403",
+        source_directory: "skills/err-403",
+        source_url: "https://github.com/owner/repo/tree/main/skills/err-403",
+      }),
+    ];
+
+    const summary = await checkInstalledSkillsRemoteUpdatesBatch(
+      skills,
+      EMPTY_REGISTRY_STATE,
+      { timeoutMs: 40 },
+    );
+
+    expect(peakActive).toBeLessThanOrEqual(3);
+    expect(active).toBe(0);
+    expect(new Set(summary.updatableIds)).toEqual(
+      new Set(["fast-ok-1", "fast-ok-2"]),
+    );
+    expect(summary.unavailableCount).toBe(4);
+  });
+
+  it("shares the global concurrency semaphore (<= 3) across parallel non-overlapping batches", async () => {
+    let active = 0;
+    let peakActive = 0;
+    const getRemoteGitPackageFingerprint = vi.fn(async () => {
+      active += 1;
+      peakActive = Math.max(peakActive, active);
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        return "fp-v2";
+      } finally {
+        active -= 1;
+      }
+    });
+    installWindowMocks({
+      api: { skill: { getRemoteGitPackageFingerprint } },
+    });
+
+    const batchA = Array.from({ length: 4 }, (_, index) =>
+      createGitHubSkill({
+        id: `batch-a-${index}`,
+        source_directory: `skills/batch-a-${index}`,
+        source_url: `https://github.com/owner/repo/tree/main/skills/batch-a-${index}`,
+      }),
+    );
+    const batchB = Array.from({ length: 4 }, (_, index) =>
+      createGitHubSkill({
+        id: `batch-b-${index}`,
+        source_directory: `skills/batch-b-${index}`,
+        source_url: `https://github.com/owner/repo/tree/main/skills/batch-b-${index}`,
+      }),
+    );
+
+    const [summaryA, summaryB] = await Promise.all([
+      checkInstalledSkillsRemoteUpdatesBatch(batchA, EMPTY_REGISTRY_STATE),
+      checkInstalledSkillsRemoteUpdatesBatch(batchB, EMPTY_REGISTRY_STATE),
+    ]);
+
+    expect(peakActive).toBeLessThanOrEqual(3);
+    expect(active).toBe(0);
+    expect(summaryA.updatableIds).toHaveLength(4);
+    expect(summaryB.updatableIds).toHaveLength(4);
+  });
+
+  it("deduplicates concurrent remote fetches for different skills sharing the same normalized source", async () => {
+    const getRemoteGitPackageFingerprint = vi.fn(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      return "fp-v2";
+    });
+    const fetchPackageShareDetail = vi.fn(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      return {
+        shareId: "shareSame0001",
+        kind: "skill" as const,
+        version: 2,
+        title: "Shared Skill",
+        description: "Desc",
+        author: "Alice",
+        license: "MIT" as const,
+        visibility: "public" as const,
+        tags: [],
+        trust: "unreviewed" as const,
+        shareUrl: "https://share.prompthub.example/s/shareSame0001",
+        deepLinkUrl: "prompthub://share/skill/shareSame0001",
+        payload: {
+          kind: "skill" as const,
+          sourceMode: "zip" as const,
+          name: "shared",
+          tags: [],
+          fileCount: 1,
+          totalBytes: 50,
+        },
+        uses: 1,
+        likes: 1,
+        createdAt: "2026-01-01T00:00:00Z",
+        updatedAt: "2026-01-02T00:00:00Z",
+      };
+    });
+    installWindowMocks({
+      api: {
+        skill: { getRemoteGitPackageFingerprint },
+        communityShare: { fetchPackageShareDetail },
+      },
+    });
+
+    const ghOld = createGitHubSkill({
+      id: "gh-copy-old",
+      source_url: "https://github.com/owner/repo/tree/main/skills/shared",
+      source_branch: "main",
+      source_directory: "skills/shared",
+      directory_fingerprint: "fp-v1",
+      installed_directory_fingerprint: "fp-v1",
+    });
+    const ghLatest = createGitHubSkill({
+      id: "gh-copy-latest",
+      source_url: "https://github.com/owner/repo.git",
+      source_branch: "main",
+      source_directory: "/skills/shared/",
+      directory_fingerprint: "fp-v2",
+      installed_directory_fingerprint: "fp-v2",
+    });
+    const csOld = createSkillFixture({
+      id: "cs-copy-old",
+      name: "cs-copy-old",
+      source_id: "community-share:skill:shareSame0001",
+      installed_version: "v1",
+    });
+    const csLatest = createSkillFixture({
+      id: "cs-copy-latest",
+      name: "cs-copy-latest",
+      source_id: "community-share:skill:shareSame0001",
+      installed_version: "v2",
+    });
+
+    const summary = await checkInstalledSkillsRemoteUpdatesBatch(
+      [ghOld, ghLatest, csOld, csLatest],
+      EMPTY_REGISTRY_STATE,
+    );
+
+    expect(getRemoteGitPackageFingerprint).toHaveBeenCalledTimes(1);
+    expect(fetchPackageShareDetail).toHaveBeenCalledTimes(1);
+    expect(new Set(summary.updatableIds)).toEqual(
+      new Set(["gh-copy-old", "cs-copy-old"]),
+    );
+  });
+
+  it("counts baseline-missing entries separately in batch summary", async () => {
+    const fetchRemoteContent = vi.fn().mockResolvedValue("# Remote content");
+    installWindowMocks({
+      api: { skill: { fetchRemoteContent } },
+    });
+
+    const missingBaselineSkill = createSkillFixture({
+      id: "missing-baseline-url",
+      name: "missing-baseline-url",
+      content_url: "https://example.com/missing/SKILL.md",
+      content: "# Local divergent content",
+      instructions: "# Local divergent content",
+      installed_content_hash: undefined,
+      installed_directory_fingerprint: undefined,
+    });
+
+    const summary = await checkInstalledSkillsRemoteUpdatesBatch(
+      [missingBaselineSkill],
+      EMPTY_REGISTRY_STATE,
+    );
+
+    expect(summary.updatableIds).toEqual([]);
+    expect(summary.unavailableCount).toBe(0);
+    expect(summary.baselineMissingCount).toBe(1);
+  });
 });

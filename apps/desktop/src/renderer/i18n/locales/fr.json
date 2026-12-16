@@ -3664,6 +3664,8 @@
     "batchCheckUpdatesFoundWithUnavailable": "{{count}} Skill ont une mise à jour disponible ({{unavailable}} sources inaccessibles)",
     "batchCheckUpdatesAllUpToDate": "Tous les Skills suivis sont à jour",
     "batchCheckUpdatesPartialUnavailable": "Aucune mise à jour trouvée ; {{unavailable}} sources sont inaccessibles",
+    "batchCheckUpdatesBaselineMissing": "Aucune mise à jour confirmée ; {{count}} Skill n’ont pas de version de référence, ouvrez leurs détails pour vérifier",
+    "batchCheckUpdatesPartialUnavailableAndBaselineMissing": "Aucune mise à jour confirmée ; {{unavailable}} sources sont inaccessibles et {{baselineMissing}} Skill n’ont pas de version de référence et doivent être vérifiés dans leurs détails",
     "batchCheckUpdatesNoneTrackable": "Aucun Skill installé ne dispose d’une source distante suivie",
     "updateFromSource": "Mettre a jour depuis la source",
     "updatingFromSource": "Mise a jour",

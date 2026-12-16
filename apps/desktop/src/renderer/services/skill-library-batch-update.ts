@@ -1,4 +1,9 @@
-import type { RegistrySkill, Skill } from "@prompthub/shared/types";
+import type {
+  CommunitySharePackageRemoteDetail,
+  RegistrySkill,
+  Skill,
+  SkillPackageSnapshot,
+} from "@prompthub/shared/types";
 import {
   buildSkillSourceUpdateCheck,
   computeSkillPackageFingerprintV1Sync,
@@ -69,6 +74,7 @@ export interface SkillBatchUpdateSummary {
   trackableCount: number;
   updatableIds: string[];
   unavailableCount: number;
+  baselineMissingCount: number;
 }
 
 type RemoteProbeTarget =
@@ -82,14 +88,31 @@ type RemoteProbeTarget =
     }
   | { kind: "content-url"; candidate: RegistrySkill; contentUrl: string };
 
+interface InFlightSourceFetch<T> {
+  startedPromise: Promise<void>;
+  resultPromise: Promise<T>;
+}
+
+interface SemaphoreWaiter {
+  resolve: () => void;
+  reject: (error: Error) => void;
+  timer?: ReturnType<typeof setTimeout>;
+}
+
 const remoteUpdateCache = new Map<string, SkillRemoteUpdateCacheEntry>();
 const inFlightSkillChecks = new Map<
   string,
   Promise<SkillRemoteUpdateCacheEntry>
 >();
+const inFlightSourceFetches = new Map<string, InFlightSourceFetch<unknown>>();
 const skillInvalidationEpochs = new Map<string, number>();
 const cacheListeners = new Set<() => void>();
+
 let globalCacheVersion = 0;
+let dismissedUpdatableSkillIds: Set<string> | null = null;
+let semaphoreGeneration = 0;
+let activeSourceFetches = 0;
+const sourceFetchWaiters: SemaphoreWaiter[] = [];
 
 function notifyCacheListeners(): void {
   globalCacheVersion += 1;
@@ -106,10 +129,64 @@ function bumpSkillEpoch(skillId: string): void {
   skillInvalidationEpochs.set(skillId, getSkillEpoch(skillId) + 1);
 }
 
+async function acquireSourceFetchSlot(queueTimeoutMs: number): Promise<number> {
+  const generation = semaphoreGeneration;
+  if (activeSourceFetches < SKILL_REMOTE_UPDATE_MAX_CONCURRENCY) {
+    activeSourceFetches += 1;
+    return generation;
+  }
+
+  await new Promise<void>((resolve, reject) => {
+    const waiter: SemaphoreWaiter = {
+      resolve: () => {
+        if (waiter.timer !== undefined) {
+          clearTimeout(waiter.timer);
+        }
+        resolve();
+      },
+      reject: (error: Error) => {
+        if (waiter.timer !== undefined) {
+          clearTimeout(waiter.timer);
+        }
+        reject(error);
+      },
+    };
+    if (Number.isFinite(queueTimeoutMs) && queueTimeoutMs > 0) {
+      waiter.timer = setTimeout(() => {
+        const index = sourceFetchWaiters.indexOf(waiter);
+        if (index !== -1) {
+          sourceFetchWaiters.splice(index, 1);
+        }
+        reject(
+          new Error(
+            `Skill remote update queue timed out (${queueTimeoutMs}ms)`,
+          ),
+        );
+      }, queueTimeoutMs);
+    }
+    sourceFetchWaiters.push(waiter);
+  });
+
+  return generation;
+}
+
+function releaseSourceFetchSlot(generation: number): void {
+  if (generation !== semaphoreGeneration) {
+    return;
+  }
+  const next = sourceFetchWaiters.shift();
+  if (next) {
+    // Transfer the occupied slot directly so activeSourceFetches stays <= max concurrency.
+    next.resolve();
+    return;
+  }
+  activeSourceFetches = Math.max(0, activeSourceFetches - 1);
+}
+
 /**
- * Subscribe to changes in the session-level remote Skill update cache.
+ * Subscribe to changes in the session-level remote Skill update cache and banner state.
  *
- * @param listener Callback invoked whenever cache entries change
+ * @param listener Callback invoked whenever cache or banner dismissal state changes
  * @returns Unsubscribe function
  */
 export function subscribeSkillRemoteUpdateCache(
@@ -128,6 +205,52 @@ export function subscribeSkillRemoteUpdateCache(
  */
 export function getSkillRemoteUpdateCacheVersion(): number {
   return globalCacheVersion;
+}
+
+/**
+ * Remember banner dismissal for the current set of updatable Skill IDs across
+ * view unmounts within the same session.
+ *
+ * @param updatableIds Current updatable Skill IDs being dismissed
+ */
+export function dismissSkillUpdateBannerForSession(
+  updatableIds: Iterable<string>,
+): void {
+  dismissedUpdatableSkillIds = new Set(updatableIds);
+  notifyCacheListeners();
+}
+
+/**
+ * Clear session-level banner dismissal so newly detected or manually checked
+ * updates display the banner again.
+ */
+export function clearSkillUpdateBannerDismissal(): void {
+  if (dismissedUpdatableSkillIds === null) {
+    return;
+  }
+  dismissedUpdatableSkillIds = null;
+  notifyCacheListeners();
+}
+
+/**
+ * Return `true` when the banner has been dismissed for this session and no new
+ * updatable Skill IDs have appeared since dismissal.
+ *
+ * @param currentUpdatableIds Current set of updatable Skill IDs
+ * @returns Whether the banner should remain hidden
+ */
+export function isSkillUpdateBannerDismissedForSet(
+  currentUpdatableIds: ReadonlySet<string>,
+): boolean {
+  if (!dismissedUpdatableSkillIds || currentUpdatableIds.size === 0) {
+    return false;
+  }
+  for (const id of currentUpdatableIds) {
+    if (!dismissedUpdatableSkillIds.has(id)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**
@@ -408,12 +531,22 @@ export function invalidateSkillRemoteUpdateCache(skillId?: string): void {
 }
 
 /**
- * Reset all cache, epoch, and in-flight state for isolated unit tests.
+ * Reset all cache, dismissal, semaphore, and in-flight state for isolated unit tests.
  */
 export function resetSkillRemoteUpdateCacheForTests(): void {
   remoteUpdateCache.clear();
   inFlightSkillChecks.clear();
+  inFlightSourceFetches.clear();
   skillInvalidationEpochs.clear();
+  dismissedUpdatableSkillIds = null;
+  semaphoreGeneration += 1;
+  activeSourceFetches = 0;
+  while (sourceFetchWaiters.length > 0) {
+    const waiter = sourceFetchWaiters.shift();
+    if (waiter?.timer !== undefined) {
+      clearTimeout(waiter.timer);
+    }
+  }
   globalCacheVersion = 0;
 }
 
@@ -430,7 +563,9 @@ async function withProbeTimeout<T>(
       promise,
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => {
-          reject(new Error(`Skill remote update probe timed out (${timeoutMs}ms)`));
+          reject(
+            new Error(`Skill remote update probe timed out (${timeoutMs}ms)`),
+          );
         }, timeoutMs);
       }),
     ]);
@@ -439,6 +574,112 @@ async function withProbeTimeout<T>(
       clearTimeout(timer);
     }
   }
+}
+
+function normalizeGitRepoKey(repoUrl: string): string {
+  return repoUrl
+    .trim()
+    .replace(/\/+$/u, "")
+    .replace(/\.git$/iu, "")
+    .toLowerCase();
+}
+
+function normalizeGitDirectoryKey(directory?: string): string {
+  return (directory ?? "").trim().replace(/^\/+|\/+$/gu, "");
+}
+
+function buildRemoteGitSourceKey(
+  mode: "fingerprint" | "snapshot",
+  gitPackage: ResolvedRegistrySkillGitPackage,
+): string {
+  const dir = normalizeGitDirectoryKey(gitPackage.directory);
+  const skillNameKey = dir ? "" : (gitPackage.skillName ?? "").trim().toLowerCase();
+  return [
+    "remote-git",
+    mode,
+    normalizeGitRepoKey(gitPackage.repoUrl),
+    (gitPackage.branch ?? "").trim(),
+    dir,
+    skillNameKey,
+  ].join("\u001f");
+}
+
+function buildTaskSourceGroupKey(
+  skill: Skill,
+  target: RemoteProbeTarget,
+): string {
+  switch (target.kind) {
+    case "community-share":
+      return `community-share\u001f${target.shareId.trim().toLowerCase()}`;
+    case "remote-git": {
+      const canUseFingerprint = Boolean(
+        skill.installed_directory_fingerprint &&
+          skill.directory_fingerprint &&
+          skill.fingerprint_algorithm === SKILL_PACKAGE_FINGERPRINT_ALGORITHM,
+      );
+      return buildRemoteGitSourceKey(
+        canUseFingerprint ? "fingerprint" : "snapshot",
+        target.gitPackage,
+      );
+    }
+    case "remote-zip":
+      return `remote-zip\u001f${target.zipUrl.trim()}`;
+    case "cloud-store":
+      return `cloud-store\u001f${(target.candidate.source_id || target.candidate.slug).trim().toLowerCase()}`;
+    case "content-url":
+      return `content-url\u001f${target.contentUrl.trim()}`;
+  }
+}
+
+async function fetchRemoteSourceWithConcurrencyAndDedupe<T>(
+  sourceKey: string,
+  fetchFn: () => Promise<T>,
+  timeoutMs: number,
+): Promise<T> {
+  let record = inFlightSourceFetches.get(sourceKey) as
+    | InFlightSourceFetch<T>
+    | undefined;
+
+  if (!record) {
+    const queueTimeoutMs =
+      Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs * 2 : 0;
+    let markStarted: () => void = () => {};
+    const startedPromise = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+
+    const resultPromise = (async (): Promise<T> => {
+      let slotGeneration: number | null = null;
+      try {
+        slotGeneration = await acquireSourceFetchSlot(queueTimeoutMs);
+        markStarted();
+        return await fetchFn();
+      } finally {
+        markStarted();
+        if (slotGeneration !== null) {
+          releaseSourceFetchSlot(slotGeneration);
+        }
+        if (inFlightSourceFetches.get(sourceKey)?.resultPromise === resultPromise) {
+          inFlightSourceFetches.delete(sourceKey);
+        }
+      }
+    })();
+
+    // Prevent unhandled rejections if a caller stops waiting due to probe timeout.
+    resultPromise.catch(() => {});
+    record = { startedPromise, resultPromise };
+    inFlightSourceFetches.set(sourceKey, record as InFlightSourceFetch<unknown>);
+  }
+
+  // Wait for semaphore acquisition (or queue error) before starting the active probe timer.
+  await Promise.race([
+    record.startedPromise,
+    record.resultPromise.then(
+      () => undefined,
+      () => undefined,
+    ),
+  ]);
+  return withProbeTimeout(record.resultPromise, timeoutMs);
 }
 
 async function hydrateSkillReadOnlyIfNeeded(skill: Skill): Promise<Skill> {
@@ -481,16 +722,26 @@ function hasLocalDirectoryChange(skill: Skill): boolean {
 async function probeCommunityShareSkill(
   skill: Skill,
   shareId: string,
+  timeoutMs: number,
 ): Promise<{ status: SkillBatchUpdateStatus; remoteVersion?: string }> {
   const fetchDetail = window.api?.communityShare?.fetchPackageShareDetail;
   if (typeof fetchDetail !== "function") {
     throw new Error("Community share detail API is unavailable");
   }
-  const detail = await fetchDetail("skill", shareId);
+  const sourceKey = `community-share\u001f${shareId.trim().toLowerCase()}`;
+  const detail = await fetchRemoteSourceWithConcurrencyAndDedupe<CommunitySharePackageRemoteDetail>(
+    sourceKey,
+    () => fetchDetail("skill", shareId),
+    timeoutMs,
+  );
   const remoteVersion = `v${detail.version}`;
   const localModified = hasLocalDirectoryChange(skill);
 
-  if (detail.existingImport) {
+  if (
+    detail.existingImport &&
+    (!detail.existingImport.assetId ||
+      detail.existingImport.assetId === skill.id)
+  ) {
     if (detail.existingImport.hasUpdate) {
       return {
         status: localModified ? "conflict" : "update-available",
@@ -527,6 +778,7 @@ async function probeRemoteGitSkill(
   skill: Skill,
   candidate: RegistrySkill,
   gitPackage: ResolvedRegistrySkillGitPackage,
+  timeoutMs: number,
 ): Promise<{ status: SkillBatchUpdateStatus; remoteVersion?: string }> {
   const skillApi = window.api?.skill;
   if (
@@ -535,8 +787,25 @@ async function probeRemoteGitSkill(
     skill.fingerprint_algorithm === SKILL_PACKAGE_FINGERPRINT_ALGORITHM &&
     typeof skillApi?.getRemoteGitPackageFingerprint === "function"
   ) {
-    const remoteDirectoryFingerprint =
-      await skillApi.getRemoteGitPackageFingerprint(gitPackage);
+    const fingerprintKey = buildRemoteGitSourceKey("fingerprint", gitPackage);
+    const snapshotKey = buildRemoteGitSourceKey("snapshot", gitPackage);
+    let remoteDirectoryFingerprint: string;
+    if (inFlightSourceFetches.has(snapshotKey)) {
+      const snapshot =
+        await fetchRemoteSourceWithConcurrencyAndDedupe<SkillPackageSnapshot>(
+          snapshotKey,
+          () => skillApi.getRemoteGitPackageSnapshot(gitPackage),
+          timeoutMs,
+        );
+      remoteDirectoryFingerprint = snapshot.directoryFingerprint;
+    } else {
+      remoteDirectoryFingerprint =
+        await fetchRemoteSourceWithConcurrencyAndDedupe<string>(
+          fingerprintKey,
+          () => skillApi.getRemoteGitPackageFingerprint(gitPackage),
+          timeoutMs,
+        );
+    }
     const check = buildSkillSourceUpdateCheck({
       skillId: skill.id,
       sourceIdentity:
@@ -556,7 +825,13 @@ async function probeRemoteGitSkill(
     throw new Error("Remote git package snapshot API is unavailable");
   }
   const hydratedSkill = await hydrateSkillReadOnlyIfNeeded(skill);
-  const snapshot = await skillApi.getRemoteGitPackageSnapshot(gitPackage);
+  const snapshotKey = buildRemoteGitSourceKey("snapshot", gitPackage);
+  const snapshot =
+    await fetchRemoteSourceWithConcurrencyAndDedupe<SkillPackageSnapshot>(
+      snapshotKey,
+      () => skillApi.getRemoteGitPackageSnapshot(gitPackage),
+      timeoutMs,
+    );
   const check = await getRegistrySkillUpdateStatus(
     hydratedSkill,
     { ...candidate, directory_fingerprint: snapshot.directoryFingerprint },
@@ -572,13 +847,20 @@ async function probeRemoteZipSkill(
   skill: Skill,
   candidate: RegistrySkill,
   zipUrl: string,
+  timeoutMs: number,
 ): Promise<{ status: SkillBatchUpdateStatus; remoteVersion?: string }> {
   const getSnapshot = window.api?.skill?.getRemoteZipPackageSnapshot;
   if (typeof getSnapshot !== "function") {
     throw new Error("Remote zip package snapshot API is unavailable");
   }
   const hydratedSkill = await hydrateSkillReadOnlyIfNeeded(skill);
-  const snapshot = await getSnapshot({ zipUrl });
+  const sourceKey = `remote-zip\u001f${zipUrl.trim()}`;
+  const snapshot =
+    await fetchRemoteSourceWithConcurrencyAndDedupe<SkillPackageSnapshot>(
+      sourceKey,
+      () => getSnapshot({ zipUrl }),
+      timeoutMs,
+    );
   const check = await getRegistrySkillUpdateStatus(
     hydratedSkill,
     { ...candidate, directory_fingerprint: snapshot.directoryFingerprint },
@@ -593,8 +875,14 @@ async function probeRemoteZipSkill(
 async function probeCloudStoreSkill(
   skill: Skill,
   candidate: RegistrySkill,
+  timeoutMs: number,
 ): Promise<{ status: SkillBatchUpdateStatus; remoteVersion?: string }> {
-  const cloudPackage = await getCloudStorePackage(candidate);
+  const sourceKey = `cloud-store\u001f${(candidate.source_id || candidate.slug).trim().toLowerCase()}`;
+  const cloudPackage = await fetchRemoteSourceWithConcurrencyAndDedupe(
+    sourceKey,
+    () => getCloudStorePackage(candidate),
+    timeoutMs,
+  );
   const remoteContent = getCloudSkillMarkdown(cloudPackage);
   const remoteFingerprint = computeSkillPackageFingerprintV1Sync(
     cloudPackage.package.files.map((file) => ({
@@ -623,12 +911,18 @@ async function probeContentUrlSkill(
   skill: Skill,
   candidate: RegistrySkill,
   contentUrl: string,
+  timeoutMs: number,
 ): Promise<{ status: SkillBatchUpdateStatus; remoteVersion?: string }> {
   const fetchRemoteContent = window.api?.skill?.fetchRemoteContent;
   if (typeof fetchRemoteContent !== "function") {
     throw new Error("Remote content fetch API is unavailable");
   }
-  const remoteContent = await fetchRemoteContent(contentUrl);
+  const sourceKey = `content-url\u001f${contentUrl.trim()}`;
+  const remoteContent = await fetchRemoteSourceWithConcurrencyAndDedupe(
+    sourceKey,
+    () => fetchRemoteContent(contentUrl),
+    timeoutMs,
+  );
   if (typeof remoteContent !== "string" || !remoteContent.trim()) {
     throw new Error("Remote content response is empty");
   }
@@ -650,21 +944,33 @@ async function executeReadOnlyProbe(
   target: RemoteProbeTarget,
   timeoutMs: number,
 ): Promise<{ status: SkillBatchUpdateStatus; remoteVersion?: string }> {
-  const probe = (() => {
-    switch (target.kind) {
-      case "community-share":
-        return probeCommunityShareSkill(skill, target.shareId);
-      case "remote-git":
-        return probeRemoteGitSkill(skill, target.candidate, target.gitPackage);
-      case "remote-zip":
-        return probeRemoteZipSkill(skill, target.candidate, target.zipUrl);
-      case "cloud-store":
-        return probeCloudStoreSkill(skill, target.candidate);
-      case "content-url":
-        return probeContentUrlSkill(skill, target.candidate, target.contentUrl);
-    }
-  })();
-  return withProbeTimeout(probe, timeoutMs);
+  switch (target.kind) {
+    case "community-share":
+      return probeCommunityShareSkill(skill, target.shareId, timeoutMs);
+    case "remote-git":
+      return probeRemoteGitSkill(
+        skill,
+        target.candidate,
+        target.gitPackage,
+        timeoutMs,
+      );
+    case "remote-zip":
+      return probeRemoteZipSkill(
+        skill,
+        target.candidate,
+        target.zipUrl,
+        timeoutMs,
+      );
+    case "cloud-store":
+      return probeCloudStoreSkill(skill, target.candidate, timeoutMs);
+    case "content-url":
+      return probeContentUrlSkill(
+        skill,
+        target.candidate,
+        target.contentUrl,
+        timeoutMs,
+      );
+  }
 }
 
 async function checkSingleSkillWithDedupe(
@@ -722,14 +1028,15 @@ async function checkSingleSkillWithDedupe(
 }
 
 /**
- * Run a strictly read-only, bounded-concurrency batch update check across installed
+ * Run a non-mutating, bounded-concurrency batch update check across installed
  * Skills that have remote trackable sources.
- * Never mutates SQLite, never triggers sync, and never overwrites local Skill files.
+ * Never mutates SQLite, never triggers sync, and never overwrites installed Skill files
+ * (main-process remote Git/ZIP snapshot probes may use cleaned temporary staging folders).
  *
  * @param skills Installed skills to inspect
  * @param state Registry and remote store catalogs
  * @param options Concurrency, cache TTL, force flag, and timeout overrides
- * @returns Batch summary including updatable Skill IDs and unavailable source count
+ * @returns Batch summary including updatable IDs, unavailable sources, and baseline-missing count
  */
 export async function checkInstalledSkillsRemoteUpdatesBatch(
   skills: Skill[],
@@ -771,19 +1078,37 @@ export async function checkInstalledSkillsRemoteUpdatesBatch(
 
   let checkedCount = 0;
   if (pendingTasks.length > 0) {
-    const workerCount = Math.min(maxConcurrency, pendingTasks.length);
+    const groupedTasks = new Map<
+      string,
+      Array<{ skill: Skill; target: RemoteProbeTarget }>
+    >();
+    for (const task of pendingTasks) {
+      const groupKey = buildTaskSourceGroupKey(task.skill, task.target);
+      const group = groupedTasks.get(groupKey);
+      if (group) {
+        group.push(task);
+      } else {
+        groupedTasks.set(groupKey, [task]);
+      }
+    }
+    const groups = Array.from(groupedTasks.values());
+    const workerCount = Math.min(maxConcurrency, groups.length);
     let cursor = 0;
     const workers = Array.from({ length: workerCount }, async () => {
-      while (cursor < pendingTasks.length) {
+      while (cursor < groups.length) {
         const index = cursor;
         cursor += 1;
-        const { skill, target } = pendingTasks[index];
-        const entry = await checkSingleSkillWithDedupe(skill, target, {
-          timeoutMs,
-          now: nowFn,
-        });
-        checkedCount += 1;
-        entriesBySkillId.set(skill.id, entry);
+        const group = groups[index];
+        await Promise.all(
+          group.map(async ({ skill, target }) => {
+            const entry = await checkSingleSkillWithDedupe(skill, target, {
+              timeoutMs,
+              now: nowFn,
+            });
+            checkedCount += 1;
+            entriesBySkillId.set(skill.id, entry);
+          }),
+        );
       }
     });
     await Promise.all(workers);
@@ -791,11 +1116,14 @@ export async function checkInstalledSkillsRemoteUpdatesBatch(
 
   const updatableIds: string[] = [];
   let unavailableCount = 0;
+  let baselineMissingCount = 0;
   for (const entry of entriesBySkillId.values()) {
     if (isSkillUpdateStatusActionable(entry.status)) {
       updatableIds.push(entry.skillId);
     } else if (entry.status === "source-unavailable") {
       unavailableCount += 1;
+    } else if (entry.status === "baseline-missing") {
+      baselineMissingCount += 1;
     }
   }
 
@@ -806,5 +1134,6 @@ export async function checkInstalledSkillsRemoteUpdatesBatch(
     trackableCount: entriesBySkillId.size,
     updatableIds,
     unavailableCount,
+    baselineMissingCount,
   };
 }

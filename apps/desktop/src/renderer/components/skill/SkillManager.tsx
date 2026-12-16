@@ -126,6 +126,7 @@ export function SkillManager() {
   const selectSkill = useSkillStore((state) => state.selectSkill);
   const filterType = useSkillStore((state) => state.filterType);
   const searchQuery = useSkillStore((state) => state.searchQuery);
+  const setSearchQuery = useSkillStore((state) => state.setSearchQuery);
   const viewMode = useSkillStore((state) => state.viewMode);
   const galleryColumns = useSkillStore((state) => state.galleryColumns);
   const setViewMode = useSkillStore((state) => state.setViewMode);
@@ -288,10 +289,11 @@ export function SkillManager() {
   const loadRegistry = useSkillStore((state) => state.loadRegistry);
   const handleResetFiltersForUpdates = useCallback(() => {
     setFilterType("all");
+    setSearchQuery?.("");
     setSourceFilterKey(ALL_SKILL_SOURCE_FILTER);
     clearSkillFilterTags();
     setCurrentPage(1);
-  }, [clearSkillFilterTags, setFilterType]);
+  }, [clearSkillFilterTags, setFilterType, setSearchQuery]);
   const updateCheck = useSkillLibraryUpdateCheck({
     skills,
     registrySkills,
@@ -1259,7 +1261,10 @@ export function SkillManager() {
         void handleDropImport(event.dataTransfer.files);
       }}
     >
-      <div className="flex-1 flex flex-col min-w-0">
+      <div
+        data-testid="skill-library-scroll-container"
+        className="flex-1 flex flex-col min-w-0 overflow-y-auto scrollbar-hide"
+      >
         <SkillManagerLibraryHeader
           activeSourceFilterKey={activeSourceFilterKey}
           allVisibleSelected={allVisibleSelected}
