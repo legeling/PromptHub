@@ -178,9 +178,9 @@ export function getNextMirrorMode(
   return MIRROR_MODE_CYCLE[nextIndex];
 }
 
-/** 匹配明确网络/超时故障告警的正则。 */
+/** 匹配明确网络/超时/DNS/代理/TLS/中止故障告警的正则。 */
 const NETWORK_WARNING_PATTERN =
-  /offline|network|timeout|timed out|fetch failed|econn|enotfound|etimedout|socket|unreachable|err_internet|网络|离线|超时|连接失败/i;
+  /offline|network|timeout|timed out|fetch failed|aborted|abort|econn|enotfound|etimedout|eai_again|ehostunreach|enetunreach|socket|unreachable|err_internet|err_name_not_resolved|err_connection|err_proxy|err_timed_out|err_ssl|err_network|网络|离线|超时|连接失败/i;
 
 /**
  * 判断拉取告警是否为明确的网络或超时故障（排除目录暂空或未配置的常规提示）。
@@ -272,6 +272,65 @@ export function getPromptStoreBannerCopy(
     key: "promptStore.networkErrorCachedBanner",
     fallback:
       "Could not reach the online store. Showing cached items for now. Check your network or proxy settings, then click Refresh.",
+  };
+}
+
+export interface EmptyCatalogCopyDescriptor {
+  title: CopyDescriptor;
+  hint: CopyDescriptor;
+}
+
+/**
+ * 计算无筛选条件下空目录区域的标题与提示文案，与顶部离线/网络故障横幅保持一致，
+ * 避免离线或网络拉取失败时下方仍自相矛盾地提示“社区精选还在同步中”。
+ *
+ * @param {MarketFetchStatus | null} status 最近一次拉取状态
+ * @param {boolean} isOnline 当前运行环境是否联网（对应 `navigator.onLine !== false`）
+ * @returns {EmptyCatalogCopyDescriptor} 空态标题与提示的翻译键与英文兜底文案
+ * @throws {never} 纯函数不抛出异常
+ */
+export function getPromptStoreEmptyCatalogCopy(
+  status: MarketFetchStatus | null,
+  isOnline: boolean,
+): EmptyCatalogCopyDescriptor {
+  if (shouldShowPromptStoreOfflineBanner(status, isOnline)) {
+    if (!isOnline) {
+      return {
+        title: {
+          key: "promptStore.offlineEmptyTitle",
+          fallback: "You are offline",
+        },
+        hint: {
+          key: "promptStore.offlineEmptyHint",
+          fallback:
+            "No cached prompts are available yet. Reconnect and click Refresh to load the store, or share your own prompt.",
+        },
+      };
+    }
+
+    return {
+      title: {
+        key: "promptStore.networkErrorEmptyTitle",
+        fallback: "Unable to reach the Prompt Store",
+      },
+      hint: {
+        key: "promptStore.networkErrorEmptyHint",
+        fallback:
+          "Check your network or proxy settings and click Refresh to try again, or share your own prompt.",
+      },
+    };
+  }
+
+  return {
+    title: {
+      key: "promptStore.emptyCatalogTitle",
+      fallback: "Community picks are syncing",
+    },
+    hint: {
+      key: "promptStore.emptyCatalogHint",
+      fallback:
+        "Refresh to check for updates, or share your own prompt with the community.",
+    },
   };
 }
 

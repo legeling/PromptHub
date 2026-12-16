@@ -669,4 +669,81 @@ describe("zero-backend static market engine and security guard", () => {
       warnings.some((item) => item.code === "UNSAFE_EXTERNAL_LINK"),
     ).toBe(true);
   });
+
+  it("preserves cooldown warning on cached fallback after failed forceRefresh and clears it after cooldown recovery", async () => {
+    const cacheDir = createTempCacheDir();
+    let currentTimeMs = Date.parse("2026-12-16T00:00:00.000Z");
+    let remoteState: "v1" | "fail" | "v2" = "v1";
+    let networkCalls = 0;
+
+    const engine = createStaticMarketEngine<{ items: string[] }>({
+      cacheKey: "catalog:force-refresh-cooldown",
+      cacheDir,
+      ttlMs: 30 * 60 * 1000,
+      failureCooldownMs: 45_000,
+      officialUrl: OFFICIAL_INDEX_URL,
+      mirrorMode: "official",
+      nowMs: () => currentTimeMs,
+      fetchFn: vi.fn(async () => {
+        networkCalls += 1;
+        if (remoteState === "fail") {
+          throw new Error("net::ERR_NAME_NOT_RESOLVED");
+        }
+        return createMockResponse({ items: [remoteState] });
+      }),
+      loadBuiltinSnapshot: () => ({ items: ["l0"] }),
+      parseRemotePayload: (raw) => raw as { items: string[] },
+    });
+
+    // 1. 首次拉取成功，写入新鲜磁盘缓存（30 分钟内均 isFresh）
+    const initial = await engine.load();
+    expect(initial.status.sourceLayer).toBe("official");
+    expect(initial.status.warning).toBeUndefined();
+    expect(initial.data.items).toEqual(["v1"]);
+    expect(networkCalls).toBe(1);
+
+    // 2. 2 分钟后网络故障，用户强刷失败进入 45s 冷却
+    currentTimeMs += 2 * 60 * 1000;
+    remoteState = "fail";
+    const failedRefresh = await engine.load({ forceRefresh: true });
+    expect(failedRefresh.status.sourceLayer).toBe("cache");
+    expect(failedRefresh.status.stale).toBe(true);
+    expect(failedRefresh.status.warning).toMatch(/ERR_NAME_NOT_RESOLVED/);
+    expect(failedRefresh.data.items).toEqual(["v1"]);
+    expect(networkCalls).toBe(2);
+
+    // 3. 冷却期内（+10s）非强刷访问：命中缓存且零额外网络请求，同时保留本次失败告警
+    currentTimeMs += 10_000;
+    const cooledRead = await engine.load();
+    expect(cooledRead.status.sourceLayer).toBe("cache");
+    expect(cooledRead.status.stale).toBe(true);
+    expect(cooledRead.status.warning).toMatch(/ERR_NAME_NOT_RESOLVED/);
+    expect(networkCalls).toBe(2);
+
+    // 4. 冷却期满（再 +40s，累计 50s >= 45s）远端仍故障：重检并续期冷却，继续保留告警
+    currentTimeMs += 40_000;
+    const stillFailing = await engine.load();
+    expect(stillFailing.status.sourceLayer).toBe("cache");
+    expect(stillFailing.status.stale).toBe(true);
+    expect(stillFailing.status.warning).toMatch(/ERR_NAME_NOT_RESOLVED/);
+    expect(networkCalls).toBe(3);
+
+    // 5. 冷却期再次满后远端恢复：拉取新数据成功并自动清除告警
+    currentTimeMs += 50_000;
+    remoteState = "v2";
+    const recovered = await engine.load();
+    expect(recovered.status.sourceLayer).toBe("official");
+    expect(recovered.status.stale).toBe(false);
+    expect(recovered.status.warning).toBeUndefined();
+    expect(recovered.data.items).toEqual(["v2"]);
+    expect(networkCalls).toBe(4);
+
+    // 6. 恢复后再次切筛选：恢复零网络新鲜缓存且无告警
+    currentTimeMs += 5_000;
+    const postRecoveryCached = await engine.load();
+    expect(postRecoveryCached.status.sourceLayer).toBe("cache");
+    expect(postRecoveryCached.status.stale).toBe(false);
+    expect(postRecoveryCached.status.warning).toBeUndefined();
+    expect(networkCalls).toBe(4);
+  });
 });

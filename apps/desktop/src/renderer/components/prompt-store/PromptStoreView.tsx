@@ -16,6 +16,7 @@ import { MarketUnreviewedBanner } from "../ui/MarketUnreviewedBanner";
 import { PromptStoreCard } from "./PromptStoreCard";
 import { PromptStoreDetailModal } from "./PromptStoreDetailModal";
 import { PromptStoreFilterBar } from "./PromptStoreFilterBar";
+import { getPromptStoreEmptyCatalogCopy } from "./prompt-store-utils";
 import { usePromptStoreController } from "./usePromptStoreController";
 import styles from "./PromptStoreView.module.css";
 
@@ -86,12 +87,17 @@ export function PromptStoreView(): JSX.Element {
       </div>
     );
   } else if (controller.items.length === 0) {
-    let emptyTitle = t("promptStore.emptyCatalogTitle", {
-      defaultValue: "Community picks are syncing",
+    const isBrowserOnline =
+      typeof navigator === "undefined" || navigator.onLine !== false;
+    const emptyCatalogCopy = getPromptStoreEmptyCatalogCopy(
+      controller.fetchStatus,
+      isBrowserOnline,
+    );
+    let emptyTitle = t(emptyCatalogCopy.title.key, {
+      defaultValue: emptyCatalogCopy.title.fallback,
     });
-    let emptyHint = t("promptStore.emptyCatalogHint", {
-      defaultValue:
-        "Refresh to check for updates, or share your own prompt with the community.",
+    let emptyHint = t(emptyCatalogCopy.hint.key, {
+      defaultValue: emptyCatalogCopy.hint.fallback,
     });
 
     if (controller.hasActiveFilters) {

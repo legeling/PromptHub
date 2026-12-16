@@ -39,6 +39,7 @@ export interface MarketFailureCooldownStore {
     nowMs: number,
     cooldownMs: number,
   ) => MarketFailureRecord | null;
+  hasFailure?: (key: string) => boolean;
   recordFailure: (key: string, failedAtMs: number, warning: string) => void;
   clearKey: (key: string) => void;
   clearAll: () => void;
@@ -46,6 +47,9 @@ export interface MarketFailureCooldownStore {
 
 /**
  * 创建进程内短时失败冷却状态表，避免远端持续不可用时反复触发完整超时竞速。
+ *
+ * 冷却过期后不立即静默清除失败标记，待后续远端拉取成功调用 `clearKey` 时再正式解除，
+ * 确保强刷失败后在冷却期内保留告警、冷却过期后触发一次远端自愈校验。
  *
  * @returns {MarketFailureCooldownStore} 失败冷却状态读写器
  * @throws {Error} 本函数不主动抛出异常
@@ -66,11 +70,13 @@ export function createMarketFailureCooldownStore(): MarketFailureCooldownStore {
 
       const elapsedMs = nowMs - record.failedAtMs;
       if (elapsedMs < 0 || elapsedMs >= cooldownMs) {
-        records.delete(key);
         return null;
       }
 
       return record;
+    },
+    hasFailure: (key) => {
+      return records.has(key);
     },
     recordFailure: (key, failedAtMs, warning) => {
       records.set(key, {
@@ -238,9 +244,25 @@ export function createStaticMarketEngine<TData>(
       mirrorUrls,
     );
 
+    const hasUnresolvedFailure =
+      !forceRefresh && failureStore.hasFailure?.(scopedCacheKey) === true;
+    const cooldownRecord = !forceRefresh
+      ? failureStore.get(scopedCacheKey, nowMs, failureCooldownMs)
+      : null;
+
     if (!forceRefresh && preferCachedSnapshot && memoryCache !== undefined) {
       const remembered = memoryCache.get(scopedCacheKey);
       if (remembered !== undefined) {
+        if (cooldownRecord !== null) {
+          return {
+            data: remembered.data,
+            status: {
+              ...remembered.status,
+              stale: true,
+              warning: cooldownRecord.warning,
+            },
+          };
+        }
         return remembered;
       }
     }
@@ -253,20 +275,31 @@ export function createStaticMarketEngine<TData>(
       options.parseRemotePayload,
     );
 
-    if (
-      !forceRefresh &&
-      cached !== null &&
-      (cached.isFresh || preferCachedSnapshot)
-    ) {
-      return rememberResult(scopedCacheKey, {
-        data: cached.envelope.data,
-        status: {
-          sourceLayer: "cache",
-          fetchedAt: cached.envelope.fetchedAt,
-          stale: !cached.isFresh,
-          mirrorUsed: cached.envelope.mirrorUsed,
-        },
-      });
+    if (!forceRefresh && cached !== null) {
+      if (cooldownRecord !== null) {
+        return rememberResult(scopedCacheKey, {
+          data: cached.envelope.data,
+          status: {
+            sourceLayer: "cache",
+            fetchedAt: cached.envelope.fetchedAt,
+            stale: true,
+            mirrorUsed: cached.envelope.mirrorUsed,
+            warning: cooldownRecord.warning,
+          },
+        });
+      }
+
+      if (preferCachedSnapshot || (cached.isFresh && !hasUnresolvedFailure)) {
+        return rememberResult(scopedCacheKey, {
+          data: cached.envelope.data,
+          status: {
+            sourceLayer: "cache",
+            fetchedAt: cached.envelope.fetchedAt,
+            stale: !cached.isFresh,
+            mirrorUsed: cached.envelope.mirrorUsed,
+          },
+        });
+      }
     }
 
     if (!officialUrl && mirrorUrls.length === 0) {
@@ -293,37 +326,17 @@ export function createStaticMarketEngine<TData>(
       });
     }
 
-    if (!forceRefresh) {
-      const cooldownRecord = failureStore.get(
-        scopedCacheKey,
-        nowMs,
-        failureCooldownMs,
-      );
-      if (cooldownRecord !== null) {
-        if (cached !== null) {
-          return rememberResult(scopedCacheKey, {
-            data: cached.envelope.data,
-            status: {
-              sourceLayer: "cache",
-              fetchedAt: cached.envelope.fetchedAt,
-              stale: true,
-              mirrorUsed: cached.envelope.mirrorUsed,
-              warning: cooldownRecord.warning,
-            },
-          });
-        }
-
-        return rememberResult(scopedCacheKey, {
-          data: options.loadBuiltinSnapshot(),
-          status: {
-            sourceLayer: "l0",
-            fetchedAt: FALLBACK_L0_FETCHED_AT,
-            stale: true,
-            mirrorUsed: false,
-            warning: cooldownRecord.warning,
-          },
-        });
-      }
+    if (!forceRefresh && cooldownRecord !== null) {
+      return rememberResult(scopedCacheKey, {
+        data: options.loadBuiltinSnapshot(),
+        status: {
+          sourceLayer: "l0",
+          fetchedAt: FALLBACK_L0_FETCHED_AT,
+          stale: true,
+          mirrorUsed: false,
+          warning: cooldownRecord.warning,
+        },
+      });
     }
 
     let effectiveOfficialUrl = mirrorUrls[0]!;

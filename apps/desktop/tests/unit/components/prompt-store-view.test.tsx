@@ -14,6 +14,7 @@ import type {
 import { formatMarketIntegrityErrorMessage } from "@prompthub/shared/utils/market-security";
 
 import { PromptStoreView } from "../../../src/renderer/components/prompt-store/PromptStoreView";
+import { isPromptStoreNetworkErrorWarning } from "../../../src/renderer/components/prompt-store/prompt-store-utils";
 import { ToastProvider } from "../../../src/renderer/components/ui/Toast";
 import { usePromptStore } from "../../../src/renderer/stores/prompt.store";
 import { renderWithI18n } from "../../helpers/i18n";
@@ -712,5 +713,165 @@ describe("PromptStoreView", () => {
       expect(emptyBanner.textContent).not.toContain("`");
       emptyRender.unmount();
     }
+  });
+
+  it("classifies abort, DNS, proxy, TLS, and Chromium net errors as network warnings and aligns empty catalog state across all 7 locales", async () => {
+    const networkWarnings = [
+      "The operation was aborted",
+      "AbortError: signal is aborted without reason",
+      "net::ERR_NAME_NOT_RESOLVED",
+      "net::ERR_CONNECTION_REFUSED",
+      "net::ERR_PROXY_CONNECTION_FAILED",
+      "net::ERR_TIMED_OUT",
+      "net::ERR_SSL_PROTOCOL_ERROR",
+      "net::ERR_NETWORK_CHANGED",
+      "getaddrinfo EAI_AGAIN prompthub-market-edge.workers.dev",
+      "connect EHOSTUNREACH 104.21.21.68:443",
+      "connect ENETUNREACH 2606:4700::1",
+    ];
+    for (const warning of networkWarnings) {
+      expect(isPromptStoreNetworkErrorWarning(warning)).toBe(true);
+    }
+    expect(isPromptStoreNetworkErrorWarning(undefined)).toBe(false);
+    expect(isPromptStoreNetworkErrorWarning("")).toBe(false);
+    expect(isPromptStoreNetworkErrorWarning("Catalog is empty")).toBe(false);
+
+    const localeEmptyExpectations: ReadonlyArray<{
+      language: "zh" | "zh-TW" | "en" | "ja" | "de" | "fr" | "es";
+      networkEmptyTitle: string;
+      syncingTitle: string;
+    }> = [
+      {
+        language: "zh",
+        networkEmptyTitle: "暂时无法连接商店服务",
+        syncingTitle: "社区精选还在同步中",
+      },
+      {
+        language: "zh-TW",
+        networkEmptyTitle: "暫時無法連線至商店服務",
+        syncingTitle: "社群精選仍在同步中",
+      },
+      {
+        language: "en",
+        networkEmptyTitle: "Unable to reach the Prompt Store",
+        syncingTitle: "Community picks are syncing",
+      },
+      {
+        language: "ja",
+        networkEmptyTitle: "ストアサービスに接続できません",
+        syncingTitle: "コミュニティ厳選を同期中です",
+      },
+      {
+        language: "de",
+        networkEmptyTitle: "Prompt-Store nicht erreichbar",
+        syncingTitle: "Community-Empfehlungen werden synchronisiert",
+      },
+      {
+        language: "fr",
+        networkEmptyTitle: "Impossible de joindre la boutique",
+        syncingTitle: "Synchronisation des sélections de la communauté en cours",
+      },
+      {
+        language: "es",
+        networkEmptyTitle: "No se puede conectar con la tienda",
+        syncingTitle: "Las selecciones de la comunidad se están sincronizando",
+      },
+    ];
+
+    for (const entry of localeEmptyExpectations) {
+      api.list.mockResolvedValueOnce({
+        items: [],
+        installedIds: [],
+        availableTags: [],
+        status: {
+          sourceLayer: "l0",
+          fetchedAt: "1970-01-01T00:00:00.000Z",
+          stale: true,
+          mirrorUsed: false,
+          warning: "All market sources failed (official: net::ERR_NAME_NOT_RESOLVED)",
+        },
+      });
+
+      const netFailRender = await renderWithI18n(
+        <ToastProvider>
+          <PromptStoreView />
+        </ToastProvider>,
+        { language: entry.language },
+      );
+
+      const emptyBox = await screen.findByTestId("prompt-store-empty");
+      expect(emptyBox.textContent).toContain(entry.networkEmptyTitle);
+      expect(emptyBox.textContent).not.toContain(entry.syncingTitle);
+      expect(
+        within(emptyBox).getByTestId("prompt-store-empty-share-button"),
+      ).toBeInTheDocument();
+      netFailRender.unmount();
+    }
+
+    // 真实断网空目录（navigator.onLine = false）：展示离线空态，不误显同步中
+    const onLineDescriptor = Object.getOwnPropertyDescriptor(
+      navigator,
+      "onLine",
+    );
+    Object.defineProperty(navigator, "onLine", {
+      configurable: true,
+      get: () => false,
+    });
+    try {
+      api.list.mockResolvedValueOnce({
+        items: [],
+        installedIds: [],
+        availableTags: [],
+        status: {
+          sourceLayer: "l0",
+          fetchedAt: "1970-01-01T00:00:00.000Z",
+          stale: false,
+          mirrorUsed: false,
+        },
+      });
+
+      const offlineRender = await renderWithI18n(
+        <ToastProvider>
+          <PromptStoreView />
+        </ToastProvider>,
+        { language: "zh" },
+      );
+
+      const offlineEmptyBox = await screen.findByTestId("prompt-store-empty");
+      expect(offlineEmptyBox.textContent).toContain("当前处于离线状态");
+      expect(offlineEmptyBox.textContent).not.toContain("社区精选还在同步中");
+      offlineRender.unmount();
+    } finally {
+      if (onLineDescriptor) {
+        Object.defineProperty(navigator, "onLine", onLineDescriptor);
+      } else {
+        Object.defineProperty(navigator, "onLine", {
+          configurable: true,
+          get: () => true,
+        });
+      }
+    }
+
+    // 真实在线且无网络故障空目录：保留「社区精选还在同步中」
+    api.list.mockResolvedValueOnce({
+      items: [],
+      installedIds: [],
+      availableTags: [],
+      status: {
+        sourceLayer: "official",
+        fetchedAt: "2026-12-16T00:00:00.000Z",
+        stale: false,
+        mirrorUsed: false,
+      },
+    });
+    const onlineEmptyRender = await renderWithI18n(
+      <ToastProvider>
+        <PromptStoreView />
+      </ToastProvider>,
+      { language: "zh" },
+    );
+    const onlineEmptyBox = await screen.findByTestId("prompt-store-empty");
+    expect(onlineEmptyBox.textContent).toContain("社区精选还在同步中");
+    onlineEmptyRender.unmount();
   });
 });

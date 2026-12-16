@@ -1066,4 +1066,102 @@ describe("prompt store production empty L0 and core service", () => {
     );
     expect(targetItem?.installCount).toBe(88);
   });
+
+  it("retains cooldown warning when switching filters after failed forceRefresh on fresh cache, then clears it after recovery", async () => {
+    const fixture = createIsolatedFixture();
+    const edgeBaseUrl = "https://market.example.test";
+    const remoteIndex = buildTestPromptStoreFixtureIndex({
+      inlineDataUri: false,
+    });
+    const FAILURE_COOLDOWN_MS = 45_000;
+    let currentTimeMs = 1_760_100_000_000;
+    let networkOnline = true;
+    let indexFetchCount = 0;
+
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.includes("/v1/index/prompts")) {
+        indexFetchCount += 1;
+        if (!networkOnline) {
+          throw new Error("net::ERR_PROXY_CONNECTION_FAILED");
+        }
+        return createJsonResponse(remoteIndex);
+      }
+      if (url.includes("/v1/community/shares/prompt")) {
+        if (!networkOnline) {
+          throw new Error("net::ERR_PROXY_CONNECTION_FAILED");
+        }
+        return createJsonResponse({
+          items: [],
+          page: 1,
+          pageSize: 50,
+          total: 0,
+          hasMore: false,
+        });
+      }
+      if (url.includes("/v1/stats/popular")) {
+        if (!networkOnline) {
+          throw new Error("net::ERR_PROXY_CONNECTION_FAILED");
+        }
+        return createJsonResponse({
+          domain: "prompt",
+          updatedAt: "2026-12-16T00:00:00.000Z",
+          counts: {},
+        });
+      }
+      return createJsonResponse({ error: "not found" }, 404);
+    });
+
+    const service = createPromptStoreService({
+      promptDb: fixture.promptDb,
+      cacheDir: fixture.cacheDir,
+      configDir: fixture.configDir,
+      imagesDir: fixture.imagesDir,
+      videosDir: fixture.videosDir,
+      defaultEdgeBaseUrl: edgeBaseUrl,
+      defaultStaticDistRawBaseUrl: "",
+      failureCooldownMs: FAILURE_COOLDOWN_MS,
+      nowMs: () => currentTimeMs,
+      fetchFn: fetchMock,
+    });
+
+    // 1. 首次联网加载成功，落盘新鲜缓存
+    const initial = await service.list();
+    expect(initial.status.sourceLayer).toBe("official");
+    expect(initial.status.warning).toBeUndefined();
+    expect(initial.items.length).toBe(remoteIndex.items.length);
+    expect(indexFetchCount).toBe(1);
+
+    // 2. 断网后手动强刷失败，进入 45s 冷却
+    currentTimeMs += 60_000;
+    networkOnline = false;
+    const failedRefresh = await service.list({ forceRefresh: true });
+    expect(failedRefresh.status.sourceLayer).toBe("cache");
+    expect(failedRefresh.status.stale).toBe(true);
+    expect(failedRefresh.status.warning).toMatch(/ERR_PROXY_CONNECTION_FAILED/);
+    expect(indexFetchCount).toBe(2);
+
+    // 3. 冷却期内切换类型与精选筛选：不发新请求，且不吞掉网络失败告警
+    currentTimeMs += 10_000;
+    const imageFilter = await service.list({ promptType: "image" });
+    expect(imageFilter.status.sourceLayer).toBe("cache");
+    expect(imageFilter.status.stale).toBe(true);
+    expect(imageFilter.status.warning).toMatch(/ERR_PROXY_CONNECTION_FAILED/);
+    expect(indexFetchCount).toBe(2);
+
+    currentTimeMs += 10_000;
+    const curatedFilter = await service.list({ trust: "curated" });
+    expect(curatedFilter.status.sourceLayer).toBe("cache");
+    expect(curatedFilter.status.stale).toBe(true);
+    expect(curatedFilter.status.warning).toMatch(/ERR_PROXY_CONNECTION_FAILED/);
+    expect(indexFetchCount).toBe(2);
+
+    // 4. 冷却期满且恢复联网后切回筛选：拉取远端新数据并自动清除告警
+    currentTimeMs += 30_000;
+    networkOnline = true;
+    const recovered = await service.list({ promptType: "all", trust: "all" });
+    expect(recovered.status.sourceLayer).toBe("official");
+    expect(recovered.status.stale).toBe(false);
+    expect(recovered.status.warning).toBeUndefined();
+    expect(indexFetchCount).toBe(3);
+  });
 });
