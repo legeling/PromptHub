@@ -22,7 +22,9 @@ import { scanSkillContent } from "@prompthub/shared/utils/skill-content-scan";
 import path from "path";
 import {
   readSkillFileSnapshots,
+  readSkillTextEntriesForSafetyScan,
   replaceSkillFileSnapshots,
+  toSafetyScanFileSnapshots,
 } from "../../skills/file-snapshot";
 import { mutateSkillPackage } from "../../skills/package-mutation";
 import { withSkillSnapshotEntrypoint } from "@prompthub/shared/utils/skill-file-snapshot";
@@ -759,12 +761,19 @@ export function createCliSkillService(
   async function scanSafety(
     input: SkillSafetyScanInput,
   ): Promise<SkillSafetyReport> {
-    if (input.enabled !== true) throw new Error("SAFETY_SCAN_DISABLED");
-    if (input.method && input.method !== "static")
+    if (input.enabled !== true) {
+      throw new Error("SAFETY_SCAN_DISABLED");
+    }
+    if (input.method && input.method !== "static") {
       throw new Error("CLI safety scan supports static content analysis only");
-    const files = input.localRepoPath
-      ? await readSkillFileSnapshots(input.localRepoPath)
-      : undefined;
+    }
+    let files: SkillFileSnapshot[] | undefined;
+    if (input.localRepoPath) {
+      const textEntries = await readSkillTextEntriesForSafetyScan(
+        input.localRepoPath,
+      );
+      files = toSafetyScanFileSnapshots(textEntries);
+    }
     return scanSkillContent({ ...input, files });
   }
 

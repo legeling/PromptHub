@@ -164,7 +164,7 @@ export async function hashSkillPackageFileStreaming(
 
 function isInternalPackageSegment(relativePath: string): boolean {
   return relativePath
-    .split("/")
+    .split(/[\\/]+/)
     .some((segment) => INTERNAL_DIRECTORY_SEGMENTS.has(segment));
 }
 
@@ -499,6 +499,7 @@ export async function readSkillTextEntriesForSafetyScan(
           path: relativePath,
           isDirectory: false,
           content: "[binary file]",
+          encoding: "placeholder",
         });
         continue;
       }
@@ -509,6 +510,7 @@ export async function readSkillTextEntriesForSafetyScan(
           path: relativePath,
           isDirectory: false,
           content: "[binary file]",
+          encoding: "placeholder",
         });
         continue;
       }
@@ -528,6 +530,7 @@ export async function readSkillTextEntriesForSafetyScan(
           path: relativePath,
           isDirectory: false,
           content: "[binary file]",
+          encoding: "placeholder",
         });
         continue;
       }
@@ -537,11 +540,65 @@ export async function readSkillTextEntriesForSafetyScan(
         path: relativePath,
         isDirectory: false,
         content: decodedText,
+        encoding: "text",
       });
     }
   }
 
   return results.sort((left, right) => left.path.localeCompare(right.path));
+}
+
+/**
+ * 判断本地文件条目是否为可供安全扫描检查的真实纯文本条目。
+ * 优先依据明确的 `encoding` 字段判定，避免纯文本正文恰好等于 `"[binary file]"`
+ * 时被误判为跳过的二进制占位；仅当旧调用方未提供 `encoding` 时按占位字面量兜底。
+ *
+ * @param entry - 本地 Skill 仓库文件条目
+ * @returns 是否应纳入文本安全扫描与 AI 审阅正文
+ * @throws {never} 纯函数不抛出异常
+ */
+export function isSafetyScanTextEntry(entry: SkillLocalFileEntry): boolean {
+  if (entry.isDirectory) {
+    return false;
+  }
+  if (entry.encoding === "text") {
+    return true;
+  }
+  if (entry.encoding === "placeholder" || entry.encoding === "data-url") {
+    return false;
+  }
+  return (
+    entry.content !== "[binary file]" && entry.content !== "[file too large]"
+  );
+}
+
+/**
+ * 将 `readSkillTextEntriesForSafetyScan`（或兼容自定义读取器）返回的条目统一过滤并转换为
+ * `scanSkillContent` 所需的 UTF-8 `SkillFileSnapshot[]`，供 Desktop 与 CLI 共同复用。
+ *
+ * @param entries - 本地 Skill 仓库文件条目列表
+ * @returns 排除内部目录、目录节点与二进制/超限占位后的纯文本快照列表
+ * @throws {never} 纯函数不抛出异常
+ */
+export function toSafetyScanFileSnapshots(
+  entries: readonly SkillLocalFileEntry[],
+): SkillFileSnapshot[] {
+  const snapshots: SkillFileSnapshot[] = [];
+  for (const entry of entries) {
+    if (
+      isInternalPackageSegment(entry.path) ||
+      shouldIgnoreSkillDirectoryEntry(entry.path) ||
+      !isSafetyScanTextEntry(entry)
+    ) {
+      continue;
+    }
+    snapshots.push({
+      relativePath: entry.path,
+      content: entry.content,
+      encoding: "utf8",
+    });
+  }
+  return snapshots;
 }
 
 /** Persistence reader: fail on unsafe/truncated inventories, never emit previews. */

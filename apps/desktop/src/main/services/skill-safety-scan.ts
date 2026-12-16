@@ -7,7 +7,11 @@ import type {
   SkillSafetyScanInput,
 } from "@prompthub/shared/types";
 import { scanSkillContent } from "@prompthub/shared/utils/skill-content-scan";
-import { readSkillTextEntriesForSafetyScan } from "@prompthub/core/skills/file-snapshot";
+import {
+  isSafetyScanTextEntry,
+  readSkillTextEntriesForSafetyScan,
+  toSafetyScanFileSnapshots,
+} from "@prompthub/core/skills/file-snapshot";
 import { chatCompletion } from "./ai-client";
 import { isInternalSkillRepoEntry } from "./skill-installer-repo";
 
@@ -40,17 +44,13 @@ function contentReport(
   files: SkillLocalFileEntry[],
   now: number,
 ): SkillSafetyReport {
+  const publicEntries = files.filter(
+    (file) => !isInternalSkillRepoEntry(file.path),
+  );
   return scanSkillContent(
     {
       content: input.content,
-      files: files
-        .filter(
-          (file) =>
-            !file.isDirectory &&
-            !isInternalSkillRepoEntry(file.path) &&
-            file.content !== "[binary file]",
-        )
-        .map((file) => ({ relativePath: file.path, content: file.content })),
+      files: toSafetyScanFileSnapshots(publicEntries),
     },
     now,
   );
@@ -276,11 +276,7 @@ function formatPreflightFindings(findings: SkillSafetyFinding[]): string {
 }
 
 function shouldIncludeFileContent(file: SkillLocalFileEntry): boolean {
-  return (
-    !file.isDirectory &&
-    Boolean(file.content) &&
-    file.content !== "[binary file]"
-  );
+  return isSafetyScanTextEntry(file) && Boolean(file.content);
 }
 
 function buildPackagePromptContent(

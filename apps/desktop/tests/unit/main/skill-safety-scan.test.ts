@@ -214,4 +214,30 @@ describe("standalone content scanner", () => {
       await fs.rm(root, { recursive: true, force: true });
     }
   });
+  it("keeps plain UTF-8 text literally equal to '[binary file]' in static and AI scans while excluding real placeholders", async () => {
+    const root = await fs.mkdtemp(
+      path.join(os.tmpdir(), "prompthub-literal-binary-scan-"),
+    );
+    try {
+      await fs.writeFile(path.join(root, "SKILL.md"), "# Literal Test");
+      await fs.writeFile(path.join(root, "literal.txt"), "[binary file]", "utf8");
+      await fs.writeFile(path.join(root, "raw.bin"), Buffer.from([0x00, 0xff]));
+
+      const preflight = await scanSkillSafetyPreflight({
+        enabled: true,
+        localRepoPath: root,
+      });
+      expect(preflight.level).toBe("safe");
+      expect(preflight.checkedFileCount).toBe(2);
+
+      const aiChat = response({ level: "safe", findings: [] });
+      await scanSkillSafety({ ...enabled, localRepoPath: root }, { aiChat });
+      const prompt = aiChat.mock.calls[0][1][1].content;
+      expect(prompt).toContain("Content included for AI review: 2");
+      expect(prompt).toContain("Metadata-only or unavailable content entries: 1");
+      expect(prompt).toContain("### literal.txt\n```\n[binary file]\n```");
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
 });
