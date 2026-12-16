@@ -1,5 +1,6 @@
 import type { RegistrySkill, Skill } from "@prompthub/shared/types";
 import { parseGitRepo } from "@prompthub/shared/utils/git-repo";
+import { computeSkillPackageFingerprintV1Sync } from "@prompthub/shared/utils/skill-source-update";
 import {
   isLikelyLocalSource,
   normalizeLocalSkillDirectoryPath,
@@ -374,9 +375,29 @@ export function getRegistrySkillSourceReference(
   return { kind, reference };
 }
 
+/**
+ * Compute the `skill-package-sha256-v1` directory fingerprint for a single-file
+ * `SKILL.md` package from raw UTF-8 bytes, matching `computeSkillDirectoryFingerprintStreaming`
+ * after main-process staging writes `SKILL.md` to disk.
+ *
+ * @param content Raw `SKILL.md` text written for a single-file package
+ * @returns Lowercase SHA-256 package directory fingerprint
+ */
+export function computeSingleFileSkillPackageFingerprint(
+  content: string,
+): string {
+  return computeSkillPackageFingerprintV1Sync([
+    {
+      path: "SKILL.md",
+      data: new Uint8Array(new TextEncoder().encode(content)),
+    },
+  ]).fingerprint;
+}
+
 export function normalizeRemoteDirectoryFingerprint(
   regSkill: RegistrySkillSourceDescriptor,
   options: {
+    remoteContent?: string;
     remoteContentHash?: string;
     resolvedDirectoryFingerprint?: string;
     installedSkill?: Pick<Skill, "local_repo_path" | "source_url"> | null;
@@ -387,6 +408,9 @@ export function normalizeRemoteDirectoryFingerprint(
     options.installedSkill,
   );
   if (kind === "content-url") {
+    if (typeof options.remoteContent === "string") {
+      return computeSingleFileSkillPackageFingerprint(options.remoteContent);
+    }
     return options.remoteContentHash || undefined;
   }
   return (

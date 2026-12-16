@@ -204,6 +204,15 @@ export async function getRegistrySkillUpdateStatus(
   const installedDirectoryFingerprint =
     installedSkill.installed_directory_fingerprint;
   const remoteDirectoryFingerprint = registrySkill.directory_fingerprint;
+  // Legacy content-url baselines stored the raw SKILL.md content hash in
+  // installed_directory_fingerprint; fall back to content-hash reconciliation
+  // while keeping remoteDirectoryFingerprint in package-fingerprint-v1 format.
+  const hasLegacyContentHashDirectoryBaseline = Boolean(
+    installedHash &&
+      installedDirectoryFingerprint &&
+      installedDirectoryFingerprint === installedHash &&
+      (installedHash === localHash || installedHash === remoteHash),
+  );
   const sourceCheck = buildSkillSourceUpdateCheck({
     skillId: installedSkill.id,
     sourceIdentity:
@@ -215,8 +224,12 @@ export async function getRegistrySkillUpdateStatus(
     localContentHash: localHash,
     installedContentHash: installedHash,
     remoteContentHash: remoteHash,
-    localDirectoryFingerprint,
-    installedDirectoryFingerprint,
+    localDirectoryFingerprint: hasLegacyContentHashDirectoryBaseline
+      ? undefined
+      : localDirectoryFingerprint,
+    installedDirectoryFingerprint: hasLegacyContentHashDirectoryBaseline
+      ? undefined
+      : installedDirectoryFingerprint,
     remoteDirectoryFingerprint,
     fingerprintAlgorithm: installedSkill.fingerprint_algorithm,
     localVersion: installedSkill.version,

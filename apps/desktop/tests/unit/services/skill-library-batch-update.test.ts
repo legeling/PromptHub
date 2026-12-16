@@ -11,6 +11,7 @@ import {
   resetSkillRemoteUpdateCacheForTests,
   type SkillBatchRegistryState,
 } from "../../../src/renderer/services/skill-library-batch-update";
+import { computeSingleFileSkillPackageFingerprint } from "../../../src/renderer/services/skill-source-resolver";
 import { computeSkillContentHash } from "../../../src/renderer/services/skill-store-update";
 import { createSkillFixture } from "../../fixtures/skills";
 import { installWindowMocks } from "../../helpers/window";
@@ -683,5 +684,112 @@ describe("skill-library-batch-update", () => {
     expect(summary.updatableIds).toEqual([]);
     expect(summary.unavailableCount).toBe(0);
     expect(summary.baselineMissingCount).toBe(1);
+  });
+
+  it("accurately classifies 4 content-url skills installed with package-fingerprint-v1 and supports legacy content-hash baselines", async () => {
+    const v1Bodies: Record<string, string> = {
+      "https://example.com/skills/nebula/SKILL.md":
+        "---\nname: nebula-release-notes\n---\n\n# Nebula v1\n",
+      "https://example.com/skills/aurora/SKILL.md":
+        "---\nname: aurora-design-lint\n---\n\n# Aurora v1\n",
+      "https://example.com/skills/orbit/SKILL.md":
+        "---\nname: orbit-api-helper\n---\n\n# Orbit v1\n",
+      "https://example.com/skills/comet/SKILL.md":
+        "---\nname: comet-sql-review\n---\n\n# Comet v1\n",
+      "https://example.com/skills/legacy/SKILL.md":
+        "---\nname: legacy-content-only\n---\n\n# Legacy v1\n",
+    };
+    const remoteBodies: Record<string, string> = {
+      "https://example.com/skills/nebula/SKILL.md":
+        "---\nname: nebula-release-notes\n---\n\n# Nebula v2\n",
+      "https://example.com/skills/aurora/SKILL.md":
+        "---\nname: aurora-design-lint\n---\n\n# Aurora v2\n",
+      "https://example.com/skills/orbit/SKILL.md":
+        "---\nname: orbit-api-helper\n---\n\n# Orbit v1\n",
+      "https://example.com/skills/comet/SKILL.md":
+        "---\nname: comet-sql-review\n---\n\n# Comet v1\n",
+      "https://example.com/skills/legacy/SKILL.md":
+        "---\nname: legacy-content-only\n---\n\n# Legacy v1\n",
+    };
+    const localOrbitBody =
+      "---\nname: orbit-api-helper\n---\n\n# Orbit local edit\n";
+
+    const fetchRemoteContent = vi.fn(async (url: string) => remoteBodies[url]);
+    installWindowMocks({
+      api: { skill: { fetchRemoteContent } },
+    });
+
+    const makeModernContentUrlSkill = async (
+      id: string,
+      url: string,
+      localContent: string,
+    ): Promise<Skill> => {
+      const v1 = v1Bodies[url];
+      return createSkillFixture({
+        id,
+        name: id,
+        source_url: "",
+        content_url: url,
+        content: localContent,
+        instructions: localContent,
+        installed_content_hash: await computeSkillContentHash(v1),
+        installed_directory_fingerprint:
+          computeSingleFileSkillPackageFingerprint(v1),
+        directory_fingerprint:
+          computeSingleFileSkillPackageFingerprint(localContent),
+        fingerprint_algorithm: SKILL_PACKAGE_FINGERPRINT_ALGORITHM,
+        source_binding_state: "bound",
+      });
+    };
+
+    const nebula = await makeModernContentUrlSkill(
+      "nebula-release-notes",
+      "https://example.com/skills/nebula/SKILL.md",
+      v1Bodies["https://example.com/skills/nebula/SKILL.md"],
+    );
+    const aurora = await makeModernContentUrlSkill(
+      "aurora-design-lint",
+      "https://example.com/skills/aurora/SKILL.md",
+      v1Bodies["https://example.com/skills/aurora/SKILL.md"],
+    );
+    const orbit = await makeModernContentUrlSkill(
+      "orbit-api-helper",
+      "https://example.com/skills/orbit/SKILL.md",
+      localOrbitBody,
+    );
+    const comet = await makeModernContentUrlSkill(
+      "comet-sql-review",
+      "https://example.com/skills/comet/SKILL.md",
+      v1Bodies["https://example.com/skills/comet/SKILL.md"],
+    );
+    const legacy = createSkillFixture({
+      id: "legacy-content-only",
+      name: "legacy-content-only",
+      source_url: "",
+      content_url: "https://example.com/skills/legacy/SKILL.md",
+      content: v1Bodies["https://example.com/skills/legacy/SKILL.md"],
+      instructions: v1Bodies["https://example.com/skills/legacy/SKILL.md"],
+      installed_content_hash: await computeSkillContentHash(
+        v1Bodies["https://example.com/skills/legacy/SKILL.md"],
+      ),
+      installed_directory_fingerprint: undefined,
+      directory_fingerprint: undefined,
+      source_binding_state: "bound",
+    });
+
+    const skills = [nebula, aurora, orbit, comet, legacy];
+    const summary = await checkInstalledSkillsRemoteUpdatesBatch(
+      skills,
+      EMPTY_REGISTRY_STATE,
+    );
+
+    expect(new Set(summary.updatableIds)).toEqual(
+      new Set(["nebula-release-notes", "aurora-design-lint"]),
+    );
+    expect(mergeSkillsWithUpdates(skills, new Set())).toEqual(
+      new Set(["nebula-release-notes", "aurora-design-lint"]),
+    );
+    expect(summary.unavailableCount).toBe(0);
+    expect(summary.baselineMissingCount).toBe(0);
   });
 });

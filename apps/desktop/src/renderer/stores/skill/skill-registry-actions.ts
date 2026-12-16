@@ -19,6 +19,7 @@ import {
   normalizeGitStoreSourceInput,
   validateStoreSourceInput,
 } from "../../services/skill-store-source";
+import { computeSingleFileSkillPackageFingerprint } from "../../services/skill-source-resolver";
 import { normalizeSkill } from "../../services/skill-normalize";
 import {
   invalidateSkillRemoteUpdateCache,
@@ -122,6 +123,7 @@ async function resolveRegistrySkillRemoteState(
         })),
       ).fingerprint
     : await resolveRemoteRegistryDirectoryFingerprint(registrySkill, {
+        remoteContent,
         remoteContentHash,
         installedSkill,
       });
@@ -160,7 +162,7 @@ async function resolveInstalledSkillPackageSnapshot(
   const directoryFingerprint =
     installedSkill.directory_fingerprint ||
     installedSkill.installed_directory_fingerprint ||
-    (await computeSkillContentHash(content));
+    computeSingleFileSkillPackageFingerprint(content);
   return createTextSkillPackageSnapshot({
     files: [{ path: "SKILL.md", content }],
     directoryFingerprint,

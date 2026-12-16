@@ -344,6 +344,7 @@ export async function resolveRegistrySkillPackageSnapshot(
 export async function resolveRemoteRegistryDirectoryFingerprint(
   registrySkill: RegistrySkill,
   options: {
+    remoteContent?: string;
     remoteContentHash?: string;
     installedSkill?: Skill | null;
   } = {},
@@ -355,6 +356,7 @@ export async function resolveRemoteRegistryDirectoryFingerprint(
           .directoryFingerprint
       : undefined;
     return normalizeRemoteDirectoryFingerprint(registrySkill, {
+      remoteContent: options.remoteContent,
       remoteContentHash: options.remoteContentHash,
       resolvedDirectoryFingerprint,
       installedSkill: options.installedSkill,
@@ -369,6 +371,7 @@ export async function resolveRemoteRegistryDirectoryFingerprint(
       })),
     ).fingerprint;
     return normalizeRemoteDirectoryFingerprint(registrySkill, {
+      remoteContent: options.remoteContent,
       remoteContentHash: options.remoteContentHash,
       resolvedDirectoryFingerprint: fingerprint,
       installedSkill: options.installedSkill,
@@ -376,6 +379,7 @@ export async function resolveRemoteRegistryDirectoryFingerprint(
   }
   if (!shouldCloneRegistrySkillPackage(registrySkill)) {
     return normalizeRemoteDirectoryFingerprint(registrySkill, {
+      remoteContent: options.remoteContent,
       remoteContentHash: options.remoteContentHash,
       installedSkill: options.installedSkill,
     });
@@ -383,6 +387,7 @@ export async function resolveRemoteRegistryDirectoryFingerprint(
   const gitPackage = resolveRegistrySkillGitPackage(registrySkill);
   if (!gitPackage) {
     return normalizeRemoteDirectoryFingerprint(registrySkill, {
+      remoteContent: options.remoteContent,
       remoteContentHash: options.remoteContentHash,
       installedSkill: options.installedSkill,
     });
@@ -390,6 +395,7 @@ export async function resolveRemoteRegistryDirectoryFingerprint(
   const resolvedDirectoryFingerprint =
     await window.api.skill.getRemoteGitPackageFingerprint(gitPackage);
   return normalizeRemoteDirectoryFingerprint(registrySkill, {
+    remoteContent: options.remoteContent,
     remoteContentHash: options.remoteContentHash,
     resolvedDirectoryFingerprint,
     installedSkill: options.installedSkill,

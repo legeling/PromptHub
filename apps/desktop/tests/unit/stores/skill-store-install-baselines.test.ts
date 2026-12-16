@@ -1,3 +1,6 @@
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../../src/renderer/services/ai", () => ({
@@ -16,6 +19,8 @@ import {
 } from "../../../src/renderer/stores/skill.store";
 import { useSettingsStore } from "../../../src/renderer/stores/settings.store";
 import { buildSkillSourceId } from "@prompthub/shared/utils/skill-identity";
+import { computeSkillDirectoryFingerprintStreaming } from "@prompthub/core/skills/file-snapshot";
+import { computeSingleFileSkillPackageFingerprint } from "../../../src/renderer/services/skill-source-resolver";
 import { SKILL_PACKAGE_FINGERPRINT_ALGORITHM } from "@prompthub/shared/utils/skill-source-update";
 import type { RegistrySkill } from "@prompthub/shared/types";
 import { createSkillFixture } from "../../fixtures/skills";
@@ -749,13 +754,198 @@ description: Use this skill for PDF tasks.
       registrySkills: [registrySkill],
     });
 
+    const expectedPackageFingerprint =
+      computeSingleFileSkillPackageFingerprint(remoteContent);
     const check = await useSkillStore
       .getState()
       .getRegistrySkillUpdateStatus(registrySkill);
 
     expect(check.status).toBe("up-to-date");
-    expect(check.remoteDirectoryFingerprint).toBe(contentHash);
-    expect(check.remote?.directoryFingerprint).toBe(contentHash);
+    expect(check.remoteDirectoryFingerprint).toBe(expectedPackageFingerprint);
+    expect(check.remote?.directoryFingerprint).toBe(expectedPackageFingerprint);
     expect(fetchRemoteContent).toHaveBeenCalledWith(contentUrl);
+  });
+
+  it("matches main-process staged directoryFingerprint for content-url checks and confirm updates", async () => {
+    const v1Content = "---\nname: nebula-release-notes\n---\n\n# Nebula v1\n";
+    const v2Content = "---\nname: nebula-release-notes\n---\n\n# Nebula v2\n";
+    const cometContent = "---\nname: comet-sql-review\n---\n\n# Comet v1\n";
+
+    // Compute exact main-process streaming fingerprints from real SKILL.md files on disk.
+    const tmpRoot = await fs.mkdtemp(
+      path.join(os.tmpdir(), "prompthub-content-url-fp-"),
+    );
+    try {
+      const v1Dir = path.join(tmpRoot, "v1");
+      const v2Dir = path.join(tmpRoot, "v2");
+      const cometDir = path.join(tmpRoot, "comet");
+      await fs.mkdir(v1Dir, { recursive: true });
+      await fs.mkdir(v2Dir, { recursive: true });
+      await fs.mkdir(cometDir, { recursive: true });
+      await fs.writeFile(path.join(v1Dir, "SKILL.md"), v1Content, "utf8");
+      await fs.writeFile(path.join(v2Dir, "SKILL.md"), v2Content, "utf8");
+      await fs.writeFile(path.join(cometDir, "SKILL.md"), cometContent, "utf8");
+
+      const stagedV1Fingerprint =
+        await computeSkillDirectoryFingerprintStreaming(v1Dir);
+      const stagedV2Fingerprint =
+        await computeSkillDirectoryFingerprintStreaming(v2Dir);
+      const stagedCometFingerprint =
+        await computeSkillDirectoryFingerprintStreaming(cometDir);
+
+      expect(computeSingleFileSkillPackageFingerprint(v1Content)).toBe(
+        stagedV1Fingerprint,
+      );
+      expect(computeSingleFileSkillPackageFingerprint(v2Content)).toBe(
+        stagedV2Fingerprint,
+      );
+      expect(computeSingleFileSkillPackageFingerprint(cometContent)).toBe(
+        stagedCometFingerprint,
+      );
+
+      const nebulaUrl = "https://example.com/skills/nebula/SKILL.md";
+      const cometUrl = "https://example.com/skills/comet/SKILL.md";
+      const fetchRemoteContent = vi.fn(async (url: string) =>
+        url === nebulaUrl ? v2Content : cometContent,
+      );
+      (window as any).api.skill.fetchRemoteContent = fetchRemoteContent;
+      (window as any).api.skill.syncFromRepo = vi.fn().mockResolvedValue(null);
+      (window as any).api.skill.getLocalPackageSnapshot = vi.fn(
+        async (repoPath: string) => ({
+          content: repoPath === v1Dir ? v1Content : cometContent,
+          directoryFingerprint:
+            repoPath === v1Dir ? stagedV1Fingerprint : stagedCometFingerprint,
+          files: [
+            {
+              path: "SKILL.md",
+              kind: "text" as const,
+              sizeBytes: Buffer.byteLength(
+                repoPath === v1Dir ? v1Content : cometContent,
+                "utf8",
+              ),
+              sha256: "stub",
+              content: repoPath === v1Dir ? v1Content : cometContent,
+            },
+          ],
+          scope: "package" as const,
+        }),
+      );
+
+      const nebulaHash = await useSkillStore
+        .getState()
+        .computeRegistrySkillHash(v1Content);
+      const cometHash = await useSkillStore
+        .getState()
+        .computeRegistrySkillHash(cometContent);
+      const nebulaV2Hash = await useSkillStore
+        .getState()
+        .computeRegistrySkillHash(v2Content);
+
+      const updatedNebulaSkill = createSkillFixture({
+        id: "nebula-release-notes",
+        name: "nebula-release-notes",
+        source_url: "",
+        content_url: nebulaUrl,
+        local_repo_path: v1Dir,
+        content: v2Content,
+        instructions: v2Content,
+        installed_content_hash: nebulaV2Hash,
+        installed_directory_fingerprint: stagedV2Fingerprint,
+        directory_fingerprint: stagedV2Fingerprint,
+        fingerprint_algorithm: SKILL_PACKAGE_FINGERPRINT_ALGORITHM,
+        source_binding_state: "bound",
+      });
+      const runPackageOperation = vi.fn(
+        async (request: { expectedSourceFingerprint?: string }) => {
+          // Enforce the exact same conflict check as main SkillPackageLifecycleService.
+          if (
+            request.expectedSourceFingerprint &&
+            request.expectedSourceFingerprint !== stagedV2Fingerprint
+          ) {
+            return {
+              status: "conflict" as const,
+              operation: "update" as const,
+              failure: {
+                code: "CONFLICT" as const,
+                stage: "staging" as const,
+                summary:
+                  "Skill source changed after checking; check the source again",
+              },
+            };
+          }
+          return {
+            status: "completed" as const,
+            operation: "update" as const,
+            skill: updatedNebulaSkill,
+          };
+        },
+      );
+      (window as any).api.skill.runPackageOperation = runPackageOperation;
+
+      useSkillStore.setState({
+        skills: [
+          createSkillFixture({
+            id: "nebula-release-notes",
+            name: "nebula-release-notes",
+            source_url: "",
+            content_url: nebulaUrl,
+            local_repo_path: v1Dir,
+            content: v1Content,
+            instructions: v1Content,
+            installed_content_hash: nebulaHash,
+            installed_directory_fingerprint: stagedV1Fingerprint,
+            directory_fingerprint: stagedV1Fingerprint,
+            fingerprint_algorithm: SKILL_PACKAGE_FINGERPRINT_ALGORITHM,
+            source_binding_state: "bound",
+          }),
+          createSkillFixture({
+            id: "comet-sql-review",
+            name: "comet-sql-review",
+            source_url: "",
+            content_url: cometUrl,
+            local_repo_path: cometDir,
+            content: cometContent,
+            instructions: cometContent,
+            installed_content_hash: cometHash,
+            installed_directory_fingerprint: stagedCometFingerprint,
+            directory_fingerprint: stagedCometFingerprint,
+            fingerprint_algorithm: SKILL_PACKAGE_FINGERPRINT_ALGORITHM,
+            source_binding_state: "bound",
+          }),
+        ],
+        registrySkills: [],
+        remoteStoreEntries: {},
+      });
+
+      // Unchanged skill reports up-to-date (no false diff dialog).
+      const cometCheck = await useSkillStore
+        .getState()
+        .getInstalledSkillSourceUpdateStatus("comet-sql-review");
+      expect(cometCheck?.status).toBe("up-to-date");
+      expect(cometCheck?.remoteDirectoryFingerprint).toBe(
+        stagedCometFingerprint,
+      );
+
+      // Updatable skill checks as update-available and confirms cleanly against stagedV2Fingerprint.
+      const nebulaCheck = await useSkillStore
+        .getState()
+        .getInstalledSkillSourceUpdateStatus("nebula-release-notes");
+      expect(nebulaCheck?.status).toBe("update-available");
+      expect(nebulaCheck?.remoteDirectoryFingerprint).toBe(stagedV2Fingerprint);
+
+      const updateResult = await useSkillStore
+        .getState()
+        .updateInstalledSkillFromSource("nebula-release-notes");
+      expect(updateResult?.status).toBe("updated");
+      expect(runPackageOperation).toHaveBeenCalledWith(
+        expect.objectContaining({
+          operation: "update",
+          skillId: "nebula-release-notes",
+          expectedSourceFingerprint: stagedV2Fingerprint,
+        }),
+      );
+    } finally {
+      await fs.rm(tmpRoot, { recursive: true, force: true });
+    }
   });
 });

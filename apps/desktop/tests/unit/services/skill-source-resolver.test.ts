@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { RegistrySkill } from "@prompthub/shared/types";
 import {
+  computeSingleFileSkillPackageFingerprint,
   getRegistrySkillDirectory,
   getRegistrySkillSourceReference,
   getRegistrySkillSourceResolverKind,
@@ -226,14 +227,24 @@ describe("skill source resolver", () => {
     });
   });
 
-  it("does not treat a raw content URL as a package even when the registry carries a stale directory fingerprint", () => {
+  it("computes single-file package-fingerprint-v1 for raw content URLs instead of trusting stale registry fingerprints", () => {
     const rawContentUrlSkill = createRegistrySkillFixture({
       source_url: "",
       content_url: "https://example.com/skills/writer/SKILL.md",
       directory_fingerprint: "stale-registry-package",
     });
+    const remoteContent = "---\nname: writer\n---\n\n# Writer\n";
+    const expectedPackageFingerprint =
+      computeSingleFileSkillPackageFingerprint(remoteContent);
 
     expect(shouldCloneRegistrySkillPackage(rawContentUrlSkill)).toBe(false);
+    expect(
+      normalizeRemoteDirectoryFingerprint(rawContentUrlSkill, {
+        remoteContent,
+        remoteContentHash: "content-sha",
+        resolvedDirectoryFingerprint: "stale-registry-package",
+      }),
+    ).toBe(expectedPackageFingerprint);
     expect(
       normalizeRemoteDirectoryFingerprint(rawContentUrlSkill, {
         remoteContentHash: "content-sha",

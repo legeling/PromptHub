@@ -16,6 +16,7 @@ import {
 } from "./cloud-store";
 import { normalizeSkill } from "./skill-normalize";
 import {
+  computeSingleFileSkillPackageFingerprint,
   isLinkedLocalSkill,
   isLocalRegistrySkill,
   resolveRegistrySkillGitPackage,
@@ -25,7 +26,6 @@ import {
 import { isLikelyLocalSource } from "./skill-store-source";
 import {
   areSkillStoreVersionsEqual,
-  computeSkillContentHash,
   getRegistrySkillUpdateStatus,
   type RegistrySkillUpdateStatus,
 } from "./skill-store-update";
@@ -927,10 +927,11 @@ async function probeContentUrlSkill(
     throw new Error("Remote content response is empty");
   }
   const hydratedSkill = await hydrateSkillReadOnlyIfNeeded(skill);
-  const remoteContentHash = await computeSkillContentHash(remoteContent);
+  const remoteDirectoryFingerprint =
+    computeSingleFileSkillPackageFingerprint(remoteContent);
   const check = await getRegistrySkillUpdateStatus(
     hydratedSkill,
-    { ...candidate, directory_fingerprint: remoteContentHash },
+    { ...candidate, directory_fingerprint: remoteDirectoryFingerprint },
     remoteContent,
   );
   return {

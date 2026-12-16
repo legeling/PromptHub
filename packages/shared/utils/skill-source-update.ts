@@ -245,6 +245,14 @@ function sha256HexSync(data: string | Uint8Array): string {
     .join("");
 }
 
+function isUint8ArrayView(value: unknown): value is Uint8Array {
+  return (
+    value instanceof Uint8Array ||
+    (ArrayBuffer.isView(value) &&
+      Object.prototype.toString.call(value) === "[object Uint8Array]")
+  );
+}
+
 function buildPackageManifestEntrySync(
   entry: SkillPackageFingerprintEntry,
 ): SkillPackageManifestEntry | null {
@@ -262,7 +270,7 @@ function buildPackageManifestEntrySync(
     };
   }
   const contentHash =
-    "data" in entry && entry.data instanceof Uint8Array
+    "data" in entry && isUint8ArrayView(entry.data)
       ? sha256HexSync(entry.data)
       : "content" in entry && typeof entry.content === "string"
         ? sha256HexSync(normalizeSkillText(entry.content))
