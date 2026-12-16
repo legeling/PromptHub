@@ -1022,6 +1022,131 @@ describe("SkillInstaller external repo by-path access", () => {
       SkillInstaller.readLocalRepoFileByPath(repoPath, "../outside.txt"),
     ).rejects.toThrow(/must not contain/);
   });
+
+  it("reads expanded text extensions, extensionless files, and sniffed UTF-8 files while protecting binary and oversized files", async () => {
+    const repoPath = path.join(tmpDir, "project", "skills", "rich-text-skill");
+    await fs.mkdir(path.join(repoPath, "data"), { recursive: true });
+    await fs.mkdir(path.join(repoPath, "src"), { recursive: true });
+    await fs.mkdir(path.join(repoPath, "assets"), { recursive: true });
+    await fs.writeFile(path.join(repoPath, "SKILL.md"), "# Rich Text Skill\n");
+    await fs.writeFile(
+      path.join(repoPath, "data", "table.csv"),
+      "id,name\n1,中文条目\n",
+      "utf-8",
+    );
+    await fs.writeFile(
+      path.join(repoPath, "data", "metrics.tsv"),
+      "k\tv\nlat\t12\n",
+      "utf-8",
+    );
+    await fs.writeFile(
+      path.join(repoPath, "src", "App.tsx"),
+      "export const App = () => <main />;\n",
+      "utf-8",
+    );
+    await fs.writeFile(
+      path.join(repoPath, "Makefile"),
+      "all:\n\techo ok\n",
+      "utf-8",
+    );
+    await fs.writeFile(path.join(repoPath, "LICENSE"), "MIT\n", "utf-8");
+    await fs.writeFile(
+      path.join(repoPath, "notes.customext"),
+      "未知扩展名但合法 UTF-8\n",
+      "utf-8",
+    );
+    await fs.writeFile(
+      path.join(repoPath, "corrupt.csv"),
+      Buffer.from([0x61, 0x2c, 0x00, 0x62]),
+    );
+    await fs.writeFile(
+      path.join(repoPath, "raw.customext"),
+      Buffer.from([0x61, 0x00, 0xff]),
+    );
+    await fs.writeFile(
+      path.join(repoPath, "assets", "pixel.bin"),
+      "ascii-bin",
+      "utf-8",
+    );
+    await fs.writeFile(
+      path.join(repoPath, "huge-cjk.customext"),
+      "汉".repeat(Math.ceil((1_048_576 + 1024) / 3)),
+      "utf-8",
+    );
+
+    const csv = await SkillInstaller.readLocalRepoFileByPath(
+      repoPath,
+      "data/table.csv",
+    );
+    expect(csv).toMatchObject({
+      path: "data/table.csv",
+      content: "id,name\n1,中文条目\n",
+      encoding: "text",
+      isDirectory: false,
+    });
+
+    // Write & re-read CSV roundtrip
+    await SkillInstaller.writeLocalRepoFileByPath(
+      repoPath,
+      "data/table.csv",
+      "id,name\n1,已更新\n",
+    );
+    const updatedCsv = await SkillInstaller.readLocalRepoFileByPath(
+      repoPath,
+      "data/table.csv",
+    );
+    expect(updatedCsv?.content).toBe("id,name\n1,已更新\n");
+    expect(updatedCsv?.encoding).toBe("text");
+
+    expect(
+      (await SkillInstaller.readLocalRepoFileByPath(repoPath, "data/metrics.tsv"))
+        ?.encoding,
+    ).toBe("text");
+    expect(
+      (await SkillInstaller.readLocalRepoFileByPath(repoPath, "src/App.tsx"))
+        ?.encoding,
+    ).toBe("text");
+    expect(
+      (await SkillInstaller.readLocalRepoFileByPath(repoPath, "Makefile"))
+        ?.content,
+    ).toBe("all:\n\techo ok\n");
+    expect(
+      (await SkillInstaller.readLocalRepoFileByPath(repoPath, "LICENSE"))
+        ?.content,
+    ).toBe("MIT\n");
+    expect(
+      (await SkillInstaller.readLocalRepoFileByPath(repoPath, "notes.customext"))
+        ?.content,
+    ).toBe("未知扩展名但合法 UTF-8\n");
+
+    expect(
+      await SkillInstaller.readLocalRepoFileByPath(repoPath, "corrupt.csv"),
+    ).toMatchObject({ content: "[binary file]", encoding: "placeholder" });
+    expect(
+      await SkillInstaller.readLocalRepoFileByPath(repoPath, "raw.customext"),
+    ).toMatchObject({ content: "[binary file]", encoding: "placeholder" });
+    expect(
+      await SkillInstaller.readLocalRepoFileByPath(repoPath, "assets/pixel.bin"),
+    ).toMatchObject({ content: "[binary file]", encoding: "placeholder" });
+    expect(
+      await SkillInstaller.readLocalRepoFileByPath(repoPath, "huge-cjk.customext"),
+    ).toMatchObject({ content: "[file too large]", encoding: "placeholder" });
+
+    // Bulk read matches text/binary/oversized classification
+    const allFiles = await SkillInstaller.readLocalRepoFilesByPath(repoPath);
+    expect(allFiles.find((f) => f.path === "data/table.csv")?.content).toBe(
+      "id,name\n1,已更新\n",
+    );
+    expect(allFiles.find((f) => f.path === "Makefile")?.content).toBe(
+      "all:\n\techo ok\n",
+    );
+    expect(allFiles.find((f) => f.path === "assets/pixel.bin")?.content).toBe(
+      "[binary file]",
+    );
+    expect(allFiles.find((f) => f.path === "huge-cjk.customext")?.content).toBe(
+      "[file too large]",
+    );
+  });
 });
 
 // ---------- deleteLocalRepo ----------

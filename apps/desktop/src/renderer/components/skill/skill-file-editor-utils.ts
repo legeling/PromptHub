@@ -115,5 +115,10 @@ export function isEditableFile(file: FileEntry | null): boolean {
   if (!file || file.isDirectory) {
     return false;
   }
-  return file.encoding !== "data-url" && file.content !== "[binary file]";
+  return (
+    file.encoding !== "data-url" &&
+    file.encoding !== "placeholder" &&
+    file.content !== "[binary file]" &&
+    file.content !== "[file too large]"
+  );
 }

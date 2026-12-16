@@ -80,7 +80,9 @@
 - **路径与解压安全（本地流式放行 + 远端 ZIP 独立防炸弹）**：
   - 本地 Skill、Plugin 与 Agent 资产的目录导入、托管复制、文件树展示、单文件编辑与分发均采用按路径流式复制与分块原生 SHA-256 指纹（`computeSkillDirectoryFingerprintStreaming`、`copySkillPackageDirectorySafe`、`computePluginPackageFingerprint`），仅保留数万级防死循环极端边界（50,000 文件 / 100,000 项 / 64 层 / 512 MiB 单文件 / 4 GiB 总量，资源包 manifest 上限 32 MiB / 100,000 文件），完整承载数千模板与数十至数百 MiB 二进制素材的大型本地 Skill/Plugin。
   - 始终严格拦截路径穿越（`..` / 绝对路径 / 控制字符）、符号链接/硬链接逃逸与非常规目录项（FIFO/socket）；远端不可信 ZIP 归档（`packages/core/src/skills/archive.ts`、`import-package.ts`、`plugin-library/git-archive-fallback.ts`、`archive-package.ts`）维护独立的防 ZIP 炸弹解压上限，社区 R2 在线直传保留 10 MiB 边缘存储包体限制。
-  - 非核心展示与文本预检采用温和降级：IPC diff 预览（单文件 1 MiB / 累计 8 MiB）与静态文本安全扫描（`readSkillTextEntriesForSafetyScan`，单文件 2 MiB / 累计 16 MiB）遇到超大文件、二进制素材或配额耗尽时按需跳过正文或截断预览，绝不阻断本地添加、托管、编辑或分发。
+- **非核心展示与文本预检**：
+  - Skill 仓库单文件分类与读取由 `packages/core/src/skills/repo-file-content.ts` 统一实现，供 Desktop（`skill-installer-repo.ts`）与 CLI（`cli/skill/paths.ts`）共享，遵循四层判定顺序：① `PREVIEW_MIME_TYPES`（`.svg`、图片、音视频、`.pdf`，单文件 5 MiB 内返回 `data-url`、超限返回 `[file too large]`，批量遍历返回 `[binary file]`）→ ② `KNOWN_BINARY_EXTENSIONS`（归档/可执行/字体/Office/数据库/模型权重等明确二进制直接返回 `[binary file]`）→ ③ `TEXT_EXTENSIONS` + `TEXT_BASENAMES`（含 `.csv`/`.tsv`/`.tsx`/`Makefile`/`Dockerfile`/`LICENSE`/`.env` 等常见文本与点文件，1 MiB 内经严格 UTF-8 与无 NUL 校验返回正文，含坏字节安全回落 `[binary file]`，超 1 MiB 返回 `[file too large]`）→ ④ 未知扩展名内容嗅探（≤ 1 MiB 全量做无 NUL、无不可打印控制字节与严格 UTF-8 校验；> 1 MiB 仅受控读取前 8 KiB 并裁剪截断边界上的不完整多字节 UTF-8 尾字节，避免将中文大文本误判为二进制）。桌面端 `SkillFileEditor` 对 `encoding === "placeholder"`（含 `[binary file]` 与 `[file too large]`）保持只读不可编辑。
+  - IPC diff 预览（单文件 1 MiB / 累计 8 MiB）与静态文本安全扫描（`readSkillTextEntriesForSafetyScan`，单文件 2 MiB / 累计 16 MiB）遇到超大文件、二进制素材或配额耗尽时按需跳过正文或截断预览，绝不阻断本地添加、托管、编辑或分发。
 - **URL 协议白名单**：Skill 的 `source_url`、`content_url` 仅允许 `http:` / `https:`；`icon_url` 仅允许 `http:` / `https:`、相对应用资源或受支持的 `data:image/*;base64`；Markdown 相对链接解析拒绝 `javascript:` / `file:`。
 - **无损快照能力协商**：含完整多文件 Skill 包的同步快照携带 `SKILL_SNAPSHOT_CAPABILITY` 能力标识，防止旧版或不具备无损读写能力的客户端静默丢弃嵌套文件。
 - **请求归属竞态保护**：切换 Skill 查看平台安装状态时，异步读取结果按请求序号与当前 Skill ID 校对，过期响应与旧错误不得覆盖当前视图。

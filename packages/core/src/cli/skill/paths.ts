@@ -24,13 +24,30 @@ import {
 import { getSkillsDir } from "../../runtime-paths";
 import { computeSkillDirectoryFingerprintStreaming } from "../../skills/file-snapshot";
 import { SkillPackageEntryLimitError } from "../../skills/package-policy";
+import {
+  KNOWN_BINARY_EXTENSIONS,
+  MAX_FILE_SIZE_BYTES,
+  MAX_PREVIEW_FILE_SIZE_BYTES,
+  PREVIEW_MIME_TYPES,
+  readSkillRepoFileContent,
+  TEXT_BASENAMES,
+  TEXT_EXTENSIONS,
+  type ReadSkillRepoFileContentOptions,
+  type SkillRepoFileContentResult,
+} from "../../skills/repo-file-content";
 import { validateSkillName } from "./parse";
 
 export const INTERNAL_REPO_DIRS = new Set([".git", ".prompthub"]);
 export const MAX_WALK_DEPTH = MAX_SKILL_PACKAGE_DEPTH;
 export const MAX_WALK_FILES = MAX_SKILL_PACKAGE_FILES;
-export const MAX_FILE_SIZE_BYTES = 1_048_576;
-export const MAX_PREVIEW_FILE_SIZE_BYTES = 5 * 1_048_576;
+export {
+  KNOWN_BINARY_EXTENSIONS,
+  MAX_FILE_SIZE_BYTES,
+  MAX_PREVIEW_FILE_SIZE_BYTES,
+  PREVIEW_MIME_TYPES,
+  TEXT_BASENAMES,
+  TEXT_EXTENSIONS,
+};
 export const GIT_CLONE_TIMEOUT_MS = 60_000;
 export type FetchLike = typeof fetch;
 
@@ -233,63 +250,6 @@ export async function normalizeExistingPath(
   }
 }
 
-export const TEXT_EXTENSIONS = new Set([
-  ".md",
-  ".py",
-  ".js",
-  ".ts",
-  ".json",
-  ".yaml",
-  ".yml",
-  ".txt",
-  ".sh",
-  ".toml",
-  ".cfg",
-  ".ini",
-  ".css",
-  ".html",
-  ".xml",
-  ".sql",
-  ".r",
-  ".jl",
-  ".lua",
-  ".rb",
-  ".go",
-  ".java",
-  ".kt",
-  ".swift",
-  ".c",
-  ".cpp",
-  ".h",
-  ".hpp",
-  ".cs",
-  ".rs",
-]);
-export const PREVIEW_MIME_TYPES = new Map<
-  string,
-  { mimeType: string; previewKind: "image" | "audio" | "video" | "pdf" }
->([
-  [".svg", { mimeType: "image/svg+xml", previewKind: "image" }],
-  [".png", { mimeType: "image/png", previewKind: "image" }],
-  [".jpg", { mimeType: "image/jpeg", previewKind: "image" }],
-  [".jpeg", { mimeType: "image/jpeg", previewKind: "image" }],
-  [".gif", { mimeType: "image/gif", previewKind: "image" }],
-  [".webp", { mimeType: "image/webp", previewKind: "image" }],
-  [".avif", { mimeType: "image/avif", previewKind: "image" }],
-  [".bmp", { mimeType: "image/bmp", previewKind: "image" }],
-  [".ico", { mimeType: "image/x-icon", previewKind: "image" }],
-  [".mp3", { mimeType: "audio/mpeg", previewKind: "audio" }],
-  [".wav", { mimeType: "audio/wav", previewKind: "audio" }],
-  [".ogg", { mimeType: "audio/ogg", previewKind: "audio" }],
-  [".m4a", { mimeType: "audio/mp4", previewKind: "audio" }],
-  [".flac", { mimeType: "audio/flac", previewKind: "audio" }],
-  [".mp4", { mimeType: "video/mp4", previewKind: "video" }],
-  [".webm", { mimeType: "video/webm", previewKind: "video" }],
-  [".ogv", { mimeType: "video/ogg", previewKind: "video" }],
-  [".mov", { mimeType: "video/quicktime", previewKind: "video" }],
-  [".pdf", { mimeType: "application/pdf", previewKind: "pdf" }],
-]);
-
 export async function resolveRepoBasePath(
   absoluteBasePath: string,
   options?: { ensureExists?: boolean; allowOutsideSkillsDir?: boolean },
@@ -362,37 +322,9 @@ export async function resolveRepoTargetPath(
 export async function readFileContent(
   fullPath: string,
   fileName: string,
-  options?: { includePreviewData?: boolean },
-): Promise<
-  Pick<SkillLocalFileEntry, "content" | "mimeType" | "encoding" | "previewKind">
-> {
-  const ext = path.extname(fileName).toLowerCase();
-  const stat = await fs.stat(fullPath);
-  if (TEXT_EXTENSIONS.has(ext)) {
-    if (stat.size > MAX_FILE_SIZE_BYTES) {
-      return { content: "[file too large]", encoding: "placeholder" };
-    }
-    return { content: await fs.readFile(fullPath, "utf-8"), encoding: "text" };
-  }
-
-  const previewType = PREVIEW_MIME_TYPES.get(ext);
-  if (options?.includePreviewData && previewType) {
-    if (stat.size > MAX_PREVIEW_FILE_SIZE_BYTES) {
-      return {
-        content: "[file too large]",
-        encoding: "placeholder",
-        ...previewType,
-      };
-    }
-    const data = await fs.readFile(fullPath);
-    return {
-      content: `data:${previewType.mimeType};base64,${data.toString("base64")}`,
-      encoding: "data-url",
-      ...previewType,
-    };
-  }
-
-  return { content: "[binary file]", encoding: "placeholder" };
+  options?: ReadSkillRepoFileContentOptions,
+): Promise<SkillRepoFileContentResult> {
+  return readSkillRepoFileContent(fullPath, fileName, options);
 }
 
 export async function readRepoFileBuffers(

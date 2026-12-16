@@ -7,6 +7,7 @@ export * from "./skills/git-exclude";
 export * from "./skills/distribution-self-heal";
 export * from "./skills/skill-conflict-backup-retention";
 export * from "./skills/package-operation";
+export * from "./skills/repo-file-content";
 export * from "./skills/skill-frontmatter";
 export * from "./skill-distribution-targets";
 export * from "./platform-paths";

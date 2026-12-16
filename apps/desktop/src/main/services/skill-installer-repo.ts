@@ -8,8 +8,19 @@ import * as fs from "fs/promises";
 import * as path from "path";
 import {
   ensureGitExcludeForTargetPath,
+  KNOWN_BINARY_EXTENSIONS,
+  PREVIEW_MIME_TYPES,
+  readSkillRepoFileContent,
   removeGitExcludeForTargetPath,
+  TEXT_BASENAMES,
+  TEXT_EXTENSIONS,
 } from "@prompthub/core";
+export {
+  KNOWN_BINARY_EXTENSIONS,
+  PREVIEW_MIME_TYPES,
+  TEXT_BASENAMES,
+  TEXT_EXTENSIONS,
+};
 import {
   decodeSkillFileSnapshot,
   validateSkillFileSnapshots,
@@ -63,72 +74,6 @@ export interface CopyRepoByPathToDirectoryOptions {
 }
 
 // ==================== Constants ====================
-
-/** Maximum file size (1 MB) for reading text content */
-const MAX_FILE_SIZE_BYTES = 1_048_576;
-/** Maximum file size (5 MB) for inline resource preview data */
-const MAX_PREVIEW_FILE_SIZE_BYTES = 5 * 1_048_576;
-
-/**
- * Text file extensions recognized for content reading (all lowercase).
- */
-const TEXT_EXTENSIONS = new Set([
-  ".md",
-  ".py",
-  ".js",
-  ".ts",
-  ".json",
-  ".yaml",
-  ".yml",
-  ".txt",
-  ".sh",
-  ".toml",
-  ".cfg",
-  ".ini",
-  ".css",
-  ".html",
-  ".xml",
-  ".sql",
-  ".r",
-  ".jl",
-  ".lua",
-  ".rb",
-  ".go",
-  ".java",
-  ".kt",
-  ".swift",
-  ".c",
-  ".cpp",
-  ".h",
-  ".hpp",
-  ".cs",
-  ".rs",
-]);
-
-const PREVIEW_MIME_TYPES = new Map<
-  string,
-  { mimeType: string; previewKind: "image" | "audio" | "video" | "pdf" }
->([
-  [".svg", { mimeType: "image/svg+xml", previewKind: "image" }],
-  [".png", { mimeType: "image/png", previewKind: "image" }],
-  [".jpg", { mimeType: "image/jpeg", previewKind: "image" }],
-  [".jpeg", { mimeType: "image/jpeg", previewKind: "image" }],
-  [".gif", { mimeType: "image/gif", previewKind: "image" }],
-  [".webp", { mimeType: "image/webp", previewKind: "image" }],
-  [".avif", { mimeType: "image/avif", previewKind: "image" }],
-  [".bmp", { mimeType: "image/bmp", previewKind: "image" }],
-  [".ico", { mimeType: "image/x-icon", previewKind: "image" }],
-  [".mp3", { mimeType: "audio/mpeg", previewKind: "audio" }],
-  [".wav", { mimeType: "audio/wav", previewKind: "audio" }],
-  [".ogg", { mimeType: "audio/ogg", previewKind: "audio" }],
-  [".m4a", { mimeType: "audio/mp4", previewKind: "audio" }],
-  [".flac", { mimeType: "audio/flac", previewKind: "audio" }],
-  [".mp4", { mimeType: "video/mp4", previewKind: "video" }],
-  [".webm", { mimeType: "video/webm", previewKind: "video" }],
-  [".ogv", { mimeType: "video/ogg", previewKind: "video" }],
-  [".mov", { mimeType: "video/quicktime", previewKind: "video" }],
-  [".pdf", { mimeType: "application/pdf", previewKind: "pdf" }],
-]);
 
 const INTERNAL_REPO_DIRS = new Set([
   ".git",
@@ -453,44 +398,17 @@ async function walkRepoDir<T>(opts: {
 }
 
 /**
- * Read a single file's content, returning a placeholder for binary or
- * oversized files.  Shared by walkRepoDir callers and readLocalRepoFileByPath.
+ * Read a single file's content using the shared 4-tier classification logic
+ * from `@prompthub/core`, returning a placeholder for binary or oversized files.
  */
-async function readFileContent(
+export async function readFileContent(
   fullPath: string,
   fileName: string,
   options?: { includePreviewData?: boolean },
 ): Promise<
   Pick<SkillLocalFileEntry, "content" | "mimeType" | "encoding" | "previewKind">
 > {
-  const ext = path.extname(fileName).toLowerCase();
-  const stat = await fs.stat(fullPath);
-
-  if (TEXT_EXTENSIONS.has(ext)) {
-    if (stat.size > MAX_FILE_SIZE_BYTES) {
-      return { content: "[file too large]", encoding: "placeholder" };
-    }
-    return { content: await fs.readFile(fullPath, "utf-8"), encoding: "text" };
-  }
-
-  const previewType = PREVIEW_MIME_TYPES.get(ext);
-  if (options?.includePreviewData && previewType) {
-    if (stat.size > MAX_PREVIEW_FILE_SIZE_BYTES) {
-      return {
-        content: "[file too large]",
-        encoding: "placeholder",
-        ...previewType,
-      };
-    }
-    const data = await fs.readFile(fullPath);
-    return {
-      content: `data:${previewType.mimeType};base64,${data.toString("base64")}`,
-      encoding: "data-url",
-      ...previewType,
-    };
-  }
-
-  return { content: "[binary file]", encoding: "placeholder" };
+  return readSkillRepoFileContent(fullPath, fileName, options);
 }
 
 // ==================== Managed path check ====================

@@ -1194,7 +1194,9 @@ export function SkillFileEditor({
                         <FileIcon
                           style={{ width: "0.875rem", height: "0.875rem" }}
                         />
-                        {t("skill.binaryFile", "Binary file cannot be edited")}
+                        {currentFile?.content === "[file too large]"
+                          ? t("common.readOnly", "Read only")
+                          : t("skill.binaryFile", "Binary file cannot be edited")}
                       </div>
                     ) : null
                   ) : !isEditingFileContent ? (

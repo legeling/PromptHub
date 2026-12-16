@@ -947,6 +947,144 @@ describe("CLI skill commands", () => {
     expect(deleteVersionRes.json.deleted).toBe(true);
   }, 20_000);
 
+  it("reads and writes CSV, extensionless text, and unknown UTF-8 files via repo-read/repo-write while keeping binary and oversized files safe", async () => {
+    const root = makeTempRoot(tempDirs);
+    const skillDir = path.join(root, "text-read-skill");
+    fs.mkdirSync(path.join(skillDir, "data"), { recursive: true });
+    fs.mkdirSync(path.join(skillDir, "assets"), { recursive: true });
+    fs.writeFileSync(
+      path.join(skillDir, "SKILL.md"),
+      [
+        "---",
+        "name: text-read-skill",
+        "description: CSV and text sniffing test skill",
+        "version: 1.0.0",
+        "---",
+        "",
+        "# Text Read Skill",
+      ].join("\n"),
+      "utf-8",
+    );
+    fs.writeFileSync(
+      path.join(skillDir, "data", "records.csv"),
+      "id,name\n1,PromptHub\n2,中文测试\n",
+      "utf-8",
+    );
+    fs.writeFileSync(path.join(skillDir, "Makefile"), "build:\n\techo ok\n", "utf-8");
+    fs.writeFileSync(path.join(skillDir, "LICENSE"), "AGPL-3.0\n", "utf-8");
+    fs.writeFileSync(
+      path.join(skillDir, "notes.customext"),
+      "自定义扩展名文本内容\n",
+      "utf-8",
+    );
+    fs.writeFileSync(
+      path.join(skillDir, "assets", "archive.zip"),
+      "zip",
+      "utf-8",
+    );
+    fs.writeFileSync(
+      path.join(skillDir, "corrupt.unknown"),
+      Buffer.from([0x61, 0x00, 0xff]),
+    );
+    fs.writeFileSync(
+      path.join(skillDir, "huge-cjk.unknown"),
+      "汉".repeat(Math.ceil((1_048_576 + 1024) / 3)),
+      "utf-8",
+    );
+
+    const installRes = await execCli([
+      ...withDataDir(root),
+      "skill",
+      "install",
+      skillDir,
+    ]);
+    expect(installRes.exitCode).toBe(0);
+
+    const csvRead = await execCli([
+      ...withDataDir(root),
+      "skill",
+      "repo-read",
+      "text-read-skill",
+      "--path",
+      "data/records.csv",
+    ]);
+    expect(csvRead.exitCode).toBe(0);
+    expect(csvRead.json).toEqual({
+      path: "data/records.csv",
+      content: "id,name\n1,PromptHub\n2,中文测试\n",
+      encoding: "text",
+      isDirectory: false,
+    });
+
+    const csvWrite = await execCli([
+      ...withDataDir(root),
+      "skill",
+      "repo-write",
+      "text-read-skill",
+      "--path",
+      "data/records.csv",
+      "--content",
+      "id,name\n1,Updated\n",
+    ]);
+    expect(csvWrite.exitCode).toBe(0);
+    expect(csvWrite.json.written).toBe(true);
+
+    const csvReadAfterWrite = await execCli([
+      ...withDataDir(root),
+      "skill",
+      "repo-read",
+      "text-read-skill",
+      "--path",
+      "data/records.csv",
+    ]);
+    expect(csvReadAfterWrite.exitCode).toBe(0);
+    expect(csvReadAfterWrite.json.content).toBe("id,name\n1,Updated\n");
+
+    for (const [relPath, expectedContent] of [
+      ["Makefile", "build:\n\techo ok\n"],
+      ["LICENSE", "AGPL-3.0\n"],
+      ["notes.customext", "自定义扩展名文本内容\n"],
+    ]) {
+      const res = await execCli([
+        ...withDataDir(root),
+        "skill",
+        "repo-read",
+        "text-read-skill",
+        "--path",
+        relPath,
+      ]);
+      expect(res.exitCode, relPath).toBe(0);
+      expect(res.json, relPath).toEqual({
+        path: relPath,
+        content: expectedContent,
+        encoding: "text",
+        isDirectory: false,
+      });
+    }
+
+    for (const [relPath, expectedPlaceholder] of [
+      ["assets/archive.zip", "[binary file]"],
+      ["corrupt.unknown", "[binary file]"],
+      ["huge-cjk.unknown", "[file too large]"],
+    ]) {
+      const res = await execCli([
+        ...withDataDir(root),
+        "skill",
+        "repo-read",
+        "text-read-skill",
+        "--path",
+        relPath,
+      ]);
+      expect(res.exitCode, relPath).toBe(0);
+      expect(res.json, relPath).toEqual({
+        path: relPath,
+        content: expectedPlaceholder,
+        encoding: "placeholder",
+        isDirectory: false,
+      });
+    }
+  }, 20_000);
+
   it("reports skill platform status and delegates install-md or uninstall-md", async () => {
     const root = makeTempRoot(tempDirs);
     const skillDir = path.join(root, "platform-skill");
