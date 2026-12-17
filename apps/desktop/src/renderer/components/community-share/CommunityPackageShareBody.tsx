@@ -343,76 +343,86 @@ export function CommunityPackageShareBody({
                   />
                 </label>
 
-                <div className="grid grid-cols-3 gap-2">
-                  <label className="block space-y-1 text-xs">
-                    <span className="font-medium text-foreground">
-                      {t("communityShare.form.author", {
-                        defaultValue: "Author",
-                      })}
-                    </span>
-                    <input
-                      type="text"
-                      value={author}
-                      onChange={(event) => onAuthorChange(event.target.value)}
-                      maxLength={80}
-                      placeholder={t("communityShare.form.authorPlaceholder", {
-                        defaultValue: "Optional nickname",
-                      })}
-                      className="w-full rounded-lg border border-border bg-background px-2 py-1.5 text-xs text-foreground"
-                    />
-                  </label>
+                <CollapsibleSection
+                  title={t("prompt.moreSettings", {
+                    defaultValue: "More Settings",
+                  })}
+                  defaultOpen={false}
+                >
+                  <div
+                    className="grid grid-cols-3 gap-2"
+                    data-testid="community-package-advanced-section"
+                  >
+                    <label className="block space-y-1 text-xs">
+                      <span className="font-medium text-foreground">
+                        {t("communityShare.form.author", {
+                          defaultValue: "Author",
+                        })}
+                      </span>
+                      <input
+                        type="text"
+                        value={author}
+                        onChange={(event) => onAuthorChange(event.target.value)}
+                        maxLength={80}
+                        placeholder={t("communityShare.form.authorPlaceholder", {
+                          defaultValue: "Optional nickname",
+                        })}
+                        className="w-full rounded-lg border border-border bg-background px-2 py-1.5 text-xs text-foreground"
+                      />
+                    </label>
 
-                  <label className="block space-y-1 text-xs">
-                    <span className="font-medium text-foreground">
-                      {t("communityShare.form.license", {
-                        defaultValue: "License",
-                      })}
-                    </span>
-                    <select
-                      value={license}
-                      onChange={(event) =>
-                        onLicenseChange(
-                          event.target.value as CommunityShareLicense,
-                        )
-                      }
-                      className="w-full rounded-lg border border-border bg-background px-2 py-1.5 text-xs text-foreground"
-                    >
-                      {COMMUNITY_SHARE_LICENSES.map((item) => (
-                        <option key={item} value={item}>
-                          {item}
+                    <label className="block space-y-1 text-xs">
+                      <span className="font-medium text-foreground">
+                        {t("communityShare.form.license", {
+                          defaultValue: "License",
+                        })}
+                      </span>
+                      <select
+                        value={license}
+                        onChange={(event) =>
+                          onLicenseChange(
+                            event.target.value as CommunityShareLicense,
+                          )
+                        }
+                        className="w-full rounded-lg border border-border bg-background px-2 py-1.5 text-xs text-foreground"
+                      >
+                        {COMMUNITY_SHARE_LICENSES.map((item) => (
+                          <option key={item} value={item}>
+                            {item}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <label className="block space-y-1 text-xs">
+                      <span className="font-medium text-foreground">
+                        {t("communityShare.form.visibility", {
+                          defaultValue: "Visibility",
+                        })}
+                      </span>
+                      <select
+                        value={visibility}
+                        onChange={(event) =>
+                          onVisibilityChange(
+                            event.target.value as CommunityShareVisibility,
+                          )
+                        }
+                        className="w-full rounded-lg border border-border bg-background px-2 py-1.5 text-xs text-foreground"
+                      >
+                        <option value="public">
+                          {t("communityShare.form.publicTitle", {
+                            defaultValue: "Public (Community Store)",
+                          })}
                         </option>
-                      ))}
-                    </select>
-                  </label>
-
-                  <label className="block space-y-1 text-xs">
-                    <span className="font-medium text-foreground">
-                      {t("communityShare.form.visibility", {
-                        defaultValue: "Visibility",
-                      })}
-                    </span>
-                    <select
-                      value={visibility}
-                      onChange={(event) =>
-                        onVisibilityChange(
-                          event.target.value as CommunityShareVisibility,
-                        )
-                      }
-                      className="w-full rounded-lg border border-border bg-background px-2 py-1.5 text-xs text-foreground"
-                    >
-                      <option value="public">
-                        {t("communityShare.form.publicTitle", {
-                          defaultValue: "Public (Community Store)",
-                        })}
-                      </option>
-                      <option value="unlisted">
-                        {t("communityShare.form.unlistedTitle", {
-                          defaultValue: "Unlisted (Link only)",
-                        })}
-                      </option>
-                    </select>
-                  </label>
-                </div>
+                        <option value="unlisted">
+                          {t("communityShare.form.unlistedTitle", {
+                            defaultValue: "Unlisted (Link only)",
+                          })}
+                        </option>
+                      </select>
+                    </label>
+                  </div>
+                </CollapsibleSection>
               </div>
             </div>
           )}

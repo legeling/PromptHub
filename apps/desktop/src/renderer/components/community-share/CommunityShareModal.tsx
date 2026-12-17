@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   CheckIcon,
   CopyIcon,
@@ -15,6 +15,7 @@ import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { Modal } from "../ui/Modal";
 import { CommunityShareManagedPane } from "./CommunityShareManagedPane";
 import { CommunitySharePublishForm } from "./CommunitySharePublishForm";
+import { isCommunityShareSubmitShortcut } from "./community-share-utils";
 import { useCommunityShareModalController } from "./useCommunityShareModalController";
 import styles from "./CommunityShareModal.module.css";
 
@@ -67,6 +68,35 @@ function CommunityShareModalContent({
     !controller.isScanning &&
     !controller.isPublishing &&
     controller.title.trim().length > 0;
+
+  const canQuickPublish =
+    isOpen &&
+    !controller.managedRecord &&
+    !controller.isOfflineFallback &&
+    !isUnpublishConfirmOpen &&
+    canPublish;
+
+  const quickPublishRef = useRef<() => void>(() => undefined);
+  quickPublishRef.current = () => {
+    void controller.handlePublish();
+  };
+
+  useEffect(() => {
+    if (!canQuickPublish) {
+      return;
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (!isCommunityShareSubmitShortcut(event)) {
+        return;
+      }
+      event.preventDefault();
+      quickPublishRef.current();
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [canQuickPublish]);
 
   let modalFooter: JSX.Element;
   if (controller.managedRecord) {

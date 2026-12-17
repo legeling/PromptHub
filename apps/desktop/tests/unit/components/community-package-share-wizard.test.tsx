@@ -381,4 +381,140 @@ describe("CommunityPackageShareWizard", () => {
       await screen.findByTestId("community-package-publish-error"),
     ).toHaveTextContent("简介不能包含网址或广告链接，请移除链接后再发布。");
   });
+
+  it("folds author, license, visibility, and offline actions by default, expands for edits, and supports Cmd/Ctrl+Enter quick publish only when ready", async () => {
+    const publishPackageShare = vi.fn().mockResolvedValue({
+      record: createPublishedRecord(),
+      shareUrl: "https://market.example.com/s/skill/ab23cd45ef67",
+      deepLinkUrl: "prompthub://share/skill/ab23cd45ef67",
+      version: 1,
+      redactions: [],
+    });
+    const updatePackageShare = vi.fn();
+    installWizardApi({
+      publishPackageShare,
+      updatePackageShare,
+    });
+
+    await renderWithI18n(
+      <ToastProvider>
+        <CommunityPackageShareWizard
+          isOpen
+          kind="skill"
+          assetId="skill-commit"
+          assetTitle="Commit Helper"
+          onClose={vi.fn()}
+        />
+      </ToastProvider>,
+      { language: "zh" },
+    );
+
+    expect(
+      await screen.findByTestId("community-package-github-card"),
+    ).toBeVisible();
+
+    // 1. Author / License / Visibility and offline secondary actions are collapsed by default
+    const moreSettingsToggle = screen.getByRole("button", {
+      name: /更多设置/i,
+    });
+    expect(moreSettingsToggle).toHaveAttribute("aria-expanded", "false");
+    expect(
+      screen.getByTestId("community-package-advanced-section"),
+    ).not.toBeVisible();
+
+    const secondaryToggle = screen.getByRole("button", {
+      name: /离线导出与原仓库链接/i,
+    });
+    expect(secondaryToggle).toHaveAttribute("aria-expanded", "false");
+
+    // 2. Expanding More Settings allows editing author, license, and visibility
+    fireEvent.click(moreSettingsToggle);
+    expect(moreSettingsToggle).toHaveAttribute("aria-expanded", "true");
+    expect(
+      screen.getByTestId("community-package-advanced-section"),
+    ).toBeVisible();
+
+    fireEvent.change(screen.getByLabelText(/作者署名/i), {
+      target: { value: "Bob" },
+    });
+    fireEvent.change(screen.getByLabelText(/开源协议/i), {
+      target: { value: "Apache-2.0" },
+    });
+    fireEvent.change(screen.getByLabelText(/可见方式/i), {
+      target: { value: "unlisted" },
+    });
+
+    // 3. Cmd+Enter triggers publish directly when ready
+    fireEvent.keyDown(document, { key: "Enter", metaKey: true });
+
+    await waitFor(() => {
+      expect(publishPackageShare).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: "skill",
+          assetId: "skill-commit",
+          title: "Commit Helper",
+          author: "Bob",
+          license: "Apache-2.0",
+          visibility: "unlisted",
+        }),
+      );
+    });
+
+    // 4. After entering published managed state, Cmd/Ctrl+Enter must NOT re-trigger publish or update
+    expect(
+      await screen.findByTestId("community-package-managed-pane"),
+    ).toBeVisible();
+    fireEvent.keyDown(document, { key: "Enter", ctrlKey: true });
+    fireEvent.keyDown(document, { key: "Enter", metaKey: true });
+    expect(publishPackageShare).toHaveBeenCalledTimes(1);
+    expect(updatePackageShare).not.toHaveBeenCalled();
+  });
+
+  it("ignores Ctrl+Enter shortcut when inspection is blocked or service is unconfigured", async () => {
+    const publishPackageShare = vi.fn();
+    const inspectPackageForShare = vi
+      .fn()
+      .mockResolvedValueOnce(
+        createInspection({
+          blocked: true,
+          blockingReasons: ["Sensitive secret"],
+        }),
+      )
+      .mockResolvedValueOnce(
+        createInspection({
+          blocked: false,
+          serviceConfigured: false,
+        }),
+      );
+    installWizardApi({
+      inspectPackageForShare,
+      publishPackageShare,
+    });
+
+    await renderWithI18n(
+      <ToastProvider>
+        <CommunityPackageShareWizard
+          isOpen
+          kind="plugin"
+          assetId="plugin-local"
+          assetTitle="Local Plugin"
+          onClose={vi.fn()}
+        />
+      </ToastProvider>,
+      { language: "en" },
+    );
+
+    expect(
+      await screen.findByTestId("community-package-blocked"),
+    ).toBeVisible();
+    fireEvent.keyDown(document, { key: "Enter", ctrlKey: true });
+    expect(publishPackageShare).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: /Scan again/i }));
+    expect(
+      await screen.findByTestId("community-package-offline-notice"),
+    ).toBeVisible();
+    fireEvent.keyDown(document, { key: "Enter", metaKey: true });
+    expect(publishPackageShare).not.toHaveBeenCalled();
+  });
 });

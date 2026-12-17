@@ -26,6 +26,7 @@ import {
   buildPackageShareLink,
   detectPackageMetadataUrlViolation,
   getShareErrorMessage,
+  isCommunityShareSubmitShortcut,
   isSafeHttpUrl,
   matchServerMetadataUrlErrorField,
   sanitizePrefilledPackageDescription,
@@ -428,6 +429,41 @@ function CommunityPackageShareCardContent({
   };
 
   const isReady = Boolean(inspection && !isBlocked);
+  const hasEffectiveTitle =
+    title.trim().length > 0 || Boolean(inspection?.name.trim());
+  const canQuickPublish =
+    isOpen &&
+    isReady &&
+    serviceConfigured &&
+    !activeRecord &&
+    !isInspecting &&
+    !inspectError &&
+    !isPublishing &&
+    !isUnpublishing &&
+    !confirmUnpublishOpen &&
+    hasEffectiveTitle;
+
+  const quickPublishRef = useRef<() => void>(() => undefined);
+  quickPublishRef.current = () => {
+    void handlePublishOrUpdate();
+  };
+
+  useEffect(() => {
+    if (!canQuickPublish) {
+      return;
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (!isCommunityShareSubmitShortcut(event)) {
+        return;
+      }
+      event.preventDefault();
+      quickPublishRef.current();
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [canQuickPublish]);
 
   let modalFooter: JSX.Element;
   if (isReady && activeRecord) {

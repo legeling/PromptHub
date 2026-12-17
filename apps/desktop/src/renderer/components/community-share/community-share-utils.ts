@@ -767,3 +767,27 @@ export function evaluateCommunitySharePreviewWithForm(
     textBytes,
   };
 }
+
+/**
+ * 判断键盘事件是否为社区投稿弹窗的快捷发布组合键（⌘/Ctrl + Enter）。
+ * 排除输入法合成中、重复触发及额外修饰键，避免误提交。
+ *
+ * @param {KeyboardEvent} event 浏览器键盘事件
+ * @returns {boolean} 是否应触发快捷发布
+ * @throws {never} 纯函数不抛出异常
+ */
+export function isCommunityShareSubmitShortcut(event: KeyboardEvent): boolean {
+  if (event.defaultPrevented || event.isComposing || event.repeat) {
+    return false;
+  }
+  if (event.key !== "Enter") {
+    return false;
+  }
+  if (!event.metaKey && !event.ctrlKey) {
+    return false;
+  }
+  if (event.altKey || event.shiftKey) {
+    return false;
+  }
+  return true;
+}

@@ -906,4 +906,98 @@ describe("CommunityShareModal", () => {
       );
     });
   });
+
+  it("supports Cmd/Ctrl+Enter one-step quick publish when ready and ignores shortcut when blocked, invalid, or already managed", async () => {
+    const promptRecord = createShareRecord({
+      shareId: "shr_prompt_fast",
+      kind: "prompt",
+      assetId: "prompt-review",
+      title: "Code Review Assistant",
+      shareUrl: "https://share.prompthub.cc/s/prompt/shr_prompt_fast",
+      deepLinkUrl: "prompthub://share/prompt/shr_prompt_fast",
+    });
+    const publishShare = vi.fn().mockResolvedValue({
+      record: promptRecord,
+      shareUrl: promptRecord.shareUrl,
+      deepLinkUrl: promptRecord.deepLinkUrl,
+      version: 1,
+      redactions: [],
+    });
+    const updateShare = vi.fn();
+    const prepareShare = vi
+      .fn()
+      .mockResolvedValueOnce(
+        createPromptPreview({
+          blocked: true,
+          blockingReasons: ["Secret detected"],
+        }),
+      )
+      .mockResolvedValueOnce(createPromptPreview());
+
+    installCommunityShareApi({
+      prepareShare,
+      publishShare,
+      updateShare,
+    });
+
+    await renderWithI18n(
+      <ToastProvider>
+        <CommunityShareModal
+          isOpen
+          kind="prompt"
+          assetId="prompt-review"
+          assetTitle="Code Review Assistant"
+          onClose={vi.fn()}
+        />
+      </ToastProvider>,
+      { language: "en" },
+    );
+
+    // 1. Blocked preview ignores Cmd/Ctrl+Enter
+    expect(
+      await screen.findByTestId("community-share-blocked-issues"),
+    ).toBeVisible();
+    fireEvent.keyDown(document, { key: "Enter", metaKey: true });
+    expect(publishShare).not.toHaveBeenCalled();
+
+    // 2. Rescan into clean preview; empty title still blocks shortcut
+    fireEvent.click(screen.getByRole("button", { name: /Scan again/i }));
+    const publishButton = screen.getByTestId("community-share-publish-button");
+    await waitFor(() => {
+      expect(publishButton).not.toBeDisabled();
+    });
+
+    const titleInput = screen.getByLabelText(/^Title$/i) as HTMLInputElement;
+    expect(titleInput.value).toBe("Code Review Assistant");
+    fireEvent.change(titleInput, { target: { value: "   " } });
+    fireEvent.keyDown(document, { key: "Enter", ctrlKey: true });
+    expect(publishShare).not.toHaveBeenCalled();
+
+    // 3. Restore auto-prefilled title and submit via Ctrl+Enter without touching optional fields
+    fireEvent.change(titleInput, {
+      target: { value: "Code Review Assistant" },
+    });
+    fireEvent.keyDown(document, { key: "Enter", ctrlKey: true });
+
+    await waitFor(() => {
+      expect(publishShare).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: "prompt",
+          assetId: "prompt-review",
+          title: "Code Review Assistant",
+          visibility: "public",
+          license: "CC-BY-4.0",
+        }),
+      );
+    });
+
+    // 4. Already in managed state: Cmd/Ctrl+Enter must not re-publish or update
+    expect(
+      await screen.findByTestId("community-share-managed-pane"),
+    ).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Enter", metaKey: true });
+    fireEvent.keyDown(document, { key: "Enter", ctrlKey: true });
+    expect(publishShare).toHaveBeenCalledTimes(1);
+    expect(updateShare).not.toHaveBeenCalled();
+  });
 });
