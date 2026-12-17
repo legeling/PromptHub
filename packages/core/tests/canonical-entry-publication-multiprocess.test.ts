@@ -8,6 +8,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
   acquireCanonicalPublicationLock,
+  CanonicalCommitOutcomeUnknownError,
+  CanonicalPostCommitError,
   canonicalPublicationLockPath,
   publishCanonicalEntries,
   recoverCanonicalEntryPublication,
@@ -671,5 +673,549 @@ describe("canonical entry publication multiprocess lock and recovery", () => {
         .leaseId,
     ).toBe("33333333-3333-3333-3333-333333333333");
     expect(fs.readFileSync(target, "utf8")).toBe("intact");
+  });
+
+  it("maintains strict mutual exclusion across double crash (publisher + reclaimer killed) with two competing takeover processes and cleans dead temp files", async () => {
+    const spawnDeadPid = (): number => {
+      const helper = runNodeModuleSync("process.stdout.write(String(process.pid));");
+      expect(helper.status, helper.stderr).toBe(0);
+      return Number(helper.stdout.trim());
+    };
+
+    // 1. Direct lock-level double-crash contention (4 rounds): dead main lock + dead reclaim gate,
+    //    two synchronized processes race to acquire; winner holds lock so loser MUST fail closed.
+    for (let round = 0; round < 4; round += 1) {
+      const root = createRoot();
+      const operationKey = `double-crash-lock-${round}`;
+      const lockFile = canonicalPublicationLockPath(root, operationKey);
+      const dir = journalsDir(root);
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+
+      const deadPublisherPid = spawnDeadPid();
+      const deadReclaimerPid = spawnDeadPid();
+      const staleMainLeaseId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+      const staleGateLeaseId = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+
+      fs.writeFileSync(
+        lockFile,
+        JSON.stringify({
+          kind: "prompthub-canonical-entry-publication-lock",
+          version: 1,
+          operationKey,
+          rootPath: path.resolve(root),
+          pid: deadPublisherPid,
+          leaseId: staleMainLeaseId,
+          hostname: os.hostname(),
+          acquiredAt: "2026-12-17T00:00:00.000Z",
+        }),
+      );
+      const staleGatePath = path.join(
+        dir,
+        `.${operationKey}-publication.reclaim-${staleMainLeaseId}.lock`,
+      );
+      fs.writeFileSync(
+        staleGatePath,
+        JSON.stringify({
+          kind: "prompthub-canonical-entry-publication-reclaim",
+          version: 1,
+          operationKey,
+          rootPath: path.resolve(root),
+          staleLeaseId: staleMainLeaseId,
+          pid: deadReclaimerPid,
+          leaseId: staleGateLeaseId,
+          hostname: os.hostname(),
+          acquiredAt: "2026-12-17T00:00:00.000Z",
+        }),
+      );
+      // Dead reclaimer orphan temp files (P2 regression) + one live-PID temp file that must be preserved.
+      const deadMainTmp = path.join(
+        dir,
+        `.${operationKey}-publication.lock.cccccccc-cccc-cccc-cccc-cccccccccccc.tmp`,
+      );
+      const deadGateTmp = path.join(
+        dir,
+        `.${operationKey}-publication.reclaim-${staleMainLeaseId}.lock.dddddddd-dddd-dddd-dddd-dddddddddddd.tmp`,
+      );
+      const liveMainTmp = path.join(
+        dir,
+        `.${operationKey}-publication.lock.eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee.tmp`,
+      );
+      fs.writeFileSync(
+        deadMainTmp,
+        JSON.stringify({
+          kind: "prompthub-canonical-entry-publication-lock",
+          version: 1,
+          operationKey,
+          rootPath: path.resolve(root),
+          pid: deadReclaimerPid,
+          leaseId: "cccccccc-cccc-cccc-cccc-cccccccccccc",
+          hostname: os.hostname(),
+          acquiredAt: "2026-12-17T00:00:00.000Z",
+        }),
+      );
+      fs.writeFileSync(
+        deadGateTmp,
+        JSON.stringify({
+          kind: "prompthub-canonical-entry-publication-reclaim",
+          version: 1,
+          operationKey,
+          rootPath: path.resolve(root),
+          staleLeaseId: staleMainLeaseId,
+          pid: deadReclaimerPid,
+          leaseId: "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          hostname: os.hostname(),
+          acquiredAt: "2026-12-17T00:00:00.000Z",
+        }),
+      );
+      fs.writeFileSync(
+        liveMainTmp,
+        JSON.stringify({
+          kind: "prompthub-canonical-entry-publication-lock",
+          version: 1,
+          operationKey,
+          rootPath: path.resolve(root),
+          pid: process.pid,
+          leaseId: "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+          hostname: os.hostname(),
+          acquiredAt: "2026-12-17T00:00:00.000Z",
+        }),
+      );
+
+      const r1Ready = path.join(root, ".w1-ready");
+      const r2Ready = path.join(root, ".w2-ready");
+      const goFlag = path.join(root, ".go");
+      const buildLockWorker = (workerReadyFlag: string) => `
+        import fs from "node:fs";
+        import { acquireCanonicalPublicationLock } from ${JSON.stringify(PUBLICATION_MODULE_URL)};
+        ${buildWaitHelperSnippet()}
+        fs.writeFileSync(${JSON.stringify(workerReadyFlag)}, "ready");
+        waitForFlag(${JSON.stringify(goFlag)});
+        try {
+          const lock = acquireCanonicalPublicationLock({
+            rootPath: ${JSON.stringify(root)},
+            operationKey: ${JSON.stringify(operationKey)},
+          });
+          // Hold briefly so the competing process observes an active live owner if still running.
+          Atomics.wait(shared, 0, 0, 200);
+          lock.release();
+          process.stdout.write(JSON.stringify({ acquired: true, leaseId: lock.leaseId }));
+        } catch (error) {
+          process.stdout.write(JSON.stringify({ acquired: false, message: error instanceof Error ? error.message : String(error) }));
+        }
+      `;
+
+      const w1 = spawnNodeModule(buildLockWorker(r1Ready));
+      const w2 = spawnNodeModule(buildLockWorker(r2Ready));
+      const exit1Promise = waitForChildExit(w1);
+      const exit2Promise = waitForChildExit(w2);
+      await Promise.all([waitForFile(r1Ready, w1), waitForFile(r2Ready, w2)]);
+      fs.writeFileSync(goFlag, "go");
+
+      const [res1, res2] = await Promise.all([exit1Promise, exit2Promise]);
+      expect(res1.code, res1.stderr).toBe(0);
+      expect(res2.code, res2.stderr).toBe(0);
+
+      const outcomes = [
+        JSON.parse(res1.stdout) as { acquired: boolean; message?: string },
+        JSON.parse(res2.stdout) as { acquired: boolean; message?: string },
+      ];
+      expect(outcomes.filter((item) => item.acquired)).toHaveLength(1);
+      const rejected = outcomes.find((item) => !item.acquired)!;
+      expect(rejected.message).toMatch(/live owner/i);
+
+      // Dead orphan temp files must be cleaned; live-PID temp file must remain untouched.
+      expect(fs.existsSync(deadMainTmp)).toBe(false);
+      expect(fs.existsSync(deadGateTmp)).toBe(false);
+      expect(fs.existsSync(staleGatePath)).toBe(false);
+      expect(fs.existsSync(lockFile)).toBe(false);
+      expect(fs.existsSync(liveMainTmp)).toBe(true);
+    }
+
+    // 2. End-to-end prepared double-crash recovery (4 rounds): publisher SIGKILLed mid-swap +
+    //    dead reclaim gate + orphan dead .tmp files -> two processes concurrently call recoverCanonicalEntryPublication.
+    for (let round = 0; round < 4; round += 1) {
+      const root = createRoot();
+      const first = path.join(root, "first.bin");
+      const second = path.join(root, "second.bin");
+      const oldA = Buffer.from(`double-crash-old-A-${round}`, "utf8");
+      const oldB = Buffer.from(`double-crash-old-B-${round}`, "utf8");
+      const newA = Buffer.from(`double-crash-new-A-${round}`, "utf8");
+      const newB = Buffer.from(`double-crash-new-B-${round}`, "utf8");
+      fs.writeFileSync(first, oldA);
+      fs.writeFileSync(second, oldB);
+
+      const operationKey = `double-crash-e2e-${round}`;
+      const readyFlag = path.join(root, ".crash-ready");
+      const neverFlag = path.join(root, ".never");
+      const crasher = spawnNodeModule(`
+        import fs from "node:fs";
+        import { publishCanonicalEntries } from ${JSON.stringify(PUBLICATION_MODULE_URL)};
+        ${buildWaitHelperSnippet()}
+        publishCanonicalEntries({
+          rootPath: ${JSON.stringify(root)},
+          operationKey: ${JSON.stringify(operationKey)},
+          entries: [
+            { targetPath: ${JSON.stringify(first)}, prepare(p) { fs.writeFileSync(p, ${JSON.stringify(newA.toString("utf8"))}); } },
+            { targetPath: ${JSON.stringify(second)}, prepare(p) { fs.writeFileSync(p, ${JSON.stringify(newB.toString("utf8"))}); } },
+          ],
+          injectFailure(targetPath) {
+            if (targetPath === ${JSON.stringify(second)}) {
+              fs.writeFileSync(${JSON.stringify(readyFlag)}, "1");
+              waitForFlag(${JSON.stringify(neverFlag)});
+            }
+          },
+        });
+      `);
+      const crashExit = waitForChildExit(crasher);
+      await waitForFile(readyFlag, crasher);
+      crasher.kill("SIGKILL");
+      await crashExit;
+
+      // Inject a dead first-reclaimer gate + its dead temp artifacts to simulate double SIGKILL.
+      const lockFile = canonicalPublicationLockPath(root, operationKey);
+      const staleMain = JSON.parse(fs.readFileSync(lockFile, "utf8")) as {
+        leaseId: string;
+      };
+      const deadReclaimerPid = spawnDeadPid();
+      const deadGateLeaseId = "12345678-1234-1234-1234-1234567890ab";
+      const dir = journalsDir(root);
+      fs.writeFileSync(
+        path.join(
+          dir,
+          `.${operationKey}-publication.reclaim-${staleMain.leaseId}.lock`,
+        ),
+        JSON.stringify({
+          kind: "prompthub-canonical-entry-publication-reclaim",
+          version: 1,
+          operationKey,
+          rootPath: path.resolve(root),
+          staleLeaseId: staleMain.leaseId,
+          pid: deadReclaimerPid,
+          leaseId: deadGateLeaseId,
+          hostname: os.hostname(),
+          acquiredAt: "2026-12-17T00:00:00.000Z",
+        }),
+      );
+      fs.writeFileSync(
+        path.join(
+          dir,
+          `.${operationKey}-publication.lock.22345678-1234-1234-1234-1234567890ab.tmp`,
+        ),
+        JSON.stringify({
+          kind: "prompthub-canonical-entry-publication-lock",
+          version: 1,
+          operationKey,
+          rootPath: path.resolve(root),
+          pid: deadReclaimerPid,
+          leaseId: "22345678-1234-1234-1234-1234567890ab",
+          hostname: os.hostname(),
+          acquiredAt: "2026-12-17T00:00:00.000Z",
+        }),
+      );
+
+      const r1Ready = path.join(root, ".r1-ready");
+      const r2Ready = path.join(root, ".r2-ready");
+      const goFlag = path.join(root, ".go");
+      const buildRecoverWorker = (workerReadyFlag: string) => `
+        import fs from "node:fs";
+        import { recoverCanonicalEntryPublication } from ${JSON.stringify(PUBLICATION_MODULE_URL)};
+        ${buildWaitHelperSnippet()}
+        fs.writeFileSync(${JSON.stringify(workerReadyFlag)}, "ready");
+        waitForFlag(${JSON.stringify(goFlag)});
+        try {
+          const outcome = recoverCanonicalEntryPublication(${JSON.stringify(root)}, ${JSON.stringify(operationKey)});
+          process.stdout.write(JSON.stringify({ ok: true, outcome }));
+        } catch (error) {
+          process.stdout.write(JSON.stringify({ ok: false, message: error instanceof Error ? error.message : String(error) }));
+        }
+      `;
+
+      const worker1 = spawnNodeModule(buildRecoverWorker(r1Ready));
+      const worker2 = spawnNodeModule(buildRecoverWorker(r2Ready));
+      const exit1Promise = waitForChildExit(worker1);
+      const exit2Promise = waitForChildExit(worker2);
+      await Promise.all([
+        waitForFile(r1Ready, worker1),
+        waitForFile(r2Ready, worker2),
+      ]);
+      fs.writeFileSync(goFlag, "go");
+
+      const [res1, res2] = await Promise.all([exit1Promise, exit2Promise]);
+      expect(res1.code, res1.stderr).toBe(0);
+      expect(res2.code, res2.stderr).toBe(0);
+
+      const parsed = [
+        JSON.parse(res1.stdout) as {
+          ok: boolean;
+          outcome?: string;
+          message?: string;
+        },
+        JSON.parse(res2.stdout) as {
+          ok: boolean;
+          outcome?: string;
+          message?: string;
+        },
+      ];
+      const rollbackWinners = parsed.filter(
+        (item) => item.ok && item.outcome === "rolled-back",
+      );
+      expect(rollbackWinners).toHaveLength(1);
+      const other = parsed.find((item) => item !== rollbackWinners[0])!;
+      if (other.ok) {
+        expect(other.outcome).toBe("none");
+      } else {
+        expect(other.message).toMatch(/live owner/i);
+      }
+
+      expect(fs.readFileSync(first).equals(oldA)).toBe(true);
+      expect(fs.readFileSync(second).equals(oldB)).toBe(true);
+      expect(fs.readdirSync(dir)).toEqual([]);
+      expect(
+        fs
+          .readdirSync(root)
+          .some((name) => name.includes(".stage-") || name.includes(".prior-")),
+      ).toBe(false);
+    }
+
+    // 3. Deterministic worst-case TOCTOU interleaving: pause process A immediately after reading
+    //    dead reclaim gate G1 while process B takes over and holds the live main lock; when A
+    //    resumes, A must never unlink B's live lock and must fail closed with live owner.
+    {
+      const root = createRoot();
+      const operationKey = "toctou-interleave";
+      const lockFile = canonicalPublicationLockPath(root, operationKey);
+      const dir = journalsDir(root);
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+
+      const deadPublisherPid = spawnDeadPid();
+      const deadReclaimerPid = spawnDeadPid();
+      const staleMainLeaseId = "aaaa1111-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+      const staleGateLeaseId = "bbbb2222-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+
+      fs.writeFileSync(
+        lockFile,
+        JSON.stringify({
+          kind: "prompthub-canonical-entry-publication-lock",
+          version: 1,
+          operationKey,
+          rootPath: path.resolve(root),
+          pid: deadPublisherPid,
+          leaseId: staleMainLeaseId,
+          hostname: os.hostname(),
+          acquiredAt: "2026-12-17T00:00:00.000Z",
+        }),
+      );
+      fs.writeFileSync(
+        path.join(
+          dir,
+          `.${operationKey}-publication.reclaim-${staleMainLeaseId}.lock`,
+        ),
+        JSON.stringify({
+          kind: "prompthub-canonical-entry-publication-reclaim",
+          version: 1,
+          operationKey,
+          rootPath: path.resolve(root),
+          staleLeaseId: staleMainLeaseId,
+          pid: deadReclaimerPid,
+          leaseId: staleGateLeaseId,
+          hostname: os.hostname(),
+          acquiredAt: "2026-12-17T00:00:00.000Z",
+        }),
+      );
+
+      const bReadyFlag = path.join(root, ".b-holding");
+      const bReleaseFlag = path.join(root, ".b-release");
+      const childB = spawnNodeModule(`
+        import fs from "node:fs";
+        import { acquireCanonicalPublicationLock } from ${JSON.stringify(PUBLICATION_MODULE_URL)};
+        ${buildWaitHelperSnippet()}
+        waitForFlag(${JSON.stringify(path.join(root, ".start-b"))});
+        const lock = acquireCanonicalPublicationLock({
+          rootPath: ${JSON.stringify(root)},
+          operationKey: ${JSON.stringify(operationKey)},
+        });
+        fs.writeFileSync(${JSON.stringify(bReadyFlag)}, lock.leaseId);
+        waitForFlag(${JSON.stringify(bReleaseFlag)});
+        lock.release();
+      `);
+      const childBExit = waitForChildExit(childB);
+
+      const sharedWait = new Int32Array(new SharedArrayBuffer(4));
+      let interleaved = false;
+      expect(() =>
+        acquireCanonicalPublicationLock({
+          rootPath: root,
+          operationKey,
+          probeProcessLiveness(pid) {
+            if (pid === deadPublisherPid) return "dead";
+            if (pid === deadReclaimerPid) {
+              if (!interleaved) {
+                interleaved = true;
+                fs.writeFileSync(path.join(root, ".start-b"), "go");
+                const deadline = Date.now() + CHILD_TIMEOUT_MS;
+                while (!fs.existsSync(bReadyFlag)) {
+                  if (Date.now() > deadline) {
+                    throw new Error("Timed out waiting for child B lock hold");
+                  }
+                  Atomics.wait(sharedWait, 0, 0, 10);
+                }
+              }
+              return "dead";
+            }
+            try {
+              process.kill(pid, 0);
+              return "alive";
+            } catch (error) {
+              return (error as NodeJS.ErrnoException).code === "ESRCH"
+                ? "dead"
+                : "alive";
+            }
+          },
+        }),
+      ).toThrow(/live owner/u);
+
+      const childBLeaseId = fs.readFileSync(bReadyFlag, "utf8").trim();
+      const liveLockOnDisk = JSON.parse(fs.readFileSync(lockFile, "utf8")) as {
+        leaseId: string;
+        pid: number;
+      };
+      expect(liveLockOnDisk.leaseId).toBe(childBLeaseId);
+      expect(liveLockOnDisk.pid).toBe(childB.pid);
+
+      fs.writeFileSync(bReleaseFlag, "done");
+      const exitB = await childBExit;
+      expect(exitB.code, exitB.stderr).toBe(0);
+      expect(fs.readdirSync(dir)).toEqual([]);
+    }
+  });
+
+  it("preserves committed result, CanonicalPostCommitError, and CanonicalCommitOutcomeUnknownError when lock unlink fails in read-only journals dir and allows same-process retry once writable", () => {
+    if (process.platform === "win32" || process.getuid?.() === 0) {
+      return;
+    }
+
+    // Case 1: Normal commit + read-only journals dir before cleanup/unlock.
+    {
+      const root = createRoot();
+      const target = path.join(root, "committed.txt");
+      const dir = journalsDir(root);
+      fs.writeFileSync(target, "old");
+      try {
+        const result = publishCanonicalEntries({
+          rootPath: root,
+          operationKey: "ro-commit",
+          entries: [
+            { targetPath: target, prepare: (p) => fs.writeFileSync(p, "new") },
+          ],
+          afterCommit() {
+            fs.chmodSync(dir, 0o500);
+          },
+        });
+        expect(result.status).toBe("committed");
+        expect(result.cleanupPending).toBe(true);
+        expect(fs.readFileSync(target, "utf8")).toBe("new");
+      } finally {
+        if (fs.existsSync(dir)) fs.chmodSync(dir, 0o700);
+      }
+      // Once writable, the same process must recover cleanly without self-deadlocking as live owner.
+      expect(recoverCanonicalEntryPublication(root, "ro-commit")).toBe(
+        "committed",
+      );
+      expect(fs.readdirSync(dir)).toEqual([]);
+      expect(
+        publishCanonicalEntries({
+          rootPath: root,
+          operationKey: "ro-commit",
+          entries: [
+            { targetPath: target, prepare: (p) => fs.writeFileSync(p, "v2") },
+          ],
+        }),
+      ).toMatchObject({ status: "committed", cleanupPending: false });
+      expect(fs.readFileSync(target, "utf8")).toBe("v2");
+    }
+
+    // Case 2: afterCommit throws + read-only journals dir -> must preserve CanonicalPostCommitError.
+    {
+      const root = createRoot();
+      const target = path.join(root, "post-commit.txt");
+      const dir = journalsDir(root);
+      fs.writeFileSync(target, "old");
+      try {
+        expect(() =>
+          publishCanonicalEntries({
+            rootPath: root,
+            operationKey: "ro-post",
+            entries: [
+              {
+                targetPath: target,
+                prepare: (p) => fs.writeFileSync(p, "new"),
+              },
+            ],
+            afterCommit() {
+              fs.chmodSync(dir, 0o500);
+              throw new Error("projection failed");
+            },
+          }),
+        ).toThrow(CanonicalPostCommitError);
+        expect(fs.readFileSync(target, "utf8")).toBe("new");
+      } finally {
+        if (fs.existsSync(dir)) fs.chmodSync(dir, 0o700);
+      }
+      expect(recoverCanonicalEntryPublication(root, "ro-post")).toBe(
+        "committed",
+      );
+      expect(fs.readdirSync(dir)).toEqual([]);
+    }
+
+    // Case 3: commit journal write fails because journals dir became read-only -> must preserve CanonicalCommitOutcomeUnknownError.
+    {
+      const root = createRoot();
+      const target = path.join(root, "unknown-commit.txt");
+      const dir = journalsDir(root);
+      fs.writeFileSync(target, "old");
+      try {
+        expect(() =>
+          publishCanonicalEntries({
+            rootPath: root,
+            operationKey: "ro-unknown",
+            entries: [
+              {
+                targetPath: target,
+                prepare: (p) => fs.writeFileSync(p, "new"),
+              },
+            ],
+            commit() {
+              fs.chmodSync(dir, 0o500);
+            },
+          }),
+        ).toThrow(CanonicalCommitOutcomeUnknownError);
+      } finally {
+        if (fs.existsSync(dir)) fs.chmodSync(dir, 0o700);
+      }
+      expect(recoverCanonicalEntryPublication(root, "ro-unknown")).toBe(
+        "rolled-back",
+      );
+      expect(fs.readFileSync(target, "utf8")).toBe("old");
+      expect(fs.readdirSync(dir)).toEqual([]);
+    }
+
+    // Case 4: Direct lock.release() remains retryable after EACCES instead of marking released prematurely.
+    {
+      const root = createRoot();
+      const dir = journalsDir(root);
+      const lock = acquireCanonicalPublicationLock({
+        rootPath: root,
+        operationKey: "ro-direct-lock",
+      });
+      try {
+        fs.chmodSync(dir, 0o500);
+        expect(() => lock.release()).toThrow();
+        expect(fs.existsSync(lock.lockPath)).toBe(true);
+      } finally {
+        fs.chmodSync(dir, 0o700);
+      }
+      lock.release();
+      expect(fs.existsSync(lock.lockPath)).toBe(false);
+    }
   });
 });

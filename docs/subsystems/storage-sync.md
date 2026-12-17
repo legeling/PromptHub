@@ -32,8 +32,8 @@
 
 ### 3.1 原子文件发布、跨进程独占锁与提交终态
 
-- `publishCanonicalEntries`（覆盖前置恢复 → 暂存 → 切换 → 提交 → `afterCommit` → `cleanupCommitted` 全生命周期）与 `recoverCanonicalEntryPublication` 统一经 `canonical-entry-publication-lock.ts` 在 `data/operations/journals/<operationKey>-publication.lock` 获取跨进程独占租约锁（写入唯一 `leaseId` 临时文件 + `fsync` + `fs.linkSync` 原子挂载；释放前复核 `leaseId` 归属并 `flushDirectory`），同时保留同进程重入语义（发布期内同进程恢复返回 `"none"`、嵌套发布抛 `"Canonical entry publication is already active"`）。
-- 遇到活体持锁（同主机 `process.kill(pid, 0)` 存活或 `EPERM`）、跨主机锁、符号链接/非普通文件、超限或畸形锁文件一律 fail-closed 报错，绝不触碰对方 journal/stage/prior/target；仅在同主机明确证实原 `pid` 已退出（`ESRCH`）时，经专属原子回收闸门复核 `leaseId` 与文件身份（`dev`/`ino`）后安全回收陈旧锁并重试抢锁，防止双进程并发回收误双持。
+- `publishCanonicalEntries`（覆盖前置恢复 → 暂存 → 切换 → 提交 → `afterCommit` → `cleanupCommitted` 全生命周期）与 `recoverCanonicalEntryPublication` 统一经 `canonical-entry-publication-lock.ts` 在 `data/operations/journals/<operationKey>-publication.lock` 获取跨进程独占租约锁（写入唯一 `leaseId` 临时文件 + `fsync` + `fs.linkSync` 原子挂载；释放前复核 `leaseId` 归属且仅在解链成功后标记已释放，解锁 I/O 异常不掩盖已提交结果或 `CanonicalPostCommitError` / `CanonicalCommitOutcomeUnknownError`，并允许同进程在恢复权限后按租约身份重试释放），同时保留同进程重入语义（发布期内同进程恢复返回 `"none"`、嵌套发布抛 `"Canonical entry publication is already active"`）。
+- 遇到活体持锁（同主机 `process.kill(pid, 0)` 存活或 `EPERM`）、跨主机锁、符号链接/非普通文件、超限或畸形锁文件一律 fail-closed 报错，绝不触碰对方 journal/stage/prior/target；仅在同主机明确证实原 `pid` 已退出（`ESRCH`）时，经递归专属原子回收闸门（每级陈旧闸门通过下一级 `reclaim-<staleLeaseId>.lock` 互斥接管并复核 `leaseId` 与 `(dev, ino)`，超限深度 fail-closed）安全回收陈旧锁并重试抢锁，确保多层连续崩溃下双进程并发接手依然严格互斥，并在持锁后仅清理归属明确且原进程已退出的孤立 `.tmp` 锁临时文件。
 - `publishCanonicalEntries` 将多目标写入暂存目录，记录 journal，依次切换目标后立刻标记 `committed`。
 - 若提交后清理 `.prior-*` 临时文件遭遇 I/O 错误，保持已提交的新代一致，绝不回滚部分文件制造新旧混合代。
 

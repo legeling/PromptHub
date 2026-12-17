@@ -4,10 +4,11 @@ import os from "node:os";
 import path from "node:path";
 
 const LOCK_KIND = "prompthub-canonical-entry-publication-lock";
-const LOCK_VERSION = 1;
 const RECLAIM_GATE_KIND = "prompthub-canonical-entry-publication-reclaim";
+const LOCK_VERSION = 1;
 const MAX_LOCK_BYTES = 16 * 1024;
 const MAX_RECLAIM_ATTEMPTS = 8;
+const MAX_RECLAIM_DEPTH = 6;
 const OPERATION_KEY_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/u;
 const LEASE_ID_PATTERN = /^[a-f0-9-]{36}$/u;
 
@@ -24,10 +25,16 @@ export interface CanonicalPublicationLockRecord {
   acquiredAt: string;
 }
 
+export interface CanonicalPublicationLockReleaseResult {
+  released: boolean;
+  error?: unknown;
+}
+
 export interface CanonicalPublicationLock {
   readonly lockPath: string;
   readonly leaseId: string;
   release: () => void;
+  tryRelease: () => CanonicalPublicationLockReleaseResult;
 }
 
 export interface AcquireCanonicalPublicationLockOptions {
@@ -41,14 +48,19 @@ export interface AcquireCanonicalPublicationLockOptions {
 interface ReclaimGateRecord {
   kind: typeof RECLAIM_GATE_KIND;
   version: typeof LOCK_VERSION;
+  operationKey: string;
+  rootPath: string;
   staleLeaseId: string;
   pid: number;
+  leaseId: string;
   hostname: string;
-  createdAt: string;
+  acquiredAt: string;
 }
 
-interface InspectedLockFile {
-  record: CanonicalPublicationLockRecord;
+type LeaseRecord = CanonicalPublicationLockRecord | ReclaimGateRecord;
+
+interface InspectedLeaseFile {
+  record: LeaseRecord;
   stat: fs.Stats;
 }
 
@@ -187,15 +199,18 @@ function defaultProbeProcessLiveness(pid: number): PublicationProcessLiveness {
   }
 }
 
-function parseLockRecord(
+function parseLeaseRecord(
   raw: unknown,
+  expectedKind: typeof LOCK_KIND | typeof RECLAIM_GATE_KIND,
   rootPath: string,
   operationKey: string,
-): CanonicalPublicationLockRecord {
+  expectedStaleLeaseId?: string,
+): LeaseRecord {
   const resolvedRoot = path.resolve(rootPath);
+  const label = expectedKind === LOCK_KIND ? "lock" : "reclaim gate";
   if (
     !isRecord(raw) ||
-    raw.kind !== LOCK_KIND ||
+    raw.kind !== expectedKind ||
     raw.version !== LOCK_VERSION ||
     raw.operationKey !== operationKey ||
     raw.rootPath !== resolvedRoot ||
@@ -208,8 +223,31 @@ function parseLockRecord(
     typeof raw.acquiredAt !== "string" ||
     raw.acquiredAt.trim().length === 0
   ) {
-    throw new Error("Canonical entry publication lock is invalid");
+    throw new Error(`Canonical entry publication ${label} is invalid`);
   }
+
+  if (expectedKind === RECLAIM_GATE_KIND) {
+    if (
+      typeof raw.staleLeaseId !== "string" ||
+      !LEASE_ID_PATTERN.test(raw.staleLeaseId) ||
+      (expectedStaleLeaseId !== undefined &&
+        raw.staleLeaseId !== expectedStaleLeaseId)
+    ) {
+      throw new Error(`Canonical entry publication ${label} is invalid`);
+    }
+    return {
+      kind: RECLAIM_GATE_KIND,
+      version: LOCK_VERSION,
+      operationKey: raw.operationKey,
+      rootPath: raw.rootPath,
+      staleLeaseId: raw.staleLeaseId,
+      pid: Number(raw.pid),
+      leaseId: raw.leaseId,
+      hostname: raw.hostname,
+      acquiredAt: raw.acquiredAt,
+    };
+  }
+
   return {
     kind: LOCK_KIND,
     version: LOCK_VERSION,
@@ -302,15 +340,24 @@ function readRegularBoundedJson(
   }
 }
 
-function inspectExistingLock(
-  lockPath: string,
+function inspectLeaseFile(
+  filePath: string,
+  expectedKind: typeof LOCK_KIND | typeof RECLAIM_GATE_KIND,
   rootPath: string,
   operationKey: string,
-): InspectedLockFile | null {
-  const loaded = readRegularBoundedJson(lockPath, "lock");
+  expectedStaleLeaseId?: string,
+): InspectedLeaseFile | null {
+  const label = expectedKind === LOCK_KIND ? "lock" : "reclaim gate";
+  const loaded = readRegularBoundedJson(filePath, label);
   if (!loaded) return null;
   return {
-    record: parseLockRecord(loaded.parsed, rootPath, operationKey),
+    record: parseLeaseRecord(
+      loaded.parsed,
+      expectedKind,
+      rootPath,
+      operationKey,
+      expectedStaleLeaseId,
+    ),
     stat: loaded.stat,
   };
 }
@@ -329,75 +376,283 @@ function unlinkIfExists(filePath: string): void {
   }
 }
 
-function tryAcquireReclaimGate(
-  gatePath: string,
-  staleLeaseId: string,
-  pid: number,
-  leaseId: string,
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+}
+
+function cleanupDeadPublicationTempFiles(
+  lockDirectory: string,
+  rootPath: string,
+  operationKey: string,
   hostname: string,
-  probeProcessLiveness: (targetPid: number) => PublicationProcessLiveness,
-): boolean {
-  const payload: ReclaimGateRecord = {
-    kind: RECLAIM_GATE_KIND,
-    version: LOCK_VERSION,
-    staleLeaseId,
+  probeProcessLiveness: (pid: number) => PublicationProcessLiveness,
+): void {
+  const escapedKey = escapeRegExp(operationKey);
+  const lockTempPattern = new RegExp(
+    `^\\.${escapedKey}-publication\\.lock\\.[a-f0-9-]{36}\\.tmp$`,
+    "u",
+  );
+  const gateTempPattern = new RegExp(
+    `^\\.${escapedKey}-publication\\.reclaim-[a-f0-9-]{36}\\.lock\\.[a-f0-9-]{36}\\.tmp$`,
+    "u",
+  );
+
+  let entries: string[];
+  try {
+    entries = fs.readdirSync(lockDirectory);
+  } catch {
+    return;
+  }
+
+  for (const name of entries) {
+    let expectedKind: typeof LOCK_KIND | typeof RECLAIM_GATE_KIND | null = null;
+    if (lockTempPattern.test(name)) {
+      expectedKind = LOCK_KIND;
+    } else if (gateTempPattern.test(name)) {
+      expectedKind = RECLAIM_GATE_KIND;
+    }
+    if (expectedKind === null) continue;
+
+    const candidatePath = path.join(lockDirectory, name);
+    try {
+      const inspected = inspectLeaseFile(
+        candidatePath,
+        expectedKind,
+        rootPath,
+        operationKey,
+      );
+      if (!inspected) continue;
+      if (inspected.record.hostname !== hostname) continue;
+      if (probeProcessLiveness(inspected.record.pid) !== "dead") continue;
+      unlinkIfExists(candidatePath);
+    } catch {
+      // Never remove unreadable, symlinked, or malformed temp files.
+    }
+  }
+}
+
+interface AcquireLeasePathParams {
+  targetPath: string;
+  lockDirectory: string;
+  rootPath: string;
+  operationKey: string;
+  expectedKind: typeof LOCK_KIND | typeof RECLAIM_GATE_KIND;
+  expectedStaleLeaseId?: string;
+  pid: number;
+  hostname: string;
+  probeProcessLiveness: (pid: number) => PublicationProcessLiveness;
+  depth: number;
+}
+
+function acquireLeasePath(
+  params: AcquireLeasePathParams,
+): CanonicalPublicationLock {
+  const {
+    targetPath,
+    lockDirectory,
+    rootPath,
+    operationKey,
+    expectedKind,
+    expectedStaleLeaseId,
     pid,
     hostname,
-    createdAt: new Date().toISOString(),
-  };
-  const gateTempPath = `${gatePath}.${leaseId}.tmp`;
+    probeProcessLiveness,
+    depth,
+  } = params;
+
+  const leaseId = crypto.randomUUID();
+  const acquiredAt = new Date().toISOString();
+  const record: LeaseRecord =
+    expectedKind === RECLAIM_GATE_KIND
+      ? {
+          kind: RECLAIM_GATE_KIND,
+          version: LOCK_VERSION,
+          operationKey,
+          rootPath,
+          staleLeaseId: expectedStaleLeaseId!,
+          pid,
+          leaseId,
+          hostname,
+          acquiredAt,
+        }
+      : {
+          kind: LOCK_KIND,
+          version: LOCK_VERSION,
+          operationKey,
+          rootPath,
+          pid,
+          leaseId,
+          hostname,
+          acquiredAt,
+        };
+  const targetBaseName = path.basename(targetPath);
+  const hiddenPrefix = targetBaseName.startsWith(".") ? "" : ".";
+  const tempPath = path.join(
+    lockDirectory,
+    `${hiddenPrefix}${targetBaseName}.${leaseId}.tmp`,
+  );
+
+  let acquired = false;
   try {
-    const fd = fs.openSync(gateTempPath, "wx", 0o600);
+    const descriptor = fs.openSync(tempPath, "wx", 0o600);
     try {
-      fs.writeFileSync(fd, `${JSON.stringify(payload)}\n`, "utf8");
+      fs.writeFileSync(
+        descriptor,
+        `${JSON.stringify(record, null, 2)}\n`,
+        "utf8",
+      );
+      fs.fsyncSync(descriptor);
     } finally {
-      fs.closeSync(fd);
+      fs.closeSync(descriptor);
     }
 
-    for (let gateAttempt = 0; gateAttempt < 2; gateAttempt += 1) {
+    for (let attempt = 0; attempt < MAX_RECLAIM_ATTEMPTS; attempt += 1) {
       try {
-        fs.linkSync(gateTempPath, gatePath);
-        return true;
+        fs.linkSync(tempPath, targetPath);
+        acquired = true;
+        break;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
           throw error;
         }
-        const existing = readRegularBoundedJson(gatePath, "reclaim gate");
-        if (!existing) continue;
-        const raw = existing.parsed;
+      }
+
+      const existing = inspectLeaseFile(
+        targetPath,
+        expectedKind,
+        rootPath,
+        operationKey,
+        expectedStaleLeaseId,
+      );
+      if (!existing) continue;
+
+      if (existing.record.hostname !== hostname) {
+        throw new Error(
+          "Canonical publication has a live owner on another host",
+        );
+      }
+
+      if (probeProcessLiveness(existing.record.pid) !== "dead") {
+        throw new Error("Canonical publication has a live owner");
+      }
+
+      if (depth >= MAX_RECLAIM_DEPTH) {
+        throw new Error("Canonical publication reclaim depth exceeded");
+      }
+
+      const childGatePath = path.join(
+        lockDirectory,
+        `.${operationKey}-publication.reclaim-${existing.record.leaseId}.lock`,
+      );
+      const childGate = acquireLeasePath({
+        targetPath: childGatePath,
+        lockDirectory,
+        rootPath,
+        operationKey,
+        expectedKind: RECLAIM_GATE_KIND,
+        expectedStaleLeaseId: existing.record.leaseId,
+        pid,
+        hostname,
+        probeProcessLiveness,
+        depth: depth + 1,
+      });
+
+      try {
+        const rechecked = inspectLeaseFile(
+          targetPath,
+          expectedKind,
+          rootPath,
+          operationKey,
+          expectedStaleLeaseId,
+        );
         if (
-          !isRecord(raw) ||
-          raw.kind !== RECLAIM_GATE_KIND ||
-          raw.version !== LOCK_VERSION ||
-          raw.staleLeaseId !== staleLeaseId ||
-          !Number.isSafeInteger(raw.pid) ||
-          Number(raw.pid) <= 0 ||
-          typeof raw.hostname !== "string" ||
-          raw.hostname !== hostname
+          rechecked &&
+          rechecked.record.leaseId === existing.record.leaseId &&
+          sameFileIdentity(rechecked.stat, existing.stat)
         ) {
-          return false;
+          unlinkIfExists(targetPath);
+          try {
+            fs.linkSync(tempPath, targetPath);
+            acquired = true;
+            break;
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+              throw error;
+            }
+          }
         }
-        if (probeProcessLiveness(Number(raw.pid)) !== "dead") {
-          return false;
-        }
-        unlinkIfExists(gatePath);
+      } finally {
+        childGate.tryRelease();
       }
     }
-    return false;
   } finally {
-    fs.rmSync(gateTempPath, { force: true });
+    fs.rmSync(tempPath, { force: true });
   }
+
+  if (!acquired) {
+    throw new Error("Canonical publication has a live owner");
+  }
+
+  if (depth === 0) {
+    cleanupDeadPublicationTempFiles(
+      lockDirectory,
+      rootPath,
+      operationKey,
+      hostname,
+      probeProcessLiveness,
+    );
+  }
+
+  let released = false;
+  const release = (): void => {
+    if (released) return;
+    const current = inspectLeaseFile(
+      targetPath,
+      expectedKind,
+      rootPath,
+      operationKey,
+      expectedStaleLeaseId,
+    );
+    if (!current || current.record.leaseId !== leaseId) {
+      released = true;
+      return;
+    }
+    unlinkIfExists(targetPath);
+    released = true;
+    try {
+      flushPublicationDirectory(lockDirectory);
+    } catch {
+      // Lock file is already unlinked; never mask a committed result or primary publication error.
+    }
+  };
+
+  const tryRelease = (): CanonicalPublicationLockReleaseResult => {
+    try {
+      release();
+      return { released: true };
+    } catch (error) {
+      return { released: false, error };
+    }
+  };
+
+  return {
+    lockPath: targetPath,
+    leaseId,
+    release,
+    tryRelease,
+  };
 }
 
 /**
  * 为 `(rootPath, operationKey)` 获取跨进程独占发布租约锁。
  *
  * 通过“写临时文件 + `fsync` + `fs.linkSync` 原子挂载”消除并发读见空文件或半截 JSON 的窗口；
- * 仅当同主机且经 `ESRCH` 明确证实原持锁进程已退出时，经专属回收闸门复核锁身份后回收陈旧锁并重试抢锁，
+ * 仅当同主机且经 `ESRCH` 明确证实原持锁进程已退出时，通过递归专属原子回收闸门复核 `leaseId`
+ * 与 `(dev, ino)` 后安全回收陈旧锁并重试抢锁（多层连续中断下依然保持严格互斥），
  * 遇到活体持锁、跨主机锁、软链或畸形锁文件一律 fail-closed 报错，绝不触碰对方数据或 journal。
  *
  * @param options - 根目录、操作键及可选测试探测钩子
- * @returns 独占锁句柄（调用方必须在 `finally` 中调用 `release()`）
+ * @returns 独占锁句柄（调用方应在 `finally` 中调用 `tryRelease()` 或 `release()`）
  * @throws {Error} 当存在活体持锁者、路径不安全或锁文件损坏时抛出明确异常
  */
 export function acquireCanonicalPublicationLock(
@@ -418,128 +673,15 @@ export function acquireCanonicalPublicationLock(
     throw new Error("Canonical entry publication lock parent path is unsafe");
   }
 
-  const leaseId = crypto.randomUUID();
-  const record: CanonicalPublicationLockRecord = {
-    kind: LOCK_KIND,
-    version: LOCK_VERSION,
-    operationKey,
-    rootPath,
-    pid,
-    leaseId,
-    hostname,
-    acquiredAt: new Date().toISOString(),
-  };
-  const tempPath = path.join(
+  return acquireLeasePath({
+    targetPath: lockPath,
     lockDirectory,
-    `.${operationKey}-publication.lock.${leaseId}.tmp`,
-  );
-
-  let acquired = false;
-  try {
-    const descriptor = fs.openSync(tempPath, "wx", 0o600);
-    try {
-      fs.writeFileSync(
-        descriptor,
-        `${JSON.stringify(record, null, 2)}\n`,
-        "utf8",
-      );
-      fs.fsyncSync(descriptor);
-    } finally {
-      fs.closeSync(descriptor);
-    }
-
-    for (let attempt = 0; attempt < MAX_RECLAIM_ATTEMPTS; attempt += 1) {
-      try {
-        fs.linkSync(tempPath, lockPath);
-        acquired = true;
-        break;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
-          throw error;
-        }
-      }
-
-      const existing = inspectExistingLock(lockPath, rootPath, operationKey);
-      if (!existing) continue;
-
-      if (existing.record.hostname !== hostname) {
-        throw new Error(
-          "Canonical publication has a live owner on another host",
-        );
-      }
-
-      const liveness = probeProcessLiveness(existing.record.pid);
-      if (liveness !== "dead") {
-        throw new Error("Canonical publication has a live owner");
-      }
-
-      const reclaimGatePath = path.join(
-        lockDirectory,
-        `.${operationKey}-publication.reclaim-${existing.record.leaseId}.lock`,
-      );
-      const gateAcquired = tryAcquireReclaimGate(
-        reclaimGatePath,
-        existing.record.leaseId,
-        pid,
-        leaseId,
-        hostname,
-        probeProcessLiveness,
-      );
-      if (!gateAcquired) {
-        throw new Error("Canonical publication has a live owner");
-      }
-
-      try {
-        const rechecked = inspectExistingLock(lockPath, rootPath, operationKey);
-        if (
-          rechecked &&
-          rechecked.record.leaseId === existing.record.leaseId &&
-          sameFileIdentity(rechecked.stat, existing.stat)
-        ) {
-          unlinkIfExists(lockPath);
-          try {
-            fs.linkSync(tempPath, lockPath);
-            acquired = true;
-            break;
-          } catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
-              throw error;
-            }
-          }
-        }
-      } finally {
-        unlinkIfExists(reclaimGatePath);
-      }
-    }
-  } finally {
-    fs.rmSync(tempPath, { force: true });
-  }
-
-  if (!acquired) {
-    throw new Error("Canonical publication has a live owner");
-  }
-
-  let released = false;
-  return {
-    lockPath,
-    leaseId,
-    release: () => {
-      if (released) return;
-      released = true;
-      let owned = false;
-      try {
-        const current = inspectExistingLock(lockPath, rootPath, operationKey);
-        owned = current !== null && current.record.leaseId === leaseId;
-      } catch {
-        owned = false;
-      }
-      if (!owned) return;
-      unlinkIfExists(lockPath);
-      try {
-        flushPublicationDirectory(lockDirectory);
-      } catch {
-        // Lock file is already unlinked; never mask a committed result or primary publication error.
-      }
-    },
-  };
+    rootPath,
+    operationKey,
+    expectedKind: LOCK_KIND,
+    pid,
+    hostname,
+    probeProcessLiveness,
+    depth: 0,
+  });
 }
