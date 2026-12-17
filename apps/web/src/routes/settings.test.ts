@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { closeDatabase } from '@prompthub/db';
-import { DEFAULT_DISABLED_PLATFORM_IDS } from '@prompthub/shared/types';
+import { DEFAULT_DISABLED_PLATFORM_IDS, DEFAULT_NETWORK_PROXY_SETTINGS } from '@prompthub/shared/types';
+import { filterWebPersistableSettingsPatch } from '../client/desktop/install-bridge';
 import { issueSolvedCaptcha } from '../test-helpers/auth-captcha';
 
 const ENV_KEYS = [
@@ -1231,6 +1232,236 @@ describe('web settings routes', () => {
       };
 
       expect(settingsBody.data.defaultFolderId).toBeUndefined();
+    } finally {
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  }, TEST_TIMEOUT);
+
+  it('persists workspace startup preferences, clears nullable folder ids back to null, and excludes networkProxy from user_settings', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompthub-web-settings-test-'));
+
+    try {
+      const app = await createTestApp(dataDir);
+      const { payload } = await registerUser(app, 'settingsworkspaceprefs', 'debugpass001');
+      const token = payload.data.accessToken;
+
+      const initialResponse = await app.request(
+        new Request('http://local/api/settings', {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+      );
+      expect(initialResponse.status).toBe(200);
+      const initialBody = await initialResponse.json() as {
+        data: Record<string, unknown>;
+      };
+      expect(initialBody.data).toEqual(expect.objectContaining({
+        startupFolderMode: 'default',
+        pinnedStartFolderId: null,
+        lastActiveFolderId: null,
+        backupGuideCollapsed: false,
+      }));
+      expect(initialBody.data.networkProxy).toBeUndefined();
+
+      const updateResponse = await app.request(
+        new Request('http://local/api/settings', {
+          method: 'PUT',
+          headers: authHeaders(token),
+          body: JSON.stringify({
+            startupFolderMode: 'pinned',
+            pinnedStartFolderId: '  folder-pinned-1  ',
+            lastActiveFolderId: '  folder-last-2  ',
+            backupGuideCollapsed: true,
+          }),
+        }),
+      );
+      expect(updateResponse.status).toBe(200);
+
+      const afterUpdateResponse = await app.request(
+        new Request('http://local/api/settings', {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+      );
+      expect(afterUpdateResponse.status).toBe(200);
+      const afterUpdateBody = await afterUpdateResponse.json() as {
+        data: Record<string, unknown>;
+      };
+      expect(afterUpdateBody.data).toEqual(expect.objectContaining({
+        startupFolderMode: 'pinned',
+        pinnedStartFolderId: 'folder-pinned-1',
+        lastActiveFolderId: 'folder-last-2',
+        backupGuideCollapsed: true,
+      }));
+      expect(afterUpdateBody.data.networkProxy).toBeUndefined();
+
+      // 传入 null 清理可空文件夹 ID 后，再次 GET /api/settings 应回落为 null（与桌面端口径一致）
+      const clearResponse = await app.request(
+        new Request('http://local/api/settings', {
+          method: 'PUT',
+          headers: authHeaders(token),
+          body: JSON.stringify({
+            startupFolderMode: 'last',
+            pinnedStartFolderId: null,
+            lastActiveFolderId: null,
+            backupGuideCollapsed: false,
+          }),
+        }),
+      );
+      expect(clearResponse.status).toBe(200);
+
+      const afterClearResponse = await app.request(
+        new Request('http://local/api/settings', {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+      );
+      expect(afterClearResponse.status).toBe(200);
+      const afterClearBody = await afterClearResponse.json() as {
+        data: Record<string, unknown>;
+      };
+      expect(afterClearBody.data).toEqual(expect.objectContaining({
+        startupFolderMode: 'last',
+        pinnedStartFolderId: null,
+        lastActiveFolderId: null,
+        backupGuideCollapsed: false,
+      }));
+      expect(afterClearBody.data.networkProxy).toBeUndefined();
+    } finally {
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  }, TEST_TIMEOUT);
+
+  it('rejects malformed workspace startup preferences and desktop-only networkProxy/closeAction with 422', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompthub-web-settings-test-'));
+
+    try {
+      const app = await createTestApp(dataDir);
+      const { payload } = await registerUser(app, 'settingsworkspaceinvalid', 'debugpass001');
+      const token = payload.data.accessToken;
+
+      const invalidPayloads: Array<{ label: string; body: Record<string, unknown>; expectedField: string }> = [
+        { label: 'invalid startupFolderMode', body: { startupFolderMode: 'recent' }, expectedField: 'startupFolderMode' },
+        { label: 'empty pinnedStartFolderId', body: { pinnedStartFolderId: '' }, expectedField: 'pinnedStartFolderId' },
+        { label: 'whitespace lastActiveFolderId', body: { lastActiveFolderId: '   ' }, expectedField: 'lastActiveFolderId' },
+        { label: 'null-byte pinnedStartFolderId', body: { pinnedStartFolderId: 'folder\u0000id' }, expectedField: 'pinnedStartFolderId' },
+        { label: 'control-char lastActiveFolderId', body: { lastActiveFolderId: 'folder\nid' }, expectedField: 'lastActiveFolderId' },
+        { label: 'overlong pinnedStartFolderId', body: { pinnedStartFolderId: 'f'.repeat(129) }, expectedField: 'pinnedStartFolderId' },
+        { label: 'overlong lastActiveFolderId', body: { lastActiveFolderId: 'l'.repeat(129) }, expectedField: 'lastActiveFolderId' },
+        { label: 'non-boolean backupGuideCollapsed', body: { backupGuideCollapsed: 'true' }, expectedField: 'backupGuideCollapsed' },
+        {
+          label: 'desktop-only networkProxy',
+          body: {
+            networkProxy: {
+              mode: 'manual',
+              protocol: 'http',
+              host: '127.0.0.1',
+              port: 7890,
+              username: 'u',
+              password: 'secret',
+              bypass: 'localhost',
+            },
+          },
+          expectedField: 'networkProxy',
+        },
+        { label: 'desktop-only closeAction', body: { closeAction: 'minimize' }, expectedField: 'closeAction' },
+      ];
+
+      for (const testCase of invalidPayloads) {
+        const res = await app.request(
+          new Request('http://local/api/settings', {
+            method: 'PUT',
+            headers: authHeaders(token),
+            body: JSON.stringify(testCase.body),
+          }),
+        );
+        expect(res.status, testCase.label).toBe(422);
+        const body = await res.json() as { error: { code: string; message: string } };
+        expect(body.error.code, testCase.label).toBe('VALIDATION_ERROR');
+        expect(body.error.message, testCase.label).toContain(testCase.expectedField);
+      }
+
+      const settingsResponse = await app.request(
+        new Request('http://local/api/settings', {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+      );
+      expect(settingsResponse.status).toBe(200);
+      const settingsBody = await settingsResponse.json() as {
+        data: Record<string, unknown>;
+      };
+      expect(settingsBody.data).toEqual(expect.objectContaining({
+        startupFolderMode: 'default',
+        pinnedStartFolderId: null,
+        lastActiveFolderId: null,
+        backupGuideCollapsed: false,
+      }));
+      expect(settingsBody.data.networkProxy).toBeUndefined();
+      expect(settingsBody.data.closeAction).toBeUndefined();
+    } finally {
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  }, TEST_TIMEOUT);
+
+  it('produces zero 422 responses across Web bootstrap, folder switching, startup mode changes, and desktop-only patches through the Web bridge filter', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompthub-web-settings-test-'));
+
+    try {
+      const app = await createTestApp(dataDir);
+      const { payload } = await registerUser(app, 'settingsbridgeflow', 'debugpass001');
+      const token = payload.data.accessToken;
+
+      const rendererPatches: Array<Record<string, unknown>> = [
+        // 1. 首屏 rehydrate 携带共享字段 + 桌面 networkProxy
+        {
+          skillPlatformOrder: [],
+          skillProjects: [],
+          networkProxy: DEFAULT_NETWORK_PROXY_SETTINGS,
+          sync: { enabled: false, provider: 'manual', autoSync: false },
+        },
+        // 2. 纯桌面字段（代理 / 关闭行为 / 本地 AI 配置）
+        { networkProxy: DEFAULT_NETWORK_PROXY_SETTINGS },
+        { closeAction: 'minimize' },
+        { aiProvider: 'openai', aiApiKey: 'sk-local' },
+        // 3. 连续切换目录、设置与清空启动目录、折叠备份引导
+        { lastActiveFolderId: 'folder-alpha' },
+        { lastActiveFolderId: 'folder-beta' },
+        { startupFolderMode: 'pinned', pinnedStartFolderId: 'folder-beta' },
+        { backupGuideCollapsed: true },
+        { startupFolderMode: 'default', pinnedStartFolderId: null },
+      ];
+
+      const httpStatuses: number[] = [];
+      for (const rawPatch of rendererPatches) {
+        const filtered = filterWebPersistableSettingsPatch(rawPatch);
+        if (Object.keys(filtered).length === 0) {
+          continue;
+        }
+        const res = await app.request(
+          new Request('http://local/api/settings', {
+            method: 'PUT',
+            headers: authHeaders(token),
+            body: JSON.stringify(filtered),
+          }),
+        );
+        httpStatuses.push(res.status);
+      }
+
+      // 3 条纯桌面补丁被桥接短路，其余 6 条共享偏好 PUT 全部 200，0 次 422
+      expect(httpStatuses).toEqual([200, 200, 200, 200, 200, 200]);
+
+      const finalResponse = await app.request(
+        new Request('http://local/api/settings', {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+      );
+      expect(finalResponse.status).toBe(200);
+      const finalBody = await finalResponse.json() as { data: Record<string, unknown> };
+      expect(finalBody.data).toEqual(expect.objectContaining({
+        startupFolderMode: 'default',
+        pinnedStartFolderId: null,
+        lastActiveFolderId: 'folder-beta',
+        backupGuideCollapsed: true,
+      }));
+      expect(finalBody.data.networkProxy).toBeUndefined();
+      expect(finalBody.data.closeAction).toBeUndefined();
     } finally {
       fs.rmSync(dataDir, { recursive: true, force: true });
     }

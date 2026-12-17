@@ -32,6 +32,7 @@
 - `workspace-backups.ts` 与 `workspace-backup-history.ts` 显式区分输入校验错误（4xx）、版本冲突（409）与服务端存储故障（5xx），避免把磁盘错误误报为非法输入。
 - Web Agent 管理按 ADR-20260802-001 复用共享服务词汇，但在动作层适配或禁用浏览器不可达的本机原生操作（如本地安装到用户主机、系统托盘与原生文件弹窗）。
 - **Prompt 列表 SQL 列裁剪投影、全文检索与按需加载**：`GET /api/prompts` 支持可选查询参数 `view=full|summary`（默认 `full` 以兼容全量导出/同步调用方；非法或重复 `view` 返回 HTTP 422 `VALIDATION_ERROR`）。`view=summary` 由 `PromptService.listSummaries()` 在 SQL 层仅投影 `PromptSummary` 所需的 19 个元数据列，不查询也不返回 `userPrompt`、`userPromptEn`、`systemPrompt`、`systemPromptEn`、`variables`、`notes`、`lastAiResponse`，同时复用 `@prompthub/db` 的 `buildPromptKeywordFilterSql` 执行空白多词 `AND` 与 `LIKE` 通配符安全转义，覆盖 `title`、`description`、`system_prompt`、`system_prompt_en`、`user_prompt`、`user_prompt_en`、`notes`、`tags`，严格保持 `scope`（`private`/`shared`/`all`）租户可见域隔离、标签/收藏/文件夹筛选、排序与分页语义一致；`install-bridge.ts` 的 `prompt.getAllMeta()` 请求 `GET /api/prompts?scope=all&view=summary`，`prompt.searchIds(keyword)` 复用 `GET /api/prompts?scope=all&view=summary&keyword=...` 仅提取 ID 数组（不拉正文），详情、编辑（含列表/画廊/看板卡片编辑入口）、变量填充复制、版本历史与导出继续按需经 `GET /api/prompts/:id` 或全量接口读取完整记录。
+- **工作区启动偏好持久化与桌面专属设置隔离**：`settingsPreferenceSchema`、`updateSettingsSchema`（`.strict()`）与 `importedSettingsSchema`（含 `sync-snapshot.ts` 桌面 envelope 解包）完整支持 4 项共享工作区偏好（`startupFolderMode`、`pinnedStartFolderId`、`lastActiveFolderId`、`backupGuideCollapsed`），对目录 ID 执行去首尾空白、非空、有界长度（≤128）及拒绝控制字符/`\0` 校验并支持显式 `null` 清空回落为 `null`（与桌面端口径一致）；纯桌面专属字段（`networkProxy`、`closeAction`、本地 GitHub/GitLab 凭据及本地 AI 配置）严禁持久化至 Web `user_settings`，渲染层在 Web 运行时跳过 `networkProxy` 回写且 `install-bridge.ts` 的 `settings.set` 在发往 `PUT /api/settings` 前统一剥离纯桌面字段。
 
 ### 3.2 Cloudflare D1 快照 CAS 与严格校验
 
@@ -63,7 +64,7 @@
 ```bash
 # 自托管 Web 类型检查、Lint 与单测
 pnpm typecheck:web && pnpm lint:web
-pnpm --dir apps/web exec vitest run src/services/prompt.service.test.ts src/routes/prompt-list-projection.test.ts src/services/sync-snapshot.test.ts src/routes/workspace-backups.test.ts
+pnpm --dir apps/web exec vitest run src/routes/settings.test.ts src/routes/import-export-settings-validation.test.ts src/client/desktop/install-bridge.test.ts src/services/prompt.service.test.ts src/routes/prompt-list-projection.test.ts src/services/sync-snapshot.test.ts src/routes/workspace-backups.test.ts
 
 # Cloudflare Worker 单测
 pnpm --dir apps/web-cloudflare exec vitest run tests/sync.test.ts tests/auth.test.ts

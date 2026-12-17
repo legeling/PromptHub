@@ -10,6 +10,9 @@ type SettingsPatch = Omit<BaseSettingsPatch, "sync" | "device"> & {
   device?: Partial<NonNullable<Settings["device"]>> | null;
 };
 
+const { networkProxy: _desktopNetworkProxy, ...WEB_DEFAULT_SETTINGS } =
+  DEFAULT_SETTINGS;
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
@@ -37,13 +40,17 @@ export class SettingsService {
   private readonly db = getServerDatabase();
 
   private loadFromDatabase(userId: string): Settings {
-    const settings: Settings = { ...DEFAULT_SETTINGS };
+    const settings: Settings = { ...WEB_DEFAULT_SETTINGS };
 
     const rows = this.db
       .prepare("SELECT key, value FROM user_settings WHERE user_id = ?")
       .all(userId) as Array<{ key: string; value: string }>;
 
     for (const row of rows) {
+      // 桌面代理配置包含本机代理凭据，绝不通过 Web settings 服务读出。
+      if (row.key === "networkProxy") {
+        continue;
+      }
       try {
         Object.assign(settings, { [row.key]: JSON.parse(row.value) });
       } catch {
@@ -84,12 +91,15 @@ export class SettingsService {
 
   set(userId: string, newSettings: SettingsPatch): boolean {
     const mergedSettings: Settings = {
-      ...DEFAULT_SETTINGS,
+      ...WEB_DEFAULT_SETTINGS,
       ...this.loadFromDatabase(userId),
     };
     const clearedKeys = new Set<string>();
 
     for (const [key, value] of Object.entries(newSettings)) {
+      if (key === "networkProxy") {
+        continue;
+      }
       if (value === null || value === undefined) {
         delete (mergedSettings as unknown as Record<string, unknown>)[key];
         clearedKeys.add(key);
@@ -119,7 +129,7 @@ export class SettingsService {
       }
 
       for (const [key, value] of Object.entries(mergedSettings)) {
-        if (value === undefined) {
+        if (key === "networkProxy" || value === undefined || value === null) {
           continue;
         }
         stmt.run(userId, key, JSON.stringify(value), now);

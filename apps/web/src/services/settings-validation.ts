@@ -1,9 +1,11 @@
 import { z } from 'zod';
 import { SKILL_PLATFORMS } from '@prompthub/shared/constants/platforms';
+import { STARTUP_FOLDER_MODES } from '@prompthub/shared/types';
 import { syncSettingsPatchSchema, syncSettingsSchema } from './sync-settings-validation.js';
 
 const MAX_PROMPT_TAG_CATALOG_ITEMS = 200;
 const MAX_PROMPT_TAG_LENGTH = 100;
+const MAX_WORKSPACE_FOLDER_ID_LENGTH = 128;
 const MAX_CUSTOM_AGENTS = 32;
 const MAX_CUSTOM_AGENT_FIELD_LENGTH = 120;
 const MAX_CUSTOM_AGENT_PATH_LENGTH = 1024;
@@ -62,6 +64,9 @@ export const lastManualBackupVersionSchema = boundedTrimmedStringSchema(
 );
 
 const promptTagSchema = boundedTrimmedStringSchema('prompt tag', MAX_PROMPT_TAG_LENGTH);
+
+const workspaceFolderIdSchema = (fieldName: string) =>
+  boundedTrimmedStringSchema(fieldName, MAX_WORKSPACE_FOLDER_ID_LENGTH);
 
 const platformIdSchema = boundedTrimmedStringSchema('platform id', MAX_PLATFORM_ID_LENGTH);
 
@@ -260,6 +265,10 @@ export const settingsPreferenceSchema = z.object({
   updateChannel: z.enum(['stable', 'preview']).optional(),
   launchAtStartup: z.boolean().optional(),
   minimizeOnLaunch: z.boolean().optional(),
+  startupFolderMode: z.enum(STARTUP_FOLDER_MODES).optional(),
+  pinnedStartFolderId: workspaceFolderIdSchema('pinnedStartFolderId').nullable().optional(),
+  lastActiveFolderId: workspaceFolderIdSchema('lastActiveFolderId').nullable().optional(),
+  backupGuideCollapsed: z.boolean().optional(),
   sync: syncSettingsSchema.optional(),
   device: deviceSettingsSchema.optional(),
 });

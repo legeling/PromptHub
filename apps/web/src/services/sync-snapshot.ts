@@ -672,6 +672,22 @@ function normalizeDesktopSettingsSnapshot(
       typeof state.minimizeOnLaunch === "boolean"
         ? state.minimizeOnLaunch
         : undefined,
+    startupFolderMode:
+      "startupFolderMode" in state && state.startupFolderMode !== undefined
+        ? (state.startupFolderMode as Settings["startupFolderMode"])
+        : undefined,
+    pinnedStartFolderId:
+      "pinnedStartFolderId" in state && state.pinnedStartFolderId !== undefined
+        ? (state.pinnedStartFolderId as Settings["pinnedStartFolderId"])
+        : undefined,
+    lastActiveFolderId:
+      "lastActiveFolderId" in state && state.lastActiveFolderId !== undefined
+        ? (state.lastActiveFolderId as Settings["lastActiveFolderId"])
+        : undefined,
+    backupGuideCollapsed:
+      "backupGuideCollapsed" in state && state.backupGuideCollapsed !== undefined
+        ? (state.backupGuideCollapsed as Settings["backupGuideCollapsed"])
+        : undefined,
     security:
       isRecord(state.security) &&
       typeof state.security.masterPasswordConfigured === "boolean" &&

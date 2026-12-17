@@ -1021,4 +1021,103 @@ describe("installDesktopBridge media helpers", () => {
     expect(parsed.searchParams.get("view")).toBe("summary");
     expect(parsed.searchParams.get("keyword")).toBe("赛博 --ar 16:9");
   });
+
+  it("filters desktop-only settings out of PUT /api/settings while forwarding shared workspace preferences", async () => {
+    const { installDesktopBridge, filterWebPersistableSettingsPatch } =
+      await import("./install-bridge");
+    const fetchMock = vi.mocked(fetch);
+    fetchMock.mockClear();
+
+    expect(
+      filterWebPersistableSettingsPatch({
+        networkProxy: {
+          mode: "manual",
+          protocol: "http",
+          host: "127.0.0.1",
+          port: 7890,
+          username: "u",
+          password: "secret",
+          bypass: "localhost",
+        },
+        closeAction: "minimize",
+        githubToken: "ghp_secret",
+        gitlabHost: "gitlab.example.com",
+        gitlabUsername: "oauth2",
+        gitlabToken: "glpat_secret",
+        lastActiveFolderId: "folder-42",
+        pinnedStartFolderId: null,
+        startupFolderMode: "last",
+        backupGuideCollapsed: true,
+      }),
+    ).toEqual({
+      lastActiveFolderId: "folder-42",
+      pinnedStartFolderId: null,
+      startupFolderMode: "last",
+      backupGuideCollapsed: true,
+    });
+
+    installDesktopBridge();
+    const api = Reflect.get(window, "api") as {
+      settings: {
+        set: (settings: Record<string, unknown>) => Promise<boolean>;
+      };
+    };
+
+    // 纯桌面字段被桥接短路，不发起任何 PUT /api/settings 请求
+    await expect(
+      api.settings.set({
+        networkProxy: {
+          mode: "system",
+          protocol: "http",
+          host: "",
+          port: 7890,
+          username: "",
+          password: "",
+          bypass: "localhost",
+        },
+        closeAction: "exit",
+        aiProvider: "openai",
+        aiApiKey: "sk-local-only",
+      }),
+    ).resolves.toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // 混合补丁仅发送共享偏好，不携带 networkProxy
+    await expect(
+      api.settings.set({
+        networkProxy: {
+          mode: "direct",
+          protocol: "http",
+          host: "",
+          port: 7890,
+          username: "",
+          password: "",
+          bypass: "",
+        },
+        startupFolderMode: "pinned",
+        pinnedStartFolderId: "folder-a",
+        lastActiveFolderId: "folder-b",
+        backupGuideCollapsed: true,
+      }),
+    ).resolves.toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/settings");
+    expect(fetchMock.mock.calls[0]?.[1]?.method).toBe("PUT");
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({
+      startupFolderMode: "pinned",
+      pinnedStartFolderId: "folder-a",
+      lastActiveFolderId: "folder-b",
+      backupGuideCollapsed: true,
+    });
+
+    // 显式 null 清空语义原样转发
+    await expect(
+      api.settings.set({ pinnedStartFolderId: null, startupFolderMode: "default" }),
+    ).resolves.toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body))).toEqual({
+      pinnedStartFolderId: null,
+      startupFolderMode: "default",
+    });
+  });
 });

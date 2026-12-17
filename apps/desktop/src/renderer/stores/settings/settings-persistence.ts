@@ -434,9 +434,13 @@ export function rehydrateSettingsState(
   const mainProcessSettings: Partial<Settings> = {
     skillPlatformOrder: state?.skillPlatformOrder || [],
     skillProjects: state?.skillProjects || [],
-    networkProxy: normalizeNetworkProxySettings(state?.networkProxy),
     sync: buildMainProcessSyncSettings(syncProvider),
   };
+  if (typeof window === "undefined" || window.__PROMPTHUB_WEB__ !== true) {
+    mainProcessSettings.networkProxy = normalizeNetworkProxySettings(
+      state?.networkProxy,
+    );
+  }
   if (shouldSyncLanguage && state?.language) {
     mainProcessSettings.language = state.language;
   }

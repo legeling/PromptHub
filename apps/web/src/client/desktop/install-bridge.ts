@@ -57,6 +57,44 @@ const PROMPT_SUMMARY_LIST_PATH = "/api/prompts?scope=all&view=summary";
 const PROMPT_SEARCH_IDS_SCOPE = "all";
 const PROMPT_SEARCH_IDS_VIEW = "summary";
 
+// 仅归属桌面端本地存储/设备 Vault/浏览器本地态的设置键，严禁发往自托管 Web `PUT /api/settings` 落库。
+const DESKTOP_ONLY_SETTING_KEYS: ReadonlySet<string> = new Set([
+  "networkProxy",
+  "closeAction",
+  "githubToken",
+  "gitlabHost",
+  "gitlabUsername",
+  "gitlabToken",
+  "aiProvider",
+  "aiApiProtocol",
+  "aiApiKey",
+  "aiApiUrl",
+  "aiModel",
+  "aiProviders",
+  "aiModels",
+  "modelRouteDefaults",
+]);
+
+/**
+ * 剥离桌面专属字段，仅保留允许写入自托管 Web `/api/settings` 的共享设置补丁。
+ *
+ * @param settings - 渲染层提交的原始设置补丁
+ * @returns 剥离桌面专属键及 `undefined` 项后的可持久化补丁（保留显式 `null` 清空语义）
+ * @throws {never} 本函数为纯对象过滤，不抛出异常
+ */
+export function filterWebPersistableSettingsPatch(
+  settings: Partial<Settings>,
+): Partial<Settings> {
+  const filtered: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(settings as Record<string, unknown>)) {
+    if (value === undefined || DESKTOP_ONLY_SETTING_KEYS.has(key)) {
+      continue;
+    }
+    filtered[key] = value;
+  }
+  return filtered as Partial<Settings>;
+}
+
 let installed = false;
 
 function isOpenableWebPathTarget(targetPath: string): boolean {
@@ -721,8 +759,13 @@ export function installDesktopBridge(): void {
     }),
     settings: {
       get: () => apiJson<Settings>("/api/settings"),
-      set: (settings: Partial<Settings>) =>
-        apiOk("/api/settings", "PUT", settings),
+      set: async (settings: Partial<Settings>) => {
+        const webPatch = filterWebPersistableSettingsPatch(settings);
+        if (Object.keys(webPatch).length === 0) {
+          return true;
+        }
+        return apiOk("/api/settings", "PUT", webPatch);
+      },
     },
     io: {},
     ai: {

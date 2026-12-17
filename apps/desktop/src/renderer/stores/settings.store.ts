@@ -373,7 +373,9 @@ export async function loadSettingsFromMainProcess(): Promise<void> {
     void syncSettingsToMain({
       sync: buildMainProcessSyncSettings(syncProvider),
     });
-  if (!settings.networkProxy) void syncSettingsToMain({ networkProxy });
+  if (window.__PROMPTHUB_WEB__ !== true && !settings.networkProxy) {
+    void syncSettingsToMain({ networkProxy });
+  }
   // Applying saved preferences is not a new user edit or a settings write.
   await changeLanguage(restoredLanguage);
 }

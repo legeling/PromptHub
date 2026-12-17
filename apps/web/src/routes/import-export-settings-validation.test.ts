@@ -595,4 +595,147 @@ describe("web import/export routes", () => {
     },
     TEST_TIMEOUT,
   );
+
+  it(
+    "round-trips workspace startup preferences across direct backup and desktop envelope imports, and rejects invalid values with 422",
+    async () => {
+      const dataDir = fs.mkdtempSync(
+        path.join(os.tmpdir(), "prompthub-web-import-workspace-prefs-"),
+      );
+
+      try {
+        const app = await createTestApp(dataDir);
+        const { payload: registerPayload } = await registerUser(
+          app,
+          "workspaceprefsimporter",
+          "debugpass001",
+        );
+        const token = registerPayload.data.accessToken;
+
+        // 1. Desktop envelope (settings.state) 导入保留 4 项工作区偏好
+        const envelopeImport = await app.request(
+          new Request("http://local/api/import", {
+            method: "POST",
+            headers: authHeaders(token),
+            body: JSON.stringify({
+              kind: "prompthub-backup",
+              exportedAt: "2026-04-21T00:00:00.000Z",
+              payload: {
+                version: 1,
+                exportedAt: "2026-04-21T00:00:00.000Z",
+                prompts: [],
+                folders: [],
+                versions: [],
+                skills: [],
+                skillVersions: [],
+                settings: {
+                  state: {
+                    themeMode: "dark",
+                    language: "zh",
+                    autoSave: true,
+                    startupFolderMode: "pinned",
+                    pinnedStartFolderId: "folder-pin-1",
+                    lastActiveFolderId: "folder-last-2",
+                    backupGuideCollapsed: true,
+                  },
+                },
+              },
+            }),
+          }),
+        );
+        expect(envelopeImport.status).toBe(201);
+
+        const { payload: exportedAfterEnvelope } = await exportPayload(app, token);
+        expect(exportedAfterEnvelope.settings).toEqual(
+          expect.objectContaining({
+            startupFolderMode: "pinned",
+            pinnedStartFolderId: "folder-pin-1",
+            lastActiveFolderId: "folder-last-2",
+            backupGuideCollapsed: true,
+          }),
+        );
+
+        // 2. 直接 JSON 备份导入支持显式 null 清理
+        const directNullImport = await app.request(
+          new Request("http://local/api/import", {
+            method: "POST",
+            headers: authHeaders(token),
+            body: JSON.stringify({
+              version: "web-backup-v2",
+              exportedAt: "2026-04-22T00:00:00.000Z",
+              prompts: [],
+              promptVersions: [],
+              folders: [],
+              skills: [],
+              skillVersions: [],
+              settings: {
+                ...DEFAULT_SETTINGS,
+                startupFolderMode: "last",
+                pinnedStartFolderId: null,
+                lastActiveFolderId: "folder-last-3",
+                backupGuideCollapsed: false,
+              },
+            }),
+          }),
+        );
+        expect(directNullImport.status).toBe(201);
+
+        const { payload: exportedAfterDirect } = await exportPayload(app, token);
+        expect(exportedAfterDirect.settings).toEqual(
+          expect.objectContaining({
+            startupFolderMode: "last",
+            pinnedStartFolderId: null,
+            lastActiveFolderId: "folder-last-3",
+            backupGuideCollapsed: false,
+          }),
+        );
+
+        // 3. 畸形工作区偏好导入应拒收 422 且不污染已有持久化值
+        const malformedImport = await app.request(
+          new Request("http://local/api/import", {
+            method: "POST",
+            headers: authHeaders(token),
+            body: JSON.stringify({
+              version: "web-backup-v2",
+              exportedAt: "2026-04-23T00:00:00.000Z",
+              prompts: [],
+              promptVersions: [],
+              folders: [],
+              skills: [],
+              skillVersions: [],
+              settings: {
+                ...DEFAULT_SETTINGS,
+                startupFolderMode: "invalid-mode",
+                pinnedStartFolderId: "bad\u0000folder",
+                lastActiveFolderId: "x".repeat(129),
+                backupGuideCollapsed: "yes",
+              },
+            }),
+          }),
+        );
+        expect(malformedImport.status).toBe(422);
+        const malformedBody = (await malformedImport.json()) as {
+          error: { code: string; message: string };
+        };
+        expect(malformedBody.error.code).toBe("VALIDATION_ERROR");
+        expect(malformedBody.error.message).toContain("settings.startupFolderMode");
+        expect(malformedBody.error.message).toContain("settings.pinnedStartFolderId");
+        expect(malformedBody.error.message).toContain("settings.lastActiveFolderId");
+        expect(malformedBody.error.message).toContain("settings.backupGuideCollapsed");
+
+        const { payload: exportedAfterMalformed } = await exportPayload(app, token);
+        expect(exportedAfterMalformed.settings).toEqual(
+          expect.objectContaining({
+            startupFolderMode: "last",
+            pinnedStartFolderId: null,
+            lastActiveFolderId: "folder-last-3",
+            backupGuideCollapsed: false,
+          }),
+        );
+      } finally {
+        fs.rmSync(dataDir, { recursive: true, force: true });
+      }
+    },
+    TEST_TIMEOUT,
+  );
 });
