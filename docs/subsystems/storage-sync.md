@@ -17,7 +17,7 @@
 | 层级 | 源码路径 | 关键职责与符号 |
 | --- | --- | --- |
 | SQLite 初始化与锁 | `packages/db/src/adapter.ts`、`packages/db/src/init.ts`、`packages/db/src/schema.ts`、`packages/db/src/database-client-lock.ts`、`packages/db/src/database-safety-point.ts` | 数据库初始化、FTS5 自动恢复、跨客户端锁与升级安全点 |
-| 原子文件发布与盘点 | `packages/core/src/canonical-entry-publication.ts`、`packages/core/src/canonical-storage-authority.ts`、`packages/core/src/storage-inventory.ts`、`packages/core/src/journaled-storage-restore.ts`、`packages/core/src/prompt-resource-schema.ts` | `publishCanonicalEntries`（带 `committed` 终态 journal）、清单摘要与 `validatePromptMediaReferences` |
+| 原子文件发布与盘点 | `packages/core/src/canonical-entry-publication.ts`、`packages/core/src/canonical-entry-publication-lock.ts`、`packages/core/src/canonical-storage-authority.ts`、`packages/core/src/storage-inventory.ts`、`packages/core/src/journaled-storage-restore.ts`、`packages/core/src/prompt-resource-schema.ts` | `publishCanonicalEntries`（带 `committed` 终态 journal 与跨进程独占发布锁 `acquireCanonicalPublicationLock`）、清单摘要与 `validatePromptMediaReferences` |
 | 同步作用域与 URL | `packages/shared/types/causal-sync.ts`、`packages/shared/utils/generation-transfer-scope.ts`、`packages/shared/utils/self-hosted-url.ts`、`packages/core/src/renderer-persistence-policy.ts` | `generationTransferApproved`、`generationTransferTarget`、暂停状态 `paused` 与不导出字段白名单 |
 | 升级备份与恢复 | `apps/desktop/src/main/services/upgrade-backup.ts`、`apps/desktop/src/main/services/upgrade-backup-restore.ts`、`apps/desktop/src/main/services/managed-backup-retention.ts`、`apps/desktop/src/main/services/portable-snapshot-archive.ts`、`apps/desktop/src/main/services/portable-snapshot-import.ts`、`apps/desktop/src/main/services/portable-snapshot-restore.ts` | 换库前完整性与媒体引用校验、保险快照回滚、有界保留策略（覆盖升级/恢复/数据库、集中 Agent 配置备份与 Skill 冲突备份）与 ZIP64 便携快照导入导出 |
 | 集中 Agent 配置备份仓库 | `packages/shared/types/agent-config-backup.ts`、`packages/shared/constants/ipc-channels.ts`、`packages/core/src/agent-management/agent-config-backup-store.ts`、`packages/core/src/agent-management/agent-config-backup-fs.ts`、`packages/core/src/agent-management/agent-config-backup-retention.ts`、`packages/core/src/agent-management/agent-encrypted-config-backup.ts`、`packages/core/src/agent-management/agent-legacy-artifact-classification.ts`、`packages/core/src/agent-management/agent-legacy-artifact-scan.ts`、`packages/core/src/agent-management/agent-legacy-artifact-migration.ts`、`packages/core/src/skills/skill-conflict-backup-retention.ts`、`apps/desktop/src/main/services/agent-encrypted-config-backup.ts`、`apps/desktop/src/main/services/agent-legacy-artifact-service.ts`、`apps/desktop/src/main/services/agent-config-backup-service.ts`、`apps/desktop/src/main/ipc/agent-config-backup.ipc.ts`、`apps/desktop/src/preload/api/agent.ts`、`apps/desktop/src/main/services/agent-model-config.ts` | 统一加密（`*.enc`）与明文原始字节（`Buffer`）Agent 配置集中备份元数据（`backup-meta.json`）、独占暂存原子发布、同目标 `sha256` 去重、存量无元数据旧目录兼容、只读查询/安全删除/恢复前自动安全点、仅认已验证完好安全点的有界裁剪、历史 `*.prompthub-*` 四态只读扫描与先预览后显式迁移/清理引擎，以及桌面主进程受控 IPC 与 Preload 安全接线 |
@@ -30,8 +30,10 @@
 
 ## 3. 状态流转与核心契约
 
-### 3.1 原子文件发布与提交终态
+### 3.1 原子文件发布、跨进程独占锁与提交终态
 
+- `publishCanonicalEntries`（覆盖前置恢复 → 暂存 → 切换 → 提交 → `afterCommit` → `cleanupCommitted` 全生命周期）与 `recoverCanonicalEntryPublication` 统一经 `canonical-entry-publication-lock.ts` 在 `data/operations/journals/<operationKey>-publication.lock` 获取跨进程独占租约锁（写入唯一 `leaseId` 临时文件 + `fsync` + `fs.linkSync` 原子挂载；释放前复核 `leaseId` 归属并 `flushDirectory`），同时保留同进程重入语义（发布期内同进程恢复返回 `"none"`、嵌套发布抛 `"Canonical entry publication is already active"`）。
+- 遇到活体持锁（同主机 `process.kill(pid, 0)` 存活或 `EPERM`）、跨主机锁、符号链接/非普通文件、超限或畸形锁文件一律 fail-closed 报错，绝不触碰对方 journal/stage/prior/target；仅在同主机明确证实原 `pid` 已退出（`ESRCH`）时，经专属原子回收闸门复核 `leaseId` 与文件身份（`dev`/`ino`）后安全回收陈旧锁并重试抢锁，防止双进程并发回收误双持。
 - `publishCanonicalEntries` 将多目标写入暂存目录，记录 journal，依次切换目标后立刻标记 `committed`。
 - 若提交后清理 `.prior-*` 临时文件遭遇 I/O 错误，保持已提交的新代一致，绝不回滚部分文件制造新旧混合代。
 
@@ -64,7 +66,7 @@
 
 - **版本轴独立**：`layoutEpoch`、资源 `schemaVersion`、SQLite schema 版本、便携快照版本与同步协议版本各自独立演进，不可由应用版本号反推。
 - **有界保留**：所有受管安全点与恢复快照统一由 `managed-backup-retention.ts` 按数量与体积裁剪，禁止在数据目录旁散落 `.backup-*` 副本。
-- **已知演进边界**：本地记录删空后的持久化删除墓碑（tombstone）与多设备并发冲突解决、以及文件发布跨进程 writer lease 属待补强项（由对应 GitHub Issue 跟踪，不在现行文档中虚报已完成）。
+- **已知演进边界**：本地记录删空后的持久化删除墓碑（tombstone）与多设备并发冲突解决属待补强项（由对应 GitHub Issue 跟踪，不在现行文档中虚报已完成）。
 
 ---
 
@@ -78,6 +80,7 @@ pnpm --dir packages/core exec vitest run \
   tests/agent-config-backup-store.test.ts \
   tests/agent-legacy-artifact-migration.test.ts \
   tests/canonical-entry-publication.test.ts \
+  tests/canonical-entry-publication-multiprocess.test.ts \
   tests/causal-sync.test.ts \
   tests/cross-device-migration.test.ts \
   tests/zip64-streaming.test.ts \

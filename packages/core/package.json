@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./canonical-entry-publication-lock": "./src/canonical-entry-publication-lock.ts",
     "./managed-resources/library": "./src/managed-resources/library.ts",
     "./managed-resources/plugin-packages": "./src/managed-resources/plugin-packages.ts",
     "./*": "./src/*"

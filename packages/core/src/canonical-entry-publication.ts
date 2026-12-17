@@ -2,9 +2,26 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
+import {
+  acquireCanonicalPublicationLock,
+  assertOwnedPublicationPath,
+  assertPublicationOperationKey,
+  canonicalPublicationLockPath,
+  flushPublicationDirectory,
+  publicationPathExists,
+} from "@prompthub/core/canonical-entry-publication-lock";
+
+export {
+  acquireCanonicalPublicationLock,
+  canonicalPublicationLockPath,
+  type AcquireCanonicalPublicationLockOptions,
+  type CanonicalPublicationLock,
+  type CanonicalPublicationLockRecord,
+  type PublicationProcessLiveness,
+} from "@prompthub/core/canonical-entry-publication-lock";
+
 const JOURNAL_KIND = "prompthub-canonical-entry-publication";
 const JOURNAL_VERSION = 3;
-const OPERATION_KEY_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/u;
 const activePublications = new Set<string>();
 const LEGACY_SQL_COMMIT_OPERATIONS = new Set([
   "prompt-sqlite-v1",
@@ -113,50 +130,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function assertOperationKey(value: string): void {
-  if (!OPERATION_KEY_PATTERN.test(value)) {
-    throw new Error("Canonical entry publication operation key is invalid");
-  }
+  assertPublicationOperationKey(value);
 }
 
 function assertOwnedPath(rootPath: string, candidatePath: string): string {
-  const root = path.resolve(rootPath);
-  const candidate = path.resolve(candidatePath);
-  const relative = path.relative(root, candidate);
-  if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) {
-    throw new Error("Canonical entry publication path escapes its root");
-  }
-  let cursor = root;
-  const rootStats = fs.lstatSync(root);
-  if (!rootStats.isDirectory() || rootStats.isSymbolicLink()) {
-    throw new Error("Canonical entry publication root path is unsafe");
-  }
-  for (const segment of relative.split(path.sep).slice(0, -1)) {
-    cursor = path.join(cursor, segment);
-    if (!fs.existsSync(cursor)) break;
-    const stats = fs.lstatSync(cursor);
-    if (!stats.isDirectory() || stats.isSymbolicLink()) {
-      throw new Error("Canonical entry publication parent path is unsafe");
-    }
-  }
-  return candidate;
+  return assertOwnedPublicationPath(rootPath, candidatePath);
 }
 
 export function flushDirectory(directoryPath: string): void {
-  let descriptor: number | null = null;
-  try {
-    descriptor = fs.openSync(directoryPath, "r");
-    fs.fsyncSync(descriptor);
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    // Windows does not expose directory handles through Node's fs.openSync.
-    if (
-      process.platform !== "win32" ||
-      !["EPERM", "EACCES", "EINVAL", "EISDIR", "ENOTSUP"].includes(code ?? "")
-    )
-      throw error;
-  } finally {
-    if (descriptor !== null) fs.closeSync(descriptor);
-  }
+  flushPublicationDirectory(directoryPath);
 }
 
 
@@ -489,13 +471,11 @@ function rollback(
   flushDirectory(path.dirname(filePath));
 }
 
-export function recoverCanonicalEntryPublication(
+function recoverCanonicalEntryPublicationLocked(
   rootPath: string,
   operationKey: string,
   resolveSqliteCommit?: ResolveSqlitePublicationCommit,
 ): "none" | "rolled-back" | "committed" {
-  const activeKey = `${path.resolve(rootPath)}\u0000${operationKey}`;
-  if (activePublications.has(activeKey)) return "none";
   const filePath = journalPath(rootPath, operationKey);
   const journal = readJournal(rootPath, operationKey);
   if (!journal) return "none";
@@ -533,6 +513,37 @@ export function recoverCanonicalEntryPublication(
   }
   rollback(filePath, journal);
   return "rolled-back";
+}
+
+export function recoverCanonicalEntryPublication(
+  rootPath: string,
+  operationKey: string,
+  resolveSqliteCommit?: ResolveSqlitePublicationCommit,
+): "none" | "rolled-back" | "committed" {
+  const resolvedRoot = path.resolve(rootPath);
+  assertOperationKey(operationKey);
+  const activeKey = `${resolvedRoot}\u0000${operationKey}`;
+  if (activePublications.has(activeKey)) return "none";
+  const filePath = journalPath(resolvedRoot, operationKey);
+  const lockFile = canonicalPublicationLockPath(resolvedRoot, operationKey);
+  if (!publicationPathExists(filePath) && !publicationPathExists(lockFile)) {
+    return "none";
+  }
+  const lock = acquireCanonicalPublicationLock({
+    rootPath: resolvedRoot,
+    operationKey,
+  });
+  activePublications.add(activeKey);
+  try {
+    return recoverCanonicalEntryPublicationLocked(
+      resolvedRoot,
+      operationKey,
+      resolveSqliteCommit,
+    );
+  } finally {
+    activePublications.delete(activeKey);
+    lock.release();
+  }
 }
 
 export function recoverCanonicalEntryPublications(
@@ -583,84 +594,89 @@ export function publishCanonicalEntries(
   if (activePublications.has(activeKey)) {
     throw new Error("Canonical entry publication is already active");
   }
-  recoverCanonicalEntryPublication(
+  const lock = acquireCanonicalPublicationLock({
     rootPath,
-    options.operationKey,
-    options.sqliteCommit
-      ? (databasePath, _key, id) => {
-          if (databasePath !== sqliteDatabasePath)
-            throw new Error(
-              "SQLite publication recovery database path mismatch",
-            );
-          return options.sqliteCommit!.resolve(id);
-        }
-      : undefined,
-  );
-  const operationId = crypto.randomUUID();
-  const entries = options.entries.map((entry): JournalEntry => {
-    const targetPath = assertOwnedPath(rootPath, entry.targetPath);
-    if (
-      sqliteDatabasePath &&
-      (targetPath === sqliteDatabasePath ||
-        sqliteDatabasePath.startsWith(`${targetPath}${path.sep}`) ||
-        ["-journal", "-wal", "-shm"].some(
-          (suffix) => targetPath === `${sqliteDatabasePath}${suffix}`,
-        ))
-    )
-      throw new Error("SQLite publication cannot replace its commit database");
-    if (fs.existsSync(targetPath)) {
-      const stat = fs.lstatSync(targetPath);
-      if (stat.isSymbolicLink() || (!stat.isFile() && !stat.isDirectory()))
-        throw new Error("Canonical publication target is unsafe");
-    }
-    if (entry.delete === true && entry.prepare) {
-      throw new Error(
-        "Canonical entry deletion cannot have a prepare callback",
-      );
-    }
-    if (entry.delete !== true && !entry.prepare) {
-      throw new Error(
-        "Canonical entry replacement requires a prepare callback",
-      );
-    }
-    return {
-      targetPath,
-      stagePath:
-        entry.delete === true
-          ? null
-          : path.join(
-              path.dirname(targetPath),
-              `.${path.basename(targetPath)}.stage-${operationId}`,
-            ),
-      priorPath: path.join(
-        path.dirname(targetPath),
-        `.${path.basename(targetPath)}.prior-${operationId}`,
-      ),
-      delete: entry.delete === true,
-      hadPrior: fs.existsSync(targetPath),
-    };
+    operationKey: options.operationKey,
   });
-  if (
-    new Set(entries.map((entry) => entry.targetPath)).size !== entries.length
-  ) {
-    throw new Error("Canonical entry publication has duplicate targets");
-  }
-  const sortedTargets = entries.map((entry) => entry.targetPath).sort();
-  if (
-    sortedTargets.some(
-      (target, index) =>
-        index > 0 &&
-        target.startsWith(`${sortedTargets[index - 1]}${path.sep}`),
-    )
-  )
-    throw new Error("Canonical publication targets overlap");
-  const filePath = journalPath(rootPath, options.operationKey);
   activePublications.add(activeKey);
   let journalWritten = false;
   let committed = false;
   let commitDecisionStarted = false;
   let sqliteCommitAttempted = false;
+  let entries: JournalEntry[] = [];
+  const filePath = journalPath(rootPath, options.operationKey);
+  const operationId = crypto.randomUUID();
   try {
+    recoverCanonicalEntryPublicationLocked(
+      rootPath,
+      options.operationKey,
+      options.sqliteCommit
+        ? (databasePath, _key, id) => {
+            if (databasePath !== sqliteDatabasePath)
+              throw new Error(
+                "SQLite publication recovery database path mismatch",
+              );
+            return options.sqliteCommit!.resolve(id);
+          }
+        : undefined,
+    );
+    entries = options.entries.map((entry): JournalEntry => {
+      const targetPath = assertOwnedPath(rootPath, entry.targetPath);
+      if (
+        sqliteDatabasePath &&
+        (targetPath === sqliteDatabasePath ||
+          sqliteDatabasePath.startsWith(`${targetPath}${path.sep}`) ||
+          ["-journal", "-wal", "-shm"].some(
+            (suffix) => targetPath === `${sqliteDatabasePath}${suffix}`,
+          ))
+      )
+        throw new Error("SQLite publication cannot replace its commit database");
+      if (fs.existsSync(targetPath)) {
+        const stat = fs.lstatSync(targetPath);
+        if (stat.isSymbolicLink() || (!stat.isFile() && !stat.isDirectory()))
+          throw new Error("Canonical publication target is unsafe");
+      }
+      if (entry.delete === true && entry.prepare) {
+        throw new Error(
+          "Canonical entry deletion cannot have a prepare callback",
+        );
+      }
+      if (entry.delete !== true && !entry.prepare) {
+        throw new Error(
+          "Canonical entry replacement requires a prepare callback",
+        );
+      }
+      return {
+        targetPath,
+        stagePath:
+          entry.delete === true
+            ? null
+            : path.join(
+                path.dirname(targetPath),
+                `.${path.basename(targetPath)}.stage-${operationId}`,
+              ),
+        priorPath: path.join(
+          path.dirname(targetPath),
+          `.${path.basename(targetPath)}.prior-${operationId}`,
+        ),
+        delete: entry.delete === true,
+        hadPrior: fs.existsSync(targetPath),
+      };
+    });
+    if (
+      new Set(entries.map((entry) => entry.targetPath)).size !== entries.length
+    ) {
+      throw new Error("Canonical entry publication has duplicate targets");
+    }
+    const sortedTargets = entries.map((entry) => entry.targetPath).sort();
+    if (
+      sortedTargets.some(
+        (target, index) =>
+          index > 0 &&
+          target.startsWith(`${sortedTargets[index - 1]}${path.sep}`),
+      )
+    )
+      throw new Error("Canonical publication targets overlap");
     const preparingJournal: CanonicalEntryPublicationJournal = {
       kind: JOURNAL_KIND,
       version: JOURNAL_VERSION,
@@ -757,5 +773,6 @@ export function publishCanonicalEntries(
     throw error;
   } finally {
     activePublications.delete(activeKey);
+    lock.release();
   }
 }
