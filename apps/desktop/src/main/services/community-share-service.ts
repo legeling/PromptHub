@@ -3,7 +3,7 @@ import path from "node:path";
 
 import {
   CorePluginLibraryService,
-  buildVerifiedPackageZipBuffer,
+  buildCommunityPackagePublishInput,
   createCommunityShareClient,
   createCommunityShareLocalStore,
   createPromptStoreService,
@@ -11,7 +11,9 @@ import {
   getImagesDir,
   getUserDataPath,
   inspectPackageDirectoryForShare,
-  parseGitHubRepoForShare,
+  normalizeOptionalPackageBranch,
+  normalizeOptionalPackageSubpath,
+  sanitizeAutoPackageDescription,
   type CommunityShareClient,
   type CommunityShareLocalStore,
   type CoreMcpLibraryService,
@@ -21,7 +23,6 @@ import type {
   CommunityShareKind,
   CommunityShareListResponse,
   CommunityShareLocalRecord,
-  CommunitySharePackagePayload,
   CommunitySharePackageRemoteDetail,
   CommunitySharePublishResult,
   CommunityShareRemotePreview,
@@ -50,7 +51,6 @@ import {
   isCommunityPackageShareKind,
   isCommunityShareKind,
 } from "@prompthub/shared/utils/community-share-deep-link";
-import { containsAdvertisingLink } from "@prompthub/shared/utils/community-share-rules";
 import type { PromptDB } from "../database/prompt";
 import type { SkillDB } from "../database/skill";
 import {
@@ -81,49 +81,6 @@ import {
   readRuleContent,
   saveRuleContent,
 } from "./rules-workspace";
-
-function normalizeOptionalPackageBranch(
-  branch: string | null | undefined,
-): string | undefined {
-  if (typeof branch !== "string") {
-    return undefined;
-  }
-  const trimmed = branch.trim();
-  return trimmed.length > 0 ? trimmed : undefined;
-}
-
-function normalizeOptionalPackageSubpath(
-  subpath: string | null | undefined,
-): string | undefined {
-  if (typeof subpath !== "string") {
-    return undefined;
-  }
-  const normalized = subpath
-    .trim()
-    .replace(/\\/gu, "/")
-    .replace(/^(?:\.\/)+/u, "")
-    .replace(/^\/+|\/+$/gu, "");
-  if (normalized.length === 0 || normalized === ".") {
-    return undefined;
-  }
-  return normalized;
-}
-
-function sanitizeAutoPackageDescription(
-  rawDescription: string | null | undefined,
-): string {
-  const trimmed = rawDescription?.trim() ?? "";
-  if (trimmed.length === 0) {
-    return "";
-  }
-  if (
-    /^installed from\s+/iu.test(trimmed) ||
-    containsAdvertisingLink(trimmed)
-  ) {
-    return "";
-  }
-  return trimmed;
-}
 
 /** 桌面主进程社区分享服务依赖注入接口（便于单测隔离）。 */
 export interface CommunityShareDesktopServiceDeps {
@@ -477,7 +434,7 @@ export function createCommunityShareDesktopService(
       request: PublishCommunityPackageShareRequest,
     ) => {
       const meta = resolvePackageMetadata(request.kind, request.assetId);
-      const built = buildVerifiedPackageZipBuffer({
+      const prepared = buildCommunityPackagePublishInput({
         kind: request.kind,
         assetId: request.assetId,
         name: meta.name,
@@ -486,77 +443,15 @@ export function createCommunityShareDesktopService(
         sourceUrl: meta.sourceUrl,
         branch: meta.branch,
         subpath: meta.subpath,
-      });
-      const resolvedGitHub = parseGitHubRepoForShare(
-        meta.sourceUrl,
-        meta.branch,
-        meta.subpath,
-      );
-      const effectiveMode =
-        request.sourceMode ?? (resolvedGitHub ? "github" : "zip");
-      if (effectiveMode === "github" && resolvedGitHub === undefined) {
-        throw new Error(
-          "GitHub publish mode requires a valid public https://github.com/<owner>/<repo> URL",
-        );
-      }
-      const tags = (request.tags ?? [])
-        .map((item) => item.trim())
-        .filter((item) => item.length > 0)
-        .slice(0, 12);
-      const safetySummary =
-        built.inspection.checks.find((item) => item.id === "security")
-          ?.message ?? "Local static safety scan passed";
-      const payload: CommunitySharePackagePayload =
-        effectiveMode === "github"
-          ? {
-              kind: request.kind,
-              sourceMode: "github",
-              name: meta.name,
-              fileCount: built.inspection.fileCount,
-              totalBytes: built.inspection.totalBytes,
-              tags,
-              safetySummary,
-              github: {
-                repoUrl: resolvedGitHub!.repoUrl,
-                owner: resolvedGitHub!.owner,
-                repo: resolvedGitHub!.repo,
-                ref: resolvedGitHub!.branch,
-                packagePath: resolvedGitHub!.subpath,
-              },
-              readmeExcerpt: built.readmeExcerpt,
-            }
-          : {
-              kind: request.kind,
-              sourceMode: "zip",
-              name: meta.name,
-              fileCount: built.inspection.fileCount,
-              totalBytes: built.inspection.totalBytes,
-              tags,
-              safetySummary,
-              packageArchive: {
-                sha256: built.zipSha256,
-                byteSize: built.zipBytes.byteLength,
-                fileCount: built.inspection.fileCount,
-              },
-              readmeExcerpt: built.readmeExcerpt,
-            };
-
-      return client.publishPackageShare({
-        kind: request.kind,
-        assetId: request.assetId,
-        title: (request.title ?? meta.name).trim() || meta.name,
-        description: (request.description ?? meta.description).trim(),
-        author: (request.author ?? "").trim(),
+        sourceMode: request.sourceMode,
+        title: request.title,
+        descriptionOverride: request.description,
+        author: request.author,
         license: request.license,
         visibility: request.visibility,
-        tags,
-        payload,
-        packageZipBase64:
-          effectiveMode === "zip"
-            ? Buffer.from(built.zipBytes).toString("base64")
-            : undefined,
-        sourceDigest: built.contentDigest,
+        tags: request.tags,
       });
+      return client.publishPackageShare(prepared.publishInput);
     },
 
     updatePackageShare: async (
@@ -572,7 +467,7 @@ export function createCommunityShareDesktopService(
         );
       }
       const meta = resolvePackageMetadata(existing.kind, existing.assetId);
-      const built = buildVerifiedPackageZipBuffer({
+      const prepared = buildCommunityPackagePublishInput({
         kind: existing.kind,
         assetId: existing.assetId,
         name: meta.name,
@@ -581,79 +476,17 @@ export function createCommunityShareDesktopService(
         sourceUrl: meta.sourceUrl,
         branch: meta.branch,
         subpath: meta.subpath,
-      });
-      const resolvedGitHub = parseGitHubRepoForShare(
-        meta.sourceUrl,
-        meta.branch,
-        meta.subpath,
-      );
-      const effectiveMode =
-        request.sourceMode ??
-        existing.packageSourceMode ??
-        (resolvedGitHub ? "github" : "zip");
-      if (effectiveMode === "github" && resolvedGitHub === undefined) {
-        throw new Error(
-          "GitHub publish mode requires a valid public https://github.com/<owner>/<repo> URL",
-        );
-      }
-      const tags = (request.tags ?? [])
-        .map((item) => item.trim())
-        .filter((item) => item.length > 0)
-        .slice(0, 12);
-      const safetySummary =
-        built.inspection.checks.find((item) => item.id === "security")
-          ?.message ?? "Local static safety scan passed";
-      const payload: CommunitySharePackagePayload =
-        effectiveMode === "github"
-          ? {
-              kind: existing.kind,
-              sourceMode: "github",
-              name: meta.name,
-              fileCount: built.inspection.fileCount,
-              totalBytes: built.inspection.totalBytes,
-              tags,
-              safetySummary,
-              github: {
-                repoUrl: resolvedGitHub!.repoUrl,
-                owner: resolvedGitHub!.owner,
-                repo: resolvedGitHub!.repo,
-                ref: resolvedGitHub!.branch,
-                packagePath: resolvedGitHub!.subpath,
-              },
-              readmeExcerpt: built.readmeExcerpt,
-            }
-          : {
-              kind: existing.kind,
-              sourceMode: "zip",
-              name: meta.name,
-              fileCount: built.inspection.fileCount,
-              totalBytes: built.inspection.totalBytes,
-              tags,
-              safetySummary,
-              packageArchive: {
-                sha256: built.zipSha256,
-                byteSize: built.zipBytes.byteLength,
-                fileCount: built.inspection.fileCount,
-              },
-              readmeExcerpt: built.readmeExcerpt,
-            };
-
-      return client.updatePackageShare({
-        shareId: request.shareId,
-        kind: existing.kind,
-        assetId: existing.assetId,
-        title: (request.title ?? existing.title).trim() || meta.name,
-        description: (request.description ?? meta.description).trim(),
-        author: (request.author ?? existing.author).trim(),
+        sourceMode: request.sourceMode ?? existing.packageSourceMode,
+        title: request.title ?? existing.title,
+        descriptionOverride: request.description,
+        author: request.author ?? existing.author,
         license: request.license ?? existing.license,
         visibility: request.visibility ?? existing.visibility,
-        tags,
-        payload,
-        packageZipBase64:
-          effectiveMode === "zip"
-            ? Buffer.from(built.zipBytes).toString("base64")
-            : undefined,
-        sourceDigest: built.contentDigest,
+        tags: request.tags,
+      });
+      return client.updatePackageShare({
+        shareId: request.shareId,
+        ...prepared.publishInput,
       });
     },
 

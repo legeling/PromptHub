@@ -14,6 +14,7 @@ import { handleFolderCommand } from "./folder-command";
 import { handleDoctorCommand } from "./doctor-command";
 import { handleWorkspaceCommand, handleSyncCommand } from "./workspace-command";
 import { handleRulesCommand } from "./rules-command";
+import { handleShareCommand } from "./share-command";
 import { handleSkillCommand } from "./skill-command";
 import { mapNpxSkillsLockErrorToCliError } from "./skill-npx-command";
 import { normalizeSkillCommandError } from "./skill/errors";
@@ -332,6 +333,10 @@ async function runCliOperation(
     }
     if (resource === "rules") {
       await handleRulesCommand(commandArgs, context);
+      return EXIT_CODES.OK;
+    }
+    if (resource === "share") {
+      await handleShareCommand(commandArgs, context, databaseHooks);
       return EXIT_CODES.OK;
     }
     if (resource === "workspace") {
