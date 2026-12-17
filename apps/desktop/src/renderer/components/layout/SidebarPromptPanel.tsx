@@ -16,6 +16,7 @@ import {
   XIcon,
 } from "lucide-react";
 import { useState, type MouseEvent, type ReactNode } from "react";
+import { isFolderLockedByPrivatePolicy } from "@prompthub/shared/utils/folder-visibility";
 import { SortableTree } from "./tree/SortableTree";
 import { SidebarNavigationItem } from "./SidebarNavigationItem";
 import {
@@ -312,10 +313,19 @@ function SidebarPromptFolderContents({
     useState<FolderContextMenuState | null>(null);
   const toggleFolderHideInAll = useFolderHideInAllToggle();
   const selectFolder = (folder: SidebarController["folders"][number]) => {
-    if (folder.isPrivate && !controller.unlockedFolderIds.has(folder.id)) {
+    if (
+      isFolderLockedByPrivatePolicy(
+        controller.folders,
+        folder.id,
+        controller.unlockedFolderIds,
+      )
+    ) {
       controller.setPasswordFolder(folder);
       controller.setIsPasswordModalOpen(true);
-    } else controller.openPromptFolder(folder.id);
+      return;
+    }
+
+    controller.openPromptFolder(folder.id);
   };
   const openEditFolder = (folder: SidebarController["folders"][number]) => {
     controller.setEditingFolder(folder);

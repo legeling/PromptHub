@@ -5,9 +5,12 @@ import type {
   CreateFolderDTO,
   UpdateFolderDTO,
 } from "@prompthub/shared/types";
+import { collectPrivateAncestorChainIds } from "@prompthub/shared/utils/folder-visibility";
 import * as db from "../services/database";
 import { scheduleAllSaveSync } from "../services/webdav-save-sync";
 import { useSettingsStore } from "./settings.store";
+
+const FAVORITES_FOLDER_ID = "favorites";
 
 interface FolderState {
   folders: Folder[];
@@ -23,6 +26,7 @@ interface FolderState {
   updateFolder: (id: string, data: UpdateFolderDTO) => Promise<void>;
   deleteFolder: (id: string) => Promise<void>;
   selectFolder: (id: string | null) => void;
+  unlockAndSelectFolder: (id: string) => void;
   toggleExpand: (id: string) => void;
   unlockFolder: (id: string) => void;
   lockFolder: (id: string) => void;
@@ -107,29 +111,61 @@ export const useFolderStore = create<FolderState>((set, get) => ({
 
   selectFolder: (id) => {
     set((state) => {
-      // If switching folders and the previous folder is private, clear unlock state
-      // Simple approach: clear all unlock states when switching folders
-      // User requirement: auto-lock when selecting other folders or all prompts
-      // Safest approach: reset unlock states whenever switching folders
-      // 如果切换了文件夹，且之前的文件夹是私密的，则清除解锁状态
-      // 这里简单处理：切换文件夹时，清除所有解锁状态（或者只清除当前选中的）
-      // 用户需求：如果选择了其他文件夹或者选择了全部Prompts后自动锁住
-      // 所以最安全的做法是：只要切换文件夹，就重置解锁状态
-      // 但如果用户只是在同一个私密文件夹内操作（虽然selectFolder不会变），不需要锁住
-      // If id !== state.selectedFolderId,说明切换了
-      // If id !== state.selectedFolderId, indicates switched
-      if (id !== state.selectedFolderId) {
+      if (id === state.selectedFolderId) {
+        return { selectedFolderId: id };
+      }
+
+      if (id === null || id === FAVORITES_FOLDER_ID) {
         return {
           selectedFolderId: id,
-          unlockedFolderIds: new Set(), // Clear all unlock states for security
-          // 清空所有解锁状态，确保安全
+          unlockedFolderIds: new Set(),
         };
       }
-      return { selectedFolderId: id };
+
+      // 切换目录时按安全边界收紧解锁集：仅保留目标目录私密祖先链上已经解锁的目录，
+      // 切换到普通目录、全部/收藏或其他未解锁私密目录时，原有私密目录均自动重新上锁；
+      // 在已解锁私密父目录与其普通子目录之间切换时保持父目录解锁态不误锁。
+      const requiredPrivateIds = collectPrivateAncestorChainIds(
+        state.folders,
+        id,
+      );
+      const retainedUnlocked = new Set<string>();
+      for (const requiredId of requiredPrivateIds) {
+        if (state.unlockedFolderIds.has(requiredId)) {
+          retainedUnlocked.add(requiredId);
+        }
+      }
+
+      return {
+        selectedFolderId: id,
+        unlockedFolderIds: retainedUnlocked,
+      };
     });
     // v0.6.2 #74: remember real folder activations for "restore last folder"
     // startup mode. Root selection (null) keeps the previous memory.
     // 记录真实激活的文件夹；选择“全部”（null）不覆盖记忆。
+    useSettingsStore.getState().recordLastActiveFolder(id);
+  },
+
+  unlockAndSelectFolder: (id) => {
+    set((state) => {
+      // 单次原子更新选中目录与解锁集合，避免先 unlock 再 selectFolder 触发清空竞态或中间帧闪烁；
+      // 同时仅保留目标目录必需的私密祖先链，确保从私密目录 A 切到私密目录 B 时 A 立即自动重锁。
+      const requiredPrivateIds = collectPrivateAncestorChainIds(
+        state.folders,
+        id,
+      );
+      const nextUnlocked = new Set<string>(requiredPrivateIds);
+      const targetExists = state.folders.some((folder) => folder.id === id);
+      if (!targetExists && id !== FAVORITES_FOLDER_ID) {
+        nextUnlocked.add(id);
+      }
+
+      return {
+        selectedFolderId: id,
+        unlockedFolderIds: nextUnlocked,
+      };
+    });
     useSettingsStore.getState().recordLastActiveFolder(id);
   },
 
@@ -147,7 +183,18 @@ export const useFolderStore = create<FolderState>((set, get) => ({
   unlockFolder: (id) =>
     set((state) => {
       const newUnlocked = new Set(state.unlockedFolderIds);
-      newUnlocked.add(id);
+      const requiredPrivateIds = collectPrivateAncestorChainIds(
+        state.folders,
+        id,
+      );
+      if (requiredPrivateIds.length > 0) {
+        for (const requiredId of requiredPrivateIds) {
+          newUnlocked.add(requiredId);
+        }
+      } else {
+        newUnlocked.add(id);
+      }
+
       return { unlockedFolderIds: newUnlocked };
     }),
 

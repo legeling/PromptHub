@@ -17,6 +17,9 @@ function useSidebarFolderBindings() {
   const selectFolder = useFolderStore((state) => state.selectFolder);
   const unlockedFolderIds = useFolderStore((state) => state.unlockedFolderIds);
   const unlockFolder = useFolderStore((state) => state.unlockFolder);
+  const unlockAndSelectFolder = useFolderStore(
+    (state) => state.unlockAndSelectFolder,
+  );
   const expandedIds = useFolderStore((state) => state.expandedIds);
   const toggleExpand = useFolderStore((state) => state.toggleExpand);
   const moveFolder = useFolderStore((state) => state.moveFolder);
@@ -26,6 +29,7 @@ function useSidebarFolderBindings() {
     selectFolder,
     unlockedFolderIds,
     unlockFolder,
+    unlockAndSelectFolder,
     expandedIds,
     toggleExpand,
     moveFolder,
@@ -171,7 +175,19 @@ function useSidebarPromptNavigation(
     (folderId: string) => {
       prompt.returnToPromptList();
       folders.selectFolder(folderId);
-      if (currentPage !== "home") onNavigate("home");
+      if (currentPage !== "home") {
+        onNavigate("home");
+      }
+    },
+    [currentPage, folders, onNavigate, prompt],
+  );
+  const openUnlockedPromptFolder = useCallback(
+    (folderId: string) => {
+      prompt.returnToPromptList();
+      folders.unlockAndSelectFolder(folderId);
+      if (currentPage !== "home") {
+        onNavigate("home");
+      }
     },
     [currentPage, folders, onNavigate, prompt],
   );
@@ -199,6 +215,7 @@ function useSidebarPromptNavigation(
   return {
     openPromptTypeFilter,
     openPromptFolder,
+    openUnlockedPromptFolder,
     openRelationshipGraph,
     openGenerationWorkbench,
     openPromptStore,

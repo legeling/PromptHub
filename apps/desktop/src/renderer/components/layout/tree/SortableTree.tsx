@@ -28,7 +28,10 @@ import {
 import { SortableTreeItem } from './SortableTreeItem';
 import { getFlattenedTree, getProjection, removeChildrenOf, indentationWidth, FlattenedItem } from './utilities';
 import type { Folder } from '@prompthub/shared/types';
-import { collectPrivateFolderIds } from '@prompthub/shared/utils/folder-visibility';
+import {
+  collectPrivateFolderIds,
+  isFolderLockedByPrivatePolicy,
+} from '@prompthub/shared/utils/folder-visibility';
 
 const dropAnimationConfig: DropAnimation = {
   sideEffects: defaultDropAnimationSideEffects({
@@ -308,7 +311,7 @@ export function SortableTree({
                 hasChildren={hasChildrenById.has(item.id)}
                 isExpanded={expandedIds.has(item.id)}
                 isActive={selectedFolderId === item.id && currentPage === 'home'}
-                isLocked={item.isPrivate && !unlockedFolderIds.has(item.id)}
+                isLocked={isFolderLockedByPrivatePolicy(folders, item.id, unlockedFolderIds)}
                 isHiddenInAll={Boolean(!privateFolderIds.has(item.id) && item.hideInAll)}
                 promptCount={folderPromptCounts?.get(item.id) ?? 0}
                 onSelect={() => handleSelectFolder(item)}
@@ -356,7 +359,7 @@ export function SortableTree({
                 hasChildren={hasChildrenById.has(activeItem.id)}
                 isExpanded={expandedIds.has(activeItem.id)}
                 isActive={selectedFolderId === activeItem.id && currentPage === 'home'}
-                isLocked={activeItem.isPrivate && !unlockedFolderIds.has(activeItem.id)}
+                isLocked={isFolderLockedByPrivatePolicy(folders, activeItem.id, unlockedFolderIds)}
                 isHiddenInAll={Boolean(!privateFolderIds.has(activeItem.id) && activeItem.hideInAll)}
                 promptCount={folderPromptCounts?.get(activeItem.id) ?? 0}
                 style={{

@@ -165,6 +165,82 @@ export function collectPrivateFolderIds(
 }
 
 /**
+ * 收集目标文件夹及其祖先链上所有标记为私密（`isPrivate === true`）的文件夹 ID。
+ *
+ * 通过显式 `visited` 集合防止循环 `parentId` 导致死循环；结果可用于在解锁嵌套私密子目录时
+ * 一次性解锁整条必需私密链，并在切换目录时仅保留目标路径所需的既有解锁状态。
+ *
+ * @param folders - 全部文件夹节点
+ * @param folderId - 目标文件夹 ID
+ * @returns 目标节点至根路径上所有私密文件夹 ID（由近及远）
+ * @throws {never} 本函数为纯遍历计算，不抛出异常
+ */
+export function collectPrivateAncestorChainIds(
+  folders: readonly FolderHierarchyNode[],
+  folderId: string,
+): string[] {
+  if (!folderId || folderId === EMPTY_FOLDER_ID || folders.length === 0) {
+    return [];
+  }
+
+  const folderById = new Map<string, FolderHierarchyNode>();
+  for (const folder of folders) {
+    folderById.set(folder.id, folder);
+  }
+
+  const privateChainIds: string[] = [];
+  const visited = new Set<string>();
+  let currentId: string | null | undefined = folderId;
+
+  while (currentId && currentId !== EMPTY_FOLDER_ID && !visited.has(currentId)) {
+    visited.add(currentId);
+    const currentFolder = folderById.get(currentId);
+    if (!currentFolder) {
+      break;
+    }
+
+    if (currentFolder.isPrivate === true) {
+      privateChainIds.push(currentFolder.id);
+    }
+
+    currentId = currentFolder.parentId;
+  }
+
+  return privateChainIds;
+}
+
+/**
+ * 判断目标文件夹在当前已解锁集合下是否仍处于锁定态。
+ *
+ * 只要目标文件夹自身或其任意祖先文件夹为私密目录且未在 `unlockedFolderIds` 中，
+ * 即判定为锁定态，防止跳过锁定的私密父目录直接进入子目录。
+ *
+ * @param folders - 全部文件夹节点
+ * @param folderId - 目标文件夹 ID
+ * @param unlockedFolderIds - 当前已解锁的私密文件夹 ID 集合
+ * @returns 若仍需密码解锁则返回 `true`
+ * @throws {never} 本函数为纯布尔判定，不抛出异常
+ */
+export function isFolderLockedByPrivatePolicy(
+  folders: readonly FolderHierarchyNode[],
+  folderId: string,
+  unlockedFolderIds: ReadonlySet<string>,
+): boolean {
+  const requiredPrivateIds = collectPrivateAncestorChainIds(folders, folderId);
+  if (requiredPrivateIds.length === 0) {
+    return false;
+  }
+
+  for (const requiredId of requiredPrivateIds) {
+    if (!unlockedFolderIds.has(requiredId)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
  * 判断当前是否处于应应用 `hideInAll` 过滤的「全部提示词」默认视图。
  *
  * 仅当未选定任何具体文件夹或独立视图（如收藏夹/回收站），且未开启临时显示隐藏项时返回 `true`。

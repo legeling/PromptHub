@@ -149,8 +149,7 @@ function SidebarUnlockDialog({
     controller.setPasswordFolder(null);
   };
   const unlock = () => {
-    controller.unlockFolder(passwordFolder.id);
-    controller.openPromptFolder(passwordFolder.id);
+    controller.openUnlockedPromptFolder(passwordFolder.id);
     close();
   };
   return (
