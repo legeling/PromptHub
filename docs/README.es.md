@@ -15,6 +15,8 @@ Un espacio de trabajo local-first para prompts, skills y assets de codificación
 
 La última versión estable es `0.7.0`, publicada el 2026-12-14.
 
+[Candidato de lanzamiento local](../CHANGELOG.md#071---2026-12-17) · `0.7.1`
+
   <br/>
 
 ![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white)

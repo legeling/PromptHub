@@ -1,6 +1,6 @@
 {
   "name": "prompthub-cli",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "PromptHub CLI - standalone command line product",
   "license": "AGPL-3.0",
   "type": "module",

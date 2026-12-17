@@ -15,6 +15,8 @@
 
 最新穩定版為 `0.7.0`，已於 2026-12-14 發布。
 
+[本機發布候選版](../CHANGELOG.md#071---2026-12-17) · `0.7.1`
+
   <br/>
 
 ![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white)

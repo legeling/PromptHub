@@ -4,6 +4,50 @@
 
 后续改动将记录于此。 / Changes after 0.7.0 will be recorded here.
 
+## [0.7.1] - 2026-12-17
+
+### Features
+
+- **One-Click Publishing Across All 5 Asset Types**: Streamlines in-app sharing for Prompts, Rules, MCP servers, Skills, and Plugins so every asset can be published straight to the Community Store with prefilled metadata and zero required extra fields. Collapses optional author, license, and visibility controls by default in the Skill and Plugin share dialog, adds `Cmd/Ctrl+Enter` instant submit shortcuts across share dialogs, and presents all 5 asset categories across the Community Store.
+- **One-Command CLI Publishing & Management (`prompthub share`)**: Adds the top-level `prompthub share` command for Prompts, MCP servers, Rules (workspace rules or local `.md`/`.mdc` files), Skills, and Plugins (managed packages or local directories) with automatic GitHub-source vs. scanned ZIP upload selection, credential redaction, `--dry-run` preflight, and `list` / `update` / `remove` management sharing the `0600` local ledger with Desktop. Aligns `prompthub prompt store` to All and Curated tiers with shared import provenance.
+- **Full-Text Prompt Search & Top-Bar Tag Filtering**: Extends top-bar search to match Prompt body content and tags alongside titles, and applies SQL column projection to keep large Prompt libraries fast and responsive.
+- **Automatic Skill Update Checks & Notifications**: Detects upstream updates for installed Skills and surfaces actionable update notifications directly inside the Desktop Skills workspace.
+
+### Improvements
+
+- **Unrestricted Large Skill/Plugin Packages & Unified Text Detection**: Lifts overly restrictive file-count caps on large Skills and Plugins and unifies CSV and extensionless UTF-8 text recognition across Desktop and CLI.
+- **Proxy-Accelerated Community Store & 7-Language Error Copy**: Routes Community Store requests through the system network proxy for faster loading and replaces raw network failures with clear, localized guidance across all 7 interface languages.
+- **Resilient CLI Settings & Multi-Source Package Resolution**: Resolves official CLI packages via CDN mirrors, release redirects, and bundled fallbacks so the Desktop CLI settings page remains responsive even when anonymous GitHub API requests are rate-limited.
+
+### Fixes
+
+- **Private Folder First-Unlock & Privacy Isolation**: Fixes first-time private folder unlock reliability and tightens privacy boundaries across the relationship graph and sidebar views so locked items stay fully isolated.
+- **Cross-Process Storage Locking & External-Edit Protection**: Adds cross-process publication locking for canonical storage and community share ledgers to prevent duplicate publishes or lost management records across concurrent CLI and Desktop runs, and protects external modifications to Rules, MCP servers, and Plugins from accidental overwrites.
+- **Self-Hosted Web Preferences & Windows Compatibility**: Fixes preference persistence in self-hosted Web deployments and hardens cross-platform Windows path, lock, and CLI test compatibility.
+
+---
+
+<!-- lang:zh -->
+
+### 新功能
+
+- **全 5 类资产应用内一键直投与快捷发布**：全面精简桌面端 Prompt、Rules、MCP、Skill 与 Plugin 投稿体验，打开即可自动预填元信息、零必填附加项一键公开发布至社区商店；Skill 与 Plugin 投稿弹窗将作者、协议、可见性默认收纳进折叠区，双投稿弹窗均支持 `⌘/Ctrl+Enter` 快捷键直投，并在社区商店完整呈现全部 5 类资产。
+- **独立 CLI 一条命令快速投稿与跨端管理（`prompthub share`）**：新增顶级 `prompthub share` 命令，支持 Prompt、MCP、Rules（工作区规则或本地 `.md`/`.mdc` 文件）、Skill 与 Plugin（受管包或本地目录）一条命令直投，自动判定 GitHub 公开源登记或安检 ZIP 直传，内置密钥脱敏、`--dry-run` 预检及与桌面端共享 `0600` 台账的 `list` / `update` / `remove` 管理；同步将 `prompthub prompt store` 对齐「全部 / 精选」两档筛选与共享导入溯源。
+- **Prompt 顶栏标签与正文全文检索及大库提速**：顶部搜索扩展支持 Prompt 正文全文与标签检索，并结合列表列裁剪查询显著提升大提示词库加载与滚动流畅度。
+- **Skill 自动更新提醒**：自动检查已安装 Skill 的上游更新，在桌面端 Skills 工作台提供清晰的更新提醒与便捷升级入口。
+
+### 改进
+
+- **解除大型 Skill/Plugin 文件数限制与统一文本识别**：放开大型 Skill 与 Plugin 的过度文件数上限约束，并统一桌面端与 CLI 对 CSV 及无扩展名纯文本文件的识别口径。
+- **社区商店系统代理提速与 7 语人话报错**：社区商店请求接入系统网络代理以提升加载速度，并将生硬网络报错统一替换为 7 种界面语言下的清晰指引。
+- **CLI 设置页多源解析解除限流阻塞**：桌面端内置 CLI 安装源改用多线路解析与随包兜底，消除匿名 GitHub API 限流导致的设置页加载阻塞。
+
+### 问题修复
+
+- **私密目录首次解锁修复与隐私隔离加固**：修复私密文件夹首次解锁异常，并加固关系图谱与侧栏计数等视图的隐私隔离，确保未解锁内容不发生信息泄露。
+- **跨进程存储独占锁与外部改动冲突保护**：为规范存储与社区分享台账引入跨进程发布互斥锁，杜绝 CLI 与桌面端并发操作导致的重复公开或记录丢失，并强化规则、MCP 与 Plugin 的外部修改冲突保护。
+- **自托管 Web 设置持久化与 Windows 跨平台兼容加固**：修复自托管 Web 端设置偏好持久化问题，并完善 Windows 路径隔离、文件锁与 CLI 运行兼容性。
+
 ## [0.7.0] - 2026-12-14
 
 ### Features
