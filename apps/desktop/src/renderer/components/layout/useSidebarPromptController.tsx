@@ -6,7 +6,12 @@ import { useFolderStore } from "../../stores/folder.store";
 import { usePromptStore } from "../../stores/prompt.store";
 import { useSettingsStore } from "../../stores/settings.store";
 import { useUIStore } from "../../stores/ui.store";
-import { buildPromptStats } from "../../services/prompt-filter";
+import {
+  buildPromptStats,
+  filterGraphVisiblePrompts,
+  filterSidebarTagSourcePrompts,
+  filterVisiblePrompts,
+} from "../../services/prompt-filter";
 import { mergePromptTagCatalog } from "../prompt/prompt-modal-utils";
 import type { FlattenedItem } from "./tree/utilities";
 import type { PageType } from "./sidebar-controller-types";
@@ -51,6 +56,9 @@ function useSidebarPromptBindings() {
   const setWorkbenchSidebarExpanded = useUIStore(
     (state) => state.setWorkbenchSidebarExpanded,
   );
+  const showHiddenFoldersInAll = useUIStore(
+    (state) => state.showHiddenFoldersInAll,
+  );
   return {
     prompts,
     promptViewMode,
@@ -62,6 +70,7 @@ function useSidebarPromptBindings() {
     toggleFilterTag,
     clearFilterTags,
     setWorkbenchSidebarExpanded,
+    showHiddenFoldersInAll,
   };
 }
 
@@ -78,20 +87,82 @@ function buildFolderPromptCounts(
 
 function useSidebarPromptMetrics(
   prompts: ReturnType<typeof useSidebarPromptBindings>["prompts"],
+  folders: Folder[],
+  selectedFolderId: string | null,
+  unlockedFolderIds: Set<string>,
+  showHiddenFoldersInAll: boolean,
   promptTagCatalog: string[],
 ) {
-  const promptStats = useMemo(() => buildPromptStats(prompts), [prompts]);
+  // 「全部 / 文本 / 绘图 / 视频」角标与点击后主列表 `filterVisiblePrompts` 保持同源口径：
+  // 排除私密文件夹作用域，并在未开启临时显示隐藏目录时排除 `hideInAll` 目录。
+  const allViewPrompts = useMemo(
+    () =>
+      filterVisiblePrompts({
+        prompts,
+        selectedFolderId: null,
+        folders,
+        unlockedFolderIds,
+        includeHiddenFolders: showHiddenFoldersInAll,
+        promptTypeFilter: "all",
+      }),
+    [folders, prompts, showHiddenFoldersInAll, unlockedFolderIds],
+  );
+  const promptStats = useMemo(
+    () => buildPromptStats(allViewPrompts),
+    [allViewPrompts],
+  );
+  // 「收藏」视图排除私密目录但包含非私密 `hideInAll` 目录中的已收藏条目，与主列表口径保持一致。
+  const favoriteCount = useMemo(
+    () =>
+      filterVisiblePrompts({
+        prompts,
+        selectedFolderId: "favorites",
+        folders,
+        unlockedFolderIds,
+        promptTypeFilter: "all",
+      }).length,
+    [folders, prompts, unlockedFolderIds],
+  );
+  // 关系图谱角标与图谱实际渲染节点集完全同源。
+  const graphCount = useMemo(
+    () =>
+      filterGraphVisiblePrompts({
+        prompts,
+        folders,
+        unlockedFolderIds,
+        includeHiddenFolders: showHiddenFoldersInAll,
+      }).length,
+    [folders, prompts, showHiddenFoldersInAll, unlockedFolderIds],
+  );
   const folderPromptCounts = useMemo(
     () => buildFolderPromptCounts(prompts),
     [prompts],
   );
+  const tagSourcePrompts = useMemo(
+    () =>
+      filterSidebarTagSourcePrompts({
+        prompts,
+        folders,
+        selectedFolderId,
+        unlockedFolderIds,
+        includeHiddenFolders: showHiddenFoldersInAll,
+      }),
+    [
+      folders,
+      prompts,
+      selectedFolderId,
+      showHiddenFoldersInAll,
+      unlockedFolderIds,
+    ],
+  );
   const uniqueTags = useMemo(
-    () => mergePromptTagCatalog(prompts, promptTagCatalog),
-    [promptTagCatalog, prompts],
+    () => mergePromptTagCatalog(tagSourcePrompts, promptTagCatalog),
+    [promptTagCatalog, tagSourcePrompts],
   );
   return {
     promptStats,
-    favoriteCount: promptStats.favoriteCount,
+    favoriteCount,
+    graphCount,
     folderPromptCounts,
     uniqueTags,
   };
@@ -350,6 +421,10 @@ export function useSidebarPromptController(
   const tagSettings = useSidebarPromptTagSettings();
   const metrics = useSidebarPromptMetrics(
     prompt.prompts,
+    folders.folders,
+    folders.selectedFolderId,
+    folders.unlockedFolderIds,
+    prompt.showHiddenFoldersInAll,
     tagSettings.promptTagCatalog,
   );
   const tagActions = useSidebarPromptTagActions(

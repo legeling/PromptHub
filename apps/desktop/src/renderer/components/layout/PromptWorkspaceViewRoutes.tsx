@@ -1,38 +1,114 @@
-import { useCallback } from "react";
+import { useCallback, useMemo } from "react";
 import type { PromptSummary } from "@prompthub/shared/types";
+import { isPromptLockedByPrivatePolicy } from "@prompthub/shared/utils/folder-visibility";
+import {
+  filterGraphVisiblePrompts,
+  filterRelationsForVisiblePrompts,
+} from "../../services/prompt-filter";
+import { useFolderStore } from "../../stores/folder.store";
 import { PromptViewContainers } from "../prompt/PromptViewContainers";
 import { usePromptWorkspaceContext } from "./PromptWorkspaceContext";
 
-function useGraphPromptSelection() {
-  const { derived, state, stores } = usePromptWorkspaceContext();
+function useGraphPromptSelection(graphVisiblePromptIds: ReadonlySet<string>) {
+  const { state, stores } = usePromptWorkspaceContext();
   return useCallback(
     (promptId: string) => {
+      if (!graphVisiblePromptIds.has(promptId)) {
+        return;
+      }
+
+      const targetPrompt = stores.promptData.prompts.find(
+        (item) => item.id === promptId,
+      );
+      if (
+        !targetPrompt ||
+        isPromptLockedByPrivatePolicy(
+          targetPrompt,
+          stores.folderData.folders,
+          stores.folderData.unlockedFolderIds,
+        )
+      ) {
+        return;
+      }
+
       stores.promptActions.selectPrompt(promptId);
-      // The list projection does not carry content; fetch the full detail
-      // before opening the detail modal.
-      // 列表投影不含内容，打开详情弹窗前按需加载完整详情。
+      // 列表投影不含内容，打开详情弹窗前按需加载完整详情；返回前复核最新锁状态，避免异步期间切离重锁后误弹私密正文。
       void stores.promptActions
         .getPromptDetail(promptId)
         .then((prompt) => {
-          if (prompt) {
-            state.dialogs.setDetailPrompt(prompt);
-            state.dialogs.setIsDetailModalOpen(true);
+          if (!prompt) {
+            return;
           }
+          const latestFolderState = useFolderStore.getState();
+          if (
+            isPromptLockedByPrivatePolicy(
+              prompt,
+              latestFolderState.folders,
+              latestFolderState.unlockedFolderIds,
+            )
+          ) {
+            return;
+          }
+          state.dialogs.setDetailPrompt(prompt);
+          state.dialogs.setIsDetailModalOpen(true);
+        })
+        .catch((loadError: unknown) => {
+          console.error("Failed to load prompt detail from graph:", loadError);
         });
     },
-    [state.dialogs, stores.promptActions],
+    [
+      graphVisiblePromptIds,
+      state.dialogs,
+      stores.folderData.folders,
+      stores.folderData.unlockedFolderIds,
+      stores.promptActions,
+      stores.promptData.prompts,
+    ],
   );
 }
 
 export function PromptWorkspaceViewRoutes() {
   const { actions, derived, state, stores } = usePromptWorkspaceContext();
-  const onGraphSelectPrompt = useGraphPromptSelection();
+  const graphVisiblePrompts = useMemo(
+    () =>
+      filterGraphVisiblePrompts({
+        prompts: stores.promptData.prompts,
+        folders: stores.folderData.folders,
+        unlockedFolderIds: stores.folderData.unlockedFolderIds,
+        includeHiddenFolders: stores.preferences.showHiddenFoldersInAll,
+      }),
+    [
+      stores.folderData.folders,
+      stores.folderData.unlockedFolderIds,
+      stores.preferences.showHiddenFoldersInAll,
+      stores.promptData.prompts,
+    ],
+  );
+  const graphVisiblePromptIds = useMemo(
+    () => new Set(graphVisiblePrompts.map((prompt) => prompt.id)),
+    [graphVisiblePrompts],
+  );
+  const graphVisibleRelations = useMemo(
+    () =>
+      filterRelationsForVisiblePrompts(
+        stores.promptData.relations,
+        graphVisiblePromptIds,
+      ),
+    [graphVisiblePromptIds, stores.promptData.relations],
+  );
+  const onGraphSelectPrompt = useGraphPromptSelection(graphVisiblePromptIds);
+  const graphSelectedId =
+    derived.effectiveSelectedId &&
+    graphVisiblePromptIds.has(derived.effectiveSelectedId)
+      ? derived.effectiveSelectedId
+      : null;
+
   return (
     <PromptViewContainers
       viewMode={stores.promptData.viewMode}
-      prompts={stores.promptData.prompts}
-      relations={stores.promptData.relations}
-      selectedId={stores.promptData.selectedId}
+      prompts={graphVisiblePrompts}
+      relations={graphVisibleRelations}
+      selectedId={graphSelectedId}
       onGraphSelectPrompt={onGraphSelectPrompt}
       sortedPrompts={derived.sortedPrompts}
       visiblePrompts={derived.visiblePrompts}

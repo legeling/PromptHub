@@ -1,4 +1,5 @@
 import { capturePromptUpdateCondition, type PromptUpdateCondition } from "@prompthub/shared/utils/prompt-update-condition";
+import { filterUnlockedPrompts } from "@prompthub/shared/utils/folder-visibility";
 import { useAnalysisFeedback } from "./useAnalysisFeedback";
 import { AIResponseError } from "../../services/ai-failure";
 import { usePromptMediaManager } from "./usePromptMediaManager";
@@ -70,6 +71,7 @@ function QuickAddDialog({
     try { await pick(); } finally { setPicking(false); }
   };
   const folders = useFolderStore((state) => state.folders);
+  const unlockedFolderIds = useFolderStore((state) => state.unlockedFolderIds);
   const aiModels = useSettingsStore((state) => state.aiModels);
   const scenarioModelDefaults = useSettingsStore(
     (state) => state.scenarioModelDefaults,
@@ -217,7 +219,14 @@ function QuickAddDialog({
     setIsSubmitting(true);
 
     const folderNames = folders.map((f) => f.name).join(", ");
-    const existingTags = [...new Set(prompts.flatMap((p) => p.tags || []))].sort();
+    const unlockedPrompts = filterUnlockedPrompts(
+      prompts,
+      folders,
+      unlockedFolderIds,
+    );
+    const existingTags = [
+      ...new Set(unlockedPrompts.flatMap((p) => p.tags || [])),
+    ].sort();
     const tagsString = existingTags.length > 0 ? existingTags.join(", ") : "无现有标签";
 
     const resolveMatchedFolderId = (suggestedFolder?: string | null) => {

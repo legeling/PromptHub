@@ -1,8 +1,16 @@
 import { describe, expect, it } from "vitest";
 
-import type { Folder, Prompt } from "@prompthub/shared/types";
+import {
+  collectLockedPrivateFolderIds,
+  filterUnlockedPrompts,
+  isPromptLockedByPrivatePolicy,
+} from "@prompthub/shared/utils/folder-visibility";
+import type { Folder, Prompt, PromptRelation } from "@prompthub/shared/types";
 import {
   buildPromptStats,
+  filterGraphVisiblePrompts,
+  filterRelationsForVisiblePrompts,
+  filterSidebarTagSourcePrompts,
   filterVisiblePrompts,
   sortVisiblePrompts,
 } from "../../../src/renderer/services/prompt-filter";
@@ -694,5 +702,255 @@ describe("prompt-filter large dataset", () => {
       fullTextMatchedIds: allMatchedIds,
     });
     expect(typeFiltered).toEqual([]);
+  });
+
+  it("filters graph prompts, cross-boundary relations, and sidebar tag sources consistently across locked private, nested private, and hideInAll folders", () => {
+    const scopedFolders: Folder[] = [
+      {
+        ...folders[0],
+        id: "folder-public",
+        isPrivate: false,
+        hideInAll: false,
+      },
+      {
+        ...folders[1],
+        id: "folder-hidden",
+        isPrivate: false,
+        hideInAll: true,
+      },
+      {
+        ...folders[0],
+        id: "folder-private-parent",
+        isPrivate: true,
+        hideInAll: false,
+      },
+      {
+        ...folders[1],
+        id: "folder-private-normal-child",
+        parentId: "folder-private-parent",
+        isPrivate: false,
+        hideInAll: false,
+      },
+      {
+        ...folders[1],
+        id: "folder-private-nested-child",
+        parentId: "folder-private-parent",
+        isPrivate: true,
+        hideInAll: false,
+      },
+    ];
+
+    const publicPrompt = createPrompt(1, {
+      id: "p-public",
+      folderId: "folder-public",
+      tags: ["public-tag"],
+    });
+    const publicPeer = createPrompt(2, {
+      id: "p-public-peer",
+      folderId: null,
+      tags: ["peer-tag"],
+    });
+    const hiddenPrompt = createPrompt(3, {
+      id: "p-hidden",
+      folderId: "folder-hidden",
+      tags: ["hidden-tag"],
+    });
+    const privateParentPrompt = createPrompt(4, {
+      id: "p-private-parent",
+      folderId: "folder-private-parent",
+      tags: ["private-parent-tag"],
+    });
+    const privateNormalChildPrompt = createPrompt(5, {
+      id: "p-private-normal-child",
+      folderId: "folder-private-normal-child",
+      tags: ["private-normal-child-tag"],
+    });
+    const privateNestedChildPrompt = createPrompt(6, {
+      id: "p-private-nested-child",
+      folderId: "folder-private-nested-child",
+      tags: ["private-nested-child-tag"],
+    });
+
+    const allPrompts = [
+      publicPrompt,
+      publicPeer,
+      hiddenPrompt,
+      privateParentPrompt,
+      privateNormalChildPrompt,
+      privateNestedChildPrompt,
+    ];
+
+    const relations: PromptRelation[] = [
+      {
+        id: "rel-public-public",
+        sourcePromptId: "p-public",
+        targetPromptId: "p-public-peer",
+        kind: "depends_on",
+        note: null,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      },
+      {
+        id: "rel-public-hidden",
+        sourcePromptId: "p-public",
+        targetPromptId: "p-hidden",
+        kind: "related_to",
+        note: null,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      },
+      {
+        id: "rel-public-private",
+        sourcePromptId: "p-public",
+        targetPromptId: "p-private-parent",
+        kind: "related_to",
+        note: null,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      },
+      {
+        id: "rel-private-nested",
+        sourcePromptId: "p-private-parent",
+        targetPromptId: "p-private-nested-child",
+        kind: "depends_on",
+        note: null,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      },
+    ];
+
+    // 1. 全部上锁且未临时显示隐藏目录：仅公开 Prompt 和公开边可见
+    const lockedSet = new Set<string>();
+    expect(collectLockedPrivateFolderIds(scopedFolders, lockedSet)).toEqual(
+      new Set([
+        "folder-private-parent",
+        "folder-private-normal-child",
+        "folder-private-nested-child",
+      ]),
+    );
+    expect(
+      isPromptLockedByPrivatePolicy(privateNormalChildPrompt, scopedFolders, lockedSet),
+    ).toBe(true);
+    expect(
+      isPromptLockedByPrivatePolicy(publicPrompt, scopedFolders, lockedSet),
+    ).toBe(false);
+
+    const lockedGraphPrompts = filterGraphVisiblePrompts({
+      prompts: allPrompts,
+      folders: scopedFolders,
+      unlockedFolderIds: lockedSet,
+      includeHiddenFolders: false,
+    });
+    expect(lockedGraphPrompts.map((item) => item.id)).toEqual([
+      "p-public",
+      "p-public-peer",
+    ]);
+    expect(
+      filterRelationsForVisiblePrompts(
+        relations,
+        new Set(lockedGraphPrompts.map((item) => item.id)),
+      ).map((item) => item.id),
+    ).toEqual(["rel-public-public"]);
+
+    // 2. 仅解锁嵌套子目录但私密父目录仍锁定时，父级继承锁定依旧生效
+    const partialNestedUnlock = new Set(["folder-private-nested-child"]);
+    expect(
+      isPromptLockedByPrivatePolicy(
+        privateNestedChildPrompt,
+        scopedFolders,
+        partialNestedUnlock,
+      ),
+    ).toBe(true);
+    expect(
+      filterUnlockedPrompts(allPrompts, scopedFolders, partialNestedUnlock).map(
+        (item) => item.id,
+      ),
+    ).toEqual(["p-public", "p-public-peer", "p-hidden"]);
+
+    // 3. 开启临时显示隐藏目录：hideInAll 进入图谱与边，上锁私密目录仍被排除
+    const includeHiddenGraphPrompts = filterGraphVisiblePrompts({
+      prompts: allPrompts,
+      folders: scopedFolders,
+      unlockedFolderIds: lockedSet,
+      includeHiddenFolders: true,
+    });
+    expect(includeHiddenGraphPrompts.map((item) => item.id)).toEqual([
+      "p-public",
+      "p-public-peer",
+      "p-hidden",
+    ]);
+    expect(
+      filterRelationsForVisiblePrompts(
+        relations,
+        new Set(includeHiddenGraphPrompts.map((item) => item.id)),
+      ).map((item) => item.id),
+    ).toEqual(["rel-public-public", "rel-public-hidden"]);
+
+    // 4. 解锁私密父目录：父目录与普通子目录可见，嵌套私密子目录仍锁定
+    const unlockedParentSet = new Set(["folder-private-parent"]);
+    const unlockedParentGraphPrompts = filterGraphVisiblePrompts({
+      prompts: allPrompts,
+      folders: scopedFolders,
+      unlockedFolderIds: unlockedParentSet,
+      includeHiddenFolders: false,
+    });
+    expect(unlockedParentGraphPrompts.map((item) => item.id)).toEqual([
+      "p-public",
+      "p-public-peer",
+      "p-private-parent",
+      "p-private-normal-child",
+    ]);
+    expect(
+      filterRelationsForVisiblePrompts(
+        relations,
+        new Set(unlockedParentGraphPrompts.map((item) => item.id)),
+      ).map((item) => item.id),
+    ).toEqual(["rel-public-public", "rel-public-private"]);
+
+    // 5. 侧栏标签来源：默认全部排除私密与 hideInAll；开启临时显示/进入隐藏目录/收藏包含 hideInAll；进入已解锁私密父目录仅含可见与已解锁私密
+    expect(
+      filterSidebarTagSourcePrompts({
+        prompts: allPrompts,
+        folders: scopedFolders,
+        selectedFolderId: null,
+        unlockedFolderIds: lockedSet,
+        includeHiddenFolders: false,
+      }).map((item) => item.id),
+    ).toEqual(["p-public", "p-public-peer"]);
+
+    expect(
+      filterSidebarTagSourcePrompts({
+        prompts: allPrompts,
+        folders: scopedFolders,
+        selectedFolderId: null,
+        unlockedFolderIds: lockedSet,
+        includeHiddenFolders: true,
+      }).map((item) => item.id),
+    ).toEqual(["p-public", "p-public-peer", "p-hidden"]);
+
+    expect(
+      filterSidebarTagSourcePrompts({
+        prompts: allPrompts,
+        folders: scopedFolders,
+        selectedFolderId: "folder-hidden",
+        unlockedFolderIds: lockedSet,
+        includeHiddenFolders: false,
+      }).map((item) => item.id),
+    ).toEqual(["p-public", "p-public-peer", "p-hidden"]);
+
+    expect(
+      filterSidebarTagSourcePrompts({
+        prompts: allPrompts,
+        folders: scopedFolders,
+        selectedFolderId: "folder-private-parent",
+        unlockedFolderIds: unlockedParentSet,
+        includeHiddenFolders: false,
+      }).map((item) => item.id),
+    ).toEqual([
+      "p-public",
+      "p-public-peer",
+      "p-private-parent",
+      "p-private-normal-child",
+    ]);
   });
 });

@@ -241,6 +241,92 @@ export function isFolderLockedByPrivatePolicy(
 }
 
 /**
+ * 收集当前仍处于锁定态的全部私密文件夹及其后代子文件夹 ID 集合。
+ *
+ * 任一私密文件夹未出现在 `unlockedFolderIds` 中时，其自身及整棵后代子树均归入锁定集合，
+ * 与 `isFolderLockedByPrivatePolicy` 在嵌套私密目录及循环引用场景下保持语义等价，
+ * 便于在线性时间 `O(V + E + N)` 内批量过滤 Prompt 列表。
+ *
+ * @param folders - 全部文件夹节点
+ * @param unlockedFolderIds - 当前已解锁的私密文件夹 ID 集合
+ * @returns 当前处于锁定态的文件夹 ID 集合
+ * @throws {never} 本函数为纯集合计算，不抛出异常
+ */
+export function collectLockedPrivateFolderIds(
+  folders: readonly FolderHierarchyNode[],
+  unlockedFolderIds: ReadonlySet<string>,
+): Set<string> {
+  const lockedPrivateRootIds: string[] = [];
+
+  for (const folder of folders) {
+    if (folder.isPrivate === true && !unlockedFolderIds.has(folder.id)) {
+      lockedPrivateRootIds.push(folder.id);
+    }
+  }
+
+  if (lockedPrivateRootIds.length === 0) {
+    return new Set<string>();
+  }
+
+  return collectFolderSubtreeIds(folders, lockedPrivateRootIds);
+}
+
+/**
+ * 判断单条 Prompt 在当前已解锁集合下是否因所属目录（或祖先目录）为上锁私密目录而被禁止访问。
+ *
+ * @param prompt - 待判定的 Prompt（仅需 `folderId`）
+ * @param folders - 全部文件夹节点
+ * @param unlockedFolderIds - 当前已解锁的私密文件夹 ID 集合
+ * @returns 若归属于上锁私密目录或其嵌套子目录则返回 `true`
+ * @throws {never} 本函数为纯布尔判定，不抛出异常
+ */
+export function isPromptLockedByPrivatePolicy(
+  prompt: FolderPromptVisibilityTarget,
+  folders: readonly FolderHierarchyNode[],
+  unlockedFolderIds: ReadonlySet<string>,
+): boolean {
+  const folderId = prompt.folderId;
+  if (!folderId || folderId === EMPTY_FOLDER_ID) {
+    return false;
+  }
+
+  return isFolderLockedByPrivatePolicy(folders, folderId, unlockedFolderIds);
+}
+
+/**
+ * 过滤掉归属于上锁私密文件夹及其后代子目录的 Prompt。
+ *
+ * 未归属文件夹或位于公开目录/已完整解锁私密链下的 Prompt 将被保留。
+ *
+ * @param prompts - 待过滤的 Prompt 列表
+ * @param folders - 全部文件夹节点
+ * @param unlockedFolderIds - 当前已解锁的私密文件夹 ID 集合
+ * @returns 排除上锁私密目录后的新数组（不修改入参数组）
+ * @throws {never} 本函数为纯函数，不抛出异常
+ */
+export function filterUnlockedPrompts<T extends FolderPromptVisibilityTarget>(
+  prompts: readonly T[],
+  folders: readonly FolderHierarchyNode[],
+  unlockedFolderIds: ReadonlySet<string>,
+): T[] {
+  const lockedFolderIds = collectLockedPrivateFolderIds(
+    folders,
+    unlockedFolderIds,
+  );
+  if (lockedFolderIds.size === 0) {
+    return [...prompts];
+  }
+
+  return prompts.filter((prompt) => {
+    const folderId = prompt.folderId;
+    if (!folderId || folderId === EMPTY_FOLDER_ID) {
+      return true;
+    }
+    return !lockedFolderIds.has(folderId);
+  });
+}
+
+/**
  * 判断当前是否处于应应用 `hideInAll` 过滤的「全部提示词」默认视图。
  *
  * 仅当未选定任何具体文件夹或独立视图（如收藏夹/回收站），且未开启临时显示隐藏项时返回 `true`。

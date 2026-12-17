@@ -1,8 +1,16 @@
-import type { PromptType, Folder, Prompt, PromptSummary } from "@prompthub/shared/types";
+import type {
+  PromptType,
+  Folder,
+  PromptRelation,
+  PromptSummary,
+} from "@prompthub/shared/types";
 import {
   collectFolderSubtreeIds,
   collectHiddenInAllFolderIds,
+  collectLockedPrivateFolderIds,
   collectPrivateFolderIds,
+  filterPromptsHiddenInAllView,
+  filterUnlockedPrompts,
   isAllPromptsDefaultView,
   isPromptHiddenInAllView,
 } from "@prompthub/shared/utils/folder-visibility";
@@ -157,11 +165,9 @@ export function filterVisiblePrompts({
 
   if (selectedFolderId && selectedFolderId !== "favorites") {
     const visibleFolderIds = collectDescendantFolderIds(folders, [selectedFolderId]);
-    const lockedFolderIds = collectDescendantFolderIds(
+    const lockedFolderIds = collectLockedPrivateFolderIds(
       folders,
-      folders
-        .filter((folder) => folder.isPrivate && !unlockedFolderIds.has(folder.id))
-        .map((folder) => folder.id),
+      unlockedFolderIds,
     );
     result = result.filter(
       (prompt) =>
@@ -336,4 +342,114 @@ export function buildPromptStats(prompts: PromptSummary[]): PromptStats {
     videoCount,
     uniqueTags: Array.from(tagSet).sort((a, b) => a.localeCompare(b)),
   };
+}
+
+export interface FilterGraphVisiblePromptsOptions {
+  prompts: readonly PromptSummary[];
+  folders: readonly Folder[];
+  unlockedFolderIds: ReadonlySet<string>;
+  includeHiddenFolders?: boolean;
+}
+
+/**
+ * 计算关系图谱中允许展示的 Prompt 列表。
+ *
+ * 严格遵循与主列表一致的双重可见性隔离：
+ * 1. 按 `collectLockedPrivateFolderIds`（与 `isFolderLockedByPrivatePolicy` 等价）排除所有上锁私密目录及嵌套子目录；
+ * 2. 按「全部提示词」视图口径应用 `hideInAll` 过滤（支持 `includeHiddenFolders` 临时显示开关）。
+ *
+ * @param options - 图谱可见性过滤参数
+ * @returns 可在关系图谱中绘制与访问的 Prompt 列表
+ * @throws {never} 本函数为纯过滤计算，不抛出异常
+ */
+export function filterGraphVisiblePrompts({
+  prompts,
+  folders,
+  unlockedFolderIds,
+  includeHiddenFolders = false,
+}: FilterGraphVisiblePromptsOptions): PromptSummary[] {
+  const unlockedPrompts = filterUnlockedPrompts(
+    prompts,
+    folders,
+    unlockedFolderIds,
+  );
+  return filterPromptsHiddenInAllView(unlockedPrompts, folders, {
+    selectedFolderId: null,
+    includeHiddenFolders,
+  });
+}
+
+/**
+ * 按可见 Prompt ID 集合裁剪关系边，确保任一端不可见的关系边绝不透出到图谱或详情面板。
+ *
+ * @param relations - 原始关系边列表
+ * @param visiblePromptIds - 当前允许展示的 Prompt ID 集合
+ * @returns 两端均处于可见集合内的关系边数组
+ * @throws {never} 本函数为纯过滤计算，不抛出异常
+ */
+export function filterRelationsForVisiblePrompts(
+  relations: readonly PromptRelation[],
+  visiblePromptIds: ReadonlySet<string>,
+): PromptRelation[] {
+  if (relations.length === 0 || visiblePromptIds.size === 0) {
+    return [];
+  }
+
+  return relations.filter(
+    (relation) =>
+      visiblePromptIds.has(relation.sourcePromptId) &&
+      visiblePromptIds.has(relation.targetPromptId),
+  );
+}
+
+export interface FilterSidebarTagSourcePromptsOptions {
+  prompts: readonly PromptSummary[];
+  folders: readonly Folder[];
+  selectedFolderId: string | null;
+  unlockedFolderIds: ReadonlySet<string>;
+  includeHiddenFolders?: boolean;
+}
+
+/**
+ * 计算侧栏标签云提取标签时允许读取的 Prompt 集合。
+ *
+ * - 始终排除处于上锁私密目录及嵌套子目录内的 Prompt，防止未解锁私密目录专属标签泄露；
+ * - 仅当开启临时显示隐藏目录、处于「收藏」视图或显式进入 `hideInAll` 隐藏目录子树时才纳入非私密隐藏目录标签，
+ *   避免在默认「全部」或普通目录视图下透出无关隐藏目录专属标签。
+ *
+ * @param options - 侧栏当前目录、解锁态与隐藏目录开关上下文
+ * @returns 可用于聚合侧栏标签云的 Prompt 列表
+ * @throws {never} 本函数为纯过滤计算，不抛出异常
+ */
+export function filterSidebarTagSourcePrompts({
+  prompts,
+  folders,
+  selectedFolderId,
+  unlockedFolderIds,
+  includeHiddenFolders = false,
+}: FilterSidebarTagSourcePromptsOptions): PromptSummary[] {
+  const unlockedPrompts = filterUnlockedPrompts(
+    prompts,
+    folders,
+    unlockedFolderIds,
+  );
+  if (includeHiddenFolders || selectedFolderId === "favorites") {
+    return unlockedPrompts;
+  }
+
+  const hiddenFolderIds = collectHiddenInAllFolderIds(folders);
+  if (hiddenFolderIds.size === 0) {
+    return unlockedPrompts;
+  }
+
+  if (selectedFolderId && hiddenFolderIds.has(selectedFolderId)) {
+    return unlockedPrompts;
+  }
+
+  return unlockedPrompts.filter((prompt) => {
+    if (!prompt.folderId) {
+      return true;
+    }
+    return !hiddenFolderIds.has(prompt.folderId);
+  });
 }

@@ -20,7 +20,9 @@ import type {
   GenerationOutputRecord,
   GenerationReferenceImage,
 } from "@prompthub/shared/types";
+import { filterUnlockedPrompts } from "@prompthub/shared/utils/folder-visibility";
 import { useTranslation } from "react-i18next";
+import { useFolderStore } from "../../stores/folder.store";
 import { usePromptStore } from "../../stores/prompt.store";
 import { usePromptDetail } from "../../hooks/usePromptDetail";
 import { useSettingsStore } from "../../stores/settings.store";
@@ -202,8 +204,15 @@ export function ImageGenerationWorkbench() {
   const { t } = useTranslation();
   const { showToast } = useToast();
   const updatePrompt = usePromptStore((state) => state.updatePrompt);
-  const prompts = usePromptStore((state) => state.prompts).filter(
-    (item) => item.promptType === "image",
+  const allPrompts = usePromptStore((state) => state.prompts);
+  const folders = useFolderStore((state) => state.folders);
+  const unlockedFolderIds = useFolderStore((state) => state.unlockedFolderIds);
+  const prompts = useMemo(
+    () =>
+      filterUnlockedPrompts(allPrompts, folders, unlockedFolderIds).filter(
+        (item) => item.promptType === "image",
+      ),
+    [allPrompts, folders, unlockedFolderIds],
   );
   const models = useSettingsStore((state) => state.aiModels).filter(
     (model) => model.type === "image" || model.capabilities?.imageGeneration,
@@ -283,7 +292,11 @@ export function ImageGenerationWorkbench() {
   // Full content (variables / userPrompt) is loaded on demand so the prompt
   // list projection stays light. The list itself only needs id/title.
   // 完整内容（variables/userPrompt）按需加载，保持列表投影轻量。
-  const { prompt: sourcePrompt } = usePromptDetail(selectedPromptId || null);
+  const effectiveSelectedPromptId =
+    selectedPromptId && prompts.some((item) => item.id === selectedPromptId)
+      ? selectedPromptId
+      : null;
+  const { prompt: sourcePrompt } = usePromptDetail(effectiveSelectedPromptId);
   const supportedRatios = useMemo(
     () =>
       selectedModel

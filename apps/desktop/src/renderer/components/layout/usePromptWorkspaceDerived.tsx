@@ -12,11 +12,14 @@ import type { TFunction } from "i18next";
 import { FolderIcon } from "lucide-react";
 import {
   collectHiddenInAllFolderIds,
+  filterUnlockedPrompts,
   isPromptHiddenInAllView,
+  isPromptLockedByPrivatePolicy,
 } from "@prompthub/shared/utils/folder-visibility";
 import { usePromptDetail } from "../../hooks/usePromptDetail";
 import { usePromptFullTextSearchIds } from "../../hooks/usePromptFullTextSearchIds";
 import {
+  filterRelationsForVisiblePrompts,
   filterVisiblePrompts,
   sortVisiblePrompts,
 } from "../../services/prompt-filter";
@@ -95,6 +98,15 @@ function usePromptWorkspaceVisibility(params: PromptVisibilityParams) {
     if (!targetPrompt) {
       return false;
     }
+    if (
+      isPromptLockedByPrivatePolicy(
+        targetPrompt,
+        params.folders,
+        params.unlockedFolderIds,
+      )
+    ) {
+      return true;
+    }
     const hiddenFolderIds = collectHiddenInAllFolderIds(params.folders);
     return isPromptHiddenInAllView(targetPrompt, hiddenFolderIds, {
       selectedFolderId: params.selectedFolderId,
@@ -106,6 +118,7 @@ function usePromptWorkspaceVisibility(params: PromptVisibilityParams) {
     params.prompts,
     params.selectedFolderId,
     params.selectedId,
+    params.unlockedFolderIds,
     visiblePromptIdSet,
   ]);
   const effectiveSelectedId = useMemo(() => {
@@ -491,10 +504,27 @@ export function usePromptWorkspaceDerived(
 ) {
   const language = usePromptWorkspaceLanguage(params.language);
   const visibility = usePromptWorkspaceVisibility(params);
+  const unlockedPrompts = useMemo(
+    () =>
+      filterUnlockedPrompts(
+        params.prompts,
+        params.folders,
+        params.unlockedFolderIds,
+      ),
+    [params.folders, params.prompts, params.unlockedFolderIds],
+  );
+  const unlockedPromptIds = useMemo(
+    () => new Set(unlockedPrompts.map((prompt) => prompt.id)),
+    [unlockedPrompts],
+  );
+  const unlockedRelations = useMemo(
+    () => filterRelationsForVisiblePrompts(params.relations, unlockedPromptIds),
+    [params.relations, unlockedPromptIds],
+  );
   const selection = useSelectedPromptData(
-    params.prompts,
+    unlockedPrompts,
     visibility.effectiveSelectedId,
-    params.relations,
+    unlockedRelations,
     params.outputFormatItems,
   );
   useSelectedPromptLanguage(

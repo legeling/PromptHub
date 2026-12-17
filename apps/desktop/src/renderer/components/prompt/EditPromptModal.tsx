@@ -26,6 +26,7 @@ import {
 
 import { usePromptStore } from "../../stores/prompt.store";
 import { hasPromptContent } from "@prompthub/shared/utils/prompt-content";
+import { filterUnlockedPrompts } from "@prompthub/shared/utils/folder-visibility";
 import { useFolderStore } from "../../stores/folder.store";
 import {
   IMAGE_DOWNLOAD_MAX_MB,
@@ -90,6 +91,7 @@ export function EditPromptModal({
   const prompts = usePromptStore((state) => state.prompts);
   const promptTagCatalog = useSettingsStore((state) => state.promptTagCatalog);
   const folders = useFolderStore((state) => state.folders);
+  const unlockedFolderIds = useFolderStore((state) => state.unlockedFolderIds);
 
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -347,11 +349,15 @@ export function EditPromptModal({
     onClose();
   };
 
-  // 获取所有已存在的标签
-  const existingTags = useMemo(
-    () => mergePromptTagCatalog(prompts, promptTagCatalog),
-    [promptTagCatalog, prompts],
-  );
+  // 获取所有当前可见（非上锁私密目录）的已存在标签，保留用户主动维护的静态目录标签
+  const existingTags = useMemo(() => {
+    const unlockedPrompts = filterUnlockedPrompts(
+      prompts,
+      folders,
+      unlockedFolderIds,
+    );
+    return mergePromptTagCatalog(unlockedPrompts, promptTagCatalog);
+  }, [folders, promptTagCatalog, prompts, unlockedFolderIds]);
 
   const translateToEnglishDisabledReason = !canTranslate
     ? t("toast.configAI", "请先在设置中配置 AI 模型")

@@ -199,7 +199,7 @@ function SidebarPromptStaticNavigation({
       <SidebarNavigationItem
         icon={<GitBranchIcon className="w-5 h-5" />}
         label={controller.t("nav.relationshipGraph")}
-        count={controller.promptStats.totalCount}
+        count={controller.graphCount}
         active={
           controller.promptViewMode === "graph" &&
           controller.currentPage === "home"

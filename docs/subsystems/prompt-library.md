@@ -17,7 +17,7 @@
 | 层级 | 源码路径 | 关键职责与符号 |
 | --- | --- | --- |
 | 共享契约 | `packages/shared/types/prompt.ts`、`packages/shared/types/folder.ts` | `Prompt`、`PromptSummary`、`PromptVersion`、`Folder`（含 `hideInAll`）、`CreateFolderDTO`、`UpdateFolderDTO`、`CreatePromptDTO`、`UpdatePromptDTO`、`SearchQuery` |
-| 共享工具 | `packages/shared/utils/folder-visibility.ts` | `collectFolderSubtreeIds`、`collectHiddenInAllFolderIds`、`collectPrivateFolderIds`、`collectPrivateAncestorChainIds`、`isFolderLockedByPrivatePolicy`、`isAllPromptsDefaultView`、`isPromptHiddenInAllView`、`filterPromptsHiddenInAllView`、`countHiddenPromptsInAllView`（文件夹「在全部提示词中隐藏」与私密祖先链级联防环路纯逻辑） |
+| 共享工具 | `packages/shared/utils/folder-visibility.ts` | `collectFolderSubtreeIds`、`collectHiddenInAllFolderIds`、`collectPrivateFolderIds`、`collectPrivateAncestorChainIds`、`isFolderLockedByPrivatePolicy`、`collectLockedPrivateFolderIds`、`isPromptLockedByPrivatePolicy`、`filterUnlockedPrompts`、`isAllPromptsDefaultView`、`isPromptHiddenInAllView`、`filterPromptsHiddenInAllView`、`countHiddenPromptsInAllView`（文件夹「在全部提示词中隐藏」与私密祖先链/锁定过滤防环路纯逻辑） |
 | 共享工具 | `packages/shared/utils/prompt-summary.ts` | `promptToSummary` 轻量投影转换 |
 | 共享工具 | `packages/shared/utils/prompt-content.ts` | `assertPromptContent` 正文非空与字段合法性校验 |
 | 共享工具 | `packages/shared/utils/prompt-update-condition.ts` | 乐观并发条件判断，防止迟到 AI 分析结果覆盖更新后的手工编辑 |
@@ -73,6 +73,10 @@
 - 仅在「全部提示词」默认视图（未选定具体文件夹、非收藏/回收站等独立视图，且未开启 `includeHiddenFolders` 临时显示）过滤归属隐藏集合的 Prompt；显式进入该文件夹或其子文件夹时正常展示，无文件夹（`folderId == null`）的 Prompt 不受影响；关联跳转遇到非私密隐藏文件夹中的目标 Prompt 时切入对应文件夹展示。
 - **与私密文件夹（`isPrivate`）的互斥口径**：桌面端（`FolderModal`、`SidebarFolderContextMenu`）与 CLI（`packages/core/src/cli/folder-utils.ts`、`packages/core/src/cli/folder-command.ts`）保持一致——私密文件夹及其后代目录默认已从「全部提示词」隐藏，禁止启用 `hideInAll`；CLI 在 `folder create` / `folder update` 同时传入 `--private --hide-in-all`，或对私密文件夹（未同时传 `--public`）及其后代目录传入 `--hide-in-all` 时，均显式抛出 `USAGE_ERROR`（退出码 `2`）且不落库；将已开启 `hideInAll` 的普通文件夹切为 `--private` 或移入私密目录时，与桌面端一致自动清零 `hideInAll` 为 `false`。
 - **私密文件夹原子解锁与切换自动重锁**：`useFolderStore.unlockAndSelectFolder(id)`（经 `SidebarOverlays` / `openUnlockedPromptFolder` 调用）在单次原子 `set` 内同步切换 `selectedFolderId` 并仅将目标目录所需的私密祖先链写入 `unlockedFolderIds`，消除先解锁再切换目录时被 `selectFolder` 立即清空解锁态的竞态；切往另一私密目录时原私密目录自动重锁，切回「全部」「收藏」或普通目录时清空全部解锁态；在已解锁私密父目录与其普通子目录间切换时保留父目录解锁态，且直接点击锁定私密父目录下的子目录同样触发密码解锁并整链解锁。
+- **关系图谱、侧栏指标与工作区直读点的隐私与可见性对齐**：
+  - **关系图谱**：`PromptWorkspaceViewRoutes` 通过 `filterGraphVisiblePrompts` 与 `filterRelationsForVisiblePrompts` 过滤传入 `PromptGraphView` 的节点与关系边（排除所有上锁私密目录及嵌套子目录，任一端不可见的关系边同步剔除，且 `hideInAll` 与「全部」视图及 `showHiddenFoldersInAll` 临时显示开关保持一致）；`onGraphSelectPrompt` 与 `PromptWorkspaceModalDialogs` 均施加 `isPromptLockedByPrivatePolicy` 防御守卫（含异步详情回包后的最新锁态复核），拒绝免密点开上锁私密 Prompt 详情弹窗。
+  - **侧栏角标与标签云**：`useSidebarPromptMetrics` 的「全部 / 文本 / 绘图 / 视频」统计复用 `filterVisiblePrompts` 默认全部视图口径（排除私密作用域并联动 `showHiddenFoldersInAll`），「收藏」角标复用 `selectedFolderId: "favorites"` 口径（排除私密目录但保留非私密 `hideInAll` 收藏条目），「关系图谱」角标复用 `filterGraphVisiblePrompts` 与图谱节点数一致；`uniqueTags` 通过 `filterSidebarTagSourcePrompts` 严格排除上锁私密目录（及默认「全部」视图下的 `hideInAll` 目录）并保留用户主动维护的 `promptTagCatalog` 静态标签语义；目录树 `folderPromptCounts` 保持各目录直属条数既有契约。
+  - **工作区同源直读收敛**：`usePromptWorkspaceDerived`（含上锁自动清空选中详情）、`PromptDetailMetadataPanels`（关联面板与输出格式候选）、`PromptDetailHeader`（描述 `@`/`[[` 提及补全）、`PromptWorkspaceModalDialogs`、`ImageGenerationWorkbench`（AI 绘图工作台绘图 Prompt 选择与按需详情加载）、`CreatePromptModal`、`EditPromptModal`、`QuickAddModal`、`ImagePromptReverseModal` 与 `TagManagerModal` 统一排除上锁私密目录 Prompt 及其专属标签，确保解锁目标私密目录后立即可见、切离重锁后立即消失。
 
 ---
 

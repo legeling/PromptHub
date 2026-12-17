@@ -3,6 +3,7 @@ import type { PromptType } from "@prompthub/shared/types";
 import { useWorkspaceDraft } from "../../hooks/useWorkspaceDraft";
 import { useState, useEffect, useCallback, useMemo, useRef, useId } from "react";
 import { hasPromptContent } from "@prompthub/shared/utils/prompt-content";
+import { filterUnlockedPrompts } from "@prompthub/shared/utils/folder-visibility";
 import { Modal, Button, Input, Textarea, UnsavedChangesDialog, CollapsibleSection } from "../ui";
 import { PromptSourceNotesFields } from "./PromptSourceNotesFields";
 import { Select } from "../ui/Select";
@@ -100,6 +101,7 @@ export function CreatePromptModal({
   const sourceSuggestionsCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const folders = useFolderStore((state) => state.folders);
+  const unlockedFolderIds = useFolderStore((state) => state.unlockedFolderIds);
   const prompts = usePromptStore((state) => state.prompts);
   const promptTagCatalog = useSettingsStore((state) => state.promptTagCatalog);
   const sourceHistory = useSettingsStore((state) => state.sourceHistory);
@@ -131,11 +133,15 @@ export function CreatePromptModal({
     };
   }, [clearSourceSuggestionsCloseTimer]);
 
-  // 获取所有已存在的标签
-  const existingTags = useMemo(
-    () => mergePromptTagCatalog(prompts, promptTagCatalog),
-    [promptTagCatalog, prompts],
-  );
+  // 获取所有当前可见（非上锁私密目录）的已存在标签，保留用户主动维护的静态目录标签
+  const existingTags = useMemo(() => {
+    const unlockedPrompts = filterUnlockedPrompts(
+      prompts,
+      folders,
+      unlockedFolderIds,
+    );
+    return mergePromptTagCatalog(unlockedPrompts, promptTagCatalog);
+  }, [folders, promptTagCatalog, prompts, unlockedFolderIds]);
 
   const {
     imageUrl,

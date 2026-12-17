@@ -1,4 +1,10 @@
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useMemo } from "react";
+import {
+  filterUnlockedPrompts,
+  isPromptLockedByPrivatePolicy,
+} from "@prompthub/shared/utils/folder-visibility";
+import { filterRelationsForVisiblePrompts } from "../../services/prompt-filter";
+import { useFolderStore } from "../../stores/folder.store";
 import { usePromptStore } from "../../stores/prompt.store";
 import type { PromptWorkspaceDialogsProps } from "./prompt-workspace-dialog-types";
 
@@ -104,9 +110,25 @@ function PromptDetailDialog({
   | "setEditingPrompt"
   | "setIsDetailModalOpen"
 >) {
-  const prompts = usePromptStore((state) => state.prompts);
-  const relations = usePromptStore((state) => state.relations ?? []);
+  const allPrompts = usePromptStore((state) => state.prompts);
+  const allRelations = usePromptStore((state) => state.relations ?? []);
+  const folders = useFolderStore((state) => state.folders);
+  const unlockedFolderIds = useFolderStore((state) => state.unlockedFolderIds);
+  const prompts = useMemo(
+    () => filterUnlockedPrompts(allPrompts, folders, unlockedFolderIds),
+    [allPrompts, folders, unlockedFolderIds],
+  );
+  const relations = useMemo(() => {
+    const unlockedIds = new Set(prompts.map((item) => item.id));
+    return filterRelationsForVisiblePrompts(allRelations, unlockedIds);
+  }, [allRelations, prompts]);
   if (!isDetailModalOpen) return null;
+  if (
+    detailPrompt &&
+    isPromptLockedByPrivatePolicy(detailPrompt, folders, unlockedFolderIds)
+  ) {
+    return null;
+  }
   return (
     <Suspense fallback={null}>
       <PromptDetailModal

@@ -11,6 +11,7 @@ import {
   XIcon,
 } from "lucide-react";
 import { chatCompletion } from "../../services/ai";
+import { filterUnlockedPrompts } from "@prompthub/shared/utils/folder-visibility";
 import { useFolderStore } from "../../stores/folder.store";
 import { usePromptStore } from "../../stores/prompt.store";
 import { useSettingsStore } from "../../stores/settings.store";
@@ -110,6 +111,7 @@ export function ImagePromptReverseModal({
   const { t } = useTranslation();
   const { showToast } = useToast();
   const folders = useFolderStore((state) => state.folders);
+  const unlockedFolderIds = useFolderStore((state) => state.unlockedFolderIds);
   const prompts = usePromptStore((state) => state.prompts);
   const aiModels = useSettingsStore((state) => state.aiModels);
   const scenarioModelDefaults = useSettingsStore(
@@ -409,8 +411,13 @@ export function ImagePromptReverseModal({
 
     try {
       const folderNames = folders.map((folder) => folder.name).join(", ");
+      const unlockedPrompts = filterUnlockedPrompts(
+        prompts,
+        folders,
+        unlockedFolderIds,
+      );
       const existingTags = [
-        ...new Set(prompts.flatMap((prompt) => prompt.tags || [])),
+        ...new Set(unlockedPrompts.flatMap((prompt) => prompt.tags || [])),
       ].sort();
       const tagsString =
         existingTags.length > 0 ? existingTags.join(", ") : "无现有标签";

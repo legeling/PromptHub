@@ -15,6 +15,11 @@ import { Modal } from "../ui/Modal";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
 import { Select } from "../ui/Select";
+import {
+  collectLockedPrivateFolderIds,
+  filterUnlockedPrompts,
+} from "@prompthub/shared/utils/folder-visibility";
+import { useFolderStore } from "../../stores/folder.store";
 import { usePromptStore } from "../../stores/prompt.store";
 import { useSkillStore } from "../../stores/skill.store";
 import { useSettingsStore } from "../../stores/settings.store";
@@ -41,6 +46,8 @@ export function TagManagerModal({
   const { showToast } = useToast();
   const prompts = usePromptStore((state) => state.prompts);
   const fetchPrompts = usePromptStore((state) => state.fetchPrompts);
+  const folders = useFolderStore((state) => state.folders);
+  const unlockedFolderIds = useFolderStore((state) => state.unlockedFolderIds);
   const skills = useSkillStore((state) => state.skills);
   const updateSkill = useSkillStore((state) => state.updateSkill);
   const promptTagCatalog = useSettingsStore((state) => state.promptTagCatalog);
@@ -131,13 +138,51 @@ export function TagManagerModal({
     };
   }, []);
 
+  const unlockedPrompts = useMemo(
+    () => filterUnlockedPrompts(prompts, folders, unlockedFolderIds),
+    [folders, prompts, unlockedFolderIds],
+  );
+  // 排除仅存在于上锁私密目录 Prompt 中的专属标签，保留用户主动维护的 `promptTagCatalog` 静态标签与可见 Prompt 标签。
+  const visiblePromptTags = useMemo(() => {
+    const lockedFolderIds = collectLockedPrivateFolderIds(
+      folders,
+      unlockedFolderIds,
+    );
+    if (lockedFolderIds.size === 0) {
+      return promptTags;
+    }
+    const unlockedOrCatalogTags = new Set<string>(promptTagCatalog);
+    for (const prompt of unlockedPrompts) {
+      for (const tag of prompt.tags || []) {
+        unlockedOrCatalogTags.add(tag);
+      }
+    }
+    const lockedOnlyTags = new Set<string>();
+    for (const prompt of prompts) {
+      if (!prompt.folderId || !lockedFolderIds.has(prompt.folderId)) {
+        continue;
+      }
+      for (const tag of prompt.tags || []) {
+        if (!unlockedOrCatalogTags.has(tag)) {
+          lockedOnlyTags.add(tag);
+        }
+      }
+    }
+    if (lockedOnlyTags.size === 0) {
+      return promptTags;
+    }
+    return promptTags.filter((tag) => !lockedOnlyTags.has(tag));
+  }, [folders, promptTagCatalog, promptTags, prompts, unlockedFolderIds, unlockedPrompts]);
   const skillTags = useMemo(() => getExistingSkillTags(skills), [skills]);
   const tags = useMemo(
     () =>
       isSkillManager
         ? skillTags
-        : mergePromptTagCatalog(prompts, [...promptTagCatalog, ...promptTags]),
-    [isSkillManager, skillTags, prompts, promptTagCatalog, promptTags],
+        : mergePromptTagCatalog(unlockedPrompts, [
+            ...promptTagCatalog,
+            ...visiblePromptTags,
+          ]),
+    [isSkillManager, skillTags, unlockedPrompts, promptTagCatalog, visiblePromptTags],
   );
 
   /**
@@ -398,11 +443,12 @@ export function TagManagerModal({
         isSkillManager
           ? skills.filter((skill) => getUserSkillTags(skill).includes(tag))
               .length
-          : prompts.filter((prompt) => prompt.tags?.includes(tag)).length,
+          : unlockedPrompts.filter((prompt) => prompt.tags?.includes(tag))
+              .length,
       );
     }
     return counts;
-  }, [tags, isSkillManager, skills, prompts]);
+  }, [tags, isSkillManager, skills, unlockedPrompts]);
 
   const filteredTags = useMemo(() => {
     const lowerSearch = search.trim().toLowerCase();

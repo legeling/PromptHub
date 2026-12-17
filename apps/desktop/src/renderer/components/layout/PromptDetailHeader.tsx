@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
   EditIcon,
   Share2Icon,
@@ -8,6 +8,8 @@ import {
   VideoIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { filterUnlockedPrompts } from "@prompthub/shared/utils/folder-visibility";
+import { useFolderStore } from "../../stores/folder.store";
 import { usePromptStore } from "../../stores/prompt.store";
 import { LazyCommunityShareModal } from "../community-share/LazyCommunityShareModals";
 import { CommunityShareStatusBadge } from "../community-share/CommunityShareStatusBadge";
@@ -164,7 +166,13 @@ function PromptDetailUtilityActions() {
 
 function PromptDetailDescription() {
   const { t } = useTranslation();
-  const prompts = usePromptStore((state) => state.prompts);
+  const allPrompts = usePromptStore((state) => state.prompts);
+  const folders = useFolderStore((state) => state.folders);
+  const unlockedFolderIds = useFolderStore((state) => state.unlockedFolderIds);
+  const prompts = useMemo(
+    () => filterUnlockedPrompts(allPrompts, folders, unlockedFolderIds),
+    [allPrompts, folders, unlockedFolderIds],
+  );
   const detail = usePromptWorkspaceDetailContext();
   const prompt = detail.selectedPrompt!;
   return detail.isDetailInlineEditing ? (

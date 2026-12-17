@@ -1,4 +1,7 @@
+import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
+import { filterUnlockedPrompts } from "@prompthub/shared/utils/folder-visibility";
+import { useFolderStore } from "../../stores/folder.store";
 import { usePromptStore } from "../../stores/prompt.store";
 import { PromptDetailMetadata } from "../prompt/PromptDetailMetadata";
 import { PromptOutputFormatPanel } from "../prompt/PromptOutputFormatPanel";
@@ -11,7 +14,13 @@ type SelectedPrompt = NonNullable<
 >;
 
 function usePromptDetailPanelStore() {
-  const prompts = usePromptStore((state) => state.prompts);
+  const allPrompts = usePromptStore((state) => state.prompts);
+  const folders = useFolderStore((state) => state.folders);
+  const unlockedFolderIds = useFolderStore((state) => state.unlockedFolderIds);
+  const prompts = useMemo(
+    () => filterUnlockedPrompts(allPrompts, folders, unlockedFolderIds),
+    [allPrompts, folders, unlockedFolderIds],
+  );
   const outputFormatItems = usePromptStore(
     (state) => state.outputFormatItems ?? [],
   );
