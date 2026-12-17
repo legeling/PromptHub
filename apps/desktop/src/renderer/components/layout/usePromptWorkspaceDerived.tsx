@@ -15,6 +15,7 @@ import {
   isPromptHiddenInAllView,
 } from "@prompthub/shared/utils/folder-visibility";
 import { usePromptDetail } from "../../hooks/usePromptDetail";
+import { usePromptFullTextSearchIds } from "../../hooks/usePromptFullTextSearchIds";
 import {
   filterVisiblePrompts,
   sortVisiblePrompts,
@@ -68,10 +69,14 @@ interface PromptVisibilityParams {
 
 function usePromptWorkspaceVisibility(params: PromptVisibilityParams) {
   const filteredPrompts = useFilteredPrompts(params);
-  const sortedPrompts = useMemo(
-    () => sortVisiblePrompts(filteredPrompts, params.sortBy, params.sortOrder),
-    [filteredPrompts, params.sortBy, params.sortOrder],
-  );
+  const hasSearchQuery = params.searchQuery.trim().length > 0;
+  const sortedPrompts = useMemo(() => {
+    if (hasSearchQuery) {
+      return filteredPrompts;
+    }
+
+    return sortVisiblePrompts(filteredPrompts, params.sortBy, params.sortOrder);
+  }, [filteredPrompts, hasSearchQuery, params.sortBy, params.sortOrder]);
   const visiblePromptIdSet = useMemo(
     () => new Set(sortedPrompts.map((prompt) => prompt.id)),
     [sortedPrompts],
@@ -216,6 +221,11 @@ function useHiddenSelectedPromptCleanup(
 }
 
 function useFilteredPrompts(params: PromptVisibilityParams) {
+  const fullTextMatchedIds = usePromptFullTextSearchIds(
+    params.searchQuery,
+    params.prompts,
+  );
+
   return useMemo(
     () =>
       filterVisiblePrompts({
@@ -227,8 +237,10 @@ function useFilteredPrompts(params: PromptVisibilityParams) {
         searchQuery: params.searchQuery,
         filterTags: params.filterTags,
         promptTypeFilter: params.promptTypeFilter,
+        fullTextMatchedIds,
       }),
     [
+      fullTextMatchedIds,
       params.filterTags,
       params.folders,
       params.includeHiddenFolders,

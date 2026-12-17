@@ -149,6 +149,7 @@ describe("ipc index registration order", () => {
   it("rebinds handlers registered by both direct and nested domain modules", async () => {
     registerPromptIPCMock.mockImplementation(() => {
       ipcMain.handle(IPC_CHANNELS.PROMPT_GET_ALL_META, vi.fn());
+      ipcMain.handle(IPC_CHANNELS.PROMPT_SEARCH_IDS, vi.fn());
     });
     registerSkillIPCMock.mockImplementation(() => {
       ipcMain.handle(IPC_CHANNELS.SKILL_SCAN_PLATFORM_SKILLS, vi.fn());
@@ -162,10 +163,14 @@ describe("ipc index registration order", () => {
       IPC_CHANNELS.PROMPT_GET_ALL_META,
     );
     expect(ipcMocks.removeHandler).toHaveBeenCalledWith(
+      IPC_CHANNELS.PROMPT_SEARCH_IDS,
+    );
+    expect(ipcMocks.removeHandler).toHaveBeenCalledWith(
       IPC_CHANNELS.SKILL_SCAN_PLATFORM_SKILLS,
     );
     for (const channel of [
       IPC_CHANNELS.PROMPT_GET_ALL_META,
+      IPC_CHANNELS.PROMPT_SEARCH_IDS,
       IPC_CHANNELS.SKILL_SCAN_PLATFORM_SKILLS,
     ]) {
       expect(
@@ -174,6 +179,14 @@ describe("ipc index registration order", () => {
         ),
       ).toHaveLength(2);
     }
+  });
+
+  it("includes PROMPT_SEARCH_IDS in REBINDABLE_DB_CHANNELS for backup database rebinds", async () => {
+    const { REBINDABLE_DB_CHANNELS } = await import(
+      "../../../src/main/ipc/index"
+    );
+
+    expect(REBINDABLE_DB_CHANNELS).toContain(IPC_CHANNELS.PROMPT_SEARCH_IDS);
   });
 
   it("removes handlers captured by a failed partial registration", async () => {

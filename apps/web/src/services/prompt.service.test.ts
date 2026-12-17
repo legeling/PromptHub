@@ -494,5 +494,82 @@ describe('PromptService', () => {
       expect(sharedOnly.total).toBe(1);
       expect(sharedOnly.items[0]?.id).toBe(sharedPrompt.id);
     });
+
+    it('supports whitespace multi-term AND, notes matching, LIKE wildcard escaping, and strict tenant isolation', async () => {
+      const [{ PromptService }, { getServerDatabase }] = await Promise.all([
+        import('./prompt.service'),
+        import('../database'),
+      ]);
+      const db = getServerDatabase();
+      const service = new PromptService();
+      const now = Date.now();
+      const adminActor = { userId: 'search-admin', role: 'admin' as const };
+      const userActor = { userId: 'search-user', role: 'user' as const };
+      const otherActor = { userId: 'search-other', role: 'user' as const };
+
+      for (const actor of [adminActor, userActor, otherActor]) {
+        db.prepare(
+          `INSERT INTO users (id, username, password_hash, role, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        ).run(actor.userId, actor.userId, 'test-password-hash', actor.role, now, now);
+      }
+
+      const ownPrompt = service.create(userActor, {
+        title: '赛博朋克摄影模板',
+        userPrompt: 'neon alley --ar 16:9 100% literal_match C:\\demo',
+        notes: '包含专属备注关键词：夜雨霓虹',
+        tags: ['画图'],
+        visibility: 'private',
+      });
+      const sharedPrompt = service.create(adminActor, {
+        title: '团队共享模板',
+        userPrompt: 'plain body',
+        notes: '共享备注：夜雨霓虹 --ar 16:9',
+        tags: ['团队'],
+        visibility: 'shared',
+      });
+      service.create(userActor, {
+        title: '通配符干扰项',
+        userPrompt: 'neon alley 1000 literalXmatch C:demo',
+        notes: '无匹配备注',
+        visibility: 'private',
+      });
+      service.create(otherActor, {
+        title: '他人私密模板',
+        userPrompt: 'neon alley --ar 16:9',
+        notes: '夜雨霓虹',
+        visibility: 'private',
+      });
+
+      const notesMatch = service.listSummaries(userActor, {
+        scope: 'all',
+        keyword: '夜雨霓虹',
+      });
+      expect(notesMatch.total).toBe(2);
+      expect(notesMatch.items.map((item) => item.id).sort()).toEqual(
+        [ownPrompt.id, sharedPrompt.id].sort(),
+      );
+
+      const multiTermAnd = service.listSummaries(userActor, {
+        scope: 'all',
+        keyword: '朋克 --ar 16:9 夜雨霓虹 画图',
+      });
+      expect(multiTermAnd.total).toBe(1);
+      expect(multiTermAnd.items.map((item) => item.id)).toEqual([ownPrompt.id]);
+
+      const escapedWildcards = service.listSummaries(userActor, {
+        scope: 'all',
+        keyword: '100% literal_match C:\\demo',
+      });
+      expect(escapedWildcards.total).toBe(1);
+      expect(escapedWildcards.items.map((item) => item.id)).toEqual([ownPrompt.id]);
+
+      // 他人私密记录即使命中正文与备注也绝不能出现在当前用户结果中
+      const privateScope = service.listSummaries(userActor, {
+        scope: 'private',
+        keyword: '夜雨霓虹 --ar 16:9',
+      });
+      expect(privateScope.items.map((item) => item.id)).toEqual([ownPrompt.id]);
+    });
   });
 });

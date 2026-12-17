@@ -12,6 +12,16 @@ export { collectHiddenInAllFolderIds };
 
 export type PromptTypeFilter = "all" | PromptType;
 
+const SCORE_TITLE_EXACT = 4000;
+const SCORE_TITLE_CONTAINS = 2000;
+const SCORE_TITLE_SUBSEQUENCE = 800;
+const SCORE_DESCRIPTION_CONTAINS = 300;
+const SCORE_TAG_EXACT = 150;
+const SCORE_TAG_CONTAINS = 100;
+const SCORE_LOCAL_ALL_KEYWORDS = 40;
+const SCORE_FULLTEXT_MATCH = 10;
+const MIN_SUBSEQUENCE_QUERY_LENGTH = 2;
+
 interface FilterVisiblePromptsOptions {
   prompts: PromptSummary[];
   selectedFolderId: string | null;
@@ -21,6 +31,7 @@ interface FilterVisiblePromptsOptions {
   searchQuery?: string;
   filterTags?: string[];
   promptTypeFilter: PromptTypeFilter;
+  fullTextMatchedIds?: ReadonlySet<string>;
 }
 
 export interface PromptStats {
@@ -53,6 +64,84 @@ export function isSubsequence(needle: string, haystack: string) {
   return i === needle.length;
 }
 
+/**
+ * 计算单条 Prompt 摘要与搜索词的相关性得分。
+ *
+ * 权重严格保证分层主导顺序：标题精确 > 标题包含 > 标题子序列 > 描述 > 标签 >
+ * 本地多词跨字段命中 > 仅全文正文/备注命中，避免正文长文本命中把标题精确命中顶下去。
+ *
+ * @param prompt - 列表轻量摘要条目
+ * @param queryLower - 去首尾空白后的小写完整查询词
+ * @param queryCompact - 去除全部空白后的小写查询词（用于子序列匹配）
+ * @param keywords - 空白拆分后的小写词元数组
+ * @param fullTextMatchedIds - 底层 SQLite/Web 全文检索返回的命中 ID 集合
+ * @returns 相关性得分；0 表示未命中
+ * @throws {never} 本函数不主动抛出异常
+ */
+function scorePromptSearchMatch(
+  prompt: PromptSummary,
+  queryLower: string,
+  queryCompact: string,
+  keywords: string[],
+  fullTextMatchedIds?: ReadonlySet<string>,
+): number {
+  let score = 0;
+  const titleLower = prompt.title.toLowerCase();
+  const descLower = (prompt.description || "").toLowerCase();
+
+  if (titleLower === queryLower) {
+    score += SCORE_TITLE_EXACT;
+  } else if (titleLower.includes(queryLower)) {
+    score += SCORE_TITLE_CONTAINS;
+  } else if (
+    queryCompact.length >= MIN_SUBSEQUENCE_QUERY_LENGTH &&
+    isSubsequence(queryCompact, titleLower.replace(/\s+/g, ""))
+  ) {
+    score += SCORE_TITLE_SUBSEQUENCE;
+  }
+
+  if (descLower.includes(queryLower)) {
+    score += SCORE_DESCRIPTION_CONTAINS;
+  }
+
+  let hasExactTagMatch = false;
+  let hasPartialTagMatch = false;
+  const lowerTags: string[] = [];
+
+  for (const tag of prompt.tags) {
+    const tagLower = tag.toLowerCase();
+    lowerTags.push(tagLower);
+
+    if (tagLower === queryLower) {
+      hasExactTagMatch = true;
+    } else if (tagLower.includes(queryLower)) {
+      hasPartialTagMatch = true;
+    }
+  }
+
+  if (hasExactTagMatch) {
+    score += SCORE_TAG_EXACT;
+  } else if (hasPartialTagMatch) {
+    score += SCORE_TAG_CONTAINS;
+  }
+
+  const searchableText = [
+    titleLower,
+    descLower,
+    ...lowerTags,
+  ].join(" ");
+
+  if (keywords.every((keyword) => searchableText.includes(keyword))) {
+    score += SCORE_LOCAL_ALL_KEYWORDS;
+  }
+
+  if (fullTextMatchedIds && fullTextMatchedIds.has(prompt.id)) {
+    score += SCORE_FULLTEXT_MATCH;
+  }
+
+  return score;
+}
+
 export function filterVisiblePrompts({
   prompts,
   selectedFolderId,
@@ -62,6 +151,7 @@ export function filterVisiblePrompts({
   searchQuery = "",
   filterTags = [],
   promptTypeFilter,
+  fullTextMatchedIds,
 }: FilterVisiblePromptsOptions): PromptSummary[] {
   let result = prompts;
 
@@ -117,35 +207,16 @@ export function filterVisiblePrompts({
     const keywords = queryLower.split(/\s+/).filter((keyword) => keyword.length > 0);
 
     result = result
-      .map((prompt) => {
-        let score = 0;
-        const titleLower = prompt.title.toLowerCase();
-        const descLower = (prompt.description || "").toLowerCase();
-
-        if (titleLower === queryLower) score += 100;
-        else if (titleLower.includes(queryLower)) score += 50;
-        else if (
-          queryCompact.length >= 2 &&
-          isSubsequence(queryCompact, titleLower.replace(/\s+/g, ""))
-        ) {
-          score += 30;
-        }
-
-        if (descLower.includes(queryLower)) score += 20;
-
-        const searchableText = [
-          prompt.title,
-          prompt.description || "",
-        ]
-          .join(" ")
-          .toLowerCase();
-
-        if (keywords.every((keyword) => searchableText.includes(keyword))) {
-          score += 10;
-        }
-
-        return { prompt, score };
-      })
+      .map((prompt) => ({
+        prompt,
+        score: scorePromptSearchMatch(
+          prompt,
+          queryLower,
+          queryCompact,
+          keywords,
+          fullTextMatchedIds,
+        ),
+      }))
       .filter((item) => item.score > 0)
       .sort((a, b) => b.score - a.score)
       .map((item) => item.prompt);

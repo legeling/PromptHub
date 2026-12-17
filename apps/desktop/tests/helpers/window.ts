@@ -120,6 +120,7 @@ function createWindowApiDefaults() {
       update: vi.fn(),
       delete: vi.fn(),
       search: vi.fn(),
+      searchIds: vi.fn().mockResolvedValue([]),
       copy: vi.fn(),
       incrementUsage: vi.fn(),
       insertDirect: vi.fn(),

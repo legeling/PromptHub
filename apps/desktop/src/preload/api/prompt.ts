@@ -50,6 +50,8 @@ export const promptApi = {
   delete: (id: string) => ipcRenderer.invoke(IPC_CHANNELS.PROMPT_DELETE, id),
   search: (query: SearchQuery) =>
     ipcRenderer.invoke(IPC_CHANNELS.PROMPT_SEARCH, query),
+  searchIds: (keyword: string): Promise<string[]> =>
+    ipcRenderer.invoke(IPC_CHANNELS.PROMPT_SEARCH_IDS, keyword),
   copy: (id: string, variables: Record<string, string>) =>
     ipcRenderer.invoke(IPC_CHANNELS.PROMPT_COPY, id, variables),
   incrementUsage: (id: string): Promise<Prompt | null> =>

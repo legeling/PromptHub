@@ -174,6 +174,19 @@ export function registerPromptIPC(
     return db.search(query);
   });
 
+  // Search matching Prompt IDs without transferring prompt bodies
+  // 轻量全文检索命中的 Prompt ID（不回传大文本正文）
+  ipcMain.handle(
+    IPC_CHANNELS.PROMPT_SEARCH_IDS,
+    async (_, keyword: string): Promise<string[]> => {
+      if (typeof keyword !== "string") {
+        return [];
+      }
+
+      return db.searchIds(keyword);
+    },
+  );
+
   // Copy Prompt (after variable replacement)
   // 复制 Prompt（替换变量后）
   ipcMain.handle(

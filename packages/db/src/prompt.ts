@@ -1,5 +1,9 @@
 import { matchesPromptUpdateCondition, PROMPT_UPDATE_CONFLICT, type PromptUpdateCondition } from "@prompthub/shared/utils/prompt-update-condition";
 import { assertVersionImportMatches } from "./version-import";
+import {
+  buildPromptKeywordFilterSql,
+  containsNullByte,
+} from "./prompt-search-filter";
 import Database from "./adapter";
 import { v4 as uuidv4 } from "uuid";
 import { assertPromptContent } from "@prompthub/shared/utils/prompt-content";
@@ -571,6 +575,37 @@ export class PromptDB {
     const stmt = this.db.prepare(sql);
     const rows = stmt.all(...params) as PromptRow[];
     return rows.map((row) => this.rowToPrompt(row));
+  }
+
+  /**
+   * 仅按关键词全文检索命中的 Prompt ID 列表（不回传大文本正文）。
+   *
+   * 覆盖标题、描述、中英系统/用户提示词、备注与标签，支持空白多词 AND 与中日韩任意子串匹配，
+   * 且严格只查询 `id` 列，守住桌面列表列裁剪投影的内存与 IPC 载荷收益。
+   *
+   * @param keyword - 用户输入的搜索关键词
+   * @returns 命中的 Prompt ID 数组（按 `updated_at DESC` 排序）；空词或含空字节返回空数组
+   * @throws {Error} 底层 SQLite 查询异常时向上传播
+   */
+  searchIds(keyword: string): string[] {
+    if (typeof keyword !== "string") {
+      return [];
+    }
+
+    if (containsNullByte(keyword)) {
+      return [];
+    }
+
+    const filter = buildPromptKeywordFilterSql(keyword);
+    if (!filter) {
+      return [];
+    }
+
+    const stmt = this.db.prepare(
+      `SELECT id FROM prompts WHERE ${filter.whereSql} ORDER BY updated_at DESC`,
+    );
+    const rows = stmt.all(...filter.params) as Array<{ id: string }>;
+    return rows.map((row) => row.id);
   }
 
   /**

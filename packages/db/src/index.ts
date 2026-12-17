@@ -90,6 +90,14 @@ export {
 } from "./mcp-schema";
 export { PromptDB, buildFtsPhraseQuery } from "./prompt";
 export {
+  PROMPT_KEYWORD_SEARCH_COLUMNS,
+  buildPromptKeywordFilterSql,
+  containsNullByte,
+  escapeSqlLikePattern,
+  tokenizePromptSearchKeyword,
+  type PromptKeywordSqlFilter,
+} from "./prompt-search-filter";
+export {
   repairPromptVersionConsistency,
   type PromptVersionConsistencyRepair,
 } from "./prompt-version-consistency";

@@ -1,4 +1,12 @@
-import { FolderDB, PromptDB, PromptOutputFormatDB, PromptRelationDB } from '@prompthub/db';
+import {
+  FolderDB,
+  PromptDB,
+  PromptOutputFormatDB,
+  PromptRelationDB,
+  buildPromptKeywordFilterSql,
+  containsNullByte,
+  escapeSqlLikePattern,
+} from '@prompthub/db';
 import type {
   CreateOutputFormatItemDTO,
   CreatePromptDTO,
@@ -155,10 +163,6 @@ function resolvePromptType(rawType: Prompt['promptType'] | null): PromptType {
   }
 
   return DEFAULT_PROMPT_TYPE;
-}
-
-function escapeLikePattern(value: string): string {
-  return value.replace(/[\\%_]/g, '\\$&');
 }
 
 export class PromptService {
@@ -703,20 +707,20 @@ export class PromptService {
     }
 
     if (query.keyword) {
-      const needle = `%${escapeLikePattern(query.keyword.toLowerCase())}%`;
-      clauses.push(
-        `(LOWER(COALESCE(title, '')) LIKE ? ESCAPE '\\'
-          OR LOWER(COALESCE(description, '')) LIKE ? ESCAPE '\\'
-          OR LOWER(COALESCE(system_prompt, '')) LIKE ? ESCAPE '\\'
-          OR LOWER(COALESCE(user_prompt, '')) LIKE ? ESCAPE '\\'
-          OR LOWER(COALESCE(tags, '')) LIKE ? ESCAPE '\\')`,
-      );
-      params.push(needle, needle, needle, needle, needle);
+      if (containsNullByte(query.keyword)) {
+        clauses.push('1 = 0');
+      } else {
+        const keywordFilter = buildPromptKeywordFilterSql(query.keyword);
+        if (keywordFilter) {
+          clauses.push(keywordFilter.whereSql);
+          params.push(...keywordFilter.params);
+        }
+      }
     }
 
     for (const tag of query.tags ?? []) {
       clauses.push("tags LIKE ? ESCAPE '\\'");
-      params.push(`%${escapeLikePattern(JSON.stringify(tag))}%`);
+      params.push(`%${escapeSqlLikePattern(JSON.stringify(tag))}%`);
     }
 
     if (query.folderId) {

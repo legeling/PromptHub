@@ -54,6 +54,8 @@ const JSON_HEADERS = {
 const WEB_APP_VERSION = `${rootPackage.version}-web`;
 const PROMPT_ALL_PATH = "/api/prompts?scope=all";
 const PROMPT_SUMMARY_LIST_PATH = "/api/prompts?scope=all&view=summary";
+const PROMPT_SEARCH_IDS_SCOPE = "all";
+const PROMPT_SEARCH_IDS_VIEW = "summary";
 
 let installed = false;
 
@@ -357,6 +359,25 @@ export function installDesktopBridge(): void {
         if (typeof query.offset === "number")
           params.set("offset", String(query.offset));
         return apiJson<Prompt[]>(`/api/prompts?${params.toString()}`);
+      },
+      searchIds: async (keyword: string): Promise<string[]> => {
+        if (typeof keyword !== "string") {
+          return [];
+        }
+
+        const trimmedKeyword = keyword.trim();
+        if (trimmedKeyword.length === 0) {
+          return [];
+        }
+
+        const params = new URLSearchParams();
+        params.set("scope", PROMPT_SEARCH_IDS_SCOPE);
+        params.set("view", PROMPT_SEARCH_IDS_VIEW);
+        params.set("keyword", trimmedKeyword);
+        const summaries = await apiJson<PromptSummary[]>(
+          `/api/prompts?${params.toString()}`,
+        );
+        return summaries.map((summary) => summary.id);
       },
       copy: (id: string) =>
         apiJsonBody<Prompt>(

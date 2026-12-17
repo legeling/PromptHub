@@ -28,6 +28,7 @@ export const IPC_CHANNELS = {
   PROMPT_UPDATE: "prompt:update",
   PROMPT_DELETE: "prompt:delete",
   PROMPT_SEARCH: "prompt:search",
+  PROMPT_SEARCH_IDS: "prompt:searchIds",
   PROMPT_COPY: "prompt:copy",
   PROMPT_INCREMENT_USAGE: "prompt:incrementUsage",
   PROMPT_INSERT_DIRECT: "prompt:insertDirect",

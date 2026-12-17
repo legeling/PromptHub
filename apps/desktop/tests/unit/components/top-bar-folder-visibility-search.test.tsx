@@ -347,4 +347,78 @@ describe("TopBar Prompt search respects folder hideInAll", () => {
 
     expect(screen.getByText("1/1")).toBeInTheDocument();
   });
+
+  it("matches tags immediately and fulltext body hits via searchIds without leaking locked private folders", async () => {
+    vi.useFakeTimers();
+    try {
+      const foldersWithPrivate: Folder[] = [
+        ...folders,
+        createTestFolder("folder-private", "Private Folder", {
+          isPrivate: true,
+        }),
+      ];
+      const taggedPublicPrompt = createTestPrompt(
+        "prompt-tagged",
+        "Ordinary Title",
+        "folder-public",
+        { tags: ["赛博朋克"] },
+      );
+      const bodyOnlyPublicPrompt = createTestPrompt(
+        "prompt-body-public",
+        "Another Title",
+        "folder-public",
+      );
+      const bodyOnlyPrivatePrompt = createTestPrompt(
+        "prompt-body-private",
+        "Locked Secret",
+        "folder-private",
+      );
+      const searchIdsMock = vi
+        .fn()
+        .mockResolvedValue(["prompt-body-public", "prompt-body-private"]);
+      window.api.prompt.searchIds = searchIdsMock;
+
+      usePromptStore.setState({
+        prompts: [
+          taggedPublicPrompt,
+          bodyOnlyPublicPrompt,
+          bodyOnlyPrivatePrompt,
+        ],
+        searchQuery: "赛博朋克",
+        selectedId: null,
+        selectPrompt: selectPromptMock,
+        promptTypeFilter: "all",
+      } as Partial<ReturnType<typeof usePromptStore.getState>>);
+      useFolderStore.setState({
+        folders: foldersWithPrivate,
+        selectedFolderId: null,
+        unlockedFolderIds: new Set<string>(),
+      } as Partial<ReturnType<typeof useFolderStore.getState>>);
+
+      await act(async () => {
+        await renderWithI18n(
+          <ToastProvider>
+            <TopBar onOpenSettings={vi.fn()} updateAvailable={null} />
+          </ToastProvider>,
+          { language: "zh" },
+        );
+      });
+
+      // 防抖结束前本地标签即刻命中 1/1
+      expect(screen.getByText("1/1")).toBeInTheDocument();
+      expect(selectPromptMock).toHaveBeenCalledWith("prompt-tagged");
+
+      // 防抖后合并正文命中：公开正文条目计入 1/2，未解锁私密目录条目绝不泄露
+      await act(async () => {
+        vi.advanceTimersByTime(150);
+        await Promise.resolve();
+      });
+
+      expect(searchIdsMock).toHaveBeenCalledWith("赛博朋克");
+      expect(screen.getByText("1/2")).toBeInTheDocument();
+      expect(selectPromptMock).not.toHaveBeenCalledWith("prompt-body-private");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

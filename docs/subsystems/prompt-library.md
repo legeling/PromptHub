@@ -21,10 +21,11 @@
 | 共享工具 | `packages/shared/utils/prompt-summary.ts` | `promptToSummary` 轻量投影转换 |
 | 共享工具 | `packages/shared/utils/prompt-content.ts` | `assertPromptContent` 正文非空与字段合法性校验 |
 | 共享工具 | `packages/shared/utils/prompt-update-condition.ts` | 乐观并发条件判断，防止迟到 AI 分析结果覆盖更新后的手工编辑 |
-| SQLite 数据层 | `packages/db/src/prompt.ts` | `PromptDB`（`create` 单事务建主记录与初始版本、`getAllMeta`、`search`、`buildFtsPhraseQuery`、`rollback`、`incrementUsage`） |
+| SQLite 数据层 | `packages/db/src/prompt.ts`、`packages/db/src/prompt-search-filter.ts` | `PromptDB`（`create` 单事务建主记录与初始版本、`getAllMeta`、`search`、`searchIds`、`buildFtsPhraseQuery`、`rollback`、`incrementUsage`）与共享关键词 SQL 过滤器 `buildPromptKeywordFilterSql` |
 | FTS5 索引 | `packages/db/src/prompt-search-index.ts` | `PROMPT_SEARCH_TABLE`、`promptSearchIndexNeedsRecovery`、`recoverPromptSearchIndex` |
 | 关联与版本 | `packages/db/src/prompt-relation.ts`、`packages/db/src/prompt-output-format.ts`、`packages/db/src/prompt-version-consistency.ts` | Prompt 关系映射、输出格式绑定与版本链自愈 |
-| Desktop IPC | `apps/desktop/src/main/ipc/prompt.ipc.ts`、`apps/desktop/src/preload/api/prompt.ts` | 桌面主进程 Prompt CRUD、条件更新、搜索、版本与媒体引用桥接 |
+| Desktop IPC | `apps/desktop/src/main/ipc/prompt.ipc.ts`、`apps/desktop/src/main/ipc/index.ts`、`apps/desktop/src/preload/api/prompt.ts` | 桌面主进程 Prompt CRUD、条件更新、全文搜索（含轻量 ID 检索 `prompt:searchIds`，已纳入 `REBINDABLE_DB_CHANNELS`）、版本与媒体引用桥接 |
+| 渲染层筛选与检索 | `apps/desktop/src/renderer/services/prompt-filter.ts`、`apps/desktop/src/renderer/hooks/usePromptFullTextSearchIds.ts`、`apps/desktop/src/renderer/components/layout/usePromptWorkspaceDerived.tsx`、`apps/desktop/src/renderer/components/layout/TopBar.tsx` | 本地零延迟（标题/描述/标签）+ 150ms 防抖防竞态全文 ID 合并、严格分层权重排序与文件夹/私密锁/隐藏目录可见性边界 |
 | 零后端 Prompt 商店 | `packages/shared/types/market.ts`、`packages/shared/utils/market-security.ts`、`packages/core/src/market/prompt-store-seeds.ts`、`packages/core/src/market/prompt-store-community.ts`、`packages/core/src/market/prompt-store-service.ts`、`apps/desktop/src/main/ipc/prompt-store.ipc.ts`、`apps/desktop/src/preload/api/prompt-store.ts` | 默认空态 L0 兜底 + 静态精选索引（10m SWR + 5s 镜像竞速）并发合并 `GET /v1/community/shares/prompt` 社区公开发布列表（精选保留 `trust: "curated"`，社区上传标为 `trust: "unreviewed"` 仅现于「全部」档）、相对与受控社区媒体 URL 安全解析、SHA-256 媒体校验落盘、`prompthub-store:<id>@<version>` 幂等收藏、匿名点赞/举报及发布/下架即时刷新 |
 | Desktop 状态 | `apps/desktop/src/renderer/stores/prompt.store.ts` | `usePromptStore`（列表 `prompts`、`promptDetailCache`、`fetchPrompts`、`getPromptDetail`） |
 | 详情与复制流 | `apps/desktop/src/renderer/components/layout/PromptDetailActionBar.tsx`、`apps/desktop/src/renderer/components/layout/PromptWorkspaceDetailRoute.tsx`、`apps/desktop/src/renderer/components/layout/usePromptWorkspaceCopyFlow.ts` | 主按钮「填充并复制」（`Fill & Copy`）/「复制」（`Copy`）状态派生、变量填值弹窗与一次剪贴板写入 |
@@ -50,10 +51,12 @@
 - 快速添加先落盘 Prompt 正文，再异步触发 AI 分析生成标题与标签；分析失败区分网络/协议错误、解析失败与本地保存失败，并支持基于已保存 Prompt 原地重试。
 - 异步 AI 写回携带前置更新时间条件（`prompt-update-condition.ts`）：若用户在分析期间手工修改了标题或标签，陈旧分析结果不得覆盖新编辑。
 
-### 3.4 FTS5 全文搜索与中文标题前缀
+### 3.4 全文检索（FTS5 与轻量 ID 子串检索）
 
-- `buildFtsPhraseQuery(keyword, matchHanTitlePrefix)` 对普通检索保留字面短语语义；当开启中文标题前缀匹配（如 CLI 检索）时，支持汉字标题前缀命中并与标签筛选组合。
-- `packages/db/src/init.ts` 启动初始化检测到旧库缺失、空表或部分填充的 `prompts_fts` 时，自动调用 `recoverPromptSearchIndex` 补建全文索引。
+- **顶栏实时搜索（Desktop + 自托管 Web）**：在不回退 `getAllMeta()` 列表列裁剪投影（不回传大文本正文）的前提下，渲染层先对 `title`、`description`、`tags` 做 0ms 本地即时筛选，再通过 `usePromptFullTextSearchIds` 以 150ms 防抖和单调递增请求序号异步调用 `window.api.prompt.searchIds(keyword)`（Desktop 经 `IPC_CHANNELS.PROMPT_SEARCH_IDS` 调 `PromptDB.searchIds`，仅 `SELECT id FROM prompts WHERE ...`；自托管 Web 复用 `GET /api/prompts?scope=all&view=summary&keyword=...` 仅提取 ID 数组）。
+- **多词与中日韩子串口径**：`buildPromptKeywordFilterSql`（`packages/db/src/prompt-search-filter.ts`）对空白拆分后的去重小写词元做多词 `AND` 跨列匹配，覆盖 `title`、`description`、`system_prompt`、`system_prompt_en`、`user_prompt`、`user_prompt_en`、`notes`、`tags`，采用 `LIKE ... ESCAPE '\'` 并对 `%` / `_` / `\` 做安全转义，避免 SQLite FTS5 `unicode61` 导致中日韩任意子串（如 `"赛博朋克"` 搜 `"朋克"`）或符号参数（如 `--ar 16:9`）漏召回。
+- **相关性排序与可见性隔离**：`filterVisiblePrompts` 严格按「标题精确 > 标题包含 > 标题子序列 > 描述 > 标签 > 本地多词跨字段 > 仅正文/备注命中」分级排序，避免正文命中把标题精确命中顶下去；文件夹、未解锁私密目录、`hideInAll` 隐藏目录、标签与类型过滤边界始终先/后严格生效，即使 `fullTextMatchedIds` 包含未解锁私密目录或隐藏目录条目也绝不泄露。清空搜索立即复位并丢弃在途旧响应；`prompts` 列表变更自动触发重查，保证新建或编辑正文后立即可搜；旧测试未 mock `searchIds` 时安全回退到本地筛选。
+- **FTS5 索引与 CLI 中文标题前缀**：`buildFtsPhraseQuery(keyword, matchHanTitlePrefix)` 对 `PromptDB.search()` 保持向下兼容；当开启中文标题前缀匹配（如 CLI 检索）时，支持汉字标题前缀命中并与标签筛选组合。`packages/db/src/init.ts` 启动初始化检测到旧库缺失、空表或部分填充的 `prompts_fts` 时，自动调用 `recoverPromptSearchIndex` 补建全文索引。
 
 ### 3.5 零后端多模态 Prompt 商店（Prompt Store）
 
@@ -92,6 +95,11 @@ pnpm --dir packages/core exec vitest run tests/prompt-store-service.test.ts test
 # Desktop Prompt 列表、复制计划、快速添加、Prompt Store IPC 与历史恢复单测
 pnpm typecheck && pnpm typecheck:tests
 pnpm --dir apps/desktop exec vitest run \
+  tests/unit/main/prompt-search-ids.test.ts \
+  tests/unit/main/ipc-index.test.ts \
+  tests/unit/services/prompt-filter.test.ts \
+  tests/unit/hooks/use-prompt-fulltext-search-ids.test.tsx \
+  tests/unit/components/top-bar-folder-visibility-search.test.tsx \
   tests/unit/components/prompt-copy-plan.test.ts \
   tests/unit/components/prompt-copy-action-parity.test.tsx \
   tests/unit/components/main-content-inline-edit.test.tsx \

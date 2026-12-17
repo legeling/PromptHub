@@ -472,4 +472,227 @@ describe("prompt-filter large dataset", () => {
       sortVisiblePrompts(input, "updatedAt", "desc").map((item) => item.id),
     ).toEqual(["pinned-old", "created-1", "created-3", "created-2"]);
   });
+
+  it("matches tags locally and ranks title > description > tag > fullTextMatchedIds body matches", () => {
+    const titleExact = createPrompt(1, {
+      id: "title-exact",
+      title: "赛博朋克",
+      description: "无相关描述",
+      tags: ["普通"],
+      folderId: "folder-a",
+    });
+    const titleContains = createPrompt(2, {
+      id: "title-contains",
+      title: "赛博朋克角色设定",
+      description: "无相关描述",
+      tags: ["普通"],
+      folderId: "folder-a",
+    });
+    const titleSubseq = createPrompt(3, {
+      id: "title-subseq",
+      title: "赛_博_朋_克",
+      description: "无相关描述",
+      tags: ["普通"],
+      folderId: "folder-a",
+    });
+    const descMatch = createPrompt(4, {
+      id: "desc-match",
+      title: "夜景模板",
+      description: "内置赛博朋克灯光配方",
+      tags: ["普通"],
+      folderId: "folder-a",
+    });
+    const tagExact = createPrompt(5, {
+      id: "tag-exact",
+      title: "构图模板",
+      description: "无相关描述",
+      tags: ["赛博朋克"],
+      folderId: "folder-a",
+    });
+    const tagContains = createPrompt(6, {
+      id: "tag-contains",
+      title: "画风模板",
+      description: "无相关描述",
+      tags: ["未来赛博朋克风"],
+      folderId: "folder-a",
+    });
+    const bodyOnly = createPrompt(7, {
+      id: "body-only",
+      title: "通用写实模板",
+      description: "无相关描述",
+      tags: ["摄影"],
+      folderId: "folder-a",
+    });
+    const unmatched = createPrompt(8, {
+      id: "unmatched",
+      title: "无关模板",
+      description: "无关描述",
+      tags: ["其他"],
+      folderId: "folder-a",
+    });
+
+    // 故意把正文命中放在数组最前面，验证排序权重不会让正文命中顶掉标题精确命中
+    const input = [
+      bodyOnly,
+      unmatched,
+      tagContains,
+      tagExact,
+      descMatch,
+      titleSubseq,
+      titleContains,
+      titleExact,
+    ];
+
+    const ranked = filterVisiblePrompts({
+      prompts: input,
+      selectedFolderId: null,
+      folders,
+      unlockedFolderIds: new Set<string>(),
+      searchQuery: "赛博朋克",
+      promptTypeFilter: "all",
+      fullTextMatchedIds: new Set([
+        "body-only",
+        "tag-exact",
+        "title-exact",
+      ]),
+    });
+
+    expect(ranked.map((prompt) => prompt.id)).toEqual([
+      "title-exact",
+      "title-contains",
+      "title-subseq",
+      "desc-match",
+      "tag-exact",
+      "tag-contains",
+      "body-only",
+    ]);
+
+    // 未传 fullTextMatchedIds 时，本地标签仍可即时命中
+    const localOnly = filterVisiblePrompts({
+      prompts: [tagExact, bodyOnly],
+      selectedFolderId: null,
+      folders,
+      unlockedFolderIds: new Set<string>(),
+      searchQuery: "赛博朋克",
+      promptTypeFilter: "all",
+    });
+    expect(localOnly.map((prompt) => prompt.id)).toEqual(["tag-exact"]);
+  });
+
+  it("never leaks locked private or hideInAll folder prompts even when fullTextMatchedIds includes them", () => {
+    const scopedFolders: Folder[] = [
+      {
+        ...folders[0],
+        id: "folder-private",
+        isPrivate: true,
+        hideInAll: false,
+      },
+      {
+        ...folders[1],
+        id: "folder-hidden",
+        isPrivate: false,
+        hideInAll: true,
+      },
+      {
+        ...folders[1],
+        id: "folder-public",
+        isPrivate: false,
+        hideInAll: false,
+      },
+    ];
+    const privatePrompt = createPrompt(1, {
+      id: "p-private-body",
+      title: "Secret Note",
+      folderId: "folder-private",
+      promptType: "text",
+      tags: ["secret"],
+    });
+    const hiddenPrompt = createPrompt(2, {
+      id: "p-hidden-body",
+      title: "Archived Note",
+      folderId: "folder-hidden",
+      promptType: "text",
+      tags: ["archive"],
+    });
+    const publicPrompt = createPrompt(3, {
+      id: "p-public-body",
+      title: "Public Note",
+      folderId: "folder-public",
+      promptType: "image",
+      tags: ["design"],
+    });
+
+    const allMatchedIds = new Set([
+      "p-private-body",
+      "p-hidden-body",
+      "p-public-body",
+    ]);
+
+    // 默认全部视图：未解锁私密目录与 hideInAll 目录都绝不泄露
+    const defaultAll = filterVisiblePrompts({
+      prompts: [privatePrompt, hiddenPrompt, publicPrompt],
+      selectedFolderId: null,
+      folders: scopedFolders,
+      unlockedFolderIds: new Set<string>(),
+      searchQuery: "--ar 16:9",
+      promptTypeFilter: "all",
+      fullTextMatchedIds: allMatchedIds,
+    });
+    expect(defaultAll.map((prompt) => prompt.id)).toEqual(["p-public-body"]);
+
+    // 临时显示隐藏目录后可见 hideInAll，但仍绝不泄露私密目录
+    const includeHidden = filterVisiblePrompts({
+      prompts: [privatePrompt, hiddenPrompt, publicPrompt],
+      selectedFolderId: null,
+      folders: scopedFolders,
+      unlockedFolderIds: new Set<string>(),
+      includeHiddenFolders: true,
+      searchQuery: "--ar 16:9",
+      promptTypeFilter: "all",
+      fullTextMatchedIds: allMatchedIds,
+    });
+    expect(includeHidden.map((prompt) => prompt.id)).toEqual([
+      "p-hidden-body",
+      "p-public-body",
+    ]);
+
+    // 未解锁直接进入私密目录仍不可见
+    const lockedFolderView = filterVisiblePrompts({
+      prompts: [privatePrompt, hiddenPrompt, publicPrompt],
+      selectedFolderId: "folder-private",
+      folders: scopedFolders,
+      unlockedFolderIds: new Set<string>(),
+      searchQuery: "--ar 16:9",
+      promptTypeFilter: "all",
+      fullTextMatchedIds: allMatchedIds,
+    });
+    expect(lockedFolderView).toEqual([]);
+
+    // 解锁后进入私密目录才可搜到
+    const unlockedFolderView = filterVisiblePrompts({
+      prompts: [privatePrompt, hiddenPrompt, publicPrompt],
+      selectedFolderId: "folder-private",
+      folders: scopedFolders,
+      unlockedFolderIds: new Set(["folder-private"]),
+      searchQuery: "--ar 16:9",
+      promptTypeFilter: "all",
+      fullTextMatchedIds: allMatchedIds,
+    });
+    expect(unlockedFolderView.map((prompt) => prompt.id)).toEqual([
+      "p-private-body",
+    ]);
+
+    // 标签和类型筛选依然作用于 fullTextMatchedIds 结果
+    const typeFiltered = filterVisiblePrompts({
+      prompts: [publicPrompt],
+      selectedFolderId: null,
+      folders: scopedFolders,
+      unlockedFolderIds: new Set<string>(),
+      searchQuery: "--ar 16:9",
+      filterTags: ["design"],
+      promptTypeFilter: "text",
+      fullTextMatchedIds: allMatchedIds,
+    });
+    expect(typeFiltered).toEqual([]);
+  });
 });

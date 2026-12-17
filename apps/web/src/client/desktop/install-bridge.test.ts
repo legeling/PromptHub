@@ -982,4 +982,43 @@ describe("installDesktopBridge media helpers", () => {
       expect.objectContaining({ headers: expect.any(Headers) }),
     );
   });
+
+  it("implements prompt.searchIds via lightweight view=summary without fetching prompt bodies", async () => {
+    const { installDesktopBridge } = await import("./install-bridge");
+    const fetchMock = vi.mocked(fetch);
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          data: [
+            { id: "prompt-a", title: "Alpha" },
+            { id: "prompt-b", title: "Beta" },
+          ],
+        }),
+        {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        },
+      ),
+    );
+
+    installDesktopBridge();
+    const api = Reflect.get(window, "api") as {
+      prompt: {
+        searchIds: (keyword: string) => Promise<string[]>;
+      };
+    };
+
+    expect(await api.prompt.searchIds("   ")).toEqual([]);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const matchedIds = await api.prompt.searchIds("  赛博 --ar 16:9  ");
+    expect(matchedIds).toEqual(["prompt-a", "prompt-b"]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const requestedUrl = String(fetchMock.mock.calls[0]?.[0] ?? "");
+    const parsed = new URL(requestedUrl, "http://local");
+    expect(parsed.pathname).toBe("/api/prompts");
+    expect(parsed.searchParams.get("scope")).toBe("all");
+    expect(parsed.searchParams.get("view")).toBe("summary");
+    expect(parsed.searchParams.get("keyword")).toBe("赛博 --ar 16:9");
+  });
 });

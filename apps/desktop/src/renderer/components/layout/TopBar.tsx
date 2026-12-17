@@ -39,14 +39,8 @@ import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { useUIStore } from "../../stores/ui.store";
 import type { CreatePromptDTO } from "@prompthub/shared/types";
-import {
-  collectHiddenInAllFolderIds,
-  isPromptHiddenInAllView,
-} from "@prompthub/shared/utils/folder-visibility";
-import {
-  collectDescendantFolderIds,
-  collectPrivateFolderScopeIds,
-} from "../../services/prompt-filter";
+import { usePromptFullTextSearchIds } from "../../hooks/usePromptFullTextSearchIds";
+import { filterVisiblePrompts } from "../../services/prompt-filter";
 import {
   filterVisibleScannedSkills,
   filterVisibleSkills,
@@ -249,115 +243,33 @@ export function TopBar({
   const hasAiConfig =
     aiModels.length > 0 || (aiApiKey && aiApiKey.trim() !== "");
 
-  // 计算 Prompt 搜索结果（与 MainContent 保持一致的逻辑）
+  const promptFullTextMatchedIds = usePromptFullTextSearchIds(
+    promptSearchQuery,
+    prompts,
+    isPromptView,
+  );
+
+  // 计算 Prompt 搜索结果（直接复用 filterVisiblePrompts，保证与主列表可见性、标签与正文全文检索口径一致）
   const promptSearchResults = useMemo(() => {
-    if (!isPromptView || !promptSearchQuery.trim()) return [];
-
-    const queryLower = promptSearchQuery.toLowerCase();
-    const queryCompact = queryLower.replace(/\s+/g, "");
-    const keywords = queryLower.split(/\s+/).filter((k) => k.length > 0);
-
-    let filtered = prompts;
-
-    // 与 MainContent（filterVisiblePrompts）保持一致：
-    // - 指定文件夹视图：仅展示该目录及可见后代，并排除未解锁私密目录后代；
-    // - 收藏 / 全部提示词视图：统一排除私密目录及其后代，仅默认「全部提示词」视图再排除 hideInAll 目录后代。
-    if (selectedFolderId && selectedFolderId !== "favorites") {
-      const visibleFolderIds = collectDescendantFolderIds(folders, [
-        selectedFolderId,
-      ]);
-      const lockedFolderIds = collectDescendantFolderIds(
-        folders,
-        folders
-          .filter(
-            (folder) => folder.isPrivate && !unlockedFolderIds.has(folder.id),
-          )
-          .map((folder) => folder.id),
-      );
-      filtered = filtered.filter((p) => {
-        if (!p.folderId) {
-          return false;
-        }
-        return (
-          visibleFolderIds.has(p.folderId) && !lockedFolderIds.has(p.folderId)
-        );
-      });
-    } else {
-      const privateFolderIds = collectPrivateFolderScopeIds(folders);
-      if (privateFolderIds.size > 0) {
-        filtered = filtered.filter(
-          (p) => !p.folderId || !privateFolderIds.has(p.folderId),
-        );
-      }
-
-      if (selectedFolderId === "favorites") {
-        filtered = filtered.filter((p) => p.isFavorite);
-      } else {
-        const hiddenFolderIds = collectHiddenInAllFolderIds(folders);
-        const visibilityOptions = {
-          selectedFolderId,
-          includeHiddenFolders: showHiddenFoldersInAll,
-        };
-        if (hiddenFolderIds.size > 0) {
-          filtered = filtered.filter((p) => {
-            return !isPromptHiddenInAllView(
-              p,
-              hiddenFolderIds,
-              visibilityOptions,
-            );
-          });
-        }
-      }
+    if (!isPromptView || promptSearchQuery.trim().length === 0) {
+      return [];
     }
 
-    const isSubsequence = (needle: string, haystack: string) => {
-      if (!needle) return true;
-      if (needle.length > haystack.length) return false;
-      let i = 0;
-      for (let j = 0; j < haystack.length && i < needle.length; j++) {
-        if (haystack[j] === needle[i]) i++;
-      }
-      return i === needle.length;
-    };
-
-    // 使用与 MainContent 相同的评分逻辑
-    return filtered
-      .map((p) => {
-        let score = 0;
-        const titleLower = p.title.toLowerCase();
-        const descLower = (p.description || "").toLowerCase();
-
-        // 标题精确匹配
-        if (titleLower === queryLower) score += 100;
-        // 标题包含查询
-        else if (titleLower.includes(queryLower)) score += 50;
-        // 子序列匹配
-        else if (
-          queryCompact.length >= 2 &&
-          isSubsequence(queryCompact, titleLower.replace(/\s+/g, ""))
-        )
-          score += 30;
-
-        // 描述包含查询
-        if (descLower.includes(queryLower)) score += 20;
-
-        // 所有关键词匹配
-        const searchableText = [p.title, p.description || ""]
-          .join(" ")
-          .toLowerCase();
-
-        if (keywords.every((k) => searchableText.includes(k))) {
-          score += 10;
-        }
-
-        return { prompt: p, score };
-      })
-      .filter((item) => item.score > 0)
-      .sort((a, b) => b.score - a.score)
-      .map((item) => item.prompt);
+    return filterVisiblePrompts({
+      prompts,
+      selectedFolderId,
+      folders,
+      unlockedFolderIds,
+      includeHiddenFolders: showHiddenFoldersInAll,
+      searchQuery: promptSearchQuery,
+      filterTags: [],
+      promptTypeFilter: "all",
+      fullTextMatchedIds: promptFullTextMatchedIds,
+    });
   }, [
     folders,
     isPromptView,
+    promptFullTextMatchedIds,
     promptSearchQuery,
     prompts,
     selectedFolderId,
