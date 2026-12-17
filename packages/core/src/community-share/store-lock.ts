@@ -9,6 +9,7 @@ const LOCK_DIR_NAME = ".community-share-locks";
 const STORE_LOCK_FILENAME = "community-shares.store.lock";
 const LOCK_RECORD_VERSION = 1;
 const MAX_LOCK_BYTES = 8 * 1024;
+const MAX_RECLAIM_DEPTH = 6;
 const DEFAULT_SYNC_LOCK_TIMEOUT_MS = 10_000;
 const DEFAULT_ASYNC_LOCK_TIMEOUT_MS = 30_000;
 const SYNC_SLEEP_ARRAY = new Int32Array(new SharedArrayBuffer(4));
@@ -55,9 +56,13 @@ export class CommunityShareLocalStoreError extends Error {
   }
 }
 
+type ShareLockKind = "lock" | "reclaim-gate";
+
 interface ShareLockRecord {
   version: typeof LOCK_RECORD_VERSION;
+  kind?: ShareLockKind;
   scope: string;
+  staleLeaseId?: string;
   pid: number;
   hostname: string;
   leaseId: string;
@@ -103,18 +108,21 @@ function isProcessDead(pid: number): boolean {
 
 function inspectLockFile(
   lockPath: string,
-): { record: ShareLockRecord; dev: number; ino: number } | null {
+):
+  | { status: "missing" }
+  | { status: "invalid" }
+  | { status: "valid"; record: ShareLockRecord; dev: number; ino: number } {
   let stat: fs.Stats;
   try {
     stat = fs.lstatSync(lockPath);
   } catch (error) {
     if (isErrnoCode(error, ["ENOENT"])) {
-      return null;
+      return { status: "missing" };
     }
     throw error;
   }
   if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_LOCK_BYTES) {
-    return null;
+    return { status: "invalid" };
   }
   try {
     const raw = fs.readFileSync(lockPath, "utf8");
@@ -122,21 +130,51 @@ function inspectLockFile(
     if (
       parsed &&
       parsed.version === LOCK_RECORD_VERSION &&
+      (parsed.kind === undefined ||
+        parsed.kind === "lock" ||
+        parsed.kind === "reclaim-gate") &&
       typeof parsed.scope === "string" &&
       typeof parsed.pid === "number" &&
       typeof parsed.hostname === "string" &&
-      typeof parsed.leaseId === "string"
+      typeof parsed.leaseId === "string" &&
+      parsed.leaseId.trim().length > 0
     ) {
       return {
+        status: "valid",
         record: parsed as ShareLockRecord,
         dev: stat.dev,
         ino: stat.ino,
       };
     }
   } catch {
-    return null;
+    return { status: "invalid" };
   }
-  return null;
+  return { status: "invalid" };
+}
+
+function matchesExpectedLockRecord(
+  record: ShareLockRecord,
+  expectedKind: ShareLockKind,
+  scope: string,
+  expectedStaleLeaseId?: string,
+): boolean {
+  if (record.scope !== scope) {
+    return false;
+  }
+  if (expectedKind === "reclaim-gate") {
+    if (record.kind !== undefined && record.kind !== "reclaim-gate") {
+      return false;
+    }
+    if (
+      record.staleLeaseId !== undefined &&
+      expectedStaleLeaseId !== undefined &&
+      record.staleLeaseId !== expectedStaleLeaseId
+    ) {
+      return false;
+    }
+    return true;
+  }
+  return record.kind === undefined || record.kind === "lock";
 }
 
 function ensureSafeDirectory(dirPath: string): void {
@@ -159,22 +197,28 @@ function ensureSafeDirectory(dirPath: string): void {
   }
 }
 
-function mountLockAtomically(
-  lockPath: string,
-  scope: string,
-  leaseId: string,
-): boolean {
-  const lockDir = path.dirname(lockPath);
+function mountLockAtomically(params: {
+  lockPath: string;
+  kind: ShareLockKind;
+  scope: string;
+  leaseId: string;
+  staleLeaseId?: string;
+}): boolean {
+  const lockDir = path.dirname(params.lockPath);
   const tempPath = path.join(
     lockDir,
-    `.tmp-${path.basename(lockPath)}-${process.pid}-${leaseId}`,
+    `.tmp-${path.basename(params.lockPath)}-${process.pid}-${params.leaseId}`,
   );
   const payload: ShareLockRecord = {
     version: LOCK_RECORD_VERSION,
-    scope,
+    kind: params.kind,
+    scope: params.scope,
+    ...(params.staleLeaseId !== undefined
+      ? { staleLeaseId: params.staleLeaseId }
+      : {}),
     pid: process.pid,
     hostname: os.hostname(),
-    leaseId,
+    leaseId: params.leaseId,
     acquiredAt: new Date().toISOString(),
   };
   let fd: number | undefined;
@@ -188,7 +232,7 @@ function mountLockAtomically(
       fs.chmodSync(tempPath, 0o600);
     }
     try {
-      fs.linkSync(tempPath, lockPath);
+      fs.linkSync(tempPath, params.lockPath);
       return true;
     } catch (linkError) {
       if (isErrnoCode(linkError, ["EEXIST"])) {
@@ -208,55 +252,6 @@ function mountLockAtomically(
       fs.rmSync(tempPath, { force: true });
     } catch {
       // Ignore best-effort temp cleanup failure.
-    }
-  }
-}
-
-function tryReclaimDeadLock(lockPath: string, scope: string): boolean {
-  const inspected = inspectLockFile(lockPath);
-  if (inspected === null) {
-    return false;
-  }
-  if (
-    inspected.record.hostname !== os.hostname() ||
-    !isProcessDead(inspected.record.pid)
-  ) {
-    return false;
-  }
-  const gatePath = path.join(
-    path.dirname(lockPath),
-    `.reclaim-${inspected.record.leaseId}.lock`,
-  );
-  const gateLeaseId = crypto.randomUUID();
-  let gateMounted = false;
-  try {
-    gateMounted = mountLockAtomically(gatePath, `${scope}:reclaim`, gateLeaseId);
-    if (!gateMounted) {
-      return false;
-    }
-    const rechecked = inspectLockFile(lockPath);
-    if (
-      rechecked !== null &&
-      rechecked.record.leaseId === inspected.record.leaseId &&
-      rechecked.dev === inspected.dev &&
-      rechecked.ino === inspected.ino
-    ) {
-      fs.rmSync(lockPath, { force: true });
-      return true;
-    }
-    return false;
-  } catch {
-    return false;
-  } finally {
-    if (gateMounted) {
-      try {
-        const currentGate = inspectLockFile(gatePath);
-        if (currentGate?.record.leaseId === gateLeaseId) {
-          fs.rmSync(gatePath, { force: true });
-        }
-      } catch {
-        // Ignore best-effort reclaim gate cleanup failure.
-      }
     }
   }
 }
@@ -285,7 +280,10 @@ function createLockHandle(
       }
       try {
         const inspected = inspectLockFile(lockPath);
-        if (inspected === null || inspected.record.leaseId === leaseId) {
+        if (
+          inspected.status === "missing" ||
+          (inspected.status === "valid" && inspected.record.leaseId === leaseId)
+        ) {
           fs.rmSync(lockPath, { force: true });
         }
         released = true;
@@ -301,42 +299,118 @@ function createLockHandle(
   return handle;
 }
 
-function tryAcquireOnce(
-  lockPath: string,
-  scope: string,
-): AcquiredLockHandle | null {
+/**
+ * 尝试以有界递归回收闸门获取指定路径租约锁（最多递归 `MAX_RECLAIM_DEPTH` 层）。
+ * 当持锁进程与前序回收进程先后被 `SIGKILL` 中断时，新进程可沿回收链逐层复核 `(leaseId, dev, ino)`
+ * 与 `ESRCH` 死亡状态后安全接手，遇活体进程、跨主机锁或畸形/软链文件一律 fail-closed 保留现场。
+ */
+function tryAcquireLeasePathOnce(params: {
+  lockPath: string;
+  kind: ShareLockKind;
+  scope: string;
+  staleLeaseId?: string;
+  depth: number;
+}): AcquiredLockHandle | null {
   drainRetainedFailedLocks();
-  if (inProcessActiveLocks.has(lockPath)) {
+  if (inProcessActiveLocks.has(params.lockPath)) {
     return null;
   }
+
   const leaseId = crypto.randomUUID();
-  let mounted: boolean;
-  try {
-    mounted = mountLockAtomically(lockPath, scope, leaseId);
-  } catch (error) {
-    throw new CommunityShareLocalStoreError(
-      `无法创建本地分享锁文件 (${lockPath}): ${error instanceof Error ? error.message : String(error)}`,
-      { cause: error },
-    );
-  }
-  if (mounted) {
-    inProcessActiveLocks.add(lockPath);
-    return createLockHandle(lockPath, scope, leaseId);
-  }
-  if (tryReclaimDeadLock(lockPath, scope)) {
+  const attemptMount = (): boolean => {
     try {
-      if (mountLockAtomically(lockPath, scope, leaseId)) {
-        inProcessActiveLocks.add(lockPath);
-        return createLockHandle(lockPath, scope, leaseId);
-      }
+      return mountLockAtomically({
+        lockPath: params.lockPath,
+        kind: params.kind,
+        scope: params.scope,
+        leaseId,
+        staleLeaseId: params.staleLeaseId,
+      });
     } catch (error) {
       throw new CommunityShareLocalStoreError(
-        `无法创建本地分享锁文件 (${lockPath}): ${error instanceof Error ? error.message : String(error)}`,
+        `无法创建本地分享锁文件 (${params.lockPath}): ${error instanceof Error ? error.message : String(error)}`,
         { cause: error },
       );
     }
+  };
+
+  if (attemptMount()) {
+    inProcessActiveLocks.add(params.lockPath);
+    return createLockHandle(params.lockPath, params.scope, leaseId);
   }
-  return null;
+
+  if (params.depth >= MAX_RECLAIM_DEPTH) {
+    return null;
+  }
+
+  const inspected = inspectLockFile(params.lockPath);
+  if (inspected.status === "missing") {
+    if (attemptMount()) {
+      inProcessActiveLocks.add(params.lockPath);
+      return createLockHandle(params.lockPath, params.scope, leaseId);
+    }
+    return null;
+  }
+  if (inspected.status !== "valid") {
+    // Fail-closed: preserve malformed, oversized, or symlinked lock file.
+    return null;
+  }
+  if (
+    !matchesExpectedLockRecord(
+      inspected.record,
+      params.kind,
+      params.scope,
+      params.staleLeaseId,
+    )
+  ) {
+    // Fail-closed: preserve unexpected ownership metadata.
+    return null;
+  }
+  if (
+    inspected.record.hostname !== os.hostname() ||
+    !isProcessDead(inspected.record.pid)
+  ) {
+    return null;
+  }
+
+  const gatePath = path.join(
+    path.dirname(params.lockPath),
+    `.reclaim-${inspected.record.leaseId}.lock`,
+  );
+  const gateHandle = tryAcquireLeasePathOnce({
+    lockPath: gatePath,
+    kind: "reclaim-gate",
+    scope: `${params.scope}:reclaim`,
+    staleLeaseId: inspected.record.leaseId,
+    depth: params.depth + 1,
+  });
+  if (gateHandle === null) {
+    return null;
+  }
+
+  try {
+    const rechecked = inspectLockFile(params.lockPath);
+    if (
+      rechecked.status === "valid" &&
+      rechecked.record.leaseId === inspected.record.leaseId &&
+      rechecked.dev === inspected.dev &&
+      rechecked.ino === inspected.ino
+    ) {
+      fs.rmSync(params.lockPath, { force: true });
+      if (attemptMount()) {
+        inProcessActiveLocks.add(params.lockPath);
+        return createLockHandle(params.lockPath, params.scope, leaseId);
+      }
+    }
+    return null;
+  } catch (error) {
+    if (error instanceof CommunityShareLocalStoreError) {
+      throw error;
+    }
+    return null;
+  } finally {
+    gateHandle.tryRelease();
+  }
 }
 
 /**
@@ -422,7 +496,12 @@ export function withSyncCommunityShareStoreLock<T>(
   let handle: AcquiredLockHandle | null = null;
   let attempt = 0;
   while (handle === null) {
-    handle = tryAcquireOnce(lockPath, "store");
+    handle = tryAcquireLeasePathOnce({
+      lockPath,
+      kind: "lock",
+      scope: "store",
+      depth: 0,
+    });
     if (handle !== null) {
       break;
     }
@@ -474,7 +553,12 @@ export async function withAsyncCommunityShareAssetLock<T>(
   let handle: AcquiredLockHandle | null = null;
   let attempt = 0;
   while (handle === null) {
-    handle = tryAcquireOnce(lockPath, scope);
+    handle = tryAcquireLeasePathOnce({
+      lockPath,
+      kind: "lock",
+      scope,
+      depth: 0,
+    });
     if (handle !== null) {
       break;
     }

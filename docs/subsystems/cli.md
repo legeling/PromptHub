@@ -90,10 +90,10 @@
   - `prompthub share mcp <id|名称>`：经 `sanitizeMcpServerForShare` 自动剥离 `env`/`headers`/`args`/URL 明文密钥转 `${PLACEHOLDER}` 与 `inputSpecs`，绝不在网络请求或输出中泄露真实凭据。
   - `prompthub share rule <id|名称|文件路径>`：同时支持工作区纳管规则与直接传入本地 `.md`/`.mdc` 规则文件路径（经 `standalone-assets.ts` 拒绝符号链接与二进制文件，本地文件以 `file:<绝对路径>` 记入本地台账，桌面端可直接列出、检测变更并更新）。
   - `prompthub share skill <id|名称|本地目录路径>` 与 `prompthub share plugin <id|名称|本地目录路径>`：复用 `packages/core/src/community-share/` 的 `standalone-assets.ts`、`inspectPackageDirectoryForShare`、`parseGitHubRepoForShare` 与 `buildCommunityPackagePublishInput`，自动判定 GitHub 公开源登记或安检后 ZIP 直传，用户无需手工选择模式（直接目录以 `path:<绝对目录>` 记入本地台账，桌面端可直接更新 GitHub 与 ZIP 两种模式）。
-  - `prompthub share list [--kind all|prompt|skill|mcp|plugin|rule]`、`prompthub share update <shareId>` 与 `prompthub share remove <shareId>`：读写与桌面端完全共享的 `secrets/community-shares.json`（`0600` 权限，对外输出强制剥离 `manageToken`）；`update` 自动按本地记录重新扫描原资产、保留上次显式设置的展示元数据（标题、简介、标签、作者、协议、可见性）并校验同源后更新版本；`remove` 校验同源后携带本机 `manageToken` 下架并清理本地记录。
+  - `prompthub share list [--kind all|prompt|skill|mcp|plugin|rule]`、`prompthub share update <shareId>` 与 `prompthub share remove <shareId>`：读写与桌面端完全共享的 `secrets/community-shares.json`（`0600` 权限，对外输出强制剥离 `manageToken`）；`update` 自动按本地记录重新扫描原资产、保留上次发布或显式清空（`--description ""` / `--tags ""`）后的展示元数据并校验同源后更新版本（仅在旧版记录缺失字段时回退到源资产默认值），桌面端同时基于同源内容摘要实时检测 Rule、Prompt、MCP、Skill 与 Plugin（含 `file:` / `path:` 直投）本地变更漂移；`remove` 校验同源后携带本机 `manageToken` 下架并清理本地记录。
 - 可选参数全部可选：`--title`、`--description`、`--author`、`--tags`、`--license`（`MIT|Apache-2.0|CC-BY-4.0|CC0-1.0`）、`--unlisted` / `--public`、`--dry-run`（仅执行脱敏与安全预检并输出摘要，不发网络请求也不写本地台账）与 `--service-url`；`--help`/`-h` 与 `share list` 均不初始化 SQLite、不创建锁目录。
 - 并发互斥、本地写盘保障与安全底线：
-  - 同一资产的发布/更新/下架受跨进程资产锁保护并在锁内二次查重，整份 `secrets/community-shares.json` 的读写修改受跨进程台账锁序列化，避免多进程并发重复公开或覆盖丢失管理记录。
+  - CLI 与桌面端共用同一套跨进程资产锁与台账锁（支持有界递归回收闸门，持锁进程与前序回收进程先后异常中止时仍可复核归属后安全接管，遇活体锁、跨主机锁或畸形锁文件 fail-closed 保留现场）；两端发布路径均在资产锁内二次查重，整份 `secrets/community-shares.json` 的读写修改受台账锁序列化，避免跨端或双进程并发重复公开与覆盖丢失管理记录。
   - 发远端请求前先校验 `secrets/` 与台账真实可写；若目录只读或在远端创建成功后落盘突发失败，立即返回 `SHARE_LOCAL_STORE_ERROR`（退出码 `5`），后者自动使用刚返回的管理 Token 撤回远端条目并在错误详情中如实报告回滚状态（绝不泄露明文 Token）。
   - 命中明文 API Key、私钥、广告外链、本机隐私路径或越界软链一律返回 `SHARE_SECURITY_BLOCKED`（退出码 `4`）并附可读修复建议；若同一本地资产已发布，重复执行 `share <kind>` 返回 `CONFLICT`（退出码 `4`）并提示改用 `prompthub share update <shareId>`；更新/下架时目标服务源不匹配返回 `SHARE_ORIGIN_MISMATCH`（退出码 `4`），绝不向错源发送管理 Token。
 

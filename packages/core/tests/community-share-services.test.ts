@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -12,6 +13,8 @@ import {
   exportPackageSubmissionBundle,
   inspectPackageDirectoryForShare,
   parseGitHubRepoForShare,
+  withAsyncCommunityShareAssetLock,
+  withSyncCommunityShareStoreLock,
   type CommunityShareLocalStore,
 } from "../src/community-share";
 import { scanPackageDirectoryFiles } from "../src/community-share/package-share-scanner";
@@ -827,5 +830,150 @@ describe("community-share core services", () => {
     } finally {
       sqlite.close();
     }
+  });
+
+  it("reclaims stale store and asset locks across dual-SIGKILL (dead lock + dead reclaim gate) while preserving malformed locks", async () => {
+    const spawnDeadPid = (): number => {
+      const child = spawnSync(process.execPath, ["-e", "process.exit(0)"]);
+      if (typeof child.pid !== "number" || child.pid <= 0) {
+        throw new Error("Failed to obtain exited child pid");
+      }
+      return child.pid;
+    };
+
+    const secretsDir = path.join(tempRoot, "dual-sigkill-secrets");
+    const lockDir = path.join(secretsDir, ".community-share-locks");
+    fs.mkdirSync(lockDir, { recursive: true, mode: 0o700 });
+
+    // 1. Store lock: dead owner + dead first reclaimer gate -> new callers reclaim cleanly
+    const deadOwnerPid = spawnDeadPid();
+    const deadReclaimerPid = spawnDeadPid();
+    const staleStoreLeaseId = "11111111-1111-4111-8111-111111111111";
+    const staleGateLeaseId = "22222222-2222-4222-8222-222222222222";
+    const storeLockPath = path.join(lockDir, "community-shares.store.lock");
+    const storeGatePath = path.join(lockDir, `.reclaim-${staleStoreLeaseId}.lock`);
+    fs.writeFileSync(
+      storeLockPath,
+      JSON.stringify({
+        version: 1,
+        kind: "lock",
+        scope: "store",
+        pid: deadOwnerPid,
+        hostname: os.hostname(),
+        leaseId: staleStoreLeaseId,
+        acquiredAt: new Date().toISOString(),
+      }),
+      "utf8",
+    );
+    fs.writeFileSync(
+      storeGatePath,
+      JSON.stringify({
+        version: 1,
+        kind: "reclaim-gate",
+        scope: "store:reclaim",
+        staleLeaseId: staleStoreLeaseId,
+        pid: deadReclaimerPid,
+        hostname: os.hostname(),
+        leaseId: staleGateLeaseId,
+        acquiredAt: new Date().toISOString(),
+      }),
+      "utf8",
+    );
+
+    const storeResult = withSyncCommunityShareStoreLock(
+      secretsDir,
+      () => "reclaimed-store-ok",
+      2_000,
+    );
+    expect(storeResult).toBe("reclaimed-store-ok");
+    expect(fs.existsSync(storeLockPath)).toBe(false);
+    expect(fs.existsSync(storeGatePath)).toBe(false);
+
+    // 2. Asset lock: dead owner + dead first reclaimer gate -> concurrent callers serialize cleanly without blocking
+    const assetKind = "rule" as const;
+    const assetId = "file:/tmp/dual-sigkill-rule.mdc";
+    const cryptoMod = await import("node:crypto");
+    const digest = cryptoMod
+      .createHash("sha256")
+      .update(`${assetKind}\u0000${assetId}`)
+      .digest("hex")
+      .slice(0, 32);
+    const assetLockPath = path.join(lockDir, `asset-${digest}.lock`);
+    const staleAssetLeaseId = "33333333-3333-4333-8333-333333333333";
+    const staleAssetGateId = "44444444-4444-4444-8444-444444444444";
+    const assetGatePath = path.join(lockDir, `.reclaim-${staleAssetLeaseId}.lock`);
+    fs.writeFileSync(
+      assetLockPath,
+      JSON.stringify({
+        version: 1,
+        kind: "lock",
+        scope: `asset:${assetKind}:${digest}`,
+        pid: spawnDeadPid(),
+        hostname: os.hostname(),
+        leaseId: staleAssetLeaseId,
+        acquiredAt: new Date().toISOString(),
+      }),
+      "utf8",
+    );
+    fs.writeFileSync(
+      assetGatePath,
+      JSON.stringify({
+        version: 1,
+        kind: "reclaim-gate",
+        scope: `asset:${assetKind}:${digest}:reclaim`,
+        staleLeaseId: staleAssetLeaseId,
+        pid: spawnDeadPid(),
+        hostname: os.hostname(),
+        leaseId: staleAssetGateId,
+        acquiredAt: new Date().toISOString(),
+      }),
+      "utf8",
+    );
+
+    let activeCount = 0;
+    let maxActiveCount = 0;
+    const [r1, r2] = await Promise.all([
+      withAsyncCommunityShareAssetLock(
+        secretsDir,
+        assetKind,
+        assetId,
+        async () => {
+          activeCount += 1;
+          maxActiveCount = Math.max(maxActiveCount, activeCount);
+          await new Promise((resolve) => setTimeout(resolve, 40));
+          activeCount -= 1;
+          return "first";
+        },
+        2_000,
+      ),
+      withAsyncCommunityShareAssetLock(
+        secretsDir,
+        assetKind,
+        assetId,
+        async () => {
+          activeCount += 1;
+          maxActiveCount = Math.max(maxActiveCount, activeCount);
+          await new Promise((resolve) => setTimeout(resolve, 40));
+          activeCount -= 1;
+          return "second";
+        },
+        2_000,
+      ),
+    ]);
+    expect([r1, r2].sort()).toEqual(["first", "second"]);
+    expect(maxActiveCount).toBe(1);
+    expect(fs.existsSync(assetLockPath)).toBe(false);
+    expect(fs.existsSync(assetGatePath)).toBe(false);
+
+    // 3. Fail-closed: malformed lock file must NOT be deleted or bypassed
+    const malformedSecrets = path.join(tempRoot, "malformed-lock-secrets");
+    const malformedLockDir = path.join(malformedSecrets, ".community-share-locks");
+    fs.mkdirSync(malformedLockDir, { recursive: true, mode: 0o700 });
+    const malformedPath = path.join(malformedLockDir, "community-shares.store.lock");
+    fs.writeFileSync(malformedPath, "{not-json", "utf8");
+    expect(() =>
+      withSyncCommunityShareStoreLock(malformedSecrets, () => "nope", 120),
+    ).toThrow(CommunityShareLocalStoreError);
+    expect(fs.readFileSync(malformedPath, "utf8")).toBe("{not-json");
   });
 });

@@ -257,6 +257,35 @@ function inspectPackageWithVerifiedBytes(
 }
 
 /**
+ * 计算本地 Skill / Plugin 目录的确定性内容 SHA-256 摘要（与 `buildVerifiedPackageZipBuffer` 逐字节同源），
+ * 供桌面端与 CLI 精准检测包内容自上次发布/更新后是否发生修改漂移。
+ *
+ * @param packageDir - 包根目录绝对路径
+ * @returns 64 位小写十六进制 SHA-256 摘要
+ * @throws {Error} 当目录不存在、为符号链接、体积超限或读取失败时抛出异常
+ */
+export function computePackageDirectoryContentDigest(packageDir: string): string {
+  const root = path.resolve(packageDir);
+  const stat = fs.lstatSync(root);
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw new Error(`Unsafe package directory: ${packageDir}`);
+  }
+  const { files, sizeLimitExceeded } = scanPackageDirectoryFiles(
+    root,
+    MAX_PACKAGE_ERROR_BYTES,
+  );
+  if (sizeLimitExceeded) {
+    throw new Error(`Package directory exceeds size limit: ${packageDir}`);
+  }
+  const contentHash = crypto.createHash("sha256");
+  for (const file of files) {
+    contentHash.update(`${file.relativePath}\0`);
+    contentHash.update(file.bytes);
+  }
+  return contentHash.digest("hex");
+}
+
+/**
  * 执行轨道 A（Skill / Plugin）静态规范与安全预检，并生成 GitHub Topic/PR 投稿元数据。
  *
  * @param input - 本地 Skill 或 Plugin 目录及来源元信息

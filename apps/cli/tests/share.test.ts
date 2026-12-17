@@ -1226,4 +1226,138 @@ describe("prompthub share CLI", () => {
     expect(helpRes.exitCode).toBe(0);
     expect(helpRes.stdout.join("\n")).toContain("优先沿用源包声明");
   });
+
+  it("keeps explicitly cleared description and tags empty on the clearing update and subsequent bare updates across Prompt and Packages", async () => {
+    const root = makeTempRoot(tempDirs);
+
+    // 1. Prompt with non-empty source description and 2 source tags
+    const createPrompt = await execCli([
+      ...withDataDir(root),
+      "prompt",
+      "create",
+      "--title",
+      "Clearable Prompt",
+      "--description",
+      "Source prompt description",
+      "--tags",
+      "orig1,orig2",
+      "--user-prompt",
+      "Analyze {{topic}} concisely.",
+    ]);
+    expect(createPrompt.exitCode).toBe(0);
+
+    const pubPrompt = await execCli([
+      ...withDataDir(root),
+      "share",
+      "prompt",
+      "Clearable Prompt",
+      "--service-url",
+      mockServer!.baseUrl,
+    ]);
+    expect(pubPrompt.exitCode).toBe(0);
+    const promptShareId = (pubPrompt.json?.record as { shareId: string }).shareId;
+    expect(mockServer!.records.get(promptShareId)?.body.description).toBe(
+      "Source prompt description",
+    );
+    expect(mockServer!.records.get(promptShareId)?.body.tags).toEqual([
+      "orig1",
+      "orig2",
+    ]);
+
+    // Explicitly clear description and tags -> current PUT must send empty description and empty tags
+    const clearPrompt = await execCli([
+      ...withDataDir(root),
+      "share",
+      "update",
+      promptShareId,
+      "--description",
+      "",
+      "--tags",
+      "",
+      "--service-url",
+      mockServer!.baseUrl,
+    ]);
+    expect(clearPrompt.exitCode).toBe(0);
+    expect(mockServer!.records.get(promptShareId)?.body.description).toBe("");
+    expect(mockServer!.records.get(promptShareId)?.body.tags).toEqual([]);
+
+    // Subsequent bare update must keep description and tags empty (never resurrect source values)
+    const barePrompt = await execCli([
+      ...withDataDir(root),
+      "share",
+      "update",
+      promptShareId,
+      "--service-url",
+      mockServer!.baseUrl,
+    ]);
+    expect(barePrompt.exitCode).toBe(0);
+    expect(mockServer!.records.get(promptShareId)?.body.description).toBe("");
+    expect(mockServer!.records.get(promptShareId)?.body.tags).toEqual([]);
+
+    // 2. Local Skill (ZIP) & Local Plugin (GitHub) with source description and tag
+    const skillDir = path.join(root, "clearable-skill");
+    fs.mkdirSync(skillDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(skillDir, "SKILL.md"),
+      "---\nname: clearable-skill\ndescription: Source skill description\ntags:\n  - skill-tag\n---\n# Guide\n",
+      "utf8",
+    );
+    const pluginDir = path.join(root, "clearable-plugin");
+    fs.mkdirSync(path.join(pluginDir, ".claude-plugin"), { recursive: true });
+    fs.writeFileSync(
+      path.join(pluginDir, ".claude-plugin", "plugin.json"),
+      JSON.stringify({
+        name: "clearable-plugin",
+        version: "1.0.0",
+        description: "Source plugin description",
+        tags: ["plugin-tag"],
+        repository: "https://github.com/octocat/clearable-plugin",
+      }),
+      "utf8",
+    );
+
+    for (const [kind, dir] of [
+      ["skill", skillDir],
+      ["plugin", pluginDir],
+    ] as const) {
+      const pubPkg = await execCli([
+        ...withDataDir(root),
+        "share",
+        kind,
+        dir,
+        "--service-url",
+        mockServer!.baseUrl,
+      ]);
+      expect(pubPkg.exitCode).toBe(0);
+      const pkgShareId = (pubPkg.json?.record as { shareId: string }).shareId;
+
+      const clearPkg = await execCli([
+        ...withDataDir(root),
+        "share",
+        "update",
+        pkgShareId,
+        "--description",
+        "",
+        "--tags",
+        "",
+        "--service-url",
+        mockServer!.baseUrl,
+      ]);
+      expect(clearPkg.exitCode).toBe(0);
+      expect(mockServer!.records.get(pkgShareId)?.body.description).toBe("");
+      expect(mockServer!.records.get(pkgShareId)?.body.tags).toEqual([]);
+
+      const barePkg = await execCli([
+        ...withDataDir(root),
+        "share",
+        "update",
+        pkgShareId,
+        "--service-url",
+        mockServer!.baseUrl,
+      ]);
+      expect(barePkg.exitCode).toBe(0);
+      expect(mockServer!.records.get(pkgShareId)?.body.description).toBe("");
+      expect(mockServer!.records.get(pkgShareId)?.body.tags).toEqual([]);
+    }
+  });
 });

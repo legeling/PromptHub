@@ -23,7 +23,10 @@ import {
   type Prompt,
   type RuleFileId,
 } from "@prompthub/shared/types";
-import { isCommunityShareKind } from "@prompthub/shared/utils/community-share-deep-link";
+import {
+  isCommunityPackageShareKind,
+  isCommunityShareKind,
+} from "@prompthub/shared/utils/community-share-deep-link";
 import { containsAdvertisingLink } from "@prompthub/shared/utils/community-share-rules";
 import {
   detectImageMimeFromMagicBytes,
@@ -37,10 +40,12 @@ import { computeShareContentDigest } from "./client-helpers";
 import type { PublishPreparedPackageShareInput } from "./package-client";
 import {
   buildVerifiedPackageZipBuffer,
+  computePackageDirectoryContentDigest,
   parseGitHubRepoForShare,
 } from "./package-share";
 import {
   isStandaloneRuleAssetId,
+  parseStandalonePackageAssetPath,
   parseStandaloneRuleAssetPath,
   readStandaloneRuleShareFile,
 } from "./standalone-assets";
@@ -72,6 +77,11 @@ export interface CommunityShareSnapshotDeps {
     platformName?: string;
   }>;
   resolveImagesDir: () => string;
+  /** 可选：解析托管 Skill / Plugin 的本地包目录，供 `resolveLocalRecordPendingChanges` 检测包内容漂移。 */
+  resolvePackageDir?: (
+    kind: CommunityPackageShareKind,
+    assetId: string,
+  ) => string | null;
 }
 
 /** 不含本地已分享记录字段的脱敏快照结果。 */
@@ -410,7 +420,8 @@ export async function buildCommunityShareSnapshot(
   const visibility = request.visibility ?? DEFAULT_COMMUNITY_SHARE_VISIBILITY;
   const author = (request.author ?? "").trim();
   let title = (request.title ?? "").trim();
-  let description = (request.description ?? "").trim();
+  const hasExplicitDescription = request.description !== undefined;
+  let description = hasExplicitDescription ? request.description!.trim() : "";
   let payload: CommunitySharePayload;
   let media: CommunityShareMediaDraft[] = [];
   let redactions: CommunityShareMcpRedaction[] = [];
@@ -424,7 +435,7 @@ export async function buildCommunityShareSnapshot(
     if (title.length === 0) {
       title = prompt.title;
     }
-    if (description.length === 0 && typeof prompt.description === "string") {
+    if (!hasExplicitDescription && typeof prompt.description === "string") {
       description = prompt.description;
     }
     const tags = request.tags ?? prompt.tags ?? [];
@@ -496,7 +507,7 @@ export async function buildCommunityShareSnapshot(
     if (title.length === 0) {
       title = server.displayName || server.name;
     }
-    if (description.length === 0 && typeof server.description === "string") {
+    if (!hasExplicitDescription && typeof server.description === "string") {
       description = server.description;
     }
     const mergedEnv: Record<string, string> = {
@@ -577,6 +588,25 @@ export async function resolveLocalRecordPendingChanges(
   record: CommunityShareLocalRecord,
 ): Promise<boolean> {
   try {
+    if (isCommunityPackageShareKind(record.kind)) {
+      if (
+        typeof record.sourceDigest !== "string" ||
+        record.sourceDigest.length === 0
+      ) {
+        return false;
+      }
+      const packageDir =
+        parseStandalonePackageAssetPath(record.assetId) ??
+        deps.resolvePackageDir?.(record.kind, record.assetId) ??
+        null;
+      if (!packageDir || !fs.existsSync(packageDir)) {
+        return false;
+      }
+      const currentPackageDigest =
+        computePackageDirectoryContentDigest(packageDir);
+      return currentPackageDigest !== record.sourceDigest;
+    }
+
     if (!isCommunityShareKind(record.kind)) {
       return false;
     }

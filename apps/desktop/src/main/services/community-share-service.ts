@@ -215,11 +215,38 @@ export function createCommunityShareDesktopService(
   const resolveDownloadsDir =
     deps.resolveDownloadsDir ?? (() => path.join(getUserDataPath(), "exports"));
 
+  const resolvePackageDirForDrift = (
+    kind: CommunityPackageShareKind,
+    assetId: string,
+  ): string | null => {
+    const standaloneDir = parseStandalonePackageAssetPath(assetId);
+    if (standaloneDir !== null) {
+      return standaloneDir;
+    }
+    if (kind === "skill") {
+      const skill = deps.skillDB.getById(assetId);
+      return skill?.local_repo_path ?? null;
+    }
+    const plugin = pluginService
+      .read()
+      .plugins.find((entry) => entry.id === assetId);
+    if (plugin === undefined) {
+      return null;
+    }
+    return (
+      plugin.localPackagePath ??
+      plugin.localRepositoryPath ??
+      plugin.managedPath ??
+      null
+    );
+  };
+
   const snapshotDeps: CommunityShareSnapshotDeps = {
     promptDB: deps.promptDB,
     mcpLibrary,
     readRule,
     resolveImagesDir,
+    resolvePackageDir: resolvePackageDirForDrift,
   };
 
   const resolveEdgeBaseUrl =
@@ -357,6 +384,18 @@ export function createCommunityShareDesktopService(
     return fn();
   };
 
+  const assertAssetNotAlreadyPublished = (
+    kind: CommunityShareLocalRecord["kind"],
+    assetId: string,
+  ): void => {
+    const existing = localStore.getPublicRecordByAsset(kind, assetId);
+    if (existing !== null) {
+      throw new Error(
+        `Asset already published (shareId: ${existing.shareId}, v${existing.version}, ${existing.shareUrl}); use update instead`,
+      );
+    }
+  };
+
   return {
     listLocalRecords: async () => {
       const records = localStore.listPublicRecords();
@@ -378,6 +417,7 @@ export function createCommunityShareDesktopService(
 
     publishShare: async (request: PublishCommunityShareRequest) => {
       return withAssetLock(request.kind, request.assetId, async () => {
+        assertAssetNotAlreadyPublished(request.kind, request.assetId);
         const prepared = await prepareShare(request);
         if (prepared.blocked) {
           throw new Error(
@@ -429,13 +469,13 @@ export function createCommunityShareDesktopService(
           const effectiveDescription =
             request.description !== undefined
               ? request.description
-              : existing.description && existing.description.length > 0
+              : existing.description !== undefined
                 ? existing.description
                 : undefined;
           const effectiveTags =
             request.tags !== undefined
               ? request.tags
-              : existing.tags && existing.tags.length > 0
+              : existing.tags !== undefined
                 ? [...existing.tags]
                 : undefined;
           const prepared = await prepareShare({
@@ -493,6 +533,7 @@ export function createCommunityShareDesktopService(
       request: PublishCommunityPackageShareRequest,
     ) => {
       return withAssetLock(request.kind, request.assetId, async () => {
+        assertAssetNotAlreadyPublished(request.kind, request.assetId);
         const meta = resolvePackageMetadata(request.kind, request.assetId);
         const prepared = buildCommunityPackagePublishInput({
           kind: request.kind,
@@ -541,13 +582,13 @@ export function createCommunityShareDesktopService(
           const effectiveDescription =
             request.description !== undefined
               ? request.description
-              : existing.description && existing.description.length > 0
+              : existing.description !== undefined
                 ? existing.description
                 : undefined;
           const effectiveTags =
             request.tags !== undefined
               ? request.tags
-              : existing.tags && existing.tags.length > 0
+              : existing.tags !== undefined
                 ? [...existing.tags]
                 : undefined;
           const prepared = buildCommunityPackagePublishInput({

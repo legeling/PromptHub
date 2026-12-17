@@ -341,13 +341,13 @@ function resolveUpdateMetadataFallbacks(
   const description =
     options.description !== undefined
       ? options.description
-      : existing.description && existing.description.length > 0
+      : existing.description !== undefined
         ? existing.description
         : undefined;
   const tags =
     options.tags !== undefined
       ? options.tags
-      : existing.tags && existing.tags.length > 0
+      : existing.tags !== undefined
         ? [...existing.tags]
         : undefined;
   return { description, tags };

@@ -640,14 +640,28 @@ describe("communityShare v0.6.5 acceptance fixes", () => {
       }).publishInput,
     );
 
-    // Edit standalone rule on disk -> Desktop listLocalRecords detects drift
-    fs.writeFileSync(ruleFilePath, "# Direct Rule v2\nUpdated via disk.\n", "utf8");
-    const listed = await service.listLocalRecords();
-    expect(listed).toHaveLength(5);
-    expect(listed.every((r) => !("token" in (r as unknown as Record<string, unknown>)))).toBe(true);
-    expect(listed.find((r) => r.shareId === pubRule.record.shareId)?.hasPendingChanges).toBe(true);
+    // Before modifying any files on disk, all 5 direct shares must report hasPendingChanges === false
+    const listedBeforeEdit = await service.listLocalRecords();
+    expect(listedBeforeEdit).toHaveLength(5);
+    expect(
+      listedBeforeEdit.every(
+        (r) => !("token" in (r as unknown as Record<string, unknown>)),
+      ),
+    ).toBe(true);
+    for (const shareId of [
+      pubRule.record.shareId,
+      pubSkillZip.record.shareId,
+      pubSkillGh.record.shareId,
+      pubPluginZip.record.shareId,
+      pubPluginGh.record.shareId,
+    ]) {
+      expect(
+        listedBeforeEdit.find((r) => r.shareId === shareId)?.hasPendingChanges,
+      ).toBe(false);
+    }
 
-    // Modify local package directories before Desktop updates
+    // Modify standalone rule and all 4 standalone packages on disk -> Desktop listLocalRecords detects drift on ALL 5
+    fs.writeFileSync(ruleFilePath, "# Direct Rule v2\nUpdated via disk.\n", "utf8");
     fs.writeFileSync(
       path.join(skillZipDir, "SKILL.md"),
       "---\nname: cli-skill-zip\ndescription: Local ZIP skill\n---\n# v2\n",
@@ -660,6 +674,19 @@ describe("communityShare v0.6.5 acceptance fixes", () => {
     );
     fs.writeFileSync(path.join(pluginZipDir, "README.md"), "# Updated plugin zip\n", "utf8");
     fs.writeFileSync(path.join(pluginGhDir, "README.md"), "# Updated plugin gh\n", "utf8");
+
+    const listedAfterEdit = await service.listLocalRecords();
+    for (const shareId of [
+      pubRule.record.shareId,
+      pubSkillZip.record.shareId,
+      pubSkillGh.record.shareId,
+      pubPluginZip.record.shareId,
+      pubPluginGh.record.shareId,
+    ]) {
+      expect(
+        listedAfterEdit.find((r) => r.shareId === shareId)?.hasPendingChanges,
+      ).toBe(true);
+    }
 
     // All 5 direct shares must update cleanly to v2 from Desktop main service
     const updatedRule = await service.updateShare({ shareId: pubRule.record.shareId });
@@ -692,6 +719,20 @@ describe("communityShare v0.6.5 acceptance fixes", () => {
     expect(updatedPluginGh.version).toBe(2);
     expect(updatedPluginGh.record.packageSourceMode).toBe("github");
 
+    // After updating all 5, hasPendingChanges must reset to false for rule and all 4 packages
+    const listedAfterUpdate = await service.listLocalRecords();
+    for (const shareId of [
+      pubRule.record.shareId,
+      pubSkillZip.record.shareId,
+      pubSkillGh.record.shareId,
+      pubPluginZip.record.shareId,
+      pubPluginGh.record.shareId,
+    ]) {
+      expect(
+        listedAfterUpdate.find((r) => r.shareId === shareId)?.hasPendingChanges,
+      ).toBe(false);
+    }
+
     // Security check preserved: replacing standalone rule file with a symlink must block Desktop update
     if (process.platform !== "win32") {
       const targetFile = path.join(tempRoot, "real-target.md");
@@ -702,5 +743,146 @@ describe("communityShare v0.6.5 acceptance fixes", () => {
         service.updateShare({ shareId: pubRule.record.shareId }),
       ).rejects.toThrow(/符号链接/);
     }
+  });
+
+  it("CLI-SHARE-071 P1 #1 (round 2): prevents duplicate publishes in both directions when CLI and Desktop queue on the same asset lock", async () => {
+    const prompt = promptDB.create({
+      title: "Cross-End Dedupe Prompt",
+      description: "Shared concurrently",
+      userPrompt: "Review {{target}} safely.",
+      tags: ["cross-end"],
+    });
+    const skillDir = path.join(tempRoot, "cross-end-skill");
+    fs.mkdirSync(skillDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(skillDir, "SKILL.md"),
+      "---\nname: cross-end-skill\ndescription: Concurrent ZIP skill\n---\n# Body\n",
+      "utf8",
+    );
+    const managedSkill = skillDB.create({
+      name: "cross-end-skill",
+      description: "Concurrent ZIP skill",
+      protocol_type: "skill",
+      local_repo_path: skillDir,
+      content: "---\nname: cross-end-skill\ndescription: Concurrent ZIP skill\n---\n# Body\n",
+      is_favorite: false,
+    });
+
+    const worker = createMarketEdgeWorker();
+    const env: MarketEdgeEnv = {
+      SHARES_DB: createInMemoryD1(workerSqlite),
+      MARKET_BUCKET: {
+        get: async () => null,
+        put: async () => undefined,
+        delete: async () => undefined,
+      },
+      SHARE_PUBLIC_BASE_URL: "https://market.example.com",
+    };
+
+    let postCount = 0;
+    const delayedFetch: typeof fetch = async (input, init) => {
+      if ((init?.method ?? "GET") === "POST") {
+        postCount += 1;
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      }
+      return worker.fetch(new Request(String(input), init), env);
+    };
+
+    const delayedService = createCommunityShareDesktopService({
+      promptDB,
+      skillDB,
+      mcpLibrary,
+      localStore,
+      resolveEdgeBaseUrl: () => "https://market.example.com",
+      resolveImagesDir: () => path.join(tempRoot, "images"),
+      resolveDownloadsDir: () => path.join(tempRoot, "downloads"),
+      readRule: rulesWorkspace.readRuleContent,
+      saveRule: rulesWorkspace.saveRuleContent,
+      listRules: rulesWorkspace.listRuleDescriptors,
+      createProjectRule: rulesWorkspace.createProjectRule,
+      resolveRuleImportsDir: () => ruleImportsDir,
+      fetchFn: delayedFetch,
+    });
+
+    const cliClient = createCommunityShareClient({
+      resolveEdgeBaseUrl: () => "https://market.example.com",
+      localStore,
+      fetchFn: delayedFetch,
+    });
+
+    // Direction 1 (Prompt): CLI holds asset lock first, Desktop queues behind it -> Desktop must reject inside lock with 0 extra POST
+    const cliPromptFirst = localStore.withAssetLock!("prompt", prompt.id, async () => {
+      return cliClient.publishShare({
+        kind: "prompt",
+        assetId: prompt.id,
+        title: prompt.title,
+        description: prompt.description ?? "",
+        author: "cli-user",
+        license: "MIT",
+        visibility: "public",
+        payload: {
+          kind: "prompt",
+          promptType: "text",
+          content: prompt.userPrompt,
+          variables: [],
+          tags: ["cross-end"],
+        },
+        media: [],
+        redactions: [],
+      });
+    });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    const desktopPromptSecond = delayedService.publishShare({
+      kind: "prompt",
+      assetId: prompt.id,
+      author: "desktop-user",
+      license: "MIT",
+      visibility: "public",
+    });
+
+    const [p1, p2] = await Promise.allSettled([cliPromptFirst, desktopPromptSecond]);
+    expect(p1.status).toBe("fulfilled");
+    expect(p2.status).toBe("rejected");
+    if (p2.status === "rejected") {
+      expect(String(p2.reason)).toMatch(/already published/i);
+    }
+    expect(postCount).toBe(1);
+    expect(
+      localStore.listPublicRecords().filter((r) => r.kind === "prompt"),
+    ).toHaveLength(1);
+
+    // Direction 2 (ZIP Skill): CLI holds asset lock first, Desktop publishPackageShare queues behind it -> Desktop must reject inside lock
+    const skillInput = buildCommunityPackagePublishInput({
+      kind: "skill",
+      assetId: managedSkill.id,
+      name: managedSkill.name,
+      description: managedSkill.description ?? "",
+      packageDir: skillDir,
+      license: "MIT",
+      visibility: "public",
+      tags: ["zip"],
+    }).publishInput;
+    const cliSkillFirst = localStore.withAssetLock!("skill", managedSkill.id, async () => {
+      return cliClient.publishPackageShare(skillInput);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    const desktopSkillSecond = delayedService.publishPackageShare({
+      kind: "skill",
+      assetId: managedSkill.id,
+      author: "desktop-user",
+      license: "MIT",
+      visibility: "public",
+    });
+
+    const [s1, s2] = await Promise.allSettled([cliSkillFirst, desktopSkillSecond]);
+    expect(s1.status).toBe("fulfilled");
+    expect(s2.status).toBe("rejected");
+    if (s2.status === "rejected") {
+      expect(String(s2.reason)).toMatch(/already published/i);
+    }
+    expect(postCount).toBe(2);
+    expect(
+      localStore.listPublicRecords().filter((r) => r.kind === "skill"),
+    ).toHaveLength(1);
   });
 });
