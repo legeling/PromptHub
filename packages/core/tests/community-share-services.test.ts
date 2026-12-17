@@ -975,5 +975,179 @@ describe("community-share core services", () => {
       withSyncCommunityShareStoreLock(malformedSecrets, () => "nope", 120),
     ).toThrow(CommunityShareLocalStoreError);
     expect(fs.readFileSync(malformedPath, "utf8")).toBe("{not-json");
+
+    // 4. Fail-closed: invalid PIDs (0, -1, 0.5) on main lock OR reclaim gate must reject and preserve inode & bytes
+    for (const badPid of [0, -1, 0.5]) {
+      const badSecrets = path.join(tempRoot, `bad-pid-${String(badPid)}`);
+      const badLockDir = path.join(badSecrets, ".community-share-locks");
+      fs.mkdirSync(badLockDir, { recursive: true, mode: 0o700 });
+
+      // Store main lock with invalid PID
+      const badStoreLockPath = path.join(badLockDir, "community-shares.store.lock");
+      const badStoreBytes = JSON.stringify({
+        version: 1,
+        kind: "lock",
+        scope: "store",
+        pid: badPid,
+        hostname: os.hostname(),
+        leaseId: "55555555-5555-4555-8555-555555555555",
+        acquiredAt: new Date().toISOString(),
+      });
+      fs.writeFileSync(badStoreLockPath, badStoreBytes, "utf8");
+      const storeStatBefore = fs.lstatSync(badStoreLockPath);
+      let storeCallbackEntered = false;
+      expect(() =>
+        withSyncCommunityShareStoreLock(
+          badSecrets,
+          () => {
+            storeCallbackEntered = true;
+            return "bad";
+          },
+          100,
+        ),
+      ).toThrow(CommunityShareLocalStoreError);
+      expect(storeCallbackEntered).toBe(false);
+      const storeStatAfter = fs.lstatSync(badStoreLockPath);
+      expect(storeStatAfter.dev).toBe(storeStatBefore.dev);
+      expect(storeStatAfter.ino).toBe(storeStatBefore.ino);
+      expect(fs.readFileSync(badStoreLockPath, "utf8")).toBe(badStoreBytes);
+
+      // Asset lock with valid dead owner + reclaim gate with invalid PID
+      const badAssetId = `file:/tmp/bad-pid-rule-${String(badPid)}.mdc`;
+      const badDigest = cryptoMod
+        .createHash("sha256")
+        .update(`rule\u0000${badAssetId}`)
+        .digest("hex")
+        .slice(0, 32);
+      const deadMainLease = "66666666-6666-4666-8666-666666666666";
+      const badAssetMainPath = path.join(badLockDir, `asset-${badDigest}.lock`);
+      const badAssetGatePath = path.join(badLockDir, `.reclaim-${deadMainLease}.lock`);
+      const badAssetMainBytes = JSON.stringify({
+        version: 1,
+        kind: "lock",
+        scope: `asset:rule:${badDigest}`,
+        pid: spawnDeadPid(),
+        hostname: os.hostname(),
+        leaseId: deadMainLease,
+        acquiredAt: new Date().toISOString(),
+      });
+      const badAssetGateBytes = JSON.stringify({
+        version: 1,
+        kind: "reclaim-gate",
+        scope: `asset:rule:${badDigest}:reclaim`,
+        staleLeaseId: deadMainLease,
+        pid: badPid,
+        hostname: os.hostname(),
+        leaseId: "77777777-7777-4777-8777-777777777777",
+        acquiredAt: new Date().toISOString(),
+      });
+      fs.writeFileSync(badAssetMainPath, badAssetMainBytes, "utf8");
+      fs.writeFileSync(badAssetGatePath, badAssetGateBytes, "utf8");
+      const gateStatBefore = fs.lstatSync(badAssetGatePath);
+      const mainStatBefore = fs.lstatSync(badAssetMainPath);
+      let assetCallbackEntered = false;
+      await expect(
+        withAsyncCommunityShareAssetLock(
+          badSecrets,
+          "rule",
+          badAssetId,
+          async () => {
+            assetCallbackEntered = true;
+            return "bad";
+          },
+          100,
+        ),
+      ).rejects.toBeInstanceOf(CommunityShareLocalStoreError);
+      expect(assetCallbackEntered).toBe(false);
+      expect(fs.lstatSync(badAssetGatePath).ino).toBe(gateStatBefore.ino);
+      expect(fs.readFileSync(badAssetGatePath, "utf8")).toBe(badAssetGateBytes);
+      expect(fs.lstatSync(badAssetMainPath).ino).toBe(mainStatBefore.ino);
+      expect(fs.readFileSync(badAssetMainPath, "utf8")).toBe(badAssetMainBytes);
+    }
+
+    // 5. Dead .tmp- lock files from exited local processes are cleaned on top-level acquire, while live/foreign/malformed .tmp- are preserved
+    const tmpSecrets = path.join(tempRoot, "dead-tmp-secrets");
+    const tmpLockDir = path.join(tmpSecrets, ".community-share-locks");
+    fs.mkdirSync(tmpLockDir, { recursive: true, mode: 0o700 });
+    const deadTmpPid = spawnDeadPid();
+    const deadStoreTmp = path.join(
+      tmpLockDir,
+      `.tmp-community-shares.store.lock-${deadTmpPid}-88888888-8888-4888-8888-888888888888`,
+    );
+    const deadGateTmp = path.join(
+      tmpLockDir,
+      `.tmp-.reclaim-11111111-1111-4111-8111-111111111111.lock-${deadTmpPid}-99999999-9999-4999-8999-999999999999`,
+    );
+    const liveTmp = path.join(
+      tmpLockDir,
+      `.tmp-community-shares.store.lock-${process.pid}-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa`,
+    );
+    const foreignTmp = path.join(
+      tmpLockDir,
+      `.tmp-community-shares.store.lock-${deadTmpPid}-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb`,
+    );
+    const malformedTmp = path.join(
+      tmpLockDir,
+      `.tmp-community-shares.store.lock-${deadTmpPid}-cccccccc-cccc-4ccc-8ccc-cccccccccccc`,
+    );
+    fs.writeFileSync(
+      deadStoreTmp,
+      JSON.stringify({
+        version: 1,
+        kind: "lock",
+        scope: "store",
+        pid: deadTmpPid,
+        hostname: os.hostname(),
+        leaseId: "88888888-8888-4888-8888-888888888888",
+        acquiredAt: new Date().toISOString(),
+      }),
+    );
+    fs.writeFileSync(
+      deadGateTmp,
+      JSON.stringify({
+        version: 1,
+        kind: "reclaim-gate",
+        scope: "store:reclaim",
+        staleLeaseId: "11111111-1111-4111-8111-111111111111",
+        pid: deadTmpPid,
+        hostname: os.hostname(),
+        leaseId: "99999999-9999-4999-8999-999999999999",
+        acquiredAt: new Date().toISOString(),
+      }),
+    );
+    fs.writeFileSync(
+      liveTmp,
+      JSON.stringify({
+        version: 1,
+        kind: "lock",
+        scope: "store",
+        pid: process.pid,
+        hostname: os.hostname(),
+        leaseId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        acquiredAt: new Date().toISOString(),
+      }),
+    );
+    fs.writeFileSync(
+      foreignTmp,
+      JSON.stringify({
+        version: 1,
+        kind: "lock",
+        scope: "store",
+        pid: deadTmpPid,
+        hostname: "other-host.invalid",
+        leaseId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        acquiredAt: new Date().toISOString(),
+      }),
+    );
+    fs.writeFileSync(malformedTmp, "{broken-tmp");
+
+    expect(withSyncCommunityShareStoreLock(tmpSecrets, () => "cleaned", 1_000)).toBe(
+      "cleaned",
+    );
+    expect(fs.existsSync(deadStoreTmp)).toBe(false);
+    expect(fs.existsSync(deadGateTmp)).toBe(false);
+    expect(fs.existsSync(liveTmp)).toBe(true);
+    expect(fs.existsSync(foreignTmp)).toBe(true);
+    expect(fs.existsSync(malformedTmp)).toBe(true);
   });
 });

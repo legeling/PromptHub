@@ -281,6 +281,7 @@ export function createCommunityShareDesktopService(
     sourceUrl?: string;
     branch?: string;
     subpath?: string;
+    defaultTags?: string[];
   } => {
     const standaloneDir = parseStandalonePackageAssetPath(assetId);
     if (standaloneDir !== null) {
@@ -292,6 +293,7 @@ export function createCommunityShareDesktopService(
         sourceUrl: target.sourceUrl,
         branch: target.branch,
         subpath: target.subpath,
+        defaultTags: target.defaultTags,
       };
     }
 
@@ -310,6 +312,7 @@ export function createCommunityShareDesktopService(
         sourceUrl: skill.source_url ?? undefined,
         branch: normalizeOptionalPackageBranch(skill.source_branch),
         subpath: normalizeOptionalPackageSubpath(skill.source_directory),
+        defaultTags: skill.tags,
       };
     }
 
@@ -334,6 +337,7 @@ export function createCommunityShareDesktopService(
         plugin.repository ?? plugin.source.url ?? plugin.source.repository,
       branch: normalizeOptionalPackageBranch(plugin.source.branch),
       subpath: normalizeOptionalPackageSubpath(plugin.source.packagePath),
+      defaultTags: plugin.tags,
     };
   };
 
@@ -550,7 +554,7 @@ export function createCommunityShareDesktopService(
           author: request.author,
           license: request.license,
           visibility: request.visibility,
-          tags: request.tags,
+          tags: request.tags ?? meta.defaultTags,
         });
         return client.publishPackageShare(prepared.publishInput);
       });
@@ -590,7 +594,7 @@ export function createCommunityShareDesktopService(
               ? request.tags
               : existing.tags !== undefined
                 ? [...existing.tags]
-                : undefined;
+                : meta.defaultTags;
           const prepared = buildCommunityPackagePublishInput({
             kind: existing.kind,
             assetId: existing.assetId,

@@ -885,4 +885,110 @@ describe("communityShare v0.6.5 acceptance fixes", () => {
       localStore.listPublicRecords().filter((r) => r.kind === "skill"),
     ).toHaveLength(1);
   });
+
+  it("CLI-SHARE-071 P2 (round 3): preserves source package defaultTags on first bare Desktop update from legacy ledger records while honoring explicit empty tags", async () => {
+    const cliFetch: typeof fetch = async (input, init) => {
+      const worker = createMarketEdgeWorker();
+      const env: MarketEdgeEnv = {
+        SHARES_DB: createInMemoryD1(workerSqlite),
+        MARKET_BUCKET: {
+          get: async () => null,
+          put: async () => undefined,
+          delete: async () => undefined,
+        },
+        SHARE_PUBLIC_BASE_URL: "https://market.example.com",
+      };
+      return worker.fetch(new Request(String(input), init), env);
+    };
+    const cliClient = createCommunityShareClient({
+      resolveEdgeBaseUrl: () => "https://market.example.com",
+      localStore,
+      fetchFn: cliFetch,
+    });
+
+    const skillDir = path.join(tempRoot, "legacy-tagged-skill");
+    fs.mkdirSync(skillDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(skillDir, "SKILL.md"),
+      "---\nname: legacy-tagged-skill\ndescription: Legacy skill desc\ntags:\n  - legacy-skill-tag\n---\n# Body\n",
+      "utf8",
+    );
+    const pluginDir = path.join(tempRoot, "legacy-tagged-plugin");
+    fs.mkdirSync(path.join(pluginDir, ".claude-plugin"), { recursive: true });
+    fs.writeFileSync(
+      path.join(pluginDir, ".claude-plugin", "plugin.json"),
+      JSON.stringify({
+        name: "legacy-tagged-plugin",
+        version: "1.0.0",
+        description: "Legacy plugin desc",
+        tags: ["legacy-plugin-tag"],
+        repository: "https://github.com/octocat/legacy-tagged-plugin",
+      }),
+      "utf8",
+    );
+
+    const pubSkill = await cliClient.publishPackageShare(
+      buildCommunityPackagePublishInput({
+        kind: "skill",
+        assetId: `path:${skillDir}`,
+        name: "legacy-tagged-skill",
+        description: "Legacy skill desc",
+        packageDir: skillDir,
+        license: "MIT",
+        visibility: "public",
+        tags: ["legacy-skill-tag"],
+      }).publishInput,
+    );
+    const pubPlugin = await cliClient.publishPackageShare(
+      buildCommunityPackagePublishInput({
+        kind: "plugin",
+        assetId: `path:${pluginDir}`,
+        name: "legacy-tagged-plugin",
+        description: "Legacy plugin desc",
+        packageDir: pluginDir,
+        sourceUrl: "https://github.com/octocat/legacy-tagged-plugin",
+        license: "MIT",
+        visibility: "public",
+        tags: ["legacy-plugin-tag"],
+      }).publishInput,
+    );
+
+    // Strip description & tags from the on-disk ledger to replicate a real legacy (ba0ba6a89) ledger file
+    const ledgerPath = localStore.getFilePath();
+    const rawLedger = JSON.parse(fs.readFileSync(ledgerPath, "utf8")) as {
+      authored: Array<Record<string, unknown>>;
+      [key: string]: unknown;
+    };
+    for (const entry of rawLedger.authored) {
+      delete entry.description;
+      delete entry.tags;
+    }
+    fs.writeFileSync(ledgerPath, `${JSON.stringify(rawLedger, null, 2)}\n`, "utf8");
+
+    // First bare Desktop update must preserve source package defaultTags & description
+    const updatedSkill = await service.updatePackageShare({
+      shareId: pubSkill.record.shareId,
+    });
+    expect(updatedSkill.version).toBe(2);
+    expect(updatedSkill.record.description).toBe("Legacy skill desc");
+    expect(updatedSkill.record.tags).toEqual(["legacy-skill-tag"]);
+
+    const updatedPlugin = await service.updatePackageShare({
+      shareId: pubPlugin.record.shareId,
+    });
+    expect(updatedPlugin.version).toBe(2);
+    expect(updatedPlugin.record.description).toBe("Legacy plugin desc");
+    expect(updatedPlugin.record.tags).toEqual(["legacy-plugin-tag"]);
+
+    // Explicitly clearing tags to [] must still stay [] on subsequent bare update
+    const clearedSkill = await service.updatePackageShare({
+      shareId: pubSkill.record.shareId,
+      tags: [],
+    });
+    expect(clearedSkill.record.tags).toEqual([]);
+    const bareAfterClear = await service.updatePackageShare({
+      shareId: pubSkill.record.shareId,
+    });
+    expect(bareAfterClear.record.tags).toEqual([]);
+  });
 });

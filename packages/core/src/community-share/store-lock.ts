@@ -94,15 +94,26 @@ function isErrnoCode(error: unknown, codes: string[]): boolean {
   return typeof code === "string" && codes.includes(code);
 }
 
-function isProcessDead(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) {
-    return true;
+const DEAD_TEMP_FILE_PATTERN =
+  /^\.tmp-(?:community-shares\.store\.lock|asset-[a-f0-9]{32}\.lock|\.reclaim-[a-f0-9-]+\.lock)-\d+-[a-f0-9-]+$/u;
+
+type ProcessLiveness = "alive" | "dead" | "unknown";
+
+function probeProcessLiveness(pid: number): ProcessLiveness {
+  if (!Number.isSafeInteger(pid) || pid <= 0) {
+    return "unknown";
   }
   try {
     process.kill(pid, 0);
-    return false;
+    return "alive";
   } catch (error) {
-    return isErrnoCode(error, ["ESRCH"]);
+    if (isErrnoCode(error, ["ESRCH"])) {
+      return "dead";
+    }
+    if (isErrnoCode(error, ["EPERM"])) {
+      return "alive";
+    }
+    return "unknown";
   }
 }
 
@@ -111,7 +122,13 @@ function inspectLockFile(
 ):
   | { status: "missing" }
   | { status: "invalid" }
-  | { status: "valid"; record: ShareLockRecord; dev: number; ino: number } {
+  | {
+      status: "valid";
+      record: ShareLockRecord;
+      dev: number;
+      ino: number;
+      nlink: number;
+    } {
   let stat: fs.Stats;
   try {
     stat = fs.lstatSync(lockPath);
@@ -135,6 +152,8 @@ function inspectLockFile(
         parsed.kind === "reclaim-gate") &&
       typeof parsed.scope === "string" &&
       typeof parsed.pid === "number" &&
+      Number.isSafeInteger(parsed.pid) &&
+      parsed.pid > 0 &&
       typeof parsed.hostname === "string" &&
       typeof parsed.leaseId === "string" &&
       parsed.leaseId.trim().length > 0
@@ -144,12 +163,59 @@ function inspectLockFile(
         record: parsed as ShareLockRecord,
         dev: stat.dev,
         ino: stat.ino,
+        nlink: stat.nlink,
       };
     }
   } catch {
     return { status: "invalid" };
   }
   return { status: "invalid" };
+}
+
+/**
+ * 在顶层成功持锁后，安全清理同机已确认退出（`ESRCH`）且不再被硬链接引用的孤立 `.tmp-` 锁临时文件。
+ * 遇到活体进程、跨主机、软链、非法文件名或畸形内容一律跳过保留。
+ */
+function cleanupDeadLockTempFiles(lockDir: string): void {
+  let entries: string[];
+  try {
+    entries = fs.readdirSync(lockDir);
+  } catch {
+    return;
+  }
+  const currentHost = os.hostname();
+  for (const name of entries) {
+    if (!DEAD_TEMP_FILE_PATTERN.test(name)) {
+      continue;
+    }
+    const candidatePath = path.join(lockDir, name);
+    try {
+      const inspected = inspectLockFile(candidatePath);
+      if (inspected.status !== "valid") {
+        continue;
+      }
+      if (
+        inspected.record.hostname !== currentHost ||
+        inspected.nlink !== 1 ||
+        probeProcessLiveness(inspected.record.pid) !== "dead"
+      ) {
+        continue;
+      }
+      const recheck = inspectLockFile(candidatePath);
+      if (
+        recheck.status === "valid" &&
+        recheck.dev === inspected.dev &&
+        recheck.ino === inspected.ino &&
+        recheck.nlink === 1 &&
+        recheck.record.leaseId === inspected.record.leaseId &&
+        probeProcessLiveness(recheck.record.pid) === "dead"
+      ) {
+        fs.rmSync(candidatePath, { force: true });
+      }
+    } catch {
+      // Best-effort cleanup only; never mask active lock ownership or caller results.
+    }
+  }
 }
 
 function matchesExpectedLockRecord(
@@ -336,6 +402,9 @@ function tryAcquireLeasePathOnce(params: {
 
   if (attemptMount()) {
     inProcessActiveLocks.add(params.lockPath);
+    if (params.depth === 0) {
+      cleanupDeadLockTempFiles(path.dirname(params.lockPath));
+    }
     return createLockHandle(params.lockPath, params.scope, leaseId);
   }
 
@@ -347,12 +416,15 @@ function tryAcquireLeasePathOnce(params: {
   if (inspected.status === "missing") {
     if (attemptMount()) {
       inProcessActiveLocks.add(params.lockPath);
+      if (params.depth === 0) {
+        cleanupDeadLockTempFiles(path.dirname(params.lockPath));
+      }
       return createLockHandle(params.lockPath, params.scope, leaseId);
     }
     return null;
   }
   if (inspected.status !== "valid") {
-    // Fail-closed: preserve malformed, oversized, or symlinked lock file.
+    // Fail-closed: preserve malformed, oversized, invalid-pid, or symlinked lock file.
     return null;
   }
   if (
@@ -368,7 +440,7 @@ function tryAcquireLeasePathOnce(params: {
   }
   if (
     inspected.record.hostname !== os.hostname() ||
-    !isProcessDead(inspected.record.pid)
+    probeProcessLiveness(inspected.record.pid) !== "dead"
   ) {
     return null;
   }
@@ -399,6 +471,9 @@ function tryAcquireLeasePathOnce(params: {
       fs.rmSync(params.lockPath, { force: true });
       if (attemptMount()) {
         inProcessActiveLocks.add(params.lockPath);
+        if (params.depth === 0) {
+          cleanupDeadLockTempFiles(path.dirname(params.lockPath));
+        }
         return createLockHandle(params.lockPath, params.scope, leaseId);
       }
     }
