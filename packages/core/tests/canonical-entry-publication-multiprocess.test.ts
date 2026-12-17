@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   acquireCanonicalPublicationLock,
@@ -1216,6 +1216,157 @@ describe("canonical entry publication multiprocess lock and recovery", () => {
       }
       lock.release();
       expect(fs.existsSync(lock.lockPath)).toBe(false);
+    }
+  });
+
+  it("retains and retries owned lock/gate/temp cleanup when journals dir becomes read-only right after linkSync", async () => {
+    if (process.platform === "win32" || process.getuid?.() === 0) {
+      return;
+    }
+
+    const realLinkSync = fs.linkSync.bind(fs);
+    const chmodAfterLink = (dir: string, targetMatcher: (dest: string) => boolean) => {
+      let triggered = false;
+      return vi.spyOn(fs, "linkSync").mockImplementation((existingPath, newPath) => {
+        realLinkSync(existingPath, newPath);
+        if (!triggered && targetMatcher(String(newPath))) {
+          triggered = true;
+          fs.chmodSync(dir, 0o500);
+        }
+      });
+    };
+
+    // Case 1: Formal publishCanonicalEntries entry — dir turns read-only right after main lock linkSync
+    //         and before temp file cleanup; once writable, same process recovers and publishes cleanly.
+    for (const retryMode of ["recover-then-publish", "direct-publish"] as const) {
+      const root = createRoot();
+      const target = path.join(root, "target.txt");
+      const dir = journalsDir(root);
+      const operationKey = `ro-after-link-${retryMode}`;
+      const lockFile = canonicalPublicationLockPath(root, operationKey);
+      fs.writeFileSync(target, "original-bytes");
+
+      const spy = chmodAfterLink(dir, (dest) => dest === lockFile);
+      try {
+        expect(() =>
+          publishCanonicalEntries({
+            rootPath: root,
+            operationKey,
+            entries: [
+              { targetPath: target, prepare: (p) => fs.writeFileSync(p, "updated-v1") },
+            ],
+          }),
+        ).toThrow(/EACCES|EPERM/u);
+        expect(fs.readFileSync(target, "utf8")).toBe("original-bytes");
+        expect(fs.existsSync(lockFile)).toBe(true);
+        expect(
+          fs.readdirSync(dir).some((name) => name.endsWith(".tmp")),
+        ).toBe(true);
+      } finally {
+        spy.mockRestore();
+        if (fs.existsSync(dir)) fs.chmodSync(dir, 0o700);
+      }
+
+      if (retryMode === "recover-then-publish") {
+        expect(recoverCanonicalEntryPublication(root, operationKey)).toBe("none");
+        expect(fs.readdirSync(dir)).toEqual([]);
+      }
+      expect(
+        publishCanonicalEntries({
+          rootPath: root,
+          operationKey,
+          entries: [
+            { targetPath: target, prepare: (p) => fs.writeFileSync(p, "updated-v2") },
+          ],
+        }),
+      ).toMatchObject({ status: "committed", cleanupPending: false });
+      expect(fs.readFileSync(target, "utf8")).toBe("updated-v2");
+      expect(fs.readdirSync(dir)).toEqual([]);
+    }
+
+    // Case 2: Formal recoverCanonicalEntryPublication on crashed prepared journal — dir turns read-only
+    //         right after either child reclaim gate linkSync or main lock linkSync; once writable,
+    //         same process rolls back cleanly without self-deadlock and leaves zero stale artifacts.
+    for (const faultStage of ["reclaim-gate", "main-lock"] as const) {
+      const root = createRoot();
+      const first = path.join(root, "first.bin");
+      const second = path.join(root, "second.bin");
+      fs.writeFileSync(first, "old-first");
+      fs.writeFileSync(second, "old-second");
+      const operationKey = `ro-recover-${faultStage}`;
+      const dir = journalsDir(root);
+      const lockFile = canonicalPublicationLockPath(root, operationKey);
+      const readyFlag = path.join(root, ".ready");
+      const neverFlag = path.join(root, ".never");
+
+      const crasher = spawnNodeModule(`
+        import fs from "node:fs";
+        import { publishCanonicalEntries } from ${JSON.stringify(PUBLICATION_MODULE_URL)};
+        ${buildWaitHelperSnippet()}
+        publishCanonicalEntries({
+          rootPath: ${JSON.stringify(root)},
+          operationKey: ${JSON.stringify(operationKey)},
+          entries: [
+            { targetPath: ${JSON.stringify(first)}, prepare(p) { fs.writeFileSync(p, "new-first"); } },
+            { targetPath: ${JSON.stringify(second)}, prepare(p) { fs.writeFileSync(p, "new-second"); } },
+          ],
+          injectFailure(targetPath) {
+            if (targetPath === ${JSON.stringify(second)}) {
+              fs.writeFileSync(${JSON.stringify(readyFlag)}, "1");
+              waitForFlag(${JSON.stringify(neverFlag)});
+            }
+          },
+        });
+      `);
+      const crashExit = waitForChildExit(crasher);
+      await waitForFile(readyFlag, crasher);
+      crasher.kill("SIGKILL");
+      await crashExit;
+
+      const spy = chmodAfterLink(dir, (dest) =>
+        faultStage === "reclaim-gate"
+          ? path.basename(dest).includes("-publication.reclaim-")
+          : dest === lockFile,
+      );
+      try {
+        expect(() => recoverCanonicalEntryPublication(root, operationKey)).toThrow(
+          /EACCES|EPERM/u,
+        );
+      } finally {
+        spy.mockRestore();
+        if (fs.existsSync(dir)) fs.chmodSync(dir, 0o700);
+      }
+
+      expect(recoverCanonicalEntryPublication(root, operationKey)).toBe(
+        "rolled-back",
+      );
+      expect(fs.readFileSync(first, "utf8")).toBe("old-first");
+      expect(fs.readFileSync(second, "utf8")).toBe("old-second");
+      expect(fs.readdirSync(dir)).toEqual([]);
+    }
+
+    // Case 3: Direct acquireCanonicalPublicationLock — dir turns read-only right after linkSync;
+    //         handle is still returned, tryRelease fails cleanly, and subsequent release/acquire cleans both lock and temp.
+    {
+      const root = createRoot();
+      const dir = journalsDir(root);
+      const operationKey = "ro-direct-after-link";
+      const lockFile = canonicalPublicationLockPath(root, operationKey);
+      const spy = chmodAfterLink(dir, (dest) => dest === lockFile);
+      let lock: ReturnType<typeof acquireCanonicalPublicationLock> | undefined;
+      try {
+        lock = acquireCanonicalPublicationLock({ rootPath: root, operationKey });
+        expect(fs.existsSync(lockFile)).toBe(true);
+        expect(fs.readdirSync(dir).some((name) => name.endsWith(".tmp"))).toBe(true);
+        expect(lock.tryRelease().released).toBe(false);
+      } finally {
+        spy.mockRestore();
+        if (fs.existsSync(dir)) fs.chmodSync(dir, 0o700);
+      }
+      const nextLock = acquireCanonicalPublicationLock({ rootPath: root, operationKey });
+      expect(nextLock.leaseId).not.toBe(lock!.leaseId);
+      nextLock.release();
+      expect(fs.readdirSync(dir)).toEqual([]);
     }
   });
 });

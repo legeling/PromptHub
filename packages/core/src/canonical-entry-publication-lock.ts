@@ -64,6 +64,77 @@ interface InspectedLeaseFile {
   stat: fs.Stats;
 }
 
+interface RetainedOrphanTempFile {
+  readonly filePath: string;
+  readonly expectedKind: typeof LOCK_KIND | typeof RECLAIM_GATE_KIND;
+  readonly rootPath: string;
+  readonly operationKey: string;
+  readonly leaseId: string;
+  readonly expectedStaleLeaseId?: string;
+}
+
+const retainedFailedLeases = new Map<
+  string,
+  Map<string, CanonicalPublicationLock>
+>();
+const retainedOrphanTempFiles = new Map<
+  string,
+  Map<string, RetainedOrphanTempFile>
+>();
+const activeDrainScopes = new Set<string>();
+
+function publicationScopeKey(rootPath: string, operationKey: string): string {
+  return `${path.resolve(rootPath)}\u0000${operationKey}`;
+}
+
+function registerRetainedLease(
+  scopeKey: string,
+  lock: CanonicalPublicationLock,
+): void {
+  let bucket = retainedFailedLeases.get(scopeKey);
+  if (!bucket) {
+    bucket = new Map();
+    retainedFailedLeases.set(scopeKey, bucket);
+  }
+  bucket.set(`${lock.lockPath}\u0000${lock.leaseId}`, lock);
+}
+
+function unregisterRetainedLease(
+  scopeKey: string,
+  lock: CanonicalPublicationLock,
+): void {
+  const bucket = retainedFailedLeases.get(scopeKey);
+  if (!bucket) return;
+  bucket.delete(`${lock.lockPath}\u0000${lock.leaseId}`);
+  if (bucket.size === 0) {
+    retainedFailedLeases.delete(scopeKey);
+  }
+}
+
+function registerRetainedOrphanTemp(
+  scopeKey: string,
+  entry: RetainedOrphanTempFile,
+): void {
+  let bucket = retainedOrphanTempFiles.get(scopeKey);
+  if (!bucket) {
+    bucket = new Map();
+    retainedOrphanTempFiles.set(scopeKey, bucket);
+  }
+  bucket.set(`${entry.filePath}\u0000${entry.leaseId}`, entry);
+}
+
+function unregisterRetainedOrphanTemp(
+  scopeKey: string,
+  entry: RetainedOrphanTempFile,
+): void {
+  const bucket = retainedOrphanTempFiles.get(scopeKey);
+  if (!bucket) return;
+  bucket.delete(`${entry.filePath}\u0000${entry.leaseId}`);
+  if (bucket.size === 0) {
+    retainedOrphanTempFiles.delete(scopeKey);
+  }
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
@@ -376,6 +447,97 @@ function unlinkIfExists(filePath: string): void {
   }
 }
 
+function unlinkOwnedLeaseFile(
+  filePath: string,
+  expectedKind: typeof LOCK_KIND | typeof RECLAIM_GATE_KIND,
+  rootPath: string,
+  operationKey: string,
+  leaseId: string,
+  expectedStaleLeaseId?: string,
+): void {
+  const current = inspectLeaseFile(
+    filePath,
+    expectedKind,
+    rootPath,
+    operationKey,
+    expectedStaleLeaseId,
+  );
+  if (!current || current.record.leaseId !== leaseId) {
+    return;
+  }
+  unlinkIfExists(filePath);
+}
+
+function unlinkUnwrittenRegularTempFile(filePath: string): void {
+  let stats: fs.Stats;
+  try {
+    stats = fs.lstatSync(filePath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+  if (stats.isSymbolicLink() || !stats.isFile()) {
+    return;
+  }
+  unlinkIfExists(filePath);
+}
+
+/**
+ * 尽力重试释放本进程先前因目录只读或临时 I/O 失败而未能解链的自有锁、回收闸门与孤立临时文件。
+ *
+ * 仅对本进程已结束使用并触发过释放（或抢锁失败后残留）的条目按 `leaseId` 核验归属后清理，
+ * 绝不触碰仍处于活跃持有状态的租约或其他进程的锁文件。
+ *
+ * @param rootPath - 存储根目录
+ * @param operationKey - 发布操作键
+ */
+export function drainRetainedPublicationArtifacts(
+  rootPath: string,
+  operationKey: string,
+): void {
+  const scopeKey = publicationScopeKey(rootPath, operationKey);
+  if (activeDrainScopes.has(scopeKey)) return;
+  activeDrainScopes.add(scopeKey);
+  try {
+    const leases = retainedFailedLeases.get(scopeKey);
+    if (leases) {
+      for (const retained of [...leases.values()]) {
+        retained.tryRelease();
+      }
+    }
+
+    const orphans = retainedOrphanTempFiles.get(scopeKey);
+    if (orphans) {
+      const flushedDirs = new Set<string>();
+      for (const entry of [...orphans.values()]) {
+        try {
+          unlinkOwnedLeaseFile(
+            entry.filePath,
+            entry.expectedKind,
+            entry.rootPath,
+            entry.operationKey,
+            entry.leaseId,
+            entry.expectedStaleLeaseId,
+          );
+          unregisterRetainedOrphanTemp(scopeKey, entry);
+          flushedDirs.add(path.dirname(entry.filePath));
+        } catch {
+          // Still unreadable or unwritable; keep registered for the next retry.
+        }
+      }
+      for (const directory of flushedDirs) {
+        try {
+          flushPublicationDirectory(directory);
+        } catch {
+          // Best-effort directory flush after orphan temp cleanup.
+        }
+      }
+    }
+  } finally {
+    activeDrainScopes.delete(scopeKey);
+  }
+}
+
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 }
@@ -492,9 +654,13 @@ function acquireLeasePath(
     `${hiddenPrefix}${targetBaseName}.${leaseId}.tmp`,
   );
 
+  const scopeKey = publicationScopeKey(rootPath, operationKey);
   let acquired = false;
+  let tempCreated = false;
+  let tempWritten = false;
   try {
     const descriptor = fs.openSync(tempPath, "wx", 0o600);
+    tempCreated = true;
     try {
       fs.writeFileSync(
         descriptor,
@@ -502,6 +668,7 @@ function acquireLeasePath(
         "utf8",
       );
       fs.fsyncSync(descriptor);
+      tempWritten = true;
     } finally {
       fs.closeSync(descriptor);
     }
@@ -586,11 +753,55 @@ function acquireLeasePath(
       }
     }
   } finally {
-    fs.rmSync(tempPath, { force: true });
+    if (!acquired && tempCreated) {
+      try {
+        if (tempWritten) {
+          unlinkOwnedLeaseFile(
+            tempPath,
+            expectedKind,
+            rootPath,
+            operationKey,
+            leaseId,
+            expectedStaleLeaseId,
+          );
+        } else {
+          unlinkUnwrittenRegularTempFile(tempPath);
+        }
+      } catch {
+        // Never mask the primary acquisition error; retry own orphan temp cleanup once writable.
+        if (tempWritten) {
+          registerRetainedOrphanTemp(scopeKey, {
+            filePath: tempPath,
+            expectedKind,
+            rootPath,
+            operationKey,
+            leaseId,
+            expectedStaleLeaseId,
+          });
+        }
+      }
+    }
   }
 
   if (!acquired) {
     throw new Error("Canonical publication has a live owner");
+  }
+
+  // Once hard-linked, the lease is exclusively owned by this handle. Removing the
+  // staging hardlink is best-effort here and retried with leaseId verification on release().
+  let tempReleased = false;
+  try {
+    unlinkOwnedLeaseFile(
+      tempPath,
+      expectedKind,
+      rootPath,
+      operationKey,
+      leaseId,
+      expectedStaleLeaseId,
+    );
+    tempReleased = true;
+  } catch {
+    tempReleased = false;
   }
 
   if (depth === 0) {
@@ -603,44 +814,74 @@ function acquireLeasePath(
     );
   }
 
-  let released = false;
-  const release = (): void => {
-    if (released) return;
-    const current = inspectLeaseFile(
-      targetPath,
-      expectedKind,
-      rootPath,
-      operationKey,
-      expectedStaleLeaseId,
-    );
-    if (!current || current.record.leaseId !== leaseId) {
-      released = true;
-      return;
-    }
-    unlinkIfExists(targetPath);
-    released = true;
-    try {
-      flushPublicationDirectory(lockDirectory);
-    } catch {
-      // Lock file is already unlinked; never mask a committed result or primary publication error.
-    }
-  };
-
-  const tryRelease = (): CanonicalPublicationLockReleaseResult => {
-    try {
-      release();
-      return { released: true };
-    } catch (error) {
-      return { released: false, error };
-    }
-  };
-
-  return {
+  let targetReleased = false;
+  const leaseHandle: CanonicalPublicationLock = {
     lockPath: targetPath,
     leaseId,
-    release,
-    tryRelease,
+    release: () => {
+      if (targetReleased && tempReleased) return;
+      let firstError: unknown;
+
+      if (!tempReleased) {
+        try {
+          unlinkOwnedLeaseFile(
+            tempPath,
+            expectedKind,
+            rootPath,
+            operationKey,
+            leaseId,
+            expectedStaleLeaseId,
+          );
+          tempReleased = true;
+        } catch (error) {
+          firstError = error;
+        }
+      }
+
+      if (!targetReleased) {
+        try {
+          unlinkOwnedLeaseFile(
+            targetPath,
+            expectedKind,
+            rootPath,
+            operationKey,
+            leaseId,
+            expectedStaleLeaseId,
+          );
+          targetReleased = true;
+        } catch (error) {
+          if (firstError === undefined) {
+            firstError = error;
+          }
+        }
+      }
+
+      if (!targetReleased || !tempReleased) {
+        registerRetainedLease(scopeKey, leaseHandle);
+        throw firstError;
+      }
+
+      unregisterRetainedLease(scopeKey, leaseHandle);
+      try {
+        flushPublicationDirectory(lockDirectory);
+      } catch {
+        // Lock and temp files are already unlinked; never mask a committed result or primary publication error.
+      }
+      if (depth === 0) {
+        drainRetainedPublicationArtifacts(rootPath, operationKey);
+      }
+    },
+    tryRelease: () => {
+      try {
+        leaseHandle.release();
+        return { released: true };
+      } catch (error) {
+        return { released: false, error };
+      }
+    },
   };
+
+  return leaseHandle;
 }
 
 /**
@@ -667,6 +908,7 @@ export function acquireCanonicalPublicationLock(
 
   const lockPath = canonicalPublicationLockPath(rootPath, operationKey);
   const lockDirectory = path.dirname(lockPath);
+  drainRetainedPublicationArtifacts(rootPath, operationKey);
   fs.mkdirSync(lockDirectory, { recursive: true, mode: 0o700 });
   const dirStats = fs.lstatSync(lockDirectory);
   if (!dirStats.isDirectory() || dirStats.isSymbolicLink()) {

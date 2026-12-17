@@ -7,9 +7,9 @@ import {
   assertOwnedPublicationPath,
   assertPublicationOperationKey,
   canonicalPublicationLockPath,
+  drainRetainedPublicationArtifacts,
   flushPublicationDirectory,
   publicationPathExists,
-  type CanonicalPublicationLock,
 } from "@prompthub/core/canonical-entry-publication-lock";
 
 export {
@@ -25,7 +25,6 @@ export {
 const JOURNAL_KIND = "prompthub-canonical-entry-publication";
 const JOURNAL_VERSION = 3;
 const activePublications = new Set<string>();
-const retainedPublicationLeases = new Map<string, CanonicalPublicationLock>();
 const LEGACY_SQL_COMMIT_OPERATIONS = new Set([
   "prompt-sqlite-v1",
   "prompt-workspace-v1",
@@ -518,14 +517,6 @@ function recoverCanonicalEntryPublicationLocked(
   return "rolled-back";
 }
 
-function releaseRetainedPublicationLease(activeKey: string): void {
-  const retained = retainedPublicationLeases.get(activeKey);
-  if (!retained) return;
-  if (retained.tryRelease().released) {
-    retainedPublicationLeases.delete(activeKey);
-  }
-}
-
 export function recoverCanonicalEntryPublication(
   rootPath: string,
   operationKey: string,
@@ -535,7 +526,7 @@ export function recoverCanonicalEntryPublication(
   assertOperationKey(operationKey);
   const activeKey = `${resolvedRoot}\u0000${operationKey}`;
   if (activePublications.has(activeKey)) return "none";
-  releaseRetainedPublicationLease(activeKey);
+  drainRetainedPublicationArtifacts(resolvedRoot, operationKey);
   const filePath = journalPath(resolvedRoot, operationKey);
   const lockFile = canonicalPublicationLockPath(resolvedRoot, operationKey);
   if (!publicationPathExists(filePath) && !publicationPathExists(lockFile)) {
@@ -554,9 +545,7 @@ export function recoverCanonicalEntryPublication(
     );
   } finally {
     activePublications.delete(activeKey);
-    if (!lock.tryRelease().released) {
-      retainedPublicationLeases.set(activeKey, lock);
-    }
+    lock.tryRelease();
   }
 }
 
@@ -608,7 +597,6 @@ export function publishCanonicalEntries(
   if (activePublications.has(activeKey)) {
     throw new Error("Canonical entry publication is already active");
   }
-  releaseRetainedPublicationLease(activeKey);
   const lock = acquireCanonicalPublicationLock({
     rootPath,
     operationKey: options.operationKey,
@@ -761,7 +749,6 @@ export function publishCanonicalEntries(
       cleanupPending = true;
     }
     if (!lock.tryRelease().released) {
-      retainedPublicationLeases.set(activeKey, lock);
       cleanupPending = true;
     }
     return { status: "committed", operationId, cleanupPending };
@@ -792,8 +779,6 @@ export function publishCanonicalEntries(
     throw error;
   } finally {
     activePublications.delete(activeKey);
-    if (!lock.tryRelease().released) {
-      retainedPublicationLeases.set(activeKey, lock);
-    }
+    lock.tryRelease();
   }
 }
