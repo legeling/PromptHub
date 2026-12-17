@@ -148,7 +148,7 @@ export const PROMPT_HELP = [
   "  prompthub prompt output-format create --source <prompt-id> [--target <prompt-id>] [--sort-order <n>]",
   "  prompthub prompt output-format delete <item-id>",
   "  prompthub prompt output-format reorder --source <prompt-id> --id <item-id> --sort-order <n>",
-  "  prompthub prompt store search [query] [--type all|text|image|video] [--trust all|curated|upstream|unreviewed] [--tag <tag>] [--refresh]",
+  "  prompthub prompt store search [query] [--type all|text|image|video] [--trust all|curated] [--tag <tag>] [--refresh]",
   "  prompthub prompt store show <id>",
   "  prompthub prompt store install <id> [--locale zh|en] [--folder-id <id>]",
   "",

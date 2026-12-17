@@ -32,13 +32,32 @@ import {
   resolvePromptVersionDiffArgs,
 } from "./prompt-utils";
 import { resolvePromptIdentifier } from "./select";
-import { handlePromptStoreCommand } from "./prompt-store-command";
+import {
+  handlePromptStoreCommand,
+  PROMPT_STORE_HELP,
+} from "./prompt-store-command";
 
 export async function handlePromptCommand(
   args: string[],
   context: CliContext,
   databaseHooks: CliDatabaseHooks,
 ): Promise<void> {
+  if (args[0] === "store") {
+    const storeArgs = args.slice(1);
+    if (
+      storeArgs.length === 0 ||
+      storeArgs.includes("--help") ||
+      storeArgs.includes("-h")
+    ) {
+      context.io.stdout(PROMPT_STORE_HELP);
+      return;
+    }
+    const db = databaseHooks.initDatabase();
+    const promptDb = new PromptDB(db);
+    await handlePromptStoreCommand(storeArgs, context, promptDb);
+    return;
+  }
+
   if (args.length === 0 || takeFlag(args, "--help") || takeFlag(args, "-h")) {
     context.io.stdout(PROMPT_HELP);
     return;
@@ -290,11 +309,6 @@ export async function handlePromptCommand(
 
   if (action === "output-format") {
     await handlePromptOutputFormatCommand(args.slice(1), context, db);
-    return;
-  }
-
-  if (action === "store") {
-    await handlePromptStoreCommand(args.slice(1), context, promptDb);
     return;
   }
 

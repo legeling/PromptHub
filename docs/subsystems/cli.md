@@ -17,7 +17,7 @@
 | 层级 | 源码路径 | 关键职责与符号 |
 | --- | --- | --- |
 | CLI 入口与版本 | `apps/cli/src/index.ts`、`packages/core/src/cli/run.ts`、`packages/core/src/cli/types.ts` | 可执行入口、命令分发与 `CLI_VERSION` 运行时版本常量 |
-| Prompt 命令 | `packages/core/src/cli/prompt-command.ts`、`packages/core/src/cli/prompt-store-command.ts`、`packages/core/src/cli/prompt-utils.ts` | `prompt` 增删改查、中文标题前缀检索、标签筛选、变量渲染复制、版本 diff 与回滚，以及 `prompt store search\|show\|install` 零后端商店命令 |
+| Prompt 命令 | `packages/core/src/cli/prompt-command.ts`、`packages/core/src/cli/prompt-store-command.ts`、`packages/core/src/cli/prompt-utils.ts` | `prompt` 增删改查、中文标题前缀检索、标签筛选、变量渲染复制、版本 diff 与回滚，以及 `prompt store search\|show\|install` 官方精选与社区公开商店命令（含导入溯源与匿名设备哈希） |
 | 资产命令 | `packages/core/src/cli/skill-command.ts`、`packages/core/src/cli/skill-npx-command.ts`、`packages/core/src/cli/rules-command.ts`、`packages/core/src/cli/mcp-command.ts`、`packages/core/src/cli/mcp-version-command.ts`、`packages/core/src/cli/plugin-command.ts` | Skill（含 `npx skills` 双向导入/导出）、Rules、MCP（含版本历史）与 Plugin 命令行管理 |
 | Agent 与环境命令 | `packages/core/src/cli/agent-command.ts`、`packages/core/src/cli/agent-assets.ts`、`packages/core/src/cli/doctor-command.ts`、`packages/core/src/cli/workspace-command.ts`、`packages/core/src/cli/sync-command.ts` | Agent 列表/配置、健康检查（`doctor`）、工作区导入导出与同步命令 |
 | Agent 注册表 | `packages/shared/constants/platforms.ts`、`packages/shared/constants/agent-definitions/index.ts`、`packages/shared/constants/agent-platform-capabilities.ts` | 平台 ID、全局规则文件、Skill/MCP/Plugin 支持能力矩阵 |
@@ -74,6 +74,13 @@
   3. 当最新 Release 未附带 CLI 包或重定向受限时，回退查询 GitHub Releases API 检索最近包含 CLI 资产的稳定版；
   4. 若全部在线探测均触发 403 限流、超时或断网，保底返回随应用打包的 `release-channels.json` 中已发布稳定版（`published === true` 且 `>= 0.7.0`）的确定性 tarball 地址，同时标记 `releaseLookupFallback: true` 与分类提示码（不写入 24 小时成功缓存，也不清空 `installSource`）。
 - `apps/desktop/src/renderer/components/settings/CLISettings.tsx` 严格分离「本地环境探测失败」与「远端版本检查降级」：当本地已检出 `pnpm`/`npm` 或旧版桌面包装器时，绝不再笼统报「加载 PromptHub CLI 状态失败」，而是展示清晰的 7 语降级提示并保留「使用 pnpm/npm 安装或替换」按钮可点击、手动安装命令始终展示可复制与刷新重试入口；仅在本机确实未检测到 `pnpm`/`npm` 时才禁用一键安装按钮。
+
+### 3.6 Prompt Store 两档筛选口径与社区导入溯源
+
+- `prompthub prompt store search [query] [--type all|text|image|video] [--trust all|curated] [--tag <tag>] [--refresh]`、`show <id>` 与 `install <id> [--locale zh|en] [--folder-id <id>]` 复用 Core `createPromptStoreService`，与桌面端社区商店保持一致的两档主口径：`all`（默认，合并官方精选 `curated` 与社区公开分享 `community-<shareId>`）与 `curated`（仅官方精选）；为不破坏既有脚本，解析器仍向后兼容旧值 `upstream` 与 `unreviewed`，非法 `--trust` 值返回 `USAGE_ERROR`（退出码 `2`）。
+- 社区公开条目未经人工审核，帮助文案提醒用户在 `install` 前先使用 `prompthub prompt store show <id>` 核验正文与安全告警。
+- `--output table` 视图标题按 `title.zh || title.en || id` 自动回退，并显式输出 `source`（`curated` / `community`）与 `curated`（`yes` / `no`）列；`--json`（默认）继续输出完整 `PromptStoreListResponse` / `PromptStoreEntryDetail` / `PromptStoreInstallResult`，保持向后兼容。
+- `install` 接入 `createCommunityShareLocalStore()`（绑定当前 `--data-dir` 下的隔离 `secrets/community-shares.json`，不触碰宿主机真实用户目录）：收藏社区条目 `community-<shareId>` 时自动校验媒体 SHA-256、写入 `source = prompthub-store:community-<shareId>@<version>`（重复安装幂等），同步落盘本地 `imported` 溯源记录与持久化匿名 `deviceId` 派生的 `deviceHash`，与桌面端共享安装记录及社区使用去重统计。
 
 ---
 

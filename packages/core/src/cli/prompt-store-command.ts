@@ -6,6 +6,7 @@ import type {
 } from "@prompthub/shared/types";
 
 import type { PromptDB } from "../database";
+import { createCommunityShareLocalStore } from "../community-share";
 import { createPromptStoreService } from "../market";
 import {
   ensureNoUnknownOptions,
@@ -17,21 +18,25 @@ import {
 import { emitSuccess } from "./io";
 import { CliError, EXIT_CODES, type CliContext } from "./types";
 
-const PROMPT_STORE_HELP = [
+export const PROMPT_STORE_HELP = [
   "Prompt Store 命令",
   "",
   "用法:",
-  "  prompthub prompt store search [query] [--type all|text|image|video] [--trust all|curated|upstream|unreviewed] [--tag <tag>] [--refresh]",
+  "  prompthub prompt store search [query] [--type all|text|image|video] [--trust all|curated] [--tag <tag>] [--refresh]",
   "  prompthub prompt store show <id>",
   "  prompthub prompt store install <id> [--locale zh|en] [--folder-id <id>]",
   "",
   "说明:",
-  "  基于零后端静态分发与本地缓存，默认直连线上官方精选商店与静态回退源，支持检索、预览与收藏。",
-  "  收藏入库时会自动校验媒体 SHA-256，并写入 source = prompthub-store:<id>@<version>（重复收藏幂等）。",
+  "  聚合线上官方精选（curated）与社区公开分享（community-<shareId>）Prompt，并支持静态回退源与本地缓存。",
+  "  --trust 默认为 all（全部：官方精选 + 社区公开）；指定 curated 仅显示官方精选（兼容旧脚本值 upstream|unreviewed）。",
+  "  社区公开条目未经人工审核，安装前建议先运行 `prompthub prompt store show <id>` 核验正文与安全提示。",
+  "  收藏入库时会自动校验媒体 SHA-256，写入 source = prompthub-store:<id>@<version>（重复收藏幂等），",
+  "  并在本地 secrets/community-shares.json 记录社区条目导入溯源与匿名设备哈希（与桌面端共享）。",
 ].join("\n");
 
 const VALID_PROMPT_TYPES = new Set(["all", "text", "image", "video"]);
-const VALID_TRUST_LEVELS = new Set(["all", "curated", "upstream", "unreviewed"]);
+const PRIMARY_TRUST_LEVELS = new Set(["all", "curated"]);
+const LEGACY_TRUST_LEVELS = new Set(["upstream", "unreviewed"]);
 
 /**
  * 安全提取未知异常的可读错误消息。
@@ -73,7 +78,8 @@ function parsePromptTypeOption(
 }
 
 /**
- * 校验 CLI `--trust` 参数是否为合法的市场信任分级过滤值。
+ * 校验 CLI `--trust` 参数是否为合法的商店来源筛选值。
+ * 主口径统一为 `all|curated`，同时兼容旧脚本传入的 `upstream|unreviewed`。
  *
  * @param rawValue - CLI 传入的原始字符串
  * @returns 校验后的 `MarketTrustLevel | "all"`
@@ -87,10 +93,13 @@ function parseTrustOption(
   }
 
   const normalized = rawValue.trim().toLowerCase();
-  if (!VALID_TRUST_LEVELS.has(normalized)) {
+  if (
+    !PRIMARY_TRUST_LEVELS.has(normalized) &&
+    !LEGACY_TRUST_LEVELS.has(normalized)
+  ) {
     throw new CliError(
       "USAGE_ERROR",
-      `--trust 必须是 all|curated|upstream|unreviewed，收到: ${rawValue}`,
+      `--trust 必须是 all|curated（兼容旧值 upstream|unreviewed），收到: ${rawValue}`,
       EXIT_CODES.USAGE,
     );
   }
@@ -125,6 +134,44 @@ function parseLocaleOption(
 }
 
 /**
+ * 解析商店条目的表格展示标题（优先中文，其次英文，最后回退到条目 ID）。
+ *
+ * @param item - 商店摘要条目
+ * @returns 非空展示标题
+ */
+function resolveStoreItemTitle(item: PromptStoreEntrySummary): string {
+  const zhTitle = item.title.zh.trim();
+  if (zhTitle.length > 0) {
+    return zhTitle;
+  }
+
+  const enTitle = item.title.en.trim();
+  if (enTitle.length > 0) {
+    return enTitle;
+  }
+
+  return item.id;
+}
+
+/**
+ * 解析商店条目的表格来源标识，清晰区分官方精选与社区公开条目。
+ *
+ * @param item - 商店摘要条目
+ * @returns 来源列标签（`curated` | `community` | 兼容旧值）
+ */
+function resolveStoreItemSource(item: PromptStoreEntrySummary): string {
+  if (item.communityShareId !== undefined || item.trust === "unreviewed") {
+    return "community";
+  }
+
+  if (item.trust === "curated") {
+    return "curated";
+  }
+
+  return item.trust;
+}
+
+/**
  * 将商店摘要列表格式化为 `--output table` 所需的行数组。
  *
  * @param items - 商店摘要列表
@@ -140,8 +187,10 @@ function formatStoreTableRows(
   return items.map((item) => ({
     id: item.id,
     type: item.promptType,
+    source: resolveStoreItemSource(item),
+    curated: item.trust === "curated",
     trust: item.trust,
-    title: item.title.zh,
+    title: resolveStoreItemTitle(item),
     tags: item.tags,
     installed: installedSet.has(item.id),
   }));
@@ -166,8 +215,20 @@ export async function handlePromptStoreCommand(
   }
 
   const action = requirePositional(args, 0, "prompt store 子命令");
+  const communityLocalStore = createCommunityShareLocalStore();
   const service = createPromptStoreService({
     promptDb,
+    resolveCommunityDeviceHash: () =>
+      communityLocalStore.getOrCreateDeviceHash(),
+    onCommunityPromptInstalled: ({ shareId, assetId, importedVersion }) => {
+      communityLocalStore.upsertImportedSource({
+        shareId,
+        kind: "prompt",
+        assetId,
+        importedVersion,
+        importedAt: new Date().toISOString(),
+      });
+    },
   });
 
   if (action === "search" || action === "list") {
