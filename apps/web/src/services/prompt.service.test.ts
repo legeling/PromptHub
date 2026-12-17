@@ -571,5 +571,69 @@ describe('PromptService', () => {
       });
       expect(privateScope.items.map((item) => item.id)).toEqual([ownPrompt.id]);
     });
+
+    it('matches real tag elements without false-matching JSON syntax punctuation [, ], quote, or comma', async () => {
+      const [{ PromptService }, { getServerDatabase }] = await Promise.all([
+        import('./prompt.service'),
+        import('../database'),
+      ]);
+      const db = getServerDatabase();
+      const service = new PromptService();
+      const now = Date.now();
+      const userActor = { userId: 'tags-json-user', role: 'user' as const };
+      const otherActor = { userId: 'tags-json-other', role: 'user' as const };
+
+      for (const actor of [userActor, otherActor]) {
+        db.prepare(
+          `INSERT INTO users (id, username, password_hash, role, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        ).run(actor.userId, actor.userId, 'test-password-hash', actor.role, now, now);
+      }
+
+      service.create(userActor, {
+        title: 'No Tags',
+        userPrompt: 'plain text',
+        tags: [],
+        visibility: 'private',
+      });
+      const multiTagPrompt = service.create(userActor, {
+        title: 'Two Tags',
+        userPrompt: 'plain text',
+        tags: ['first', 'second'],
+        visibility: 'private',
+      });
+      const punctPrompt = service.create(userActor, {
+        title: 'Punctuation Tags',
+        userPrompt: 'plain text',
+        tags: ['[draft]', 'docs,shared', 'say "yes"'],
+        visibility: 'private',
+      });
+      service.create(otherActor, {
+        title: 'Other Punctuation Tags',
+        userPrompt: 'plain text',
+        tags: ['[draft]', 'docs,shared', 'say "yes"'],
+        visibility: 'private',
+      });
+
+      for (const punctuation of ['[', ']', '"', ',']) {
+        const summaryRes = service.listSummaries(userActor, {
+          scope: 'all',
+          keyword: punctuation,
+        });
+        expect(summaryRes.items.map((item) => item.id)).toEqual([punctPrompt.id]);
+      }
+
+      const multiWordTagRes = service.listSummaries(userActor, {
+        scope: 'all',
+        keyword: 'first second',
+      });
+      expect(multiWordTagRes.items.map((item) => item.id)).toEqual([multiTagPrompt.id]);
+
+      const punctMultiWordRes = service.listSummaries(userActor, {
+        scope: 'all',
+        keyword: '[draft] docs,shared "yes"',
+      });
+      expect(punctMultiWordRes.items.map((item) => item.id)).toEqual([punctPrompt.id]);
+    });
   });
 });

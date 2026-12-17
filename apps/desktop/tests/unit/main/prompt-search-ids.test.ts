@@ -195,4 +195,64 @@ describe("PromptDB.searchIds", () => {
     await expect(handler!({}, "")).resolves.toEqual([]);
     await expect(handler!({}, null as unknown as string)).resolves.toEqual([]);
   });
+
+  it("matches tag elements via json_each without false-matching JSON syntax punctuation on empty, single, or multi-tag rows", () => {
+    db.create({
+      title: "Empty Tags",
+      userPrompt: "plain body one",
+      tags: [],
+    });
+    const singleTag = db.create({
+      title: "Single Tag",
+      userPrompt: "plain body two",
+      tags: ["solo"],
+    });
+    const multiTag = db.create({
+      title: "Multi Tag",
+      userPrompt: "plain body three",
+      tags: ["alpha", "beta"],
+    });
+    const literalPunctuationTags = db.create({
+      title: "Literal Punctuation Tags",
+      userPrompt: "plain body four",
+      tags: ["[wip]", "docs,shared", 'say "hi"'],
+    });
+    // 兼容历史库中可能出现的 NULL 或损坏非 JSON tags 行，不得抛错或误命中
+    const now = Date.now();
+    rawDb
+      .prepare(
+        `INSERT INTO prompts (
+          id, visibility, title, user_prompt, tags, created_at, updated_at
+        ) VALUES (?, 'private', ?, ?, ?, ?, ?)`,
+      )
+      .run("corrupt-tags-null", "Null Tags", "plain body five", null, now, now);
+    rawDb
+      .prepare(
+        `INSERT INTO prompts (
+          id, visibility, title, user_prompt, tags, created_at, updated_at
+        ) VALUES (?, 'private', ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        "corrupt-tags-bad-json",
+        "Bad Json Tags",
+        "plain body six",
+        "[not-valid-json",
+        now,
+        now,
+      );
+
+    // 单独搜索 JSON 语法字符不得误命中普通空数组/单标签/多标签记录
+    expect(db.searchIds("[")).toEqual([literalPunctuationTags.id]);
+    expect(db.searchIds("]")).toEqual([literalPunctuationTags.id]);
+    expect(db.searchIds('"')).toEqual([literalPunctuationTags.id]);
+    expect(db.searchIds(",")).toEqual([literalPunctuationTags.id]);
+
+    // 真实标签值、多词组合与跨字段 AND 依然精准命中
+    expect(db.searchIds("solo")).toEqual([singleTag.id]);
+    expect(db.searchIds("alpha beta")).toEqual([multiTag.id]);
+    expect(db.searchIds('[wip] docs,shared "hi"')).toEqual([
+      literalPunctuationTags.id,
+    ]);
+    expect(db.searchIds("alpha [")).toEqual([]);
+  });
 });

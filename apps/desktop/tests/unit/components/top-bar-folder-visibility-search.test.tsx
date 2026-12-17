@@ -421,4 +421,193 @@ describe("TopBar Prompt search respects folder hideInAll", () => {
       vi.useRealTimers();
     }
   });
+
+  it("applies promptTypeFilter and filterTags to top-bar count, zero-hit state, filter switches, and Tab/Shift+Tab wrap-around", async () => {
+    vi.useFakeTimers();
+    try {
+      const textPrompt = createTestPrompt(
+        "p-text-lighthouse",
+        "灯塔",
+        "folder-public",
+        {
+          promptType: "text",
+          tags: ["海边"],
+        },
+      );
+      const imagePromptOne = createTestPrompt(
+        "p-image-lighthouse",
+        "白色灯塔",
+        "folder-public",
+        {
+          promptType: "image",
+          tags: ["海边"],
+        },
+      );
+      const imagePromptTwo = createTestPrompt(
+        "p-image-film",
+        "胶片",
+        "folder-public",
+        {
+          promptType: "image",
+          tags: ["复古"],
+        },
+      );
+      const videoPrompt = createTestPrompt(
+        "p-video-far",
+        "远方",
+        "folder-public",
+        {
+          promptType: "video",
+          tags: ["海边"],
+        },
+      );
+      const textBodyOnlyPrompt = createTestPrompt(
+        "p-text-flower",
+        "花海",
+        "folder-public",
+        {
+          promptType: "text",
+          tags: ["植物"],
+        },
+      );
+
+      const searchIdsMock = vi.fn().mockImplementation(async (query: string) => {
+        if (query === "灯塔") {
+          return [
+            "p-text-lighthouse",
+            "p-image-lighthouse",
+            "p-image-film",
+            "p-video-far",
+          ];
+        }
+        if (query === "瓷小") {
+          return ["p-text-flower"];
+        }
+        return [];
+      });
+      window.api.prompt.searchIds = searchIdsMock;
+
+      usePromptStore.setState({
+        prompts: [
+          textPrompt,
+          imagePromptOne,
+          imagePromptTwo,
+          videoPrompt,
+          textBodyOnlyPrompt,
+        ],
+        searchQuery: "瓷小",
+        selectedId: null,
+        selectPrompt: selectPromptMock,
+        promptTypeFilter: "image",
+        filterTags: [],
+      } as Partial<ReturnType<typeof usePromptStore.getState>>);
+      useFolderStore.setState({
+        folders,
+        selectedFolderId: null,
+        unlockedFolderIds: new Set<string>(),
+      } as Partial<ReturnType<typeof useFolderStore.getState>>);
+
+      const view = await renderWithI18n(
+        <ToastProvider>
+          <TopBar onOpenSettings={vi.fn()} updateAvailable={null} />
+        </ToastProvider>,
+        { language: "zh" },
+      );
+
+      await act(async () => {
+        vi.advanceTimersByTime(150);
+        await Promise.resolve();
+      });
+
+      // 类型筛选为「绘图」时，仅文本正文命中的「花海」不得计入顶栏也不得被自动选中
+      expect(screen.getByText("无结果")).toBeInTheDocument();
+      expect(selectPromptMock).not.toHaveBeenCalled();
+
+      const searchInput = screen.getByRole("textbox");
+      await act(async () => {
+        fireEvent.keyDown(searchInput, { key: "Tab" });
+        fireEvent.keyDown(searchInput, { key: "Tab", shiftKey: true });
+      });
+      expect(selectPromptMock).not.toHaveBeenCalled();
+
+      // 切换搜索「灯塔」且保持「绘图」筛选：只命中 2 条绘图记录，双向循环绝不触碰文本/视频条目
+      selectPromptMock.mockClear();
+      await act(async () => {
+        usePromptStore.setState({
+          searchQuery: "灯塔",
+          promptTypeFilter: "image",
+          filterTags: [],
+        });
+        view.rerender(
+          <ToastProvider>
+            <TopBar onOpenSettings={vi.fn()} updateAvailable={null} />
+          </ToastProvider>,
+        );
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(150);
+        await Promise.resolve();
+      });
+
+      expect(screen.getByText("1/2")).toBeInTheDocument();
+      expect(selectPromptMock).toHaveBeenLastCalledWith("p-image-lighthouse");
+
+      selectPromptMock.mockClear();
+      await act(async () => {
+        fireEvent.keyDown(searchInput, { key: "Tab" });
+      });
+      expect(screen.getByText("2/2")).toBeInTheDocument();
+      expect(selectPromptMock).toHaveBeenLastCalledWith("p-image-film");
+
+      selectPromptMock.mockClear();
+      await act(async () => {
+        fireEvent.keyDown(searchInput, { key: "Tab" });
+      });
+      expect(screen.getByText("1/2")).toBeInTheDocument();
+      expect(selectPromptMock).toHaveBeenLastCalledWith("p-image-lighthouse");
+
+      selectPromptMock.mockClear();
+      await act(async () => {
+        fireEvent.keyDown(searchInput, { key: "Tab", shiftKey: true });
+      });
+      expect(screen.getByText("2/2")).toBeInTheDocument();
+      expect(selectPromptMock).toHaveBeenLastCalledWith("p-image-film");
+      expect(selectPromptMock).not.toHaveBeenCalledWith("p-video-far");
+      expect(selectPromptMock).not.toHaveBeenCalledWith("p-text-lighthouse");
+
+      // 叠加标签筛选「海边」：从 2/2 收敛为 1/1，不闪现 2/1，且只保留同时满足类型与标签的条目
+      selectPromptMock.mockClear();
+      await act(async () => {
+        usePromptStore.setState({
+          filterTags: ["海边"],
+        });
+        view.rerender(
+          <ToastProvider>
+            <TopBar onOpenSettings={vi.fn()} updateAvailable={null} />
+          </ToastProvider>,
+        );
+      });
+
+      expect(screen.getByText("1/1")).toBeInTheDocument();
+      expect(selectPromptMock).toHaveBeenLastCalledWith("p-image-lighthouse");
+
+      // 切换为无交集标签筛选：顶栏切为无结果，不再选中任何排除条目
+      selectPromptMock.mockClear();
+      await act(async () => {
+        usePromptStore.setState({
+          filterTags: ["植物"],
+        });
+        view.rerender(
+          <ToastProvider>
+            <TopBar onOpenSettings={vi.fn()} updateAvailable={null} />
+          </ToastProvider>,
+        );
+      });
+
+      expect(screen.getByText("无结果")).toBeInTheDocument();
+      expect(selectPromptMock).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

@@ -137,6 +137,7 @@ export function TopBar({
   const folders = useFolderStore((state) => state.folders);
   const unlockedFolderIds = useFolderStore((state) => state.unlockedFolderIds);
   const promptTypeFilter = usePromptStore((state) => state.promptTypeFilter);
+  const promptFilterTags = usePromptStore((state) => state.filterTags);
   const promptViewMode = usePromptStore((state) => state.viewMode);
   const appModule = useUIStore((state) => state.appModule);
   const isSidebarCollapsed = useUIStore((state) => state.isSidebarCollapsed);
@@ -249,7 +250,7 @@ export function TopBar({
     isPromptView,
   );
 
-  // 计算 Prompt 搜索结果（直接复用 filterVisiblePrompts，保证与主列表可见性、标签与正文全文检索口径一致）
+  // 计算 Prompt 搜索结果（直接复用 filterVisiblePrompts，并与主列表保持相同的目录、类型、标签与全文检索口径）
   const promptSearchResults = useMemo(() => {
     if (!isPromptView || promptSearchQuery.trim().length === 0) {
       return [];
@@ -262,15 +263,17 @@ export function TopBar({
       unlockedFolderIds,
       includeHiddenFolders: showHiddenFoldersInAll,
       searchQuery: promptSearchQuery,
-      filterTags: [],
-      promptTypeFilter: "all",
+      filterTags: promptFilterTags,
+      promptTypeFilter,
       fullTextMatchedIds: promptFullTextMatchedIds,
     });
   }, [
     folders,
     isPromptView,
+    promptFilterTags,
     promptFullTextMatchedIds,
     promptSearchQuery,
+    promptTypeFilter,
     prompts,
     selectedFolderId,
     showHiddenFoldersInAll,
@@ -359,6 +362,10 @@ export function TopBar({
         ? promptSearchResults
         : [];
   const searchResultCount = searchResults.length;
+  let activeResultIndex = 0;
+  if (currentResultIndex < searchResultCount) {
+    activeResultIndex = currentResultIndex;
+  }
   const showSearchNavigation = isPromptView;
   const showSearchResultCount = !isAgentSkillView && !isPluginView;
 
@@ -377,14 +384,16 @@ export function TopBar({
   // 导航到上一个/下一个结果
   const navigateResult = useCallback(
     (direction: "prev" | "next") => {
-      if (searchResultCount === 0) return;
+      if (searchResultCount === 0) {
+        return;
+      }
 
-      let newIndex = currentResultIndex;
+      let newIndex = activeResultIndex;
       if (direction === "next") {
-        newIndex = (currentResultIndex + 1) % searchResultCount;
+        newIndex = (activeResultIndex + 1) % searchResultCount;
       } else {
         newIndex =
-          (currentResultIndex - 1 + searchResultCount) % searchResultCount;
+          (activeResultIndex - 1 + searchResultCount) % searchResultCount;
       }
       setCurrentResultIndex(newIndex);
 
@@ -404,8 +413,8 @@ export function TopBar({
       }
     },
     [
+      activeResultIndex,
       searchResultCount,
-      currentResultIndex,
       isProjectSkillView,
       isSkillView,
       selectPrompt,
@@ -462,13 +471,13 @@ export function TopBar({
       if (isSkillView) {
         if (
           !isSkillStoreCatalogView &&
-          skillSearchResults[currentResultIndex]
+          skillSearchResults[activeResultIndex]
         ) {
-          selectSkill(skillSearchResults[currentResultIndex].id);
+          selectSkill(skillSearchResults[activeResultIndex].id);
         }
       } else {
-        if (promptSearchResults[currentResultIndex]) {
-          selectPrompt(promptSearchResults[currentResultIndex].id);
+        if (promptSearchResults[activeResultIndex]) {
+          selectPrompt(promptSearchResults[activeResultIndex].id);
         }
       }
       searchInputRef.current?.blur();
@@ -737,7 +746,7 @@ export function TopBar({
                     <span className="text-xs text-muted-foreground tabular-nums px-1">
                       {searchResultCount > 0
                         ? showSearchNavigation
-                          ? `${currentResultIndex + 1}/${searchResultCount}`
+                          ? `${activeResultIndex + 1}/${searchResultCount}`
                           : t("header.resultsCount", {
                               count: searchResultCount,
                               defaultValue: `${searchResultCount} results`,
