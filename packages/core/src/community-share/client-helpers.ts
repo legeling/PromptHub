@@ -1,5 +1,12 @@
 import crypto from "node:crypto";
-import type { CommunitySharePayload } from "@prompthub/shared/types";
+import type {
+  CommunityShareCatalogKind,
+  CommunityShareLocalRecord,
+  CommunitySharePayload,
+} from "@prompthub/shared/types";
+
+import type { CommunityShareLocalStore } from "./local-store";
+import { CommunityShareLocalStoreError } from "./store-lock";
 
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
 
@@ -118,4 +125,131 @@ export async function readRemoteErrorMessage(
     // 非 JSON 错误体直接回落状态码提示
   }
   return `Community share request failed with ${statusTag}`;
+}
+
+/**
+ * 在远端创建分享成功后尝试落盘本地台账；若写盘异常，立即用刚返回的管理 Token 自动撤回远端条目，
+ * 避免产生无法由本机下架的孤立公开投稿，同时严禁在错误消息或详情中泄露明文 Token。
+ */
+export async function persistCreatedShareWithRollback(params: {
+  localStore: CommunityShareLocalStore;
+  publicRecord: CommunityShareLocalRecord;
+  token: string;
+  endpointBaseUrl: string;
+  kind: CommunityShareCatalogKind;
+  requestWithTimeout: (url: string, init: RequestInit) => Promise<Response>;
+}): Promise<CommunityShareLocalRecord> {
+  try {
+    return params.localStore.upsertAuthoredRecord(
+      params.publicRecord,
+      params.token,
+    );
+  } catch (persistError) {
+    const persistMessage =
+      persistError instanceof Error ? persistError.message : String(persistError);
+    let rollbackOk = false;
+    let rollbackErrorMessage = "";
+    try {
+      const rollbackResponse = await params.requestWithTimeout(
+        `${params.endpointBaseUrl}/v1/community/shares/${params.kind}/${params.publicRecord.shareId}`,
+        {
+          method: "DELETE",
+          redirect: "error",
+          headers: { Authorization: `Bearer ${params.token}` },
+        },
+      );
+      if (rollbackResponse.ok || rollbackResponse.status === 404) {
+        rollbackOk = true;
+      } else {
+        rollbackErrorMessage = await readRemoteErrorMessage(rollbackResponse);
+      }
+    } catch (rollbackError) {
+      rollbackErrorMessage =
+        rollbackError instanceof Error
+          ? rollbackError.message
+          : String(rollbackError);
+    }
+
+    if (rollbackOk) {
+      throw new CommunityShareLocalStoreError(
+        `本地分享台账写入失败（${persistMessage}）；已自动从社区商店撤回刚创建的投稿（${params.publicRecord.shareId}），未留下孤立公开条目，修复本地存储权限后可安全重试`,
+        {
+          rollbackStatus: "rolled_back",
+          remoteShareId: params.publicRecord.shareId,
+          cause: persistError,
+        },
+      );
+    }
+
+    throw new CommunityShareLocalStoreError(
+      `远端投稿已创建（shareId: ${params.publicRecord.shareId}，${params.publicRecord.shareUrl}），但本地分享台账写入失败（${persistMessage}），且自动撤回失败（${rollbackErrorMessage || "未知错误"}）；请勿盲目重复发布，先修复本地存储权限并核对远端状态`,
+      {
+        rollbackStatus: "rollback_failed",
+        remoteShareId: params.publicRecord.shareId,
+        remoteShareUrl: params.publicRecord.shareUrl,
+        cause: persistError,
+      },
+    );
+  }
+}
+
+/**
+ * 远端更新成功后同步写入本地台账；若落盘失败，明确区分本地存储错误并回报真实远端版本号。
+ */
+export function persistUpdatedShareOrThrow(params: {
+  localStore: CommunityShareLocalStore;
+  shareId: string;
+  remoteVersion: number;
+  patch: Partial<CommunityShareLocalRecord>;
+}): CommunityShareLocalRecord {
+  let saved: CommunityShareLocalRecord | null;
+  try {
+    saved = params.localStore.updateAuthoredRecord(params.shareId, params.patch);
+  } catch (persistError) {
+    const persistMessage =
+      persistError instanceof Error ? persistError.message : String(persistError);
+    throw new CommunityShareLocalStoreError(
+      `远端分享 ${params.shareId} 已更新至 v${params.remoteVersion}，但本地分享台账更新失败（${persistMessage}）；原有管理凭据未丢失，修复权限后可重新执行更新同步台账`,
+      {
+        rollbackStatus: "not_applicable",
+        remoteShareId: params.shareId,
+        remoteVersion: params.remoteVersion,
+        cause: persistError,
+      },
+    );
+  }
+  if (saved === null) {
+    throw new CommunityShareLocalStoreError(
+      `远端分享 ${params.shareId} 已更新至 v${params.remoteVersion}，但本地分享记录已不存在`,
+      {
+        rollbackStatus: "not_applicable",
+        remoteShareId: params.shareId,
+        remoteVersion: params.remoteVersion,
+      },
+    );
+  }
+  return saved;
+}
+
+/**
+ * 远端下架成功后清理本地台账记录；若落盘失败，明确回报远端已下架及后续重试清理指引。
+ */
+export function removePersistedShareOrThrow(
+  localStore: CommunityShareLocalStore,
+  shareId: string,
+): void {
+  try {
+    localStore.removeAuthoredRecord(shareId);
+  } catch (persistError) {
+    const persistMessage =
+      persistError instanceof Error ? persistError.message : String(persistError);
+    throw new CommunityShareLocalStoreError(
+      `远端分享 ${shareId} 已下架，但本地分享台账清理失败（${persistMessage}）；修复权限后可重新执行 remove 完成本地清理`,
+      {
+        rollbackStatus: "not_applicable",
+        remoteShareId: shareId,
+        cause: persistError,
+      },
+    );
+  }
 }

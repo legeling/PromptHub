@@ -13,6 +13,8 @@ import {
   inspectPackageDirectoryForShare,
   normalizeOptionalPackageBranch,
   normalizeOptionalPackageSubpath,
+  parseStandalonePackageAssetPath,
+  readStandalonePackageShareDirectory,
   sanitizeAutoPackageDescription,
   type CommunityShareClient,
   type CommunityShareLocalStore,
@@ -253,6 +255,19 @@ export function createCommunityShareDesktopService(
     branch?: string;
     subpath?: string;
   } => {
+    const standaloneDir = parseStandalonePackageAssetPath(assetId);
+    if (standaloneDir !== null) {
+      const target = readStandalonePackageShareDirectory(kind, standaloneDir);
+      return {
+        name: target.name,
+        description: target.description,
+        packageDir: target.packageDir,
+        sourceUrl: target.sourceUrl,
+        branch: target.branch,
+        subpath: target.subpath,
+      };
+    }
+
     if (kind === "skill") {
       const skill = deps.skillDB.getById(assetId);
       if (skill === null) {
@@ -331,6 +346,17 @@ export function createCommunityShareDesktopService(
     };
   };
 
+  const withAssetLock = <T>(
+    kind: CommunityShareLocalRecord["kind"],
+    assetId: string,
+    fn: () => Promise<T>,
+  ): Promise<T> => {
+    if (localStore.withAssetLock) {
+      return localStore.withAssetLock(kind, assetId, fn);
+    }
+    return fn();
+  };
+
   return {
     listLocalRecords: async () => {
       const records = localStore.listPublicRecords();
@@ -351,143 +377,202 @@ export function createCommunityShareDesktopService(
     prepareShare,
 
     publishShare: async (request: PublishCommunityShareRequest) => {
-      const prepared = await prepareShare(request);
-      if (prepared.blocked) {
-        throw new Error(
-          `Publish blocked: ${prepared.blockingReasons.join("; ")}`,
+      return withAssetLock(request.kind, request.assetId, async () => {
+        const prepared = await prepareShare(request);
+        if (prepared.blocked) {
+          throw new Error(
+            `Publish blocked: ${prepared.blockingReasons.join("; ")}`,
+          );
+        }
+        const sourceDigest = await computeLocalAssetSourceDigest(
+          snapshotDeps,
+          prepared.kind,
+          prepared.assetId,
+          prepared.license,
         );
-      }
-      const sourceDigest = await computeLocalAssetSourceDigest(
-        snapshotDeps,
-        prepared.kind,
-        prepared.assetId,
-        prepared.license,
-      );
-      return client.publishShare({
-        kind: prepared.kind,
-        assetId: prepared.assetId,
-        title: prepared.title,
-        description: prepared.description,
-        author: prepared.author,
-        license: prepared.license,
-        visibility: prepared.visibility,
-        payload: prepared.payload,
-        media: prepared.media,
-        redactions: prepared.redactions,
-        sourceDigest,
+        return client.publishShare({
+          kind: prepared.kind,
+          assetId: prepared.assetId,
+          title: prepared.title,
+          description: prepared.description,
+          author: prepared.author,
+          license: prepared.license,
+          visibility: prepared.visibility,
+          payload: prepared.payload,
+          media: prepared.media,
+          redactions: prepared.redactions,
+          sourceDigest,
+        });
       });
     },
 
     updateShare: async (request: UpdateCommunityShareRequest) => {
-      const existing = localStore.getPublicRecordByShareId(request.shareId);
-      if (existing === null) {
+      const initialExisting = localStore.getPublicRecordByShareId(
+        request.shareId,
+      );
+      if (initialExisting === null) {
         throw new Error(`Local share record not found: ${request.shareId}`);
       }
-      if (!isCommunityShareKind(existing.kind)) {
-        throw new Error(
-          `Use updatePackageShare for community ${existing.kind} shares`,
-        );
-      }
-      const prepared = await prepareShare({
-        kind: existing.kind,
-        assetId: existing.assetId,
-        title: request.title ?? existing.title,
-        description: request.description,
-        author: request.author ?? existing.author,
-        license: request.license ?? existing.license,
-        visibility: request.visibility ?? existing.visibility,
-        tags: request.tags,
-        includeMedia: request.includeMedia,
-      });
-      if (prepared.blocked) {
-        throw new Error(
-          `Update blocked: ${prepared.blockingReasons.join("; ")}`,
-        );
-      }
-      const sourceDigest = await computeLocalAssetSourceDigest(
-        snapshotDeps,
-        existing.kind,
-        existing.assetId,
-        prepared.license,
+      return withAssetLock(
+        initialExisting.kind,
+        initialExisting.assetId,
+        async () => {
+          const existing = localStore.getPublicRecordByShareId(request.shareId);
+          if (existing === null) {
+            throw new Error(`Local share record not found: ${request.shareId}`);
+          }
+          if (!isCommunityShareKind(existing.kind)) {
+            throw new Error(
+              `Use updatePackageShare for community ${existing.kind} shares`,
+            );
+          }
+          const effectiveDescription =
+            request.description !== undefined
+              ? request.description
+              : existing.description && existing.description.length > 0
+                ? existing.description
+                : undefined;
+          const effectiveTags =
+            request.tags !== undefined
+              ? request.tags
+              : existing.tags && existing.tags.length > 0
+                ? [...existing.tags]
+                : undefined;
+          const prepared = await prepareShare({
+            kind: existing.kind,
+            assetId: existing.assetId,
+            title: request.title ?? existing.title,
+            description: effectiveDescription,
+            author: request.author ?? existing.author,
+            license: request.license ?? existing.license,
+            visibility: request.visibility ?? existing.visibility,
+            tags: effectiveTags,
+            includeMedia: request.includeMedia,
+          });
+          if (prepared.blocked) {
+            throw new Error(
+              `Update blocked: ${prepared.blockingReasons.join("; ")}`,
+            );
+          }
+          const sourceDigest = await computeLocalAssetSourceDigest(
+            snapshotDeps,
+            existing.kind,
+            existing.assetId,
+            prepared.license,
+          );
+          return client.updateShare({
+            shareId: request.shareId,
+            kind: existing.kind,
+            assetId: existing.assetId,
+            title: prepared.title,
+            description: prepared.description,
+            author: prepared.author,
+            license: prepared.license,
+            visibility: prepared.visibility,
+            payload: prepared.payload,
+            media: prepared.media,
+            redactions: prepared.redactions,
+            sourceDigest,
+          });
+        },
       );
-      return client.updateShare({
-        shareId: request.shareId,
-        kind: existing.kind,
-        assetId: existing.assetId,
-        title: prepared.title,
-        description: prepared.description,
-        author: prepared.author,
-        license: prepared.license,
-        visibility: prepared.visibility,
-        payload: prepared.payload,
-        media: prepared.media,
-        redactions: prepared.redactions,
-        sourceDigest,
-      });
     },
 
     unpublishShare: async (shareId: string) => {
-      await client.unpublishShare(shareId);
+      const existing = localStore.getPublicRecordByShareId(shareId);
+      if (existing === null) {
+        await client.unpublishShare(shareId);
+        return;
+      }
+      await withAssetLock(existing.kind, existing.assetId, async () => {
+        await client.unpublishShare(shareId);
+      });
     },
 
     publishPackageShare: async (
       request: PublishCommunityPackageShareRequest,
     ) => {
-      const meta = resolvePackageMetadata(request.kind, request.assetId);
-      const prepared = buildCommunityPackagePublishInput({
-        kind: request.kind,
-        assetId: request.assetId,
-        name: meta.name,
-        description: meta.description,
-        packageDir: meta.packageDir,
-        sourceUrl: meta.sourceUrl,
-        branch: meta.branch,
-        subpath: meta.subpath,
-        sourceMode: request.sourceMode,
-        title: request.title,
-        descriptionOverride: request.description,
-        author: request.author,
-        license: request.license,
-        visibility: request.visibility,
-        tags: request.tags,
+      return withAssetLock(request.kind, request.assetId, async () => {
+        const meta = resolvePackageMetadata(request.kind, request.assetId);
+        const prepared = buildCommunityPackagePublishInput({
+          kind: request.kind,
+          assetId: request.assetId,
+          name: meta.name,
+          description: meta.description,
+          packageDir: meta.packageDir,
+          sourceUrl: meta.sourceUrl,
+          branch: meta.branch,
+          subpath: meta.subpath,
+          sourceMode: request.sourceMode,
+          title: request.title,
+          descriptionOverride: request.description,
+          author: request.author,
+          license: request.license,
+          visibility: request.visibility,
+          tags: request.tags,
+        });
+        return client.publishPackageShare(prepared.publishInput);
       });
-      return client.publishPackageShare(prepared.publishInput);
     },
 
     updatePackageShare: async (
       request: UpdateCommunityPackageShareRequest,
     ) => {
-      const existing = localStore.getPublicRecordByShareId(request.shareId);
-      if (existing === null) {
+      const initialExisting = localStore.getPublicRecordByShareId(
+        request.shareId,
+      );
+      if (initialExisting === null) {
         throw new Error(`Local share record not found: ${request.shareId}`);
       }
-      if (!isCommunityPackageShareKind(existing.kind)) {
-        throw new Error(
-          `Use updateShare for community ${existing.kind} shares`,
-        );
-      }
-      const meta = resolvePackageMetadata(existing.kind, existing.assetId);
-      const prepared = buildCommunityPackagePublishInput({
-        kind: existing.kind,
-        assetId: existing.assetId,
-        name: meta.name,
-        description: meta.description,
-        packageDir: meta.packageDir,
-        sourceUrl: meta.sourceUrl,
-        branch: meta.branch,
-        subpath: meta.subpath,
-        sourceMode: request.sourceMode ?? existing.packageSourceMode,
-        title: request.title ?? existing.title,
-        descriptionOverride: request.description,
-        author: request.author ?? existing.author,
-        license: request.license ?? existing.license,
-        visibility: request.visibility ?? existing.visibility,
-        tags: request.tags,
-      });
-      return client.updatePackageShare({
-        shareId: request.shareId,
-        ...prepared.publishInput,
-      });
+      return withAssetLock(
+        initialExisting.kind,
+        initialExisting.assetId,
+        async () => {
+          const existing = localStore.getPublicRecordByShareId(request.shareId);
+          if (existing === null) {
+            throw new Error(`Local share record not found: ${request.shareId}`);
+          }
+          if (!isCommunityPackageShareKind(existing.kind)) {
+            throw new Error(
+              `Use updateShare for community ${existing.kind} shares`,
+            );
+          }
+          const meta = resolvePackageMetadata(existing.kind, existing.assetId);
+          const effectiveDescription =
+            request.description !== undefined
+              ? request.description
+              : existing.description && existing.description.length > 0
+                ? existing.description
+                : undefined;
+          const effectiveTags =
+            request.tags !== undefined
+              ? request.tags
+              : existing.tags && existing.tags.length > 0
+                ? [...existing.tags]
+                : undefined;
+          const prepared = buildCommunityPackagePublishInput({
+            kind: existing.kind,
+            assetId: existing.assetId,
+            name: meta.name,
+            description: meta.description,
+            packageDir: meta.packageDir,
+            sourceUrl: meta.sourceUrl,
+            branch: meta.branch,
+            subpath: meta.subpath,
+            sourceMode: request.sourceMode ?? existing.packageSourceMode,
+            title: request.title ?? existing.title,
+            descriptionOverride: effectiveDescription,
+            author: request.author ?? existing.author,
+            license: request.license ?? existing.license,
+            visibility: request.visibility ?? existing.visibility,
+            tags: effectiveTags,
+          });
+          return client.updatePackageShare({
+            shareId: request.shareId,
+            ...prepared.publishInput,
+          });
+        },
+      );
     },
 
     inspectPackageForShare: async (request) => {

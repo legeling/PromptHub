@@ -10,22 +10,24 @@ import {
   type PluginLibraryEntry,
   type RuleFileId,
 } from "@prompthub/shared/types";
-import { isValidCommunityShareLicense } from "@prompthub/shared/utils/community-share-rules";
 
 import {
   normalizeOptionalPackageBranch,
   normalizeOptionalPackageSubpath,
-  parseGitHubRepoForShare,
+  parseStandalonePackageAssetPath,
+  parseStandaloneRuleAssetPath,
+  readStandalonePluginShareDirectory,
+  readStandaloneRuleShareFile,
+  readStandaloneSkillShareDirectory,
   resolveSecureEdgeEndpoint,
   sanitizeAutoPackageDescription,
+  StandaloneShareAssetError,
 } from "../community-share";
-import { isTextBufferForSecurityScan } from "../community-share/package-share-scanner";
 import { PromptDB, SkillDB } from "../database";
 import { CoreMcpLibraryService } from "../mcp-library";
 import { CorePluginLibraryService } from "../plugin-library";
 import { coreRulesWorkspaceService } from "../rules-workspace-default";
 import { getConfigDir } from "../runtime-paths";
-import { parseSkillMd } from "../skills/skill-frontmatter";
 import { resolveMcpServerIds } from "./mcp-utils";
 import {
   findRankedMatches,
@@ -42,15 +44,6 @@ import {
 } from "./types";
 
 const MARKET_PREFERENCES_FILENAME = "market-preferences.json";
-const STANDALONE_RULE_ASSET_PREFIX = "file:";
-const STANDALONE_PACKAGE_ASSET_PREFIX = "path:";
-const MAX_STANDALONE_RULE_READ_BYTES = 1024 * 1024;
-const PLUGIN_MANIFEST_CANDIDATES = [
-  ".claude-plugin/plugin.json",
-  ".codex-plugin/plugin.json",
-  "plugin.json",
-  "manifest.json",
-] as const;
 
 /** CLI `share rule` 解析结果（支持工作区纳管规则与本地规则文件直投）。 */
 export type ResolvedShareRuleTarget =
@@ -112,85 +105,42 @@ function lstatSafe(targetPath: string): fs.Stats | null {
   }
 }
 
-function inferRuleTargetFormat(fileName: string): string | undefined {
-  const lower = fileName.toLowerCase();
-  if (lower.endsWith(".mdc") || lower === ".cursorrules") {
-    return "cursor";
+function mapStandaloneAssetError(error: unknown): never {
+  if (error instanceof CliError) {
+    throw error;
   }
-  if (lower === "claude.md") {
-    return "claude";
+  if (error instanceof StandaloneShareAssetError) {
+    if (error.reason === "not_found") {
+      throw new CliError("NOT_FOUND", error.message, EXIT_CODES.NOT_FOUND);
+    }
+    if (error.reason === "security_blocked") {
+      throw new CliError(
+        "SHARE_SECURITY_BLOCKED",
+        error.message,
+        EXIT_CODES.CONFLICT,
+        error.suggestion ? { suggestion: error.suggestion } : undefined,
+      );
+    }
+    if (error.reason === "usage") {
+      throw new CliError("USAGE_ERROR", error.message, EXIT_CODES.USAGE);
+    }
+    throw new CliError("IO_ERROR", error.message, EXIT_CODES.IO);
   }
-  if (lower === "agents.md") {
-    return "agents";
-  }
-  if (lower === "gemini.md") {
-    return "gemini";
-  }
-  if (lower === ".windsurfrules") {
-    return "windsurf";
-  }
-  return undefined;
+  throw error;
 }
 
 function readStandaloneRuleFile(
   rawFilePath: string,
 ): Extract<ResolvedShareRuleTarget, { source: "file" }> {
-  const resolvedPath = path.resolve(rawFilePath);
-  const stat = lstatSafe(resolvedPath);
-  if (stat === null) {
-    throw new CliError(
-      "NOT_FOUND",
-      `规则文件不存在: ${rawFilePath}`,
-      EXIT_CODES.NOT_FOUND,
-    );
+  try {
+    const file = readStandaloneRuleShareFile(rawFilePath);
+    return {
+      source: "file",
+      ...file,
+    };
+  } catch (error) {
+    mapStandaloneAssetError(error);
   }
-  if (stat.isSymbolicLink()) {
-    throw new CliError(
-      "SHARE_SECURITY_BLOCKED",
-      `拒绝分享符号链接规则文件: ${rawFilePath}`,
-      EXIT_CODES.CONFLICT,
-      {
-        suggestion: "请传入真实普通规则文件路径，或复制内容后再分享",
-      },
-    );
-  }
-  if (!stat.isFile()) {
-    throw new CliError(
-      "USAGE_ERROR",
-      `规则路径必须是普通文件: ${rawFilePath}`,
-      EXIT_CODES.USAGE,
-    );
-  }
-  if (stat.size > MAX_STANDALONE_RULE_READ_BYTES) {
-    throw new CliError(
-      "SHARE_SECURITY_BLOCKED",
-      `规则文件体积过大（${stat.size} 字节），超过社区分享纯文本上限（100KB）`,
-      EXIT_CODES.CONFLICT,
-      {
-        suggestion: "请精简规则正文至 100KB 以内后再分享",
-      },
-    );
-  }
-  const bytes = new Uint8Array(fs.readFileSync(resolvedPath));
-  if (!isTextBufferForSecurityScan(bytes)) {
-    throw new CliError(
-      "SHARE_SECURITY_BLOCKED",
-      `规则文件包含二进制字节（非 UTF-8 文本），拒绝分享: ${rawFilePath}`,
-      EXIT_CODES.CONFLICT,
-      {
-        suggestion: "请传入纯文本 .md / .mdc 规则文件",
-      },
-    );
-  }
-  const fileName = path.basename(resolvedPath);
-  return {
-    source: "file",
-    assetId: `${STANDALONE_RULE_ASSET_PREFIX}${resolvedPath}`,
-    filePath: resolvedPath,
-    fileName,
-    content: Buffer.from(bytes).toString("utf8"),
-    targetFormat: inferRuleTargetFormat(fileName),
-  };
 }
 
 function asNonEmptyString(value: unknown): string | undefined {
@@ -201,225 +151,32 @@ function asNonEmptyString(value: unknown): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
-function extractGitHubUrlFromRecord(
-  record: Record<string, unknown>,
-): string | undefined {
-  const candidates: Array<string | undefined> = [
-    asNonEmptyString(record.repository),
-    asNonEmptyString(record.sourceUrl),
-    asNonEmptyString(record.source),
-  ];
-  if (
-    typeof record.repository === "object" &&
-    record.repository !== null &&
-    !Array.isArray(record.repository)
-  ) {
-    candidates.push(
-      asNonEmptyString((record.repository as Record<string, unknown>).url),
-    );
-  }
-  if (
-    typeof record.metadata === "object" &&
-    record.metadata !== null &&
-    !Array.isArray(record.metadata)
-  ) {
-    const meta = record.metadata as Record<string, unknown>;
-    candidates.push(
-      asNonEmptyString(meta.repository),
-      asNonEmptyString(meta.source),
-      asNonEmptyString(meta.repo),
-    );
-  }
-  for (const candidate of candidates) {
-    if (candidate && parseGitHubRepoForShare(candidate) !== undefined) {
-      return candidate;
-    }
-  }
-  return undefined;
-}
-
 function readStandaloneSkillDirectory(
   rawDirPath: string,
 ): ResolvedSharePackageTarget {
-  const resolvedDir = path.resolve(rawDirPath);
-  const stat = lstatSafe(resolvedDir);
-  if (stat === null) {
-    throw new CliError(
-      "NOT_FOUND",
-      `Skill 目录不存在: ${rawDirPath}`,
-      EXIT_CODES.NOT_FOUND,
-    );
+  try {
+    const target = readStandaloneSkillShareDirectory(rawDirPath);
+    return {
+      ...target,
+      source: "directory",
+    };
+  } catch (error) {
+    mapStandaloneAssetError(error);
   }
-  if (stat.isSymbolicLink()) {
-    throw new CliError(
-      "SHARE_SECURITY_BLOCKED",
-      `拒绝分享符号链接目录: ${rawDirPath}`,
-      EXIT_CODES.CONFLICT,
-      {
-        suggestion: "请传入真实的本地 Skill 根目录路径（禁止软链）",
-      },
-    );
-  }
-  if (!stat.isDirectory()) {
-    throw new CliError(
-      "USAGE_ERROR",
-      `Skill 路径必须是目录: ${rawDirPath}`,
-      EXIT_CODES.USAGE,
-    );
-  }
-
-  let name = path.basename(resolvedDir);
-  let description = "";
-  let defaultTags: string[] | undefined;
-  let defaultAuthor: string | undefined;
-  let defaultLicense: CommunityShareLicense | undefined;
-  let sourceUrl: string | undefined;
-
-  const skillMdPath = path.join(resolvedDir, "SKILL.md");
-  const skillMdStat = lstatSafe(skillMdPath);
-  if (skillMdStat !== null && !skillMdStat.isSymbolicLink() && skillMdStat.isFile()) {
-    const parsed = parseSkillMd(fs.readFileSync(skillMdPath, "utf8"));
-    if (parsed !== null) {
-      if (parsed.frontmatter.name.trim().length > 0) {
-        name = parsed.frontmatter.name.trim();
-      }
-      description = sanitizeAutoPackageDescription(
-        parsed.frontmatter.description,
-      );
-      defaultTags = parsed.frontmatter.tags;
-      defaultAuthor = asNonEmptyString(parsed.frontmatter.author);
-      if (
-        parsed.frontmatter.license &&
-        isValidCommunityShareLicense(parsed.frontmatter.license.trim())
-      ) {
-        defaultLicense = parsed.frontmatter.license.trim() as CommunityShareLicense;
-      }
-      sourceUrl = extractGitHubUrlFromRecord(parsed.rawFrontmatter);
-    }
-  }
-
-  return {
-    kind: "skill",
-    source: "directory",
-    assetId: `${STANDALONE_PACKAGE_ASSET_PREFIX}${resolvedDir}`,
-    name,
-    description,
-    packageDir: resolvedDir,
-    sourceUrl,
-    defaultTags,
-    defaultAuthor,
-    defaultLicense,
-  };
 }
 
 function readStandalonePluginDirectory(
   rawDirPath: string,
 ): ResolvedSharePackageTarget {
-  const resolvedDir = path.resolve(rawDirPath);
-  const stat = lstatSafe(resolvedDir);
-  if (stat === null) {
-    throw new CliError(
-      "NOT_FOUND",
-      `Plugin 目录不存在: ${rawDirPath}`,
-      EXIT_CODES.NOT_FOUND,
-    );
+  try {
+    const target = readStandalonePluginShareDirectory(rawDirPath);
+    return {
+      ...target,
+      source: "directory",
+    };
+  } catch (error) {
+    mapStandaloneAssetError(error);
   }
-  if (stat.isSymbolicLink()) {
-    throw new CliError(
-      "SHARE_SECURITY_BLOCKED",
-      `拒绝分享符号链接目录: ${rawDirPath}`,
-      EXIT_CODES.CONFLICT,
-      {
-        suggestion: "请传入真实的本地 Plugin 根目录路径（禁止软链）",
-      },
-    );
-  }
-  if (!stat.isDirectory()) {
-    throw new CliError(
-      "USAGE_ERROR",
-      `Plugin 路径必须是目录: ${rawDirPath}`,
-      EXIT_CODES.USAGE,
-    );
-  }
-
-  let name = path.basename(resolvedDir);
-  let description = "";
-  let defaultTags: string[] | undefined;
-  let defaultAuthor: string | undefined;
-  let defaultLicense: CommunityShareLicense | undefined;
-  let sourceUrl: string | undefined;
-
-  for (const relativeManifest of PLUGIN_MANIFEST_CANDIDATES) {
-    const manifestPath = path.join(resolvedDir, relativeManifest);
-    const manifestStat = lstatSafe(manifestPath);
-    if (
-      manifestStat === null ||
-      manifestStat.isSymbolicLink() ||
-      !manifestStat.isFile()
-    ) {
-      continue;
-    }
-    try {
-      const parsed = JSON.parse(
-        fs.readFileSync(manifestPath, "utf8"),
-      ) as Record<string, unknown>;
-      if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
-        name =
-          asNonEmptyString(parsed.displayName) ??
-          asNonEmptyString(parsed.name) ??
-          name;
-        description = sanitizeAutoPackageDescription(
-          asNonEmptyString(parsed.description),
-        );
-        const rawTags = Array.isArray(parsed.tags)
-          ? parsed.tags
-          : Array.isArray(parsed.keywords)
-            ? parsed.keywords
-            : undefined;
-        if (rawTags) {
-          const normalizedTags = rawTags
-            .filter((item): item is string => typeof item === "string")
-            .map((item) => item.trim())
-            .filter(Boolean);
-          if (normalizedTags.length > 0) {
-            defaultTags = normalizedTags;
-          }
-        }
-        if (typeof parsed.author === "string") {
-          defaultAuthor = asNonEmptyString(parsed.author);
-        } else if (
-          typeof parsed.author === "object" &&
-          parsed.author !== null &&
-          !Array.isArray(parsed.author)
-        ) {
-          defaultAuthor = asNonEmptyString(
-            (parsed.author as Record<string, unknown>).name,
-          );
-        }
-        const rawLicense = asNonEmptyString(parsed.license);
-        if (rawLicense && isValidCommunityShareLicense(rawLicense)) {
-          defaultLicense = rawLicense as CommunityShareLicense;
-        }
-        sourceUrl = extractGitHubUrlFromRecord(parsed);
-      }
-    } catch {
-      // Malformed JSON will be reported cleanly by inspectPackageDirectoryForShare.
-    }
-    break;
-  }
-
-  return {
-    kind: "plugin",
-    source: "directory",
-    assetId: `${STANDALONE_PACKAGE_ASSET_PREFIX}${resolvedDir}`,
-    name,
-    description,
-    packageDir: resolvedDir,
-    sourceUrl,
-    defaultTags,
-    defaultAuthor,
-    defaultLicense,
-  };
 }
 
 function buildManagedPluginTarget(
@@ -699,9 +456,12 @@ export async function resolveRecordedAssetForUpdate(
   }
 
   if (record.kind === "rule") {
-    if (record.assetId.startsWith(STANDALONE_RULE_ASSET_PREFIX)) {
-      const filePath = record.assetId.slice(STANDALONE_RULE_ASSET_PREFIX.length);
-      return { kind: "rule", ruleTarget: readStandaloneRuleFile(filePath) };
+    const standaloneRulePath = parseStandaloneRuleAssetPath(record.assetId);
+    if (standaloneRulePath !== null) {
+      return {
+        kind: "rule",
+        ruleTarget: readStandaloneRuleFile(standaloneRulePath),
+      };
     }
     if (!isRuleFileId(record.assetId)) {
       throw new CliError(
@@ -718,13 +478,11 @@ export async function resolveRecordedAssetForUpdate(
   }
 
   if (record.kind === "skill") {
-    if (record.assetId.startsWith(STANDALONE_PACKAGE_ASSET_PREFIX)) {
-      const dirPath = record.assetId.slice(
-        STANDALONE_PACKAGE_ASSET_PREFIX.length,
-      );
+    const standaloneDir = parseStandalonePackageAssetPath(record.assetId);
+    if (standaloneDir !== null) {
       return {
         kind: "skill",
-        packageTarget: readStandaloneSkillDirectory(dirPath),
+        packageTarget: readStandaloneSkillDirectory(standaloneDir),
       };
     }
     const db = databaseHooks.initDatabase();
@@ -762,11 +520,11 @@ export async function resolveRecordedAssetForUpdate(
     };
   }
 
-  if (record.assetId.startsWith(STANDALONE_PACKAGE_ASSET_PREFIX)) {
-    const dirPath = record.assetId.slice(STANDALONE_PACKAGE_ASSET_PREFIX.length);
+  const standalonePluginDir = parseStandalonePackageAssetPath(record.assetId);
+  if (standalonePluginDir !== null) {
     return {
       kind: "plugin",
-      packageTarget: readStandalonePluginDirectory(dirPath),
+      packageTarget: readStandalonePluginDirectory(standalonePluginDir),
     };
   }
   databaseHooks.initDatabase();

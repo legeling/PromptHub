@@ -19,12 +19,14 @@ import {
   buildCommunityPackagePublishInput,
   buildCommunityShareSnapshot,
   buildStandaloneRuleShareSnapshot,
+  CommunityShareLocalStoreError,
   computeLocalAssetSourceDigest,
   createCommunityShareClient,
   createCommunityShareLocalStore,
   DEFAULT_COMMUNITY_SHARE_LICENSE,
   DEFAULT_COMMUNITY_SHARE_VISIBILITY,
   inspectPackageDirectoryForShare,
+  type CommunityShareLocalStore,
   type CommunityShareSnapshot,
   type CommunityShareSnapshotDeps,
   type PreparedCommunityPackagePublish,
@@ -76,7 +78,7 @@ export const SHARE_HELP = [
   "  --description <text>        覆盖简介",
   "  --author <name>             署作者名",
   "  --tags a,b                  覆盖标签（逗号分隔）",
-  "  --license <license>         开源/知识共享协议：MIT|Apache-2.0|CC-BY-4.0|CC0-1.0（默认 CC-BY-4.0）",
+  "  --license <license>         开源/知识共享协议：MIT|Apache-2.0|CC-BY-4.0|CC0-1.0（Skill/Plugin 优先沿用源包声明，其余默认 CC-BY-4.0）",
   "  --unlisted                  仅持链接可访问（默认 public 公开入社区商店）",
   "  --public                    更新时显式切换为公开入社区商店",
   "  --dry-run                   仅执行安全预检并输出脱敏摘要，不发出网络请求",
@@ -178,7 +180,8 @@ function parseShareCommonOptions(
   const title = takeOption(working, "--title");
   const description = takeOption(working, "--description");
   const author = takeOption(working, "--author");
-  const tags = parseCsv(takeOption(working, "--tags"));
+  const rawTags = takeOption(working, "--tags");
+  const tags = rawTags === undefined ? undefined : (parseCsv(rawTags) ?? []);
   const license = parseLicenseOption(takeOption(working, "--license"));
   const unlisted = takeFlag(working, "--unlisted");
   const isPublic = takeFlag(working, "--public");
@@ -268,6 +271,27 @@ function mapRemoteShareError(error: unknown): CliError {
   if (error instanceof CliError) {
     return error;
   }
+  if (error instanceof CommunityShareLocalStoreError) {
+    const details: Record<string, unknown> = {};
+    if (error.rollbackStatus !== undefined) {
+      details.rollbackStatus = error.rollbackStatus;
+    }
+    if (error.remoteShareId !== undefined) {
+      details.remoteShareId = error.remoteShareId;
+    }
+    if (error.remoteShareUrl !== undefined) {
+      details.remoteShareUrl = error.remoteShareUrl;
+    }
+    if (error.remoteVersion !== undefined) {
+      details.remoteVersion = error.remoteVersion;
+    }
+    return new CliError(
+      error.code,
+      error.message,
+      EXIT_CODES.IO,
+      Object.keys(details).length > 0 ? details : undefined,
+    );
+  }
   const message = error instanceof Error ? error.message : String(error);
   if (message.includes("mismatched service origin")) {
     return new CliError("SHARE_ORIGIN_MISMATCH", message, EXIT_CODES.CONFLICT);
@@ -289,6 +313,44 @@ function mapRemoteShareError(error: unknown): CliError {
     return new CliError("SHARE_SECURITY_BLOCKED", message, EXIT_CODES.CONFLICT);
   }
   return new CliError("SHARE_REMOTE_ERROR", message, EXIT_CODES.IO);
+}
+
+async function runWithAssetLock<T>(
+  localStore: CommunityShareLocalStore,
+  kind: CommunityShareCatalogKind,
+  assetId: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  try {
+    if (localStore.withAssetLock) {
+      return await localStore.withAssetLock(kind, assetId, fn);
+    }
+    return await fn();
+  } catch (error) {
+    throw mapRemoteShareError(error);
+  }
+}
+
+function resolveUpdateMetadataFallbacks(
+  options: ParsedShareOptions,
+  existing: CommunityShareLocalRecord,
+): {
+  description: string | undefined;
+  tags: string[] | undefined;
+} {
+  const description =
+    options.description !== undefined
+      ? options.description
+      : existing.description && existing.description.length > 0
+        ? existing.description
+        : undefined;
+  const tags =
+    options.tags !== undefined
+      ? options.tags
+      : existing.tags && existing.tags.length > 0
+        ? [...existing.tags]
+        : undefined;
+  return { description, tags };
 }
 
 function assertNotAlreadyPublished(
@@ -662,18 +724,30 @@ export async function handleShareCommand(
       resolveEdgeBaseUrl: () => resolvedBaseUrl,
       localStore,
     });
-    try {
-      await client.unpublishShare(shareId);
-    } catch (error) {
-      throw mapRemoteShareError(error);
-    }
+    const removedRecord = await runWithAssetLock(
+      localStore,
+      existing.kind,
+      existing.assetId,
+      async () => {
+        const lockedExisting = localStore.getPublicRecordByShareId(shareId);
+        if (lockedExisting === null) {
+          throw new CliError(
+            "NOT_FOUND",
+            `本地未找到分享记录: ${shareId}`,
+            EXIT_CODES.NOT_FOUND,
+          );
+        }
+        await client.unpublishShare(shareId);
+        return lockedExisting;
+      },
+    );
 
     const payload = {
       removed: true,
       shareId,
-      kind: existing.kind,
-      title: existing.title,
-      shareUrl: existing.shareUrl,
+      kind: removedRecord.kind,
+      title: removedRecord.title,
+      shareUrl: removedRecord.shareUrl,
     };
     emitSuccess(context, payload, [payload]);
     return;
@@ -689,8 +763,8 @@ export async function handleShareCommand(
         EXIT_CODES.USAGE,
       );
     }
-    const existing = localStore.getPublicRecordByShareId(shareId);
-    if (existing === null) {
+    const initialExisting = localStore.getPublicRecordByShareId(shareId);
+    if (initialExisting === null) {
       throw new CliError(
         "NOT_FOUND",
         `本地未找到分享记录: ${shareId}`,
@@ -703,31 +777,115 @@ export async function handleShareCommand(
       resolveEdgeBaseUrl: () => resolvedBaseUrl,
       localStore,
     });
-    const effectiveLicense = options.license ?? existing.license;
-    const effectiveVisibility = options.visibility ?? existing.visibility;
-    const effectiveTitle = options.title ?? existing.title;
-    const effectiveAuthor = options.author ?? existing.author;
 
-    const resolved = await resolveRecordedAssetForUpdate(
-      existing,
-      databaseHooks,
-    );
+    const executeUpdate = async (): Promise<void> => {
+      const existing = localStore.getPublicRecordByShareId(shareId);
+      if (existing === null) {
+        throw new CliError(
+          "NOT_FOUND",
+          `本地未找到分享记录: ${shareId}`,
+          EXIT_CODES.NOT_FOUND,
+        );
+      }
+      const effectiveLicense = options.license ?? existing.license;
+      const effectiveVisibility = options.visibility ?? existing.visibility;
+      const effectiveTitle = options.title ?? existing.title;
+      const effectiveAuthor = options.author ?? existing.author;
+      const { description: effectiveDescription, tags: effectiveTags } =
+        resolveUpdateMetadataFallbacks(options, existing);
 
-    if (resolved.kind === "skill" || resolved.kind === "plugin") {
-      const prepared = prepareAndValidatePackagePublish({
-        target: resolved.packageTarget,
-        title: effectiveTitle,
-        description: options.description,
-        author: effectiveAuthor,
-        tags: options.tags,
-        license: effectiveLicense,
-        visibility: effectiveVisibility,
-        sourceMode: existing.packageSourceMode,
-        dryRun: options.dryRun,
-      });
+      const resolved = await resolveRecordedAssetForUpdate(
+        existing,
+        databaseHooks,
+      );
+
+      if (resolved.kind === "skill" || resolved.kind === "plugin") {
+        const prepared = prepareAndValidatePackagePublish({
+          target: resolved.packageTarget,
+          title: effectiveTitle,
+          description: effectiveDescription,
+          author: effectiveAuthor,
+          tags: effectiveTags,
+          license: effectiveLicense,
+          visibility: effectiveVisibility,
+          sourceMode: existing.packageSourceMode,
+          dryRun: options.dryRun,
+        });
+        if (options.dryRun) {
+          const preview = buildPackageDryRunSummary(
+            prepared,
+            resolvedBaseUrl,
+            existing,
+            "update",
+          );
+          emitSuccess(context, preview);
+          return;
+        }
+        const result = await client.updatePackageShare({
+          shareId,
+          ...prepared.publishInput,
+        });
+        emitSuccess(
+          context,
+          result,
+          formatPublishTableRows(result, prepared.effectiveMode),
+        );
+        return;
+      }
+
+      let snapshot: CommunityShareSnapshot;
+      let sourceDigest: string;
+      if (resolved.kind === "rule") {
+        const deps = createCliSnapshotDeps({});
+        const built = await buildTrackBSnapshotForRuleTarget(
+          resolved.ruleTarget,
+          {
+            title: effectiveTitle,
+            description: effectiveDescription,
+            author: effectiveAuthor,
+            tags: effectiveTags,
+            license: effectiveLicense,
+            visibility: effectiveVisibility,
+          },
+          deps,
+        );
+        snapshot = built.snapshot;
+        sourceDigest = built.sourceDigest;
+      } else {
+        const deps = createCliSnapshotDeps(
+          resolved.kind === "prompt"
+            ? { promptDB: resolved.promptDb }
+            : { mcpLibrary: resolved.mcpLibrary },
+        );
+        snapshot = await buildCommunityShareSnapshot(deps, {
+          kind: resolved.kind,
+          assetId: resolved.assetId,
+          title: effectiveTitle,
+          description: effectiveDescription,
+          author: effectiveAuthor,
+          license: effectiveLicense,
+          visibility: effectiveVisibility,
+          tags: effectiveTags,
+        });
+        sourceDigest = await computeLocalAssetSourceDigest(
+          deps,
+          resolved.kind,
+          resolved.assetId,
+          snapshot.license,
+        );
+      }
+
+      if (snapshot.blocked) {
+        throw buildSecurityBlockedError({
+          kind: snapshot.kind,
+          dryRun: options.dryRun,
+          blockingReasons: snapshot.blockingReasons,
+          issues: snapshot.issues,
+        });
+      }
       if (options.dryRun) {
-        const preview = buildPackageDryRunSummary(
-          prepared,
+        const preview = buildTrackBDryRunSummary(
+          snapshot,
           resolvedBaseUrl,
           existing,
           "update",
@@ -735,87 +893,8 @@ export async function handleShareCommand(
         emitSuccess(context, preview);
         return;
       }
-      let result: CommunitySharePublishResult;
-      try {
-        result = await client.updatePackageShare({
-          shareId,
-          ...prepared.publishInput,
-        });
-      } catch (error) {
-        throw mapRemoteShareError(error);
-      }
-      emitSuccess(
-        context,
-        result,
-        formatPublishTableRows(result, prepared.effectiveMode),
-      );
-      return;
-    }
 
-    let snapshot: CommunityShareSnapshot;
-    let sourceDigest: string;
-    if (resolved.kind === "rule") {
-      const deps = createCliSnapshotDeps({});
-      const built = await buildTrackBSnapshotForRuleTarget(
-        resolved.ruleTarget,
-        {
-          title: effectiveTitle,
-          description: options.description,
-          author: effectiveAuthor,
-          tags: options.tags,
-          license: effectiveLicense,
-          visibility: effectiveVisibility,
-        },
-        deps,
-      );
-      snapshot = built.snapshot;
-      sourceDigest = built.sourceDigest;
-    } else {
-      const deps = createCliSnapshotDeps(
-        resolved.kind === "prompt"
-          ? { promptDB: resolved.promptDb }
-          : { mcpLibrary: resolved.mcpLibrary },
-      );
-      snapshot = await buildCommunityShareSnapshot(deps, {
-        kind: resolved.kind,
-        assetId: resolved.assetId,
-        title: effectiveTitle,
-        description: options.description,
-        author: effectiveAuthor,
-        license: effectiveLicense,
-        visibility: effectiveVisibility,
-        tags: options.tags,
-      });
-      sourceDigest = await computeLocalAssetSourceDigest(
-        deps,
-        resolved.kind,
-        resolved.assetId,
-        snapshot.license,
-      );
-    }
-
-    if (snapshot.blocked) {
-      throw buildSecurityBlockedError({
-        kind: snapshot.kind,
-        dryRun: options.dryRun,
-        blockingReasons: snapshot.blockingReasons,
-        issues: snapshot.issues,
-      });
-    }
-    if (options.dryRun) {
-      const preview = buildTrackBDryRunSummary(
-        snapshot,
-        resolvedBaseUrl,
-        existing,
-        "update",
-      );
-      emitSuccess(context, preview);
-      return;
-    }
-
-    let result: CommunitySharePublishResult;
-    try {
-      result = await client.updateShare({
+      const result = await client.updateShare({
         shareId,
         kind: snapshot.kind,
         assetId: snapshot.assetId,
@@ -829,10 +908,19 @@ export async function handleShareCommand(
         redactions: snapshot.redactions,
         sourceDigest,
       });
-    } catch (error) {
-      throw mapRemoteShareError(error);
+      emitSuccess(context, result, formatPublishTableRows(result));
+    };
+
+    if (options.dryRun) {
+      await executeUpdate();
+      return;
     }
-    emitSuccess(context, result, formatPublishTableRows(result));
+    await runWithAssetLock(
+      localStore,
+      initialExisting.kind,
+      initialExisting.assetId,
+      executeUpdate,
+    );
     return;
   }
 
@@ -866,26 +954,152 @@ export async function handleShareCommand(
       action === "skill"
         ? resolveShareSkillAsset(databaseHooks, targetIdentifier!)
         : resolveSharePluginAsset(databaseHooks, targetIdentifier!);
-    const existing = localStore.getPublicRecordByAsset(action, target.assetId);
+    const runPackagePublish = async (): Promise<void> => {
+      const existing = localStore.getPublicRecordByAsset(action, target.assetId);
+      if (!options.dryRun) {
+        assertNotAlreadyPublished(existing);
+      }
+      const prepared = prepareAndValidatePackagePublish({
+        target,
+        title: options.title,
+        description: options.description,
+        author: options.author,
+        tags: options.tags,
+        license:
+          options.license ??
+          target.defaultLicense ??
+          DEFAULT_COMMUNITY_SHARE_LICENSE,
+        visibility: options.visibility ?? DEFAULT_COMMUNITY_SHARE_VISIBILITY,
+        dryRun: options.dryRun,
+      });
+      if (options.dryRun) {
+        const preview = buildPackageDryRunSummary(
+          prepared,
+          resolvedBaseUrl,
+          existing ?? undefined,
+          "publish",
+        );
+        emitSuccess(context, preview);
+        return;
+      }
+
+      const result = await client.publishPackageShare(prepared.publishInput);
+      emitSuccess(
+        context,
+        result,
+        formatPublishTableRows(result, prepared.effectiveMode),
+      );
+    };
+
+    if (options.dryRun) {
+      await runPackagePublish();
+      return;
+    }
+    await runWithAssetLock(localStore, action, target.assetId, runPackagePublish);
+    return;
+  }
+
+  const effectiveLicense = options.license ?? DEFAULT_COMMUNITY_SHARE_LICENSE;
+  const effectiveVisibility =
+    options.visibility ?? DEFAULT_COMMUNITY_SHARE_VISIBILITY;
+
+  let resolvedAssetId: string;
+  let buildTrackBSnapshot: () => Promise<{
+    snapshot: CommunityShareSnapshot;
+    sourceDigest: string;
+  }>;
+
+  if (action === "prompt") {
+    const resolved = await resolveSharePromptAsset(
+      context,
+      databaseHooks,
+      targetIdentifier,
+    );
+    resolvedAssetId = resolved.assetId;
+    buildTrackBSnapshot = async () => {
+      const deps = createCliSnapshotDeps({ promptDB: resolved.promptDb });
+      const snapshot = await buildCommunityShareSnapshot(deps, {
+        kind: "prompt",
+        assetId: resolved.assetId,
+        title: options.title,
+        description: options.description,
+        author: options.author,
+        license: effectiveLicense,
+        visibility: effectiveVisibility,
+        tags: options.tags,
+      });
+      const sourceDigest = await computeLocalAssetSourceDigest(
+        deps,
+        "prompt",
+        resolved.assetId,
+        snapshot.license,
+      );
+      return { snapshot, sourceDigest };
+    };
+  } else if (action === "mcp") {
+    const resolved = await resolveShareMcpAsset(
+      context,
+      databaseHooks,
+      targetIdentifier!,
+    );
+    resolvedAssetId = resolved.assetId;
+    buildTrackBSnapshot = async () => {
+      const deps = createCliSnapshotDeps({ mcpLibrary: resolved.mcpLibrary });
+      const snapshot = await buildCommunityShareSnapshot(deps, {
+        kind: "mcp",
+        assetId: resolved.assetId,
+        title: options.title,
+        description: options.description,
+        author: options.author,
+        license: effectiveLicense,
+        visibility: effectiveVisibility,
+        tags: options.tags,
+      });
+      const sourceDigest = await computeLocalAssetSourceDigest(
+        deps,
+        "mcp",
+        resolved.assetId,
+        snapshot.license,
+      );
+      return { snapshot, sourceDigest };
+    };
+  } else {
+    const ruleTarget = await resolveShareRuleAsset(context, targetIdentifier!);
+    resolvedAssetId = ruleTarget.assetId;
+    buildTrackBSnapshot = async () => {
+      const deps = createCliSnapshotDeps({});
+      return buildTrackBSnapshotForRuleTarget(
+        ruleTarget,
+        {
+          title: options.title,
+          description: options.description,
+          author: options.author,
+          tags: options.tags,
+          license: effectiveLicense,
+          visibility: effectiveVisibility,
+        },
+        deps,
+      );
+    };
+  }
+
+  const runTrackBPublish = async (): Promise<void> => {
+    const existing = localStore.getPublicRecordByAsset(action, resolvedAssetId);
     if (!options.dryRun) {
       assertNotAlreadyPublished(existing);
     }
-    const prepared = prepareAndValidatePackagePublish({
-      target,
-      title: options.title,
-      description: options.description,
-      author: options.author,
-      tags: options.tags,
-      license:
-        options.license ??
-        target.defaultLicense ??
-        DEFAULT_COMMUNITY_SHARE_LICENSE,
-      visibility: options.visibility ?? DEFAULT_COMMUNITY_SHARE_VISIBILITY,
-      dryRun: options.dryRun,
-    });
+    const { snapshot, sourceDigest } = await buildTrackBSnapshot();
+    if (snapshot.blocked) {
+      throw buildSecurityBlockedError({
+        kind: snapshot.kind,
+        dryRun: options.dryRun,
+        blockingReasons: snapshot.blockingReasons,
+        issues: snapshot.issues,
+      });
+    }
     if (options.dryRun) {
-      const preview = buildPackageDryRunSummary(
-        prepared,
+      const preview = buildTrackBDryRunSummary(
+        snapshot,
         resolvedBaseUrl,
         existing ?? undefined,
         "publish",
@@ -894,135 +1108,7 @@ export async function handleShareCommand(
       return;
     }
 
-    let result: CommunitySharePublishResult;
-    try {
-      result = await client.publishPackageShare(prepared.publishInput);
-    } catch (error) {
-      throw mapRemoteShareError(error);
-    }
-    emitSuccess(
-      context,
-      result,
-      formatPublishTableRows(result, prepared.effectiveMode),
-    );
-    return;
-  }
-
-  let snapshot: CommunityShareSnapshot;
-  let sourceDigest: string;
-  const effectiveLicense = options.license ?? DEFAULT_COMMUNITY_SHARE_LICENSE;
-  const effectiveVisibility =
-    options.visibility ?? DEFAULT_COMMUNITY_SHARE_VISIBILITY;
-
-  if (action === "prompt") {
-    const resolved = await resolveSharePromptAsset(
-      context,
-      databaseHooks,
-      targetIdentifier,
-    );
-    const existing = localStore.getPublicRecordByAsset(
-      "prompt",
-      resolved.assetId,
-    );
-    if (!options.dryRun) {
-      assertNotAlreadyPublished(existing);
-    }
-    const deps = createCliSnapshotDeps({ promptDB: resolved.promptDb });
-    snapshot = await buildCommunityShareSnapshot(deps, {
-      kind: "prompt",
-      assetId: resolved.assetId,
-      title: options.title,
-      description: options.description,
-      author: options.author,
-      license: effectiveLicense,
-      visibility: effectiveVisibility,
-      tags: options.tags,
-    });
-    sourceDigest = await computeLocalAssetSourceDigest(
-      deps,
-      "prompt",
-      resolved.assetId,
-      snapshot.license,
-    );
-  } else if (action === "mcp") {
-    const resolved = await resolveShareMcpAsset(
-      context,
-      databaseHooks,
-      targetIdentifier!,
-    );
-    const existing = localStore.getPublicRecordByAsset("mcp", resolved.assetId);
-    if (!options.dryRun) {
-      assertNotAlreadyPublished(existing);
-    }
-    const deps = createCliSnapshotDeps({ mcpLibrary: resolved.mcpLibrary });
-    snapshot = await buildCommunityShareSnapshot(deps, {
-      kind: "mcp",
-      assetId: resolved.assetId,
-      title: options.title,
-      description: options.description,
-      author: options.author,
-      license: effectiveLicense,
-      visibility: effectiveVisibility,
-      tags: options.tags,
-    });
-    sourceDigest = await computeLocalAssetSourceDigest(
-      deps,
-      "mcp",
-      resolved.assetId,
-      snapshot.license,
-    );
-  } else {
-    const ruleTarget = await resolveShareRuleAsset(context, targetIdentifier!);
-    const existing = localStore.getPublicRecordByAsset(
-      "rule",
-      ruleTarget.assetId,
-    );
-    if (!options.dryRun) {
-      assertNotAlreadyPublished(existing);
-    }
-    const deps = createCliSnapshotDeps({});
-    const built = await buildTrackBSnapshotForRuleTarget(
-      ruleTarget,
-      {
-        title: options.title,
-        description: options.description,
-        author: options.author,
-        tags: options.tags,
-        license: effectiveLicense,
-        visibility: effectiveVisibility,
-      },
-      deps,
-    );
-    snapshot = built.snapshot;
-    sourceDigest = built.sourceDigest;
-  }
-
-  if (snapshot.blocked) {
-    throw buildSecurityBlockedError({
-      kind: snapshot.kind,
-      dryRun: options.dryRun,
-      blockingReasons: snapshot.blockingReasons,
-      issues: snapshot.issues,
-    });
-  }
-  if (options.dryRun) {
-    const existing = localStore.getPublicRecordByAsset(
-      snapshot.kind,
-      snapshot.assetId,
-    );
-    const preview = buildTrackBDryRunSummary(
-      snapshot,
-      resolvedBaseUrl,
-      existing ?? undefined,
-      "publish",
-    );
-    emitSuccess(context, preview);
-    return;
-  }
-
-  let result: CommunitySharePublishResult;
-  try {
-    result = await client.publishShare({
+    const result = await client.publishShare({
       kind: snapshot.kind,
       assetId: snapshot.assetId,
       title: snapshot.title,
@@ -1035,9 +1121,12 @@ export async function handleShareCommand(
       redactions: snapshot.redactions,
       sourceDigest,
     });
-  } catch (error) {
-    throw mapRemoteShareError(error);
-  }
+    emitSuccess(context, result, formatPublishTableRows(result));
+  };
 
-  emitSuccess(context, result, formatPublishTableRows(result));
+  if (options.dryRun) {
+    await runTrackBPublish();
+    return;
+  }
+  await runWithAssetLock(localStore, action, resolvedAssetId, runTrackBPublish);
 }

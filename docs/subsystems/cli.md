@@ -19,7 +19,7 @@
 | CLI 入口与版本 | `apps/cli/src/index.ts`、`packages/core/src/cli/run.ts`、`packages/core/src/cli/types.ts` | 可执行入口、命令分发与 `CLI_VERSION` 运行时版本常量 |
 | Prompt 命令 | `packages/core/src/cli/prompt-command.ts`、`packages/core/src/cli/prompt-store-command.ts`、`packages/core/src/cli/prompt-utils.ts` | `prompt` 增删改查、中文标题前缀检索、标签筛选、变量渲染复制、版本 diff 与回滚，以及 `prompt store search\|show\|install` 官方精选与社区公开商店命令（含导入溯源与匿名设备哈希） |
 | 资产命令 | `packages/core/src/cli/skill-command.ts`、`packages/core/src/cli/skill-npx-command.ts`、`packages/core/src/cli/rules-command.ts`、`packages/core/src/cli/mcp-command.ts`、`packages/core/src/cli/mcp-version-command.ts`、`packages/core/src/cli/plugin-command.ts` | Skill（含 `npx skills` 双向导入/导出）、Rules、MCP（含版本历史）与 Plugin 命令行管理 |
-| 社区投稿命令 | `packages/core/src/cli/share-command.ts`、`packages/core/src/cli/share-assets.ts`、`packages/core/src/community-share/snapshot-builder.ts` | `prompthub share` 全 5 类资产一条命令快速投稿与 `list` / `update` / `remove` 管理（共享脱敏快照、包安全预检与 `secrets/community-shares.json` 台账） |
+| 社区投稿命令 | `packages/core/src/cli/share-command.ts`、`packages/core/src/cli/share-assets.ts`、`packages/core/src/community-share/snapshot-builder.ts`、`packages/core/src/community-share/standalone-assets.ts`、`packages/core/src/community-share/store-lock.ts` | `prompthub share` 全 5 类资产一条命令快速投稿与 `list` / `update` / `remove` 管理（共享脱敏快照、直投资产解析、跨进程资产/台账互斥锁与 `secrets/community-shares.json` 双向台账） |
 | Agent 与环境命令 | `packages/core/src/cli/agent-command.ts`、`packages/core/src/cli/agent-assets.ts`、`packages/core/src/cli/doctor-command.ts`、`packages/core/src/cli/workspace-command.ts`、`packages/core/src/cli/sync-command.ts` | Agent 列表/配置、健康检查（`doctor`）、工作区导入导出与同步命令 |
 | Agent 注册表 | `packages/shared/constants/platforms.ts`、`packages/shared/constants/agent-definitions/index.ts`、`packages/shared/constants/agent-platform-capabilities.ts` | 平台 ID、全局规则文件、Skill/MCP/Plugin 支持能力矩阵 |
 | Core Agent 管理 | `packages/core/src/agent-management/agent-inventory.ts`、`packages/core/src/agent-management/agent-root-config.ts`、`packages/core/src/agent-management/agent-settings-repository.ts`、`packages/core/src/agent-management/agent-provider-profile-service.ts` | Agent 发现、自定义根目录解析、4 项设置键读写与供应商配置档案 |
@@ -85,14 +85,17 @@
 
 ### 3.7 社区分享与一条命令快速投稿（`prompthub share`）
 
-- 顶级资源 `prompthub share` 支持全 5 类资产零必填附加参数直投社区商店（默认 `visibility = public`、`license = CC-BY-4.0`），并配套 3 个管理子命令：
+- 顶级资源 `prompthub share` 支持全 5 类资产零必填附加参数直投社区商店（默认 `visibility = public`；协议按显式 `--license` > Skill/Plugin 源包声明的 `MIT|Apache-2.0|CC-BY-4.0|CC0-1.0` > 默认 `CC-BY-4.0` 解析），并配套 3 个管理子命令：
   - `prompthub share prompt <id|标题|关键词>`：复用既有 `prompt` 选择器与 `buildCommunityShareSnapshot`（加载最多 4 张样例图并校验魔数与 2 MiB 上限）。
   - `prompthub share mcp <id|名称>`：经 `sanitizeMcpServerForShare` 自动剥离 `env`/`headers`/`args`/URL 明文密钥转 `${PLACEHOLDER}` 与 `inputSpecs`，绝不在网络请求或输出中泄露真实凭据。
-  - `prompthub share rule <id|名称|文件路径>`：同时支持工作区纳管规则与直接传入本地 `.md`/`.mdc` 规则文件路径（拒绝符号链接与二进制文件，本地文件以 `file:<绝对路径>` 记入本地台账）。
-  - `prompthub share skill <id|名称|本地目录路径>` 与 `prompthub share plugin <id|名称|本地目录路径>`：复用 `packages/core/src/community-share/` 的 `inspectPackageDirectoryForShare`、`parseGitHubRepoForShare` 与 `buildCommunityPackagePublishInput`，自动判定 GitHub 公开源登记或安检后 ZIP 直传，用户无需手工选择模式（直接目录以 `path:<绝对目录>` 记入本地台账）。
-  - `prompthub share list [--kind all|prompt|skill|mcp|plugin|rule]`、`prompthub share update <shareId>` 与 `prompthub share remove <shareId>`：读写与桌面端完全共享的 `secrets/community-shares.json`（`0600` 权限，对外输出强制剥离 `manageToken`）；`update` 自动按本地记录重新扫描原资产并校验同源后更新版本；`remove` 校验同源后携带本机 `manageToken` 下架并清理本地记录。
-- 可选参数全部可选：`--title`、`--description`、`--author`、`--tags`、`--license`（`MIT|Apache-2.0|CC-BY-4.0|CC0-1.0`）、`--unlisted` / `--public`、`--dry-run`（仅执行脱敏与安全预检并输出摘要，不发网络请求也不写本地台账）与 `--service-url`；`--help`/`-h` 与 `share list` 均不初始化 SQLite。
-- 安全底线与防重复契约：命中明文 API Key、私钥、广告外链、本机隐私路径或越界软链一律返回 `SHARE_SECURITY_BLOCKED`（退出码 `4`）并附可读修复建议；若同一本地资产已发布，重复执行 `share <kind>` 返回 `CONFLICT`（退出码 `4`）并提示改用 `prompthub share update <shareId>`；更新/下架时目标服务源不匹配返回 `SHARE_ORIGIN_MISMATCH`（退出码 `4`），绝不向错源发送管理 Token。
+  - `prompthub share rule <id|名称|文件路径>`：同时支持工作区纳管规则与直接传入本地 `.md`/`.mdc` 规则文件路径（经 `standalone-assets.ts` 拒绝符号链接与二进制文件，本地文件以 `file:<绝对路径>` 记入本地台账，桌面端可直接列出、检测变更并更新）。
+  - `prompthub share skill <id|名称|本地目录路径>` 与 `prompthub share plugin <id|名称|本地目录路径>`：复用 `packages/core/src/community-share/` 的 `standalone-assets.ts`、`inspectPackageDirectoryForShare`、`parseGitHubRepoForShare` 与 `buildCommunityPackagePublishInput`，自动判定 GitHub 公开源登记或安检后 ZIP 直传，用户无需手工选择模式（直接目录以 `path:<绝对目录>` 记入本地台账，桌面端可直接更新 GitHub 与 ZIP 两种模式）。
+  - `prompthub share list [--kind all|prompt|skill|mcp|plugin|rule]`、`prompthub share update <shareId>` 与 `prompthub share remove <shareId>`：读写与桌面端完全共享的 `secrets/community-shares.json`（`0600` 权限，对外输出强制剥离 `manageToken`）；`update` 自动按本地记录重新扫描原资产、保留上次显式设置的展示元数据（标题、简介、标签、作者、协议、可见性）并校验同源后更新版本；`remove` 校验同源后携带本机 `manageToken` 下架并清理本地记录。
+- 可选参数全部可选：`--title`、`--description`、`--author`、`--tags`、`--license`（`MIT|Apache-2.0|CC-BY-4.0|CC0-1.0`）、`--unlisted` / `--public`、`--dry-run`（仅执行脱敏与安全预检并输出摘要，不发网络请求也不写本地台账）与 `--service-url`；`--help`/`-h` 与 `share list` 均不初始化 SQLite、不创建锁目录。
+- 并发互斥、本地写盘保障与安全底线：
+  - 同一资产的发布/更新/下架受跨进程资产锁保护并在锁内二次查重，整份 `secrets/community-shares.json` 的读写修改受跨进程台账锁序列化，避免多进程并发重复公开或覆盖丢失管理记录。
+  - 发远端请求前先校验 `secrets/` 与台账真实可写；若目录只读或在远端创建成功后落盘突发失败，立即返回 `SHARE_LOCAL_STORE_ERROR`（退出码 `5`），后者自动使用刚返回的管理 Token 撤回远端条目并在错误详情中如实报告回滚状态（绝不泄露明文 Token）。
+  - 命中明文 API Key、私钥、广告外链、本机隐私路径或越界软链一律返回 `SHARE_SECURITY_BLOCKED`（退出码 `4`）并附可读修复建议；若同一本地资产已发布，重复执行 `share <kind>` 返回 `CONFLICT`（退出码 `4`）并提示改用 `prompthub share update <shareId>`；更新/下架时目标服务源不匹配返回 `SHARE_ORIGIN_MISMATCH`（退出码 `4`），绝不向错源发送管理 Token。
 
 ---
 

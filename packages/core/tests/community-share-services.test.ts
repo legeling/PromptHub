@@ -5,12 +5,14 @@ import { unzipSync } from "fflate";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DatabaseAdapter } from "@prompthub/db";
 import {
+  CommunityShareLocalStoreError,
   createCommunityShareClient,
   createCommunityShareLocalStore,
   createGitHubTopicDiscoveryService,
   exportPackageSubmissionBundle,
   inspectPackageDirectoryForShare,
   parseGitHubRepoForShare,
+  type CommunityShareLocalStore,
 } from "../src/community-share";
 import { scanPackageDirectoryFiles } from "../src/community-share/package-share-scanner";
 import { createMarketEdgeWorker } from "../../../services/market-edge/src/worker";
@@ -149,6 +151,8 @@ describe("community-share core services", () => {
 
       expect(published.version).toBe(1);
       expect(published.record.shareId).toMatch(/^[a-z2-7]{12}$/);
+      expect(published.record.description).toBe("Keep modules focused");
+      expect(published.record.tags).toEqual(["architecture"]);
       expect("token" in (published.record as unknown as Record<string, unknown>)).toBe(
         false,
       );
@@ -665,5 +669,163 @@ describe("community-share core services", () => {
         "extra context",
       ),
     ).resolves.toEqual({ reported: true, reports: 2 });
+  });
+
+  it("blocks publish before sending HTTP when secrets dir is read-only and auto-rolls back remote share if local persist fails mid-flight", async () => {
+    const sqlite = new DatabaseAdapter(":memory:");
+    const worker = createMarketEdgeWorker();
+    const r2: R2BucketLike = {
+      get: async () => null,
+      put: async () => undefined,
+      delete: async () => undefined,
+    };
+    const env: MarketEdgeEnv = {
+      SHARES_DB: wrapSqliteAsD1(sqlite),
+      MARKET_BUCKET: r2,
+      SHARE_PUBLIC_BASE_URL: "https://market.example.com",
+    };
+
+    try {
+      // 1. Pre-flight read-only secrets directory must fail before any HTTP request
+      if (process.platform !== "win32") {
+        const readOnlySecrets = path.join(tempRoot, "ro-secrets");
+        fs.mkdirSync(readOnlySecrets, { recursive: true, mode: 0o700 });
+        fs.chmodSync(readOnlySecrets, 0o500);
+        let fetchCalls = 0;
+        const roStore = createCommunityShareLocalStore({
+          secretsDir: readOnlySecrets,
+        });
+        const roClient = createCommunityShareClient({
+          resolveEdgeBaseUrl: () => "https://market.example.com",
+          localStore: roStore,
+          fetchFn: async (input, init) => {
+            fetchCalls += 1;
+            return worker.fetch(new Request(String(input), init), env);
+          },
+        });
+        try {
+          await expect(
+            roClient.publishShare({
+              kind: "rule",
+              assetId: "rule-ro",
+              title: "ReadOnly Rule",
+              description: "Should fail before POST",
+              author: "alice",
+              license: "MIT",
+              visibility: "public",
+              payload: { kind: "rule", content: "# Clean rule\n", tags: ["ro"] },
+              media: [],
+              redactions: [],
+            }),
+          ).rejects.toBeInstanceOf(CommunityShareLocalStoreError);
+          expect(fetchCalls).toBe(0);
+        } finally {
+          fs.chmodSync(readOnlySecrets, 0o700);
+        }
+      }
+
+      // 2. Mid-flight local persist failure after POST succeeds must auto-DELETE remote share
+      const baseStore = createCommunityShareLocalStore({
+        secretsDir: path.join(tempRoot, "rollback-secrets"),
+      });
+      const failingStore: CommunityShareLocalStore = {
+        ...baseStore,
+        upsertAuthoredRecord: () => {
+          throw new CommunityShareLocalStoreError("Simulated EACCES during persist");
+        },
+      };
+      const methodsSeen: string[] = [];
+      let capturedToken = "";
+      const rollbackClient = createCommunityShareClient({
+        resolveEdgeBaseUrl: () => "https://market.example.com",
+        localStore: failingStore,
+        fetchFn: async (input, init) => {
+          methodsSeen.push(init?.method ?? "GET");
+          const res = await worker.fetch(new Request(String(input), init), env);
+          if ((init?.method ?? "GET") === "POST") {
+            const clone = (await res.clone().json()) as { token?: string };
+            capturedToken = clone.token ?? "";
+          }
+          return res;
+        },
+      });
+
+      let caughtRollback: unknown;
+      try {
+        await rollbackClient.publishShare({
+          kind: "rule",
+          assetId: "rule-midflight",
+          title: "Midflight Failure Rule",
+          description: "Triggers rollback",
+          author: "alice",
+          license: "MIT",
+          visibility: "public",
+          payload: { kind: "rule", content: "# Midflight rule\n", tags: [] },
+          media: [],
+          redactions: [],
+        });
+      } catch (err) {
+        caughtRollback = err;
+      }
+
+      expect(caughtRollback).toBeInstanceOf(CommunityShareLocalStoreError);
+      const rollbackErr = caughtRollback as CommunityShareLocalStoreError;
+      expect(rollbackErr.rollbackStatus).toBe("rolled_back");
+      expect(rollbackErr.remoteShareId).toMatch(/^[a-z2-7]{12}$/);
+      expect(capturedToken.length).toBeGreaterThan(0);
+      expect(rollbackErr.message).not.toContain(capturedToken);
+      expect(methodsSeen).toEqual(["POST", "DELETE"]);
+      // Remote share must have been deleted so no orphan remains
+      const listAfterRollback = await rollbackClient.listCommunityShares({
+        kind: "rule",
+      });
+      expect(listAfterRollback.items).toHaveLength(0);
+
+      // 3. Mid-flight persist failure where rollback DELETE also fails must report honest status without leaking token
+      const failedRollbackClient = createCommunityShareClient({
+        resolveEdgeBaseUrl: () => "https://market.example.com",
+        localStore: failingStore,
+        fetchFn: async (input, init) => {
+          if ((init?.method ?? "GET") === "DELETE") {
+            return new Response(JSON.stringify({ error: "Service unavailable" }), {
+              status: 503,
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+          const res = await worker.fetch(new Request(String(input), init), env);
+          if ((init?.method ?? "GET") === "POST") {
+            const clone = (await res.clone().json()) as { token?: string };
+            capturedToken = clone.token ?? "";
+          }
+          return res;
+        },
+      });
+
+      let caughtFailedRollback: unknown;
+      try {
+        await failedRollbackClient.publishShare({
+          kind: "rule",
+          assetId: "rule-rollback-fail",
+          title: "Rollback Fail Rule",
+          description: "DELETE fails too",
+          author: "alice",
+          license: "MIT",
+          visibility: "public",
+          payload: { kind: "rule", content: "# Rollback fail\n", tags: [] },
+          media: [],
+          redactions: [],
+        });
+      } catch (err) {
+        caughtFailedRollback = err;
+      }
+      expect(caughtFailedRollback).toBeInstanceOf(CommunityShareLocalStoreError);
+      const failedErr = caughtFailedRollback as CommunityShareLocalStoreError;
+      expect(failedErr.rollbackStatus).toBe("rollback_failed");
+      expect(failedErr.remoteShareId).toMatch(/^[a-z2-7]{12}$/);
+      expect(failedErr.remoteShareUrl).toContain(failedErr.remoteShareId!);
+      expect(failedErr.message).not.toContain(capturedToken);
+    } finally {
+      sqlite.close();
+    }
   });
 });

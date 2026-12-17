@@ -23,7 +23,10 @@ import {
 import { validateCommunityShareSubmission } from "@prompthub/shared/utils/community-share-sanitizer";
 import {
   computeShareContentDigest,
+  persistCreatedShareWithRollback,
+  persistUpdatedShareOrThrow,
   readRemoteErrorMessage,
+  removePersistedShareOrThrow,
   resolveSecureEdgeEndpoint,
 } from "./client-helpers";
 import type { CommunityShareLocalStore } from "./local-store";
@@ -188,6 +191,7 @@ export function createCommunityShareClient(
       }
 
       const endpoint = resolveSecureEdgeEndpoint(options.resolveEdgeBaseUrl());
+      options.localStore.assertWritable?.();
       const response = await requestWithTimeout(
         `${endpoint.baseUrl}/v1/community/shares/${input.kind}`,
         {
@@ -240,6 +244,8 @@ export function createCommunityShareClient(
         version: created.version,
         visibility: input.visibility,
         title: input.title,
+        description: input.description,
+        tags: [...(input.payload.tags ?? [])],
         author: input.author,
         license: input.license,
         shareUrl: created.shareUrl,
@@ -250,7 +256,14 @@ export function createCommunityShareClient(
         createdAt: created.createdAt,
         updatedAt: created.updatedAt,
       };
-      const saved = options.localStore.upsertAuthoredRecord(publicRecord, created.token);
+      const saved = await persistCreatedShareWithRollback({
+        localStore: options.localStore,
+        publicRecord,
+        token: created.token,
+        endpointBaseUrl: endpoint.baseUrl,
+        kind: input.kind,
+        requestWithTimeout,
+      });
 
       return {
         record: { ...saved, hasPendingChanges: false },
@@ -302,6 +315,7 @@ export function createCommunityShareClient(
           `Refusing to send management token to mismatched service origin (expected ${authContext.serviceOrigin ?? "unknown"}, got ${endpoint.serviceOrigin})`,
         );
       }
+      options.localStore.assertWritable?.();
 
       const requestBody: Record<string, unknown> = {
         title: input.title,
@@ -346,21 +360,25 @@ export function createCommunityShareClient(
         input.license,
         input.payload,
       );
-      const saved = options.localStore.updateAuthoredRecord(input.shareId, {
-        title: input.title,
-        author: input.author,
-        license: input.license,
-        visibility: input.visibility,
-        version: updated.version,
-        shareUrl: updated.shareUrl,
-        deepLinkUrl: updated.deepLinkUrl,
-        contentDigest,
-        sourceDigest: input.sourceDigest,
-        updatedAt: updated.updatedAt,
+      const saved = persistUpdatedShareOrThrow({
+        localStore: options.localStore,
+        shareId: input.shareId,
+        remoteVersion: updated.version,
+        patch: {
+          title: input.title,
+          description: input.description,
+          tags: [...(input.payload.tags ?? [])],
+          author: input.author,
+          license: input.license,
+          visibility: input.visibility,
+          version: updated.version,
+          shareUrl: updated.shareUrl,
+          deepLinkUrl: updated.deepLinkUrl,
+          contentDigest,
+          sourceDigest: input.sourceDigest,
+          updatedAt: updated.updatedAt,
+        },
       });
-      if (saved === null) {
-        throw new Error(`Local share record disappeared for ${input.shareId}`);
-      }
 
       return {
         record: { ...saved, hasPendingChanges: false },
@@ -427,6 +445,7 @@ export function createCommunityShareClient(
           `Refusing to send management token to mismatched service origin (expected ${authContext.serviceOrigin ?? "unknown"}, got ${endpoint.serviceOrigin})`,
         );
       }
+      options.localStore.assertWritable?.();
 
       const response = await requestWithTimeout(
         `${endpoint.baseUrl}/v1/community/shares/${record.kind}/${shareId}`,
@@ -435,7 +454,7 @@ export function createCommunityShareClient(
       if (!response.ok && response.status !== 404) {
         throw new Error(await readRemoteErrorMessage(response));
       }
-      options.localStore.removeAuthoredRecord(shareId);
+      removePersistedShareOrThrow(options.localStore, shareId);
     },
 
     fetchSharePreview: async (kind: CommunityShareKind, shareId: string) => {

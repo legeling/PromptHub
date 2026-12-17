@@ -214,6 +214,10 @@ export interface CommunityShareLocalRecord {
   version: number;
   visibility: CommunityShareVisibility;
   title: string;
+  /** 最近一次发布/更新时的展示简介（便于跨端与无参 CLI 更新保留覆盖值）。 */
+  description?: string;
+  /** 最近一次发布/更新时的标签列表（便于跨端与无参 CLI 更新保留覆盖值）。 */
+  tags?: string[];
   author: string;
   license: CommunityShareLicense;
   shareUrl: string;

@@ -39,6 +39,11 @@ import {
   buildVerifiedPackageZipBuffer,
   parseGitHubRepoForShare,
 } from "./package-share";
+import {
+  isStandaloneRuleAssetId,
+  parseStandaloneRuleAssetPath,
+  readStandaloneRuleShareFile,
+} from "./standalone-assets";
 
 /** 默认分享协议。 */
 export const DEFAULT_COMMUNITY_SHARE_LICENSE: CommunityShareLicense =
@@ -448,6 +453,22 @@ export async function buildCommunityShareSnapshot(
       extraIssues.push(...loaded.issues);
     }
   } else if (request.kind === "rule") {
+    const standalonePath = parseStandaloneRuleAssetPath(request.assetId);
+    if (standalonePath !== null) {
+      const standaloneFile = readStandaloneRuleShareFile(standalonePath);
+      return buildStandaloneRuleShareSnapshot({
+        assetId: standaloneFile.assetId,
+        fileName: standaloneFile.fileName,
+        content: standaloneFile.content,
+        targetFormat: standaloneFile.targetFormat,
+        title: request.title,
+        description: request.description,
+        author: request.author,
+        license,
+        visibility,
+        tags: request.tags,
+      });
+    }
     if (!isRuleFileId(request.assetId)) {
       throw new Error(`Invalid ruleId: ${request.assetId}`);
     }
@@ -560,12 +581,23 @@ export async function resolveLocalRecordPendingChanges(
       return false;
     }
     if (record.kind === "rule") {
-      if (!isRuleFileId(record.assetId)) {
-        return false;
-      }
-      const rule = await deps.readRule(record.assetId);
-      if (rule.exists === false && rule.content.trim().length === 0) {
-        return false;
+      if (isStandaloneRuleAssetId(record.assetId)) {
+        const standalonePath = parseStandaloneRuleAssetPath(record.assetId);
+        if (standalonePath === null) {
+          return false;
+        }
+        const standaloneFile = readStandaloneRuleShareFile(standalonePath);
+        if (standaloneFile.content.trim().length === 0) {
+          return false;
+        }
+      } else {
+        if (!isRuleFileId(record.assetId)) {
+          return false;
+        }
+        const rule = await deps.readRule(record.assetId);
+        if (rule.exists === false && rule.content.trim().length === 0) {
+          return false;
+        }
       }
     }
 

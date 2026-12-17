@@ -15,6 +15,8 @@ import {
   isValidCommunityShareId,
 } from "@prompthub/shared/utils/community-share-deep-link";
 import {
+  persistCreatedShareWithRollback,
+  persistUpdatedShareOrThrow,
   readRemoteErrorMessage,
   resolveSecureEdgeEndpoint,
 } from "./client-helpers";
@@ -92,6 +94,7 @@ export async function executePublishPackageShare(
     throw new Error(`Unsupported package share kind: ${String(input.kind)}`);
   }
   const endpoint = resolveSecureEdgeEndpoint(ctx.resolveEdgeBaseUrl());
+  ctx.localStore.assertWritable?.();
   const requestBody: Record<string, unknown> = {
     title: input.title,
     description: input.description,
@@ -152,6 +155,8 @@ export async function executePublishPackageShare(
     version: created.version,
     visibility: input.visibility,
     title: input.title,
+    description: input.description,
+    tags: [...input.tags],
     author: input.author,
     license: input.license,
     shareUrl: created.shareUrl,
@@ -163,7 +168,14 @@ export async function executePublishPackageShare(
     createdAt: created.createdAt,
     updatedAt: created.updatedAt,
   };
-  const saved = ctx.localStore.upsertAuthoredRecord(publicRecord, created.token);
+  const saved = await persistCreatedShareWithRollback({
+    localStore: ctx.localStore,
+    publicRecord,
+    token: created.token,
+    endpointBaseUrl: endpoint.baseUrl,
+    kind: input.kind,
+    requestWithTimeout: ctx.requestWithTimeout,
+  });
 
   return {
     record: { ...saved, hasPendingChanges: false },
@@ -204,6 +216,7 @@ export async function executeUpdatePackageShare(
       `Refusing to send management token to mismatched service origin (expected ${authContext.serviceOrigin ?? "unknown"}, got ${endpoint.serviceOrigin})`,
     );
   }
+  ctx.localStore.assertWritable?.();
 
   const requestBody: Record<string, unknown> = {
     title: input.title,
@@ -251,22 +264,26 @@ export async function executeUpdatePackageShare(
     input.payload,
     input.sourceDigest,
   );
-  const saved = ctx.localStore.updateAuthoredRecord(input.shareId, {
-    title: input.title,
-    author: input.author,
-    license: input.license,
-    visibility: input.visibility,
-    version: updated.version,
-    shareUrl: updated.shareUrl,
-    deepLinkUrl: updated.deepLinkUrl,
-    contentDigest,
-    sourceDigest: input.sourceDigest,
-    packageSourceMode: input.payload.sourceMode,
-    updatedAt: updated.updatedAt,
+  const saved = persistUpdatedShareOrThrow({
+    localStore: ctx.localStore,
+    shareId: input.shareId,
+    remoteVersion: updated.version,
+    patch: {
+      title: input.title,
+      description: input.description,
+      tags: [...input.tags],
+      author: input.author,
+      license: input.license,
+      visibility: input.visibility,
+      version: updated.version,
+      shareUrl: updated.shareUrl,
+      deepLinkUrl: updated.deepLinkUrl,
+      contentDigest,
+      sourceDigest: input.sourceDigest,
+      packageSourceMode: input.payload.sourceMode,
+      updatedAt: updated.updatedAt,
+    },
   });
-  if (saved === null) {
-    throw new Error(`Local share record disappeared for ${input.shareId}`);
-  }
 
   return {
     record: { ...saved, hasPendingChanges: false },

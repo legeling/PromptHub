@@ -13,9 +13,12 @@ import {
   PromptDB,
 } from "@prompthub/db";
 import {
+  buildCommunityPackagePublishInput,
+  buildStandaloneRuleShareSnapshot,
   computeShareContentDigest,
   configureRuntimePaths,
   CoreMcpLibraryService,
+  createCommunityShareClient,
   createCommunityShareLocalStore,
   createRulesWorkspaceService,
   initializeMcpStorage,
@@ -488,5 +491,216 @@ describe("communityShare v0.6.5 acceptance fixes", () => {
     expect(
       afterDelete.find((r) => r.shareId === "ab23cd45ef67")?.hasPendingChanges,
     ).toBe(true);
+  });
+
+  it("CLI-SHARE-071 P1 #3: Desktop lists, detects drift on, and updates CLI direct file:/path: shares across Rule, Skill, and Plugin (GitHub & ZIP)", async () => {
+    const cliFetch: typeof fetch = async (input, init) => {
+      const worker = createMarketEdgeWorker();
+      const env: MarketEdgeEnv = {
+        SHARES_DB: createInMemoryD1(workerSqlite),
+        MARKET_BUCKET: {
+          get: async () => null,
+          put: async () => undefined,
+          delete: async () => undefined,
+        },
+        SHARE_PUBLIC_BASE_URL: "https://market.example.com",
+      };
+      return worker.fetch(new Request(String(input), init), env);
+    };
+    const cliClient = createCommunityShareClient({
+      resolveEdgeBaseUrl: () => "https://market.example.com",
+      localStore,
+      fetchFn: cliFetch,
+    });
+
+    // 1. Standalone CLI rule file (`file:<absPath>`)
+    const ruleFilePath = path.join(tempRoot, "cli-direct-rule.mdc");
+    fs.writeFileSync(ruleFilePath, "# Direct Rule v1\nPrefer clarity.\n", "utf8");
+    const ruleAssetId = `file:${ruleFilePath}`;
+    const ruleSnap = buildStandaloneRuleShareSnapshot({
+      assetId: ruleAssetId,
+      fileName: "cli-direct-rule.mdc",
+      content: "# Direct Rule v1\nPrefer clarity.\n",
+      targetFormat: "cursor",
+      title: "Direct CLI Rule",
+      description: "Preserved rule description",
+      author: "cli-user",
+      license: "MIT",
+      visibility: "public",
+      tags: ["direct", "rule"],
+    });
+    const ruleBaseline = buildStandaloneRuleShareSnapshot({
+      assetId: ruleAssetId,
+      fileName: "cli-direct-rule.mdc",
+      content: "# Direct Rule v1\nPrefer clarity.\n",
+      targetFormat: "cursor",
+      license: "MIT",
+      visibility: "public",
+    });
+    const pubRule = await cliClient.publishShare({
+      kind: "rule",
+      assetId: ruleAssetId,
+      title: ruleSnap.title,
+      description: ruleSnap.description,
+      author: ruleSnap.author,
+      license: ruleSnap.license,
+      visibility: ruleSnap.visibility,
+      payload: ruleSnap.payload,
+      media: [],
+      redactions: [],
+      sourceDigest: ruleBaseline.contentDigest,
+    });
+
+    // 2. Standalone CLI Skill directories (ZIP & GitHub)
+    const skillZipDir = path.join(tempRoot, "cli-skill-zip");
+    fs.mkdirSync(skillZipDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(skillZipDir, "SKILL.md"),
+      "---\nname: cli-skill-zip\ndescription: Local ZIP skill\n---\n# v1\n",
+      "utf8",
+    );
+    const pubSkillZip = await cliClient.publishPackageShare(
+      buildCommunityPackagePublishInput({
+        kind: "skill",
+        assetId: `path:${skillZipDir}`,
+        name: "cli-skill-zip",
+        description: "Local ZIP skill",
+        packageDir: skillZipDir,
+        license: "MIT",
+        visibility: "public",
+        tags: ["zip"],
+      }).publishInput,
+    );
+
+    const skillGhDir = path.join(tempRoot, "cli-skill-gh");
+    fs.mkdirSync(skillGhDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(skillGhDir, "SKILL.md"),
+      "---\nname: cli-skill-gh\ndescription: Local GH skill\nrepository: https://github.com/octocat/cli-skill-gh\n---\n# v1\n",
+      "utf8",
+    );
+    const pubSkillGh = await cliClient.publishPackageShare(
+      buildCommunityPackagePublishInput({
+        kind: "skill",
+        assetId: `path:${skillGhDir}`,
+        name: "cli-skill-gh",
+        description: "Local GH skill",
+        packageDir: skillGhDir,
+        sourceUrl: "https://github.com/octocat/cli-skill-gh",
+        license: "Apache-2.0",
+        visibility: "public",
+        tags: ["gh"],
+      }).publishInput,
+    );
+
+    // 3. Standalone CLI Plugin directories (ZIP & GitHub)
+    const pluginZipDir = path.join(tempRoot, "cli-plugin-zip");
+    fs.mkdirSync(path.join(pluginZipDir, ".claude-plugin"), { recursive: true });
+    fs.writeFileSync(
+      path.join(pluginZipDir, ".claude-plugin", "plugin.json"),
+      JSON.stringify({ name: "cli-plugin-zip", version: "1.0.0", description: "ZIP plugin" }),
+      "utf8",
+    );
+    const pubPluginZip = await cliClient.publishPackageShare(
+      buildCommunityPackagePublishInput({
+        kind: "plugin",
+        assetId: `path:${pluginZipDir}`,
+        name: "cli-plugin-zip",
+        description: "ZIP plugin",
+        packageDir: pluginZipDir,
+        license: "MIT",
+        visibility: "public",
+        tags: ["plugin-zip"],
+      }).publishInput,
+    );
+
+    const pluginGhDir = path.join(tempRoot, "cli-plugin-gh");
+    fs.mkdirSync(path.join(pluginGhDir, ".claude-plugin"), { recursive: true });
+    fs.writeFileSync(
+      path.join(pluginGhDir, ".claude-plugin", "plugin.json"),
+      JSON.stringify({
+        name: "cli-plugin-gh",
+        version: "1.0.0",
+        description: "GH plugin",
+        repository: "https://github.com/octocat/cli-plugin-gh",
+      }),
+      "utf8",
+    );
+    const pubPluginGh = await cliClient.publishPackageShare(
+      buildCommunityPackagePublishInput({
+        kind: "plugin",
+        assetId: `path:${pluginGhDir}`,
+        name: "cli-plugin-gh",
+        description: "GH plugin",
+        packageDir: pluginGhDir,
+        sourceUrl: "https://github.com/octocat/cli-plugin-gh",
+        license: "CC-BY-4.0",
+        visibility: "public",
+        tags: ["plugin-gh"],
+      }).publishInput,
+    );
+
+    // Edit standalone rule on disk -> Desktop listLocalRecords detects drift
+    fs.writeFileSync(ruleFilePath, "# Direct Rule v2\nUpdated via disk.\n", "utf8");
+    const listed = await service.listLocalRecords();
+    expect(listed).toHaveLength(5);
+    expect(listed.every((r) => !("token" in (r as unknown as Record<string, unknown>)))).toBe(true);
+    expect(listed.find((r) => r.shareId === pubRule.record.shareId)?.hasPendingChanges).toBe(true);
+
+    // Modify local package directories before Desktop updates
+    fs.writeFileSync(
+      path.join(skillZipDir, "SKILL.md"),
+      "---\nname: cli-skill-zip\ndescription: Local ZIP skill\n---\n# v2\n",
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(skillGhDir, "SKILL.md"),
+      "---\nname: cli-skill-gh\ndescription: Local GH skill\nrepository: https://github.com/octocat/cli-skill-gh\n---\n# v2\n",
+      "utf8",
+    );
+    fs.writeFileSync(path.join(pluginZipDir, "README.md"), "# Updated plugin zip\n", "utf8");
+    fs.writeFileSync(path.join(pluginGhDir, "README.md"), "# Updated plugin gh\n", "utf8");
+
+    // All 5 direct shares must update cleanly to v2 from Desktop main service
+    const updatedRule = await service.updateShare({ shareId: pubRule.record.shareId });
+    expect(updatedRule.version).toBe(2);
+    expect(updatedRule.record.description).toBe("Preserved rule description");
+    expect(updatedRule.record.tags).toEqual(["direct", "rule"]);
+    expect(updatedRule.record.hasPendingChanges).toBe(false);
+
+    const updatedSkillZip = await service.updatePackageShare({
+      shareId: pubSkillZip.record.shareId,
+    });
+    expect(updatedSkillZip.version).toBe(2);
+    expect(updatedSkillZip.record.packageSourceMode).toBe("zip");
+
+    const updatedSkillGh = await service.updatePackageShare({
+      shareId: pubSkillGh.record.shareId,
+    });
+    expect(updatedSkillGh.version).toBe(2);
+    expect(updatedSkillGh.record.packageSourceMode).toBe("github");
+
+    const updatedPluginZip = await service.updatePackageShare({
+      shareId: pubPluginZip.record.shareId,
+    });
+    expect(updatedPluginZip.version).toBe(2);
+    expect(updatedPluginZip.record.packageSourceMode).toBe("zip");
+
+    const updatedPluginGh = await service.updatePackageShare({
+      shareId: pubPluginGh.record.shareId,
+    });
+    expect(updatedPluginGh.version).toBe(2);
+    expect(updatedPluginGh.record.packageSourceMode).toBe("github");
+
+    // Security check preserved: replacing standalone rule file with a symlink must block Desktop update
+    if (process.platform !== "win32") {
+      const targetFile = path.join(tempRoot, "real-target.md");
+      fs.writeFileSync(targetFile, "# Real target\n", "utf8");
+      fs.rmSync(ruleFilePath);
+      fs.symlinkSync(targetFile, ruleFilePath);
+      await expect(
+        service.updateShare({ shareId: pubRule.record.shareId }),
+      ).rejects.toThrow(/符号链接/);
+    }
   });
 });

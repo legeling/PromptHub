@@ -1,8 +1,10 @@
+import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -42,6 +44,7 @@ interface MockCommunityServer {
   baseUrl: string;
   requests: RecordedRequest[];
   records: Map<string, MockShareRecord>;
+  setPostBarrier: (expectedCount: number, timeoutMs?: number) => void;
   close: () => Promise<void>;
 }
 
@@ -49,6 +52,34 @@ async function startMockCommunityServer(): Promise<MockCommunityServer> {
   const requests: RecordedRequest[] = [];
   const records = new Map<string, MockShareRecord>();
   let seq = 0;
+  let barrierExpected = 0;
+  let barrierWaiters: Array<() => void> = [];
+  let barrierTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const releaseBarrier = (): void => {
+    if (barrierTimer !== null) {
+      clearTimeout(barrierTimer);
+      barrierTimer = null;
+    }
+    const waiters = barrierWaiters;
+    barrierWaiters = [];
+    barrierExpected = 0;
+    for (const resolve of waiters) {
+      resolve();
+    }
+  };
+
+  const awaitPostBarrierIfConfigured = async (): Promise<void> => {
+    if (barrierExpected <= 1) {
+      return;
+    }
+    await new Promise<void>((resolve) => {
+      barrierWaiters.push(resolve);
+      if (barrierWaiters.length >= barrierExpected) {
+        releaseBarrier();
+      }
+    });
+  };
 
   const nextShareId = (): string => {
     seq += 1;
@@ -82,6 +113,7 @@ async function startMockCommunityServer(): Promise<MockCommunityServer> {
       reqUrl,
     );
     if (method === "POST" && createMatch && parsedBody) {
+      await awaitPostBarrierIfConfigured();
       const kind = createMatch[1];
       const shareId = nextShareId();
       const token = `secret-manage-token-${shareId}`;
@@ -163,11 +195,83 @@ async function startMockCommunityServer(): Promise<MockCommunityServer> {
     baseUrl,
     requests,
     records,
-    close: () =>
-      new Promise<void>((resolve, reject) => {
+    setPostBarrier: (expectedCount: number, timeoutMs = 1_500) => {
+      releaseBarrier();
+      barrierExpected = expectedCount;
+      if (expectedCount > 1) {
+        barrierTimer = setTimeout(() => {
+          releaseBarrier();
+        }, timeoutMs);
+      }
+    },
+    close: () => {
+      releaseBarrier();
+      return new Promise<void>((resolve, reject) => {
         server.close((error) => (error ? reject(error) : resolve()));
-      }),
+      });
+    },
   };
+}
+
+const CLI_PACKAGE_DIR = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "..",
+);
+const CLI_ENTRY_PATH = path.resolve(CLI_PACKAGE_DIR, "src/index.ts");
+
+async function spawnRealCliProcess(
+  args: string[],
+): Promise<{
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+  json: Record<string, unknown> | null;
+  errorJson: { error?: { code?: string; message?: string; details?: Record<string, unknown> } } | null;
+}> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(
+      process.execPath,
+      ["--no-deprecation", "--import", "tsx", CLI_ENTRY_PATH, ...args],
+      {
+        cwd: CLI_PACKAGE_DIR,
+        stdio: ["ignore", "pipe", "pipe"],
+        env: { ...process.env },
+      },
+    );
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    child.stdout.on("data", (chunk: Buffer) => stdoutChunks.push(chunk));
+    child.stderr.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
+    child.on("error", reject);
+    child.on("close", (code) => {
+      const stdout = Buffer.concat(stdoutChunks).toString("utf8").trim();
+      const stderr = Buffer.concat(stderrChunks).toString("utf8").trim();
+      let json: Record<string, unknown> | null = null;
+      let errorJson: {
+        error?: { code?: string; message?: string; details?: Record<string, unknown> };
+      } | null = null;
+      const parseTrailingJson = <T>(text: string): T | null => {
+        const start = text.indexOf("{");
+        if (start < 0) return null;
+        try {
+          return JSON.parse(text.slice(start)) as T;
+        } catch {
+          return null;
+        }
+      };
+      json = parseTrailingJson<Record<string, unknown>>(stdout);
+      errorJson = parseTrailingJson<{
+        error?: { code?: string; message?: string; details?: Record<string, unknown> };
+      }>(stderr);
+      resolve({
+        exitCode: code ?? 1,
+        stdout,
+        stderr,
+        json,
+        errorJson,
+      });
+    });
+  });
 }
 
 describe("prompthub share CLI", () => {
@@ -909,5 +1013,217 @@ describe("prompthub share CLI", () => {
     expect(mockServer!.requests).toHaveLength(0);
     // Keep getImagesDir reference valid in imports check.
     void getImagesDir;
+  });
+
+  it("serializes concurrent multi-process publishes for same and distinct assets without duplicates or lost ledger records", async () => {
+    const root = makeTempRoot(tempDirs);
+    const sameRulePath = path.join(root, "concurrent-same.mdc");
+    const ruleAPath = path.join(root, "concurrent-a.mdc");
+    const ruleBPath = path.join(root, "concurrent-b.mdc");
+    fs.writeFileSync(sameRulePath, "# Same Rule\nNever duplicate publishes.\n", "utf8");
+    fs.writeFileSync(ruleAPath, "# Rule A\nDistinct concurrent rule A.\n", "utf8");
+    fs.writeFileSync(ruleBPath, "# Rule B\nDistinct concurrent rule B.\n", "utf8");
+
+    // 1. Two real CLI processes concurrently sharing the SAME rule -> only 1 succeeds, other exits CONFLICT (4)
+    mockServer!.setPostBarrier(2, 600);
+    const [sameRes1, sameRes2] = await Promise.all([
+      spawnRealCliProcess([
+        ...withDataDir(root),
+        "share",
+        "rule",
+        sameRulePath,
+        "--service-url",
+        mockServer!.baseUrl,
+      ]),
+      spawnRealCliProcess([
+        ...withDataDir(root),
+        "share",
+        "rule",
+        sameRulePath,
+        "--service-url",
+        mockServer!.baseUrl,
+      ]),
+    ]);
+    const sameResults = [sameRes1, sameRes2];
+    const sameSucceeded = sameResults.filter((item) => item.exitCode === 0);
+    const sameConflicted = sameResults.filter(
+      (item) =>
+        item.exitCode === EXIT_CODES.CONFLICT &&
+        item.errorJson?.error?.code === "CONFLICT",
+    );
+    expect(sameSucceeded).toHaveLength(1);
+    expect(sameConflicted).toHaveLength(1);
+    expect(mockServer!.records.size).toBe(1);
+
+    const sameShareId = (
+      sameSucceeded[0].json?.record as { shareId: string }
+    ).shareId;
+    const listAfterSame = await execCli([...withDataDir(root), "share", "list"]);
+    expect(listAfterSame.exitCode).toBe(0);
+    expect(listAfterSame.json?.total).toBe(1);
+
+    // 2. Two real CLI processes concurrently sharing TWO DISTINCT rules -> both succeed and BOTH remain manageable in ledger
+    mockServer!.setPostBarrier(2, 1_500);
+    const [distResA, distResB] = await Promise.all([
+      spawnRealCliProcess([
+        ...withDataDir(root),
+        "share",
+        "rule",
+        ruleAPath,
+        "--service-url",
+        mockServer!.baseUrl,
+      ]),
+      spawnRealCliProcess([
+        ...withDataDir(root),
+        "share",
+        "rule",
+        ruleBPath,
+        "--service-url",
+        mockServer!.baseUrl,
+      ]),
+    ]);
+    expect(distResA.exitCode).toBe(0);
+    expect(distResB.exitCode).toBe(0);
+    expect(mockServer!.records.size).toBe(3);
+
+    const shareIdA = (distResA.json?.record as { shareId: string }).shareId;
+    const shareIdB = (distResB.json?.record as { shareId: string }).shareId;
+    expect(shareIdA).not.toBe(shareIdB);
+
+    const listAfterDistinct = await execCli([
+      ...withDataDir(root),
+      "share",
+      "list",
+    ]);
+    expect(listAfterDistinct.exitCode).toBe(0);
+    expect(listAfterDistinct.json?.total).toBe(3);
+    const listedIds = new Set(
+      (listAfterDistinct.json?.items as Array<{ shareId: string }>).map(
+        (item) => item.shareId,
+      ),
+    );
+    expect(listedIds).toEqual(new Set([sameShareId, shareIdA, shareIdB]));
+
+    // Every published share must be cleanly removable via its local management token
+    for (const shareId of [sameShareId, shareIdA, shareIdB]) {
+      const removed = await execCli([
+        ...withDataDir(root),
+        "share",
+        "remove",
+        shareId,
+        "--service-url",
+        mockServer!.baseUrl,
+      ]);
+      expect(removed.exitCode).toBe(0);
+    }
+    expect(mockServer!.records.size).toBe(0);
+  });
+
+  it("fails before network POST when secrets dir is read-only and preserves metadata overrides on bare share update", async () => {
+    const root = makeTempRoot(tempDirs);
+    const rulePath = path.join(root, "metadata-rule.mdc");
+    fs.writeFileSync(rulePath, "# Metadata Rule v1\nStay consistent.\n", "utf8");
+
+    // 1. Read-only secrets directory must fail with SHARE_LOCAL_STORE_ERROR and zero remote POSTs
+    if (process.platform !== "win32") {
+      const secretsDir = path.join(root, "user-data", "secrets");
+      fs.mkdirSync(secretsDir, { recursive: true, mode: 0o700 });
+      fs.chmodSync(secretsDir, 0o500);
+      try {
+        const roResult = await execCli([
+          ...withDataDir(root),
+          "share",
+          "rule",
+          rulePath,
+          "--service-url",
+          mockServer!.baseUrl,
+        ]);
+        expect(roResult.exitCode).toBe(EXIT_CODES.IO);
+        expect(roResult.errorJson?.error?.code).toBe("SHARE_LOCAL_STORE_ERROR");
+        expect(mockServer!.records.size).toBe(0);
+        expect(mockServer!.requests).toHaveLength(0);
+      } finally {
+        fs.chmodSync(secretsDir, 0o700);
+      }
+    }
+
+    // 2. Restoring permissions and retrying creates exactly 1 remote entry
+    const pub = await execCli([
+      ...withDataDir(root),
+      "share",
+      "rule",
+      rulePath,
+      "--service-url",
+      mockServer!.baseUrl,
+    ]);
+    expect(pub.exitCode).toBe(0);
+    expect(mockServer!.records.size).toBe(1);
+    const shareId = (pub.json?.record as { shareId: string }).shareId;
+
+    // 3. Explicit update sets custom title, description, author, tags, license (v2)
+    const updV2 = await execCli([
+      ...withDataDir(root),
+      "share",
+      "update",
+      shareId,
+      "--title",
+      "Custom Rule Title",
+      "--description",
+      "Explicit custom rule description",
+      "--author",
+      "Alice",
+      "--tags",
+      "style,lint",
+      "--license",
+      "MIT",
+      "--service-url",
+      mockServer!.baseUrl,
+    ]);
+    expect(updV2.exitCode).toBe(0);
+    expect(updV2.json?.version).toBe(2);
+
+    // 4. Bare `share update <shareId>` without flags must preserve all previously set metadata including description & tags (v3)
+    fs.writeFileSync(rulePath, "# Metadata Rule v3\nUpdated rule body.\n", "utf8");
+    const updV3 = await execCli([
+      ...withDataDir(root),
+      "share",
+      "update",
+      shareId,
+      "--service-url",
+      mockServer!.baseUrl,
+    ]);
+    expect(updV3.exitCode).toBe(0);
+    expect(updV3.json?.version).toBe(3);
+
+    const remoteBodyV3 = mockServer!.records.get(shareId)?.body;
+    expect(remoteBodyV3?.title).toBe("Custom Rule Title");
+    expect(remoteBodyV3?.description).toBe("Explicit custom rule description");
+    expect(remoteBodyV3?.author).toBe("Alice");
+    expect(remoteBodyV3?.license).toBe("MIT");
+    expect(remoteBodyV3?.tags).toEqual(["style", "lint"]);
+
+    // 5. Skill manifest license priority and SHARE_HELP license priority documentation
+    const mitSkillDir = path.join(root, "mit-declared-skill");
+    fs.mkdirSync(mitSkillDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(mitSkillDir, "SKILL.md"),
+      "---\nname: mit-declared-skill\ndescription: Skill with MIT license\nlicense: MIT\n---\n# Guide\n",
+      "utf8",
+    );
+    const drySkill = await execCli([
+      ...withDataDir(root),
+      "share",
+      "skill",
+      mitSkillDir,
+      "--dry-run",
+      "--service-url",
+      mockServer!.baseUrl,
+    ]);
+    expect(drySkill.exitCode).toBe(0);
+    expect(drySkill.json?.license).toBe("MIT");
+
+    const helpRes = await execCli(["share", "--help"]);
+    expect(helpRes.exitCode).toBe(0);
+    expect(helpRes.stdout.join("\n")).toContain("优先沿用源包声明");
   });
 });

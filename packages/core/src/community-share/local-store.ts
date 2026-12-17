@@ -8,6 +8,12 @@ import type {
   CommunityShareLocalRecord,
 } from "@prompthub/shared/types";
 import { getSecretsDir } from "../runtime-paths";
+import {
+  assertCommunityShareStoreWritable,
+  CommunityShareLocalStoreError,
+  withAsyncCommunityShareAssetLock,
+  withSyncCommunityShareStoreLock,
+} from "./store-lock";
 
 const COMMUNITY_SHARES_FILENAME = "community-shares.json";
 const STORE_SCHEMA_VERSION = 1;
@@ -35,6 +41,12 @@ export interface CommunityShareLocalStoreOptions {
  */
 export interface CommunityShareLocalStore {
   getFilePath: () => string;
+  assertWritable?: () => void;
+  withAssetLock?: <T>(
+    kind: CommunityShareCatalogKind,
+    assetId: string,
+    fn: () => Promise<T>,
+  ) => Promise<T>;
   getOrCreateDeviceHash: () => string;
   listPublicRecords: () => CommunityShareLocalRecord[];
   getPublicRecordByShareId: (shareId: string) => CommunityShareLocalRecord | null;
@@ -142,10 +154,10 @@ function writeStoreFileAtomically(
   data: CommunityShareStoreFile,
 ): void {
   const dir = path.dirname(filePath);
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const tempPath = `${filePath}.tmp-${crypto.randomUUID()}`;
   const serialized = `${JSON.stringify(data, null, 2)}\n`;
   try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     fs.writeFileSync(tempPath, serialized, { encoding: "utf8", mode: 0o600 });
     if (process.platform !== "win32") {
       fs.chmodSync(tempPath, 0o600);
@@ -155,10 +167,20 @@ function writeStoreFileAtomically(
       fs.chmodSync(filePath, 0o600);
     }
   } catch (error) {
-    if (fs.existsSync(tempPath)) {
-      fs.rmSync(tempPath, { force: true });
+    try {
+      if (fs.existsSync(tempPath)) {
+        fs.rmSync(tempPath, { force: true });
+      }
+    } catch {
+      // Ignore best-effort temp cleanup error after write failure.
     }
-    throw error;
+    if (error instanceof CommunityShareLocalStoreError) {
+      throw error;
+    }
+    throw new CommunityShareLocalStoreError(
+      `写入本地分享台账失败 (${filePath}): ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    );
   }
 }
 
@@ -172,26 +194,63 @@ function writeStoreFileAtomically(
 export function createCommunityShareLocalStore(
   options: CommunityShareLocalStoreOptions = {},
 ): CommunityShareLocalStore {
-  const resolveFilePath = (): string => {
+  const resolveSecretsDir = (): string => {
     const baseDir = options.secretsDir ?? getSecretsDir();
-    return path.join(path.resolve(baseDir), COMMUNITY_SHARES_FILENAME);
+    return path.resolve(baseDir);
+  };
+  const resolveFilePath = (): string => {
+    return path.join(resolveSecretsDir(), COMMUNITY_SHARES_FILENAME);
   };
 
   return {
     getFilePath: () => resolveFilePath(),
 
+    assertWritable: () => {
+      assertCommunityShareStoreWritable(resolveSecretsDir(), resolveFilePath());
+    },
+
+    withAssetLock: <T>(
+      kind: CommunityShareCatalogKind,
+      assetId: string,
+      fn: () => Promise<T>,
+    ): Promise<T> => {
+      return withAsyncCommunityShareAssetLock(
+        resolveSecretsDir(),
+        kind,
+        assetId,
+        fn,
+      );
+    },
+
     getOrCreateDeviceHash: () => {
       const filePath = resolveFilePath();
-      const store = readStoreFile(filePath);
-      let deviceId = "";
-      if (typeof store.deviceId === "string" && store.deviceId.trim().length >= 16) {
-        deviceId = store.deviceId.trim();
-      } else {
-        deviceId = crypto.randomUUID();
-        store.deviceId = deviceId;
-        writeStoreFileAtomically(filePath, store);
+      const fastStore = readStoreFile(filePath);
+      if (
+        typeof fastStore.deviceId === "string" &&
+        fastStore.deviceId.trim().length >= 16
+      ) {
+        return crypto
+          .createHash("sha256")
+          .update(`community-device:${fastStore.deviceId.trim()}`)
+          .digest("hex");
       }
-      return crypto.createHash("sha256").update(`community-device:${deviceId}`).digest("hex");
+      const deviceId = withSyncCommunityShareStoreLock(resolveSecretsDir(), () => {
+        const lockedStore = readStoreFile(filePath);
+        if (
+          typeof lockedStore.deviceId === "string" &&
+          lockedStore.deviceId.trim().length >= 16
+        ) {
+          return lockedStore.deviceId.trim();
+        }
+        const generated = crypto.randomUUID();
+        lockedStore.deviceId = generated;
+        writeStoreFileAtomically(filePath, lockedStore);
+        return generated;
+      });
+      return crypto
+        .createHash("sha256")
+        .update(`community-device:${deviceId}`)
+        .digest("hex");
     },
 
     listPublicRecords: () => {
@@ -256,22 +315,24 @@ export function createCommunityShareLocalStore(
         throw new Error("Management token must be a non-empty string");
       }
       const filePath = resolveFilePath();
-      const store = readStoreFile(filePath);
       const { hasPendingChanges: _transientPending, ...persistedRecord } = record;
       const storedEntry: StoredAuthoredShareRecord = {
         ...persistedRecord,
         token: token.trim(),
       };
-      const existingIndex = store.authored.findIndex(
-        (item) => item.shareId === record.shareId,
-      );
-      if (existingIndex >= 0) {
-        store.authored[existingIndex] = storedEntry;
-      } else {
-        store.authored.push(storedEntry);
-      }
-      writeStoreFileAtomically(filePath, store);
-      return stripManagementToken(storedEntry);
+      return withSyncCommunityShareStoreLock(resolveSecretsDir(), () => {
+        const store = readStoreFile(filePath);
+        const existingIndex = store.authored.findIndex(
+          (item) => item.shareId === record.shareId,
+        );
+        if (existingIndex >= 0) {
+          store.authored[existingIndex] = storedEntry;
+        } else {
+          store.authored.push(storedEntry);
+        }
+        writeStoreFileAtomically(filePath, store);
+        return stripManagementToken(storedEntry);
+      });
     },
 
     updateAuthoredRecord: (
@@ -279,36 +340,40 @@ export function createCommunityShareLocalStore(
       patch: Partial<CommunityShareLocalRecord>,
     ) => {
       const filePath = resolveFilePath();
-      const store = readStoreFile(filePath);
-      const existingIndex = store.authored.findIndex(
-        (item) => item.shareId === shareId,
-      );
-      if (existingIndex < 0) {
-        return null;
-      }
-      const current = store.authored[existingIndex];
       const { hasPendingChanges: _transientPending, ...persistedPatch } = patch;
-      const next: StoredAuthoredShareRecord = {
-        ...current,
-        ...persistedPatch,
-        shareId: current.shareId,
-        token: current.token,
-      };
-      store.authored[existingIndex] = next;
-      writeStoreFileAtomically(filePath, store);
-      return stripManagementToken(next);
+      return withSyncCommunityShareStoreLock(resolveSecretsDir(), () => {
+        const store = readStoreFile(filePath);
+        const existingIndex = store.authored.findIndex(
+          (item) => item.shareId === shareId,
+        );
+        if (existingIndex < 0) {
+          return null;
+        }
+        const current = store.authored[existingIndex];
+        const next: StoredAuthoredShareRecord = {
+          ...current,
+          ...persistedPatch,
+          shareId: current.shareId,
+          token: current.token,
+        };
+        store.authored[existingIndex] = next;
+        writeStoreFileAtomically(filePath, store);
+        return stripManagementToken(next);
+      });
     },
 
     removeAuthoredRecord: (shareId: string) => {
       const filePath = resolveFilePath();
-      const store = readStoreFile(filePath);
-      const before = store.authored.length;
-      store.authored = store.authored.filter((item) => item.shareId !== shareId);
-      if (store.authored.length === before) {
-        return false;
-      }
-      writeStoreFileAtomically(filePath, store);
-      return true;
+      return withSyncCommunityShareStoreLock(resolveSecretsDir(), () => {
+        const store = readStoreFile(filePath);
+        const before = store.authored.length;
+        store.authored = store.authored.filter((item) => item.shareId !== shareId);
+        if (store.authored.length === before) {
+          return false;
+        }
+        writeStoreFileAtomically(filePath, store);
+        return true;
+      });
     },
 
     listImportedSources: () => {
@@ -329,18 +394,20 @@ export function createCommunityShareLocalStore(
 
     upsertImportedSource: (record: CommunityShareImportedSourceRecord) => {
       const filePath = resolveFilePath();
-      const store = readStoreFile(filePath);
-      const index = store.imported.findIndex(
-        (item) => item.kind === record.kind && item.shareId === record.shareId,
-      );
       const copy = { ...record };
-      if (index >= 0) {
-        store.imported[index] = copy;
-      } else {
-        store.imported.push(copy);
-      }
-      writeStoreFileAtomically(filePath, store);
-      return copy;
+      return withSyncCommunityShareStoreLock(resolveSecretsDir(), () => {
+        const store = readStoreFile(filePath);
+        const index = store.imported.findIndex(
+          (item) => item.kind === record.kind && item.shareId === record.shareId,
+        );
+        if (index >= 0) {
+          store.imported[index] = copy;
+        } else {
+          store.imported.push(copy);
+        }
+        writeStoreFileAtomically(filePath, store);
+        return copy;
+      });
     },
   };
 }
