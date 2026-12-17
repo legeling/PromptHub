@@ -597,7 +597,7 @@ describe("CorePluginLibraryService", () => {
     fs.mkdirSync(path.join(localPackagePath, ".codex-plugin"));
     fs.writeFileSync(
       path.join(localPackagePath, ".codex-plugin/plugin.json"),
-      JSON.stringify({ name: "bundle" }),
+      JSON.stringify({ name: "bundle", version: "1.0.0" }),
     );
     fs.writeFileSync(path.join(localPackagePath, "README.md"), "package bytes");
     const materializePackageFn = vi.fn(async () => ({

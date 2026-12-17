@@ -3,6 +3,31 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+const discoveryFsOverride = vi.hoisted(
+  (): {
+    readdir: typeof fs.readdir | null;
+    realpath: typeof fs.realpath | null;
+  } => ({
+    readdir: null,
+    realpath: null,
+  }),
+);
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    readdir: (...args: Parameters<typeof actual.readdir>) =>
+      discoveryFsOverride.readdir
+        ? discoveryFsOverride.readdir(...args)
+        : actual.readdir(...args),
+    realpath: (...args: Parameters<typeof actual.realpath>) =>
+      discoveryFsOverride.realpath
+        ? discoveryFsOverride.realpath(...args)
+        : actual.realpath(...args),
+  };
+});
+
 import {
   collectSkillDirs,
   resolveSkillDirFromRepo,
@@ -120,7 +145,7 @@ describe("skill installer discovery", () => {
   });
 
   it("does not scan remote packages beyond the depth boundary", async () => {
-    const segments = Array.from({ length: 10 }, (_, index) => `level-${index}`);
+    const segments = Array.from({ length: 34 }, (_, index) => `d${index}`);
     await writeSkill(tmpDir, path.join(...segments), "too-deep");
 
     await expect(
@@ -160,14 +185,46 @@ describe("skill installer discovery", () => {
   });
 
   it("rejects repositories that exceed the discovery directory budget", async () => {
-    await Promise.all(
-      Array.from({ length: 1_001 }, (_, index) =>
-        fs.mkdir(path.join(tmpDir, `directory-${index}`)),
-      ),
+    const realRoot = await fs.realpath(tmpDir);
+    const syntheticEntries = Array.from({ length: 50_001 }, (_, index) => ({
+      name: `directory-${index}`,
+      isDirectory: () => true,
+      isSymbolicLink: () => false,
+    }));
+    const actualFs = await vi.importActual<typeof import("node:fs/promises")>(
+      "node:fs/promises",
     );
 
-    await expect(
-      resolveSkillDirFromRepo(tmpDir, { name: "missing" }),
-    ).rejects.toThrow(/directory limit/i);
+    discoveryFsOverride.readdir = (async (
+      targetPath: Parameters<typeof fs.readdir>[0],
+      options?: Parameters<typeof fs.readdir>[1],
+    ) => {
+      if (path.resolve(String(targetPath)) === path.resolve(tmpDir)) {
+        return syntheticEntries as unknown as Awaited<
+          ReturnType<typeof fs.readdir>
+        >;
+      }
+      return actualFs.readdir(targetPath, options as never);
+    }) as typeof fs.readdir;
+
+    discoveryFsOverride.realpath = (async (
+      targetPath: Parameters<typeof fs.realpath>[0],
+      options?: Parameters<typeof fs.realpath>[1],
+    ) => {
+      const resolved = path.resolve(String(targetPath));
+      if (resolved.startsWith(`${path.resolve(tmpDir)}${path.sep}directory-`)) {
+        return path.join(realRoot, path.basename(resolved));
+      }
+      return actualFs.realpath(targetPath, options as never);
+    }) as typeof fs.realpath;
+
+    try {
+      await expect(
+        resolveSkillDirFromRepo(tmpDir, { name: "missing" }),
+      ).rejects.toThrow(/directory limit/i);
+    } finally {
+      discoveryFsOverride.readdir = null;
+      discoveryFsOverride.realpath = null;
+    }
   });
 });

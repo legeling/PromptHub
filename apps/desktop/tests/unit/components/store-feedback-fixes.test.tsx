@@ -119,7 +119,10 @@ describe("Feedback #18 & #19: Prompt Store offline/jargon and Skill Store defaul
       );
 
       const banner = await screen.findByTestId("prompt-store-offline-banner");
-      expect(banner).toHaveTextContent("Network timeout while fetching catalog");
+      expect(banner).toHaveTextContent(
+        "暂时无法连接商店服务，请检查网络或代理设置后点击刷新重试。",
+      );
+      expect(banner).not.toHaveTextContent("Network timeout while fetching catalog");
       expect(within(banner).getByRole("button", { name: "刷新" })).toBeInTheDocument();
       expect(within(banner).queryByRole("button", { name: "重新联网" })).not.toBeInTheDocument();
     } finally {

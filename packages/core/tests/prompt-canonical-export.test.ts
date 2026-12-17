@@ -708,4 +708,35 @@ describe("prompt canonical export", () => {
     expect(path.basename(stagedPath!).length).toBeLessThanOrEqual(64);
     expect(path.basename(stagedPath!)).not.toContain(destinationBasename);
   });
+
+  it("allows rule prior quarantine files alongside the canonical Prompt graph while rejecting unknown root files", () => {
+    const root = createRoot();
+    const target = path.join(root, "canonical-data");
+    materializePromptCanonicalGraph(target, {
+      prompts: [prompt("prompt-1")],
+      promptVersions: [version("prompt-1")],
+      folders: [],
+      promptRelations: [],
+      outputFormatItems: [],
+    });
+
+    const quarantineDir = path.join(target, ".rule-prior-quarantine");
+    fs.mkdirSync(quarantineDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(quarantineDir, "deadbeef-1700000000000-1-uuid.prior"),
+      "# preserved prior rule content\n",
+      "utf8",
+    );
+
+    const validDatabasePath = path.join(root, "with-quarantine.db");
+    expect(
+      stagePromptCanonicalDatabase(target, validDatabasePath).databasePath,
+    ).toBe(validDatabasePath);
+
+    fs.writeFileSync(path.join(target, "unexpected.txt"), "stray", "utf8");
+    const invalidDatabasePath = path.join(root, "with-stray.db");
+    expect(() =>
+      stagePromptCanonicalDatabase(target, invalidDatabasePath),
+    ).toThrow(/canonical graph file inventory count mismatch: unexpected\.txt/);
+  });
 });

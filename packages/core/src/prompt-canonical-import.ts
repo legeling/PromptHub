@@ -327,6 +327,7 @@ function verifyInventory(
     "skills/",
     "rules/",
     "rule-files/",
+    ".rule-prior-quarantine/",
     "mcp/",
     "plugins/",
     "plugin-files/",

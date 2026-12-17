@@ -57,6 +57,13 @@ vi.mock("../../../src/renderer/components/layout/PromptWorkspaceContext", () => 
         toggleFavorite: vi.fn(),
         getPromptDetail: getPromptDetailMock,
       },
+      folderData: {
+        folders: [],
+        unlockedFolderIds: new Set<string>(),
+      },
+      preferences: {
+        showHiddenFoldersInAll: false,
+      },
     },
     derived: {
       sortedPrompts: [SUMMARY_PROMPT],

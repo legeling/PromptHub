@@ -403,13 +403,16 @@ function getCurrentPlatformPathApi(): path.PlatformPath {
 }
 
 /**
- * 按当前目标平台解析用户主目录：`win32` 优先读取 `USERPROFILE` 再回退 `os.homedir()`，
- * POSIX 平台优先读取 `HOME` 再回退 `os.homedir()`，保证跨平台环境与单测模拟行为一致。
+ * 按当前目标平台解析用户主目录：宿主平台一致时直接遵循 `os.homedir()`（保留系统与测试隔离夹具），
+ * 仅在跨平台模拟（`process.platform !== os.platform()`）时按目标平台优先读取 `USERPROFILE` 或 `HOME`。
  *
  * @returns 解析后的用户主目录路径
  * @throws {never} 本函数不主动抛出异常
  */
 function resolveCurrentPlatformHomeDir(): string {
+  if (process.platform === os.platform()) {
+    return os.homedir();
+  }
   if (process.platform === "win32") {
     const userProfile = process.env.USERPROFILE?.trim();
     if (userProfile) {
