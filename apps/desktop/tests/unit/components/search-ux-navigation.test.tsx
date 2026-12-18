@@ -1027,4 +1027,145 @@ describe("SEARCH-UX-NAV-072: TopBar IME, selection preservation, batch protectio
     expect(usePromptStore.getState().selectedId).toBe(siblingBeta.id);
     expect(screen.getByText("3/3")).toBeInTheDocument();
   });
+
+  it("retains pending body-matched batch selection across Select All and Invert Selection in card and table views", async () => {
+    vi.useFakeTimers();
+    try {
+      const alpha = createFullPrompt("p-selall-alpha", "灯塔甲");
+      const betaBodyOnly = createFullPrompt("p-selall-beta", "海风乙", "folder-public", {
+        userPrompt: "正文包含灯塔甲",
+      });
+      const deferredSearch = createDeferredResult<string[]>();
+      window.api.prompt.searchIds = vi.fn(() => deferredSearch.promise);
+
+      usePromptStore.setState({
+        prompts: [alpha, betaBodyOnly],
+        promptDetailCache: {
+          [alpha.id]: alpha,
+          [betaBodyOnly.id]: betaBodyOnly,
+        },
+        selectedId: null,
+        selectedIds: [betaBodyOnly.id],
+        isBatchSelectionActive: true,
+        searchQuery: "灯塔甲",
+        viewMode: "card",
+        getPromptDetail: vi.fn(async (id: string) => {
+          return usePromptStore.getState().promptDetailCache[id] ?? null;
+        }),
+      });
+
+      const rendered = await renderWithI18n(
+        <ToastProvider>
+          <TopBar onOpenSettings={vi.fn()} updateAvailable={null} />
+          <PromptWorkspaceHarness />
+        </ToastProvider>,
+        { language: "zh" },
+      );
+
+      // Card 视图：全文 pending 期间，工具栏仅计数可见项（0/1），但点全选必须保留待确认的乙
+      await act(async () => {
+        fireEvent.click(
+          screen.getByRole("button", { name: "已选择 0 项 / 共 1 项" }),
+        );
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByRole("menuitem", { name: "全选" }));
+      });
+      expect(usePromptStore.getState().selectedIds).toEqual([
+        betaBodyOnly.id,
+        alpha.id,
+      ]);
+      expect(
+        screen.getByRole("button", { name: "已选择 1 项 / 共 1 项" }),
+      ).toBeInTheDocument();
+
+      // 点反选：反转可见项甲，同时保留待确认的乙
+      await act(async () => {
+        fireEvent.click(
+          screen.getByRole("button", { name: "已选择 1 项 / 共 1 项" }),
+        );
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByRole("menuitem", { name: "反选" }));
+      });
+      expect(usePromptStore.getState().selectedIds).toEqual([betaBodyOnly.id]);
+
+      // 再次全选并让全文返回甲乙，两条均保持勾选且工具栏显示 2/2
+      await act(async () => {
+        fireEvent.click(
+          screen.getByRole("button", { name: "已选择 0 项 / 共 1 项" }),
+        );
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByRole("menuitem", { name: "全选" }));
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(FULLTEXT_DEBOUNCE_MS);
+        await Promise.resolve();
+        await Promise.resolve();
+        deferredSearch.resolve([alpha.id, betaBodyOnly.id]);
+        await Promise.resolve();
+      });
+
+      expect(usePromptStore.getState().selectedIds).toEqual([
+        betaBodyOnly.id,
+        alpha.id,
+      ]);
+      expect(
+        screen.getByRole("button", { name: "已选择 2 项 / 共 2 项" }),
+      ).toBeInTheDocument();
+
+      rendered.unmount();
+
+      // Table 视图（与 Gallery/Kanban 共用 usePromptBatchSelection）：同样测试全选、表头全选切换与反选
+      const pendingAllowedIds = new Set<string>([alpha.id, betaBodyOnly.id]);
+      usePromptStore.setState({
+        selectedId: null,
+        selectedIds: [betaBodyOnly.id],
+        isBatchSelectionActive: true,
+        viewMode: "list",
+      });
+
+      await renderWithI18n(
+        <PromptTableView
+          prompts={[alpha]}
+          batchPruningAllowedIdSet={pendingAllowedIds}
+          onSelect={vi.fn()}
+          onToggleFavorite={vi.fn()}
+          onCopy={vi.fn()}
+          onEdit={vi.fn()}
+          onDelete={vi.fn()}
+          onAiTest={vi.fn()}
+          onVersionHistory={vi.fn()}
+          onViewDetail={vi.fn()}
+          onContextMenu={vi.fn()}
+        />,
+        { language: "en" },
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "Select All" }));
+      expect(usePromptStore.getState().selectedIds).toEqual([
+        betaBodyOnly.id,
+        alpha.id,
+      ]);
+      expect(screen.getByText("1 of 1 selected")).toBeInTheDocument();
+
+      // 表头全选复选框取消当前可见范围勾选时，依然保留待确认的乙
+      fireEvent.click(
+        screen.getByRole("checkbox", { name: "Select all prompts" }),
+      );
+      expect(usePromptStore.getState().selectedIds).toEqual([betaBodyOnly.id]);
+
+      // 反选可见项甲后，甲乙均保留
+      fireEvent.click(
+        screen.getByRole("button", { name: "Invert Selection" }),
+      );
+      expect(usePromptStore.getState().selectedIds).toEqual([
+        betaBodyOnly.id,
+        alpha.id,
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

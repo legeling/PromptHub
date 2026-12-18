@@ -42,6 +42,16 @@ export function usePromptBatchSelection({
     return ids.filter((id) => allIdSet.has(id));
   }, [active, allIdSet, ids]);
   const selectedIds = useMemo(() => new Set(selectedIdList), [selectedIdList]);
+  const retainedSelectedIdList = useMemo(() => {
+    if (!active) {
+      return [];
+    }
+    return ids.filter((id) => effectivePruningIdSet.has(id));
+  }, [active, effectivePruningIdSet, ids]);
+  const retainedSelectedIds = useMemo(
+    () => new Set(retainedSelectedIdList),
+    [retainedSelectedIdList],
+  );
   useEffect(() => {
     if (!active) {
       return;
@@ -60,15 +70,16 @@ export function usePromptBatchSelection({
   const allScopeSelected =
     scopeIds.length > 0 && scopeIds.every((id) => selectedIds.has(id));
   const toggleSelectAllScope = useCallback(() => {
-    setIds(
-      allScopeSelected
-        ? selectedIdList.filter((id) => !scopeSet.has(id))
-        : Array.from(selectAllPromptIds(selectedIds, scopeIds)),
-    );
+    if (allScopeSelected) {
+      setIds(retainedSelectedIdList.filter((id) => !scopeSet.has(id)));
+      return;
+    }
+
+    setIds(Array.from(selectAllPromptIds(retainedSelectedIds, scopeIds)));
   }, [
     allScopeSelected,
-    selectedIdList,
-    selectedIds,
+    retainedSelectedIdList,
+    retainedSelectedIds,
     scopeIds,
     scopeSet,
     setIds,
@@ -82,8 +93,8 @@ export function usePromptBatchSelection({
     clear,
     toggleSelectAllScope,
     selectAllScope: () =>
-      setIds(Array.from(selectAllPromptIds(selectedIds, scopeIds))),
+      setIds(Array.from(selectAllPromptIds(retainedSelectedIds, scopeIds))),
     invertScopeSelection: () =>
-      setIds(Array.from(invertPromptSelection(selectedIds, scopeIds))),
+      setIds(Array.from(invertPromptSelection(retainedSelectedIds, scopeIds))),
   };
 }

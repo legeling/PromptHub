@@ -253,4 +253,30 @@ describe("usePromptFullTextSearchIds", () => {
     expect(result.current.matchedIds).toBeUndefined();
     expect(warnSpy).toHaveBeenCalledTimes(1);
   });
+
+  it("catches synchronous throws from searchIds and settles isPending to false", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const syncThrowMock = vi.fn(() => {
+      throw new Error("sync searchIds failure");
+    });
+    window.api.prompt.searchIds = syncThrowMock;
+    const prompts = [createPromptSummary("p-1", "Alpha")];
+
+    const { result } = renderHook(() =>
+      usePromptFullTextSearchState("同步异常词", prompts),
+    );
+
+    expect(result.current.isPending).toBe(true);
+
+    await act(async () => {
+      vi.advanceTimersByTime(FULLTEXT_SEARCH_DEBOUNCE_MS);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(syncThrowMock).toHaveBeenCalledTimes(1);
+    expect(result.current.isPending).toBe(false);
+    expect(result.current.matchedIds).toBeUndefined();
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+  });
 });

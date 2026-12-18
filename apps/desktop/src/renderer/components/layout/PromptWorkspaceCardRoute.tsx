@@ -50,6 +50,13 @@ function PromptWorkspaceVirtualizedList() {
 function PromptWorkspaceBatchBar() {
   const { actions, derived, stores } = usePromptWorkspaceContext();
   const visibleSelectedIds = derived.visibleSelectedIds;
+  const retainedSelectedIds = useMemo(
+    () =>
+      stores.promptData.selectedIds.filter((id) =>
+        derived.batchPruningAllowedIdSet.has(id),
+      ),
+    [derived.batchPruningAllowedIdSet, stores.promptData.selectedIds],
+  );
   const exitBatchSelection = usePromptStore(
     (state) => state.exitBatchSelection,
   );
@@ -66,12 +73,12 @@ function PromptWorkspaceBatchBar() {
         totalCount={derived.sortedPrompts.length}
         onSelectAll={() =>
           stores.promptActions.setSelectedIds(
-            Array.from(selectAllPromptIds(visibleSelectedIds, scopeIds)),
+            Array.from(selectAllPromptIds(retainedSelectedIds, scopeIds)),
           )
         }
         onInvertSelection={() =>
           stores.promptActions.setSelectedIds(
-            Array.from(invertPromptSelection(visibleSelectedIds, scopeIds)),
+            Array.from(invertPromptSelection(retainedSelectedIds, scopeIds)),
           )
         }
         onClear={exitBatchSelection}

@@ -77,12 +77,14 @@ function invokeDeduplicatedSearchIds(
     return existing;
   }
 
-  const request = Promise.resolve(searchIdsApi(query)).finally(() => {
-    const activeByQuery = inFlightRequestsByApi.get(searchIdsApi)?.get(prompts);
-    if (activeByQuery?.get(query) === request) {
-      activeByQuery.delete(query);
-    }
-  });
+  const request = Promise.resolve()
+    .then(() => searchIdsApi(query))
+    .finally(() => {
+      const activeByQuery = inFlightRequestsByApi.get(searchIdsApi)?.get(prompts);
+      if (activeByQuery?.get(query) === request) {
+        activeByQuery.delete(query);
+      }
+    });
 
   byQuery.set(query, request);
   return request;
