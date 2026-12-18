@@ -21,6 +21,8 @@ import {
 
 const TABLE_DATE_COLUMN_ID = 'updatedAt';
 const TABLE_CREATED_AT_LABEL_KEY = 'prompt.createdAt';
+const FIRST_TABLE_PAGE = 1;
+const DEFAULT_TABLE_PAGE_SIZE = 10;
 
 function escapeRegExp(str: string) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -145,6 +147,7 @@ export function PromptTableView({
 }: PromptTableViewProps) {
   const { t, i18n } = useTranslation();
   const sortBy = usePromptStore((state) => state.sortBy);
+  const selectedId = usePromptStore((state) => state.selectedId);
   const isCreatedSort = sortBy === 'createdAt';
   const getColumnLabel = useCallback(
     (column: ColumnConfig): string => {
@@ -160,8 +163,8 @@ export function PromptTableView({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isMountedRef = useRef(true);
-  const [currentPage, setCurrentPage] = useState(1);
-  const [pageSize, setPageSize] = useState(10);
+  const [currentPage, setCurrentPage] = useState(FIRST_TABLE_PAGE);
+  const [pageSize, setPageSize] = useState(DEFAULT_TABLE_PAGE_SIZE);
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
   const [dropPosition, setDropPosition] = useState<PromptDropPosition | null>(null);
@@ -184,6 +187,22 @@ export function PromptTableView({
     () => tablePromptNodes.map((node) => node.prompt.id).join("\u001f"),
     [tablePromptNodes],
   );
+  const tableNodeIndexById = useMemo(() => {
+    const indexMap = new Map<string, number>();
+    for (let index = 0; index < tablePromptNodes.length; index += 1) {
+      indexMap.set(tablePromptNodes[index].prompt.id, index);
+    }
+    return indexMap;
+  }, [tablePromptNodes]);
+  const previousPaginationSyncRef = useRef<{
+    hasSynced: boolean;
+    promptOrderKey: string;
+    selectedId: string | null;
+  }>({
+    hasSynced: false,
+    promptOrderKey,
+    selectedId,
+  });
   const nodeDepthById = useMemo(
     () => new Map(tablePromptNodes.map((node) => [node.prompt.id, node.depth])),
     [tablePromptNodes],
@@ -225,10 +244,6 @@ export function PromptTableView({
       clearCopyTimer();
     };
   }, [clearCopyTimer]);
-
-  useEffect(() => {
-    setCurrentPage(1);
-  }, [promptOrderKey]);
 
   const renderTextPreview = (content?: string, multiline = false) => {
     if (!content) {
@@ -275,6 +290,45 @@ export function PromptTableView({
     allIdSet: promptIds,
     scopeIds: currentPrompts.map((prompt) => prompt.id),
   });
+
+  // 选中项变化或列表顺序变化时同步页码：
+  // 非批选态下若当前 selectedId 仍在表格节点中，则自动定位到其所在页（支持顶栏 Tab/Shift+Tab 跨页导航，
+  // 且避免搜索结果增量刷新时把当前页弹回第 1 页）；否则在列表顺序变化时复位第 1 页。
+  useEffect(() => {
+    const previous = previousPaginationSyncRef.current;
+    const isInitialSync = !previous.hasSynced;
+    const hasOrderChanged = previous.promptOrderKey !== promptOrderKey;
+    const hasSelectedIdChanged = previous.selectedId !== selectedId;
+
+    previousPaginationSyncRef.current = {
+      hasSynced: true,
+      promptOrderKey,
+      selectedId,
+    };
+
+    if (!isInitialSync && !hasOrderChanged && !hasSelectedIdChanged) {
+      return;
+    }
+
+    if (!selection.active && selectedId) {
+      const selectedIndex = tableNodeIndexById.get(selectedId);
+      if (selectedIndex !== undefined) {
+        const targetPage = Math.floor(selectedIndex / pageSize) + FIRST_TABLE_PAGE;
+        setCurrentPage(targetPage);
+        return;
+      }
+    }
+
+    if (hasOrderChanged) {
+      setCurrentPage(FIRST_TABLE_PAGE);
+    }
+  }, [
+    pageSize,
+    promptOrderKey,
+    selectedId,
+    selection.active,
+    tableNodeIndexById,
+  ]);
 
   useEffect(() => {
     setCurrentPage((page) => Math.min(page, totalPages));
@@ -539,6 +593,13 @@ export function PromptTableView({
             <tbody>
               {currentPrompts.map((prompt) => {
                 const isSelected = selection.selectedIds.has(prompt.id);
+                const isActiveSingleSelection =
+                  !selection.active && selectedId === prompt.id;
+                const isRowHighlighted = isSelected || isActiveSingleSelection;
+                let rowSelectedAttr: 'true' | undefined;
+                if (isRowHighlighted) {
+                  rowSelectedAttr = 'true';
+                }
                 // Full content may still be loading for this row; fall back to
                 // summary-only display until the page prefetch resolves.
                 // 完整内容可能仍在加载，先按摘要字段渲染，预取完成后刷新。
@@ -634,7 +695,15 @@ export function PromptTableView({
                             <PromptTableThumbnail prompt={prompt} />
                             <button
                               type="button"
-                              onClick={() => selection.active ? selection.toggle(prompt.id) : onViewDetail(prompt)}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                if (selection.active) {
+                                  selection.toggle(prompt.id);
+                                  return;
+                                }
+                                onSelect(prompt.id);
+                                onViewDetail(prompt);
+                              }}
                               className="min-w-0 font-medium text-foreground hover:text-primary truncate text-left block"
                               title={prompt.title}
                             >
@@ -776,7 +845,7 @@ export function PromptTableView({
                            className="sticky right-0 z-10 p-0 bg-card group-hover:bg-accent"
                           style={colWidth}
                         >
-                          {isSelected && <div className="absolute inset-0 bg-primary/5 pointer-events-none" />}
+                          {isRowHighlighted && <div className="absolute inset-0 bg-primary/5 pointer-events-none" />}
                           <div className="relative flex items-center justify-center gap-0.5 px-2 py-3">
                             {/* Copy */}
                             <button
@@ -859,10 +928,22 @@ export function PromptTableView({
                   }
                 };
 
+                let rowHighlightClass = '';
+                if (isRowHighlighted) {
+                  rowHighlightClass = 'bg-primary/5';
+                }
+
                 return (
                   <tr
                     key={prompt.id}
+                    data-selected={rowSelectedAttr}
                     draggable={Boolean(onMovePrompt)}
+                    onClick={() => {
+                      if (selection.active) {
+                        return;
+                      }
+                      onSelect(prompt.id);
+                    }}
                     onDragStart={(event) => handleDragStart(event, prompt.id)}
                     onDragEnd={resetDropState}
                     onDragOver={(event) => updateDropTarget(event, prompt.id)}
@@ -870,9 +951,7 @@ export function PromptTableView({
                     onDragLeave={handleDragLeave}
                     onDrop={(event) => handleDrop(event, prompt.id)}
                     onContextMenu={(e) => onContextMenu(e, prompt)}
-                    className={`group border-b border-border/50 hover:bg-accent transition-colors ${
-                      isSelected ? 'bg-primary/5' : ''
-                    } ${
+                    className={`group border-b border-border/50 hover:bg-accent transition-colors ${rowHighlightClass} ${
                       draggingId === prompt.id ? 'opacity-50' : ''
                     } ${
                       dropTargetId === prompt.id && dropPosition === 'inside'

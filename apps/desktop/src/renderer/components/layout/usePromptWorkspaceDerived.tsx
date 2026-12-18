@@ -121,16 +121,37 @@ function usePromptWorkspaceVisibility(params: PromptVisibilityParams) {
     params.unlockedFolderIds,
     visiblePromptIdSet,
   ]);
-  const effectiveSelectedId = useMemo(() => {
-    if (isSelectedHiddenByFolderRule) {
-      return null;
-    }
-    return params.selectedId;
-  }, [isSelectedHiddenByFolderRule, params.selectedId]);
   const visibleSelectedIds = useMemo(
     () => params.selectedIds.filter((id) => visiblePromptIdSet.has(id)),
     [params.selectedIds, visiblePromptIdSet],
   );
+  const isEffectiveBatchSelection =
+    params.isBatchSelectionActive && visibleSelectedIds.length > 0;
+  // 激活搜索且非有效批选态时，若当前 selectedId 已脱出搜索结果集（如搜索 0 结果或改词/改标题不再命中），
+  // 仅收口派生 effectiveSelectedId，避免详情区残留旧 Prompt，同时不清空 store.selectedId 以保护未保存草稿与退搜恢复。
+  const isSelectedExcludedByActiveSearch = useMemo(() => {
+    if (!hasSearchQuery || !params.selectedId || isEffectiveBatchSelection) {
+      return false;
+    }
+
+    return !visiblePromptIdSet.has(params.selectedId);
+  }, [
+    hasSearchQuery,
+    isEffectiveBatchSelection,
+    params.selectedId,
+    visiblePromptIdSet,
+  ]);
+  const effectiveSelectedId = useMemo(() => {
+    if (isSelectedHiddenByFolderRule || isSelectedExcludedByActiveSearch) {
+      return null;
+    }
+
+    return params.selectedId;
+  }, [
+    isSelectedExcludedByActiveSearch,
+    isSelectedHiddenByFolderRule,
+    params.selectedId,
+  ]);
   useVisibleBatchSelectionPruning(
     params.isBatchSelectionActive,
     params.selectedIds,
@@ -146,6 +167,7 @@ function usePromptWorkspaceVisibility(params: PromptVisibilityParams) {
   );
   usePromptSelectionRestore(
     params.isBatchSelectionActive,
+    hasSearchQuery,
     effectiveSelectedId,
     params.lastSelectedId,
     sortedPrompts,
@@ -266,8 +288,22 @@ function useFilteredPrompts(params: PromptVisibilityParams) {
   );
 }
 
+/**
+ * 在非搜索、非批选且当前无选中项时，若当前可见列表仍包含 `lastSelectedId`，则自动恢复上次选中项。
+ *
+ * 激活搜索时交由顶栏搜索导航统一管理选中，避免与搜索结果首位定位产生竞争。
+ *
+ * @param isBatchSelectionActive - 当前是否处于批量多选模式
+ * @param hasSearchQuery - 当前是否处于非空搜索激活态
+ * @param selectedId - 派生后的当前有效选中 ID
+ * @param lastSelectedId - 上次单选记忆的 Prompt ID
+ * @param prompts - 当前可见 Prompt 列表
+ * @param selectPrompt - 单选切换回调
+ * @throws {never} 本 Hook 不主动抛出异常
+ */
 function usePromptSelectionRestore(
   isBatchSelectionActive: boolean,
+  hasSearchQuery: boolean,
   selectedId: string | null,
   lastSelectedId: string | null,
   prompts: PromptSummary[],
@@ -275,13 +311,25 @@ function usePromptSelectionRestore(
 ) {
   useEffect(() => {
     if (
-      !isBatchSelectionActive &&
-      !selectedId &&
-      lastSelectedId &&
-      prompts.some((prompt) => prompt.id === lastSelectedId)
-    )
+      isBatchSelectionActive ||
+      hasSearchQuery ||
+      selectedId ||
+      !lastSelectedId
+    ) {
+      return;
+    }
+
+    if (prompts.some((prompt) => prompt.id === lastSelectedId)) {
       selectPrompt(lastSelectedId);
-  }, [isBatchSelectionActive, lastSelectedId, prompts, selectPrompt, selectedId]);
+    }
+  }, [
+    hasSearchQuery,
+    isBatchSelectionActive,
+    lastSelectedId,
+    prompts,
+    selectPrompt,
+    selectedId,
+  ]);
 }
 
 function useCollapsedPromptCleanup(

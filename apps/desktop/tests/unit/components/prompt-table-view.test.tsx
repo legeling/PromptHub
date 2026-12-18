@@ -656,4 +656,146 @@ describe("PromptTableView", () => {
       screen.getByRole("columnheader", { name: "Updated" }),
     ).toBeInTheDocument();
   });
+
+  it("auto-navigates across pages when selectedId moves to page 2 and back to page 1", async () => {
+    const prompts = Array.from({ length: 15 }, (_, index) =>
+      createPrompt(index + 1),
+    );
+    usePromptStore.setState({
+      selectedId: prompts[0].id,
+      selectedIds: [prompts[0].id],
+      isBatchSelectionActive: false,
+    });
+
+    await renderTableView({ prompts });
+
+    expect(
+      screen.getByRole("button", { name: "Prompt 1" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Page 1" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+
+    // 模拟顶栏 Tab 导航到第 11 条（索引 10 -> 第 2 页）
+    act(() => {
+      usePromptStore.getState().selectPrompt(prompts[10].id);
+    });
+
+    expect(
+      screen.getByRole("button", { name: "Prompt 11" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Page 2" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    expect(
+      screen.getByRole("button", { name: "Prompt 11" }).closest("tr"),
+    ).toHaveAttribute("data-selected", "true");
+
+    // 模拟 Shift+Tab 回到第 10 条（索引 9 -> 第 1 页）
+    act(() => {
+      usePromptStore.getState().selectPrompt(prompts[9].id);
+    });
+
+    expect(
+      screen.getByRole("button", { name: "Prompt 10" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Page 1" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+  });
+
+  it("keeps the active page instead of snapping back to page 1 when search results append while selectedId remains visible", async () => {
+    const initialPrompts = Array.from({ length: 12 }, (_, index) =>
+      createPrompt(index + 1),
+    );
+    usePromptStore.setState({
+      selectedId: initialPrompts[10].id,
+      selectedIds: [initialPrompts[10].id],
+      isBatchSelectionActive: false,
+    });
+
+    const { rerender } = await renderTableView({ prompts: initialPrompts });
+
+    expect(screen.getByRole("button", { name: "Page 2" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    expect(
+      screen.getByRole("button", { name: "Prompt 11" }),
+    ).toBeInTheDocument();
+
+    // 模拟异步全文搜索追加第 13 条（promptOrderKey 变化，但 Prompt 11 仍在第 2 页）
+    const appendedPrompts = [...initialPrompts, createPrompt(13)];
+    rerender(
+      <PromptTableView
+        prompts={appendedPrompts}
+        onSelect={vi.fn()}
+        onToggleFavorite={vi.fn()}
+        onCopy={vi.fn()}
+        onEdit={vi.fn()}
+        onDelete={vi.fn()}
+        onAiTest={vi.fn()}
+        onVersionHistory={vi.fn()}
+        onViewDetail={vi.fn()}
+        onContextMenu={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: "Page 2" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    expect(
+      screen.getByRole("button", { name: "Prompt 11" }),
+    ).toBeInTheDocument();
+  });
+
+  it("calls onSelect when clicking a table row outside batch selection mode", async () => {
+    const onSelect = vi.fn<(id: string) => void>();
+    const prompts = [createPrompt(1), createPrompt(2)];
+
+    usePromptStore.setState({
+      promptDetailCache: Object.fromEntries(
+        prompts.map((item) => [item.id, item]),
+      ),
+      selectedId: prompts[0].id,
+      selectedIds: [prompts[0].id],
+      isBatchSelectionActive: false,
+    });
+
+    await renderWithI18n(
+      <PromptTableView
+        prompts={prompts}
+        onSelect={onSelect}
+        onToggleFavorite={vi.fn()}
+        onCopy={vi.fn()}
+        onEdit={vi.fn()}
+        onDelete={vi.fn()}
+        onAiTest={vi.fn()}
+        onVersionHistory={vi.fn()}
+        onViewDetail={vi.fn()}
+        onContextMenu={vi.fn()}
+      />,
+      { language: "en" },
+    );
+
+    const secondRow = screen
+      .getByRole("button", { name: "Prompt 2" })
+      .closest("tr");
+    expect(secondRow).not.toBeNull();
+    fireEvent.click(secondRow!);
+
+    expect(onSelect).toHaveBeenCalledWith("prompt-table-2");
+
+    // 批选模式下点击行空白区不触发单选 onSelect
+    onSelect.mockClear();
+    act(() => {
+      usePromptStore.getState().enterBatchSelection();
+    });
+    fireEvent.click(secondRow!);
+    expect(onSelect).not.toHaveBeenCalled();
+  });
 });

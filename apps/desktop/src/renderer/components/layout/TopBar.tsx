@@ -86,6 +86,35 @@ const TopBarRulesSearch = lazy(() =>
 );
 
 const OPEN_CREATE_SKILL_PROJECT_MODAL_EVENT = "open-create-skill-project-modal";
+const IME_COMPOSITION_KEY_CODE = 229;
+const FIRST_RESULT_INDEX = 0;
+
+/**
+ * 判断键盘事件是否处于输入法（IME）合成阶段。
+ *
+ * 中文或日文输入法选词确认时会触发 `Enter`、`Tab`、`Escape`，
+ * 需同时检查 `nativeEvent.isComposing` 与传统 `keyCode === 229`，
+ * 防止把输入法候选确认误判为搜索结果确认、切换或失焦。
+ *
+ * @param event - 搜索输入框键盘事件
+ * @returns 处于输入法合成期时返回 `true`
+ * @throws {never} 本函数不主动抛出异常
+ */
+function isImeComposingKeyEvent(event: React.KeyboardEvent): boolean {
+  if (event.nativeEvent.isComposing) {
+    return true;
+  }
+
+  if (event.keyCode === IME_COMPOSITION_KEY_CODE) {
+    return true;
+  }
+
+  if (event.nativeEvent.keyCode === IME_COMPOSITION_KEY_CODE) {
+    return true;
+  }
+
+  return false;
+}
 
 interface TopBarProps {
   onOpenSettings: () => void;
@@ -104,6 +133,9 @@ export function TopBar({
   const setPromptSearchQuery = usePromptStore((state) => state.setSearchQuery);
   const prompts = usePromptStore((state) => state.prompts);
   const selectedPromptId = usePromptStore((state) => state.selectedId);
+  const isBatchSelectionActive = usePromptStore(
+    (state) => state.isBatchSelectionActive,
+  );
   const selectPrompt = usePromptStore((state) => state.selectPrompt);
   const createPrompt = usePromptStore((state) => state.createPrompt);
 
@@ -185,6 +217,12 @@ export function TopBar({
   const isAgentsView = appModule === "agents";
   const isGenerationWorkbench = isPromptView && promptViewMode === "generation";
   const isPromptStoreView = isPromptView && promptViewMode === "store";
+  const isPromptLibrarySearchView =
+    isPromptView && !isGenerationWorkbench && !isPromptStoreView;
+  const normalizedPromptSearchQuery = promptSearchQuery.trim();
+  const previousPromptSearchQueryRef = useRef<string>(
+    normalizedPromptSearchQuery,
+  );
   const isSecondarySidebarCollapsed = isGenerationWorkbench
     ? !isWorkbenchSidebarExpanded
     : isSidebarCollapsed;
@@ -205,18 +243,6 @@ export function TopBar({
     !isPromptStoreView &&
     !(webRuntime && isPluginView) &&
     (isPromptView || isSkillView || isMcpView || isPluginView);
-  const selectedPromptForCreate = useMemo(() => {
-    if (!isPromptView || !selectedPromptId) {
-      return null;
-    }
-
-    return prompts.find((prompt) => prompt.id === selectedPromptId) ?? null;
-  }, [isPromptView, prompts, selectedPromptId]);
-  // Top-bar creation always produces a root prompt. Child prompts come from the
-  // tree context menu only, never as an implicit side effect of node selection.
-  const defaultCreateFolderId = selectedPromptForCreate
-    ? selectedPromptForCreate.folderId || undefined
-    : selectedFolderId || undefined;
 
   // Unified search query based on mode
   const searchQuery = isSkillView
@@ -247,12 +273,15 @@ export function TopBar({
   const promptFullTextMatchedIds = usePromptFullTextSearchIds(
     promptSearchQuery,
     prompts,
-    isPromptView,
+    isPromptLibrarySearchView,
   );
 
   // 计算 Prompt 搜索结果（直接复用 filterVisiblePrompts，并与主列表保持相同的目录、类型、标签与全文检索口径）
   const promptSearchResults = useMemo(() => {
-    if (!isPromptView || promptSearchQuery.trim().length === 0) {
+    if (
+      !isPromptLibrarySearchView ||
+      normalizedPromptSearchQuery.length === 0
+    ) {
       return [];
     }
 
@@ -269,7 +298,8 @@ export function TopBar({
     });
   }, [
     folders,
-    isPromptView,
+    isPromptLibrarySearchView,
+    normalizedPromptSearchQuery,
     promptFilterTags,
     promptFullTextMatchedIds,
     promptSearchQuery,
@@ -279,6 +309,45 @@ export function TopBar({
     showHiddenFoldersInAll,
     unlockedFolderIds,
   ]);
+
+  const matchedPromptIndex = useMemo(() => {
+    if (!isPromptLibrarySearchView || !selectedPromptId) {
+      return -1;
+    }
+
+    return promptSearchResults.findIndex(
+      (prompt) => prompt.id === selectedPromptId,
+    );
+  }, [isPromptLibrarySearchView, promptSearchResults, selectedPromptId]);
+
+  const selectedPromptForCreate = useMemo(() => {
+    if (!isPromptView || !selectedPromptId) {
+      return null;
+    }
+
+    if (
+      isPromptLibrarySearchView &&
+      normalizedPromptSearchQuery.length > 0 &&
+      matchedPromptIndex < 0
+    ) {
+      return null;
+    }
+
+    return prompts.find((prompt) => prompt.id === selectedPromptId) ?? null;
+  }, [
+    isPromptLibrarySearchView,
+    isPromptView,
+    matchedPromptIndex,
+    normalizedPromptSearchQuery.length,
+    prompts,
+    selectedPromptId,
+  ]);
+  // Top-bar creation always produces a root prompt. Child prompts come from the
+  // tree context menu only, never as an implicit side effect of node selection.
+  let defaultCreateFolderId = selectedFolderId || undefined;
+  if (selectedPromptForCreate) {
+    defaultCreateFolderId = selectedPromptForCreate.folderId || undefined;
+  }
 
   // 计算 Skill 搜索结果
   const skillSearchResults = useMemo(() => {
@@ -362,11 +431,13 @@ export function TopBar({
         ? promptSearchResults
         : [];
   const searchResultCount = searchResults.length;
-  let activeResultIndex = 0;
-  if (currentResultIndex < searchResultCount) {
+  let activeResultIndex = FIRST_RESULT_INDEX;
+  if (matchedPromptIndex >= 0) {
+    activeResultIndex = matchedPromptIndex;
+  } else if (currentResultIndex < searchResultCount) {
     activeResultIndex = currentResultIndex;
   }
-  const showSearchNavigation = isPromptView;
+  const showSearchNavigation = isPromptLibrarySearchView;
   const showSearchResultCount = !isAgentSkillView && !isPluginView;
 
   const updateCreateMenuPosition = useCallback(() => {
@@ -388,6 +459,10 @@ export function TopBar({
         return;
       }
 
+      if (isPromptLibrarySearchView && isBatchSelectionActive) {
+        return;
+      }
+
       let newIndex = activeResultIndex;
       if (direction === "next") {
         newIndex = (activeResultIndex + 1) % searchResultCount;
@@ -405,60 +480,106 @@ export function TopBar({
         if (skillResults[newIndex]) {
           selectSkill(skillResults[newIndex].id);
         }
-      } else {
-        const promptResults = promptSearchResults;
-        if (promptResults[newIndex]) {
-          selectPrompt(promptResults[newIndex].id);
-        }
+        return;
+      }
+
+      if (!isPromptLibrarySearchView) {
+        return;
+      }
+
+      const targetPrompt = promptSearchResults[newIndex];
+      if (targetPrompt) {
+        selectPrompt(targetPrompt.id);
       }
     },
     [
       activeResultIndex,
-      searchResultCount,
+      isBatchSelectionActive,
       isProjectSkillView,
+      isPromptLibrarySearchView,
       isSkillView,
+      promptSearchResults,
+      searchResultCount,
       selectPrompt,
       selectSkill,
       skillSearchResults,
-      promptSearchResults,
     ],
   );
 
-  // 当搜索查询变化时重置索引。
-  // Prompt / Rules 继续自动定位首个结果，Skills 只更新结果计数，不强制改选中项。
+  // 搜索查询与当前选中项同步：
+  // 仅在 Prompt 列表/工作区搜索视图生效；查询词未变且当前选中仍在结果中时保活选中并同步序号，
+  // 避免复制更新 usageCount 或异步全文结果返回把选中弹回首条；批选模式下绝不触发单选。
   useEffect(() => {
-    setCurrentResultIndex(0);
-    if (searchQuery.trim().length === 0) {
+    if (!isPromptLibrarySearchView) {
+      setCurrentResultIndex(FIRST_RESULT_INDEX);
       return;
     }
 
-    if (isSkillView) {
+    const previousQuery = previousPromptSearchQueryRef.current;
+    const isQueryChanged = previousQuery !== normalizedPromptSearchQuery;
+    previousPromptSearchQueryRef.current = normalizedPromptSearchQuery;
+
+    if (normalizedPromptSearchQuery.length === 0) {
+      setCurrentResultIndex(FIRST_RESULT_INDEX);
       return;
     }
 
-    if (promptSearchResults.length > 0) {
-      selectPrompt(promptSearchResults[0].id);
+    if (promptSearchResults.length === 0) {
+      setCurrentResultIndex(FIRST_RESULT_INDEX);
+      return;
+    }
+
+    if (!isQueryChanged && matchedPromptIndex >= 0) {
+      setCurrentResultIndex(matchedPromptIndex);
+      return;
+    }
+
+    setCurrentResultIndex(FIRST_RESULT_INDEX);
+
+    if (isBatchSelectionActive) {
+      return;
+    }
+
+    const firstPrompt = promptSearchResults[FIRST_RESULT_INDEX];
+    if (firstPrompt && selectedPromptId !== firstPrompt.id) {
+      selectPrompt(firstPrompt.id);
     }
   }, [
-    isProjectSkillView,
-    isSkillView,
+    isBatchSelectionActive,
+    isPromptLibrarySearchView,
+    matchedPromptIndex,
+    normalizedPromptSearchQuery,
     promptSearchResults,
-    searchQuery,
     selectPrompt,
+    selectedPromptId,
   ]);
 
   // 处理键盘事件
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (isImeComposingKeyEvent(e)) {
+      return;
+    }
+
     if (e.key === "Tab" && searchQuery && searchResultCount > 0) {
       if (!showSearchNavigation) {
         return;
       }
       e.preventDefault();
-      navigateResult(e.shiftKey ? "prev" : "next");
-    } else if (e.key === "Escape") {
+      if (e.shiftKey) {
+        navigateResult("prev");
+      } else {
+        navigateResult("next");
+      }
+      return;
+    }
+
+    if (e.key === "Escape") {
       setSearchQuery("");
       searchInputRef.current?.blur();
-    } else if (e.key === "Enter" && searchResultCount > 0) {
+      return;
+    }
+
+    if (e.key === "Enter" && searchResultCount > 0) {
       if (isSkillView) {
         e.preventDefault();
         return;
@@ -467,17 +588,10 @@ export function TopBar({
         searchInputRef.current?.blur();
         return;
       }
-      // Enter 确认选择当前结果
-      if (isSkillView) {
-        if (
-          !isSkillStoreCatalogView &&
-          skillSearchResults[activeResultIndex]
-        ) {
-          selectSkill(skillSearchResults[activeResultIndex].id);
-        }
-      } else {
-        if (promptSearchResults[activeResultIndex]) {
-          selectPrompt(promptSearchResults[activeResultIndex].id);
+      if (isPromptLibrarySearchView && !isBatchSelectionActive) {
+        const targetPrompt = promptSearchResults[activeResultIndex];
+        if (targetPrompt) {
+          selectPrompt(targetPrompt.id);
         }
       }
       searchInputRef.current?.blur();
