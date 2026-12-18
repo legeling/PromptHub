@@ -32,20 +32,11 @@ export const RELATIVE_ASSETS_VIDEOS_PREFIX = "assets/videos/";
 
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001F\u007F]/u;
 const EXTERNAL_OR_OTHER_SCHEME_PATTERN = /^[a-zA-Z][a-zA-Z0-9+.-]*:/u;
+const SCHEME_CHAR_PATTERN = /^[A-Za-z0-9+.-]$/u;
 const EMBEDDED_IMAGE_PREFIX_PATTERN =
   /(?:local-image:\/\/|\/api\/media\/images\/|assets\/images\/)/giu;
 const EMBEDDED_VIDEO_PREFIX_PATTERN =
   /(?:local-video:\/\/|\/api\/media\/videos\/|assets\/videos\/)/giu;
-const EMBEDDED_IMAGE_LOWER_MARKERS = [
-  LOCAL_IMAGE_PROTOCOL_PREFIX,
-  WEB_IMAGE_API_PREFIX,
-  RELATIVE_ASSETS_IMAGES_PREFIX,
-] as const;
-const EMBEDDED_VIDEO_LOWER_MARKERS = [
-  LOCAL_VIDEO_PROTOCOL_PREFIX,
-  WEB_VIDEO_API_PREFIX,
-  RELATIVE_ASSETS_VIDEOS_PREFIX,
-] as const;
 const WHITESPACE_CHAR_PATTERN = /\s/u;
 const HARD_LINK_STOP_CHARS = new Set([
   '"',
@@ -57,6 +48,27 @@ const HARD_LINK_STOP_CHARS = new Set([
   "]",
   "{",
   "}",
+]);
+const CANDIDATE_PREFIX_BOUNDARY_CHARS = new Set([
+  "/",
+  "\\",
+  '"',
+  "'",
+  "`",
+  "<",
+  "(",
+  "[",
+  "{",
+  ",",
+  ";",
+  ":",
+  "=",
+  "：",
+  "（",
+  "【",
+  "《",
+  "“",
+  "‘",
 ]);
 const TRAILING_PUNCTUATION_CHARS = new Set([
   ".",
@@ -473,19 +485,80 @@ function scanEmbeddedMediaTailCandidates(
 }
 
 /**
- * 从文本中按链接语法提取单类内嵌本地媒体基础文件名（保留首次出现原始大小写）。
+ * 判断已命中的内嵌媒体前缀是否实际隶属外站 URL（如 `https://example.org/api/media/images/logo.png`、
+ * `//cdn.example.com/assets/images/x.png`）或其他非本地协议/路径段。
+ *
+ * @param text - 完整待扫描文本
+ * @param matchStart - 前缀起始下标
+ * @param matchedPrefix - 命中的前缀原文
+ * @returns 属于外站 URL 或非受管前缀时返回 `true`
+ * @throws {never} 本函数不抛出异常
+ */
+function isExternalOrInvalidEmbeddedPrefix(
+  text: string,
+  matchStart: number,
+  matchedPrefix: string,
+): boolean {
+  let tokenStart = matchStart;
+  while (tokenStart > 0) {
+    const ch = text[tokenStart - 1];
+    if (
+      WHITESPACE_CHAR_PATTERN.test(ch) ||
+      HARD_LINK_STOP_CHARS.has(ch) ||
+      ch === "(" ||
+      ch === ")" ||
+      ch === "=" ||
+      INLINE_PROSE_DELIMITER_PATTERN.test(ch)
+    ) {
+      break;
+    }
+    tokenStart -= 1;
+  }
+
+  const tokenPrefix = text.slice(tokenStart, matchStart);
+  if (tokenPrefix.length === 0) {
+    return false;
+  }
+
+  const lowerMatched = matchedPrefix.toLowerCase();
+  if (
+    lowerMatched === LOCAL_IMAGE_PROTOCOL_PREFIX ||
+    lowerMatched === LOCAL_VIDEO_PROTOCOL_PREFIX
+  ) {
+    const prevChar = text[matchStart - 1];
+    return SCHEME_CHAR_PATTERN.test(prevChar);
+  }
+
+  if (
+    lowerMatched === WEB_IMAGE_API_PREFIX ||
+    lowerMatched === WEB_VIDEO_API_PREFIX
+  ) {
+    return true;
+  }
+
+  if (tokenPrefix.includes("://") || tokenPrefix.startsWith("//")) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * 从文本中按链接语法提取单类内嵌本地媒体基础文件名（仅用于广义引用保护，严禁用于删除候选推断）。
+ *
+ * 自动跳过隶属外站 URL（如 `https://example.org/api/media/images/logo.png`）的匹配。
  *
  * @param text - 待扫描文本
  * @param kind - 媒体类型（`images` 或 `videos`）
- * @returns 去重后的安全基础文件名列表
+ * @returns 去重后的安全基础文件名列表与是否命中有效本地媒体前缀标记
  * @throws {never} 本函数不抛出异常
  */
-export function extractEmbeddedFileNamesFromText(
+function extractEmbeddedFileNamesFromText(
   text: string,
   kind: PromptMediaKind,
-): string[] {
+): { fileNames: string[]; hasLocalPrefix: boolean } {
   if (typeof text !== "string" || text.length === 0) {
-    return [];
+    return { fileNames: [], hasLocalPrefix: false };
   }
 
   let prefixPattern = EMBEDDED_IMAGE_PREFIX_PATTERN;
@@ -496,8 +569,15 @@ export function extractEmbeddedFileNamesFromText(
   prefixPattern.lastIndex = 0;
   const seenKeys = new Set<string>();
   const results: string[] = [];
+  let hasLocalPrefix = false;
   let match = prefixPattern.exec(text);
   while (match !== null) {
+    if (isExternalOrInvalidEmbeddedPrefix(text, match.index, match[0])) {
+      match = prefixPattern.exec(text);
+      continue;
+    }
+
+    hasLocalPrefix = true;
     const tailStart = match.index + match[0].length;
     const rawSegments = scanEmbeddedMediaTailCandidates(
       text,
@@ -520,36 +600,66 @@ export function extractEmbeddedFileNamesFromText(
     match = prefixPattern.exec(text);
   }
 
-  return results;
+  return { fileNames: results, hasLocalPrefix };
 }
 
 /**
- * 判断文本（已转小写）是否包含指定媒体分类的受管协议或路径前缀标记。
+ * 判断位于候选文件名起始下标前的单个字符是否属于合法分隔边界。
  *
- * @param lowerText - 已转小写的文本
- * @param kind - 媒体分类
- * @returns 命中任意本地媒体前缀时返回 `true`
+ * 拒绝普通文件名字符（如字母、数字、下划线、连字符或非分隔 CJK 字符），
+ * 避免 `local-image://sunflower.png` 误将 `flower.png` 判定为命中。
+ *
+ * @param prevChar - 命中子串前一个字符
+ * @returns 属于允许的前边界分隔符时返回 `true`
  * @throws {never} 本函数不抛出异常
  */
-function containsEmbeddedMediaPrefix(
-  lowerText: string,
-  kind: PromptMediaKind,
+function isAllowedCandidatePrefixBoundary(prevChar: string): boolean {
+  return (
+    WHITESPACE_CHAR_PATTERN.test(prevChar) ||
+    CANDIDATE_PREFIX_BOUNDARY_CHARS.has(prevChar)
+  );
+}
+
+/**
+ * 在已归一化的原文中查找指定候选文件名，并强制校验命中位置具备合法前缀分隔边界。
+ *
+ * @param normalizedRaw - 已做 NFC + 小写归一化的文本
+ * @param needle - 已做 NFC + 小写归一化（或百分号编码）的候选文件名
+ * @returns 存在具备合法前边界的命中时返回 `true`
+ * @throws {never} 本函数不抛出异常
+ */
+function includesCandidateWithPrefixBoundary(
+  normalizedRaw: string,
+  needle: string,
 ): boolean {
-  const markers =
-    kind === "videos" ? EMBEDDED_VIDEO_LOWER_MARKERS : EMBEDDED_IMAGE_LOWER_MARKERS;
-  for (const marker of markers) {
-    if (lowerText.includes(marker)) {
+  if (needle.length === 0) {
+    return false;
+  }
+
+  let searchFrom = 0;
+  while (searchFrom <= normalizedRaw.length - needle.length) {
+    const matchIndex = normalizedRaw.indexOf(needle, searchFrom);
+    if (matchIndex === -1) {
+      return false;
+    }
+
+    if (
+      matchIndex === 0 ||
+      isAllowedCandidatePrefixBoundary(normalizedRaw[matchIndex - 1])
+    ) {
       return true;
     }
+
+    searchFrom = matchIndex + 1;
   }
 
   return false;
 }
 
 /**
- * 当数据库中某行 JSON 损坏无法解析，或正文包含复杂内嵌媒体前缀片段时，
- * 按保守子串匹配（同时覆盖 NFC 原文与 NFC/NFD 百分号编码形式）锁定所有出现在原文中的候选文件，
- * 宁可保守保留也绝不误删真实文件。
+ * 当数据库中某行 JSON 损坏无法解析，或正文包含复杂内嵌本地媒体前缀片段时，
+ * 按带前缀分隔边界的保守子串匹配（覆盖 NFC 原文与 NFC/NFD 百分号编码形式）锁定候选文件，
+ * 在防误删的同时避免 `sunflower.png` 误保 `flower.png`。
  *
  * @param rawText - 原始字符串
  * @param kind - 媒体类型
@@ -580,20 +690,23 @@ export function protectCandidatesMentionedInRawText(
   const hasPercentEncoding = normalizedRaw.includes("%");
   for (const fileName of candidateList) {
     const comparisonKey = normalizeMediaComparisonKey(fileName);
-    if (normalizedRaw.includes(comparisonKey)) {
+    if (includesCandidateWithPrefixBoundary(normalizedRaw, comparisonKey)) {
       targetSet.add(comparisonKey);
       continue;
     }
 
     if (hasPercentEncoding) {
       const encodedNfc = encodeURIComponent(fileName.normalize("NFC")).toLowerCase();
-      if (normalizedRaw.includes(encodedNfc)) {
+      if (includesCandidateWithPrefixBoundary(normalizedRaw, encodedNfc)) {
         targetSet.add(comparisonKey);
         continue;
       }
 
       const encodedNfd = encodeURIComponent(fileName.normalize("NFD")).toLowerCase();
-      if (encodedNfd !== encodedNfc && normalizedRaw.includes(encodedNfd)) {
+      if (
+        encodedNfd !== encodedNfc &&
+        includesCandidateWithPrefixBoundary(normalizedRaw, encodedNfd)
+      ) {
         targetSet.add(comparisonKey);
       }
     }
@@ -601,11 +714,10 @@ export function protectCandidatesMentionedInRawText(
 }
 
 /**
- * 从任意文本（如 Markdown 正文、版本快照、Skill 文档或测试历史）中提取内嵌本地媒体引用。
+ * 从任意文本（如 Markdown 正文、版本快照、Skill 文档或测试历史）中提取内嵌本地媒体引用（仅用于广义引用保护）。
  *
  * 除按 Markdown/URL 语法提取平衡括号文件名并剥离中英文尾随标点外，当传入 `candidates` 且文本包含
- * 对应本地媒体前缀（`local-image://`、`local-video://`、`/api/media/*`、`assets/*`）时，还会结合
- * 候选集执行保守兜底保护，确保无法严格解析的复杂片段宁可保留绝不误删。
+ * 有效本地媒体前缀（排除外站 URL）时，还会结合候选集执行带前缀边界的保守兜底保护。
  *
  * @param text - 待扫描的文本内容
  * @param target - 汇总写入的目标引用集合（NFC + 小写比对键）
@@ -621,25 +733,21 @@ export function extractEmbeddedMediaReferencesFromText(
     return;
   }
 
-  for (const image of extractEmbeddedFileNamesFromText(text, "images")) {
+  const imageScan = extractEmbeddedFileNamesFromText(text, "images");
+  for (const image of imageScan.fileNames) {
     target.images.add(normalizeMediaComparisonKey(image));
   }
-  for (const video of extractEmbeddedFileNamesFromText(text, "videos")) {
+
+  const videoScan = extractEmbeddedFileNamesFromText(text, "videos");
+  for (const video of videoScan.fileNames) {
     target.videos.add(normalizeMediaComparisonKey(video));
   }
 
   if (candidates && hasPromptMediaCandidates(candidates)) {
-    const lowerText = text.toLowerCase();
-    if (
-      candidates.images.length > 0 &&
-      containsEmbeddedMediaPrefix(lowerText, "images")
-    ) {
+    if (candidates.images.length > 0 && imageScan.hasLocalPrefix) {
       protectCandidatesMentionedInRawText(text, "images", candidates, target.images);
     }
-    if (
-      candidates.videos.length > 0 &&
-      containsEmbeddedMediaPrefix(lowerText, "videos")
-    ) {
+    if (candidates.videos.length > 0 && videoScan.hasLocalPrefix) {
       protectCandidatesMentionedInRawText(text, "videos", candidates, target.videos);
     }
   }

@@ -716,7 +716,7 @@ describe('PromptService', () => {
       expect(fs.existsSync(sharedImg)).toBe(true);
     });
 
-    it('reclaims same-named per-user media copies cleanly across multiple users and releases cascade-deleted version media', async () => {
+    it('reclaims same-named per-user media copies cleanly across multiple users without inferring deletion from free-text or external URLs', async () => {
       const [{ PromptService }, { getServerDatabase }, { ensureMediaDir }] =
         await Promise.all([
           import('./prompt.service'),
@@ -744,12 +744,18 @@ describe('PromptService', () => {
       const sameImgA = path.join(imgDirA, 'same.png');
       const sameVidA = path.join(vidDirA, 'same.mp4');
       const versionImgA = path.join(imgDirA, 'version-only.png');
+      const posterLongA = path.join(imgDirA, 'poster.png 副本.png');
+      const posterShortA = path.join(imgDirA, 'poster.png');
+      const externalLogoA = path.join(imgDirA, 'logo.png');
       const sameImgB = path.join(imgDirB, 'same.png');
       const sameVidB = path.join(vidDirB, 'same.mp4');
 
       fs.writeFileSync(sameImgA, 'bytes-a-img');
       fs.writeFileSync(sameVidA, 'bytes-a-vid');
       fs.writeFileSync(versionImgA, 'bytes-a-version');
+      fs.writeFileSync(posterLongA, 'bytes-a-poster-long');
+      fs.writeFileSync(posterShortA, 'bytes-a-poster-short');
+      fs.writeFileSync(externalLogoA, 'bytes-a-logo');
       fs.writeFileSync(sameImgB, 'bytes-b-img');
       fs.writeFileSync(sameVidB, 'bytes-b-vid');
 
@@ -767,6 +773,14 @@ describe('PromptService', () => {
         videos: ['same.mp4'],
         visibility: 'private',
       });
+      const freeTextOnlyA = service.create(actorA, {
+        title: 'User A free text links only',
+        userPrompt:
+          '![稿件](<local-image://poster.png 副本.png>) ![官网](https://example.org/api/media/images/logo.png)',
+        images: [],
+        videos: [],
+        visibility: 'private',
+      });
 
       // A 编辑清空媒体与正文：same.png / same.mp4 立即回收（不受 B 同名副本阻塞），version-only.png 由历史版本保护
       service.update(actorA, promptA.id, {
@@ -780,13 +794,17 @@ describe('PromptService', () => {
       expect(fs.readFileSync(sameImgB, 'utf8')).toBe('bytes-b-img');
       expect(fs.readFileSync(sameVidB, 'utf8')).toBe('bytes-b-vid');
 
-      // A 删除 Prompt：级联删除 prompt_versions 后释放 version-only.png，且 B 文件仍完好
+      // A 删除仅正文历史残留引用的 Prompt 与无附件自由文本 Prompt：均绝不从自由文本推断自动删除
       service.delete(actorA, promptA.id);
-      expect(fs.existsSync(versionImgA)).toBe(false);
+      service.delete(actorA, freeTextOnlyA.id);
+      expect(fs.existsSync(versionImgA)).toBe(true);
+      expect(fs.existsSync(posterLongA)).toBe(true);
+      expect(fs.existsSync(posterShortA)).toBe(true);
+      expect(fs.existsSync(externalLogoA)).toBe(true);
       expect(fs.readFileSync(sameImgB, 'utf8')).toBe('bytes-b-img');
       expect(fs.readFileSync(sameVidB, 'utf8')).toBe('bytes-b-vid');
 
-      // B 删除 Prompt：B 的同名文件也彻底回收，双用户均零残留
+      // B 删除 Prompt：B 的同名文件也彻底回收，双用户私有同名副本均零残留
       service.delete(actorB, promptB.id);
       expect(fs.existsSync(sameImgB)).toBe(false);
       expect(fs.existsSync(sameVidB)).toBe(false);

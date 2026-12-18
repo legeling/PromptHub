@@ -1025,14 +1025,102 @@ describe("prompt CLI commands", () => {
     expect(fs.existsSync(skillImg)).toBe(true);
     expect(fs.existsSync(legacyImg)).toBe(true);
 
-    // 4) 移除超大 settings.json 后验证：编辑清空 -> 版本保护 -> 删 Prompt 级联释放
+    // 4) 移除超大 settings.json 后验证：
+    //    - 无附件自由文本 Prompt（尖括号含空格长名、引号视频、中文逗号名、外站 URL）删除后绝不误删本地文件；
+    //    - sunflower.png 不误保 flower.png
     fs.unlinkSync(path.join(userDataDir, "settings.json"));
+    const posterLong = path.join(imagesDir, "poster.png 副本.png");
+    const posterShort = path.join(imagesDir, "poster.png");
+    const clipLong = path.join(videosDir, "clip.mp4 副本.mp4");
+    const clipShort = path.join(videosDir, "clip.mp4");
+    const cjkLong = path.join(imagesDir, "春天.png，终稿.png");
+    const cjkShort = path.join(imagesDir, "春天.png");
+    const localLogo = path.join(imagesDir, "logo.png");
+    const flowerImg = path.join(imagesDir, "flower.png");
+    const sunflowerImg = path.join(imagesDir, "sunflower.png");
+    for (const filePath of [
+      posterLong,
+      posterShort,
+      clipLong,
+      clipShort,
+      cjkLong,
+      cjkShort,
+      localLogo,
+      flowerImg,
+      sunflowerImg,
+    ]) {
+      fs.writeFileSync(filePath, "cli-boundary-media");
+    }
+
+    const freeTextRes = await execCli([
+      ...baseArgs,
+      "prompt",
+      "create",
+      "--title",
+      "CLI Free Text Links Only",
+      "--user-prompt",
+      '![稿件](<local-image://poster.png 副本.png>) "local-video://clip.mp4 副本.mp4" ![花](local-image://春天.png，终稿.png) ![官网](https://example.org/api/media/images/logo.png)',
+    ]);
+    expect(freeTextRes.exitCode).toBe(0);
+    const delFreeTextRes = await execCli([
+      ...baseArgs,
+      "prompt",
+      "delete",
+      freeTextRes.json.id as string,
+    ]);
+    expect(delFreeTextRes.exitCode).toBe(0);
+    for (const kept of [
+      posterLong,
+      posterShort,
+      clipLong,
+      clipShort,
+      cjkLong,
+      cjkShort,
+      localLogo,
+    ]) {
+      expect(fs.existsSync(kept)).toBe(true);
+    }
+
+    // sunflower.png 存活引用不应误保同名后缀 flower.png
+    const sunSurvivorRes = await execCli([
+      ...baseArgs,
+      "prompt",
+      "create",
+      "--title",
+      "CLI Sunflower Survivor",
+      "--user-prompt",
+      "![s](local-image://sunflower.png)",
+    ]);
+    expect(sunSurvivorRes.exitCode).toBe(0);
+    const flowerOwnerRes = await execCli([
+      ...baseArgs,
+      "prompt",
+      "create",
+      "--title",
+      "CLI Flower Owner",
+      "--user-prompt",
+      "Owner",
+      "--images",
+      "flower.png,sunflower.png",
+    ]);
+    expect(flowerOwnerRes.exitCode).toBe(0);
+    const delFlowerOwnerRes = await execCli([
+      ...baseArgs,
+      "prompt",
+      "delete",
+      flowerOwnerRes.json.id as string,
+    ]);
+    expect(delFlowerOwnerRes.exitCode).toBe(0);
+    expect(fs.existsSync(flowerImg)).toBe(false);
+    expect(fs.existsSync(sunflowerImg)).toBe(true);
+
+    // 仅正文历史残留引用的文件：update 清空数组时受历史版本保护保留，删除 Prompt 时不从自由文本推断自动删除
     const verPromptRes = await execCli([
       ...baseArgs,
       "prompt",
       "create",
       "--title",
-      "CLI Version Cascade",
+      "CLI Version History Guard",
       "--user-prompt",
       "![k](local-image://ver-keep.png) [v](local-video://ver-keep.mp4)",
       "--images",
@@ -1066,7 +1154,7 @@ describe("prompt CLI commands", () => {
       verPromptId,
     ]);
     expect(delVerRes.exitCode).toBe(0);
-    expect(fs.existsSync(versionImg)).toBe(false);
-    expect(fs.existsSync(versionVid)).toBe(false);
+    expect(fs.existsSync(versionImg)).toBe(true);
+    expect(fs.existsSync(versionVid)).toBe(true);
   });
 });

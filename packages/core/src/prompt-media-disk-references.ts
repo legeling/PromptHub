@@ -285,8 +285,67 @@ function extractBackgroundImageValuesFromSettingsObject(
   return found;
 }
 
+const CORRUPT_TEXT_PREFIX_BOUNDARY_CHARS = new Set([
+  "/",
+  "\\",
+  '"',
+  "'",
+  "`",
+  "<",
+  "(",
+  "[",
+  "{",
+  ",",
+  ";",
+  ":",
+  "=",
+  "：",
+]);
+const CORRUPT_TEXT_WHITESPACE_PATTERN = /\s/u;
+
 /**
- * 在损坏的文本配置中按 NFC + 小写与百分号编码形式保守锁定所有提及的候选图片。
+ * 校验损坏配置文本中命中的候选图片文件名是否具有合法前缀分隔边界。
+ *
+ * @param normalizedRaw - 已做 NFC + 小写归一化的原始文本
+ * @param needle - 候选图片文件名或百分号编码形式
+ * @returns 存在带合法前边界的命中时返回 `true`
+ * @throws {never} 本函数不抛出异常
+ */
+function includesImageWithPrefixBoundary(
+  normalizedRaw: string,
+  needle: string,
+): boolean {
+  if (needle.length === 0) {
+    return false;
+  }
+
+  let searchFrom = 0;
+  while (searchFrom <= normalizedRaw.length - needle.length) {
+    const matchIndex = normalizedRaw.indexOf(needle, searchFrom);
+    if (matchIndex === -1) {
+      return false;
+    }
+
+    if (matchIndex === 0) {
+      return true;
+    }
+
+    const prevChar = normalizedRaw[matchIndex - 1];
+    if (
+      CORRUPT_TEXT_WHITESPACE_PATTERN.test(prevChar) ||
+      CORRUPT_TEXT_PREFIX_BOUNDARY_CHARS.has(prevChar)
+    ) {
+      return true;
+    }
+
+    searchFrom = matchIndex + 1;
+  }
+
+  return false;
+}
+
+/**
+ * 在损坏的文本配置中按带前缀分隔边界的 NFC + 小写与百分号编码形式保守锁定所有提及的候选图片。
  *
  * @param rawText - 原始文件内容
  * @param candidates - 可选候选媒体集合
@@ -306,20 +365,23 @@ function protectCandidateImagesInCorruptText(
   const hasPercent = normalizedRaw.includes("%");
   for (const image of candidates.images) {
     const key = normalizeMediaComparisonKey(image);
-    if (normalizedRaw.includes(key)) {
+    if (includesImageWithPrefixBoundary(normalizedRaw, key)) {
       protectedImages.add(image);
       continue;
     }
 
     if (hasPercent) {
       const encodedNfc = encodeURIComponent(image.normalize("NFC")).toLowerCase();
-      if (normalizedRaw.includes(encodedNfc)) {
+      if (includesImageWithPrefixBoundary(normalizedRaw, encodedNfc)) {
         protectedImages.add(image);
         continue;
       }
 
       const encodedNfd = encodeURIComponent(image.normalize("NFD")).toLowerCase();
-      if (encodedNfd !== encodedNfc && normalizedRaw.includes(encodedNfd)) {
+      if (
+        encodedNfd !== encodedNfc &&
+        includesImageWithPrefixBoundary(normalizedRaw, encodedNfd)
+      ) {
         protectedImages.add(image);
       }
     }
@@ -844,6 +906,25 @@ function querySkillDiskLocations(
 }
 
 /**
+ * 若目标目录位于存储根目录内则返回根目录路径用于祖先防软链校验，否则返回 `undefined`。
+ *
+ * @param resolvedRoot - 规范存储根目录
+ * @param targetPath - 待扫描目标目录
+ * @returns 根目录护栏或 `undefined`
+ * @throws {never} 本函数不抛出异常
+ */
+function resolveRootGuard(
+  resolvedRoot: string,
+  targetPath: string,
+): string | undefined {
+  if (isSameOrInsidePath(resolvedRoot, targetPath)) {
+    return resolvedRoot;
+  }
+
+  return undefined;
+}
+
+/**
  * 盘点所有托管与外链 Skill 目录（含当前 `files/` 正文文档与 `.prompthub/versions/` 历史快照）的媒体引用。
  *
  * @param resolvedRoot - 规范存储根目录
@@ -941,25 +1022,19 @@ function scanSkillDiskReferences(
 
     for (const row of skillLocations.rows) {
       for (const skillRoot of skillRoots) {
-        const rootGuard = isSameOrInsidePath(resolvedRoot, skillRoot)
-          ? resolvedRoot
-          : undefined;
+        const rootGuard = resolveRootGuard(resolvedRoot, skillRoot);
         enqueueScanDir(getManagedSkillPackagePath(row.id, skillRoot), rootGuard);
         enqueueScanDir(getSkillHistoryDirectory(row.id, skillRoot), rootGuard);
       }
       if (typeof row.local_repo_path === "string" && row.local_repo_path.length > 0) {
         const repoPath = path.resolve(row.local_repo_path);
-        const rootGuard = isSameOrInsidePath(resolvedRoot, repoPath)
-          ? resolvedRoot
-          : undefined;
+        const rootGuard = resolveRootGuard(resolvedRoot, repoPath);
         enqueueScanDir(repoPath, rootGuard);
       }
     }
   } else {
     for (const skillRoot of skillRoots) {
-      const rootGuard = isSameOrInsidePath(resolvedRoot, skillRoot)
-        ? resolvedRoot
-        : undefined;
+      const rootGuard = resolveRootGuard(resolvedRoot, skillRoot);
       enqueueScanDir(skillRoot, rootGuard);
     }
 
@@ -972,9 +1047,7 @@ function scanSkillDiskReferences(
         isSameOrInsidePath(skillRoot, repoPath),
       );
       if (!alreadyInsideSkillRoot) {
-        const rootGuard = isSameOrInsidePath(resolvedRoot, repoPath)
-          ? resolvedRoot
-          : undefined;
+        const rootGuard = resolveRootGuard(resolvedRoot, repoPath);
         enqueueScanDir(repoPath, rootGuard);
       }
     }

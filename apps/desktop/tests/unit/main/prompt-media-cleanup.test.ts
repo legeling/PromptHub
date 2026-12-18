@@ -297,4 +297,55 @@ describe("Desktop prompt IPC orphan media cleanup", () => {
     expect(fs.existsSync(lockedImg)).toBe(true);
     expect(warnSpy).toHaveBeenCalled();
   });
+
+  it("never infers deletion from free-text links or external URLs on PROMPT_DELETE and respects prefix boundaries", async () => {
+    const posterLong = seedImage("poster.png 副本.png");
+    const posterShort = seedImage("poster.png");
+    const clipLong = seedVideo("clip.mp4 副本.mp4");
+    const clipShort = seedVideo("clip.mp4");
+    const cjkLong = seedImage("春天.png，终稿.png");
+    const cjkShort = seedImage("春天.png");
+    const localLogo = seedImage("logo.png");
+    const flowerImg = seedImage("flower.png");
+    const sunflowerImg = seedImage("sunflower.png");
+
+    const freeTextOnly = promptDb.create({
+      title: "Free text only",
+      userPrompt: [
+        "![稿件](<local-image://poster.png 副本.png>)",
+        '"local-video://clip.mp4 副本.mp4"',
+        "![花](local-image://春天.png，终稿.png)",
+        "![官网](https://example.org/api/media/images/logo.png)",
+      ].join("\n"),
+    });
+
+    expect(await invoke(IPC_CHANNELS.PROMPT_DELETE, freeTextOnly.id)).toBe(true);
+    expect(trashItemMock).not.toHaveBeenCalled();
+    for (const filePath of [
+      posterLong,
+      posterShort,
+      clipLong,
+      clipShort,
+      cjkLong,
+      cjkShort,
+      localLogo,
+    ]) {
+      expect(fs.existsSync(filePath)).toBe(true);
+    }
+
+    promptDb.create({
+      title: "Sunflower keeper",
+      userPrompt: "![s](local-image://sunflower.png)",
+    });
+    const flowerOwner = promptDb.create({
+      title: "Flower owner",
+      userPrompt: "Has both attachments",
+      images: ["flower.png", "sunflower.png"],
+    });
+
+    expect(await invoke(IPC_CHANNELS.PROMPT_DELETE, flowerOwner.id)).toBe(true);
+    expect(fs.existsSync(flowerImg)).toBe(false);
+    expect(fs.existsSync(sunflowerImg)).toBe(true);
+    expect(trashItemMock).toHaveBeenCalledTimes(1);
+  });
 });

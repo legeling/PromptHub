@@ -8,7 +8,6 @@ import {
   WEB_VIDEO_API_PREFIX,
   computeUnboundPromptMediaCandidates,
   createEmptyPromptMediaFileSet,
-  extractEmbeddedFileNamesFromText,
   extractEmbeddedMediaReferencesFromText,
   extractPromptMediaReferences,
   filterNormalizedMediaList,
@@ -215,16 +214,15 @@ export function readPromptMediaReferencesById(
 }
 
 /**
- * 在删除指定 Prompt 前，收集其自身及即将随 `ON DELETE CASCADE` 一并移除的
- * `prompt_versions`、`prompt_test_runs` 中全部规范本地媒体文件名作为回收候选集。
+ * 在删除指定 Prompt 前，严格从结构化附件数组列收集回收候选集（零误删不对称契约核心）。
  *
- * 覆盖：
- * - `prompts` 当前行的 `images`/`videos` 数组与正文内嵌本地媒体链接；
- * - 该 `promptId` 对应全部 `prompt_versions`（含可选 `images`/`videos` 列与版本正文内嵌链接）；
- * - 该 `promptId` 对应全部 `prompt_test_runs.snapshot_json` 内嵌链接。
+ * 仅覆盖：
+ * - `prompts` 当前行的结构化 `images` / `videos` 数组；
+ * - 该 `promptId` 对应 `prompt_versions` 中如存在的可选结构化扩展列 `images` / `videos`。
  *
- * 删除事务提交后再经 `resolveReclaimablePromptMedia` 复核全库剩余引用，即可在零误删前提下
- * 释放仅剩历史版本引用的媒体文件，消除级联删除后的孤儿残留。
+ * **严禁**从自由文本列（`prompts` 正文/备注、`prompt_versions` 文本列、`prompt_test_runs.snapshot_json`）
+ * 或外站 URL（如 `https://example.org/api/media/images/logo.png`）推断删除候选；自由文本仅参与
+ * `collectReferencedPromptMedia` 广义引用保护，绝不驱动自动物理删除。
  *
  * @param database - SQLite 数据库实例（须在 `DELETE FROM prompts` 执行前调用）
  * @param promptId - 即将被删除的 Prompt ID
@@ -242,7 +240,6 @@ export function readPromptDeleteMediaCandidates(
   if (tables.has(TABLE_PROMPTS)) {
     const promptColumns = listTableColumns(database, TABLE_PROMPTS);
     const selectColumns: string[] = [];
-    const textColumns: string[] = [];
     const hasImages = promptColumns.has(COLUMN_IMAGES);
     const hasVideos = promptColumns.has(COLUMN_VIDEOS);
     if (hasImages) {
@@ -250,13 +247,6 @@ export function readPromptDeleteMediaCandidates(
     }
     if (hasVideos) {
       selectColumns.push(COLUMN_VIDEOS);
-    }
-    const promptTextSpec = EMBEDDED_TEXT_TABLE_SPECS[0];
-    for (const column of promptTextSpec.columns) {
-      if (promptColumns.has(column)) {
-        selectColumns.push(column);
-        textColumns.push(column);
-      }
     }
 
     if (selectColumns.length > 0) {
@@ -279,13 +269,6 @@ export function readPromptDeleteMediaCandidates(
             rawVideos.push(...parsedVideos);
           }
         }
-        for (const column of textColumns) {
-          const textValue = row[column];
-          if (typeof textValue === "string" && textValue.length > 0) {
-            rawImages.push(...extractEmbeddedFileNamesFromText(textValue, "images"));
-            rawVideos.push(...extractEmbeddedFileNamesFromText(textValue, "videos"));
-          }
-        }
       }
     }
   }
@@ -293,7 +276,6 @@ export function readPromptDeleteMediaCandidates(
   if (tables.has(TABLE_PROMPT_VERSIONS)) {
     const versionColumns = listTableColumns(database, TABLE_PROMPT_VERSIONS);
     const selectColumns: string[] = [];
-    const textColumns: string[] = [];
     const hasImages = versionColumns.has(COLUMN_IMAGES);
     const hasVideos = versionColumns.has(COLUMN_VIDEOS);
     if (hasImages) {
@@ -301,13 +283,6 @@ export function readPromptDeleteMediaCandidates(
     }
     if (hasVideos) {
       selectColumns.push(COLUMN_VIDEOS);
-    }
-    const versionTextSpec = EMBEDDED_TEXT_TABLE_SPECS[1];
-    for (const column of versionTextSpec.columns) {
-      if (versionColumns.has(column)) {
-        selectColumns.push(column);
-        textColumns.push(column);
-      }
     }
 
     if (selectColumns.length > 0) {
@@ -329,30 +304,6 @@ export function readPromptDeleteMediaCandidates(
           if (parsedVideos !== null) {
             rawVideos.push(...parsedVideos);
           }
-        }
-        for (const column of textColumns) {
-          const textValue = row[column];
-          if (typeof textValue === "string" && textValue.length > 0) {
-            rawImages.push(...extractEmbeddedFileNamesFromText(textValue, "images"));
-            rawVideos.push(...extractEmbeddedFileNamesFromText(textValue, "videos"));
-          }
-        }
-      }
-    }
-  }
-
-  if (tables.has(TABLE_PROMPT_TEST_RUNS)) {
-    const runColumns = listTableColumns(database, TABLE_PROMPT_TEST_RUNS);
-    if (runColumns.has("snapshot_json")) {
-      const rows = database
-        .prepare(
-          `SELECT snapshot_json AS text_value FROM ${TABLE_PROMPT_TEST_RUNS} WHERE prompt_id = ? AND snapshot_json IS NOT NULL`,
-        )
-        .all(promptId) as TextValueRow[];
-      for (const row of rows) {
-        if (typeof row.text_value === "string" && row.text_value.length > 0) {
-          rawImages.push(...extractEmbeddedFileNamesFromText(row.text_value, "images"));
-          rawVideos.push(...extractEmbeddedFileNamesFromText(row.text_value, "videos"));
         }
       }
     }

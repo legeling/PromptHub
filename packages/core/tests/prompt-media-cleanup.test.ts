@@ -674,12 +674,18 @@ describe("prompt media reference analysis and orphan cleanup", () => {
     expect(protectedResult.reclaimed.images).toEqual([]);
     expect(fs.existsSync(mediaPath)).toBe(true);
 
-    // 删除最后一条引用（正文 NFD）后，物理文件被正确释放
-    const beforeSurvivor = readPromptDeleteMediaCandidates(fixture.db, survivor.id);
+    // 再删除绑定 NFD 附件的最后一条结构化引用，物理文件应正确释放
+    const nfdAttached = fixture.promptDb.create({
+      title: "NFD structured attachment",
+      userPrompt: "Last structured owner",
+      images: [nfdName],
+    });
     expect(fixture.promptDb.delete(survivor.id)).toBe(true);
+    const beforeFinal = readPromptDeleteMediaCandidates(fixture.db, nfdAttached.id);
+    expect(fixture.promptDb.delete(nfdAttached.id)).toBe(true);
     const freedResult = await reclaimUnreferencedPromptMedia({
       database: fixture.db,
-      candidates: computeUnboundPromptMediaCandidates(beforeSurvivor),
+      candidates: computeUnboundPromptMediaCandidates(beforeFinal),
       imagesDir: fixture.imagesDir,
       videosDir: fixture.videosDir,
       rootPath: fixture.root,
@@ -834,44 +840,91 @@ describe("prompt media reference analysis and orphan cleanup", () => {
     expect(fs.existsSync(vidB)).toBe(false);
   });
 
-  it("reclaims media only left in prompt_versions once deleting the prompt cascades those versions", async () => {
+  it("reclaims structured prompt_versions media on cascade delete while never inferring delete candidates from free text or external URLs", async () => {
     const fixture = createMediaFixture();
     const keepImg = writeMediaFile(fixture.imagesDir, "keep.png");
     const keepVid = writeMediaFile(fixture.videosDir, "keep.mp4");
+    const posterLong = writeMediaFile(fixture.imagesDir, "poster.png 副本.png", "long-img");
+    const posterShort = writeMediaFile(fixture.imagesDir, "poster.png", "short-img");
+    const clipLong = writeMediaFile(fixture.videosDir, "clip.mp4 副本.mp4", "long-vid");
+    const clipShort = writeMediaFile(fixture.videosDir, "clip.mp4", "short-vid");
+    const cjkLong = writeMediaFile(fixture.imagesDir, "春天.png，终稿.png", "cjk-long");
+    const cjkShort = writeMediaFile(fixture.imagesDir, "春天.png", "cjk-short");
+    const localLogo = writeMediaFile(fixture.imagesDir, "logo.png", "local-logo");
 
-    const prompt = fixture.promptDb.create({
-      title: "Version cascade prompt",
-      userPrompt: "![img](local-image://keep.png) [vid](local-video://keep.mp4)",
-      images: ["keep.png"],
-      videos: ["keep.mp4"],
-    });
-
-    // 第 1 步：更新正文并清空 images/videos；历史版本仍保留引用，文件不得被删
-    const beforeUpdate = readPromptMediaReferencesById(fixture.db, prompt.id);
-    const updated = fixture.promptDb.update(prompt.id, {
-      userPrompt: "Body cleared",
+    // 1) 无附件 Prompt 正文包含尖括号/引号/中文逗号长文件名与外站 URL：删除时绝不推断任何本地删除候选
+    const bodyOnlyPrompt = fixture.promptDb.create({
+      title: "Body-only free text links",
+      userPrompt: [
+        "![稿件](<local-image://poster.png 副本.png>)",
+        '"local-video://clip.mp4 副本.mp4"',
+        "![花](local-image://春天.png，终稿.png)",
+        "![官网](https://example.org/api/media/images/logo.png)",
+      ].join("\n"),
       images: [],
       videos: [],
     });
-    expect(updated).not.toBeNull();
-    const updateRes = await reclaimUnreferencedPromptMedia({
+    const bodyOnlyCandidates = readPromptDeleteMediaCandidates(
+      fixture.db,
+      bodyOnlyPrompt.id,
+    );
+    expect(bodyOnlyCandidates).toEqual({ images: [], videos: [] });
+    expect(fixture.promptDb.delete(bodyOnlyPrompt.id)).toBe(true);
+    const bodyOnlyRes = await reclaimUnreferencedPromptMedia({
       database: fixture.db,
-      candidates: computeUnboundPromptMediaCandidates(
-        beforeUpdate,
-        extractPromptMediaReferences(updated),
-      ),
+      candidates: computeUnboundPromptMediaCandidates(bodyOnlyCandidates),
       imagesDir: fixture.imagesDir,
       videosDir: fixture.videosDir,
       rootPath: fixture.root,
     });
-    expect(updateRes.reclaimed).toEqual({ images: [], videos: [] });
-    expect(fs.existsSync(keepImg)).toBe(true);
-    expect(fs.existsSync(keepVid)).toBe(true);
+    expect(bodyOnlyRes.reclaimed).toEqual({ images: [], videos: [] });
+    for (const untouched of [
+      posterLong,
+      posterShort,
+      clipLong,
+      clipShort,
+      cjkLong,
+      cjkShort,
+      localLogo,
+    ]) {
+      expect(fs.existsSync(untouched)).toBe(true);
+    }
 
-    // 第 2 步：删除 Prompt 级联清空 prompt_versions，候选集含历史版本引用并安全释放
+    // 2) 结构化数组中误存外站 URL 也不产生本地删除候选
+    const externalArrayPrompt = fixture.promptDb.create({
+      title: "External URL in images array",
+      userPrompt: "External only",
+      images: ["https://example.org/api/media/images/logo.png"],
+    });
+    expect(
+      readPromptDeleteMediaCandidates(fixture.db, externalArrayPrompt.id),
+    ).toEqual({ images: [], videos: [] });
+    expect(fixture.promptDb.delete(externalArrayPrompt.id)).toBe(true);
+    expect(fs.existsSync(localLogo)).toBe(true);
+
+    // 3) 扩展 schema 下若 prompt_versions 具备结构化 images/videos 列，删除 Prompt 级联清版本后可准确释放
+    fixture.db.exec("ALTER TABLE prompt_versions ADD COLUMN images TEXT");
+    fixture.db.exec("ALTER TABLE prompt_versions ADD COLUMN videos TEXT");
+    const prompt = fixture.promptDb.create({
+      title: "Version cascade prompt",
+      userPrompt: "Has structured version media",
+      images: ["keep.png"],
+      videos: ["keep.mp4"],
+    });
+    const updated = fixture.promptDb.update(prompt.id, {
+      userPrompt: "Cleared current attachments",
+      images: [],
+      videos: [],
+    });
+    expect(updated).not.toBeNull();
+    fixture.db
+      .prepare(
+        "UPDATE prompt_versions SET images = ?, videos = ? WHERE prompt_id = ?",
+      )
+      .run(JSON.stringify(["keep.png"]), JSON.stringify(["keep.mp4"]), prompt.id);
+
     const beforeDelete = readPromptDeleteMediaCandidates(fixture.db, prompt.id);
-    expect(beforeDelete.images).toEqual(["keep.png"]);
-    expect(beforeDelete.videos).toEqual(["keep.mp4"]);
+    expect(beforeDelete).toEqual({ images: ["keep.png"], videos: ["keep.mp4"] });
     expect(fixture.promptDb.delete(prompt.id)).toBe(true);
 
     const deleteRes = await reclaimUnreferencedPromptMedia({
@@ -887,6 +940,43 @@ describe("prompt media reference analysis and orphan cleanup", () => {
     });
     expect(fs.existsSync(keepImg)).toBe(false);
     expect(fs.existsSync(keepVid)).toBe(false);
+  });
+
+  it("enforces prefix boundary in conservative raw-text fallback so sunflower.png does not protect flower.png while adjacent CJK prose remains protected", async () => {
+    const fixture = createMediaFixture();
+    const flowerPath = writeMediaFile(fixture.imagesDir, "flower.png");
+    const sunflowerPath = writeMediaFile(fixture.imagesDir, "sunflower.png");
+    const adjacentPath = writeMediaFile(fixture.imagesDir, "adjacent.png");
+
+    fixture.promptDb.create({
+      title: "Sunflower and adjacent CJK survivor",
+      userPrompt: "![s](local-image://sunflower.png) 以及 local-image://adjacent.png请看这里",
+    });
+
+    const doomed = fixture.promptDb.create({
+      title: "Doomed attachments",
+      userPrompt: "Delete me",
+      images: ["flower.png", "sunflower.png", "adjacent.png"],
+    });
+
+    const beforeDelete = readPromptDeleteMediaCandidates(fixture.db, doomed.id);
+    expect(fixture.promptDb.delete(doomed.id)).toBe(true);
+
+    const result = await reclaimUnreferencedPromptMedia({
+      database: fixture.db,
+      candidates: computeUnboundPromptMediaCandidates(beforeDelete),
+      imagesDir: fixture.imagesDir,
+      videosDir: fixture.videosDir,
+      rootPath: fixture.root,
+    });
+
+    expect(result.reclaimed).toEqual({
+      images: ["flower.png"],
+      videos: [],
+    });
+    expect(fs.existsSync(flowerPath)).toBe(false);
+    expect(fs.existsSync(sunflowerPath)).toBe(true);
+    expect(fs.existsSync(adjacentPath)).toBe(true);
   });
 
   it("refuses symlinked base directory, symlinked ancestor directory, and directory targets without touching outside files", async () => {
