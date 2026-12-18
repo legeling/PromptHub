@@ -39,6 +39,34 @@ export interface CliRulesBundle {
   records: RuleBackupRecord[];
 }
 
+/**
+ * 按首个 `--` 选项终结符拆分参数数组：`optionArgs` 仅包含首个 `--` 之前的可解析选项与位置参数，
+ * `literalArgs` 原样保留首个 `--` 之后的全部字面量参数（不含终结符本身）。
+ *
+ * @param args - 原始命令行参数数组
+ * @returns 拆分后的选项段、字面量段以及是否存在终结符
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function splitArgsAtTerminator(args: string[]): {
+  optionArgs: string[];
+  literalArgs: string[];
+  hasTerminator: boolean;
+} {
+  const separatorIndex = args.indexOf("--");
+  if (separatorIndex === -1) {
+    return {
+      optionArgs: [...args],
+      literalArgs: [],
+      hasTerminator: false,
+    };
+  }
+  return {
+    optionArgs: args.slice(0, separatorIndex),
+    literalArgs: args.slice(separatorIndex + 1),
+    hasTerminator: true,
+  };
+}
+
 export function takeOption(args: string[], name: string): string | undefined {
   const index = args.indexOf(name);
   if (index === -1) {

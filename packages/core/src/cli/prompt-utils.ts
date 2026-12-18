@@ -22,6 +22,7 @@ import {
   parseVariablesOption,
   readJsonOption,
   readTextOption,
+  splitArgsAtTerminator,
   takeFlag,
   takeOption,
   type PromptDiffField,
@@ -196,31 +197,43 @@ export function resolvePromptUpdateArgs(args: string[]): UpdatePromptDTO {
   return data;
 }
 
+/**
+ * 解析 `prompt search` 命令行参数。
+ *
+ * 先按首个 `--` 切分选项段与字面量段：前半段解析所有结构化过滤选项并拒绝未知 `--xxx` 选项，
+ * 再将前半段剩余普通位置参数与 `--` 之后的全部字面量按空格合并为多词 `AND` 关键词，
+ * 避免 `-- --full` / `-- --ar 16:9` 或不加引号的多词检索被静默截断或误判为选项。
+ *
+ * @param args - `prompt search` 之后的原始参数数组
+ * @returns 标准化后的 `SearchQuery`
+ * @throws {CliError} 存在未知选项或非法枚举/数值参数时抛出 `USAGE_ERROR`
+ */
 export function resolvePromptSearchArgs(args: string[]): SearchQuery {
-  let keyword: string | undefined;
-  if (args[0] === "--") {
-    args.shift();
-    keyword = args.shift();
-  } else if (args[0] && !args[0].startsWith("--")) {
-    keyword = args.shift();
-  }
-  const scope = parsePromptScopeOption(takeOption(args, "--scope"));
-  const folderId = takeOption(args, "--folder-id");
-  const tags = parseCsv(takeOption(args, "--tags"));
-  const sortBy = takeOption(args, "--sort-by") as SearchQuery["sortBy"];
+  const { optionArgs, literalArgs } = splitArgsAtTerminator(args);
+  const scope = parsePromptScopeOption(takeOption(optionArgs, "--scope"));
+  const folderId = takeOption(optionArgs, "--folder-id");
+  const tags = parseCsv(takeOption(optionArgs, "--tags"));
+  const sortBy = takeOption(optionArgs, "--sort-by") as SearchQuery["sortBy"];
   const sortOrder = takeOption(
-    args,
+    optionArgs,
     "--sort-order",
   ) as SearchQuery["sortOrder"];
-  const limit = parseNumberOption(takeOption(args, "--limit"), "--limit");
-  const offset = parseNumberOption(takeOption(args, "--offset"), "--offset");
-  const isFavorite = takeFlag(args, "--favorite")
+  const limit = parseNumberOption(takeOption(optionArgs, "--limit"), "--limit");
+  const offset = parseNumberOption(
+    takeOption(optionArgs, "--offset"),
+    "--offset",
+  );
+  const isFavorite = takeFlag(optionArgs, "--favorite")
     ? true
-    : takeFlag(args, "--unfavorite")
+    : takeFlag(optionArgs, "--unfavorite")
       ? false
       : undefined;
 
-  ensureNoUnknownOptions(args);
+  ensureNoUnknownOptions(optionArgs);
+
+  const keywordParts = [...optionArgs, ...literalArgs];
+  const keyword =
+    keywordParts.length > 0 ? keywordParts.join(" ") : undefined;
 
   return {
     scope,

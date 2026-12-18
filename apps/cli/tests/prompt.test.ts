@@ -106,6 +106,102 @@ describe("prompt CLI commands", () => {
     expect(await titles('灯具盘点" OR 其他班次')).toEqual([]);
   });
 
+  it("preserves literal flag-like terms after `--` and merges multiple positional terms with strict AND", async () => {
+    const dataArgs = withDataDir(makeTempRoot(tempDirs));
+    const args = [...dataArgs, "prompt"];
+
+    const createRecord = async (
+      title: string,
+      userPrompt: string,
+      tags: string,
+    ): Promise<string> => {
+      const created = await execCli([
+        ...args,
+        "create",
+        "--title",
+        title,
+        "--user-prompt",
+        userPrompt,
+        "--tags",
+        tags,
+      ]);
+      expect(created.exitCode).toBe(0);
+      return created.json.id as string;
+    };
+
+    const idA = await createRecord(
+      "双语合同模板",
+      "专业翻译合同条款 --ar 16:9",
+      "晚班",
+    );
+    const idB = await createRecord(
+      "宽幅画作模板",
+      "cinema frame --ar 4:3",
+      "早班",
+    );
+    const idC = await createRecord(
+      "参数手册条目",
+      "支持字面量 --full --summary --help -h --quiet --output 与翻译说明",
+      "文档",
+    );
+    const idD = await createRecord(
+      "晚班参数条目",
+      "夜间巡检 --ar 1:1",
+      "晚班",
+    );
+    await createRecord("无关对照组", "ordinary plain content", "其他");
+
+    async function searchIds(...searchArgs: string[]): Promise<string[]> {
+      const result = await execCli([...args, "search", ...searchArgs]);
+      expect(result.exitCode).toBe(0);
+      expect(Array.isArray(result.json)).toBe(true);
+      return result.json.map((prompt: { id: string }) => prompt.id).sort();
+    }
+
+    // `--` 后的全局/帮助/输出选项名必须作为字面量搜索词，绝不被吞掉导致退回全库
+    expect(await searchIds("--", "--full")).toEqual([idC]);
+    expect(await searchIds("--", "--summary")).toEqual([idC]);
+    expect(await searchIds("--", "--help")).toEqual([idC]);
+    expect(await searchIds("--", "-h")).toEqual([idC]);
+    expect(await searchIds("--", "--quiet")).toEqual([idC]);
+    expect(await searchIds("--", "--output")).toEqual([idC]);
+
+    // `--` 前的全局选项生效，同时 `--` 后的同类选项名保持字面量检索
+    const fullAndLiteral = await execCli([
+      ...dataArgs,
+      "--full",
+      "prompt",
+      "search",
+      "--",
+      "--summary",
+    ]);
+    expect(fullAndLiteral.exitCode).toBe(0);
+    expect(fullAndLiteral.json).toHaveLength(1);
+    expect(fullAndLiteral.json[0].id).toBe(idC);
+    expect(fullAndLiteral.json[0].userPrompt).toContain("--summary");
+
+    // `--` 后多段不加引号字面量按空格合并为多词 AND（仅命中 A，不误命中 B）
+    expect(await searchIds("--", "--ar", "16:9")).toEqual([idA]);
+
+    // 结构化筛选在 `--` 前生效，字面量在 `--` 后生效
+    expect(await searchIds("--tags", "晚班", "--", "--ar")).toEqual(
+      [idA, idD].sort(),
+    );
+    expect(await searchIds("--tags", "晚班", "--", "--ar", "16:9")).toEqual([
+      idA,
+    ]);
+
+    // 不加引号的多位置搜索词按空格合并为多词严格 AND（仅命中同时含「翻译」与「合同」的 A，排除只含「翻译」的 C）
+    expect(await searchIds("翻译", "合同")).toEqual([idA]);
+    expect(
+      await searchIds("翻译", "--tags", "晚班", "合同", "--", "--ar"),
+    ).toEqual([idA]);
+
+    // `--` 前的未知选项仍严格报用法错误
+    const badOpt = await execCli([...args, "search", "--tag", "晚班"]);
+    expect(badOpt.exitCode).toBe(2);
+  });
+
   it("normalizes CSV tags by trimming whitespace and dropping empty items", async () => {
     const root = makeTempRoot(tempDirs);
 

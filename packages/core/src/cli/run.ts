@@ -46,7 +46,11 @@ import {
   mapMcpConfigError,
   suppressConsoleNoise,
 } from "./io";
-import { requirePositional, takeOption } from "./args";
+import {
+  requirePositional,
+  splitArgsAtTerminator,
+  takeOption,
+} from "./args";
 
 // Re-export public types used by tests and consumers
 export type {
@@ -65,19 +69,26 @@ function configureCliRuntime(
   detail: OutputDetail;
   output: OutputFormat;
 } {
-  const nextArgs = cloneArgs(args);
-  const dataDir = takeOption(nextArgs, "--data-dir");
-  const appDataDir = takeOption(nextArgs, "--app-data-dir");
+  const { optionArgs, literalArgs, hasTerminator } = splitArgsAtTerminator(
+    cloneArgs(args),
+  );
+  const dataDir = takeOption(optionArgs, "--data-dir");
+  const appDataDir = takeOption(optionArgs, "--app-data-dir");
   const outputOption =
-    takeOption(nextArgs, "--output") ?? takeOption(nextArgs, "-o") ?? "json";
-  const detailFlags = nextArgs.filter((arg) =>
+    takeOption(optionArgs, "--output") ??
+    takeOption(optionArgs, "-o") ??
+    "json";
+  const detailFlags = optionArgs.filter((arg) =>
     ["--summary", "--full", "--quiet"].includes(arg),
   );
-  for (let index = nextArgs.length - 1; index >= 0; index -= 1) {
-    if (["--summary", "--full", "--quiet"].includes(nextArgs[index])) {
-      nextArgs.splice(index, 1);
+  for (let index = optionArgs.length - 1; index >= 0; index -= 1) {
+    if (["--summary", "--full", "--quiet"].includes(optionArgs[index])) {
+      optionArgs.splice(index, 1);
     }
   }
+  const nextArgs = hasTerminator
+    ? [...optionArgs, "--", ...literalArgs]
+    : optionArgs;
 
   if (detailFlags.length > 1) {
     throw new CliError(

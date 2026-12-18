@@ -14,6 +14,7 @@ import {
   parseNumberOption,
   parsePromptVariablesMap,
   requirePositional,
+  splitArgsAtTerminator,
   takeFlag,
   takeOption,
 } from "./args";
@@ -44,10 +45,11 @@ export async function handlePromptCommand(
 ): Promise<void> {
   if (args[0] === "store") {
     const storeArgs = args.slice(1);
+    const { optionArgs: storeOptionArgs } = splitArgsAtTerminator(storeArgs);
     if (
       storeArgs.length === 0 ||
-      storeArgs.includes("--help") ||
-      storeArgs.includes("-h")
+      storeOptionArgs.includes("--help") ||
+      storeOptionArgs.includes("-h")
     ) {
       context.io.stdout(PROMPT_STORE_HELP);
       return;
@@ -58,7 +60,12 @@ export async function handlePromptCommand(
     return;
   }
 
-  if (args.length === 0 || takeFlag(args, "--help") || takeFlag(args, "-h")) {
+  const { optionArgs: promptOptionArgs } = splitArgsAtTerminator(args);
+  if (
+    args.length === 0 ||
+    promptOptionArgs.includes("--help") ||
+    promptOptionArgs.includes("-h")
+  ) {
     context.io.stdout(PROMPT_HELP);
     return;
   }
