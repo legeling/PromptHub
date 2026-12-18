@@ -65,8 +65,8 @@ function readLatestSelectedPromptId(): string | null {
 }
 
 /**
- * 切换文件夹时清空旧选中项；若当前处于搜索态且同轮顶栏已定位到目标目录内的有效结果，
- * 则保留该新选中项，避免解锁私密目录或切换目录搜索时被反手清空详情区。
+ * 切换文件夹时清空旧选中项；首次挂载不清空，避免覆盖 `usePromptSelectionRestore` 刚恢复的 `lastSelectedId`；
+ * 若当前处于搜索态且同轮顶栏已定位到目标目录内的有效结果，则保留该新选中项，避免解锁私密目录或切换目录搜索时被反手清空详情区。
  *
  * @param folderId - 当前选中的目录 ID
  * @param hasSearchQuery - 当前是否处于非空搜索态
@@ -80,6 +80,7 @@ function useFolderSelectionReset(
   visiblePromptIdSet: ReadonlySet<string>,
   selectPrompt: (id: string | null) => void,
 ) {
+  const previousFolderIdRef = useRef<string | null>(folderId);
   const latestSearchVisibilityRef = useRef({
     hasSearchQuery,
     visiblePromptIdSet,
@@ -90,6 +91,12 @@ function useFolderSelectionReset(
   };
 
   useEffect(() => {
+    if (previousFolderIdRef.current === folderId) {
+      return;
+    }
+
+    previousFolderIdRef.current = folderId;
+
     const latest = latestSearchVisibilityRef.current;
     if (latest.hasSearchQuery) {
       const latestSelectedId = readLatestSelectedPromptId();

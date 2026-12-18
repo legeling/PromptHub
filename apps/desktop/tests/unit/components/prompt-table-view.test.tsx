@@ -798,4 +798,94 @@ describe("PromptTableView", () => {
     fireEvent.click(secondRow!);
     expect(onSelect).not.toHaveBeenCalled();
   });
+
+  it("recalculates the page for the active selectedId when pageSize changes", async () => {
+    const prompts = Array.from({ length: 23 }, (_, index) =>
+      createPrompt(index + 1),
+    );
+    usePromptStore.setState({
+      selectedId: prompts[22].id,
+      selectedIds: [prompts[22].id],
+      isBatchSelectionActive: false,
+    });
+
+    await renderTableView({ prompts });
+
+    expect(screen.getByRole("button", { name: "Page 3" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    expect(
+      screen.getByRole("button", { name: "Prompt 23" }).closest("tr"),
+    ).toHaveAttribute("data-selected", "true");
+
+    fireEvent.change(screen.getByRole("combobox", { name: "Per page" }), {
+      target: { value: "20" },
+    });
+
+    expect(screen.getByRole("button", { name: "Page 2" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    expect(
+      screen.getByRole("button", { name: "Prompt 23" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Prompt 23" }).closest("tr"),
+    ).toHaveAttribute("data-selected", "true");
+  });
+
+  it("defers batch selection pruning while batchPruningAllowedIdSet still retains pending items", async () => {
+    const prompts = [createPrompt(1), createPrompt(2)];
+    const pendingAllowedIds = new Set<string>([prompts[0].id, prompts[1].id]);
+
+    usePromptStore.setState({
+      promptDetailCache: Object.fromEntries(
+        prompts.map((item) => [item.id, item]),
+      ),
+      selectedId: null,
+      selectedIds: [prompts[1].id],
+      isBatchSelectionActive: true,
+    });
+
+    const { rerender } = await renderWithI18n(
+      <PromptTableView
+        prompts={[prompts[0]]}
+        batchPruningAllowedIdSet={pendingAllowedIds}
+        onSelect={vi.fn()}
+        onToggleFavorite={vi.fn()}
+        onCopy={vi.fn()}
+        onEdit={vi.fn()}
+        onDelete={vi.fn()}
+        onAiTest={vi.fn()}
+        onVersionHistory={vi.fn()}
+        onViewDetail={vi.fn()}
+        onContextMenu={vi.fn()}
+      />,
+      { language: "en" },
+    );
+
+    expect(usePromptStore.getState().isBatchSelectionActive).toBe(true);
+    expect(usePromptStore.getState().selectedIds).toEqual([prompts[1].id]);
+
+    // 待全文就绪且允许集合收敛为仅剩 Prompt 1 时，再正式裁剪并退出批选
+    rerender(
+      <PromptTableView
+        prompts={[prompts[0]]}
+        batchPruningAllowedIdSet={new Set<string>([prompts[0].id])}
+        onSelect={vi.fn()}
+        onToggleFavorite={vi.fn()}
+        onCopy={vi.fn()}
+        onEdit={vi.fn()}
+        onDelete={vi.fn()}
+        onAiTest={vi.fn()}
+        onVersionHistory={vi.fn()}
+        onViewDetail={vi.fn()}
+        onContextMenu={vi.fn()}
+      />,
+    );
+
+    expect(usePromptStore.getState().isBatchSelectionActive).toBe(false);
+    expect(usePromptStore.getState().selectedIds).toEqual([]);
+  });
 });

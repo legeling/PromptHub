@@ -20,6 +20,7 @@ import { usePromptBatchSelection } from './usePromptBatchSelection';
 
 interface PromptKanbanViewProps {
   prompts: PromptSummary[];
+  batchPruningAllowedIdSet?: ReadonlySet<string>;
   highlightTerms?: string[];
   onSelect: (id: string) => void;
   onToggleFavorite: (id: string) => void;
@@ -43,6 +44,7 @@ interface PinnedCard {
 
 export function PromptKanbanView({
   prompts,
+  batchPruningAllowedIdSet,
   highlightTerms = [],
   onSelect,
   onToggleFavorite,
@@ -69,7 +71,11 @@ export function PromptKanbanView({
   }
   const scopeIds = useMemo(() => prompts.map(prompt => prompt.id), [prompts]);
   const allIdSet = useMemo(() => new Set(scopeIds), [scopeIds]);
-  const selection = usePromptBatchSelection({ allIdSet, scopeIds });
+  const selection = usePromptBatchSelection({
+    allIdSet,
+    pruningIdSet: batchPruningAllowedIdSet,
+    scopeIds,
+  });
   const uncategorizedLabel = t('folder.uncategorized', '未分类');
 
   // State for pinned cards

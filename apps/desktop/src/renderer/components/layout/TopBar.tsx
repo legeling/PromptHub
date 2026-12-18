@@ -41,6 +41,7 @@ import { useUIStore } from "../../stores/ui.store";
 import type { CreatePromptDTO } from "@prompthub/shared/types";
 import { usePromptFullTextSearchIds } from "../../hooks/usePromptFullTextSearchIds";
 import { filterVisiblePrompts } from "../../services/prompt-filter";
+import { flattenPromptTree } from "../prompt/prompt-drag-utils";
 import {
   filterVisibleScannedSkills,
   filterVisibleSkills,
@@ -88,6 +89,7 @@ const TopBarRulesSearch = lazy(() =>
 const OPEN_CREATE_SKILL_PROJECT_MODAL_EVENT = "open-create-skill-project-modal";
 const IME_COMPOSITION_KEY_CODE = 229;
 const FIRST_RESULT_INDEX = 0;
+const EMPTY_COLLAPSED_PROMPT_IDS = new Set<string>();
 
 /**
  * 判断键盘事件是否处于输入法（IME）合成阶段。
@@ -276,7 +278,8 @@ export function TopBar({
     isPromptLibrarySearchView,
   );
 
-  // 计算 Prompt 搜索结果（直接复用 filterVisiblePrompts，并与主列表保持相同的目录、类型、标签与全文检索口径）
+  // 计算 Prompt 搜索结果（复用 filterVisiblePrompts 与 flattenPromptTree，
+  // 确保顶栏序号与 Tab/Shift+Tab 导航顺序与卡片列表/表格视图展开后的父子顺序完全一致）
   const promptSearchResults = useMemo(() => {
     if (
       !isPromptLibrarySearchView ||
@@ -285,7 +288,7 @@ export function TopBar({
       return [];
     }
 
-    return filterVisiblePrompts({
+    const filtered = filterVisiblePrompts({
       prompts,
       selectedFolderId,
       folders,
@@ -296,6 +299,10 @@ export function TopBar({
       promptTypeFilter,
       fullTextMatchedIds: promptFullTextMatchedIds,
     });
+
+    return flattenPromptTree(filtered, EMPTY_COLLAPSED_PROMPT_IDS, {
+      siblingOrder: "input",
+    }).map((node) => node.prompt);
   }, [
     folders,
     isPromptLibrarySearchView,

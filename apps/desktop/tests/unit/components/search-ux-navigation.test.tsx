@@ -2,6 +2,7 @@ import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Folder, Prompt, PromptSummary } from "@prompthub/shared/types";
 
+import { MainContent } from "../../../src/renderer/components/layout/MainContent";
 import { PromptWorkspaceCardRoute } from "../../../src/renderer/components/layout/PromptWorkspaceCardRoute";
 import { PromptWorkspaceProvider } from "../../../src/renderer/components/layout/PromptWorkspaceContext";
 import { TopBar } from "../../../src/renderer/components/layout/TopBar";
@@ -92,13 +93,20 @@ function PromptWorkspaceHarness() {
   );
 }
 
-function TopBarAndTableHarness({ prompts }: { prompts: PromptSummary[] }) {
+function TopBarAndTableHarness({
+  prompts,
+  batchPruningAllowedIdSet,
+}: {
+  prompts: PromptSummary[];
+  batchPruningAllowedIdSet?: ReadonlySet<string>;
+}) {
   const selectPrompt = usePromptStore((state) => state.selectPrompt);
   return (
     <ToastProvider>
       <TopBar onOpenSettings={vi.fn()} updateAvailable={null} />
       <PromptTableView
         prompts={prompts}
+        batchPruningAllowedIdSet={batchPruningAllowedIdSet}
         onSelect={selectPrompt}
         onToggleFavorite={vi.fn()}
         onCopy={vi.fn()}
@@ -111,6 +119,23 @@ function TopBarAndTableHarness({ prompts }: { prompts: PromptSummary[] }) {
       />
     </ToastProvider>
   );
+}
+
+interface DeferredResult<T> {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+}
+
+function createDeferredResult<T>(): DeferredResult<T> {
+  let resolveFn: (value: T) => void = () => undefined;
+  const promise = new Promise<T>((resolve) => {
+    resolveFn = resolve;
+  });
+
+  return {
+    promise,
+    resolve: resolveFn,
+  };
 }
 
 function resetStoresForSearchUx() {
@@ -760,5 +785,246 @@ describe("SEARCH-UX-NAV-072: TopBar IME, selection preservation, batch protectio
     expect(usePromptStore.getState().isBatchSelectionActive).toBe(true);
     expect(usePromptStore.getState().selectedIds).toEqual([alpha.id, beta.id]);
     expect(screen.getByText("已选择 2 项")).toBeInTheDocument();
+  });
+
+  it("restores lastSelectedId and renders its detail on initial MainContent + TopBar mount", async () => {
+    const alpha = createFullPrompt("p-cold-alpha", "冷启动甲");
+    const beta = createFullPrompt("p-cold-beta", "冷启动乙");
+
+    usePromptStore.setState({
+      prompts: [alpha, beta],
+      promptDetailCache: {
+        [alpha.id]: alpha,
+        [beta.id]: beta,
+      },
+      selectedId: null,
+      selectedIds: [],
+      isBatchSelectionActive: false,
+      lastSelectedId: beta.id,
+      searchQuery: "",
+      viewMode: "card",
+      getPromptDetail: vi.fn(async (id: string) => {
+        if (id === alpha.id) {
+          return alpha;
+        }
+        if (id === beta.id) {
+          return beta;
+        }
+        return null;
+      }),
+    });
+
+    await renderWithI18n(
+      <ToastProvider>
+        <TopBar onOpenSettings={vi.fn()} updateAvailable={null} />
+        <MainContent />
+      </ToastProvider>,
+      { language: "zh", settleAsyncEffects: true },
+    );
+
+    expect(usePromptStore.getState().selectedId).toBe(beta.id);
+    expect(
+      screen.getByRole("heading", { name: beta.title, level: 2 }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Body for 冷启动乙")).toBeInTheDocument();
+  });
+
+  it("defers pruning body-matched batch selection while fulltext search is pending, and still prunes deleted or locked items immediately", async () => {
+    vi.useFakeTimers();
+    try {
+      const publicFolder = createFolder("folder-public", "Public");
+      const privateFolder = createFolder("folder-private", "Vault", {
+        isPrivate: true,
+      });
+      const alpha = createFullPrompt("p-pend-alpha", "灯塔甲", publicFolder.id);
+      const betaBodyOnly = createFullPrompt(
+        "p-pend-beta",
+        "海风笔记",
+        publicFolder.id,
+        { userPrompt: "正文包含灯塔甲关键词" },
+      );
+      const secretItem = createFullPrompt(
+        "p-pend-secret",
+        "私密笔记",
+        privateFolder.id,
+      );
+      const deferredSearch = createDeferredResult<string[]>();
+      const searchIdsMock = vi.fn(() => deferredSearch.promise);
+      window.api.prompt.searchIds = searchIdsMock;
+
+      const selectPromptSpy = vi.fn((id: string | null) => {
+        INITIAL_PROMPT_STORE_SELECT_PROMPT(id);
+      });
+
+      useFolderStore.setState({
+        folders: [publicFolder, privateFolder],
+        selectedFolderId: null,
+        unlockedFolderIds: new Set<string>(),
+      });
+      usePromptStore.setState({
+        prompts: [alpha, betaBodyOnly, secretItem],
+        promptDetailCache: {
+          [alpha.id]: alpha,
+          [betaBodyOnly.id]: betaBodyOnly,
+          [secretItem.id]: secretItem,
+        },
+        selectedId: null,
+        selectedIds: [betaBodyOnly.id],
+        isBatchSelectionActive: true,
+        searchQuery: "",
+        viewMode: "card",
+        selectPrompt: selectPromptSpy,
+        getPromptDetail: vi.fn(async (id: string) => {
+          return usePromptStore.getState().promptDetailCache[id] ?? null;
+        }),
+      });
+
+      await act(async () => {
+        await renderWithI18n(
+          <ToastProvider>
+            <TopBar onOpenSettings={vi.fn()} updateAvailable={null} />
+            <PromptWorkspaceHarness />
+          </ToastProvider>,
+          { language: "zh" },
+        );
+      });
+
+      // 输入仅甲标题命中、乙正文命中的词：全文尚在防抖与异步等待中，必须保活批选且不切单选甲
+      const searchInput = screen.getByRole("textbox");
+      selectPromptSpy.mockClear();
+      await act(async () => {
+        fireEvent.change(searchInput, { target: { value: "灯塔甲" } });
+      });
+
+      expect(usePromptStore.getState().isBatchSelectionActive).toBe(true);
+      expect(usePromptStore.getState().selectedIds).toEqual([betaBodyOnly.id]);
+      expect(selectPromptSpy).not.toHaveBeenCalled();
+
+      // 触发防抖进入飞行态但暂未返回：批选仍保持
+      await act(async () => {
+        vi.advanceTimersByTime(FULLTEXT_DEBOUNCE_MS);
+      });
+      expect(searchIdsMock).toHaveBeenCalledWith("灯塔甲");
+      expect(usePromptStore.getState().isBatchSelectionActive).toBe(true);
+      expect(usePromptStore.getState().selectedIds).toEqual([betaBodyOnly.id]);
+      expect(selectPromptSpy).not.toHaveBeenCalled();
+
+      // pending 期间若混入已锁定私密项，安全裁剪仍必须立刻将其排除，仅保留合法待确认的乙
+      await act(async () => {
+        usePromptStore.setState({
+          selectedIds: [betaBodyOnly.id, secretItem.id],
+        });
+      });
+      expect(usePromptStore.getState().selectedIds).toEqual([betaBodyOnly.id]);
+
+      // 全文返回命中甲与乙：批选保持乙且不误退单选
+      await act(async () => {
+        deferredSearch.resolve([alpha.id, betaBodyOnly.id]);
+        await Promise.resolve();
+      });
+
+      expect(usePromptStore.getState().isBatchSelectionActive).toBe(true);
+      expect(usePromptStore.getState().selectedIds).toEqual([betaBodyOnly.id]);
+      expect(selectPromptSpy).not.toHaveBeenCalled();
+
+      // 若同时勾选甲乙并在全文返回前立即清空搜索，两条勾选必须完整保留
+      const secondDeferred = createDeferredResult<string[]>();
+      window.api.prompt.searchIds = vi.fn(() => secondDeferred.promise);
+      await act(async () => {
+        usePromptStore.setState({
+          selectedIds: [alpha.id, betaBodyOnly.id],
+          searchQuery: "灯塔甲二",
+        });
+      });
+      expect(usePromptStore.getState().selectedIds).toEqual([
+        alpha.id,
+        betaBodyOnly.id,
+      ]);
+
+      await act(async () => {
+        usePromptStore.setState({ searchQuery: "" });
+      });
+      expect(usePromptStore.getState().isBatchSelectionActive).toBe(true);
+      expect(usePromptStore.getState().selectedIds).toEqual([
+        alpha.id,
+        betaBodyOnly.id,
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("aligns TopBar Tab navigation order with expanded parent-child tree order in table view", async () => {
+    const parentAlpha = createPromptSummary("p-tree-alpha", "词条 甲");
+    const siblingBeta = createPromptSummary("p-tree-beta", "词条 乙");
+    const childGamma = createPromptSummary(
+      "p-tree-gamma",
+      "词条 丙",
+      "folder-public",
+      { parentId: parentAlpha.id, order: 0 },
+    );
+    const flatResults = [parentAlpha, siblingBeta, childGamma];
+
+    usePromptStore.setState({
+      prompts: flatResults,
+      promptDetailCache: Object.fromEntries(
+        flatResults.map((item) => [
+          item.id,
+          createFullPrompt(item.id, item.title),
+        ]),
+      ),
+      searchQuery: "词条",
+      selectedId: null,
+      viewMode: "list",
+    });
+
+    await act(async () => {
+      await renderWithI18n(<TopBarAndTableHarness prompts={flatResults} />, {
+        language: "zh",
+      });
+    });
+
+    // 表格按父子展开渲染顺序应为：甲 -> 丙 -> 乙
+    const bodyRows = Array.from(document.querySelectorAll("tbody tr"));
+    expect(bodyRows.map((row) => row.textContent)).toEqual([
+      expect.stringContaining("词条 甲"),
+      expect.stringContaining("词条 丙"),
+      expect.stringContaining("词条 乙"),
+    ]);
+
+    expect(usePromptStore.getState().selectedId).toBe(parentAlpha.id);
+    expect(screen.getByText("1/3")).toBeInTheDocument();
+
+    const searchInput = screen.getByRole("textbox");
+    await act(async () => {
+      fireEvent.keyDown(searchInput, { key: "Tab" });
+    });
+    expect(usePromptStore.getState().selectedId).toBe(childGamma.id);
+    expect(screen.getByText("2/3")).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.keyDown(searchInput, { key: "Tab" });
+    });
+    expect(usePromptStore.getState().selectedId).toBe(siblingBeta.id);
+    expect(screen.getByText("3/3")).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.keyDown(searchInput, { key: "Tab" });
+    });
+    expect(usePromptStore.getState().selectedId).toBe(parentAlpha.id);
+    expect(screen.getByText("1/3")).toBeInTheDocument();
+
+    // 手动点击第二行（子项丙），顶栏应显示 2/3，随后按 Tab 进入第三行乙
+    await act(async () => {
+      fireEvent.click(bodyRows[1]);
+    });
+    expect(usePromptStore.getState().selectedId).toBe(childGamma.id);
+    expect(screen.getByText("2/3")).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.keyDown(searchInput, { key: "Tab" });
+    });
+    expect(usePromptStore.getState().selectedId).toBe(siblingBeta.id);
+    expect(screen.getByText("3/3")).toBeInTheDocument();
   });
 });

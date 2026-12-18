@@ -7,7 +7,13 @@ type PromptSearchIdsFn = (keyword: string) => Promise<string[]>;
 
 interface FullTextSearchMatchState {
   query: string;
-  ids: ReadonlySet<string>;
+  prompts: PromptSummary[];
+  ids: ReadonlySet<string> | undefined;
+}
+
+export interface PromptFullTextSearchState {
+  matchedIds: ReadonlySet<string> | undefined;
+  isPending: boolean;
 }
 
 const inFlightRequestsByApi = new WeakMap<
@@ -83,23 +89,25 @@ function invokeDeduplicatedSearchIds(
 }
 
 /**
- * 以防抖和单调递增请求序号异步查询底层全文检索命中的 Prompt ID 集合。
+ * 以防抖和单调递增请求序号异步查询底层全文检索命中的 Prompt ID 集合，并暴露是否仍在等待当前查询返回。
  *
- * 本地标题/描述/标签筛选仍保持同步零延迟；本 Hook 仅负责补充正文、系统提示词与备注命中 ID，
- * 避免打字阶段经 IPC/HTTP 回传完整正文，并在清空搜索、输入切换或 `prompts` 列表变更时防旧响应覆写。
+ * 本地标题/描述/标签筛选仍保持同步零延迟；本 Hook 补充正文、系统提示词与备注命中 ID，
+ * 并通过 `isPending` 让上游批选裁剪在防抖或请求飞行期间暂缓基于不完整搜索结果的永久裁剪，
+ * 避免正文命中条目被提前误退批选。
  *
  * @param searchQuery - 顶栏原始搜索词
  * @param prompts - 当前渲染层 Prompt 摘要列表（列表增删改或刷新后自动失效重查）
  * @param enabled - 是否启用全文查询（默认 `true`）
- * @returns 与当前 `searchQuery` 对应的命中 ID 集合；空词、未就绪或宿主未实现时返回 `undefined`
+ * @returns 当前查询的命中 ID 集合及是否仍在等待返回的状态对象
  * @throws {never} 底层请求异常在 Hook 内捕获降级，不向 React 渲染树抛出未捕获异常
  */
-export function usePromptFullTextSearchIds(
+export function usePromptFullTextSearchState(
   searchQuery: string,
   prompts: PromptSummary[],
   enabled = true,
-): ReadonlySet<string> | undefined {
+): PromptFullTextSearchState {
   const trimmedQuery = searchQuery.trim();
+  const searchIdsApi = getPromptSearchIdsApi();
   const requestSequenceRef = useRef(0);
   const [matchedState, setMatchedState] =
     useState<FullTextSearchMatchState | null>(null);
@@ -113,27 +121,36 @@ export function usePromptFullTextSearchIds(
       return;
     }
 
-    const searchIdsApi = getPromptSearchIdsApi();
-    if (!searchIdsApi) {
+    const activeSearchIdsApi = getPromptSearchIdsApi();
+    if (!activeSearchIdsApi) {
       setMatchedState(null);
       return;
     }
 
     let cancelled = false;
     const timer = setTimeout(() => {
-      void invokeDeduplicatedSearchIds(searchIdsApi, prompts, trimmedQuery)
+      void invokeDeduplicatedSearchIds(
+        activeSearchIdsApi,
+        prompts,
+        trimmedQuery,
+      )
         .then((matchedIds) => {
           if (cancelled || requestSequenceRef.current !== requestId) {
             return;
           }
 
           if (!Array.isArray(matchedIds)) {
-            setMatchedState(null);
+            setMatchedState({
+              query: trimmedQuery,
+              prompts,
+              ids: undefined,
+            });
             return;
           }
 
           setMatchedState({
             query: trimmedQuery,
+            prompts,
             ids: new Set(matchedIds),
           });
         })
@@ -143,7 +160,11 @@ export function usePromptFullTextSearchIds(
           }
 
           console.warn("[prompt-search] Full-text searchIds failed:", error);
-          setMatchedState(null);
+          setMatchedState({
+            query: trimmedQuery,
+            prompts,
+            ids: undefined,
+          });
         });
     }, FULLTEXT_SEARCH_DEBOUNCE_MS);
 
@@ -153,13 +174,42 @@ export function usePromptFullTextSearchIds(
     };
   }, [enabled, prompts, trimmedQuery]);
 
-  if (!enabled || trimmedQuery.length === 0) {
-    return undefined;
+  if (!enabled || trimmedQuery.length === 0 || !searchIdsApi) {
+    return {
+      matchedIds: undefined,
+      isPending: false,
+    };
   }
 
-  if (!matchedState || matchedState.query !== trimmedQuery) {
-    return undefined;
+  let matchedIds: ReadonlySet<string> | undefined;
+  if (matchedState && matchedState.query === trimmedQuery) {
+    matchedIds = matchedState.ids;
   }
 
-  return matchedState.ids;
+  const isSettledForCurrentSnapshot =
+    matchedState !== null &&
+    matchedState.query === trimmedQuery &&
+    matchedState.prompts === prompts;
+
+  return {
+    matchedIds,
+    isPending: !isSettledForCurrentSnapshot,
+  };
+}
+
+/**
+ * 以防抖和单调递增请求序号异步查询底层全文检索命中的 Prompt ID 集合。
+ *
+ * @param searchQuery - 顶栏原始搜索词
+ * @param prompts - 当前渲染层 Prompt 摘要列表（列表增删改或刷新后自动失效重查）
+ * @param enabled - 是否启用全文查询（默认 `true`）
+ * @returns 与当前 `searchQuery` 对应的命中 ID 集合；空词、未就绪或宿主未实现时返回 `undefined`
+ * @throws {never} 底层请求异常在 Hook 内捕获降级，不向 React 渲染树抛出未捕获异常
+ */
+export function usePromptFullTextSearchIds(
+  searchQuery: string,
+  prompts: PromptSummary[],
+  enabled = true,
+): ReadonlySet<string> | undefined {
+  return usePromptFullTextSearchState(searchQuery, prompts, enabled).matchedIds;
 }

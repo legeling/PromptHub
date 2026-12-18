@@ -83,6 +83,7 @@ interface PromptViewContainersProps {
   /** Sorted list for table; visible (filtered) list for gallery/kanban. */
   sortedPrompts: PromptSummary[];
   visiblePrompts: PromptSummary[];
+  batchPruningAllowedIdSet?: ReadonlySet<string>;
   highlightTerms: string[];
   cardActions: PromptCardActions;
   tableActions: PromptTableActions;
@@ -96,6 +97,7 @@ export function PromptViewContainers({
   onGraphSelectPrompt,
   sortedPrompts,
   visiblePrompts,
+  batchPruningAllowedIdSet,
   highlightTerms,
   cardActions,
   tableActions,
@@ -148,6 +150,7 @@ export function PromptViewContainers({
           <Suspense fallback={loadingFallback}>
             <PromptTableView
               prompts={sortedPrompts}
+              batchPruningAllowedIdSet={batchPruningAllowedIdSet}
               highlightTerms={highlightTerms}
               onSelect={cardActions.onSelect}
               onToggleFavorite={cardActions.onToggleFavorite}
@@ -185,6 +188,7 @@ export function PromptViewContainers({
         <Suspense fallback={loadingFallback}>
           <PromptGalleryView
             prompts={visiblePrompts}
+            batchPruningAllowedIdSet={batchPruningAllowedIdSet}
             highlightTerms={highlightTerms}
             onSelect={cardActions.onSelect}
             onToggleFavorite={cardActions.onToggleFavorite}
@@ -218,6 +222,7 @@ export function PromptViewContainers({
           onBatchDelete={tableActions.onBatchDelete}
           onBatchTags={tableActions.onBatchTags}
           prompts={visiblePrompts}
+          batchPruningAllowedIdSet={batchPruningAllowedIdSet}
           highlightTerms={highlightTerms}
           onSelect={cardActions.onSelect}
           onToggleFavorite={cardActions.onToggleFavorite}

@@ -7,6 +7,7 @@ import {
 
 interface UsePromptBatchSelectionParams {
   allIdSet: ReadonlySet<string>;
+  pruningIdSet?: ReadonlySet<string>;
   scopeIds: readonly string[];
 }
 
@@ -25,6 +26,7 @@ interface PromptBatchSelection {
 /** All Prompt layouts share transient mode and selection; scope controls only all/invert. */
 export function usePromptBatchSelection({
   allIdSet,
+  pruningIdSet,
   scopeIds,
 }: UsePromptBatchSelectionParams): PromptBatchSelection {
   const active = usePromptStore((state) => state.isBatchSelectionActive);
@@ -32,6 +34,7 @@ export function usePromptBatchSelection({
   const setIds = usePromptStore((state) => state.setSelectedIds);
   const clear = usePromptStore((state) => state.exitBatchSelection);
   const toggle = usePromptStore((state) => state.toggleBatchSelection);
+  const effectivePruningIdSet = pruningIdSet ?? allIdSet;
   const selectedIdList = useMemo(() => {
     if (!active) {
       return [];
@@ -40,12 +43,19 @@ export function usePromptBatchSelection({
   }, [active, allIdSet, ids]);
   const selectedIds = useMemo(() => new Set(selectedIdList), [selectedIdList]);
   useEffect(() => {
-    if (!active) return;
-    const kept = ids.filter((id) => allIdSet.has(id));
-    if (kept.length === ids.length) return;
-    if (kept.length === 0) clear();
-    else setIds(kept);
-  }, [active, ids, allIdSet, clear, setIds]);
+    if (!active) {
+      return;
+    }
+    const kept = ids.filter((id) => effectivePruningIdSet.has(id));
+    if (kept.length === ids.length) {
+      return;
+    }
+    if (kept.length === 0) {
+      clear();
+    } else {
+      setIds(kept);
+    }
+  }, [active, ids, effectivePruningIdSet, clear, setIds]);
   const scopeSet = useMemo(() => new Set(scopeIds), [scopeIds]);
   const allScopeSelected =
     scopeIds.length > 0 && scopeIds.every((id) => selectedIds.has(id));

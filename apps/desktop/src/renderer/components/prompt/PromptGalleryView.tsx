@@ -11,6 +11,7 @@ import { usePromptBatchSelection } from './usePromptBatchSelection';
 
 interface PromptGalleryViewProps {
     prompts: PromptSummary[];
+    batchPruningAllowedIdSet?: ReadonlySet<string>;
     highlightTerms?: string[];
     onSelect: (id: string) => void;
     onToggleFavorite: (id: string) => void;
@@ -76,6 +77,7 @@ function estimateRowHeight(columnWidth: number): number {
 
 export function PromptGalleryView({
     prompts,
+    batchPruningAllowedIdSet,
     highlightTerms = [],
     onSelect,
     onToggleFavorite,
@@ -110,6 +112,7 @@ export function PromptGalleryView({
     const allIdSet = useMemo(() => new Set(scopeIds), [scopeIds]);
     const selection = usePromptBatchSelection({
         allIdSet,
+        pruningIdSet: batchPruningAllowedIdSet,
         scopeIds: canBatch ? scopeIds : [],
     });
     const titleClassName = useMemo(() => {

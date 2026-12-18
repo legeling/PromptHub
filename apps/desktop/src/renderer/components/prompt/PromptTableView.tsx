@@ -96,6 +96,7 @@ function Checkbox({
 
 interface PromptTableViewProps {
   prompts: PromptSummary[];
+  batchPruningAllowedIdSet?: ReadonlySet<string>;
   highlightTerms?: string[];
   onSelect: (id: string) => void;
   onToggleFavorite: (id: string) => void;
@@ -126,6 +127,7 @@ const PAGE_SIZE_OPTIONS = [10, 20, 50, 100];
 
 export function PromptTableView({
   prompts,
+  batchPruningAllowedIdSet,
   highlightTerms = [],
   onSelect,
   onToggleFavorite,
@@ -196,10 +198,12 @@ export function PromptTableView({
   }, [tablePromptNodes]);
   const previousPaginationSyncRef = useRef<{
     hasSynced: boolean;
+    pageSize: number;
     promptOrderKey: string;
     selectedId: string | null;
   }>({
     hasSynced: false,
+    pageSize,
     promptOrderKey,
     selectedId,
   });
@@ -288,25 +292,33 @@ export function PromptTableView({
 
   const selection = usePromptBatchSelection({
     allIdSet: promptIds,
+    pruningIdSet: batchPruningAllowedIdSet,
     scopeIds: currentPrompts.map((prompt) => prompt.id),
   });
 
-  // 选中项变化或列表顺序变化时同步页码：
-  // 非批选态下若当前 selectedId 仍在表格节点中，则自动定位到其所在页（支持顶栏 Tab/Shift+Tab 跨页导航，
-  // 且避免搜索结果增量刷新时把当前页弹回第 1 页）；否则在列表顺序变化时复位第 1 页。
+  // 选中项、列表顺序或每页条数变化时同步页码：
+  // 非批选态下若当前 selectedId 仍在表格节点中，则自动定位到其所在页（支持顶栏 Tab/Shift+Tab 跨页导航、
+  // 切换 pageSize 后保持选中行在视口内，且避免搜索结果增量刷新时把当前页弹回第 1 页）；否则复位第 1 页。
   useEffect(() => {
     const previous = previousPaginationSyncRef.current;
     const isInitialSync = !previous.hasSynced;
+    const hasPageSizeChanged = previous.pageSize !== pageSize;
     const hasOrderChanged = previous.promptOrderKey !== promptOrderKey;
     const hasSelectedIdChanged = previous.selectedId !== selectedId;
 
     previousPaginationSyncRef.current = {
       hasSynced: true,
+      pageSize,
       promptOrderKey,
       selectedId,
     };
 
-    if (!isInitialSync && !hasOrderChanged && !hasSelectedIdChanged) {
+    if (
+      !isInitialSync &&
+      !hasPageSizeChanged &&
+      !hasOrderChanged &&
+      !hasSelectedIdChanged
+    ) {
       return;
     }
 
@@ -319,7 +331,7 @@ export function PromptTableView({
       }
     }
 
-    if (hasOrderChanged) {
+    if (hasOrderChanged || hasPageSizeChanged) {
       setCurrentPage(FIRST_TABLE_PAGE);
     }
   }, [
@@ -1000,7 +1012,6 @@ export function PromptTableView({
                 aria-label={t('prompt.pageSize', 'Per page')}
                 onChange={(e) => {
                   setPageSize(Number(e.target.value));
-                  setCurrentPage(1);
                 }}
                 className="px-2 py-1 rounded-md bg-muted border border-border text-foreground text-sm"
               >

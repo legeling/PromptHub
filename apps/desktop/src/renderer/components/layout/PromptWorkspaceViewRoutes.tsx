@@ -112,6 +112,7 @@ export function PromptWorkspaceViewRoutes() {
       onGraphSelectPrompt={onGraphSelectPrompt}
       sortedPrompts={derived.sortedPrompts}
       visiblePrompts={derived.visiblePrompts}
+      batchPruningAllowedIdSet={derived.batchPruningAllowedIdSet}
       highlightTerms={derived.highlightTerms}
       cardActions={getPromptCardActions(actions, stores, state)}
       tableActions={getPromptTableActions(actions, state)}

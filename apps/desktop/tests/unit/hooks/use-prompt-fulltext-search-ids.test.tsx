@@ -4,6 +4,7 @@ import type { PromptSummary } from "@prompthub/shared/types";
 import {
   FULLTEXT_SEARCH_DEBOUNCE_MS,
   usePromptFullTextSearchIds,
+  usePromptFullTextSearchState,
 } from "../../../src/renderer/hooks/usePromptFullTextSearchIds";
 import { installWindowMocks } from "../../helpers/window";
 
@@ -203,6 +204,53 @@ describe("usePromptFullTextSearchIds", () => {
     });
 
     expect(rejectedResult.current).toBeUndefined();
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports isPending accurately across debounce, in-flight request, resolution, rejection, and empty query", async () => {
+    const deferred = createDeferred<string[]>();
+    window.api.prompt.searchIds = vi.fn(() => deferred.promise);
+    const prompts = [createPromptSummary("p-1", "Alpha")];
+
+    const { result, rerender } = renderHook(
+      ({ query }: { query: string }) =>
+        usePromptFullTextSearchState(query, prompts),
+      { initialProps: { query: "" } },
+    );
+
+    expect(result.current.isPending).toBe(false);
+    expect(result.current.matchedIds).toBeUndefined();
+
+    rerender({ query: "灯塔" });
+    expect(result.current.isPending).toBe(true);
+    expect(result.current.matchedIds).toBeUndefined();
+
+    await act(async () => {
+      vi.advanceTimersByTime(FULLTEXT_SEARCH_DEBOUNCE_MS);
+    });
+    expect(result.current.isPending).toBe(true);
+
+    await act(async () => {
+      deferred.resolve(["p-1"]);
+      await Promise.resolve();
+    });
+    expect(result.current.isPending).toBe(false);
+    expect(Array.from(result.current.matchedIds ?? [])).toEqual(["p-1"]);
+
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    window.api.prompt.searchIds = vi
+      .fn()
+      .mockRejectedValue(new Error("searchIds failed"));
+
+    rerender({ query: "失败词" });
+    expect(result.current.isPending).toBe(true);
+
+    await act(async () => {
+      vi.advanceTimersByTime(FULLTEXT_SEARCH_DEBOUNCE_MS);
+      await Promise.resolve();
+    });
+    expect(result.current.isPending).toBe(false);
+    expect(result.current.matchedIds).toBeUndefined();
     expect(warnSpy).toHaveBeenCalledTimes(1);
   });
 });

@@ -17,7 +17,7 @@ import {
   isPromptLockedByPrivatePolicy,
 } from "@prompthub/shared/utils/folder-visibility";
 import { usePromptDetail } from "../../hooks/usePromptDetail";
-import { usePromptFullTextSearchIds } from "../../hooks/usePromptFullTextSearchIds";
+import { usePromptFullTextSearchState } from "../../hooks/usePromptFullTextSearchIds";
 import {
   filterRelationsForVisiblePrompts,
   filterVisiblePrompts,
@@ -71,7 +71,11 @@ interface PromptVisibilityParams {
 }
 
 function usePromptWorkspaceVisibility(params: PromptVisibilityParams) {
-  const filteredPrompts = useFilteredPrompts(params);
+  const {
+    filteredPrompts,
+    isFullTextSearchPending,
+    nonSearchScopePromptIdSet,
+  } = useFilteredPrompts(params);
   const hasSearchQuery = params.searchQuery.trim().length > 0;
   const sortedPrompts = useMemo(() => {
     if (hasSearchQuery) {
@@ -84,6 +88,17 @@ function usePromptWorkspaceVisibility(params: PromptVisibilityParams) {
     () => new Set(sortedPrompts.map((prompt) => prompt.id)),
     [sortedPrompts],
   );
+  const batchPruningAllowedIdSet = useMemo(() => {
+    if (isFullTextSearchPending && nonSearchScopePromptIdSet) {
+      return nonSearchScopePromptIdSet;
+    }
+
+    return visiblePromptIdSet;
+  }, [
+    isFullTextSearchPending,
+    nonSearchScopePromptIdSet,
+    visiblePromptIdSet,
+  ]);
   const visibleHierarchyMeta = useMemo(
     () => getPromptHierarchyMeta(sortedPrompts),
     [sortedPrompts],
@@ -155,7 +170,7 @@ function usePromptWorkspaceVisibility(params: PromptVisibilityParams) {
   useVisibleBatchSelectionPruning(
     params.isBatchSelectionActive,
     params.selectedIds,
-    visiblePromptIdSet,
+    batchPruningAllowedIdSet,
     params.setSelectedIds,
     params.exitBatchSelection,
   );
@@ -175,6 +190,7 @@ function usePromptWorkspaceVisibility(params: PromptVisibilityParams) {
   );
   useCollapsedPromptCleanup(visiblePromptIdSet, params.setCollapsedPromptIds);
   return {
+    batchPruningAllowedIdSet,
     effectiveSelectedId,
     sortedPrompts,
     visiblePrompts: sortedPrompts,
@@ -256,12 +272,10 @@ function useHiddenSelectedPromptCleanup(
 }
 
 function useFilteredPrompts(params: PromptVisibilityParams) {
-  const fullTextMatchedIds = usePromptFullTextSearchIds(
-    params.searchQuery,
-    params.prompts,
-  );
+  const { matchedIds: fullTextMatchedIds, isPending: isFullTextSearchPending } =
+    usePromptFullTextSearchState(params.searchQuery, params.prompts);
 
-  return useMemo(
+  const filteredPrompts = useMemo(
     () =>
       filterVisiblePrompts({
         prompts: params.prompts,
@@ -286,6 +300,43 @@ function useFilteredPrompts(params: PromptVisibilityParams) {
       params.unlockedFolderIds,
     ],
   );
+
+  // 全文检索尚在防抖或异步等待期间，按当前目录、私密锁、隐藏规则、类型与标签计算
+  // 未受残缺搜索影响的可见范围，使真实删除、私密重锁与隐藏生效仍立即裁剪，
+  // 同时避免正文命中条目在全文返回前被永久移出批选或误退批选态。
+  const nonSearchScopePromptIdSet = useMemo(() => {
+    if (!isFullTextSearchPending) {
+      return null;
+    }
+
+    const scopePrompts = filterVisiblePrompts({
+      prompts: params.prompts,
+      selectedFolderId: params.selectedFolderId,
+      folders: params.folders,
+      unlockedFolderIds: params.unlockedFolderIds,
+      includeHiddenFolders: params.includeHiddenFolders,
+      searchQuery: "",
+      filterTags: params.filterTags,
+      promptTypeFilter: params.promptTypeFilter,
+    });
+
+    return new Set(scopePrompts.map((prompt) => prompt.id));
+  }, [
+    isFullTextSearchPending,
+    params.filterTags,
+    params.folders,
+    params.includeHiddenFolders,
+    params.promptTypeFilter,
+    params.prompts,
+    params.selectedFolderId,
+    params.unlockedFolderIds,
+  ]);
+
+  return {
+    filteredPrompts,
+    isFullTextSearchPending,
+    nonSearchScopePromptIdSet,
+  };
 }
 
 /**
