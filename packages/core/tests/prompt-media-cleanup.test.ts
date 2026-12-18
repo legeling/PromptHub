@@ -13,11 +13,14 @@ import {
   computeUnboundPromptMediaCandidates,
   extractPromptMediaReferences,
   normalizeLocalMediaFileName,
+  normalizeMediaComparisonKey,
+  readPromptDeleteMediaCandidates,
   readPromptMediaReferencesById,
   resolveReclaimablePromptMedia,
 } from "@prompthub/db";
 import {
   PROMPT_MEDIA_CLEANUP_OPERATION_KEY,
+  SkillStorageDB,
   acquireCanonicalPublicationLock,
   acquireStorageMaintenanceIntent,
   reclaimUnreferencedPromptMedia,
@@ -522,5 +525,456 @@ describe("prompt media reference analysis and orphan cleanup", () => {
       images: ["safe-reclaim.png"],
       videos: [],
     });
+  });
+
+  it("protects media referenced in Skill disk files (SKILL.md / docs) and historical version snapshots even when SQL content is NULL", async () => {
+    const fixture = createMediaFixture();
+    const skillsDir = path.join(fixture.root, "data", "skills");
+    fs.mkdirSync(skillsDir, { recursive: true });
+
+    const currentSkillImg = writeMediaFile(fixture.imagesDir, "skill-disk-current.png");
+    const historySkillImg = writeMediaFile(fixture.imagesDir, "skill-disk-history.png");
+    const historySkillVid = writeMediaFile(fixture.videosDir, "skill-disk-history.mp4");
+    const unreferencedImg = writeMediaFile(fixture.imagesDir, "skill-disk-free.png");
+
+    const skillDb = new SkillStorageDB(fixture.db, {
+      rootPath: fixture.root,
+      skillsRoot: skillsDir,
+      allowLinkedPackages: true,
+    });
+
+    const created = skillDb.create({
+      name: "media-doc-skill",
+      protocol_type: "mcp",
+      is_favorite: false,
+      content:
+        "# Skill v1\n![curr](local-image://skill-disk-current.png)\n![hist](local-image://skill-disk-history.png)\n[vid](/api/media/videos/skill-disk-history.mp4)",
+    });
+
+    // 保存历史版本快照，再移除当前正文中的历史媒体链接，同时确认 SQL skills.content 为 NULL
+    skillDb.createVersion(created.id, "v1 with history media");
+    skillDb.update(created.id, {
+      content: "# Skill v2\n![curr](local-image://skill-disk-current.png)",
+    });
+    fixture.db
+      .prepare("UPDATE skills SET content = NULL WHERE id = ?")
+      .run(created.id);
+    fixture.db
+      .prepare("UPDATE skill_versions SET content = NULL WHERE skill_id = ?")
+      .run(created.id);
+
+    const result = await reclaimUnreferencedPromptMedia({
+      database: fixture.db,
+      candidates: {
+        images: [
+          "skill-disk-current.png",
+          "skill-disk-history.png",
+          "skill-disk-free.png",
+        ],
+        videos: ["skill-disk-history.mp4"],
+      },
+      imagesDir: fixture.imagesDir,
+      videosDir: fixture.videosDir,
+      rootPath: fixture.root,
+      skillsDir,
+    });
+
+    expect(result.skippedDueToIncompleteInventory).toBe(false);
+    expect(result.reclaimed).toEqual({
+      images: ["skill-disk-free.png"],
+      videos: [],
+    });
+    expect(fs.existsSync(currentSkillImg)).toBe(true);
+    expect(fs.existsSync(historySkillImg)).toBe(true);
+    expect(fs.existsSync(historySkillVid)).toBe(true);
+    expect(fs.existsSync(unreferencedImg)).toBe(false);
+  });
+
+  it("protects embedded media links containing balanced parentheses or trailing CJK/English punctuation and preserves literal bare filename semantics", async () => {
+    const fixture = createMediaFixture();
+    const parenImg = writeMediaFile(fixture.imagesDir, "a(b).png");
+    const parenVid = writeMediaFile(fixture.videosDir, "vid(1).mp4");
+    const cjkPeriodImg = writeMediaFile(fixture.imagesDir, "foo.png");
+    const cjkInlineImg = writeMediaFile(fixture.imagesDir, "bar.png");
+    const unreferencedImg = writeMediaFile(fixture.imagesDir, "free-item.png");
+
+    fixture.promptDb.create({
+      title: "Survivor with punctuation and parens",
+      userPrompt:
+        "![样例](/api/media/images/a(b).png) 与 [clip](/api/media/videos/vid(1).mp4)",
+      notes: "引用 local-image://foo.png。以及 local-image://bar.png，后续无空格说明",
+    });
+
+    const doomed = fixture.promptDb.create({
+      title: "Doomed attachments",
+      userPrompt: "Attachment owner",
+      images: ["a(b).png", "foo.png", "bar.png", "free-item.png"],
+      videos: ["vid(1).mp4"],
+    });
+
+    const beforeMedia = readPromptDeleteMediaCandidates(fixture.db, doomed.id);
+    expect(fixture.promptDb.delete(doomed.id)).toBe(true);
+
+    const result = await reclaimUnreferencedPromptMedia({
+      database: fixture.db,
+      candidates: computeUnboundPromptMediaCandidates(beforeMedia),
+      imagesDir: fixture.imagesDir,
+      videosDir: fixture.videosDir,
+      rootPath: fixture.root,
+    });
+
+    expect(result.reclaimed).toEqual({
+      images: ["free-item.png"],
+      videos: [],
+    });
+    expect(fs.existsSync(parenImg)).toBe(true);
+    expect(fs.existsSync(parenVid)).toBe(true);
+    expect(fs.existsSync(cjkPeriodImg)).toBe(true);
+    expect(fs.existsSync(cjkInlineImg)).toBe(true);
+    expect(fs.existsSync(unreferencedImg)).toBe(false);
+
+    // 明确裸数组值与渲染层一致按字面处理（不剥离查询串、不执行百分号解码）
+    expect(normalizeLocalMediaFileName("bare.png?v=1", "images")).toBe("bare.png?v=1");
+    expect(normalizeLocalMediaFileName("plain%20space.png", "images")).toBe(
+      "plain%20space.png",
+    );
+  });
+
+  it("matches NFC and NFD Unicode filename equivalents across attachments and embedded links while preserving physical filenames", async () => {
+    const fixture = createMediaFixture();
+    const nfcName = "café.png".normalize("NFC");
+    const nfdName = "café.png".normalize("NFD");
+    expect(nfcName).not.toBe(nfdName);
+    expect(normalizeMediaComparisonKey(nfcName)).toBe(
+      normalizeMediaComparisonKey(nfdName),
+    );
+
+    const mediaPath = writeMediaFile(fixture.imagesDir, nfcName, "unicode-img");
+
+    const survivor = fixture.promptDb.create({
+      title: "NFD embedded survivor",
+      userPrompt: `图：local-image://${nfdName}`,
+    });
+    const doomed = fixture.promptDb.create({
+      title: "NFC attachment doomed",
+      userPrompt: "Delete me",
+      images: [nfcName],
+    });
+
+    const beforeDoomed = readPromptDeleteMediaCandidates(fixture.db, doomed.id);
+    expect(fixture.promptDb.delete(doomed.id)).toBe(true);
+
+    const protectedResult = await reclaimUnreferencedPromptMedia({
+      database: fixture.db,
+      candidates: computeUnboundPromptMediaCandidates(beforeDoomed),
+      imagesDir: fixture.imagesDir,
+      videosDir: fixture.videosDir,
+      rootPath: fixture.root,
+    });
+    expect(protectedResult.reclaimed.images).toEqual([]);
+    expect(fs.existsSync(mediaPath)).toBe(true);
+
+    // 删除最后一条引用（正文 NFD）后，物理文件被正确释放
+    const beforeSurvivor = readPromptDeleteMediaCandidates(fixture.db, survivor.id);
+    expect(fixture.promptDb.delete(survivor.id)).toBe(true);
+    const freedResult = await reclaimUnreferencedPromptMedia({
+      database: fixture.db,
+      candidates: computeUnboundPromptMediaCandidates(beforeSurvivor),
+      imagesDir: fixture.imagesDir,
+      videosDir: fixture.videosDir,
+      rootPath: fixture.root,
+    });
+    expect(freedResult.reclaimed.images.length).toBe(1);
+    expect(fs.existsSync(mediaPath)).toBe(false);
+  });
+
+  it("fails closed when legacy settings.json or Skill disk scan exceeds safety limits", async () => {
+    const fixture = createMediaFixture();
+    const legacyImg = writeMediaFile(fixture.imagesDir, "legacy.png");
+    const unrelatedVid = writeMediaFile(fixture.videosDir, "vid-ok.mp4");
+
+    // 构造超过 2 MiB 的有效 settings.json（含 backgroundImageFileName）
+    const padding = "x".repeat(2 * 1024 * 1024 + 512);
+    fs.writeFileSync(
+      path.join(fixture.root, "settings.json"),
+      JSON.stringify({
+        backgroundImageFileName: "legacy.png",
+        padding,
+      }),
+    );
+
+    const { logger, warnings } = createSilentLogger();
+    const settingsOverflowResult = reclaimUnreferencedPromptMediaSync({
+      database: fixture.db,
+      candidates: {
+        images: ["legacy.png"],
+        videos: ["vid-ok.mp4"],
+      },
+      imagesDir: fixture.imagesDir,
+      videosDir: fixture.videosDir,
+      rootPath: fixture.root,
+      logger,
+    });
+
+    expect(settingsOverflowResult.skippedDueToIncompleteInventory).toBe(true);
+    expect(settingsOverflowResult.reclaimed.images).toEqual([]);
+    expect(settingsOverflowResult.reclaimed.videos).toEqual(["vid-ok.mp4"]);
+    expect(fs.existsSync(legacyImg)).toBe(true);
+    expect(fs.existsSync(unrelatedVid)).toBe(false);
+    expect(
+      settingsOverflowResult.entries.some(
+        (entry) =>
+          entry.fileName === "legacy.png" &&
+          entry.disposition === "skipped-incomplete",
+      ),
+    ).toBe(true);
+    expect(warnings.some((line) => line.includes("settings.json"))).toBe(true);
+
+    // 删除超大 settings.json 后，构造超大 Skill 文本文件：同时保护 images 与 videos
+    fs.unlinkSync(path.join(fixture.root, "settings.json"));
+    const skillVid = writeMediaFile(fixture.videosDir, "skill-guard.mp4");
+    const oversizedSkillDir = path.join(fixture.root, "data", "skills", "big-skill", "files");
+    fs.mkdirSync(oversizedSkillDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(oversizedSkillDir, "SKILL.md"),
+      `# Huge\n${"a".repeat(2 * 1024 * 1024 + 256)}\nlocal-image://legacy.png\nlocal-video://skill-guard.mp4`,
+    );
+
+    const skillOverflowResult = await reclaimUnreferencedPromptMedia({
+      database: fixture.db,
+      candidates: {
+        images: ["legacy.png"],
+        videos: ["skill-guard.mp4"],
+      },
+      imagesDir: fixture.imagesDir,
+      videosDir: fixture.videosDir,
+      rootPath: fixture.root,
+      logger,
+    });
+
+    expect(skillOverflowResult.skippedDueToIncompleteInventory).toBe(true);
+    expect(skillOverflowResult.reclaimed).toEqual({ images: [], videos: [] });
+    expect(fs.existsSync(legacyImg)).toBe(true);
+    expect(fs.existsSync(skillVid)).toBe(true);
+  });
+
+  it("scopes multi-user Web references by ownerUserId so users with same-named copies reclaim cleanly with zero residue", () => {
+    const fixture = createMediaFixture();
+    const nowMs = Date.now();
+    for (const userId of ["user-a", "user-b"]) {
+      fixture.db
+        .prepare(
+          "INSERT INTO users (id, username, password_hash, role, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .run(userId, userId, "hash", "user", nowMs, nowMs);
+    }
+
+    const userAImages = path.join(fixture.root, "data", "assets", "user-a", "images");
+    const userAVideos = path.join(fixture.root, "data", "assets", "user-a", "videos");
+    const userBImages = path.join(fixture.root, "data", "assets", "user-b", "images");
+    const userBVideos = path.join(fixture.root, "data", "assets", "user-b", "videos");
+    for (const dir of [userAImages, userAVideos, userBImages, userBVideos]) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+
+    const imgA = writeMediaFile(userAImages, "same.png", "user-a-image-bytes");
+    const vidA = writeMediaFile(userAVideos, "same.mp4", "user-a-video-bytes");
+    const imgB = writeMediaFile(userBImages, "same.png", "user-b-image-bytes");
+    const vidB = writeMediaFile(userBVideos, "same.mp4", "user-b-video-bytes");
+
+    const promptA = fixture.promptDb.create({
+      title: "A prompt",
+      userPrompt: "A body",
+      images: ["same.png"],
+      videos: ["same.mp4"],
+    });
+    const promptB = fixture.promptDb.create({
+      title: "B prompt",
+      userPrompt: "B body",
+      images: ["same.png"],
+      videos: ["same.mp4"],
+    });
+    fixture.db
+      .prepare("UPDATE prompts SET owner_user_id = ?, visibility = 'private' WHERE id = ?")
+      .run("user-a", promptA.id);
+    fixture.db
+      .prepare("UPDATE prompts SET owner_user_id = ?, visibility = 'private' WHERE id = ?")
+      .run("user-b", promptB.id);
+
+    const beforeA = readPromptDeleteMediaCandidates(fixture.db, promptA.id);
+    expect(fixture.promptDb.delete(promptA.id)).toBe(true);
+    const resA = reclaimUnreferencedPromptMediaSync({
+      database: fixture.db,
+      candidates: computeUnboundPromptMediaCandidates(beforeA),
+      imagesDir: userAImages,
+      videosDir: userAVideos,
+      rootPath: fixture.root,
+      ownerUserId: "user-a",
+    });
+
+    expect(resA.reclaimed).toEqual({ images: ["same.png"], videos: ["same.mp4"] });
+    expect(fs.existsSync(imgA)).toBe(false);
+    expect(fs.existsSync(vidA)).toBe(false);
+    expect(fs.readFileSync(imgB, "utf8")).toBe("user-b-image-bytes");
+    expect(fs.readFileSync(vidB, "utf8")).toBe("user-b-video-bytes");
+
+    const beforeB = readPromptDeleteMediaCandidates(fixture.db, promptB.id);
+    expect(fixture.promptDb.delete(promptB.id)).toBe(true);
+    const resB = reclaimUnreferencedPromptMediaSync({
+      database: fixture.db,
+      candidates: computeUnboundPromptMediaCandidates(beforeB),
+      imagesDir: userBImages,
+      videosDir: userBVideos,
+      rootPath: fixture.root,
+      ownerUserId: "user-b",
+    });
+
+    expect(resB.reclaimed).toEqual({ images: ["same.png"], videos: ["same.mp4"] });
+    expect(fs.existsSync(imgB)).toBe(false);
+    expect(fs.existsSync(vidB)).toBe(false);
+  });
+
+  it("reclaims media only left in prompt_versions once deleting the prompt cascades those versions", async () => {
+    const fixture = createMediaFixture();
+    const keepImg = writeMediaFile(fixture.imagesDir, "keep.png");
+    const keepVid = writeMediaFile(fixture.videosDir, "keep.mp4");
+
+    const prompt = fixture.promptDb.create({
+      title: "Version cascade prompt",
+      userPrompt: "![img](local-image://keep.png) [vid](local-video://keep.mp4)",
+      images: ["keep.png"],
+      videos: ["keep.mp4"],
+    });
+
+    // 第 1 步：更新正文并清空 images/videos；历史版本仍保留引用，文件不得被删
+    const beforeUpdate = readPromptMediaReferencesById(fixture.db, prompt.id);
+    const updated = fixture.promptDb.update(prompt.id, {
+      userPrompt: "Body cleared",
+      images: [],
+      videos: [],
+    });
+    expect(updated).not.toBeNull();
+    const updateRes = await reclaimUnreferencedPromptMedia({
+      database: fixture.db,
+      candidates: computeUnboundPromptMediaCandidates(
+        beforeUpdate,
+        extractPromptMediaReferences(updated),
+      ),
+      imagesDir: fixture.imagesDir,
+      videosDir: fixture.videosDir,
+      rootPath: fixture.root,
+    });
+    expect(updateRes.reclaimed).toEqual({ images: [], videos: [] });
+    expect(fs.existsSync(keepImg)).toBe(true);
+    expect(fs.existsSync(keepVid)).toBe(true);
+
+    // 第 2 步：删除 Prompt 级联清空 prompt_versions，候选集含历史版本引用并安全释放
+    const beforeDelete = readPromptDeleteMediaCandidates(fixture.db, prompt.id);
+    expect(beforeDelete.images).toEqual(["keep.png"]);
+    expect(beforeDelete.videos).toEqual(["keep.mp4"]);
+    expect(fixture.promptDb.delete(prompt.id)).toBe(true);
+
+    const deleteRes = await reclaimUnreferencedPromptMedia({
+      database: fixture.db,
+      candidates: computeUnboundPromptMediaCandidates(beforeDelete),
+      imagesDir: fixture.imagesDir,
+      videosDir: fixture.videosDir,
+      rootPath: fixture.root,
+    });
+    expect(deleteRes.reclaimed).toEqual({
+      images: ["keep.png"],
+      videos: ["keep.mp4"],
+    });
+    expect(fs.existsSync(keepImg)).toBe(false);
+    expect(fs.existsSync(keepVid)).toBe(false);
+  });
+
+  it("refuses symlinked base directory, symlinked ancestor directory, and directory targets without touching outside files", async () => {
+    const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), "ph-media-sec-out-"));
+    tempRoots.push(outsideDir);
+    const outsideBaseSecret = writeMediaFile(outsideDir, "base-secret.png", "keep-base");
+
+    // 1) 基目录本身为软链（data/assets/images -> outsideDir）
+    const baseSymlinkFixture = createMediaFixture();
+    fs.rmSync(baseSymlinkFixture.imagesDir, { recursive: true, force: true });
+    fs.symlinkSync(outsideDir, baseSymlinkFixture.imagesDir);
+    const { logger: logger1 } = createSilentLogger();
+    const baseSymlinkRes = await reclaimUnreferencedPromptMedia({
+      database: baseSymlinkFixture.db,
+      candidates: { images: ["base-secret.png"], videos: [] },
+      imagesDir: baseSymlinkFixture.imagesDir,
+      videosDir: baseSymlinkFixture.videosDir,
+      rootPath: baseSymlinkFixture.root,
+      logger: logger1,
+    });
+    expect(baseSymlinkRes.reclaimed.images).toEqual([]);
+    expect(baseSymlinkRes.entries).toEqual([
+      {
+        kind: "images",
+        fileName: "base-secret.png",
+        disposition: "skipped-unsafe",
+        reason: "unsafe-base-dir",
+      },
+    ]);
+    expect(fs.existsSync(outsideBaseSecret)).toBe(true);
+
+    // 2) 祖先目录为软链（data/assets -> outsideAssets，而 outsideAssets/images 是普通目录）
+    const outsideAssets = fs.mkdtempSync(path.join(os.tmpdir(), "ph-media-sec-anc-"));
+    tempRoots.push(outsideAssets);
+    const outsideAssetsImages = path.join(outsideAssets, "images");
+    fs.mkdirSync(outsideAssetsImages, { recursive: true });
+    const outsideAncestorSecret = writeMediaFile(
+      outsideAssetsImages,
+      "ancestor-secret.png",
+      "keep-ancestor",
+    );
+
+    const ancestorSymlinkFixture = createMediaFixture();
+    const assetsDir = path.join(ancestorSymlinkFixture.root, "data", "assets");
+    fs.rmSync(assetsDir, { recursive: true, force: true });
+    fs.symlinkSync(outsideAssets, assetsDir);
+    const { logger: logger2 } = createSilentLogger();
+    const ancestorSymlinkRes = await reclaimUnreferencedPromptMedia({
+      database: ancestorSymlinkFixture.db,
+      candidates: { images: ["ancestor-secret.png"], videos: [] },
+      imagesDir: path.join(assetsDir, "images"),
+      videosDir: path.join(assetsDir, "videos"),
+      rootPath: ancestorSymlinkFixture.root,
+      logger: logger2,
+    });
+    expect(ancestorSymlinkRes.reclaimed.images).toEqual([]);
+    expect(ancestorSymlinkRes.entries).toEqual([
+      {
+        kind: "images",
+        fileName: "ancestor-secret.png",
+        disposition: "skipped-unsafe",
+        reason: "unsafe-storage-ancestor",
+      },
+    ]);
+    expect(fs.existsSync(outsideAncestorSecret)).toBe(true);
+
+    // 3) 目标为目录而非普通文件
+    const dirTargetFixture = createMediaFixture();
+    const dirAsImage = path.join(dirTargetFixture.imagesDir, "dir-target.png");
+    fs.mkdirSync(dirAsImage);
+    const { logger: logger3 } = createSilentLogger();
+    const dirTargetRes = reclaimUnreferencedPromptMediaSync({
+      database: dirTargetFixture.db,
+      candidates: { images: ["dir-target.png"], videos: [] },
+      imagesDir: dirTargetFixture.imagesDir,
+      videosDir: dirTargetFixture.videosDir,
+      rootPath: dirTargetFixture.root,
+      logger: logger3,
+    });
+    expect(dirTargetRes.reclaimed.images).toEqual([]);
+    expect(dirTargetRes.entries).toEqual([
+      {
+        kind: "images",
+        fileName: "dir-target.png",
+        disposition: "skipped-unsafe",
+        reason: "non-regular-file",
+      },
+    ]);
+    expect(fs.statSync(dirAsImage).isDirectory()).toBe(true);
   });
 });

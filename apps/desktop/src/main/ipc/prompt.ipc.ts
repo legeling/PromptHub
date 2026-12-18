@@ -12,6 +12,7 @@ import {
   computeUnboundPromptMediaCandidates,
   extractPromptMediaReferences,
   hasPromptMediaCandidates,
+  readPromptDeleteMediaCandidates,
   readPromptMediaReferencesById,
   type PromptMediaFileSet,
 } from "@prompthub/db";
@@ -196,7 +197,7 @@ export function registerPromptIPC(
   // Delete Prompt
   // 删除 Prompt
   ipcMain.handle(IPC_CHANNELS.PROMPT_DELETE, async (_, id: string) => {
-    const beforeMedia = readPromptMediaReferencesById(rawDb, id);
+    const beforeMedia = readPromptDeleteMediaCandidates(rawDb, id);
     const deleted = db.delete(id);
     if (deleted) {
       const candidates = computeUnboundPromptMediaCandidates(beforeMedia);

@@ -2,11 +2,17 @@ import {
   computeUnboundPromptMediaCandidates,
   extractPromptMediaReferences,
   hasPromptMediaCandidates,
+  readPromptDeleteMediaCandidates,
   type PromptMediaFileSet,
 } from "@prompthub/db";
 import { PromptDB, PromptOutputFormatDB, PromptRelationDB } from "../database";
 import { reclaimUnreferencedPromptMediaSync } from "../prompt-media-cleanup";
-import { getImagesDir, getUserDataPath, getVideosDir } from "../runtime-paths";
+import {
+  getImagesDir,
+  getSkillsDir,
+  getUserDataPath,
+  getVideosDir,
+} from "../runtime-paths";
 import type { PromptGraphRelationKind } from "@prompthub/shared/types";
 import {
   CliError,
@@ -71,6 +77,7 @@ function reclaimCliPromptMedia(
     imagesDir: getImagesDir(),
     videosDir: getVideosDir(),
     rootPath: getUserDataPath(),
+    skillsDir: getSkillsDir(),
     logger: {
       warn(message: string): void {
         context.io.stderr(message);
@@ -345,6 +352,7 @@ export async function handlePromptCommand(
       deleteStartIndex = 2;
     }
     ensureNoUnknownOptions(args.slice(deleteStartIndex));
+    const beforeMedia = readPromptDeleteMediaCandidates(db, prompt.id);
     if (!promptDb.delete(prompt.id)) {
       throw new CliError(
         "NOT_FOUND",
@@ -353,9 +361,7 @@ export async function handlePromptCommand(
       );
     }
 
-    const candidates = computeUnboundPromptMediaCandidates(
-      extractPromptMediaReferences(prompt),
-    );
+    const candidates = computeUnboundPromptMediaCandidates(beforeMedia);
     reclaimCliPromptMedia(db, candidates, context);
 
     emitSuccess(context, { deleted: true, id: prompt.id });

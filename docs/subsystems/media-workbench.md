@@ -17,7 +17,7 @@
 | 层级 | 源码路径 | 关键职责与符号 |
 | --- | --- | --- |
 | 媒体常量与导出契约 | `packages/shared/constants/media-limits.ts`、`packages/shared/types/image-export.ts`、`packages/shared/utils/image-export-filename.ts`、`packages/shared/utils/image-magic.ts` | 媒体写入大小上限、单张原图导出请求/结果契约、安全文件名净化与跨端魔数/严格 Base64 校验 |
-| 孤儿媒体引用盘点与回收 | `packages/db/src/prompt-media-references.ts`、`packages/core/src/prompt-media-cleanup.ts`、`apps/desktop/src/main/services/prompt-media-cleanup.ts` | 全库媒体引用盘点（`collectReferencedPromptMedia` / `resolveReclaimablePromptMedia`）、跨进程锁兼容的异步/同步回收器（`reclaimUnreferencedPromptMedia` / `reclaimUnreferencedPromptMediaSync`）与 Desktop `shell.trashItem` 适配 |
+| 孤儿媒体引用盘点与回收 | `packages/db/src/prompt-media-parser.ts`、`packages/db/src/prompt-media-references.ts`、`packages/core/src/prompt-media-disk-references.ts`、`packages/core/src/prompt-media-cleanup.ts`、`apps/desktop/src/main/services/prompt-media-cleanup.ts` | 规范媒体解析与 NFC 键比对（`normalizeLocalMediaFileName` / `normalizeMediaComparisonKey`）、全库及多用户作用域引用盘点（`collectReferencedPromptMedia` / `resolveReclaimablePromptMedia` / `readPromptDeleteMediaCandidates`）、Fail-Closed 磁盘配置与 Skill 盘点（`collectDiskPromptMediaReferences`）、跨进程锁兼容回收器（`reclaimUnreferencedPromptMedia` / `reclaimUnreferencedPromptMediaSync`）与 Desktop `shell.trashItem` 适配 |
 | 生图核心策略 | `packages/core/src/image-generation-workbench.ts` | `classifyGenerationError`（HTTP 429 限流归类 + 供应商 API Key / Authorization 凭据脱敏）与容量/参数规范化 |
 | 生图调度与存储 | `packages/core/src/generation-scheduler.ts`、`packages/core/src/generation-storage.ts`、`packages/core/src/generation-resource-schema.ts` | 有界并发槽位调度、资产路径规划与 schema 校验 |
 | SQLite 索引 | `packages/db/src/generation-schema.ts`、`packages/db/src/generation.ts` | 批次、attempt 与 output 的 SQLite 索引表及查询 |
@@ -48,9 +48,17 @@
 
 ### 3.4 Prompt 删除与编辑后的孤儿媒体安全回收
 
-- **精准解绑与零误删口径**：Desktop（`prompt:delete` / `prompt:update` / 社区分享 Prompt 覆盖更新）、Self-Hosted Web（`PromptService.delete` / `update`）与 CLI（`prompt delete` / `prompt update`，含 `--images ""` / `--videos ""` 清空）统一复用 `@prompthub/db` + `@prompthub/core` 共享层。仅对本次操作被解绑的规范本地文件名建候选集，严禁全盘扫描 `assets/images/` 或 `assets/videos/`，确保未保存草稿刚上传的媒体不被误删；无媒体候选时走零查询快速路径。
-- **全库引用盘点与跨进程锁**：在 DB 主事务提交后、通过 `prompt-media-cleanup` 跨进程锁（兼容 `assertStorageMaintenanceAvailable`）复核全库现存引用，覆盖全部 `prompts`（含私密/隐藏目录、`images`/`videos` 列与正文内嵌 `local-image://` / `local-video://` / `/api/media/*` / `assets/*`）、`prompt_versions`、`generation_batches.request_json.referenceImages`（非 `generation` 来源）、`settings` / `user_settings` 与历史磁盘设置文件中的 `backgroundImageFileName`、`skills` / `skill_versions` 与 `prompt_test_runs`；文件名比对大小写不敏感以兼容 APFS/NTFS，损坏 JSON 行按保守子串保护。
-- **路径安全与非阻断回收策略**：回收前强制校验单层安全文件名、基目录与全祖先无软链、目标 `lstat` 非软链常规文件及 `realpath` 包含关系；Desktop Main 优先经 `shell.trashItem` 移入系统回收站（仅在 `ENOSYS`/`ENOTSUP`/`EOPNOTSUPP` 时记告警并复核非软链后回退 `unlink`），Self-Hosted Web（按 `data/assets/<userId>/{images,videos}/` 归属隔离）与 CLI 直接安全 `unlinkSync`。文件已缺失（`ENOENT`）按幂等处理；权限、锁定（`EBUSY`/`EPERM`）或锁繁忙仅记录告警，绝不回滚或阻断主数据库操作。
+- **精准解绑与级联候选口径**：Desktop（`prompt:delete` / `prompt:update` / 社区分享 Prompt 覆盖更新）、Self-Hosted Web（`PromptService.delete` / `update`）与 CLI（`prompt delete` / `prompt update`，含 `--images ""` / `--videos ""` 清空）统一复用 `@prompthub/db` + `@prompthub/core` 共享层。仅对本次操作被解绑的规范本地文件名建候选集，严禁全盘扫描 `assets/images/` 或 `assets/videos/`，确保未保存草稿刚上传的媒体不被误删；删除 Prompt 前通过 `readPromptDeleteMediaCandidates` 一并收集该 Prompt 本体及即将随 `ON DELETE CASCADE` 移除的 `prompt_versions`、`prompt_test_runs` 中的媒体引用，避免仅剩历史版本引用的文件在整条 Prompt 删除后永久残留；无媒体候选时走零查询快速路径。
+- **全库引用盘点、解析语法与 Fail-Closed 保护**：在 DB 主事务提交后、通过 `prompt-media-cleanup` 跨进程锁（兼容 `assertStorageMaintenanceAvailable`）复核现存引用，覆盖：
+  - `prompts`（含私密/隐藏目录、`images`/`videos` 列与正文内嵌 `local-image://` / `local-video://` / `/api/media/*` / `assets/*`）、`prompt_versions`、`prompt_test_runs`；
+  - `generation_batches.request_json.referenceImages`（非 `generation` 来源）；
+  - `settings` / `user_settings` 与历史磁盘设置文件（`config/app.json`、`settings.json`、`config/settings/*.json`）中的 `backgroundImageFileName`；
+  - `skills` / `skill_versions` 的数据库列及磁盘实际文档（含托管目录 `data/skills/` 或 Web `data/skill-files/` 下的 `files/`、`SKILL.md`、`.prompthub/versions/` 历史快照 `content.md` 与关联外链包）。
+  - **链接语法与裸文件名语义**：内嵌链接解析支持尖括号目标、引号属性、平衡括号文件名（如 `a(b).png`、`vid(1).mp4`）与中英文尾随标点剥离，并在文本含本地媒体前缀时结合候选集做保守兜底；裸数组值（如 `bare.png?v=1`、`plain%20space.png`）与 Desktop/Web 渲染层保持一致按字面文件名处理，仅对带受管协议或 API 前缀的引用剥离 `?query`/`#hash` 并执行 URI 解码。
+  - **Unicode 与大小写等价**：所有集合比对键统一经 `normalizeMediaComparisonKey`（Unicode `NFC` 归一化 + 小写折叠），兼容 macOS APFS/HFS+ 的 NFC/NFD 等价与大小写不敏感特性；物理磁盘 `lstat`/`realpath`/`trashItem`/`unlink` 始终保留原始文件名。
+  - **Fail-Closed 策略**：历史磁盘设置文件（影响 `images`）或 Skill 磁盘目录（影响 `images`/`videos`）在扫描中若遇单文件超限、文件数/深度/总文本量超限、软链或读取失败导致盘点不完整，必须标记 `skippedDueToIncompleteInventory: true` 并保守跳过受影响类别的物理删除（记录清晰告警，不阻断 DB 主事务）。
+- **Self-Hosted Web 多用户目录隔离**：Self-Hosted Web 的 `/api/media/{images,videos}/:filename` 路由严格按当前登录用户读写 `data/assets/<userId>/{images,videos}/` 且无跨用户媒体读取接口。Web 侧回收时传入 `ownerUserId`，仅纳入该用户自有记录、`owner_user_id IS NULL` 记录及 `visibility = 'shared'` 共享记录（以及该用户自身的 `user_settings` 与 `config/settings/<userId>.json`），使不同用户同名独立副本互不阻塞回收且零误删。
+- **路径安全与非阻断回收策略**：回收前强制校验单层安全文件名、基目录与全祖先无软链、目标 `lstat` 非软链常规文件及 `realpath` 包含关系；Desktop Main 优先经 `shell.trashItem` 移入系统回收站（仅在 `ENOSYS`/`ENOTSUP`/`EOPNOTSUPP` 时记告警并复核非软链后回退 `unlink`），Self-Hosted Web 与 CLI 直接安全 `unlinkSync`。文件已缺失（`ENOENT`）按幂等处理；权限、锁定（`EBUSY`/`EPERM`）或锁繁忙仅记录告警，绝不回滚或阻断主数据库操作。
 - **文件夹删除语义**：`folders` 删除外键为 `ON DELETE SET NULL`，仅删除文件夹保留内部 Prompt 及媒体；桌面端选择「删除文件夹及内部 Prompt」时逐条经 `prompt:delete` 删除，自然触发零引用媒体回收。
 
 ---

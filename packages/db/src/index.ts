@@ -97,6 +97,8 @@ export {
   extractPromptMediaReferences,
   hasPromptMediaCandidates,
   normalizeLocalMediaFileName,
+  normalizeMediaComparisonKey,
+  readPromptDeleteMediaCandidates,
   readPromptMediaReferencesById,
   resolveReclaimablePromptMedia,
   validateSafeMediaBaseFileName,

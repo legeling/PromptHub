@@ -907,4 +907,166 @@ describe("prompt CLI commands", () => {
     expect(folderDelRes.exitCode).toBe(0);
     expect(fs.existsSync(sharedImg)).toBe(true);
   });
+
+  it("protects Skill disk/version refs, parenthesized/punctuated links, oversized settings.json, and reclaims cascade-deleted prompt_versions via CLI", async () => {
+    const root = makeTempRoot(tempDirs);
+    const userDataDir = path.join(root, "user-data");
+    const imagesDir = path.join(userDataDir, "data", "assets", "images");
+    const videosDir = path.join(userDataDir, "data", "assets", "videos");
+    fs.mkdirSync(imagesDir, { recursive: true });
+    fs.mkdirSync(videosDir, { recursive: true });
+
+    const baseArgs = [...withDataDir(root), "--output", "json"];
+    const parenImg = path.join(imagesDir, "a(b).png");
+    const parenVid = path.join(videosDir, "vid(1).mp4");
+    const periodImg = path.join(imagesDir, "foo.png");
+    const skillImg = path.join(imagesDir, "skill-ref.png");
+    const legacyImg = path.join(imagesDir, "legacy.png");
+    const versionImg = path.join(imagesDir, "ver-keep.png");
+    const versionVid = path.join(videosDir, "ver-keep.mp4");
+
+    for (const filePath of [
+      parenImg,
+      parenVid,
+      periodImg,
+      skillImg,
+      legacyImg,
+      versionImg,
+      versionVid,
+    ]) {
+      fs.writeFileSync(filePath, "cli-regression-media");
+    }
+
+    // 1) 安装本地 Skill（正文存磁盘 SKILL.md，SQL content 为 NULL），并创建版本后再从当前正文移除引用
+    const skillSrc = path.join(root, "cli-media-skill-src");
+    fs.mkdirSync(skillSrc, { recursive: true });
+    fs.writeFileSync(
+      path.join(skillSrc, "SKILL.md"),
+      "---\nname: cli-media-skill\ndescription: refs image\n---\n![图](local-image://skill-ref.png)\n",
+    );
+    const installRes = await execCli([
+      ...baseArgs,
+      "skill",
+      "install",
+      skillSrc,
+    ]);
+    expect(installRes.exitCode).toBe(0);
+    const skillId = installRes.json.id as string;
+    const skillVerRes = await execCli([
+      ...baseArgs,
+      "skill",
+      "create-version",
+      skillId,
+      "--note",
+      "snapshot",
+    ]);
+    expect(skillVerRes.exitCode).toBe(0);
+    const repoWriteRes = await execCli([
+      ...baseArgs,
+      "skill",
+      "repo-write",
+      skillId,
+      "--path",
+      "SKILL.md",
+      "--content",
+      "---\nname: cli-media-skill\ndescription: refs removed\n---\nNo image now\n",
+    ]);
+    expect(repoWriteRes.exitCode).toBe(0);
+
+    // 2) 创建含括号文件名与中文句号引用的存活 Prompt
+    const survivorRes = await execCli([
+      ...baseArgs,
+      "prompt",
+      "create",
+      "--title",
+      "CLI Punct Survivor",
+      "--user-prompt",
+      "![样例](/api/media/images/a(b).png) [clip](/api/media/videos/vid(1).mp4)",
+      "--notes",
+      "引用 local-image://foo.png。",
+    ]);
+    expect(survivorRes.exitCode).toBe(0);
+
+    // 3) 写入超大 settings.json（> 2 MiB）并删除引用上述全部文件的 Prompt
+    fs.writeFileSync(
+      path.join(userDataDir, "settings.json"),
+      JSON.stringify({
+        backgroundImageFileName: "legacy.png",
+        pad: "x".repeat(2 * 1024 * 1024 + 128),
+      }),
+    );
+
+    const doomedRes = await execCli([
+      ...baseArgs,
+      "prompt",
+      "create",
+      "--title",
+      "CLI Doomed Protected",
+      "--user-prompt",
+      "Doomed",
+      "--images",
+      "a(b).png,foo.png,skill-ref.png,legacy.png",
+      "--videos",
+      "vid(1).mp4",
+    ]);
+    expect(doomedRes.exitCode).toBe(0);
+
+    const delDoomedRes = await execCli([
+      ...baseArgs,
+      "prompt",
+      "delete",
+      doomedRes.json.id as string,
+    ]);
+    expect(delDoomedRes.exitCode).toBe(0);
+    expect(delDoomedRes.json.deleted).toBe(true);
+    expect(fs.existsSync(parenImg)).toBe(true);
+    expect(fs.existsSync(parenVid)).toBe(true);
+    expect(fs.existsSync(periodImg)).toBe(true);
+    expect(fs.existsSync(skillImg)).toBe(true);
+    expect(fs.existsSync(legacyImg)).toBe(true);
+
+    // 4) 移除超大 settings.json 后验证：编辑清空 -> 版本保护 -> 删 Prompt 级联释放
+    fs.unlinkSync(path.join(userDataDir, "settings.json"));
+    const verPromptRes = await execCli([
+      ...baseArgs,
+      "prompt",
+      "create",
+      "--title",
+      "CLI Version Cascade",
+      "--user-prompt",
+      "![k](local-image://ver-keep.png) [v](local-video://ver-keep.mp4)",
+      "--images",
+      "ver-keep.png",
+      "--videos",
+      "ver-keep.mp4",
+    ]);
+    expect(verPromptRes.exitCode).toBe(0);
+    const verPromptId = verPromptRes.json.id as string;
+
+    const clearRes = await execCli([
+      ...baseArgs,
+      "prompt",
+      "update",
+      verPromptId,
+      "--user-prompt",
+      "Cleared",
+      "--images",
+      "",
+      "--videos",
+      "",
+    ]);
+    expect(clearRes.exitCode).toBe(0);
+    expect(fs.existsSync(versionImg)).toBe(true);
+    expect(fs.existsSync(versionVid)).toBe(true);
+
+    const delVerRes = await execCli([
+      ...baseArgs,
+      "prompt",
+      "delete",
+      verPromptId,
+    ]);
+    expect(delVerRes.exitCode).toBe(0);
+    expect(fs.existsSync(versionImg)).toBe(false);
+    expect(fs.existsSync(versionVid)).toBe(false);
+  });
 });

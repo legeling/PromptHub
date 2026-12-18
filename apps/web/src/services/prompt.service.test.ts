@@ -715,5 +715,81 @@ describe('PromptService', () => {
       expect(service.getById(userActor, survivor.id).folderId).toBeNull();
       expect(fs.existsSync(sharedImg)).toBe(true);
     });
+
+    it('reclaims same-named per-user media copies cleanly across multiple users and releases cascade-deleted version media', async () => {
+      const [{ PromptService }, { getServerDatabase }, { ensureMediaDir }] =
+        await Promise.all([
+          import('./prompt.service'),
+          import('../database'),
+          import('./media-workspace'),
+        ]);
+      const service = new PromptService();
+      const db = getServerDatabase();
+      const actorA = { userId: 'multi-user-a', role: 'user' as const };
+      const actorB = { userId: 'multi-user-b', role: 'user' as const };
+      const now = Date.now();
+
+      for (const actor of [actorA, actorB]) {
+        db.prepare(
+          `INSERT INTO users (id, username, password_hash, role, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        ).run(actor.userId, actor.userId, 'hash', actor.role, now, now);
+      }
+
+      const imgDirA = ensureMediaDir(actorA.userId, 'images');
+      const vidDirA = ensureMediaDir(actorA.userId, 'videos');
+      const imgDirB = ensureMediaDir(actorB.userId, 'images');
+      const vidDirB = ensureMediaDir(actorB.userId, 'videos');
+
+      const sameImgA = path.join(imgDirA, 'same.png');
+      const sameVidA = path.join(vidDirA, 'same.mp4');
+      const versionImgA = path.join(imgDirA, 'version-only.png');
+      const sameImgB = path.join(imgDirB, 'same.png');
+      const sameVidB = path.join(vidDirB, 'same.mp4');
+
+      fs.writeFileSync(sameImgA, 'bytes-a-img');
+      fs.writeFileSync(sameVidA, 'bytes-a-vid');
+      fs.writeFileSync(versionImgA, 'bytes-a-version');
+      fs.writeFileSync(sameImgB, 'bytes-b-img');
+      fs.writeFileSync(sameVidB, 'bytes-b-vid');
+
+      const promptA = service.create(actorA, {
+        title: 'User A media',
+        userPrompt: '![ver](/api/media/images/version-only.png)',
+        images: ['same.png', 'version-only.png'],
+        videos: ['same.mp4'],
+        visibility: 'private',
+      });
+      const promptB = service.create(actorB, {
+        title: 'User B media',
+        userPrompt: 'User B body',
+        images: ['same.png'],
+        videos: ['same.mp4'],
+        visibility: 'private',
+      });
+
+      // A 编辑清空媒体与正文：same.png / same.mp4 立即回收（不受 B 同名副本阻塞），version-only.png 由历史版本保护
+      service.update(actorA, promptA.id, {
+        userPrompt: 'Cleared body',
+        images: [],
+        videos: [],
+      });
+      expect(fs.existsSync(sameImgA)).toBe(false);
+      expect(fs.existsSync(sameVidA)).toBe(false);
+      expect(fs.existsSync(versionImgA)).toBe(true);
+      expect(fs.readFileSync(sameImgB, 'utf8')).toBe('bytes-b-img');
+      expect(fs.readFileSync(sameVidB, 'utf8')).toBe('bytes-b-vid');
+
+      // A 删除 Prompt：级联删除 prompt_versions 后释放 version-only.png，且 B 文件仍完好
+      service.delete(actorA, promptA.id);
+      expect(fs.existsSync(versionImgA)).toBe(false);
+      expect(fs.readFileSync(sameImgB, 'utf8')).toBe('bytes-b-img');
+      expect(fs.readFileSync(sameVidB, 'utf8')).toBe('bytes-b-vid');
+
+      // B 删除 Prompt：B 的同名文件也彻底回收，双用户均零残留
+      service.delete(actorB, promptB.id);
+      expect(fs.existsSync(sameImgB)).toBe(false);
+      expect(fs.existsSync(sameVidB)).toBe(false);
+    });
   });
 });

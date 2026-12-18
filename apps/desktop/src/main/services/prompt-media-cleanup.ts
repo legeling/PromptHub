@@ -10,7 +10,12 @@ import {
 } from "@prompthub/core";
 import type { PromptMediaFileSet } from "@prompthub/db";
 import type Database from "../database/sqlite";
-import { getImagesDir, getUserDataPath, getVideosDir } from "../runtime-paths";
+import {
+  getImagesDir,
+  getSkillsDir,
+  getUserDataPath,
+  getVideosDir,
+} from "../runtime-paths";
 
 const TRASH_UNSUPPORTED_ERRNO_CODES = new Set([
   "ENOSYS",
@@ -23,6 +28,7 @@ export interface DesktopPromptMediaCleanupOptions {
   imagesDir?: string;
   videosDir?: string;
   rootPath?: string;
+  skillsDir?: string;
   trashItem?: (filePath: string) => Promise<void>;
   logger?: PromptMediaCleanupLogger;
 }
@@ -154,6 +160,7 @@ export async function reclaimDesktopPromptMedia(
     imagesDir: options.imagesDir ?? getImagesDir(),
     videosDir: options.videosDir ?? getVideosDir(),
     rootPath: options.rootPath ?? getUserDataPath(),
+    skillsDir: options.skillsDir ?? getSkillsDir(),
     removeFile,
     logger,
   });

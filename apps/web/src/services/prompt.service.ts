@@ -9,7 +9,7 @@ import {
   escapeSqlLikePattern,
   extractPromptMediaReferences,
   hasPromptMediaCandidates,
-  readPromptMediaReferencesById,
+  readPromptDeleteMediaCandidates,
   type PromptMediaFileSet,
 } from '@prompthub/db';
 import { reclaimUnreferencedPromptMediaSync } from '@prompthub/core';
@@ -32,7 +32,7 @@ import type {
   UpdatePromptRelationDTO,
 } from '@prompthub/shared';
 import { getServerDatabase } from '../database.js';
-import { getRootDir } from '../runtime-paths.js';
+import { getRootDir, getSkillsDir } from '../runtime-paths.js';
 import { ErrorCode } from '../utils/response.js';
 import { normalizeMediaFileName } from './media-filename.js';
 import { getMediaDir } from './media-workspace.js';
@@ -329,7 +329,7 @@ export class PromptService {
     const row = this.getRequiredRow(id);
     this.assertCanWrite(actor, row);
 
-    const beforeMedia = readPromptMediaReferencesById(this.db, id);
+    const beforeMedia = readPromptDeleteMediaCandidates(this.db, id);
     const deleted = this.promptDb.delete(id);
     if (!deleted) {
       throw new PromptServiceError(404, ErrorCode.NOT_FOUND, 'Prompt not found');
@@ -1139,6 +1139,8 @@ export class PromptService {
       imagesDir: getMediaDir(mediaOwnerUserId, 'images'),
       videosDir: getMediaDir(mediaOwnerUserId, 'videos'),
       rootPath: getRootDir(),
+      skillsDir: getSkillsDir(),
+      ownerUserId: mediaOwnerUserId,
       logger: console,
     });
   }

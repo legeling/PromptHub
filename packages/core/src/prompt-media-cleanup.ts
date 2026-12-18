@@ -3,7 +3,7 @@ import path from "node:path";
 import {
   createEmptyPromptMediaFileSet,
   hasPromptMediaCandidates,
-  normalizeLocalMediaFileName,
+  normalizeMediaComparisonKey,
   resolveReclaimablePromptMedia,
   validateSafeMediaBaseFileName,
   type DatabaseAdapter,
@@ -14,27 +14,33 @@ import {
   acquireCanonicalPublicationLock,
   type CanonicalPublicationLock,
 } from "./canonical-entry-publication-lock";
+import {
+  collectDiskPromptMediaReferences,
+  collectDiskSettingsBackgroundImages,
+  type CollectDiskPromptMediaReferencesOptions,
+  type DiskPromptMediaScanResult,
+} from "./prompt-media-disk-references";
 import { assertStoragePathComponentsSafe } from "./runtime-storage-context";
 import { assertStorageMaintenanceAvailable } from "./storage-maintenance-intent";
+
+export {
+  collectDiskPromptMediaReferences,
+  collectDiskSettingsBackgroundImages,
+  type CollectDiskPromptMediaReferencesOptions,
+  type DiskPromptMediaScanResult,
+};
 
 /** 跨进程孤儿媒体回收锁的操作键，复用 `v0.7.1` 发布锁协议且独立于其他资源锁。 */
 export const PROMPT_MEDIA_CLEANUP_OPERATION_KEY = "prompt-media-cleanup";
 
-const MAX_LEGACY_SETTINGS_FILE_BYTES = 2 * 1024 * 1024;
-const MAX_LEGACY_WEB_SETTINGS_FILES = 2000;
 const ERRNO_ENOENT = "ENOENT";
-const LEGACY_SETTINGS_RELATIVE_FILES = [
-  path.join("config", "app.json"),
-  "settings.json",
-] as const;
-const LEGACY_WEB_SETTINGS_RELATIVE_DIR = path.join("config", "settings");
-const JSON_FILE_EXTENSION = ".json";
 
 /** 单条候选媒体文件的回收处置结果。 */
 export type PromptMediaRemovalDisposition =
   | "reclaimed"
   | "missing"
   | "skipped-referenced"
+  | "skipped-incomplete"
   | "skipped-unsafe"
   | "skipped-locked"
   | "failed";
@@ -52,6 +58,7 @@ export interface PromptMediaCleanupResult {
   reclaimed: PromptMediaFileSet;
   entries: PromptMediaCleanupEntry[];
   skippedDueToLock: boolean;
+  skippedDueToIncompleteInventory: boolean;
 }
 
 /** 非阻断告警日志接口。 */
@@ -68,6 +75,8 @@ interface ReclaimPromptMediaBaseOptions {
   imagesDir: string;
   videosDir: string;
   rootPath?: string;
+  skillsDir?: string;
+  ownerUserId?: string;
   logger?: PromptMediaCleanupLogger;
 }
 
@@ -187,188 +196,6 @@ function isExistingRegularDirectory(dirPath: string): boolean {
   } catch {
     return false;
   }
-}
-
-/**
- * 从已解析的历史设置对象中提取 `backgroundImageFileName` 字符串值（兼容顶层与嵌套 `settings`）。
- *
- * @param parsed - JSON 解析后的未知对象
- * @returns 提取到的背景图原始值列表
- * @throws {never} 本函数不抛出异常
- */
-function extractBackgroundImageValuesFromSettingsObject(
-  parsed: unknown,
-): string[] {
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    return [];
-  }
-
-  const record = parsed as Record<string, unknown>;
-  const found: string[] = [];
-
-  if (typeof record.backgroundImageFileName === "string") {
-    found.push(record.backgroundImageFileName);
-  }
-
-  const nestedSettings = record.settings;
-  if (
-    typeof nestedSettings === "object" &&
-    nestedSettings !== null &&
-    !Array.isArray(nestedSettings)
-  ) {
-    const nestedRecord = nestedSettings as Record<string, unknown>;
-    if (typeof nestedRecord.backgroundImageFileName === "string") {
-      found.push(nestedRecord.backgroundImageFileName);
-    }
-  }
-
-  return found;
-}
-
-/**
- * 从单个历史磁盘设置文件中提取外观背景图引用；损坏 JSON 按候选集保守子串保护。
- *
- * @param rootPath - 存储根目录
- * @param filePath - 历史设置文件绝对路径
- * @param candidates - 可选候选媒体集合
- * @param protectedImages - 汇总写入的受保护图片集合
- * @param logger - 告警日志器
- * @throws {never} 读取或解析失败时仅记录告警，不向外抛出
- */
-function collectBackgroundImagesFromSettingsFile(
-  rootPath: string,
-  filePath: string,
-  candidates: PromptMediaFileSet | undefined,
-  protectedImages: Set<string>,
-  logger: PromptMediaCleanupLogger,
-): void {
-  try {
-    assertStoragePathComponentsSafe(rootPath, filePath);
-    const stats = fs.lstatSync(filePath);
-    if (stats.isSymbolicLink() || !stats.isFile()) {
-      return;
-    }
-
-    if (stats.size > MAX_LEGACY_SETTINGS_FILE_BYTES) {
-      logger.warn(
-        `[prompt-media-cleanup] Skipped oversized legacy settings file: ${path.basename(filePath)}`,
-      );
-      return;
-    }
-
-    const rawText = fs.readFileSync(filePath, "utf8");
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(rawText);
-    } catch {
-      if (candidates) {
-        const lowerRaw = rawText.toLowerCase();
-        for (const image of candidates.images) {
-          if (lowerRaw.includes(image.toLowerCase())) {
-            protectedImages.add(image);
-          }
-        }
-      }
-      logger.warn(
-        `[prompt-media-cleanup] Legacy settings file is not valid JSON; applied conservative protection: ${path.basename(filePath)}`,
-      );
-      return;
-    }
-
-    for (const rawName of extractBackgroundImageValuesFromSettingsObject(
-      parsed,
-    )) {
-      const normalized = normalizeLocalMediaFileName(rawName, "images");
-      if (normalized !== null) {
-        protectedImages.add(normalized);
-      }
-    }
-  } catch (error) {
-    if (isMissingFileError(error)) {
-      return;
-    }
-
-    logger.warn(
-      `[prompt-media-cleanup] Failed to inspect legacy settings file: ${path.basename(filePath)}`,
-      error,
-    );
-  }
-}
-
-/**
- * 盘点存储根目录下可能残留的未迁移设置持久化文件中的外观背景图引用。
- *
- * 覆盖历史桌面 `config/app.json`、`settings.json` 及历史 Web `config/settings/*.json`，
- * 与 SQLite `settings` / `user_settings` 共同构成外观背景图零误删防线。
- *
- * @param rootPath - 存储根目录路径
- * @param candidates - 可选候选媒体集合（用于损坏文件保守兜底）
- * @param logger - 可选告警日志器
- * @returns 盘点到的受保护图片文件名数组
- * @throws {never} 本函数在内部处理所有文件系统异常，不向外抛出
- */
-export function collectDiskSettingsBackgroundImages(
-  rootPath: string,
-  candidates?: PromptMediaFileSet,
-  logger?: PromptMediaCleanupLogger,
-): string[] {
-  const resolvedRoot = path.resolve(rootPath);
-  if (!isExistingRegularDirectory(resolvedRoot)) {
-    return [];
-  }
-
-  const activeLogger = resolveLogger(logger);
-  const protectedImages = new Set<string>();
-
-  for (const relativeFile of LEGACY_SETTINGS_RELATIVE_FILES) {
-    collectBackgroundImagesFromSettingsFile(
-      resolvedRoot,
-      path.join(resolvedRoot, relativeFile),
-      candidates,
-      protectedImages,
-      activeLogger,
-    );
-  }
-
-  const legacyWebDir = path.join(resolvedRoot, LEGACY_WEB_SETTINGS_RELATIVE_DIR);
-  try {
-    assertStoragePathComponentsSafe(resolvedRoot, legacyWebDir);
-    if (isExistingRegularDirectory(legacyWebDir)) {
-      const entries = fs.readdirSync(legacyWebDir, { withFileTypes: true });
-      let inspectedCount = 0;
-      for (const entry of entries) {
-        if (inspectedCount >= MAX_LEGACY_WEB_SETTINGS_FILES) {
-          break;
-        }
-
-        if (
-          entry.isSymbolicLink() ||
-          !entry.isFile() ||
-          !entry.name.toLowerCase().endsWith(JSON_FILE_EXTENSION)
-        ) {
-          continue;
-        }
-
-        inspectedCount += 1;
-        collectBackgroundImagesFromSettingsFile(
-          resolvedRoot,
-          path.join(legacyWebDir, entry.name),
-          candidates,
-          protectedImages,
-          activeLogger,
-        );
-      }
-    }
-  } catch (error) {
-    if (!isMissingFileError(error)) {
-      activeLogger.warn(
-        "[prompt-media-cleanup] Failed to inspect legacy web settings directory",
-        error,
-      );
-    }
-  }
-
-  return Array.from(protectedImages);
 }
 
 /**
@@ -511,7 +338,8 @@ function resolveSafeMediaTargetPath(
   const realRelative = path.relative(realBase, realTarget);
   if (
     path.dirname(realTarget) !== realBase ||
-    realRelative.toLowerCase() !== safeName.toLowerCase() ||
+    normalizeMediaComparisonKey(realRelative) !==
+      normalizeMediaComparisonKey(safeName) ||
     realRelative.includes("/") ||
     realRelative.includes("\\")
   ) {
@@ -636,33 +464,34 @@ function buildLockedSkipResult(items: CandidateItem[]): PromptMediaCleanupResult
     reclaimed: createEmptyPromptMediaFileSet(),
     entries,
     skippedDueToLock: true,
+    skippedDueToIncompleteInventory: false,
   };
 }
 
 /**
- * 将本次候选集拆分为「确认零引用的可回收项」与「前置跳过条目（非法文件名 / 仍被全库引用）」。
+ * 将本次候选集拆分为「确认零引用的可回收项」与「前置跳过条目（非法文件名 / 盘点不完整 / 仍被全库引用）」。
  *
- * @param database - SQLite 数据库实例
- * @param candidates - 本次解绑候选集合
- * @param rootPath - 可选存储根目录
+ * Fail-Closed 语义：只要历史磁盘设置文件或 Skill 磁盘盘点因超限、软链或读取失败而不完整，
+ * 受影响媒体分类（`images` 或 `images`+`videos`）一律跳过物理删除并记录告警，绝不在不完整视图下删文件。
+ *
+ * @param options - 回收配置（提供 `database`、`candidates`、`rootPath`、`skillsDir`、`ownerUserId`）
  * @param logger - 告警日志器
- * @returns 待删除项列表与前置跳过审计条目
+ * @returns 待删除项列表、前置跳过审计条目及是否存在不完整盘点跳过
  * @throws {Error} 底层 SQLite 查询异常时向上传播，由外层统一非阻断捕获
  */
 function planMediaCleanup(
-  database: DatabaseAdapter.Database,
-  candidates: PromptMediaFileSet,
-  rootPath: string | undefined,
+  options: ReclaimPromptMediaBaseOptions,
   logger: PromptMediaCleanupLogger,
 ): {
   toRemove: CandidateItem[];
   preEntries: PromptMediaCleanupEntry[];
+  skippedDueToIncompleteInventory: boolean;
 } {
   const sanitized = createEmptyPromptMediaFileSet();
   const preEntries: PromptMediaCleanupEntry[] = [];
   const seenKeys = new Set<string>();
 
-  for (const item of flattenCandidates(candidates)) {
+  for (const item of flattenCandidates(options.candidates)) {
     const safeName = validateSafeMediaBaseFileName(item.fileName);
     if (safeName === null) {
       logger.warn(
@@ -677,7 +506,7 @@ function planMediaCleanup(
       continue;
     }
 
-    const dedupeKey = `${item.kind}\u0000${safeName.toLowerCase()}`;
+    const dedupeKey = `${item.kind}\u0000${normalizeMediaComparisonKey(safeName)}`;
     if (seenKeys.has(dedupeKey)) {
       continue;
     }
@@ -694,33 +523,95 @@ function planMediaCleanup(
     return {
       toRemove: [],
       preEntries,
+      skippedDueToIncompleteInventory: false,
     };
   }
 
-  let extraProtectedImages: string[] = [];
-  if (rootPath !== undefined) {
-    extraProtectedImages = collectDiskSettingsBackgroundImages(
-      rootPath,
-      sanitized,
+  let diskScan: DiskPromptMediaScanResult = {
+    images: [],
+    videos: [],
+    incompleteImages: false,
+    incompleteVideos: false,
+    incompleteReasons: [],
+  };
+  if (options.rootPath !== undefined) {
+    diskScan = collectDiskPromptMediaReferences({
+      rootPath: options.rootPath,
+      database: options.database,
+      skillsDir: options.skillsDir,
+      ownerUserId: options.ownerUserId,
+      candidates: sanitized,
       logger,
-    );
+    });
   }
 
-  const reclaimable = resolveReclaimablePromptMedia(database, sanitized, {
-    images: extraProtectedImages,
-    videos: [],
-  });
+  const incompleteReason =
+    diskScan.incompleteReasons.join(",") || "incomplete-disk-inventory";
+  let skippedDueToIncompleteInventory = false;
+  const evaluableCandidates = createEmptyPromptMediaFileSet();
+
+  if (diskScan.incompleteImages && sanitized.images.length > 0) {
+    skippedDueToIncompleteInventory = true;
+    logger.warn(
+      `[prompt-media-cleanup] Skipped image cleanup due to incomplete external reference inventory (${incompleteReason})`,
+    );
+    for (const image of sanitized.images) {
+      preEntries.push({
+        kind: "images",
+        fileName: image,
+        disposition: "skipped-incomplete",
+        reason: incompleteReason,
+      });
+    }
+  } else {
+    evaluableCandidates.images.push(...sanitized.images);
+  }
+
+  if (diskScan.incompleteVideos && sanitized.videos.length > 0) {
+    skippedDueToIncompleteInventory = true;
+    logger.warn(
+      `[prompt-media-cleanup] Skipped video cleanup due to incomplete external reference inventory (${incompleteReason})`,
+    );
+    for (const video of sanitized.videos) {
+      preEntries.push({
+        kind: "videos",
+        fileName: video,
+        disposition: "skipped-incomplete",
+        reason: incompleteReason,
+      });
+    }
+  } else {
+    evaluableCandidates.videos.push(...sanitized.videos);
+  }
+
+  if (!hasPromptMediaCandidates(evaluableCandidates)) {
+    return {
+      toRemove: [],
+      preEntries,
+      skippedDueToIncompleteInventory,
+    };
+  }
+
+  const reclaimable = resolveReclaimablePromptMedia(
+    options.database,
+    evaluableCandidates,
+    {
+      images: diskScan.images,
+      videos: diskScan.videos,
+    },
+    options.ownerUserId,
+  );
   const allowedKeys = new Set<string>();
   for (const image of reclaimable.images) {
-    allowedKeys.add(`images\u0000${image.toLowerCase()}`);
+    allowedKeys.add(`images\u0000${normalizeMediaComparisonKey(image)}`);
   }
   for (const video of reclaimable.videos) {
-    allowedKeys.add(`videos\u0000${video.toLowerCase()}`);
+    allowedKeys.add(`videos\u0000${normalizeMediaComparisonKey(video)}`);
   }
 
   const toRemove: CandidateItem[] = [];
-  for (const item of flattenCandidates(sanitized)) {
-    const key = `${item.kind}\u0000${item.fileName.toLowerCase()}`;
+  for (const item of flattenCandidates(evaluableCandidates)) {
+    const key = `${item.kind}\u0000${normalizeMediaComparisonKey(item.fileName)}`;
     if (allowedKeys.has(key)) {
       toRemove.push(item);
     } else {
@@ -736,6 +627,7 @@ function planMediaCleanup(
   return {
     toRemove,
     preEntries,
+    skippedDueToIncompleteInventory,
   };
 }
 
@@ -920,6 +812,7 @@ export async function reclaimUnreferencedPromptMedia(
       reclaimed: createEmptyPromptMediaFileSet(),
       entries: [],
       skippedDueToLock: false,
+      skippedDueToIncompleteInventory: false,
     };
   }
 
@@ -931,15 +824,12 @@ export async function reclaimUnreferencedPromptMedia(
 
   const reclaimed = createEmptyPromptMediaFileSet();
   const entries: PromptMediaCleanupEntry[] = [];
+  let skippedDueToIncompleteInventory = false;
 
   try {
-    const plan = planMediaCleanup(
-      options.database,
-      options.candidates,
-      options.rootPath,
-      logger,
-    );
+    const plan = planMediaCleanup(options, logger);
     entries.push(...plan.preEntries);
+    skippedDueToIncompleteInventory = plan.skippedDueToIncompleteInventory;
 
     const remover = options.removeFile ?? defaultRemoveFileAsync;
     for (const item of plan.toRemove) {
@@ -973,6 +863,7 @@ export async function reclaimUnreferencedPromptMedia(
     reclaimed,
     entries,
     skippedDueToLock: false,
+    skippedDueToIncompleteInventory,
   };
 }
 
@@ -991,6 +882,7 @@ export function reclaimUnreferencedPromptMediaSync(
       reclaimed: createEmptyPromptMediaFileSet(),
       entries: [],
       skippedDueToLock: false,
+      skippedDueToIncompleteInventory: false,
     };
   }
 
@@ -1002,15 +894,12 @@ export function reclaimUnreferencedPromptMediaSync(
 
   const reclaimed = createEmptyPromptMediaFileSet();
   const entries: PromptMediaCleanupEntry[] = [];
+  let skippedDueToIncompleteInventory = false;
 
   try {
-    const plan = planMediaCleanup(
-      options.database,
-      options.candidates,
-      options.rootPath,
-      logger,
-    );
+    const plan = planMediaCleanup(options, logger);
     entries.push(...plan.preEntries);
+    skippedDueToIncompleteInventory = plan.skippedDueToIncompleteInventory;
 
     const remover = options.removeFileSync ?? defaultRemoveFileSync;
     for (const item of plan.toRemove) {
@@ -1044,5 +933,6 @@ export function reclaimUnreferencedPromptMediaSync(
     reclaimed,
     entries,
     skippedDueToLock: false,
+    skippedDueToIncompleteInventory,
   };
 }

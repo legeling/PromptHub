@@ -1,31 +1,53 @@
 import type Database from "./adapter";
+import {
+  LOCAL_IMAGE_PROTOCOL_PREFIX,
+  LOCAL_VIDEO_PROTOCOL_PREFIX,
+  RELATIVE_ASSETS_IMAGES_PREFIX,
+  RELATIVE_ASSETS_VIDEOS_PREFIX,
+  WEB_IMAGE_API_PREFIX,
+  WEB_VIDEO_API_PREFIX,
+  computeUnboundPromptMediaCandidates,
+  createEmptyPromptMediaFileSet,
+  extractEmbeddedFileNamesFromText,
+  extractEmbeddedMediaReferencesFromText,
+  extractPromptMediaReferences,
+  filterNormalizedMediaList,
+  hasPromptMediaCandidates,
+  normalizeLocalMediaFileName,
+  normalizeMediaComparisonKey,
+  protectCandidatesMentionedInRawText,
+  validateSafeMediaBaseFileName,
+  type PromptMediaFileSet,
+  type PromptMediaKind,
+  type ReferencedPromptMediaSet,
+} from "./prompt-media-parser";
 
-/** 受管 Prompt 媒体资产分类。 */
-export type PromptMediaKind = "images" | "videos";
-
-/** 规范化后的 Prompt 本地媒体文件名集合（按分类去重，保留首次出现大小写）。 */
-export interface PromptMediaFileSet {
-  images: string[];
-  videos: string[];
-}
-
-/** 全库仍被引用的本地媒体文件名集合（统一转为小写键以兼容大小写不敏感文件系统）。 */
-export interface ReferencedPromptMediaSet {
-  images: Set<string>;
-  videos: Set<string>;
-}
+export {
+  computeUnboundPromptMediaCandidates,
+  createEmptyPromptMediaFileSet,
+  extractEmbeddedMediaReferencesFromText,
+  extractPromptMediaReferences,
+  hasPromptMediaCandidates,
+  normalizeLocalMediaFileName,
+  normalizeMediaComparisonKey,
+  validateSafeMediaBaseFileName,
+  type PromptMediaFileSet,
+  type PromptMediaKind,
+  type ReferencedPromptMediaSet,
+};
 
 /** 全库媒体引用盘点可选项。 */
 export interface CollectReferencedPromptMediaOptions {
-  /** 本次待判定候选集合；用于畸形 JSON 行触发保守子串兜底匹配，防止误删。 */
+  /** 本次待判定候选集合；用于畸形 JSON 行与内嵌本地媒体链接的保守兜底匹配，防止误删。 */
   candidates?: PromptMediaFileSet;
-  /** 由上层补充的额外受保护文件名（例如未迁移的历史磁盘设置文件中的背景图）。 */
+  /** 由上层补充的额外受保护文件名（例如未迁移的历史磁盘设置文件、Skill 磁盘正文与历史快照）。 */
   extraProtected?: Partial<PromptMediaFileSet>;
-}
-
-interface PromptMediaSourceLike {
-  images?: readonly string[] | null;
-  videos?: readonly string[] | null;
+  /**
+   * 可选多用户归属作用域（供 Self-Hosted Web 按 `data/assets/<ownerUserId>/` 独立目录判定引用）。
+   * 传入时仅纳入该用户自有记录、无归属记录（`NULL`）及共享记录（`visibility = 'shared'`），
+   * 排除其他用户的私密记录与 `user_settings`，避免不同用户同名独立副本互相阻塞回收。
+   */
+  ownerUserId?: string;
 }
 
 interface PromptMediaRow {
@@ -49,25 +71,11 @@ interface SettingValueRow {
   value: string | null;
 }
 
-const MAX_MEDIA_FILE_NAME_BYTES = 240;
-const CURRENT_DIR_SEGMENT = ".";
-const PARENT_DIR_SEGMENT = "..";
 const BACKGROUND_IMAGE_SETTING_KEY = "backgroundImageFileName";
 const GENERATION_SOURCE_GENERATED = "generation";
-
-const LOCAL_IMAGE_PROTOCOL_PREFIX = "local-image://";
-const LOCAL_VIDEO_PROTOCOL_PREFIX = "local-video://";
-const WEB_IMAGE_API_PREFIX = "/api/media/images/";
-const WEB_VIDEO_API_PREFIX = "/api/media/videos/";
-const RELATIVE_ASSETS_IMAGES_PREFIX = "assets/images/";
-const RELATIVE_ASSETS_VIDEOS_PREFIX = "assets/videos/";
-
-const CONTROL_CHAR_PATTERN = /[\u0000-\u001F\u007F]/u;
-const EXTERNAL_OR_OTHER_SCHEME_PATTERN = /^[a-zA-Z][a-zA-Z0-9+.-]*:/u;
-const EMBEDDED_IMAGE_REF_PATTERN =
-  /(?:local-image:\/\/|\/api\/media\/images\/|assets\/images\/)([^\s"'`<>()[\]{}]+)/giu;
-const EMBEDDED_VIDEO_REF_PATTERN =
-  /(?:local-video:\/\/|\/api\/media\/videos\/|assets\/videos\/)([^\s"'`<>()[\]{}]+)/giu;
+const COLUMN_OWNER_USER_ID = "owner_user_id";
+const COLUMN_VISIBILITY = "visibility";
+const VISIBILITY_SHARED = "shared";
 
 const TABLE_PROMPTS = "prompts";
 const TABLE_PROMPT_VERSIONS = "prompt_versions";
@@ -140,219 +148,6 @@ const EMBEDDED_MEDIA_SQL_MARKERS = [
 ] as const;
 
 /**
- * 创建空的本地媒体文件名集合。
- *
- * @returns 空的 `PromptMediaFileSet`
- * @throws {never} 本函数仅构造新对象，不抛出异常
- */
-export function createEmptyPromptMediaFileSet(): PromptMediaFileSet {
-  return {
-    images: [],
-    videos: [],
-  };
-}
-
-/**
- * 判断候选媒体集合是否至少包含一个待评估的本地图片或视频文件名。
- *
- * @param candidates - 待检查的候选媒体集合
- * @returns 存在至少一个图片或视频候选时返回 `true`
- * @throws {never} 本函数仅做数组长度检查，不抛出异常
- */
-export function hasPromptMediaCandidates(
-  candidates: PromptMediaFileSet,
-): boolean {
-  return candidates.images.length > 0 || candidates.videos.length > 0;
-}
-
-/**
- * 去除本地媒体 URL 尾部的 `?query` 与 `#hash` 片段。
- *
- * @param rawTail - 已剥离受管前缀后的路径尾部
- * @returns 去除查询与锚点后的文件名片段
- * @throws {never} 本函数不抛出异常
- */
-function stripUriQueryAndHash(rawTail: string): string {
-  const queryIndex = rawTail.indexOf("?");
-  const hashIndex = rawTail.indexOf("#");
-
-  let cutIndex = rawTail.length;
-  if (queryIndex >= 0 && queryIndex < cutIndex) {
-    cutIndex = queryIndex;
-  }
-  if (hashIndex >= 0 && hashIndex < cutIndex) {
-    cutIndex = hashIndex;
-  }
-
-  return rawTail.slice(0, cutIndex);
-}
-
-/**
- * 解码 URI 百分号转义；若存在畸形转义序列则保守返回原文交由白名单校验裁决。
- *
- * @param value - 原始文件名片段
- * @returns 解码后或原始字符串
- * @throws {never} 本函数捕获 `URIError` 不向外抛出
- */
-function safeDecodeUriSegment(value: string): string {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return value;
-  }
-}
-
-/**
- * 校验并规范化单层受管基础文件名（拒绝目录穿越、路径分隔符、NTFS 流分隔符、控制字符与超长名称）。
- *
- * @param candidate - 剥离协议后的候选基础文件名
- * @returns 合法基础文件名；非法时返回 `null`
- * @throws {never} 本函数仅执行纯字符串与字节长度校验，不抛出异常
- */
-export function validateSafeMediaBaseFileName(candidate: string): string | null {
-  if (typeof candidate !== "string" || candidate.length === 0) {
-    return null;
-  }
-
-  if (
-    candidate === CURRENT_DIR_SEGMENT ||
-    candidate === PARENT_DIR_SEGMENT ||
-    candidate.includes(PARENT_DIR_SEGMENT)
-  ) {
-    return null;
-  }
-
-  if (
-    candidate.includes("/") ||
-    candidate.includes("\\") ||
-    candidate.includes(":") ||
-    CONTROL_CHAR_PATTERN.test(candidate)
-  ) {
-    return null;
-  }
-
-  if (Buffer.byteLength(candidate, "utf8") > MAX_MEDIA_FILE_NAME_BYTES) {
-    return null;
-  }
-
-  return candidate;
-}
-
-/**
- * 将原始媒体引用（裸文件名、`local-image://`、`local-video://` 或 `/api/media/{images,videos}/`）
- * 规范化为受管基础文件名；外部 URL 或不安全路径一律返回 `null`。
- *
- * 裸文件名保持原样不做 `decodeURIComponent`，避免含字面 `%` 的合法文件名失真；
- * 仅命中受管协议/API 前缀时剥离 `?query`/`#hash` 并解码 URI 段。
- *
- * @param rawValue - 原始媒体引用字符串
- * @param kind - 目标媒体类型（`images` 或 `videos`）
- * @returns 规范化后的安全基础文件名；非本地受管媒体或不安全时返回 `null`
- * @throws {never} 本函数为纯校验转换，不抛出异常
- */
-export function normalizeLocalMediaFileName(
-  rawValue: string,
-  kind: PromptMediaKind,
-): string | null {
-  if (typeof rawValue !== "string") {
-    return null;
-  }
-
-  const trimmed = rawValue.trim();
-  if (trimmed.length === 0) {
-    return null;
-  }
-
-  let protocolPrefix = LOCAL_IMAGE_PROTOCOL_PREFIX;
-  let webApiPrefix = WEB_IMAGE_API_PREFIX;
-  if (kind === "videos") {
-    protocolPrefix = LOCAL_VIDEO_PROTOCOL_PREFIX;
-    webApiPrefix = WEB_VIDEO_API_PREFIX;
-  }
-
-  const lowerTrimmed = trimmed.toLowerCase();
-  if (lowerTrimmed.startsWith(protocolPrefix)) {
-    const tail = stripUriQueryAndHash(trimmed.slice(protocolPrefix.length));
-    return validateSafeMediaBaseFileName(safeDecodeUriSegment(tail));
-  }
-
-  if (lowerTrimmed.startsWith(webApiPrefix)) {
-    const tail = stripUriQueryAndHash(trimmed.slice(webApiPrefix.length));
-    return validateSafeMediaBaseFileName(safeDecodeUriSegment(tail));
-  }
-
-  if (EXTERNAL_OR_OTHER_SCHEME_PATTERN.test(trimmed)) {
-    return null;
-  }
-
-  return validateSafeMediaBaseFileName(trimmed);
-}
-
-/**
- * 规范化并按排除集合过滤单类媒体文件名（统一使用小写键做去重与排除，兼容大小写不敏感文件系统）。
- *
- * @param rawEntries - 原始文件名数组
- * @param kind - 媒体类型
- * @param excludedLowerKeys - 需要排除的小写文件名集合
- * @returns 过滤并去重后的安全基础文件名数组
- * @throws {never} 本函数不抛出异常
- */
-function filterNormalizedMediaList(
-  rawEntries: readonly string[] | null | undefined,
-  kind: PromptMediaKind,
-  excludedLowerKeys: ReadonlySet<string>,
-): string[] {
-  if (!Array.isArray(rawEntries) || rawEntries.length === 0) {
-    return [];
-  }
-
-  const seenLower = new Set<string>();
-  const result: string[] = [];
-
-  for (const entry of rawEntries) {
-    if (typeof entry !== "string") {
-      continue;
-    }
-
-    const fileName = normalizeLocalMediaFileName(entry, kind);
-    if (fileName === null) {
-      continue;
-    }
-
-    const lowerKey = fileName.toLowerCase();
-    if (excludedLowerKeys.has(lowerKey) || seenLower.has(lowerKey)) {
-      continue;
-    }
-
-    seenLower.add(lowerKey);
-    result.push(fileName);
-  }
-
-  return result;
-}
-
-/**
- * 从 Prompt 对象或投影中提取全部规范本地图片与视频文件名。
- *
- * @param source - 含 `images` / `videos` 字段的 Prompt 或摘要对象
- * @returns 去重后的本地媒体文件名集合
- * @throws {never} 本函数为纯提取逻辑，不抛出异常
- */
-export function extractPromptMediaReferences(
-  source: PromptMediaSourceLike | null | undefined,
-): PromptMediaFileSet {
-  if (!source) {
-    return createEmptyPromptMediaFileSet();
-  }
-
-  const emptyExcluded = new Set<string>();
-  return {
-    images: filterNormalizedMediaList(source.images, "images", emptyExcluded),
-    videos: filterNormalizedMediaList(source.videos, "videos", emptyExcluded),
-  };
-}
-
-/**
  * 安全解析 JSON 字符串数组列；损坏或非数组时返回 `null` 供上层触发保守保护。
  *
  * @param rawJson - 数据库列原始字符串
@@ -420,120 +215,153 @@ export function readPromptMediaReferencesById(
 }
 
 /**
- * 计算单次删除或编辑操作中被该 Prompt 解绑的本地媒体候选文件名。
+ * 在删除指定 Prompt 前，收集其自身及即将随 `ON DELETE CASCADE` 一并移除的
+ * `prompt_versions`、`prompt_test_runs` 中全部规范本地媒体文件名作为回收候选集。
  *
- * 删除操作省略 `after`（视为空集合），编辑操作传入更新后的媒体集合；
- * 成员比对采用大小写不敏感匹配，避免仅调整文件名大小写时在 APFS/NTFS 上误回收同一物理文件。
+ * 覆盖：
+ * - `prompts` 当前行的 `images`/`videos` 数组与正文内嵌本地媒体链接；
+ * - 该 `promptId` 对应全部 `prompt_versions`（含可选 `images`/`videos` 列与版本正文内嵌链接）；
+ * - 该 `promptId` 对应全部 `prompt_test_runs.snapshot_json` 内嵌链接。
  *
- * @param before - 变更前该 Prompt 引用的规范本地媒体集合
- * @param after - 变更后该 Prompt 仍引用的规范本地媒体集合；删除时省略
- * @returns 仅包含本次被解绑文件名的候选集合
- * @throws {never} 本函数为纯集合差集计算，不抛出异常
+ * 删除事务提交后再经 `resolveReclaimablePromptMedia` 复核全库剩余引用，即可在零误删前提下
+ * 释放仅剩历史版本引用的媒体文件，消除级联删除后的孤儿残留。
+ *
+ * @param database - SQLite 数据库实例（须在 `DELETE FROM prompts` 执行前调用）
+ * @param promptId - 即将被删除的 Prompt ID
+ * @returns 去重后的删除候选媒体集合（保留原始文件名大小写）
+ * @throws {Error} 底层 SQLite 查询失败时向上传播
  */
-export function computeUnboundPromptMediaCandidates(
-  before: PromptMediaFileSet,
-  after?: PromptMediaFileSet,
+export function readPromptDeleteMediaCandidates(
+  database: Database.Database,
+  promptId: string,
 ): PromptMediaFileSet {
-  const afterImageKeys = new Set<string>();
-  const afterVideoKeys = new Set<string>();
+  const rawImages: string[] = [];
+  const rawVideos: string[] = [];
+  const tables = listExistingTableNames(database);
 
-  if (after) {
-    for (const image of after.images) {
-      afterImageKeys.add(image.toLowerCase());
+  if (tables.has(TABLE_PROMPTS)) {
+    const promptColumns = listTableColumns(database, TABLE_PROMPTS);
+    const selectColumns: string[] = [];
+    const textColumns: string[] = [];
+    const hasImages = promptColumns.has(COLUMN_IMAGES);
+    const hasVideos = promptColumns.has(COLUMN_VIDEOS);
+    if (hasImages) {
+      selectColumns.push(COLUMN_IMAGES);
     }
-    for (const video of after.videos) {
-      afterVideoKeys.add(video.toLowerCase());
+    if (hasVideos) {
+      selectColumns.push(COLUMN_VIDEOS);
     }
-  }
-
-  return {
-    images: filterNormalizedMediaList(before.images, "images", afterImageKeys),
-    videos: filterNormalizedMediaList(before.videos, "videos", afterVideoKeys),
-  };
-}
-
-/**
- * 使用指定正则模式从文本中提取内嵌本地媒体文件名并写入目标小写集合。
- *
- * @param text - 待扫描文本
- * @param pattern - 全局匹配正则（第 1 捕获组为路径尾部）
- * @param targetSet - 目标小写文件名集合
- * @throws {never} 本函数不抛出异常
- */
-function collectEmbeddedMatches(
-  text: string,
-  pattern: RegExp,
-  targetSet: Set<string>,
-): void {
-  pattern.lastIndex = 0;
-  let match = pattern.exec(text);
-  while (match !== null) {
-    const rawSegment = stripUriQueryAndHash(match[1]);
-    const normalized = validateSafeMediaBaseFileName(
-      safeDecodeUriSegment(rawSegment),
-    );
-    if (normalized !== null) {
-      targetSet.add(normalized.toLowerCase());
+    const promptTextSpec = EMBEDDED_TEXT_TABLE_SPECS[0];
+    for (const column of promptTextSpec.columns) {
+      if (promptColumns.has(column)) {
+        selectColumns.push(column);
+        textColumns.push(column);
+      }
     }
-    match = pattern.exec(text);
-  }
-}
 
-/**
- * 从任意文本（如 Markdown 正文、版本快照、Skill 文档或测试历史）中提取内嵌本地媒体引用。
- *
- * @param text - 待扫描的文本内容
- * @param target - 汇总写入的目标引用集合（小写键）
- * @throws {never} 本函数不抛出异常
- */
-export function extractEmbeddedMediaReferencesFromText(
-  text: string,
-  target: ReferencedPromptMediaSet,
-): void {
-  if (typeof text !== "string" || text.length === 0) {
-    return;
-  }
+    if (selectColumns.length > 0) {
+      const row = database
+        .prepare(
+          `SELECT ${selectColumns.join(", ")} FROM ${TABLE_PROMPTS} WHERE id = ?`,
+        )
+        .get(promptId) as Record<string, string | null> | undefined;
 
-  collectEmbeddedMatches(text, EMBEDDED_IMAGE_REF_PATTERN, target.images);
-  collectEmbeddedMatches(text, EMBEDDED_VIDEO_REF_PATTERN, target.videos);
-}
-
-/**
- * 当数据库中某行 JSON 损坏无法解析时，按保守子串匹配锁定所有出现在原文中的候选文件，
- * 宁可保守保留也绝不在元数据损坏时误删真实文件。
- *
- * @param rawText - 损坏行的原始字符串
- * @param kind - 媒体类型
- * @param candidates - 当前待判定候选集合
- * @param targetSet - 汇总写入的目标小写键集合
- * @throws {never} 本函数不抛出异常
- */
-function protectCandidatesMentionedInRawText(
-  rawText: string,
-  kind: PromptMediaKind,
-  candidates: PromptMediaFileSet | undefined,
-  targetSet: Set<string>,
-): void {
-  if (!candidates || rawText.length === 0) {
-    return;
-  }
-
-  let candidateList = candidates.images;
-  if (kind === "videos") {
-    candidateList = candidates.videos;
-  }
-
-  if (candidateList.length === 0) {
-    return;
-  }
-
-  const lowerRaw = rawText.toLowerCase();
-  for (const fileName of candidateList) {
-    const lowerFile = fileName.toLowerCase();
-    if (lowerRaw.includes(lowerFile)) {
-      targetSet.add(lowerFile);
+      if (row) {
+        if (hasImages) {
+          const parsedImages = parseJsonStringArrayColumn(row[COLUMN_IMAGES] ?? null);
+          if (parsedImages !== null) {
+            rawImages.push(...parsedImages);
+          }
+        }
+        if (hasVideos) {
+          const parsedVideos = parseJsonStringArrayColumn(row[COLUMN_VIDEOS] ?? null);
+          if (parsedVideos !== null) {
+            rawVideos.push(...parsedVideos);
+          }
+        }
+        for (const column of textColumns) {
+          const textValue = row[column];
+          if (typeof textValue === "string" && textValue.length > 0) {
+            rawImages.push(...extractEmbeddedFileNamesFromText(textValue, "images"));
+            rawVideos.push(...extractEmbeddedFileNamesFromText(textValue, "videos"));
+          }
+        }
+      }
     }
   }
+
+  if (tables.has(TABLE_PROMPT_VERSIONS)) {
+    const versionColumns = listTableColumns(database, TABLE_PROMPT_VERSIONS);
+    const selectColumns: string[] = [];
+    const textColumns: string[] = [];
+    const hasImages = versionColumns.has(COLUMN_IMAGES);
+    const hasVideos = versionColumns.has(COLUMN_VIDEOS);
+    if (hasImages) {
+      selectColumns.push(COLUMN_IMAGES);
+    }
+    if (hasVideos) {
+      selectColumns.push(COLUMN_VIDEOS);
+    }
+    const versionTextSpec = EMBEDDED_TEXT_TABLE_SPECS[1];
+    for (const column of versionTextSpec.columns) {
+      if (versionColumns.has(column)) {
+        selectColumns.push(column);
+        textColumns.push(column);
+      }
+    }
+
+    if (selectColumns.length > 0) {
+      const rows = database
+        .prepare(
+          `SELECT ${selectColumns.join(", ")} FROM ${TABLE_PROMPT_VERSIONS} WHERE prompt_id = ?`,
+        )
+        .all(promptId) as Array<Record<string, string | null>>;
+
+      for (const row of rows) {
+        if (hasImages) {
+          const parsedImages = parseJsonStringArrayColumn(row[COLUMN_IMAGES] ?? null);
+          if (parsedImages !== null) {
+            rawImages.push(...parsedImages);
+          }
+        }
+        if (hasVideos) {
+          const parsedVideos = parseJsonStringArrayColumn(row[COLUMN_VIDEOS] ?? null);
+          if (parsedVideos !== null) {
+            rawVideos.push(...parsedVideos);
+          }
+        }
+        for (const column of textColumns) {
+          const textValue = row[column];
+          if (typeof textValue === "string" && textValue.length > 0) {
+            rawImages.push(...extractEmbeddedFileNamesFromText(textValue, "images"));
+            rawVideos.push(...extractEmbeddedFileNamesFromText(textValue, "videos"));
+          }
+        }
+      }
+    }
+  }
+
+  if (tables.has(TABLE_PROMPT_TEST_RUNS)) {
+    const runColumns = listTableColumns(database, TABLE_PROMPT_TEST_RUNS);
+    if (runColumns.has("snapshot_json")) {
+      const rows = database
+        .prepare(
+          `SELECT snapshot_json AS text_value FROM ${TABLE_PROMPT_TEST_RUNS} WHERE prompt_id = ? AND snapshot_json IS NOT NULL`,
+        )
+        .all(promptId) as TextValueRow[];
+      for (const row of rows) {
+        if (typeof row.text_value === "string" && row.text_value.length > 0) {
+          rawImages.push(...extractEmbeddedFileNamesFromText(row.text_value, "images"));
+          rawVideos.push(...extractEmbeddedFileNamesFromText(row.text_value, "videos"));
+        }
+      }
+    }
+  }
+
+  return extractPromptMediaReferences({
+    images: rawImages,
+    videos: rawVideos,
+  });
 }
 
 /**
@@ -577,13 +405,126 @@ function listTableColumns(
   return columns;
 }
 
+interface OwnerScopeSqlFilter {
+  joinSql: string;
+  andWhereSql: string;
+  params: string[];
+}
+
+const EMPTY_OWNER_SCOPE_FILTER: OwnerScopeSqlFilter = {
+  joinSql: "",
+  andWhereSql: "",
+  params: [],
+};
+
+/**
+ * 构造针对指定表的归属作用域 SQL 过滤条件。
+ *
+ * 当传入 `ownerUserId`（Self-Hosted Web 多用户目录隔离场景）时：
+ * - `prompts` / `skills` 仅纳入归属该用户、归属为空（`NULL`）或 `visibility = 'shared'` 的记录；
+ * - `prompt_versions` / `prompt_test_runs` 关联父表 `prompts`、`skill_versions` 关联父表 `skills`
+ *   执行同等作用域过滤（若父行意外缺失则保守纳入）；
+ * - 未传 `ownerUserId` 或旧测试表缺失 `owner_user_id` 列时保持全表查询。
+ *
+ * @param database - SQLite 数据库实例
+ * @param tableName - 已白名单确认的表名
+ * @param existingColumns - 当前表已存在的列名集合
+ * @param existingTables - 数据库已存在的表名集合
+ * @param ownerUserId - 可选归属用户 ID
+ * @returns 参数化的 JOIN 与 WHERE 追加片段
+ * @throws {Error} 底层 SQLite PRAGMA 失败时向上传播
+ */
+function buildOwnerScopeSqlFilter(
+  database: Database.Database,
+  tableName: string,
+  existingColumns: ReadonlySet<string>,
+  existingTables: ReadonlySet<string>,
+  ownerUserId: string | undefined,
+): OwnerScopeSqlFilter {
+  if (ownerUserId === undefined || ownerUserId.length === 0) {
+    return EMPTY_OWNER_SCOPE_FILTER;
+  }
+
+  if (tableName === TABLE_PROMPTS || tableName === TABLE_SKILLS) {
+    if (!existingColumns.has(COLUMN_OWNER_USER_ID)) {
+      return EMPTY_OWNER_SCOPE_FILTER;
+    }
+
+    if (existingColumns.has(COLUMN_VISIBILITY)) {
+      return {
+        joinSql: "",
+        andWhereSql: ` AND (t.${COLUMN_OWNER_USER_ID} = ? OR t.${COLUMN_OWNER_USER_ID} IS NULL OR t.${COLUMN_VISIBILITY} = '${VISIBILITY_SHARED}')`,
+        params: [ownerUserId],
+      };
+    }
+
+    return {
+      joinSql: "",
+      andWhereSql: ` AND (t.${COLUMN_OWNER_USER_ID} = ? OR t.${COLUMN_OWNER_USER_ID} IS NULL)`,
+      params: [ownerUserId],
+    };
+  }
+
+  if (
+    (tableName === TABLE_PROMPT_VERSIONS || tableName === TABLE_PROMPT_TEST_RUNS) &&
+    existingColumns.has("prompt_id") &&
+    existingTables.has(TABLE_PROMPTS)
+  ) {
+    const parentColumns = listTableColumns(database, TABLE_PROMPTS);
+    if (!parentColumns.has(COLUMN_OWNER_USER_ID)) {
+      return EMPTY_OWNER_SCOPE_FILTER;
+    }
+
+    if (parentColumns.has(COLUMN_VISIBILITY)) {
+      return {
+        joinSql: `LEFT JOIN ${TABLE_PROMPTS} p ON t.prompt_id = p.id`,
+        andWhereSql: ` AND (p.id IS NULL OR p.${COLUMN_OWNER_USER_ID} = ? OR p.${COLUMN_OWNER_USER_ID} IS NULL OR p.${COLUMN_VISIBILITY} = '${VISIBILITY_SHARED}')`,
+        params: [ownerUserId],
+      };
+    }
+
+    return {
+      joinSql: `LEFT JOIN ${TABLE_PROMPTS} p ON t.prompt_id = p.id`,
+      andWhereSql: ` AND (p.id IS NULL OR p.${COLUMN_OWNER_USER_ID} = ? OR p.${COLUMN_OWNER_USER_ID} IS NULL)`,
+      params: [ownerUserId],
+    };
+  }
+
+  if (
+    tableName === TABLE_SKILL_VERSIONS &&
+    existingColumns.has("skill_id") &&
+    existingTables.has(TABLE_SKILLS)
+  ) {
+    const parentColumns = listTableColumns(database, TABLE_SKILLS);
+    if (!parentColumns.has(COLUMN_OWNER_USER_ID)) {
+      return EMPTY_OWNER_SCOPE_FILTER;
+    }
+
+    if (parentColumns.has(COLUMN_VISIBILITY)) {
+      return {
+        joinSql: `LEFT JOIN ${TABLE_SKILLS} s ON t.skill_id = s.id`,
+        andWhereSql: ` AND (s.id IS NULL OR s.${COLUMN_OWNER_USER_ID} = ? OR s.${COLUMN_OWNER_USER_ID} IS NULL OR s.${COLUMN_VISIBILITY} = '${VISIBILITY_SHARED}')`,
+        params: [ownerUserId],
+      };
+    }
+
+    return {
+      joinSql: `LEFT JOIN ${TABLE_SKILLS} s ON t.skill_id = s.id`,
+      andWhereSql: ` AND (s.id IS NULL OR s.${COLUMN_OWNER_USER_ID} = ? OR s.${COLUMN_OWNER_USER_ID} IS NULL)`,
+      params: [ownerUserId],
+    };
+  }
+
+  return EMPTY_OWNER_SCOPE_FILTER;
+}
+
 /**
  * 将单列 JSON 媒体数组解析并写入引用集合；遇到损坏 JSON 时触发保守子串保护。
  *
  * @param rawJson - 数据库列原始字符串
  * @param kind - 媒体类型
  * @param candidates - 可选候选集
- * @param targetSet - 目标小写集合
+ * @param targetSet - 目标规范比对键集合
  * @throws {never} 本函数不向外抛出解析异常
  */
 function collectStructuredColumnValue(
@@ -605,7 +546,7 @@ function collectStructuredColumnValue(
   for (const item of parsed) {
     const normalized = normalizeLocalMediaFileName(item, kind);
     if (normalized !== null) {
-      targetSet.add(normalized.toLowerCase());
+      targetSet.add(normalizeMediaComparisonKey(normalized));
     }
   }
 }
@@ -616,6 +557,7 @@ function collectStructuredColumnValue(
  * @param database - SQLite 数据库实例
  * @param tableName - 已白名单确认的表名
  * @param existingColumns - 该表实际存在的列名集合
+ * @param scope - 可选多用户归属作用域过滤
  * @param candidates - 可选候选集（损坏 JSON 保守保护）
  * @param target - 汇总写入的目标集合
  * @throws {Error} 底层 SQLite 查询失败时向上传播
@@ -624,6 +566,7 @@ function collectStructuredMediaColumns(
   database: Database.Database,
   tableName: string,
   existingColumns: ReadonlySet<string>,
+  scope: OwnerScopeSqlFilter,
   candidates: PromptMediaFileSet | undefined,
   target: ReferencedPromptMediaSet,
 ): void {
@@ -637,20 +580,19 @@ function collectStructuredMediaColumns(
   const whereClauses: string[] = [];
 
   if (hasImages && hasVideos) {
-    selectSql = "SELECT images, videos";
-    whereClauses.push("(images IS NOT NULL AND images != '' AND images != '[]')");
-    whereClauses.push("(videos IS NOT NULL AND videos != '' AND videos != '[]')");
+    selectSql = "SELECT t.images, t.videos";
+    whereClauses.push("(t.images IS NOT NULL AND t.images != '' AND t.images != '[]')");
+    whereClauses.push("(t.videos IS NOT NULL AND t.videos != '' AND t.videos != '[]')");
   } else if (hasImages) {
-    selectSql = "SELECT images, NULL AS videos";
-    whereClauses.push("(images IS NOT NULL AND images != '' AND images != '[]')");
+    selectSql = "SELECT t.images, NULL AS videos";
+    whereClauses.push("(t.images IS NOT NULL AND t.images != '' AND t.images != '[]')");
   } else {
-    selectSql = "SELECT NULL AS images, videos";
-    whereClauses.push("(videos IS NOT NULL AND videos != '' AND videos != '[]')");
+    selectSql = "SELECT NULL AS images, t.videos";
+    whereClauses.push("(t.videos IS NOT NULL AND t.videos != '' AND t.videos != '[]')");
   }
 
-  const rows = database
-    .prepare(`${selectSql} FROM ${tableName} WHERE ${whereClauses.join(" OR ")}`)
-    .all() as PromptMediaRow[];
+  const sql = `${selectSql} FROM ${tableName} t ${scope.joinSql} WHERE (${whereClauses.join(" OR ")})${scope.andWhereSql}`;
+  const rows = database.prepare(sql).all(...scope.params) as PromptMediaRow[];
 
   for (const row of rows) {
     if (hasImages) {
@@ -669,6 +611,8 @@ function collectStructuredMediaColumns(
  * @param tableName - 已白名单确认的表名
  * @param columns - 需要扫描的文本列名列表
  * @param existingColumns - 该表实际存在的列名集合
+ * @param scope - 可选多用户归属作用域过滤
+ * @param candidates - 可选候选集（用于复杂内嵌文本保守保护）
  * @param target - 汇总写入的目标集合
  * @throws {Error} 底层 SQLite 查询失败时向上传播
  */
@@ -677,6 +621,8 @@ function collectEmbeddedTextColumnReferences(
   tableName: string,
   columns: readonly string[],
   existingColumns: ReadonlySet<string>,
+  scope: OwnerScopeSqlFilter,
+  candidates: PromptMediaFileSet | undefined,
   target: ReferencedPromptMediaSet,
 ): void {
   for (const column of columns) {
@@ -686,15 +632,15 @@ function collectEmbeddedTextColumnReferences(
 
     const markerClauses: string[] = [];
     for (const marker of EMBEDDED_MEDIA_SQL_MARKERS) {
-      markerClauses.push(`INSTR(LOWER(${column}), '${marker}') > 0`);
+      markerClauses.push(`INSTR(LOWER(t.${column}), '${marker}') > 0`);
     }
 
-    const sql = `SELECT ${column} AS text_value FROM ${tableName} WHERE ${column} IS NOT NULL AND (${markerClauses.join(" OR ")})`;
-    const rows = database.prepare(sql).all() as TextValueRow[];
+    const sql = `SELECT t.${column} AS text_value FROM ${tableName} t ${scope.joinSql} WHERE t.${column} IS NOT NULL AND (${markerClauses.join(" OR ")})${scope.andWhereSql}`;
+    const rows = database.prepare(sql).all(...scope.params) as TextValueRow[];
 
     for (const row of rows) {
       if (typeof row.text_value === "string") {
-        extractEmbeddedMediaReferencesFromText(row.text_value, target);
+        extractEmbeddedMediaReferencesFromText(row.text_value, target, candidates);
       }
     }
   }
@@ -763,7 +709,7 @@ function collectGenerationBatchReferences(
 
       const normalized = normalizeLocalMediaFileName(refRecord.fileName, "images");
       if (normalized !== null) {
-        target.images.add(normalized.toLowerCase());
+        target.images.add(normalizeMediaComparisonKey(normalized));
       }
     }
   }
@@ -772,8 +718,12 @@ function collectGenerationBatchReferences(
 /**
  * 盘点指定设置表（`settings` 或 `user_settings`）中的外观背景图引用。
  *
+ * 当针对 `user_settings` 且传入 `ownerUserId` 时，仅校验该用户自己的背景图设置，
+ * 避免不同用户同名独立目录文件互相阻塞回收。
+ *
  * @param database - SQLite 数据库实例
  * @param tableName - `settings` 或 `user_settings`
+ * @param ownerUserId - 可选多用户归属 ID（仅作用于 `user_settings`）
  * @param candidates - 可选候选集（损坏值保守保护）
  * @param target - 汇总写入的目标集合
  * @throws {Error} 底层 SQLite 查询失败时向上传播
@@ -781,12 +731,24 @@ function collectGenerationBatchReferences(
 function collectSettingsTableBackgroundImages(
   database: Database.Database,
   tableName: typeof TABLE_SETTINGS | typeof TABLE_USER_SETTINGS,
+  ownerUserId: string | undefined,
   candidates: PromptMediaFileSet | undefined,
   target: ReferencedPromptMediaSet,
 ): void {
-  const rows = database
-    .prepare(`SELECT value FROM ${tableName} WHERE key = ?`)
-    .all(BACKGROUND_IMAGE_SETTING_KEY) as SettingValueRow[];
+  let rows: SettingValueRow[];
+  if (
+    tableName === TABLE_USER_SETTINGS &&
+    ownerUserId !== undefined &&
+    ownerUserId.length > 0
+  ) {
+    rows = database
+      .prepare(`SELECT value FROM ${tableName} WHERE key = ? AND user_id = ?`)
+      .all(BACKGROUND_IMAGE_SETTING_KEY, ownerUserId) as SettingValueRow[];
+  } else {
+    rows = database
+      .prepare(`SELECT value FROM ${tableName} WHERE key = ?`)
+      .all(BACKGROUND_IMAGE_SETTING_KEY) as SettingValueRow[];
+  }
 
   for (const row of rows) {
     if (typeof row.value !== "string") {
@@ -817,26 +779,26 @@ function collectSettingsTableBackgroundImages(
     if (candidateString !== null) {
       const normalized = normalizeLocalMediaFileName(candidateString, "images");
       if (normalized !== null) {
-        target.images.add(normalized.toLowerCase());
+        target.images.add(normalizeMediaComparisonKey(normalized));
       }
     }
   }
 }
 
 /**
- * 盘点全库所有现存媒体引用集合（零误删核心防线）。
+ * 盘点全库（或指定用户作用域内）所有现存媒体引用集合（零误删核心防线）。
  *
  * 覆盖：
- * - `prompts`（全表记录，含私密/隐藏目录、所有可见域的 `images`/`videos` 与正文内嵌本地媒体链接）
+ * - `prompts`（含私密/隐藏目录、`images`/`videos` 与正文内嵌本地媒体链接）
  * - `prompt_versions`（可选 `images`/`videos` 扩展列及版本正文内嵌本地媒体链接）
  * - `generation_batches`（`request_json.referenceImages` 中指向本地 `assets/images` 的参考图）
  * - `settings` 与 `user_settings`（外观背景图 `backgroundImageFileName`）
  * - `skills`、`skill_versions` 与 `prompt_test_runs`（正文/图标/快照内嵌本地媒体链接）
- * - 调用方传入的 `extraProtected`（如未迁移历史磁盘设置文件）
+ * - 调用方传入的 `extraProtected`（如历史磁盘设置文件、Skill 磁盘正文与历史版本快照）
  *
  * @param database - SQLite 数据库实例
- * @param options - 可选候选集与额外受保护文件名
- * @returns 全库仍被引用的图片与视频小写文件名集合
+ * @param options - 可选候选集、外部受保护文件名与多用户归属作用域
+ * @returns 仍被引用的图片与视频规范比对键集合（NFC + 小写）
  * @throws {Error} 当数据库查询异常时向上传播
  */
 export function collectReferencedPromptMedia(
@@ -855,11 +817,19 @@ export function collectReferencedPromptMedia(
     }
 
     const columns = listTableColumns(database, spec.table);
+    const scope = buildOwnerScopeSqlFilter(
+      database,
+      spec.table,
+      columns,
+      tables,
+      options.ownerUserId,
+    );
     if (spec.table === TABLE_PROMPTS || spec.table === TABLE_PROMPT_VERSIONS) {
       collectStructuredMediaColumns(
         database,
         spec.table,
         columns,
+        scope,
         options.candidates,
         referenced,
       );
@@ -870,6 +840,8 @@ export function collectReferencedPromptMedia(
       spec.table,
       spec.columns,
       columns,
+      scope,
+      options.candidates,
       referenced,
     );
   }
@@ -888,6 +860,7 @@ export function collectReferencedPromptMedia(
     collectSettingsTableBackgroundImages(
       database,
       TABLE_SETTINGS,
+      undefined,
       options.candidates,
       referenced,
     );
@@ -897,6 +870,7 @@ export function collectReferencedPromptMedia(
     collectSettingsTableBackgroundImages(
       database,
       TABLE_USER_SETTINGS,
+      options.ownerUserId,
       options.candidates,
       referenced,
     );
@@ -909,14 +883,14 @@ export function collectReferencedPromptMedia(
       "images",
       emptyExcluded,
     )) {
-      referenced.images.add(image.toLowerCase());
+      referenced.images.add(normalizeMediaComparisonKey(image));
     }
     for (const video of filterNormalizedMediaList(
       options.extraProtected.videos,
       "videos",
       emptyExcluded,
     )) {
-      referenced.videos.add(video.toLowerCase());
+      referenced.videos.add(normalizeMediaComparisonKey(video));
     }
   }
 
@@ -924,20 +898,22 @@ export function collectReferencedPromptMedia(
 }
 
 /**
- * 依据全库现存引用集合，从本次解绑候选中精准筛出确认零引用的可回收文件名。
+ * 依据全库（或指定用户作用域内）现存引用集合，从本次解绑候选中精准筛出确认零引用的可回收文件名。
  *
  * 当候选集合为空时直接走零查询快速路径返回空集合，不增加任何无媒体 Prompt 的删除/更新开销。
  *
  * @param database - SQLite 数据库实例（应在 DB 主事务提交后调用）
  * @param candidates - 本次被删除/编辑解绑的媒体候选集合
- * @param extraProtected - 可选外部受保护文件名集合（例如历史磁盘设置文件）
- * @returns 确认全库零引用且文件名安全的待回收媒体集合
+ * @param extraProtected - 可选外部受保护文件名集合（例如历史磁盘设置文件、Skill 磁盘正文与历史快照）
+ * @param ownerUserId - 可选多用户归属作用域 ID（供 Self-Hosted Web 独立资产目录使用）
+ * @returns 确认零引用且文件名安全的待回收媒体集合
  * @throws {Error} 底层 SQLite 查询异常时向上传播
  */
 export function resolveReclaimablePromptMedia(
   database: Database.Database,
   candidates: PromptMediaFileSet,
   extraProtected?: Partial<PromptMediaFileSet>,
+  ownerUserId?: string,
 ): PromptMediaFileSet {
   if (!hasPromptMediaCandidates(candidates)) {
     return createEmptyPromptMediaFileSet();
@@ -946,6 +922,7 @@ export function resolveReclaimablePromptMedia(
   const referenced = collectReferencedPromptMedia(database, {
     candidates,
     extraProtected,
+    ownerUserId,
   });
 
   return {
