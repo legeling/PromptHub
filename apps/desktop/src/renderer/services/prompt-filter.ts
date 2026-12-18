@@ -20,15 +20,23 @@ export { collectHiddenInAllFolderIds };
 
 export type PromptTypeFilter = "all" | PromptType;
 
-const SCORE_TITLE_EXACT = 4000;
-const SCORE_TITLE_CONTAINS = 2000;
-const SCORE_TITLE_SUBSEQUENCE = 800;
-const SCORE_DESCRIPTION_CONTAINS = 300;
-const SCORE_TAG_EXACT = 150;
-const SCORE_TAG_CONTAINS = 100;
-const SCORE_LOCAL_ALL_KEYWORDS = 40;
+const SCORE_TITLE_EXACT = 8000;
+const SCORE_TITLE_PREFIX = 5000;
+const SCORE_TITLE_CONTAINS = 3000;
+const SCORE_MULTI_ALL_IN_TITLE = 2000;
+const SCORE_MULTI_TITLE_DENSITY_MAX = 1000;
+const SCORE_DESCRIPTION_CONTAINS = 600;
+const SCORE_TAG_EXACT = 450;
+const SCORE_MULTI_DESC_DENSITY_MAX = 400;
+const SCORE_MULTI_TAG_EXACT_DENSITY_MAX = 300;
+const SCORE_TAG_CONTAINS = 250;
+const SCORE_MULTI_TAG_CONTAINS_DENSITY_MAX = 150;
+const SCORE_MULTI_TITLE_PREFIX_BONUS = 100;
+const SCORE_LOCAL_ALL_KEYWORDS = 50;
 const SCORE_FULLTEXT_MATCH = 10;
-const MIN_SUBSEQUENCE_QUERY_LENGTH = 2;
+const SCORE_TITLE_ASCII_SUBSEQUENCE = 5;
+const MAX_SUBSEQUENCE_TITLE_LENGTH = 120;
+const ASCII_ALNUM_SUBSEQUENCE_PATTERN = /^[a-z0-9]{3,}$/;
 
 interface FilterVisiblePromptsOptions {
   prompts: PromptSummary[];
@@ -72,57 +80,86 @@ export function isSubsequence(needle: string, haystack: string) {
   return i === needle.length;
 }
 
+interface PreparedPromptSearchQuery {
+  normalizedQuery: string;
+  keywords: string[];
+  allowAsciiSubsequence: boolean;
+}
+
 /**
- * 计算单条 Prompt 摘要与搜索词的相关性得分。
+ * 预处理搜索输入：折叠空白、提取去重小写词元，并判定是否允许纯 ASCII 字母数字有界子序列兜底。
  *
- * 权重严格保证分层主导顺序：标题精确 > 标题包含 > 标题子序列 > 描述 > 标签 >
- * 本地多词跨字段命中 > 仅全文正文/备注命中，避免正文长文本命中把标题精确命中顶下去。
+ * 默认关闭中日韩（CJK）字符跳字子序列匹配，避免中文短词误命中无关长标题。
  *
- * @param prompt - 列表轻量摘要条目
- * @param queryLower - 去首尾空白后的小写完整查询词
- * @param queryCompact - 去除全部空白后的小写查询词（用于子序列匹配）
- * @param keywords - 空白拆分后的小写词元数组
- * @param fullTextMatchedIds - 底层 SQLite/Web 全文检索返回的命中 ID 集合
+ * @param trimmedQuery - 已去首尾空白的非空搜索词
+ * @returns 预处理后的查询上下文
+ * @throws {never} 本函数不主动抛出异常
+ */
+function preparePromptSearchQuery(
+  trimmedQuery: string,
+): PreparedPromptSearchQuery {
+  const rawTerms = trimmedQuery
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((term) => term.length > 0);
+  const keywords = Array.from(new Set(rawTerms));
+  const normalizedQuery =
+    keywords.length === 1 ? keywords[0] : rawTerms.join(" ");
+  const allowAsciiSubsequence =
+    keywords.length === 1 &&
+    ASCII_ALNUM_SUBSEQUENCE_PATTERN.test(normalizedQuery);
+
+  return {
+    normalizedQuery,
+    keywords,
+    allowAsciiSubsequence,
+  };
+}
+
+/**
+ * 计算单关键词模式下 Prompt 摘要的相关性得分。
+ *
+ * 严格遵循：标题精确 > 标题前缀 > 标题包含 > 描述包含 > 标签精确 > 标签包含 >
+ * 正文全文命中 > 纯 ASCII 有界子序列兜底。
+ *
+ * @param titleLower - 小写标题
+ * @param descLower - 小写描述
+ * @param lowerTags - 小写标签数组
+ * @param query - 预处理后的单关键词查询上下文
+ * @param matchedFullText - 是否命中底层全文检索
  * @returns 相关性得分；0 表示未命中
  * @throws {never} 本函数不主动抛出异常
  */
-function scorePromptSearchMatch(
-  prompt: PromptSummary,
-  queryLower: string,
-  queryCompact: string,
-  keywords: string[],
-  fullTextMatchedIds?: ReadonlySet<string>,
+function scoreSingleKeywordMatch(
+  titleLower: string,
+  descLower: string,
+  lowerTags: string[],
+  query: PreparedPromptSearchQuery,
+  matchedFullText: boolean,
 ): number {
   let score = 0;
-  const titleLower = prompt.title.toLowerCase();
-  const descLower = (prompt.description || "").toLowerCase();
+  const term = query.normalizedQuery;
 
-  if (titleLower === queryLower) {
+  if (titleLower === term) {
     score += SCORE_TITLE_EXACT;
-  } else if (titleLower.includes(queryLower)) {
+  } else if (titleLower.startsWith(term)) {
+    score += SCORE_TITLE_PREFIX;
+  } else if (titleLower.includes(term)) {
     score += SCORE_TITLE_CONTAINS;
-  } else if (
-    queryCompact.length >= MIN_SUBSEQUENCE_QUERY_LENGTH &&
-    isSubsequence(queryCompact, titleLower.replace(/\s+/g, ""))
-  ) {
-    score += SCORE_TITLE_SUBSEQUENCE;
   }
 
-  if (descLower.includes(queryLower)) {
+  if (descLower.includes(term)) {
     score += SCORE_DESCRIPTION_CONTAINS;
   }
 
   let hasExactTagMatch = false;
   let hasPartialTagMatch = false;
-  const lowerTags: string[] = [];
-
-  for (const tag of prompt.tags) {
-    const tagLower = tag.toLowerCase();
-    lowerTags.push(tagLower);
-
-    if (tagLower === queryLower) {
+  for (const tagLower of lowerTags) {
+    if (tagLower === term) {
       hasExactTagMatch = true;
-    } else if (tagLower.includes(queryLower)) {
+      break;
+    }
+    if (tagLower.includes(term)) {
       hasPartialTagMatch = true;
     }
   }
@@ -133,21 +170,166 @@ function scorePromptSearchMatch(
     score += SCORE_TAG_CONTAINS;
   }
 
-  const searchableText = [
-    titleLower,
-    descLower,
-    ...lowerTags,
-  ].join(" ");
-
-  if (keywords.every((keyword) => searchableText.includes(keyword))) {
-    score += SCORE_LOCAL_ALL_KEYWORDS;
+  if (matchedFullText) {
+    score += SCORE_FULLTEXT_MATCH;
   }
 
-  if (fullTextMatchedIds && fullTextMatchedIds.has(prompt.id)) {
+  if (score === 0 && query.allowAsciiSubsequence) {
+    const compactTitle = titleLower.replace(/\s+/g, "");
+    if (
+      compactTitle.length <= MAX_SUBSEQUENCE_TITLE_LENGTH &&
+      isSubsequence(term, compactTitle)
+    ) {
+      return SCORE_TITLE_ASCII_SUBSEQUENCE;
+    }
+  }
+
+  return score;
+}
+
+/**
+ * 计算多关键词模式下 Prompt 摘要的严格 AND 资格与密度分级得分。
+ *
+ * 仅当本地（标题/描述/标签）覆盖全部词元，或命中底层已完成全列多词 AND 的 `fullTextMatchedIds` 时入选；
+ * 入选后按整语标题匹配、全词命中标题与各字段命中密度严格分层排序。
+ *
+ * @param titleLower - 小写标题
+ * @param descLower - 小写描述
+ * @param lowerTags - 小写标签数组
+ * @param query - 预处理后的多关键词查询上下文
+ * @param matchedFullText - 是否命中底层全文检索
+ * @returns 相关性得分；0 表示不满足严格 AND 条件
+ * @throws {never} 本函数不主动抛出异常
+ */
+function scoreMultiKeywordMatch(
+  titleLower: string,
+  descLower: string,
+  lowerTags: string[],
+  query: PreparedPromptSearchQuery,
+  matchedFullText: boolean,
+): number {
+  let localMatchedCount = 0;
+  let titleMatchCount = 0;
+  let descMatchCount = 0;
+  let exactTagMatchCount = 0;
+  let partialOnlyTagMatchCount = 0;
+
+  for (const keyword of query.keywords) {
+    const inTitle = titleLower.includes(keyword);
+    const inDesc = descLower.includes(keyword);
+    let inExactTag = false;
+    let inPartialTag = false;
+
+    for (const tagLower of lowerTags) {
+      if (tagLower === keyword) {
+        inExactTag = true;
+        break;
+      }
+      if (tagLower.includes(keyword)) {
+        inPartialTag = true;
+      }
+    }
+
+    if (inTitle) titleMatchCount += 1;
+    if (inDesc) descMatchCount += 1;
+    if (inExactTag) {
+      exactTagMatchCount += 1;
+    } else if (inPartialTag) {
+      partialOnlyTagMatchCount += 1;
+    }
+
+    if (inTitle || inDesc || inExactTag || inPartialTag) {
+      localMatchedCount += 1;
+    }
+  }
+
+  const allKeywordsMatchedLocally = localMatchedCount === query.keywords.length;
+  if (!allKeywordsMatchedLocally && !matchedFullText) {
+    return 0;
+  }
+
+  let score = 0;
+  if (titleLower === query.normalizedQuery) {
+    score += SCORE_TITLE_EXACT;
+  } else if (titleLower.startsWith(query.normalizedQuery)) {
+    score += SCORE_TITLE_PREFIX;
+  } else if (titleLower.includes(query.normalizedQuery)) {
+    score += SCORE_TITLE_CONTAINS;
+  }
+
+  const totalKeywords = query.keywords.length;
+  if (titleMatchCount === totalKeywords) {
+    score += SCORE_MULTI_ALL_IN_TITLE;
+  }
+
+  score += Math.round(
+    (titleMatchCount / totalKeywords) * SCORE_MULTI_TITLE_DENSITY_MAX,
+  );
+  if (titleLower.startsWith(query.keywords[0])) {
+    score += SCORE_MULTI_TITLE_PREFIX_BONUS;
+  }
+  score += Math.round(
+    (descMatchCount / totalKeywords) * SCORE_MULTI_DESC_DENSITY_MAX,
+  );
+  score += Math.round(
+    (exactTagMatchCount / totalKeywords) * SCORE_MULTI_TAG_EXACT_DENSITY_MAX +
+      (partialOnlyTagMatchCount / totalKeywords) *
+        SCORE_MULTI_TAG_CONTAINS_DENSITY_MAX,
+  );
+
+  if (allKeywordsMatchedLocally) {
+    score += SCORE_LOCAL_ALL_KEYWORDS;
+  }
+  if (matchedFullText) {
     score += SCORE_FULLTEXT_MATCH;
   }
 
   return score;
+}
+
+/**
+ * 计算单条 Prompt 摘要与搜索词的相关性得分。
+ *
+ * 单关键词模式保证严格分层顺序（标题精确 > 标题前缀 > 标题包含 > 描述 > 标签精确 >
+ * 标签包含 > 全文正文/备注 > 纯 ASCII 有界子序列兜底）；多关键词模式强制严格 AND 并按
+ * 标题/描述/标签命中密度分级排序。
+ *
+ * @param prompt - 列表轻量摘要条目
+ * @param query - 预处理后的搜索查询上下文
+ * @param fullTextMatchedIds - 底层 SQLite/Web 全文检索返回的命中 ID 集合
+ * @returns 相关性得分；0 表示未命中
+ * @throws {never} 本函数不主动抛出异常
+ */
+function scorePromptSearchMatch(
+  prompt: PromptSummary,
+  query: PreparedPromptSearchQuery,
+  fullTextMatchedIds?: ReadonlySet<string>,
+): number {
+  const titleLower = prompt.title.toLowerCase();
+  const descLower = (prompt.description || "").toLowerCase();
+  const lowerTags =
+    prompt.tags.length > 0
+      ? prompt.tags.map((tag) => tag.toLowerCase())
+      : [];
+  const matchedFullText = Boolean(fullTextMatchedIds?.has(prompt.id));
+
+  if (query.keywords.length > 1) {
+    return scoreMultiKeywordMatch(
+      titleLower,
+      descLower,
+      lowerTags,
+      query,
+      matchedFullText,
+    );
+  }
+
+  return scoreSingleKeywordMatch(
+    titleLower,
+    descLower,
+    lowerTags,
+    query,
+    matchedFullText,
+  );
 }
 
 export function filterVisiblePrompts({
@@ -208,24 +390,22 @@ export function filterVisiblePrompts({
 
   const trimmedQuery = searchQuery.trim();
   if (trimmedQuery) {
-    const queryLower = trimmedQuery.toLowerCase();
-    const queryCompact = queryLower.replace(/\s+/g, "");
-    const keywords = queryLower.split(/\s+/).filter((keyword) => keyword.length > 0);
+    const preparedQuery = preparePromptSearchQuery(trimmedQuery);
+    const scored: Array<{ prompt: PromptSummary; score: number }> = [];
 
-    result = result
-      .map((prompt) => ({
+    for (const prompt of result) {
+      const score = scorePromptSearchMatch(
         prompt,
-        score: scorePromptSearchMatch(
-          prompt,
-          queryLower,
-          queryCompact,
-          keywords,
-          fullTextMatchedIds,
-        ),
-      }))
-      .filter((item) => item.score > 0)
-      .sort((a, b) => b.score - a.score)
-      .map((item) => item.prompt);
+        preparedQuery,
+        fullTextMatchedIds,
+      );
+      if (score > 0) {
+        scored.push({ prompt, score });
+      }
+    }
+
+    scored.sort((a, b) => b.score - a.score);
+    result = scored.map((item) => item.prompt);
   }
 
   if (filterTags.length > 0) {

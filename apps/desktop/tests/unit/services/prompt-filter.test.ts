@@ -12,6 +12,7 @@ import {
   filterRelationsForVisiblePrompts,
   filterSidebarTagSourcePrompts,
   filterVisiblePrompts,
+  isSubsequence,
   sortVisiblePrompts,
 } from "../../../src/renderer/services/prompt-filter";
 
@@ -481,7 +482,7 @@ describe("prompt-filter large dataset", () => {
     ).toEqual(["pinned-old", "created-1", "created-3", "created-2"]);
   });
 
-  it("matches tags locally and ranks title > description > tag > fullTextMatchedIds body matches", () => {
+  it("matches tags locally and ranks titleExact > titlePrefix > titleContains > description > tagExact > tagContains > body without CJK subsequence noise", () => {
     const titleExact = createPrompt(1, {
       id: "title-exact",
       title: "赛博朋克",
@@ -489,49 +490,56 @@ describe("prompt-filter large dataset", () => {
       tags: ["普通"],
       folderId: "folder-a",
     });
-    const titleContains = createPrompt(2, {
-      id: "title-contains",
+    const titlePrefix = createPrompt(2, {
+      id: "title-prefix",
       title: "赛博朋克角色设定",
       description: "无相关描述",
       tags: ["普通"],
       folderId: "folder-a",
     });
-    const titleSubseq = createPrompt(3, {
-      id: "title-subseq",
+    const titleContains = createPrompt(3, {
+      id: "title-contains",
+      title: "未来赛博朋克角色",
+      description: "无相关描述",
+      tags: ["普通"],
+      folderId: "folder-a",
+    });
+    const titleCjkSubseq = createPrompt(4, {
+      id: "title-cjk-subseq",
       title: "赛_博_朋_克",
       description: "无相关描述",
       tags: ["普通"],
       folderId: "folder-a",
     });
-    const descMatch = createPrompt(4, {
+    const descMatch = createPrompt(5, {
       id: "desc-match",
       title: "夜景模板",
       description: "内置赛博朋克灯光配方",
       tags: ["普通"],
       folderId: "folder-a",
     });
-    const tagExact = createPrompt(5, {
+    const tagExact = createPrompt(6, {
       id: "tag-exact",
       title: "构图模板",
       description: "无相关描述",
       tags: ["赛博朋克"],
       folderId: "folder-a",
     });
-    const tagContains = createPrompt(6, {
+    const tagContains = createPrompt(7, {
       id: "tag-contains",
       title: "画风模板",
       description: "无相关描述",
       tags: ["未来赛博朋克风"],
       folderId: "folder-a",
     });
-    const bodyOnly = createPrompt(7, {
+    const bodyOnly = createPrompt(8, {
       id: "body-only",
       title: "通用写实模板",
       description: "无相关描述",
       tags: ["摄影"],
       folderId: "folder-a",
     });
-    const unmatched = createPrompt(8, {
+    const unmatched = createPrompt(9, {
       id: "unmatched",
       title: "无关模板",
       description: "无关描述",
@@ -546,8 +554,9 @@ describe("prompt-filter large dataset", () => {
       tagContains,
       tagExact,
       descMatch,
-      titleSubseq,
+      titleCjkSubseq,
       titleContains,
+      titlePrefix,
       titleExact,
     ];
 
@@ -567,17 +576,17 @@ describe("prompt-filter large dataset", () => {
 
     expect(ranked.map((prompt) => prompt.id)).toEqual([
       "title-exact",
+      "title-prefix",
       "title-contains",
-      "title-subseq",
       "desc-match",
       "tag-exact",
       "tag-contains",
       "body-only",
     ]);
 
-    // 未传 fullTextMatchedIds 时，本地标签仍可即时命中
+    // 未传 fullTextMatchedIds 时，本地标签仍可即时命中，CJK 跳字条目不误命中
     const localOnly = filterVisiblePrompts({
-      prompts: [tagExact, bodyOnly],
+      prompts: [titleCjkSubseq, tagExact, bodyOnly],
       selectedFolderId: null,
       folders,
       unlockedFolderIds: new Set<string>(),
@@ -585,6 +594,220 @@ describe("prompt-filter large dataset", () => {
       promptTypeFilter: "all",
     });
     expect(localOnly.map((prompt) => prompt.id)).toEqual(["tag-exact"]);
+  });
+
+  it("blocks CJK subsequence false positives and bounds ASCII-only subsequence fallback below all real matches", () => {
+    const cjkNoise = createPrompt(1, {
+      id: "cjk-noise",
+      title: "合并报表并同步",
+      description: "财务流程",
+      tags: ["报表"],
+      folderId: "folder-a",
+    });
+    const cjkReal = createPrompt(2, {
+      id: "cjk-real",
+      title: "劳动合同审查清单",
+      description: "法务模板",
+      tags: ["法务"],
+      folderId: "folder-a",
+    });
+
+    expect(
+      filterVisiblePrompts({
+        prompts: [cjkNoise, cjkReal],
+        selectedFolderId: null,
+        folders,
+        unlockedFolderIds: new Set<string>(),
+        searchQuery: "合同",
+        promptTypeFilter: "all",
+      }).map((prompt) => prompt.id),
+    ).toEqual(["cjk-real"]);
+
+    // 2 字符纯 ASCII 或含符号 ASCII 均不触发跳字子序列兜底
+    const asciiCandidate = createPrompt(3, {
+      id: "ascii-candidate",
+      title: "PromptHub Release Guide",
+      description: "unrelated",
+      tags: ["docs"],
+      folderId: "folder-a",
+    });
+    expect(
+      filterVisiblePrompts({
+        prompts: [asciiCandidate],
+        selectedFolderId: null,
+        folders,
+        unlockedFolderIds: new Set<string>(),
+        searchQuery: "ph",
+        promptTypeFilter: "all",
+      }),
+    ).toEqual([]);
+    expect(
+      filterVisiblePrompts({
+        prompts: [asciiCandidate],
+        selectedFolderId: null,
+        folders,
+        unlockedFolderIds: new Set<string>(),
+        searchQuery: "--p",
+        promptTypeFilter: "all",
+      }),
+    ).toEqual([]);
+
+    // >=3 纯 ASCII 字母数字单关键词可触发有界子序列兜底，但得分必须严格低于描述/标签/正文真实命中
+    const asciiBodyOnly = createPrompt(4, {
+      id: "ascii-body-only",
+      title: "Generic Template",
+      description: "unrelated",
+      tags: ["misc"],
+      folderId: "folder-a",
+    });
+    const asciiDesc = createPrompt(5, {
+      id: "ascii-desc",
+      title: "Generic Notes",
+      description: "Includes pmh keyword",
+      tags: ["misc"],
+      folderId: "folder-a",
+    });
+    const asciiOversizedTitle = createPrompt(6, {
+      id: "ascii-oversized",
+      title: `Prompt ${"x".repeat(120)} Hub`,
+      description: "unrelated",
+      tags: ["misc"],
+      folderId: "folder-a",
+    });
+
+    expect(
+      filterVisiblePrompts({
+        prompts: [asciiOversizedTitle, asciiCandidate, asciiBodyOnly, asciiDesc],
+        selectedFolderId: null,
+        folders,
+        unlockedFolderIds: new Set<string>(),
+        searchQuery: "pmh",
+        promptTypeFilter: "all",
+        fullTextMatchedIds: new Set(["ascii-body-only"]),
+      }).map((prompt) => prompt.id),
+    ).toEqual(["ascii-desc", "ascii-body-only", "ascii-candidate"]);
+
+    // 保留导出的 isSubsequence 原始契约（供关联推荐复用）
+    expect(isSubsequence("abc", "a1b2c3")).toBe(true);
+    expect(isSubsequence("acb", "a1b2c3")).toBe(false);
+    expect(isSubsequence("", "anything")).toBe(true);
+  });
+
+  it("enforces strict AND for multi-keyword queries with cross-field fulltext admission and density ranking", () => {
+    const exactPhrase = createPrompt(1, {
+      id: "exact-phrase",
+      title: "翻译 合同",
+      description: "无",
+      tags: [],
+      folderId: "folder-a",
+    });
+    const prefixPhrase = createPrompt(2, {
+      id: "prefix-phrase",
+      title: "翻译 合同审核专家",
+      description: "无",
+      tags: [],
+      folderId: "folder-a",
+    });
+    const containsPhrase = createPrompt(3, {
+      id: "contains-phrase",
+      title: "涉外翻译 合同模板",
+      description: "无",
+      tags: [],
+      folderId: "folder-a",
+    });
+    const allInTitleReordered = createPrompt(4, {
+      id: "all-in-title-reordered",
+      title: "合同专业翻译助手",
+      description: "无",
+      tags: [],
+      folderId: "folder-a",
+    });
+    const titlePlusTag = createPrompt(5, {
+      id: "title-plus-tag",
+      title: "专业翻译助手",
+      description: "无",
+      tags: ["合同"],
+      folderId: "folder-a",
+    });
+    const titlePlusBody = createPrompt(6, {
+      id: "title-plus-body",
+      title: "合同审阅清单",
+      description: "无",
+      tags: ["法务"],
+      folderId: "folder-a",
+    });
+    const descOnlyBoth = createPrompt(7, {
+      id: "desc-only-both",
+      title: "通用模板 A",
+      description: "用于双语合同翻译核对",
+      tags: [],
+      folderId: "folder-a",
+    });
+    const bodyOnlyBoth = createPrompt(8, {
+      id: "body-only-both",
+      title: "通用模板 B",
+      description: "无",
+      tags: [],
+      folderId: "folder-a",
+    });
+    const singleTermNoise = createPrompt(9, {
+      id: "single-term-noise",
+      title: "合同归档说明",
+      description: "仅含合同，不含另一个词",
+      tags: ["合同"],
+      folderId: "folder-a",
+    });
+    const subseqNoise = createPrompt(10, {
+      id: "subseq-noise",
+      title: "翻页查看合并报表并同步",
+      description: "无",
+      tags: [],
+      folderId: "folder-a",
+    });
+
+    const ranked = filterVisiblePrompts({
+      prompts: [
+        singleTermNoise,
+        subseqNoise,
+        bodyOnlyBoth,
+        descOnlyBoth,
+        titlePlusBody,
+        titlePlusTag,
+        allInTitleReordered,
+        containsPhrase,
+        prefixPhrase,
+        exactPhrase,
+      ],
+      selectedFolderId: null,
+      folders,
+      unlockedFolderIds: new Set<string>(),
+      searchQuery: "翻译   合同",
+      promptTypeFilter: "all",
+      fullTextMatchedIds: new Set(["title-plus-body", "body-only-both"]),
+    });
+
+    expect(ranked.map((prompt) => prompt.id)).toEqual([
+      "exact-phrase",
+      "prefix-phrase",
+      "contains-phrase",
+      "all-in-title-reordered",
+      "title-plus-tag",
+      "title-plus-body",
+      "desc-only-both",
+      "body-only-both",
+    ]);
+
+    // 重复词元（如 "合同 合同"）按单关键词处理，不误触发多词或子序列噪声
+    expect(
+      filterVisiblePrompts({
+        prompts: [singleTermNoise, subseqNoise],
+        selectedFolderId: null,
+        folders,
+        unlockedFolderIds: new Set<string>(),
+        searchQuery: "合同 合同",
+        promptTypeFilter: "all",
+      }).map((prompt) => prompt.id),
+    ).toEqual(["single-term-noise"]);
   });
 
   it("never leaks locked private or hideInAll folder prompts even when fullTextMatchedIds includes them", () => {

@@ -552,6 +552,89 @@ describe("PromptDB (in-memory SQLite)", () => {
         .get() as { c: number };
       expect(count.c).toBe(3);
     });
+
+    it("aligns PromptDB.search with buildPromptKeywordFilterSql for CJK mid/tail substrings, English body/notes, JSON tags safety, LIKE escaping, null bytes, and multi-word AND", () => {
+      const cjkTitle = db.create({
+        title: "赛博朋克视觉规范",
+        userPrompt: "基础中文正文",
+        tags: ["视觉"],
+      });
+      const cjkBodyAndNotes = db.create({
+        title: "普通归档模板",
+        description: "日常文档",
+        systemPrompt: "遵循严苛审核条款",
+        systemPromptEn: "Enforce strict compliance rules",
+        userPrompt: "请核对灯具盘点备用清单",
+        userPromptEn: "Generate cinematic portrait --ar 16:9",
+        notes: "季度复盘备注：100% 覆盖 snake_case 命名",
+        tags: ["alpha", "beta"],
+      });
+      const jsonPunctuationTags = db.create({
+        title: "符号标签条目",
+        userPrompt: "plain body",
+        tags: ["[wip]", "docs,shared", 'say "hi"'],
+      });
+      db.create({
+        title: "通配误报样本",
+        userPrompt: "1000 snakeXcase",
+        tags: [],
+      });
+
+      // 中文标题句中/结尾子串与正文/系统提示词/英文正文/备注任意子串
+      expect(db.search({ keyword: "朋克" }).map((r) => r.id)).toEqual([
+        cjkTitle.id,
+      ]);
+      expect(db.search({ keyword: "视觉规范" }).map((r) => r.id)).toEqual([
+        cjkTitle.id,
+      ]);
+      expect(db.search({ keyword: "盘点备用" }).map((r) => r.id)).toEqual([
+        cjkBodyAndNotes.id,
+      ]);
+      expect(db.search({ keyword: "严苛审核" }).map((r) => r.id)).toEqual([
+        cjkBodyAndNotes.id,
+      ]);
+      expect(db.search({ keyword: "STRICT COMPLIANCE" }).map((r) => r.id)).toEqual([
+        cjkBodyAndNotes.id,
+      ]);
+      expect(db.search({ keyword: "--AR 16:9" }).map((r) => r.id)).toEqual([
+        cjkBodyAndNotes.id,
+      ]);
+      expect(db.search({ keyword: "季度复盘" }).map((r) => r.id)).toEqual([
+        cjkBodyAndNotes.id,
+      ]);
+
+      // LIKE 通配符安全转义（% / _）
+      expect(db.search({ keyword: "100%" }).map((r) => r.id)).toEqual([
+        cjkBodyAndNotes.id,
+      ]);
+      expect(db.search({ keyword: "snake_case" }).map((r) => r.id)).toEqual([
+        cjkBodyAndNotes.id,
+      ]);
+
+      // JSON tags 语法字符不误命中普通记录
+      expect(db.search({ keyword: "[" }).map((r) => r.id)).toEqual([
+        jsonPunctuationTags.id,
+      ]);
+      expect(db.search({ keyword: "," }).map((r) => r.id)).toEqual([
+        jsonPunctuationTags.id,
+      ]);
+      expect(db.search({ keyword: '"' }).map((r) => r.id)).toEqual([
+        jsonPunctuationTags.id,
+      ]);
+
+      // 空格多词跨字段严格 AND（标题/系统/正文/备注/标签跨列）且兼容历史 matchHanTitlePrefix 参数
+      expect(
+        db
+          .search({ keyword: "盘点备用 季度复盘 alpha", matchHanTitlePrefix: true })
+          .map((r) => r.id),
+      ).toEqual([cjkBodyAndNotes.id]);
+      expect(db.search({ keyword: "朋克 季度复盘" })).toEqual([]);
+
+      // 空字节直接拦截止损返回空数组且不执行 SQL
+      const prepareSpy = vi.spyOn(rawDb, "prepare");
+      expect(db.search({ keyword: "朋克\0注入" })).toEqual([]);
+      expect(prepareSpy).not.toHaveBeenCalled();
+    });
   });
 
   // ─────────────────────────────────────────────

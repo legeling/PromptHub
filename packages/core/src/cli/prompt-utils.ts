@@ -197,8 +197,13 @@ export function resolvePromptUpdateArgs(args: string[]): UpdatePromptDTO {
 }
 
 export function resolvePromptSearchArgs(args: string[]): SearchQuery {
-  const keyword =
-    args[0] && !args[0].startsWith("--") ? args.shift() : undefined;
+  let keyword: string | undefined;
+  if (args[0] === "--") {
+    args.shift();
+    keyword = args.shift();
+  } else if (args[0] && !args[0].startsWith("--")) {
+    keyword = args.shift();
+  }
   const scope = parsePromptScopeOption(takeOption(args, "--scope"));
   const folderId = takeOption(args, "--folder-id");
   const tags = parseCsv(takeOption(args, "--tags"));

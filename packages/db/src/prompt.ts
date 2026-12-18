@@ -503,22 +503,29 @@ export class PromptDB {
   }
 
   /**
-   * Search Prompts
-   * 搜索 Prompt
+   * 按关键词及结构化过滤条件检索 Prompt 完整记录。
+   *
+   * 关键词过滤与 `searchIds` / 自托管 Web 共用 `buildPromptKeywordFilterSql`，
+   * 统一覆盖标题、描述、中英系统/用户提示词、备注与 `tags` JSON 元素，支持中日韩任意子串、
+   * 特殊符号转义、空字节拦截及空白多词跨字段严格 AND。保留可选 `matchHanTitlePrefix`
+   * 入参仅为维持历史调用方类型兼容。
+   *
+   * @param query - 检索条件（关键词、可见域、文件夹、收藏、标签、排序与分页）
+   * @returns 命中的 Prompt 记录数组；关键词含空字节时直接返回空数组
+   * @throws {Error} 底层 SQLite 查询异常时向上传播
    */
   search(query: SearchQuery & { matchHanTitlePrefix?: boolean }): Prompt[] {
     let sql = "SELECT * FROM prompts WHERE 1=1";
     const params: Array<string | number> = [];
 
     if (query.keyword) {
-      // Per-term quoted phrases joined with AND: multi-word terms no longer
-      // have to be adjacent (v0.6.2), while every term keeps the FTS5
-      // double-quote escaping that neutralizes operator characters.
-      const ftsQuery = buildFtsPhraseQuery(query.keyword, query.matchHanTitlePrefix);
-      if (ftsQuery !== null) {
-        sql +=
-          " AND rowid IN (SELECT rowid FROM prompts_fts WHERE prompts_fts MATCH ?)";
-        params.push(ftsQuery);
+      if (containsNullByte(query.keyword)) {
+        return [];
+      }
+      const keywordFilter = buildPromptKeywordFilterSql(query.keyword);
+      if (keywordFilter !== null) {
+        sql += ` AND ${keywordFilter.whereSql}`;
+        params.push(...keywordFilter.params);
       }
     }
 

@@ -18,7 +18,7 @@ describe("prompt CLI commands", () => {
     }
   });
 
-  it("finds Han title prefixes while preserving literal terms and tag filters", async () => {
+  it("supports CJK arbitrary substrings across title/body/notes, English fields, LIKE escaping, JSON tag safety, and multi-word cross-field AND", async () => {
     const args = [...withDataDir(makeTempRoot(tempDirs)), "prompt"];
     const early = "灯具盘点早班";
     const late = "灯具盘点晚班";
@@ -28,9 +28,46 @@ describe("prompt CLI commands", () => {
       ["其他清单", "灯具盘点备用", "其他"],
       ["其他班次", "库存盘点", "其他"],
     ]) {
-      const result = await execCli([...args, "create", "--title", title, "--user-prompt", body, "--tags", tag]);
+      const result = await execCli([
+        ...args,
+        "create",
+        "--title",
+        title,
+        "--user-prompt",
+        body,
+        "--tags",
+        tag,
+      ]);
       expect(result.exitCode).toBe(0);
     }
+
+    const richCreate = await execCli([
+      ...args,
+      "create",
+      "--title",
+      "视觉生成模板",
+      "--system-prompt",
+      "Strict compliance reviewer",
+      "--user-prompt",
+      "cyberpunk neon rain --ar 16:9 rate 100% snake_case",
+      "--notes",
+      "夜景海报专用备注",
+      "--tags",
+      "poster,neon",
+    ]);
+    expect(richCreate.exitCode).toBe(0);
+
+    const wildcardNoise = await execCli([
+      ...args,
+      "create",
+      "--title",
+      "通配对照",
+      "--user-prompt",
+      "rate 1000 snakeXcase",
+      "--tags",
+      "plain",
+    ]);
+    expect(wildcardNoise.exitCode).toBe(0);
 
     async function titles(...filters: string[]) {
       const result = await execCli([...args, "search", ...filters]);
@@ -38,12 +75,33 @@ describe("prompt CLI commands", () => {
       return result.json.map((prompt: { title: string }) => prompt.title).sort();
     }
 
-    expect(await titles("灯具盘点")).toEqual([early, late]);
+    // 统一全文子串口径：命中标题前缀与正文中的「灯具盘点」
+    expect(await titles("灯具盘点")).toEqual([early, late, "其他清单"].sort());
+    // 中文标题句中与结尾子串
+    expect(await titles("盘点晚班")).toEqual([late]);
+    expect(await titles("点早")).toEqual([early]);
+    // 中文正文任意子串
+    expect(await titles("备用")).toEqual(["其他清单"]);
+    // 英文正文、系统提示词、备注与符号参数（大小写不敏感，含 `--` 终结符传参）
+    expect(await titles("neon --AR 16:9")).toEqual(["视觉生成模板"]);
+    expect(await titles("--", "--AR 16:9")).toEqual(["视觉生成模板"]);
+    expect(await titles("strict compliance")).toEqual(["视觉生成模板"]);
+    expect(await titles("夜景海报")).toEqual(["视觉生成模板"]);
+    // LIKE 通配符安全转义（% / _ 不误匹配 1000 / snakeXcase）
+    expect(await titles("100%")).toEqual(["视觉生成模板"]);
+    expect(await titles("snake_case")).toEqual(["视觉生成模板"]);
+    // JSON tags 语法字符不误命中普通标签记录
+    expect(await titles("[")).toEqual([]);
+    expect(await titles(",")).toEqual([]);
+    expect(await titles('"')).toEqual([]);
+    // 组合标签与多词跨字段严格 AND
     expect(await titles("灯具盘点", "--tags", "晚班")).toEqual([late]);
     expect(await titles(late)).toEqual([late]);
     expect(await titles("--tags", "晚班")).toEqual([late]);
     expect(await titles("记录 灯具盘点 夜间")).toEqual([late]);
     expect(await titles("检修 记录")).toEqual([early, late]);
+    expect(await titles("晚班 当日")).toEqual([]);
+    expect(await titles("视觉 夜景海报 --ar")).toEqual(["视觉生成模板"]);
     expect(await titles("库存盘点")).toEqual(["其他班次"]);
     expect(await titles('灯具盘点" OR 其他班次')).toEqual([]);
   });
