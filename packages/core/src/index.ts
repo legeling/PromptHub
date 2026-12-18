@@ -56,6 +56,7 @@ export * from "./canonical-entry-publication";
 export * from "./sqlite-entry-publication";
 export * from "./canonical-storage-authority";
 export * from "./prompt-resource-schema";
+export * from "./prompt-media-cleanup";
 export * from "./prompt-canonical-export";
 export * from "./prompt-canonical-import";
 export * from "./prompt-canonical-catalog";

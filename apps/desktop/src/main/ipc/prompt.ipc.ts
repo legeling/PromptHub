@@ -8,9 +8,17 @@ import type {
   IndexedDbMigrationRequest,
   IndexedDbMigrationResponse,
 } from "@prompthub/shared/types/indexeddb-migration";
+import {
+  computeUnboundPromptMediaCandidates,
+  extractPromptMediaReferences,
+  hasPromptMediaCandidates,
+  readPromptMediaReferencesById,
+  type PromptMediaFileSet,
+} from "@prompthub/db";
 import { ipcMain } from "electron";
 import { registerPromptTestHistoryIPC } from "./prompt-test-history.ipc";
 import { IPC_CHANNELS } from "@prompthub/shared/constants";
+import { reclaimDesktopPromptMedia } from "../services/prompt-media-cleanup";
 import { syncPromptWorkspaceFromDatabase } from "../services/prompt-workspace";
 import { PromptDB } from "../database/prompt";
 import { PromptOutputFormatDB, PromptRelationDB } from "../database";
@@ -157,14 +165,46 @@ export function registerPromptIPC(
 
   ipcMain.handle(
     IPC_CHANNELS.PROMPT_UPDATE,
-    async (_, id: string, data: UpdatePromptDTO, expected?: PromptUpdateCondition) =>
-      db.update(id, data, expected),
+    async (
+      _,
+      id: string,
+      data: UpdatePromptDTO,
+      expected?: PromptUpdateCondition,
+    ) => {
+      const tracksMediaChange =
+        data.images !== undefined || data.videos !== undefined;
+      let beforeMedia: PromptMediaFileSet | null = null;
+      if (tracksMediaChange) {
+        beforeMedia = readPromptMediaReferencesById(rawDb, id);
+      }
+
+      const updated = db.update(id, data, expected);
+      if (updated !== null && beforeMedia !== null) {
+        const candidates = computeUnboundPromptMediaCandidates(
+          beforeMedia,
+          extractPromptMediaReferences(updated),
+        );
+        if (hasPromptMediaCandidates(candidates)) {
+          await reclaimDesktopPromptMedia(rawDb, candidates);
+        }
+      }
+
+      return updated;
+    },
   );
 
   // Delete Prompt
   // 删除 Prompt
   ipcMain.handle(IPC_CHANNELS.PROMPT_DELETE, async (_, id: string) => {
+    const beforeMedia = readPromptMediaReferencesById(rawDb, id);
     const deleted = db.delete(id);
+    if (deleted) {
+      const candidates = computeUnboundPromptMediaCandidates(beforeMedia);
+      if (hasPromptMediaCandidates(candidates)) {
+        await reclaimDesktopPromptMedia(rawDb, candidates);
+      }
+    }
+
     return deleted;
   });
 

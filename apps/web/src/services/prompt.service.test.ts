@@ -635,5 +635,85 @@ describe('PromptService', () => {
       });
       expect(punctMultiWordRes.items.map((item) => item.id)).toEqual([punctPrompt.id]);
     });
+
+    it('reclaims zero-referenced media on delete and update while protecting shared, background, and unsaved draft files', async () => {
+      const [{ PromptService }, { FolderService }, { getServerDatabase }, { ensureMediaDir }] =
+        await Promise.all([
+          import('./prompt.service'),
+          import('./folder.service'),
+          import('../database'),
+          import('./media-workspace'),
+        ]);
+      const service = new PromptService();
+      const folderService = new FolderService();
+      const db = getServerDatabase();
+      const userActor = { userId: 'media-web-user', role: 'user' as const };
+      const now = Date.now();
+
+      db.prepare(
+        `INSERT INTO users (id, username, password_hash, role, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      ).run(userActor.userId, 'media-web-user', 'hash', userActor.role, now, now);
+
+      const imagesDir = ensureMediaDir(userActor.userId, 'images');
+      const videosDir = ensureMediaDir(userActor.userId, 'videos');
+      const soloImg = path.join(imagesDir, 'web-solo.png');
+      const replacedImg = path.join(imagesDir, 'web-replaced.png');
+      const keptImg = path.join(imagesDir, 'web-kept.png');
+      const sharedImg = path.join(imagesDir, 'web-shared.png');
+      const bgImg = path.join(imagesDir, 'web-bg.png');
+      const draftImg = path.join(imagesDir, 'web-draft.png');
+      const soloVid = path.join(videosDir, 'web-solo.mp4');
+
+      for (const filePath of [
+        soloImg,
+        replacedImg,
+        keptImg,
+        sharedImg,
+        bgImg,
+        draftImg,
+        soloVid,
+      ]) {
+        fs.writeFileSync(filePath, 'web-media');
+      }
+
+      db.prepare(
+        'INSERT INTO user_settings (user_id, key, value, updated_at) VALUES (?, ?, ?, ?)',
+      ).run(userActor.userId, 'backgroundImageFileName', JSON.stringify('web-bg.png'), now);
+
+      const folder = folderService.create(userActor, { name: 'Web Folder' });
+      const survivor = service.create(userActor, {
+        title: 'Survivor',
+        userPrompt: 'Keeps shared image',
+        folderId: folder.id,
+        images: ['web-shared.png'],
+      });
+      const editable = service.create(userActor, {
+        title: 'Editable',
+        userPrompt: 'Replaces and deletes media',
+        images: ['web-replaced.png', 'web-shared.png', 'web-bg.png', 'web-solo.png'],
+        videos: ['web-solo.mp4'],
+      });
+
+      service.update(userActor, editable.id, {
+        images: ['web-kept.png', 'web-shared.png', 'web-bg.png', 'web-solo.png'],
+      });
+      expect(fs.existsSync(replacedImg)).toBe(false);
+      expect(fs.existsSync(keptImg)).toBe(true);
+      expect(fs.existsSync(draftImg)).toBe(true);
+
+      service.delete(userActor, editable.id);
+      expect(fs.existsSync(soloImg)).toBe(false);
+      expect(fs.existsSync(soloVid)).toBe(false);
+      expect(fs.existsSync(keptImg)).toBe(false);
+      expect(fs.existsSync(sharedImg)).toBe(true);
+      expect(fs.existsSync(bgImg)).toBe(true);
+      expect(fs.existsSync(draftImg)).toBe(true);
+
+      // 删除文件夹仅解除 folder_id（保留 Prompt），不得回收媒体
+      folderService.delete(userActor, folder.id);
+      expect(service.getById(userActor, survivor.id).folderId).toBeNull();
+      expect(fs.existsSync(sharedImg)).toBe(true);
+    });
   });
 });

@@ -90,6 +90,22 @@ export {
 } from "./mcp-schema";
 export { PromptDB, buildFtsPhraseQuery } from "./prompt";
 export {
+  collectReferencedPromptMedia,
+  computeUnboundPromptMediaCandidates,
+  createEmptyPromptMediaFileSet,
+  extractEmbeddedMediaReferencesFromText,
+  extractPromptMediaReferences,
+  hasPromptMediaCandidates,
+  normalizeLocalMediaFileName,
+  readPromptMediaReferencesById,
+  resolveReclaimablePromptMedia,
+  validateSafeMediaBaseFileName,
+  type CollectReferencedPromptMediaOptions,
+  type PromptMediaFileSet,
+  type PromptMediaKind,
+  type ReferencedPromptMediaSet,
+} from "./prompt-media-references";
+export {
   PROMPT_KEYWORD_SEARCH_COLUMNS,
   buildPromptKeywordFilterSql,
   containsNullByte,

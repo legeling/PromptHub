@@ -53,8 +53,11 @@ import {
   isCommunityPackageShareKind,
   isCommunityShareKind,
 } from "@prompthub/shared/utils/community-share-deep-link";
+import type { PromptMediaFileSet } from "@prompthub/db";
+import { getDatabase } from "../database";
 import type { PromptDB } from "../database/prompt";
 import type { SkillDB } from "../database/skill";
+import { reclaimDesktopPromptMedia } from "./prompt-media-cleanup";
 import {
   createDistinctCommunityRule,
   sanitizeArchiveSlug,
@@ -695,6 +698,14 @@ export function createCommunityShareDesktopService(
           resolveImagesDir,
           resolveEdgeBaseUrl,
           fetchFn,
+          reclaimPromptMedia: async (candidates: PromptMediaFileSet) => {
+            const database = getDatabase();
+            if (database !== null) {
+              await reclaimDesktopPromptMedia(database, candidates, {
+                imagesDir: resolveImagesDir(),
+              });
+            }
+          },
         },
         request,
       );

@@ -1,4 +1,12 @@
+import {
+  computeUnboundPromptMediaCandidates,
+  extractPromptMediaReferences,
+  hasPromptMediaCandidates,
+  type PromptMediaFileSet,
+} from "@prompthub/db";
 import { PromptDB, PromptOutputFormatDB, PromptRelationDB } from "../database";
+import { reclaimUnreferencedPromptMediaSync } from "../prompt-media-cleanup";
+import { getImagesDir, getUserDataPath, getVideosDir } from "../runtime-paths";
 import type { PromptGraphRelationKind } from "@prompthub/shared/types";
 import {
   CliError,
@@ -37,6 +45,39 @@ import {
   handlePromptStoreCommand,
   PROMPT_STORE_HELP,
 } from "./prompt-store-command";
+
+/**
+ * 在 CLI 删除或更新 Prompt 成功后，同步安全回收本次解绑且全库零引用的孤儿媒体文件。
+ *
+ * 告警输出严格写向 `context.io.stderr`，确保 `--output json` 的标准输出载荷零污染。
+ *
+ * @param db - 当前 CLI SQLite 数据库实例
+ * @param candidates - 本次被解绑的规范本地媒体候选集合
+ * @param context - CLI 运行上下文
+ * @throws {never} 所有回收异常均在共享层内收敛为告警，不阻断命令成功返回
+ */
+function reclaimCliPromptMedia(
+  db: ReturnType<CliDatabaseHooks["initDatabase"]>,
+  candidates: PromptMediaFileSet,
+  context: CliContext,
+): void {
+  if (!hasPromptMediaCandidates(candidates)) {
+    return;
+  }
+
+  reclaimUnreferencedPromptMediaSync({
+    database: db,
+    candidates,
+    imagesDir: getImagesDir(),
+    videosDir: getVideosDir(),
+    rootPath: getUserDataPath(),
+    logger: {
+      warn(message: string): void {
+        context.io.stderr(message);
+      },
+    },
+  });
+}
 
 export async function handlePromptCommand(
   args: string[],
@@ -270,10 +311,12 @@ export async function handlePromptCommand(
   if (action === "update") {
     const identifier = optionalPositional(args, 1);
     const prompt = await resolvePromptIdentifier(context, promptDb, identifier);
-    const updated = promptDb.update(
-      prompt.id,
-      resolvePromptUpdateArgs(args.slice(identifier ? 2 : 1)),
-    );
+    let updateStartIndex = 1;
+    if (identifier) {
+      updateStartIndex = 2;
+    }
+    const updateArgs = resolvePromptUpdateArgs(args.slice(updateStartIndex));
+    const updated = promptDb.update(prompt.id, updateArgs);
     if (!updated) {
       throw new CliError(
         "NOT_FOUND",
@@ -281,6 +324,15 @@ export async function handlePromptCommand(
         EXIT_CODES.NOT_FOUND,
       );
     }
+
+    if (updateArgs.images !== undefined || updateArgs.videos !== undefined) {
+      const candidates = computeUnboundPromptMediaCandidates(
+        extractPromptMediaReferences(prompt),
+        extractPromptMediaReferences(updated),
+      );
+      reclaimCliPromptMedia(db, candidates, context);
+    }
+
     emitSuccess(context, updated);
     return;
   }
@@ -288,7 +340,11 @@ export async function handlePromptCommand(
   if (action === "delete") {
     const identifier = optionalPositional(args, 1);
     const prompt = await resolvePromptIdentifier(context, promptDb, identifier);
-    ensureNoUnknownOptions(args.slice(identifier ? 2 : 1));
+    let deleteStartIndex = 1;
+    if (identifier) {
+      deleteStartIndex = 2;
+    }
+    ensureNoUnknownOptions(args.slice(deleteStartIndex));
     if (!promptDb.delete(prompt.id)) {
       throw new CliError(
         "NOT_FOUND",
@@ -296,6 +352,12 @@ export async function handlePromptCommand(
         EXIT_CODES.NOT_FOUND,
       );
     }
+
+    const candidates = computeUnboundPromptMediaCandidates(
+      extractPromptMediaReferences(prompt),
+    );
+    reclaimCliPromptMedia(db, candidates, context);
+
     emitSuccess(context, { deleted: true, id: prompt.id });
     return;
   }

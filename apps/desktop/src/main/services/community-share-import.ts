@@ -17,6 +17,12 @@ import type {
 } from "@prompthub/shared/types";
 import { parsePromptStoreSourceRef } from "@prompthub/shared/utils/market-security";
 import { sanitizeMcpServerName } from "@prompthub/shared/utils/mcp-config";
+import {
+  computeUnboundPromptMediaCandidates,
+  extractPromptMediaReferences,
+  hasPromptMediaCandidates,
+  type PromptMediaFileSet,
+} from "@prompthub/db";
 import type { PromptDB } from "../database/prompt";
 import {
   downloadVerifiedRemoteImages,
@@ -48,6 +54,7 @@ export interface ImportCommunityShareDeps {
   resolveImagesDir: () => string;
   resolveEdgeBaseUrl: () => string;
   fetchFn: typeof fetch;
+  reclaimPromptMedia?: (candidates: PromptMediaFileSet) => Promise<void>;
 }
 
 async function readExistingRuleState(
@@ -535,6 +542,17 @@ export async function executeImportCommunityShare(
       if (!targetId) {
         throw new Error("targetAssetId is required when updating a prompt");
       }
+
+      let beforeMedia: PromptMediaFileSet | null = null;
+      if (
+        optionalImages !== undefined &&
+        typeof deps.promptDB.getById === "function"
+      ) {
+        beforeMedia = extractPromptMediaReferences(
+          deps.promptDB.getById(targetId),
+        );
+      }
+
       const updated = deps.promptDB.update(targetId, {
         title: preview.title,
         description: preview.description,
@@ -548,6 +566,17 @@ export async function executeImportCommunityShare(
       if (updated === null) {
         throw new Error(`Target prompt not found: ${targetId}`);
       }
+
+      if (beforeMedia !== null && deps.reclaimPromptMedia) {
+        const candidates = computeUnboundPromptMediaCandidates(
+          beforeMedia,
+          extractPromptMediaReferences(updated),
+        );
+        if (hasPromptMediaCandidates(candidates)) {
+          await deps.reclaimPromptMedia(candidates);
+        }
+      }
+
       importedAssetId = updated.id;
     } else {
       const created = deps.promptDB.create({

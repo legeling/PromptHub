@@ -4,9 +4,15 @@ import {
   PromptOutputFormatDB,
   PromptRelationDB,
   buildPromptKeywordFilterSql,
+  computeUnboundPromptMediaCandidates,
   containsNullByte,
   escapeSqlLikePattern,
+  extractPromptMediaReferences,
+  hasPromptMediaCandidates,
+  readPromptMediaReferencesById,
+  type PromptMediaFileSet,
 } from '@prompthub/db';
+import { reclaimUnreferencedPromptMediaSync } from '@prompthub/core';
 import type {
   CreateOutputFormatItemDTO,
   CreatePromptDTO,
@@ -26,8 +32,10 @@ import type {
   UpdatePromptRelationDTO,
 } from '@prompthub/shared';
 import { getServerDatabase } from '../database.js';
+import { getRootDir } from '../runtime-paths.js';
 import { ErrorCode } from '../utils/response.js';
 import { normalizeMediaFileName } from './media-filename.js';
+import { getMediaDir } from './media-workspace.js';
 import { syncPromptWorkspaceFromDatabase } from './prompt-workspace.js';
 
 export interface PromptActor {
@@ -284,7 +292,13 @@ export class PromptService {
     this.assertMediaReferencesAllowed(data.images, 'image');
     this.assertMediaReferencesAllowed(data.videos, 'video');
 
-    return this.db.transaction(() => {
+    const tracksMediaChange = data.images !== undefined || data.videos !== undefined;
+    let beforeMedia: PromptMediaFileSet | null = null;
+    if (tracksMediaChange) {
+      beforeMedia = extractPromptMediaReferences(existing);
+    }
+
+    const updated = this.db.transaction(() => {
       const prompt = this.promptDb.update(id, data);
       if (!prompt) {
         throw new PromptServiceError(404, ErrorCode.NOT_FOUND, 'Prompt not found');
@@ -296,15 +310,35 @@ export class PromptService {
 
       return this.getById(actor, id);
     })();
+
+    if (beforeMedia !== null) {
+      const candidates = computeUnboundPromptMediaCandidates(
+        beforeMedia,
+        extractPromptMediaReferences(updated),
+      );
+      if (hasPromptMediaCandidates(candidates)) {
+        const mediaOwnerUserId = row.owner_user_id ?? actor.userId;
+        this.reclaimUnboundMedia(mediaOwnerUserId, candidates);
+      }
+    }
+
+    return updated;
   }
 
   delete(actor: PromptActor, id: string): void {
     const row = this.getRequiredRow(id);
     this.assertCanWrite(actor, row);
 
+    const beforeMedia = readPromptMediaReferencesById(this.db, id);
     const deleted = this.promptDb.delete(id);
     if (!deleted) {
       throw new PromptServiceError(404, ErrorCode.NOT_FOUND, 'Prompt not found');
+    }
+
+    const candidates = computeUnboundPromptMediaCandidates(beforeMedia);
+    if (hasPromptMediaCandidates(candidates)) {
+      const mediaOwnerUserId = row.owner_user_id ?? actor.userId;
+      this.reclaimUnboundMedia(mediaOwnerUserId, candidates);
     }
   }
 
@@ -1084,6 +1118,29 @@ export class PromptService {
         throw new PromptServiceError(422, ErrorCode.VALIDATION_ERROR, `Invalid ${label} filename: ${fileName}`);
       }
     }
+  }
+
+  /**
+   * 在 DB 主事务提交后，安全回收指定用户目录下确认全库零引用的孤儿媒体文件。
+   *
+   * 回收过程严格非阻断：单文件缺失按幂等处理，I/O 或锁繁忙仅记录告警而不回滚已提交变更。
+   *
+   * @param mediaOwnerUserId - 对应媒体资产目录归属用户 ID
+   * @param candidates - 本次被解绑的规范本地媒体候选集合
+   * @throws {never} 所有文件系统异常均在共享回收层内部收敛为告警
+   */
+  private reclaimUnboundMedia(
+    mediaOwnerUserId: string,
+    candidates: PromptMediaFileSet,
+  ): void {
+    reclaimUnreferencedPromptMediaSync({
+      database: this.db,
+      candidates,
+      imagesDir: getMediaDir(mediaOwnerUserId, 'images'),
+      videosDir: getMediaDir(mediaOwnerUserId, 'videos'),
+      rootPath: getRootDir(),
+      logger: console,
+    });
   }
 
   private assertCanRead(actor: PromptActor, row: PromptRow): void {

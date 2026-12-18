@@ -101,6 +101,26 @@ export function resolvePromptCreateArgs(args: string[]): CreatePromptDTO {
   };
 }
 
+/**
+ * 解析允许显式清空的逗号分隔列表参数（如 `prompt update --images ""`）。
+ *
+ * 未传选项时返回 `undefined` 表示保持原字段不变；显式传入空字符串或仅空白时返回空数组以解绑原有媒体。
+ *
+ * @param value - `takeOption` 提取的原始参数值
+ * @returns 未传入返回 `undefined`；传入空串返回 `[]`；否则返回去空后的列表
+ * @throws {never} 本函数仅做字符串切分，不抛出异常
+ */
+function parseClearableCsv(value: string | undefined): string[] | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+
+  return value
+    .split(",")
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+}
+
 export function resolvePromptUpdateArgs(args: string[]): UpdatePromptDTO {
   const title = takeOption(args, "--title");
   const visibility = parsePromptVisibilityOption(
@@ -118,8 +138,8 @@ export function resolvePromptUpdateArgs(args: string[]): UpdatePromptDTO {
   const source = takeOption(args, "--source");
   const notes = takeOption(args, "--notes");
   const tags = parseCsv(takeOption(args, "--tags"));
-  const images = parseCsv(takeOption(args, "--images"));
-  const videos = parseCsv(takeOption(args, "--videos"));
+  const images = parseClearableCsv(takeOption(args, "--images"));
+  const videos = parseClearableCsv(takeOption(args, "--videos"));
   const variables = parseVariablesOption(args);
   const systemPrompt = readTextOption(
     args,

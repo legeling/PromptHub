@@ -17,6 +17,7 @@
 | 层级 | 源码路径 | 关键职责与符号 |
 | --- | --- | --- |
 | 媒体常量与导出契约 | `packages/shared/constants/media-limits.ts`、`packages/shared/types/image-export.ts`、`packages/shared/utils/image-export-filename.ts`、`packages/shared/utils/image-magic.ts` | 媒体写入大小上限、单张原图导出请求/结果契约、安全文件名净化与跨端魔数/严格 Base64 校验 |
+| 孤儿媒体引用盘点与回收 | `packages/db/src/prompt-media-references.ts`、`packages/core/src/prompt-media-cleanup.ts`、`apps/desktop/src/main/services/prompt-media-cleanup.ts` | 全库媒体引用盘点（`collectReferencedPromptMedia` / `resolveReclaimablePromptMedia`）、跨进程锁兼容的异步/同步回收器（`reclaimUnreferencedPromptMedia` / `reclaimUnreferencedPromptMediaSync`）与 Desktop `shell.trashItem` 适配 |
 | 生图核心策略 | `packages/core/src/image-generation-workbench.ts` | `classifyGenerationError`（HTTP 429 限流归类 + 供应商 API Key / Authorization 凭据脱敏）与容量/参数规范化 |
 | 生图调度与存储 | `packages/core/src/generation-scheduler.ts`、`packages/core/src/generation-storage.ts`、`packages/core/src/generation-resource-schema.ts` | 有界并发槽位调度、资产路径规划与 schema 校验 |
 | SQLite 索引 | `packages/db/src/generation-schema.ts`、`packages/db/src/generation.ts` | 批次、attempt 与 output 的 SQLite 索引表及查询 |
@@ -45,6 +46,13 @@
 
 - 工作台画廊与审核缩略图均通过 `BoundedListPager` 与 `useBoundedPage` 做有界分页（如审核页每页 24 张），支持万级历史元数据列表下仅按需读取被请求的原图字节，不一次性解码全库图片。
 
+### 3.4 Prompt 删除与编辑后的孤儿媒体安全回收
+
+- **精准解绑与零误删口径**：Desktop（`prompt:delete` / `prompt:update` / 社区分享 Prompt 覆盖更新）、Self-Hosted Web（`PromptService.delete` / `update`）与 CLI（`prompt delete` / `prompt update`，含 `--images ""` / `--videos ""` 清空）统一复用 `@prompthub/db` + `@prompthub/core` 共享层。仅对本次操作被解绑的规范本地文件名建候选集，严禁全盘扫描 `assets/images/` 或 `assets/videos/`，确保未保存草稿刚上传的媒体不被误删；无媒体候选时走零查询快速路径。
+- **全库引用盘点与跨进程锁**：在 DB 主事务提交后、通过 `prompt-media-cleanup` 跨进程锁（兼容 `assertStorageMaintenanceAvailable`）复核全库现存引用，覆盖全部 `prompts`（含私密/隐藏目录、`images`/`videos` 列与正文内嵌 `local-image://` / `local-video://` / `/api/media/*` / `assets/*`）、`prompt_versions`、`generation_batches.request_json.referenceImages`（非 `generation` 来源）、`settings` / `user_settings` 与历史磁盘设置文件中的 `backgroundImageFileName`、`skills` / `skill_versions` 与 `prompt_test_runs`；文件名比对大小写不敏感以兼容 APFS/NTFS，损坏 JSON 行按保守子串保护。
+- **路径安全与非阻断回收策略**：回收前强制校验单层安全文件名、基目录与全祖先无软链、目标 `lstat` 非软链常规文件及 `realpath` 包含关系；Desktop Main 优先经 `shell.trashItem` 移入系统回收站（仅在 `ENOSYS`/`ENOTSUP`/`EOPNOTSUPP` 时记告警并复核非软链后回退 `unlink`），Self-Hosted Web（按 `data/assets/<userId>/{images,videos}/` 归属隔离）与 CLI 直接安全 `unlinkSync`。文件已缺失（`ENOENT`）按幂等处理；权限、锁定（`EBUSY`/`EPERM`）或锁繁忙仅记录告警，绝不回滚或阻断主数据库操作。
+- **文件夹删除语义**：`folders` 删除外键为 `ON DELETE SET NULL`，仅删除文件夹保留内部 Prompt 及媒体；桌面端选择「删除文件夹及内部 Prompt」时逐条经 `prompt:delete` 删除，自然触发零引用媒体回收。
+
 ---
 
 ## 4. 重要约束与故障语义
@@ -64,15 +72,17 @@
 ```bash
 pnpm typecheck && pnpm typecheck:tests && pnpm lint:file-size
 
-# Core 生图策略、调度与迁移测试
+# Core 生图策略、调度、孤儿媒体回收与迁移测试
 pnpm --dir packages/core exec vitest run \
   tests/image-generation-workbench.test.ts \
   tests/generation-scheduler.test.ts \
-  tests/generation-resource-schema.test.ts
+  tests/generation-resource-schema.test.ts \
+  tests/prompt-media-cleanup.test.ts
 
-# Desktop 生图库、传输脱敏、分页与万级容量集成测试
+# Desktop 生图库、孤儿媒体回收、传输脱敏、分页与万级容量集成测试
 pnpm --dir apps/desktop exec vitest run \
   tests/unit/main/generation-library.test.ts \
+  tests/unit/main/prompt-media-cleanup.test.ts \
   tests/unit/services/ai-transport.test.ts \
   tests/unit/services/generation-workbench-runner.test.ts \
   tests/unit/components/image-generation-workbench-pagination.test.tsx \

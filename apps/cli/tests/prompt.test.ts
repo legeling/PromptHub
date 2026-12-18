@@ -783,4 +783,128 @@ describe("prompt CLI commands", () => {
     expect(result.exitCode).toBe(0);
     expect(result.joinedStdout).toContain("(empty)");
   });
+
+  it("reclaims zero-referenced media on prompt update and delete while preserving shared, background, and unsaved draft files", async () => {
+    const root = makeTempRoot(tempDirs);
+    const baseArgs = [...withDataDir(root)];
+
+    const folderRes = await execCli([
+      ...baseArgs,
+      "folder",
+      "create",
+      "--name",
+      "CLI Media Folder",
+    ]);
+    expect(folderRes.exitCode).toBe(0);
+    const folderId = folderRes.json.id as string;
+
+    const userDataDir = path.join(root, "user-data");
+    const imagesDir = path.join(userDataDir, "data", "assets", "images");
+    const videosDir = path.join(userDataDir, "data", "assets", "videos");
+    fs.mkdirSync(imagesDir, { recursive: true });
+    fs.mkdirSync(videosDir, { recursive: true });
+
+    const replacedImg = path.join(imagesDir, "cli-replaced.png");
+    const keptImg = path.join(imagesDir, "cli-kept.png");
+    const sharedImg = path.join(imagesDir, "cli-shared.png");
+    const bgImg = path.join(imagesDir, "cli-bg.png");
+    const draftImg = path.join(imagesDir, "cli-draft.png");
+    const soloVid = path.join(videosDir, "cli-solo.mp4");
+
+    for (const filePath of [
+      replacedImg,
+      keptImg,
+      sharedImg,
+      bgImg,
+      draftImg,
+      soloVid,
+    ]) {
+      fs.writeFileSync(filePath, "cli-media");
+    }
+
+    const survivorRes = await execCli([
+      ...baseArgs,
+      "prompt",
+      "create",
+      "--title",
+      "CLI Survivor",
+      "--user-prompt",
+      "Shared reference",
+      "--folder-id",
+      folderId,
+      "--images",
+      "cli-shared.png",
+    ]);
+    expect(survivorRes.exitCode).toBe(0);
+
+    const targetRes = await execCli([
+      ...baseArgs,
+      "prompt",
+      "create",
+      "--title",
+      "CLI Target",
+      "--user-prompt",
+      "Will update then delete",
+      "--images",
+      "cli-replaced.png,cli-shared.png,cli-bg.png",
+      "--videos",
+      "cli-solo.mp4",
+    ]);
+    expect(targetRes.exitCode).toBe(0);
+    const targetId = targetRes.json.id as string;
+
+    // 写入 settings.backgroundImageFileName 保护背景图
+    const { DatabaseAdapter } = await import("@prompthub/db");
+    const db = new DatabaseAdapter(path.join(userDataDir, "data", "prompthub.db"));
+    try {
+      db.prepare(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
+      ).run("backgroundImageFileName", JSON.stringify("cli-bg.png"));
+    } finally {
+      db.close();
+    }
+
+    // 替换图片并清空视频
+    const updateRes = await execCli([
+      ...baseArgs,
+      "prompt",
+      "update",
+      targetId,
+      "--images",
+      "cli-kept.png,cli-shared.png,cli-bg.png",
+      "--videos",
+      "",
+    ]);
+    expect(updateRes.exitCode).toBe(0);
+    expect(updateRes.json.videos).toEqual([]);
+    expect(fs.existsSync(replacedImg)).toBe(false);
+    expect(fs.existsSync(soloVid)).toBe(false);
+    expect(fs.existsSync(keptImg)).toBe(true);
+    expect(fs.existsSync(sharedImg)).toBe(true);
+    expect(fs.existsSync(bgImg)).toBe(true);
+    expect(fs.existsSync(draftImg)).toBe(true);
+
+    // 删除目标 Prompt：仅回收不再被引用的 cli-kept.png
+    const deleteRes = await execCli([
+      ...baseArgs,
+      "prompt",
+      "delete",
+      targetId,
+    ]);
+    expect(deleteRes.exitCode).toBe(0);
+    expect(fs.existsSync(keptImg)).toBe(false);
+    expect(fs.existsSync(sharedImg)).toBe(true);
+    expect(fs.existsSync(bgImg)).toBe(true);
+    expect(fs.existsSync(draftImg)).toBe(true);
+
+    // 删除文件夹仅移走 Prompt（folderId 置空），保留其媒体
+    const folderDelRes = await execCli([
+      ...baseArgs,
+      "folder",
+      "delete",
+      folderId,
+    ]);
+    expect(folderDelRes.exitCode).toBe(0);
+    expect(fs.existsSync(sharedImg)).toBe(true);
+  });
 });
