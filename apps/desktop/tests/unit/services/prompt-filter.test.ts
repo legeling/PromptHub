@@ -12,6 +12,8 @@ import {
   filterRelationsForVisiblePrompts,
   filterSidebarTagSourcePrompts,
   filterVisiblePrompts,
+  getPromptSearchExplainSource,
+  getPromptSearchMatchSources,
   isSubsequence,
   sortVisiblePrompts,
 } from "../../../src/renderer/services/prompt-filter";
@@ -1175,5 +1177,293 @@ describe("prompt-filter large dataset", () => {
       "p-private-parent",
       "p-private-normal-child",
     ]);
+  });
+});
+
+describe("getPromptSearchMatchSources and getPromptSearchExplainSource", () => {
+  it("returns empty sources and null explain badge for empty or whitespace queries", () => {
+    const item = createPrompt(1, {
+      id: "p-empty-query",
+      title: "Release Checklist",
+      description: "Checklist for shipping builds",
+      tags: ["release"],
+    });
+
+    expect(getPromptSearchMatchSources(item, "", new Set([item.id]))).toEqual(
+      [],
+    );
+    expect(
+      getPromptSearchMatchSources(item, "   \t  ", new Set([item.id])),
+    ).toEqual([]);
+    expect(
+      getPromptSearchExplainSource(item, "   ", new Set([item.id])),
+    ).toBeNull();
+  });
+
+  it("classifies single-keyword matches across title, description, tag, content, and ASCII subsequence", () => {
+    const titlePrompt = createPrompt(1, {
+      id: "p-title",
+      title: "Cyberpunk Neon Portrait",
+      description: "Cyberpunk lighting guide",
+      tags: ["cyberpunk"],
+    });
+    const descPrompt = createPrompt(2, {
+      id: "p-desc",
+      title: "City Night Shot",
+      description: "Cyberpunk street rain reflections",
+      tags: ["photography"],
+    });
+    const tagPrompt = createPrompt(3, {
+      id: "p-tag",
+      title: "Mood Board",
+      description: "Color palette reference",
+      tags: ["cyberpunk-art"],
+    });
+    const descAndTagPrompt = createPrompt(4, {
+      id: "p-desc-tag",
+      title: "Scene Lighting",
+      description: "Cyberpunk ambient light",
+      tags: ["cyberpunk"],
+    });
+    const contentOnlyPrompt = createPrompt(5, {
+      id: "p-content",
+      title: "General Template",
+      description: "Reusable writing frame",
+      tags: ["writing"],
+    });
+    const subsequencePrompt = createPrompt(6, {
+      id: "p-subseq",
+      title: "Graph Prompt Designer",
+      description: "",
+      tags: [],
+    });
+    const cjkPrompt = createPrompt(7, {
+      id: "p-cjk",
+      title: "你好世界模板",
+      description: "",
+      tags: [],
+    });
+
+    const fullTextMatchedIds = new Set([
+      titlePrompt.id,
+      descPrompt.id,
+      tagPrompt.id,
+      contentOnlyPrompt.id,
+    ]);
+
+    // 标题直接命中时不应误标 content，且解释微标签应为 null（标题已显式高亮）
+    expect(
+      getPromptSearchMatchSources(titlePrompt, "cyberpunk", fullTextMatchedIds),
+    ).toEqual(["title", "description", "tag"]);
+    expect(
+      getPromptSearchExplainSource(titlePrompt, "cyberpunk", fullTextMatchedIds),
+    ).toBeNull();
+
+    // 仅描述命中
+    expect(
+      getPromptSearchMatchSources(descPrompt, "cyberpunk", fullTextMatchedIds),
+    ).toEqual(["description"]);
+    expect(
+      getPromptSearchExplainSource(descPrompt, "cyberpunk", fullTextMatchedIds),
+    ).toBe("description");
+
+    // 仅标签命中
+    expect(
+      getPromptSearchMatchSources(tagPrompt, "cyberpunk", fullTextMatchedIds),
+    ).toEqual(["tag"]);
+    expect(
+      getPromptSearchExplainSource(tagPrompt, "cyberpunk", fullTextMatchedIds),
+    ).toBe("tag");
+
+    // 描述与标签同时命中但标题未命中时，优先解释列表默认不可见的标签来源
+    expect(
+      getPromptSearchMatchSources(descAndTagPrompt, "cyberpunk"),
+    ).toEqual(["description", "tag"]);
+    expect(
+      getPromptSearchExplainSource(descAndTagPrompt, "cyberpunk"),
+    ).toBe("tag");
+
+    // 仅靠底层全文 ID 命中正文/系统提示词/备注
+    expect(
+      getPromptSearchMatchSources(
+        contentOnlyPrompt,
+        "cyberpunk",
+        fullTextMatchedIds,
+      ),
+    ).toEqual(["content"]);
+    expect(
+      getPromptSearchExplainSource(
+        contentOnlyPrompt,
+        "cyberpunk",
+        fullTextMatchedIds,
+      ),
+    ).toBe("content");
+
+    // 纯 ASCII 有界子序列命中仅归类为 title，不误标 content/tag/description
+    expect(getPromptSearchMatchSources(subsequencePrompt, "gpd")).toEqual([
+      "title",
+    ]);
+    expect(getPromptSearchExplainSource(subsequencePrompt, "gpd")).toBeNull();
+
+    // CJK 跳字子序列保持关闭
+    expect(getPromptSearchMatchSources(cjkPrompt, "你世")).toEqual([]);
+    expect(getPromptSearchExplainSource(cjkPrompt, "你世")).toBeNull();
+  });
+
+  it("enforces multi-keyword strict AND and marks content only when local fields miss at least one term", () => {
+    const allInTitle = createPrompt(1, {
+      id: "p-multi-title",
+      title: "React Hook Patterns",
+      description: "React hook guide",
+      tags: ["react"],
+    });
+    const titleAndTag = createPrompt(2, {
+      id: "p-multi-tag",
+      title: "React Patterns",
+      description: "React UI guide",
+      tags: ["hook"],
+    });
+    const titleAndDesc = createPrompt(3, {
+      id: "p-multi-desc",
+      title: "React Patterns",
+      description: "Custom hook patterns",
+      tags: ["react"],
+    });
+    const titleAndContent = createPrompt(4, {
+      id: "p-multi-content",
+      title: "React Patterns",
+      description: "UI architecture",
+      tags: ["frontend"],
+    });
+    const contentOnly = createPrompt(5, {
+      id: "p-multi-content-only",
+      title: "Generic Assistant",
+      description: "Daily helper",
+      tags: ["misc"],
+    });
+
+    const fullTextIds = new Set([
+      allInTitle.id,
+      titleAndTag.id,
+      titleAndContent.id,
+      contentOnly.id,
+    ]);
+
+    expect(
+      getPromptSearchMatchSources(allInTitle, "react hook", fullTextIds),
+    ).toEqual(["title", "description", "tag"]);
+    expect(
+      getPromptSearchExplainSource(allInTitle, "react hook", fullTextIds),
+    ).toBeNull();
+
+    expect(
+      getPromptSearchMatchSources(titleAndTag, "react hook", fullTextIds),
+    ).toEqual(["title", "description", "tag"]);
+    expect(
+      getPromptSearchExplainSource(titleAndTag, "react hook", fullTextIds),
+    ).toBe("tag");
+
+    expect(getPromptSearchMatchSources(titleAndDesc, "react hook")).toEqual([
+      "title",
+      "description",
+      "tag",
+    ]);
+    expect(getPromptSearchExplainSource(titleAndDesc, "react hook")).toBe(
+      "description",
+    );
+
+    // 缺少 hook 词元但 fullTextIds 命中时，准确归因 content
+    expect(
+      getPromptSearchMatchSources(titleAndContent, "react hook", fullTextIds),
+    ).toEqual(["title", "content"]);
+    expect(
+      getPromptSearchExplainSource(titleAndContent, "react hook", fullTextIds),
+    ).toBe("content");
+
+    // 缺少 hook 词元且未命中 fullTextIds 时，严格 AND 淘汰
+    expect(getPromptSearchMatchSources(titleAndContent, "react hook")).toEqual(
+      [],
+    );
+    expect(
+      getPromptSearchExplainSource(titleAndContent, "react hook"),
+    ).toBeNull();
+
+    // 全词仅命中正文/备注
+    expect(
+      getPromptSearchMatchSources(contentOnly, "react hook", fullTextIds),
+    ).toEqual(["content"]);
+    expect(
+      getPromptSearchExplainSource(contentOnly, "react hook", fullTextIds),
+    ).toBe("content");
+  });
+
+  it("keeps locked private and hideInAll prompts strictly excluded even when fullTextMatchedIds includes them", () => {
+    const scopedFolders: Folder[] = [
+      {
+        ...folders[0],
+        id: "folder-public",
+        isPrivate: false,
+        hideInAll: false,
+      },
+      {
+        ...folders[1],
+        id: "folder-private",
+        isPrivate: true,
+        hideInAll: false,
+      },
+      {
+        ...folders[1],
+        id: "folder-hidden",
+        isPrivate: false,
+        hideInAll: true,
+      },
+    ];
+    const publicBodyMatch = createPrompt(1, {
+      id: "p-public-body",
+      title: "Public Entry",
+      description: "",
+      tags: [],
+      folderId: "folder-public",
+    });
+    const privateBodyMatch = createPrompt(2, {
+      id: "p-private-body",
+      title: "Secret Entry",
+      description: "",
+      tags: [],
+      folderId: "folder-private",
+    });
+    const hiddenBodyMatch = createPrompt(3, {
+      id: "p-hidden-body",
+      title: "Hidden Entry",
+      description: "",
+      tags: [],
+      folderId: "folder-hidden",
+    });
+
+    const fullTextMatchedIds = new Set([
+      publicBodyMatch.id,
+      privateBodyMatch.id,
+      hiddenBodyMatch.id,
+    ]);
+
+    const visible = filterVisiblePrompts({
+      prompts: [publicBodyMatch, privateBodyMatch, hiddenBodyMatch],
+      selectedFolderId: null,
+      folders: scopedFolders,
+      unlockedFolderIds: new Set<string>(),
+      includeHiddenFolders: false,
+      searchQuery: "secret-token",
+      promptTypeFilter: "all",
+      fullTextMatchedIds,
+    });
+
+    expect(visible.map((item) => item.id)).toEqual(["p-public-body"]);
+    expect(
+      getPromptSearchExplainSource(
+        visible[0],
+        "secret-token",
+        fullTextMatchedIds,
+      ),
+    ).toBe("content");
   });
 });

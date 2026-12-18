@@ -25,6 +25,7 @@ export function PromptListHeader({ count }: PromptListHeaderProps) {
 
   const sortBy = usePromptStore((state) => state.sortBy);
   const sortOrder = usePromptStore((state) => state.sortOrder);
+  const searchQuery = usePromptStore((state) => state.searchQuery);
   const viewMode = usePromptStore((state) => state.viewMode);
   const setSort = usePromptStore((state) => state.setSort);
   const setSortBy = usePromptStore((state) => state.setSortBy);
@@ -91,11 +92,22 @@ export function PromptListHeader({ count }: PromptListHeaderProps) {
   ];
 
   // Get currently selected sort option
-  // Get currently selected sort option
   // 获取当前选中的排序选项
   const currentOption = sortOptions.find(
     (opt) => opt.sortBy === sortBy && opt.sortOrder === sortOrder
   ) || sortOptions[0];
+  const isSearchSortActive = searchQuery.trim().length > 0;
+  const relevanceSortLabel = t("prompt.sortRelevance");
+  const relevanceSortHint = t("prompt.sortRelevanceHint", {
+    sortLabel: currentOption.label,
+  });
+
+  // 搜索态自动按相关度排序，收起已打开的常规排序菜单，避免残留浮层
+  useEffect(() => {
+    if (isSearchSortActive && isOpen) {
+      setIsOpen(false);
+    }
+  }, [isOpen, isSearchSortActive]);
 
   // Click outside to close dropdown
   // 点击外部关闭下拉菜单
@@ -146,6 +158,78 @@ export function PromptListHeader({ count }: PromptListHeaderProps) {
     setViewMode(viewMode === 'card' ? 'list' : 'card');
   };
 
+  let chevronClassName =
+    "w-3.5 h-3.5 text-muted-foreground transition-transform";
+  if (isOpen) {
+    chevronClassName =
+      "w-3.5 h-3.5 text-muted-foreground transition-transform rotate-180";
+  }
+
+  let sortControl = (
+    <div className="relative">
+      <button
+        ref={buttonRef}
+        type="button"
+        onClick={handleToggleMenu}
+        aria-label={`${t('prompt.sortBy')}: ${currentOption.label}`}
+        aria-haspopup="menu"
+        aria-expanded={isOpen}
+        className="flex items-center gap-1 px-2 py-1 text-xs rounded-md hover:bg-accent transition-colors"
+      >
+        <span className="text-muted-foreground">{currentOption.label}</span>
+        <ChevronDownIcon aria-hidden="true" className={chevronClassName} />
+      </button>
+
+      {isOpen && createPortal(
+        <div
+          ref={dropdownRef}
+          role="menu"
+          className="prompt-list-sort-menu fixed w-48 py-1 rounded-lg bg-popover border border-border shadow-lg z-[9999]"
+          style={{ top: menuPosition.top, right: menuPosition.right }}
+        >
+          {sortOptions.map((option) => {
+            const isSelectedOption =
+              option.sortBy === sortBy && option.sortOrder === sortOrder;
+            let optionClassName =
+              "w-full px-3 py-1.5 text-left text-xs hover:bg-accent transition-colors text-foreground";
+            if (isSelectedOption) {
+              optionClassName =
+                "w-full px-3 py-1.5 text-left text-xs hover:bg-accent transition-colors text-primary font-medium";
+            }
+
+            return (
+              <button
+                key={`${option.sortBy}-${option.sortOrder}`}
+                type="button"
+                role="menuitemradio"
+                aria-checked={isSelectedOption}
+                onClick={() => handleSelectSort(option)}
+                className={optionClassName}
+              >
+                {option.label}
+              </button>
+            );
+          })}
+        </div>,
+        document.body
+      )}
+    </div>
+  );
+
+  if (isSearchSortActive) {
+    sortControl = (
+      <span
+        role="status"
+        data-testid="prompt-sort-relevance-indicator"
+        aria-label={`${t('prompt.sortBy')}: ${relevanceSortLabel}`}
+        title={relevanceSortHint}
+        className="inline-flex items-center px-2 py-1 text-xs rounded-md bg-primary/10 text-primary font-medium whitespace-nowrap"
+      >
+        {relevanceSortLabel}
+      </span>
+    );
+  }
+
   return (
     <>
       <div className="prompt-list-header flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-border app-wallpaper-toolbar sticky top-0 z-20">
@@ -161,48 +245,9 @@ export function PromptListHeader({ count }: PromptListHeaderProps) {
       {/* Right side: Sort + View toggle */}
       {/* 右侧：排序 + 视图切换 */}
       <div className="ml-auto flex flex-wrap items-center gap-1">
-        {/* Sort dropdown */}
-        {/* 排序下拉 */}
-        <div className="relative">
-          <button
-            ref={buttonRef}
-            type="button"
-            onClick={handleToggleMenu}
-            aria-label={`${t('prompt.sortBy')}: ${currentOption.label}`}
-            aria-haspopup="menu"
-            aria-expanded={isOpen}
-            className="flex items-center gap-1 px-2 py-1 text-xs rounded-md hover:bg-accent transition-colors"
-          >
-            <span className="text-muted-foreground">{currentOption.label}</span>
-            <ChevronDownIcon aria-hidden="true" className={`w-3.5 h-3.5 text-muted-foreground transition-transform ${isOpen ? 'rotate-180' : ''}`} />
-          </button>
-
-          {isOpen && createPortal(
-            <div
-              ref={dropdownRef}
-              role="menu"
-              className="prompt-list-sort-menu fixed w-48 py-1 rounded-lg bg-popover border border-border shadow-lg z-[9999]"
-              style={{ top: menuPosition.top, right: menuPosition.right }}
-            >
-              {sortOptions.map((option) => (
-                <button
-                  key={`${option.sortBy}-${option.sortOrder}`}
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={option.sortBy === sortBy && option.sortOrder === sortOrder}
-                  onClick={() => handleSelectSort(option)}
-                  className={`w-full px-3 py-1.5 text-left text-xs hover:bg-accent transition-colors ${option.sortBy === sortBy && option.sortOrder === sortOrder
-                    ? 'text-primary font-medium'
-                    : 'text-foreground'
-                    }`}
-                >
-                  {option.label}
-                </button>
-              ))}
-            </div>,
-            document.body
-          )}
-        </div>
+        {/* Sort dropdown / Search relevance indicator */}
+        {/* 排序下拉 / 搜索态相关度排序标识 */}
+        {sortControl}
 
         {/* Image size control - Only shown in Gallery mode */}
         {/* 图片大小控制 - 仅在 Gallery 模式显示 */}

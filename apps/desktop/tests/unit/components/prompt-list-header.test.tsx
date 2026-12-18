@@ -1,4 +1,4 @@
-import { render, screen, fireEvent } from "@testing-library/react";
+import { act, render, screen, fireEvent } from "@testing-library/react";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { PromptListHeader } from "../../../src/renderer/components/prompt/PromptListHeader";
 import { usePromptStore } from "../../../src/renderer/stores/prompt.store";
@@ -10,6 +10,7 @@ function resetStore() {
   store.setViewMode("card");
   store.exitBatchSelection();
   store.setSort("updatedAt", "desc");
+  store.setSearchQuery("");
   store.setGalleryImageSize("medium");
   store.setKanbanColumns(3);
 }
@@ -234,5 +235,58 @@ describe("PromptListHeader", () => {
       "aria-pressed",
       "false",
     );
+  });
+
+  it("displays relevance sort indicator during active search and restores prior sort when cleared", () => {
+    const store = usePromptStore.getState();
+    store.setSort("title", "asc");
+
+    const { rerender } = render(<PromptListHeader count={5} />);
+
+    // 非搜索态：显示用户原本的标题排序下拉
+    const sortButton = screen.getByRole("button", {
+      name: "Sort: Title A-Z",
+    });
+    expect(sortButton).toBeInTheDocument();
+    fireEvent.click(sortButton);
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+
+    // 激活搜索态：自动关闭排序下拉，展示「相关度」排序状态与恢复提示，且不篡改原排序配置
+    act(() => {
+      usePromptStore.getState().setSearchQuery("cyberpunk");
+    });
+    rerender(<PromptListHeader count={2} />);
+
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Sort: Title A-Z" }),
+    ).not.toBeInTheDocument();
+
+    const relevanceBadge = screen.getByTestId(
+      "prompt-sort-relevance-indicator",
+    );
+    expect(relevanceBadge).toHaveTextContent("Relevance");
+    expect(relevanceBadge).toHaveAttribute("aria-label", "Sort: Relevance");
+    expect(relevanceBadge).toHaveAttribute(
+      "title",
+      "Sorted by relevance while searching. Clearing search restores Title A-Z.",
+    );
+    expect(usePromptStore.getState().sortBy).toBe("title");
+    expect(usePromptStore.getState().sortOrder).toBe("asc");
+
+    // 退搜（或仅剩空白）：立刻恢复用户原有的排序按钮与排序状态
+    act(() => {
+      usePromptStore.getState().setSearchQuery("   ");
+    });
+    rerender(<PromptListHeader count={5} />);
+
+    expect(
+      screen.queryByTestId("prompt-sort-relevance-indicator"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Sort: Title A-Z" }),
+    ).toBeInTheDocument();
+    expect(usePromptStore.getState().sortBy).toBe("title");
+    expect(usePromptStore.getState().sortOrder).toBe("asc");
   });
 });

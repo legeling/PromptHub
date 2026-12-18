@@ -20,6 +20,17 @@ export { collectHiddenInAllFolderIds };
 
 export type PromptTypeFilter = "all" | PromptType;
 
+export type PromptSearchMatchSource =
+  | "title"
+  | "description"
+  | "tag"
+  | "content";
+
+export type PromptSearchExplainSource = Exclude<
+  PromptSearchMatchSource,
+  "title"
+>;
+
 const SCORE_TITLE_EXACT = 8000;
 const SCORE_TITLE_PREFIX = 5000;
 const SCORE_TITLE_CONTAINS = 3000;
@@ -330,6 +341,253 @@ function scorePromptSearchMatch(
     query,
     matchedFullText,
   );
+}
+
+/**
+ * 判断小写标签数组中是否存在包含目标词元的标签。
+ *
+ * @param lowerTags - 已转小写的标签数组
+ * @param keyword - 已转小写的检索词元
+ * @returns 命中任一标签时返回 `true`
+ * @throws {never} 本函数不主动抛出异常
+ */
+function hasTagKeywordMatch(
+  lowerTags: readonly string[],
+  keyword: string,
+): boolean {
+  for (const tagLower of lowerTags) {
+    if (tagLower.includes(keyword)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * 判断标题是否在纯 ASCII 有界子序列兜底条件下命中单关键词。
+ *
+ * @param titleLower - 小写标题
+ * @param query - 预处理后的查询上下文
+ * @returns 命中标题 ASCII 子序列兜底时返回 `true`
+ * @throws {never} 本函数不主动抛出异常
+ */
+function matchesTitleAsciiSubsequence(
+  titleLower: string,
+  query: PreparedPromptSearchQuery,
+): boolean {
+  if (!query.allowAsciiSubsequence) {
+    return false;
+  }
+
+  const compactTitle = titleLower.replace(/\s+/g, "");
+  if (compactTitle.length > MAX_SUBSEQUENCE_TITLE_LENGTH) {
+    return false;
+  }
+
+  return isSubsequence(query.normalizedQuery, compactTitle);
+}
+
+/**
+ * 仅基于渲染层内存中的 `PromptSummary`（`title`、`description`、`tags`）与底层全文命中 ID 集合，
+ * 轻量判定单条 Prompt 在当前搜索词下的命中来源列表。
+ *
+ * 严禁为判定来源拉取完整正文或发起额外 IPC：仅当本地三字段未能完整覆盖全部检索词元且依赖
+ * `fullTextMatchedIds` 命中正文、系统提示词或备注时，才标注 `"content"`。
+ *
+ * @param prompt - 列表轻量摘要条目
+ * @param searchQuery - 当前搜索词
+ * @param fullTextMatchedIds - 底层 SQLite/Web 全文检索返回的命中 ID 集合
+ * @returns 命中来源数组（按 `title` / `description` / `tag` / `content` 稳定顺序去重返回）；未命中或空词时返回空数组
+ * @throws {never} 本函数为纯计算，不主动抛出异常
+ */
+export function getPromptSearchMatchSources(
+  prompt: PromptSummary,
+  searchQuery: string,
+  fullTextMatchedIds?: ReadonlySet<string>,
+): PromptSearchMatchSource[] {
+  const trimmedQuery = searchQuery.trim();
+  if (trimmedQuery.length === 0) {
+    return [];
+  }
+
+  const preparedQuery = preparePromptSearchQuery(trimmedQuery);
+  const titleLower = prompt.title.toLowerCase();
+  let descLower = "";
+  if (prompt.description) {
+    descLower = prompt.description.toLowerCase();
+  }
+
+  const lowerTags: string[] = [];
+  for (const tag of prompt.tags) {
+    lowerTags.push(tag.toLowerCase());
+  }
+
+  const matchedFullText = Boolean(fullTextMatchedIds?.has(prompt.id));
+  const sources: PromptSearchMatchSource[] = [];
+
+  if (preparedQuery.keywords.length === 1) {
+    const term = preparedQuery.normalizedQuery;
+    const matchedTitle = titleLower.includes(term);
+    const matchedDescription = descLower.includes(term);
+    const matchedTag = hasTagKeywordMatch(lowerTags, term);
+    const matchedLocally = matchedTitle || matchedDescription || matchedTag;
+
+    if (matchedTitle) {
+      sources.push("title");
+    }
+    if (matchedDescription) {
+      sources.push("description");
+    }
+    if (matchedTag) {
+      sources.push("tag");
+    }
+
+    if (!matchedLocally && matchedFullText) {
+      sources.push("content");
+    } else if (
+      !matchedLocally &&
+      !matchedFullText &&
+      matchesTitleAsciiSubsequence(titleLower, preparedQuery)
+    ) {
+      sources.push("title");
+    }
+
+    return sources;
+  }
+
+  let anyTitleMatch = false;
+  let anyDescriptionMatch = false;
+  let anyTagMatch = false;
+  let localMatchedCount = 0;
+
+  for (const keyword of preparedQuery.keywords) {
+    const inTitle = titleLower.includes(keyword);
+    const inDescription = descLower.includes(keyword);
+    const inTag = hasTagKeywordMatch(lowerTags, keyword);
+
+    if (inTitle) {
+      anyTitleMatch = true;
+    }
+    if (inDescription) {
+      anyDescriptionMatch = true;
+    }
+    if (inTag) {
+      anyTagMatch = true;
+    }
+    if (inTitle || inDescription || inTag) {
+      localMatchedCount += 1;
+    }
+  }
+
+  const allKeywordsMatchedLocally =
+    localMatchedCount === preparedQuery.keywords.length;
+  if (!allKeywordsMatchedLocally && !matchedFullText) {
+    return [];
+  }
+
+  if (anyTitleMatch) {
+    sources.push("title");
+  }
+  if (anyDescriptionMatch) {
+    sources.push("description");
+  }
+  if (anyTagMatch) {
+    sources.push("tag");
+  }
+  if (!allKeywordsMatchedLocally && matchedFullText) {
+    sources.push("content");
+  }
+
+  return sources;
+}
+
+/**
+ * 为列表卡片与表格视图挑选最多 1 个最具解释价值的非标题命中来源微标签。
+ *
+ * 当所有检索词元均已在标题中直接连续出现（标题已显式高亮）时返回 `null`，保持界面克制；
+ * 仅当存在标题未直接覆盖的词元时，按「正文/备注 > 标签 > 描述」优先级返回单个来源，
+ * 优先解释界面上未直接展示或易被截断的隐藏命中字段。
+ *
+ * @param prompt - 列表轻量摘要条目
+ * @param searchQuery - 当前搜索词
+ * @param fullTextMatchedIds - 底层 SQLite/Web 全文检索返回的命中 ID 集合
+ * @returns 需展示的单个非标题命中来源；无需展示或未命中时返回 `null`
+ * @throws {never} 本函数为纯计算，不主动抛出异常
+ */
+export function getPromptSearchExplainSource(
+  prompt: PromptSummary,
+  searchQuery: string,
+  fullTextMatchedIds?: ReadonlySet<string>,
+): PromptSearchExplainSource | null {
+  const trimmedQuery = searchQuery.trim();
+  if (trimmedQuery.length === 0) {
+    return null;
+  }
+
+  const preparedQuery = preparePromptSearchQuery(trimmedQuery);
+  const titleLower = prompt.title.toLowerCase();
+  const uncoveredByTitle: string[] = [];
+
+  for (const keyword of preparedQuery.keywords) {
+    if (!titleLower.includes(keyword)) {
+      uncoveredByTitle.push(keyword);
+    }
+  }
+
+  if (uncoveredByTitle.length === 0) {
+    return null;
+  }
+
+  let descLower = "";
+  if (prompt.description) {
+    descLower = prompt.description.toLowerCase();
+  }
+
+  const lowerTags: string[] = [];
+  for (const tag of prompt.tags) {
+    lowerTags.push(tag.toLowerCase());
+  }
+
+  const matchedFullText = Boolean(fullTextMatchedIds?.has(prompt.id));
+  let uncoveredLocalMatchedCount = 0;
+  let uncoveredTagMatch = false;
+  let uncoveredDescriptionMatch = false;
+
+  for (const keyword of uncoveredByTitle) {
+    const inTag = hasTagKeywordMatch(lowerTags, keyword);
+    const inDescription = descLower.includes(keyword);
+
+    if (inTag) {
+      uncoveredTagMatch = true;
+    }
+    if (inDescription) {
+      uncoveredDescriptionMatch = true;
+    }
+    if (inTag || inDescription) {
+      uncoveredLocalMatchedCount += 1;
+    }
+  }
+
+  const allUncoveredMatchedLocally =
+    uncoveredLocalMatchedCount === uncoveredByTitle.length;
+  if (!allUncoveredMatchedLocally && !matchedFullText) {
+    return null;
+  }
+
+  if (!allUncoveredMatchedLocally && matchedFullText) {
+    return "content";
+  }
+
+  if (uncoveredTagMatch) {
+    return "tag";
+  }
+
+  if (uncoveredDescriptionMatch) {
+    return "description";
+  }
+
+  return null;
 }
 
 export function filterVisiblePrompts({

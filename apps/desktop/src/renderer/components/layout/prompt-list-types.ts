@@ -5,6 +5,7 @@ import type {
   SetStateAction,
 } from "react";
 import type { PromptSummary } from "@prompthub/shared/types";
+import type { PromptSearchExplainSource } from "../../services/prompt-filter";
 import type { PromptDropPosition } from "../prompt/prompt-drag-utils";
 
 export interface PromptCardProps {
@@ -30,6 +31,7 @@ export interface PromptCardProps {
   onDrop: (event: ReactDragEvent<HTMLDivElement>) => void;
   onToggleCollapse: () => void;
   highlightTerms: string[];
+  searchMatchSource?: PromptSearchExplainSource | null;
 }
 
 export interface VirtualizedPromptListProps {
@@ -38,6 +40,8 @@ export interface VirtualizedPromptListProps {
   isBatchSelectionActive?: boolean;
   onToggleBatchSelection?: (id: string) => void;
   highlightTerms: string[];
+  searchQuery?: string;
+  fullTextMatchedIds?: ReadonlySet<string>;
   collapsedPromptIds: Set<string>;
   onCollapsedPromptIdsChange: Dispatch<SetStateAction<Set<string>>>;
   onSelect: (prompt: PromptSummary, event: MouseEvent) => void;

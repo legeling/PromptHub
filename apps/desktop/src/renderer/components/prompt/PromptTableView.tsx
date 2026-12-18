@@ -2,8 +2,10 @@ import { useEffect, useMemo, useRef, useState, useCallback, type DragEvent as Re
 import { useTranslation } from 'react-i18next';
 import { StarIcon, CopyIcon, PlayIcon, EditIcon, TrashIcon, CheckIcon, ChevronLeftIcon, ChevronRightIcon, ChevronDownIcon, HistoryIcon, GripVerticalIcon, CornerDownRightIcon, GitBranchIcon } from 'lucide-react';
 import type { PromptSummary } from '@prompthub/shared/types';
+import { getPromptSearchExplainSource } from '../../services/prompt-filter';
 import { usePromptStore } from '../../stores/prompt.store';
 import { useTableConfig, type ColumnConfig } from '../../hooks/useTableConfig';
+import { getPromptSearchExplainLabel } from '../layout/prompt-list-highlight';
 import { ResizableHeader } from './ResizableHeader';
 import { ColumnConfigMenu } from './ColumnConfigMenu';
 import { PromptTableThumbnail } from './PromptTableThumbnail';
@@ -98,6 +100,8 @@ interface PromptTableViewProps {
   prompts: PromptSummary[];
   batchPruningAllowedIdSet?: ReadonlySet<string>;
   highlightTerms?: string[];
+  searchQuery?: string;
+  fullTextMatchedIds?: ReadonlySet<string>;
   onSelect: (id: string) => void;
   onToggleFavorite: (id: string) => void;
   onCopy: (prompt: PromptSummary) => void;
@@ -129,6 +133,8 @@ export function PromptTableView({
   prompts,
   batchPruningAllowedIdSet,
   highlightTerms = [],
+  searchQuery,
+  fullTextMatchedIds,
   onSelect,
   onToggleFavorite,
   onCopy,
@@ -150,6 +156,11 @@ export function PromptTableView({
   const { t, i18n } = useTranslation();
   const sortBy = usePromptStore((state) => state.sortBy);
   const selectedId = usePromptStore((state) => state.selectedId);
+  const storeSearchQuery = usePromptStore((state) => state.searchQuery);
+  let effectiveSearchQuery = storeSearchQuery;
+  if (searchQuery !== undefined) {
+    effectiveSearchQuery = searchQuery;
+  }
   const isCreatedSort = sortBy === 'createdAt';
   const getColumnLabel = useCallback(
     (column: ColumnConfig): string => {
@@ -621,6 +632,23 @@ export function PromptTableView({
                 const promptChildCount = hierarchyMeta.childCountById.get(prompt.id) ?? 0;
                 const promptParentTitle = hierarchyMeta.parentTitleById.get(prompt.id);
                 const isPromptCollapsed = effectiveCollapsedPromptIds.has(prompt.id);
+                const searchMatchSource = getPromptSearchExplainSource(
+                  prompt,
+                  effectiveSearchQuery,
+                  fullTextMatchedIds,
+                );
+                let searchMatchBadge: ReactNode = null;
+                if (searchMatchSource) {
+                  searchMatchBadge = (
+                    <span
+                      data-testid="prompt-table-search-match-source"
+                      data-match-source={searchMatchSource}
+                      className="inline-flex shrink-0 items-center rounded border border-border/70 bg-muted/40 px-1.5 py-0.5 text-[11px] leading-none text-muted-foreground"
+                    >
+                      {getPromptSearchExplainLabel(searchMatchSource, t)}
+                    </span>
+                  );
+                }
 
                 // Helper to render cell content based on column id
                 // 根据列 ID 渲染单元格内容的辅助函数
@@ -730,6 +758,7 @@ export function PromptTableView({
                                 {t('prompt.childPromptCountShort', { count: promptChildCount })}
                               </span>
                             )}
+                            {searchMatchBadge}
                           </div>
                           {promptParentTitle && (
                             <div

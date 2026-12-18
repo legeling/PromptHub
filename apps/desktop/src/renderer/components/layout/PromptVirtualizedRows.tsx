@@ -1,6 +1,10 @@
 import type { DragEvent, RefObject } from "react";
 import type { Virtualizer } from "@tanstack/react-virtual";
 import type { FlattenedPromptNode } from "../prompt/prompt-drag-utils";
+import {
+  getPromptSearchExplainSource,
+  type PromptSearchExplainSource,
+} from "../../services/prompt-filter";
 import { PromptCard } from "./PromptListCard";
 import type { VirtualizedPromptListProps } from "./prompt-list-types";
 import type { PromptDropPosition } from "../prompt/prompt-drag-utils";
@@ -83,6 +87,14 @@ function PromptVirtualizedCard({
   props: PromptVirtualizedRowsProps;
 }) {
   const toggleBatchSelection = props.onToggleBatchSelection;
+  let searchMatchSource: PromptSearchExplainSource | null = null;
+  if (props.searchQuery) {
+    searchMatchSource = getPromptSearchExplainSource(
+      prompt,
+      props.searchQuery,
+      props.fullTextMatchedIds,
+    );
+  }
   return (
     <PromptCard
       prompt={prompt}
@@ -114,6 +126,7 @@ function PromptVirtualizedCard({
       onDrop={(event) => props.handleDrop(event, prompt.id)}
       onToggleCollapse={() => props.togglePromptCollapse(prompt.id)}
       highlightTerms={props.highlightTerms}
+      searchMatchSource={searchMatchSource}
     />
   );
 }

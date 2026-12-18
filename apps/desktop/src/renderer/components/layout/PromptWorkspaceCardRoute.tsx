@@ -37,6 +37,8 @@ function PromptWorkspaceVirtualizedList() {
       isBatchSelectionActive={stores.promptData.isBatchSelectionActive}
       onToggleBatchSelection={stores.promptActions.toggleBatchSelection}
       highlightTerms={derived.highlightTerms}
+      searchQuery={stores.promptData.searchQuery}
+      fullTextMatchedIds={derived.fullTextMatchedIds}
       collapsedPromptIds={state.detail.collapsedPromptIds}
       onCollapsedPromptIdsChange={state.detail.setCollapsedPromptIds}
       onSelect={actions.handleSelectPrompt}

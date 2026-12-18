@@ -73,6 +73,7 @@ interface PromptVisibilityParams {
 function usePromptWorkspaceVisibility(params: PromptVisibilityParams) {
   const {
     filteredPrompts,
+    fullTextMatchedIds,
     isFullTextSearchPending,
     nonSearchScopePromptIdSet,
   } = useFilteredPrompts(params);
@@ -192,6 +193,7 @@ function usePromptWorkspaceVisibility(params: PromptVisibilityParams) {
   return {
     batchPruningAllowedIdSet,
     effectiveSelectedId,
+    fullTextMatchedIds,
     sortedPrompts,
     visiblePrompts: sortedPrompts,
     visiblePromptIdSet,
@@ -334,6 +336,7 @@ function useFilteredPrompts(params: PromptVisibilityParams) {
 
   return {
     filteredPrompts,
+    fullTextMatchedIds,
     isFullTextSearchPending,
     nonSearchScopePromptIdSet,
   };

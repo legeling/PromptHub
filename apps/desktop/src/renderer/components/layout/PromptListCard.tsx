@@ -14,7 +14,10 @@ import {
 import { useTranslation } from "react-i18next";
 import type { PromptSummary } from "@prompthub/shared/types";
 import type { PromptCardProps } from "./prompt-list-types";
-import { renderHighlightedText } from "./prompt-list-highlight";
+import {
+  getPromptSearchExplainLabel,
+  renderHighlightedText,
+} from "./prompt-list-highlight";
 import { Checkbox } from "../ui/Checkbox";
 
 const PROMPT_CARD_TREE_INDENT_PX = 16;
@@ -237,14 +240,34 @@ function PromptCardSupplement({
   isSelected,
   highlightTerms,
   highlightClassName,
+  searchMatchSource,
 }: Pick<
   PromptCardProps,
-  "prompt" | "depth" | "parentTitle" | "isSelected" | "highlightTerms"
+  | "prompt"
+  | "depth"
+  | "parentTitle"
+  | "isSelected"
+  | "highlightTerms"
+  | "searchMatchSource"
 > & { highlightClassName: string }) {
   const { t } = useTranslation();
   const tone = getHierarchyTone(isSelected);
   const parentChipIndent =
     Math.min(Math.max(depth, 0), 5) * PROMPT_CARD_TREE_INDENT_PX + 18;
+  let searchMatchBadge = null;
+  if (searchMatchSource) {
+    searchMatchBadge = (
+      <div className="mt-1 flex flex-wrap items-center gap-1">
+        <span
+          data-testid="prompt-card-search-match-source"
+          data-match-source={searchMatchSource}
+          className={`inline-flex shrink-0 items-center rounded border px-1.5 py-0.5 text-[11px] leading-none ${tone}`}
+        >
+          {getPromptSearchExplainLabel(searchMatchSource, t)}
+        </span>
+      </div>
+    );
+  }
   return (
     <>
       {parentTitle ? (
@@ -272,6 +295,7 @@ function PromptCardSupplement({
           )}
         </p>
       ) : null}
+      {searchMatchBadge}
     </>
   );
 }

@@ -114,6 +114,8 @@ export function PromptWorkspaceViewRoutes() {
       visiblePrompts={derived.visiblePrompts}
       batchPruningAllowedIdSet={derived.batchPruningAllowedIdSet}
       highlightTerms={derived.highlightTerms}
+      searchQuery={stores.promptData.searchQuery}
+      fullTextMatchedIds={derived.fullTextMatchedIds}
       cardActions={getPromptCardActions(actions, stores, state)}
       tableActions={getPromptTableActions(actions, state)}
     />

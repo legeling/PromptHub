@@ -85,6 +85,8 @@ interface PromptViewContainersProps {
   visiblePrompts: PromptSummary[];
   batchPruningAllowedIdSet?: ReadonlySet<string>;
   highlightTerms: string[];
+  searchQuery?: string;
+  fullTextMatchedIds?: ReadonlySet<string>;
   cardActions: PromptCardActions;
   tableActions: PromptTableActions;
 }
@@ -99,6 +101,8 @@ export function PromptViewContainers({
   visiblePrompts,
   batchPruningAllowedIdSet,
   highlightTerms,
+  searchQuery,
+  fullTextMatchedIds,
   cardActions,
   tableActions,
 }: PromptViewContainersProps) {
@@ -152,6 +156,8 @@ export function PromptViewContainers({
               prompts={sortedPrompts}
               batchPruningAllowedIdSet={batchPruningAllowedIdSet}
               highlightTerms={highlightTerms}
+              searchQuery={searchQuery}
+              fullTextMatchedIds={fullTextMatchedIds}
               onSelect={cardActions.onSelect}
               onToggleFavorite={cardActions.onToggleFavorite}
               onCopy={cardActions.onCopy}
