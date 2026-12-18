@@ -1157,4 +1157,108 @@ describe("prompt CLI commands", () => {
     expect(fs.existsSync(versionImg)).toBe(true);
     expect(fs.existsSync(versionVid)).toBe(true);
   });
+
+  it("protects Markdown reference definitions without space via CLI while skipping external ref-defs", async () => {
+    const root = makeTempRoot(tempDirs);
+    const userDataDir = path.join(root, "user-data");
+    const imagesDir = path.join(userDataDir, "data", "assets", "images");
+    const videosDir = path.join(userDataDir, "data", "assets", "videos");
+    fs.mkdirSync(imagesDir, { recursive: true });
+    fs.mkdirSync(videosDir, { recursive: true });
+
+    const baseArgs = [...withDataDir(root), "--output", "json"];
+    const refNoSpaceImg = path.join(imagesDir, "ref.png");
+    const refSpacedLabelImg = path.join(imagesDir, "ref-label.png");
+    const refAngleImg = path.join(imagesDir, "ref-angle.png");
+    const refProtoImg = path.join(imagesDir, "ref-proto.png");
+    const refSpacedImg = path.join(imagesDir, "ref-spaced.png");
+    const refVid = path.join(videosDir, "clip.mp4");
+    const externalLogoImg = path.join(imagesDir, "logo.png");
+    const soloImg = path.join(imagesDir, "solo.png");
+
+    for (const filePath of [
+      refNoSpaceImg,
+      refSpacedLabelImg,
+      refAngleImg,
+      refProtoImg,
+      refSpacedImg,
+      refVid,
+      externalLogoImg,
+      soloImg,
+    ]) {
+      fs.writeFileSync(filePath, "cli-ref-def-media");
+    }
+
+    const localSurvivorRes = await execCli([
+      ...baseArgs,
+      "prompt",
+      "create",
+      "--title",
+      "CLI Ref-Def Local Survivor",
+      "--user-prompt",
+      [
+        "![图][asset] ![标签][my asset] ![尖括号][angle] ![协议][proto] ![空格][spaced] [视频][vid]",
+        "",
+        "[asset]:/api/media/images/ref.png",
+        "[my asset]:/api/media/images/ref-label.png",
+        "[angle]:</api/media/images/ref-angle.png>",
+        "[proto]:local-image://ref-proto.png",
+        "[spaced]: /api/media/images/ref-spaced.png",
+        "[vid]:/api/media/videos/clip.mp4",
+      ].join("\n"),
+    ]);
+    expect(localSurvivorRes.exitCode).toBe(0);
+
+    const externalSurvivorRes = await execCli([
+      ...baseArgs,
+      "prompt",
+      "create",
+      "--title",
+      "CLI Ref-Def External Only",
+      "--user-prompt",
+      [
+        "![官网][ext]",
+        "",
+        "[ext]:https://example.org/api/media/images/logo.png",
+      ].join("\n"),
+    ]);
+    expect(externalSurvivorRes.exitCode).toBe(0);
+
+    const ownerRes = await execCli([
+      ...baseArgs,
+      "prompt",
+      "create",
+      "--title",
+      "CLI Ref-Def Owner",
+      "--user-prompt",
+      "Owner",
+      "--images",
+      "ref.png,ref-label.png,ref-angle.png,ref-proto.png,ref-spaced.png,logo.png,solo.png",
+      "--videos",
+      "clip.mp4",
+    ]);
+    expect(ownerRes.exitCode).toBe(0);
+
+    const deleteRes = await execCli([
+      ...baseArgs,
+      "prompt",
+      "delete",
+      ownerRes.json.id as string,
+    ]);
+    expect(deleteRes.exitCode).toBe(0);
+    expect(deleteRes.json.deleted).toBe(true);
+
+    for (const protectedPath of [
+      refNoSpaceImg,
+      refSpacedLabelImg,
+      refAngleImg,
+      refProtoImg,
+      refSpacedImg,
+      refVid,
+    ]) {
+      expect(fs.existsSync(protectedPath)).toBe(true);
+    }
+    expect(fs.existsSync(externalLogoImg)).toBe(false);
+    expect(fs.existsSync(soloImg)).toBe(false);
+  });
 });

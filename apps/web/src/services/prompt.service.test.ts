@@ -809,5 +809,107 @@ describe('PromptService', () => {
       expect(fs.existsSync(sameImgB)).toBe(false);
       expect(fs.existsSync(sameVidB)).toBe(false);
     });
+
+    it('protects Markdown reference definitions without space while skipping external reference definitions', async () => {
+      const [{ PromptService }, { getServerDatabase }, { ensureMediaDir }] =
+        await Promise.all([
+          import('./prompt.service'),
+          import('../database'),
+          import('./media-workspace'),
+        ]);
+      const service = new PromptService();
+      const db = getServerDatabase();
+      const actor = { userId: 'ref-def-user', role: 'user' as const };
+      const now = Date.now();
+
+      db.prepare(
+        `INSERT INTO users (id, username, password_hash, role, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      ).run(actor.userId, actor.userId, 'hash', actor.role, now, now);
+
+      const imagesDir = ensureMediaDir(actor.userId, 'images');
+      const videosDir = ensureMediaDir(actor.userId, 'videos');
+      const refNoSpaceImg = path.join(imagesDir, 'ref.png');
+      const refSpacedLabelImg = path.join(imagesDir, 'ref-label.png');
+      const refAngleImg = path.join(imagesDir, 'ref-angle.png');
+      const refProtoImg = path.join(imagesDir, 'ref-proto.png');
+      const refSpacedImg = path.join(imagesDir, 'ref-spaced.png');
+      const refVid = path.join(videosDir, 'clip.mp4');
+      const externalLogoImg = path.join(imagesDir, 'logo.png');
+      const soloImg = path.join(imagesDir, 'solo.png');
+
+      for (const filePath of [
+        refNoSpaceImg,
+        refSpacedLabelImg,
+        refAngleImg,
+        refProtoImg,
+        refSpacedImg,
+        refVid,
+        externalLogoImg,
+        soloImg,
+      ]) {
+        fs.writeFileSync(filePath, 'web-ref-def-media');
+      }
+
+      service.create(actor, {
+        title: 'Ref-def local survivor',
+        userPrompt: [
+          '![图][asset] ![标签][my asset] ![尖括号][angle] ![协议][proto] ![空格][spaced] [视频][vid]',
+          '',
+          '[asset]:/api/media/images/ref.png',
+          '[my asset]:/api/media/images/ref-label.png',
+          '[angle]:</api/media/images/ref-angle.png>',
+          '[proto]:local-image://ref-proto.png',
+          '[spaced]: /api/media/images/ref-spaced.png',
+          '[vid]:/api/media/videos/clip.mp4',
+        ].join('\n'),
+        images: [],
+        videos: [],
+        visibility: 'private',
+      });
+
+      service.create(actor, {
+        title: 'Ref-def external only',
+        userPrompt: [
+          '![官网][ext]',
+          '',
+          '[ext]:https://example.org/api/media/images/logo.png',
+        ].join('\n'),
+        images: [],
+        videos: [],
+        visibility: 'private',
+      });
+
+      const doomed = service.create(actor, {
+        title: 'Ref-def owner',
+        userPrompt: 'Owner',
+        images: [
+          'ref.png',
+          'ref-label.png',
+          'ref-angle.png',
+          'ref-proto.png',
+          'ref-spaced.png',
+          'logo.png',
+          'solo.png',
+        ],
+        videos: ['clip.mp4'],
+        visibility: 'private',
+      });
+
+      service.delete(actor, doomed.id);
+
+      for (const protectedPath of [
+        refNoSpaceImg,
+        refSpacedLabelImg,
+        refAngleImg,
+        refProtoImg,
+        refSpacedImg,
+        refVid,
+      ]) {
+        expect(fs.existsSync(protectedPath)).toBe(true);
+      }
+      expect(fs.existsSync(externalLogoImg)).toBe(false);
+      expect(fs.existsSync(soloImg)).toBe(false);
+    });
   });
 });

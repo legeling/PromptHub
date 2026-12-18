@@ -348,4 +348,68 @@ describe("Desktop prompt IPC orphan media cleanup", () => {
     expect(fs.existsSync(sunflowerImg)).toBe(true);
     expect(trashItemMock).toHaveBeenCalledTimes(1);
   });
+
+  it("protects Markdown reference definitions without space on PROMPT_DELETE while skipping external ref-defs", async () => {
+    const refNoSpaceImg = seedImage("ref.png");
+    const refSpacedLabelImg = seedImage("ref-label.png");
+    const refAngleImg = seedImage("ref-angle.png");
+    const refProtoImg = seedImage("ref-proto.png");
+    const refSpacedImg = seedImage("ref-spaced.png");
+    const refVid = seedVideo("clip.mp4");
+    const externalLogoImg = seedImage("logo.png");
+    const soloImg = seedImage("solo.png");
+
+    promptDb.create({
+      title: "Markdown ref-def local survivor",
+      userPrompt: [
+        "![图][asset] ![标签][my asset] ![尖括号][angle] ![协议][proto] ![空格][spaced] [视频][vid]",
+        "",
+        "[asset]:/api/media/images/ref.png",
+        "[my asset]:/api/media/images/ref-label.png",
+        "[angle]:</api/media/images/ref-angle.png>",
+        "[proto]:local-image://ref-proto.png",
+        "[spaced]: /api/media/images/ref-spaced.png",
+        "[vid]:/api/media/videos/clip.mp4",
+      ].join("\n"),
+    });
+
+    promptDb.create({
+      title: "Markdown ref-def external only",
+      userPrompt: [
+        "![官网][ext]",
+        "",
+        "[ext]:https://example.org/api/media/images/logo.png",
+      ].join("\n"),
+    });
+
+    const doomed = promptDb.create({
+      title: "Markdown ref-def owner",
+      userPrompt: "Owner",
+      images: [
+        "ref.png",
+        "ref-label.png",
+        "ref-angle.png",
+        "ref-proto.png",
+        "ref-spaced.png",
+        "logo.png",
+        "solo.png",
+      ],
+      videos: ["clip.mp4"],
+    });
+
+    expect(await invoke(IPC_CHANNELS.PROMPT_DELETE, doomed.id)).toBe(true);
+    for (const protectedPath of [
+      refNoSpaceImg,
+      refSpacedLabelImg,
+      refAngleImg,
+      refProtoImg,
+      refSpacedImg,
+      refVid,
+    ]) {
+      expect(fs.existsSync(protectedPath)).toBe(true);
+    }
+    expect(fs.existsSync(externalLogoImg)).toBe(false);
+    expect(fs.existsSync(soloImg)).toBe(false);
+    expect(trashItemMock).toHaveBeenCalledTimes(2);
+  });
 });

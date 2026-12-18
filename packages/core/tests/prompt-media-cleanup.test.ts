@@ -979,6 +979,87 @@ describe("prompt media reference analysis and orphan cleanup", () => {
     expect(fs.existsSync(adjacentPath)).toBe(true);
   });
 
+  it("protects Markdown reference definitions without space while keeping external reference definitions excluded", async () => {
+    const fixture = createMediaFixture();
+    const refNoSpaceImg = writeMediaFile(fixture.imagesDir, "ref.png");
+    const refSpacedLabelImg = writeMediaFile(fixture.imagesDir, "ref-label.png");
+    const refAngleImg = writeMediaFile(fixture.imagesDir, "ref-angle.png");
+    const refProtoImg = writeMediaFile(fixture.imagesDir, "ref-proto.png");
+    const refSpacedImg = writeMediaFile(fixture.imagesDir, "ref-spaced.png");
+    const refVid = writeMediaFile(fixture.videosDir, "clip.mp4");
+    const externalLogoImg = writeMediaFile(fixture.imagesDir, "logo.png");
+    const soloImg = writeMediaFile(fixture.imagesDir, "solo.png");
+
+    // 存活 Prompt 1：覆盖无空格、含空格标签、尖括号、local-image 协议、视频及有空格对照
+    fixture.promptDb.create({
+      title: "Markdown ref-def local survivor",
+      userPrompt: [
+        "![图][asset] ![标签][my asset] ![尖括号][angle] ![协议][proto] ![空格][spaced] [视频][vid]",
+        "",
+        "[asset]:/api/media/images/ref.png",
+        "[my asset]:/api/media/images/ref-label.png",
+        "[angle]:</api/media/images/ref-angle.png>",
+        "[proto]:local-image://ref-proto.png",
+        "[spaced]: /api/media/images/ref-spaced.png",
+        "[vid]:/api/media/videos/clip.mp4",
+      ].join("\n"),
+    });
+
+    // 存活 Prompt 2：仅含外站引用定义（无空格/协议相对），不应阻塞同名本地独占文件回收
+    fixture.promptDb.create({
+      title: "Markdown ref-def external only",
+      userPrompt: [
+        "![官网][ext] ![镜像][proto-rel]",
+        "",
+        "[ext]:https://example.org/api/media/images/logo.png",
+        "[proto-rel]://example.org/api/media/images/logo.png",
+      ].join("\n"),
+    });
+
+    const doomed = fixture.promptDb.create({
+      title: "Doomed owner",
+      userPrompt: "Owner",
+      images: [
+        "ref.png",
+        "ref-label.png",
+        "ref-angle.png",
+        "ref-proto.png",
+        "ref-spaced.png",
+        "logo.png",
+        "solo.png",
+      ],
+      videos: ["clip.mp4"],
+    });
+
+    const beforeDelete = readPromptDeleteMediaCandidates(fixture.db, doomed.id);
+    expect(fixture.promptDb.delete(doomed.id)).toBe(true);
+
+    const result = await reclaimUnreferencedPromptMedia({
+      database: fixture.db,
+      candidates: computeUnboundPromptMediaCandidates(beforeDelete),
+      imagesDir: fixture.imagesDir,
+      videosDir: fixture.videosDir,
+      rootPath: fixture.root,
+    });
+
+    expect(result.reclaimed).toEqual({
+      images: ["logo.png", "solo.png"],
+      videos: [],
+    });
+    for (const protectedPath of [
+      refNoSpaceImg,
+      refSpacedLabelImg,
+      refAngleImg,
+      refProtoImg,
+      refSpacedImg,
+      refVid,
+    ]) {
+      expect(fs.existsSync(protectedPath)).toBe(true);
+    }
+    expect(fs.existsSync(externalLogoImg)).toBe(false);
+    expect(fs.existsSync(soloImg)).toBe(false);
+  });
+
   it("refuses symlinked base directory, symlinked ancestor directory, and directory targets without touching outside files", async () => {
     const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), "ph-media-sec-out-"));
     tempRoots.push(outsideDir);

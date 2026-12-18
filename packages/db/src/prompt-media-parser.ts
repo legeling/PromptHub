@@ -486,7 +486,8 @@ function scanEmbeddedMediaTailCandidates(
 
 /**
  * 判断已命中的内嵌媒体前缀是否实际隶属外站 URL（如 `https://example.org/api/media/images/logo.png`、
- * `//cdn.example.com/assets/images/x.png`）或其他非本地协议/路径段。
+ * `//cdn.example.com/assets/images/x.png`）或其他非本地协议/路径段；
+ * 同时放行 Markdown 无空格引用定义写法（如 `[asset]:/api/media/images/ref.png`）。
  *
  * @param text - 完整待扫描文本
  * @param matchStart - 前缀起始下标
@@ -533,6 +534,13 @@ function isExternalOrInvalidEmbeddedPrefix(
     lowerMatched === WEB_IMAGE_API_PREFIX ||
     lowerMatched === WEB_VIDEO_API_PREFIX
   ) {
+    // Markdown 引用定义支持无空格写法（如 `[asset]:/api/media/images/ref.png`、`[my asset]:/api/media/videos/clip.mp4`）；
+    // 因 `]` 属于硬边界字符，`tokenStart` 停在 `:` 处，此处仅对紧贴 `]:` 的站内相对路径放行，
+    // 仍严格跳过 `[asset]:https://example.org/api/media/...`、`https://...`、`//...` 等外站前缀。
+    if (tokenPrefix === ":" && tokenStart > 0 && text[tokenStart - 1] === "]") {
+      return false;
+    }
+
     return true;
   }
 
