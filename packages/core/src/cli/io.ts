@@ -117,6 +117,82 @@ export function emitSuccess(
   context.io.stdout(toJson(payload));
 }
 
+/**
+ * 以纯文本方式将渲染结果原样写入 stdout（无 JSON 包装、无表格边框且不额外追加末尾换行），
+ * 确保 `| pbcopy` 与下游管道逐字节无损；开启 `--quiet` 时保持静默。
+ *
+ * @param context - CLI 运行上下文
+ * @param text - 待输出的纯文本内容
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function emitRaw(context: CliContext, text: string): void {
+  if (context.detail === "quiet") {
+    return;
+  }
+  if (context.io.stdoutRaw) {
+    context.io.stdoutRaw(text);
+    return;
+  }
+  context.io.stdout(text);
+}
+
+/**
+ * 从标准输入流完整读取 UTF-8 文本，供 `prompt copy --var key=-` 管道注入变量值使用。
+ *
+ * @param stdin - 可读标准输入流
+ * @returns 完整 UTF-8 字符串内容（原样保留换行与缩进）
+ * @throws {CliError} 当标准输入流不可用或读取出错时抛出 `IO_ERROR`
+ */
+export async function readStdinText(
+  stdin: Readable | undefined,
+): Promise<string> {
+  if (!stdin) {
+    throw new CliError(
+      "IO_ERROR",
+      "无法从 stdin 读取变量值：标准输入流不可用",
+      EXIT_CODES.IO,
+    );
+  }
+
+  return new Promise<string>((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    const onData = (chunk: Buffer | string): void => {
+      if (Buffer.isBuffer(chunk)) {
+        chunks.push(chunk);
+      } else {
+        chunks.push(Buffer.from(chunk, "utf8"));
+      }
+    };
+    const onEnd = (): void => {
+      cleanup();
+      resolve(Buffer.concat(chunks).toString("utf8"));
+    };
+    const onError = (error: unknown): void => {
+      cleanup();
+      let causeMessage = String(error);
+      if (error instanceof Error) {
+        causeMessage = error.message;
+      }
+      reject(
+        new CliError(
+          "IO_ERROR",
+          `从 stdin 读取变量值失败: ${causeMessage}`,
+          EXIT_CODES.IO,
+        ),
+      );
+    };
+    const cleanup = (): void => {
+      stdin.off("data", onData);
+      stdin.off("end", onEnd);
+      stdin.off("error", onError);
+    };
+
+    stdin.on("data", onData);
+    stdin.on("end", onEnd);
+    stdin.on("error", onError);
+  });
+}
+
 export function emitError(context: CliContext, error: CliError): void {
   if (context.output === "json") {
     context.io.stderr(

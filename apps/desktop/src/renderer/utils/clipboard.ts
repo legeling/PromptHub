@@ -56,3 +56,52 @@ export async function copyTextToClipboard(text: string): Promise<void> {
   }
   throw new Error("Clipboard copy failed: clipboard API is unavailable");
 }
+
+/**
+ * 读取系统剪贴板中的纯文本内容，供 `{{CLIPBOARD}}` 动态变量自动填充使用。
+ *
+ * 在 Electron 桌面环境优先走主进程 `clipboard.readText()` IPC，避免渲染进程失焦或浏览器权限限制；
+ * 在自托管 Web 或单测环境回退到 `navigator.clipboard.readText()`；不可用或读取失败时安全返回空串 `""`。
+ *
+ * @returns 当前剪贴板纯文本；不可用或失败时返回 `""`
+ * @throws {never} 本函数内部吞并平台权限与不可用异常并安全回退为空串
+ */
+export async function readTextFromClipboard(): Promise<string> {
+  let electronReadClipboard: (() => Promise<string>) | undefined;
+  if (typeof window !== "undefined") {
+    electronReadClipboard = window.electron?.readClipboardText;
+  }
+  if (typeof electronReadClipboard === "function") {
+    try {
+      const text = await electronReadClipboard();
+      if (typeof text === "string") {
+        return text;
+      }
+      return "";
+    } catch {
+      // 主进程读取异常时回退到浏览器 Clipboard API
+    }
+  }
+
+  let browserClipboard: Clipboard | undefined;
+  if (typeof navigator !== "undefined") {
+    browserClipboard = navigator.clipboard;
+  }
+  const canUseBrowserClipboardRead =
+    Boolean(browserClipboard) &&
+    typeof browserClipboard?.readText === "function" &&
+    globalThis.isSecureContext !== false;
+  if (!canUseBrowserClipboardRead || !browserClipboard) {
+    return "";
+  }
+
+  try {
+    const text = await browserClipboard.readText();
+    if (typeof text === "string") {
+      return text;
+    }
+    return "";
+  } catch {
+    return "";
+  }
+}

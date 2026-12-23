@@ -1,14 +1,19 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { AlertCircleIcon, Loader2Icon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
-import type { PromptStoreEntryDetail } from "@prompthub/shared/types";
+import type {
+  PromptStoreEntryDetail,
+  PromptStoreVariable,
+  Variable,
+  VariableType,
+} from "@prompthub/shared/types";
 
 import {
-  buildPromptCopyText,
   copyTextToClipboard,
   hasUserDefinedPromptVariables,
+  resolvePromptCopyText,
 } from "../prompt/prompt-copy-utils";
 import { VariableInputModal } from "../prompt/VariableInputModal";
 import { Modal } from "../ui/Modal";
@@ -37,6 +42,47 @@ export interface PromptStoreDetailModalProps {
   onClose: () => void;
   onCollect: (locale: "zh" | "en") => Promise<void>;
   onOpenInLibrary: () => void;
+}
+
+const DEFAULT_STORE_VARIABLE_TYPE: VariableType = "textarea";
+const SELECT_STORE_VARIABLE_TYPE: VariableType = "select";
+
+/**
+ * 将商店条目的 `PromptStoreVariable[]` 结构化声明映射为 `VariableInputModal` 所需的 `Variable[]` 定义，
+ * 确保商店免收藏试用与工作区保持一致的必填校验与下拉选项约束。
+ *
+ * @param storeVariables - 商店条目变量声明列表
+ * @returns 标准化 `Variable[]` 定义数组
+ * @throws {never} 本函数为纯数据映射，不抛出异常
+ */
+function mapStoreVariablesToDefinitions(
+  storeVariables: readonly PromptStoreVariable[] | undefined,
+): Variable[] {
+  if (!storeVariables || storeVariables.length === 0) {
+    return [];
+  }
+
+  return storeVariables.map((item) => {
+    let variableType: VariableType = DEFAULT_STORE_VARIABLE_TYPE;
+    if (item.type) {
+      variableType = item.type;
+    } else if (item.options && item.options.length > 0) {
+      variableType = SELECT_STORE_VARIABLE_TYPE;
+    }
+
+    const mapped: Variable = {
+      name: item.name,
+      type: variableType,
+      required: item.required === true,
+    };
+    if (item.defaultValue !== undefined) {
+      mapped.defaultValue = item.defaultValue;
+    }
+    if (item.options && item.options.length > 0) {
+      mapped.options = [...item.options];
+    }
+    return mapped;
+  });
 }
 
 /**
@@ -73,6 +119,11 @@ export function PromptStoreDetailModal({
     setIsVariableModalOpen(false);
     setContentLang(resolveDefaultContentLang(i18n.language));
   }, [detail?.id, i18n.language]);
+
+  const mappedVariableDefinitions = useMemo(
+    () => mapStoreVariablesToDefinitions(detail?.variables),
+    [detail?.variables],
+  );
 
   if (!isOpen) {
     return null;
@@ -117,7 +168,7 @@ export function PromptStoreDetailModal({
       return;
     }
 
-    const text = buildPromptCopyText({
+    const text = await resolvePromptCopyText({
       systemPrompt: activeSystemPrompt,
       userPrompt: activeUserPrompt,
     });
@@ -229,6 +280,7 @@ export function PromptStoreDetailModal({
           promptId={`${STORE_VARIABLE_CACHE_PREFIX}${detail.id}`}
           systemPrompt={undefined}
           userPrompt={activeUserPrompt}
+          variableDefinitions={mappedVariableDefinitions}
           mode="copy"
           onCopy={async (filledPrompt) => {
             // 免收藏试用只写剪贴板，不写 SQLite 也不触发本地使用次数更新。

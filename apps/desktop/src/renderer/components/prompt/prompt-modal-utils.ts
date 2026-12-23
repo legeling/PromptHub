@@ -5,6 +5,18 @@ import type {
   PromptType,
   UpdatePromptDTO,
 } from "@prompthub/shared/types";
+import {
+  buildPromptVariablePlaceholderRegex,
+  parsePromptVariables,
+  renderPromptTemplate,
+  type ParsedPromptVariable,
+} from "@prompthub/shared/utils/prompt-variables";
+
+export {
+  buildPromptVariablePlaceholderRegex,
+  parsePromptVariables,
+  type ParsedPromptVariable,
+};
 
 export interface PromptFormData {
   title: string;
@@ -29,12 +41,6 @@ export interface PromptBilingualFields {
   userPromptEn: string;
 }
 
-export interface ParsedPromptVariable {
-  fullMatch: string;
-  name: string;
-  defaultValue?: string;
-}
-
 interface BuildPromptPayloadOptions {
   preserveEmptyOptionalFields?: boolean;
 }
@@ -44,57 +50,33 @@ function optionalPromptText(
   preserveEmptyOptionalFields: boolean,
 ): string | undefined {
   const trimmed = value.trim();
-  if (trimmed) return trimmed;
-  return preserveEmptyOptionalFields ? "" : undefined;
-}
-
-const PROMPT_VARIABLE_REGEX = /\{\{\s*([^}:]+?)\s*(?::\s*([^}]*?))?\s*\}\}/g;
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-export function buildPromptVariablePlaceholderRegex(name: string): RegExp {
-  return new RegExp(
-    `\\{\\{\\s*${escapeRegExp(name)}\\s*(?::[^}]*)?\\s*\\}\\}`,
-    "g",
-  );
-}
-
-export function parsePromptVariables(text: string): ParsedPromptVariable[] {
-  const variables: ParsedPromptVariable[] = [];
-  const seen = new Set<string>();
-
-  for (const match of text.matchAll(PROMPT_VARIABLE_REGEX)) {
-    const name = match[1].trim();
-    if (!name || seen.has(name)) {
-      continue;
-    }
-
-    seen.add(name);
-    variables.push({
-      fullMatch: match[0],
-      name,
-      defaultValue: match[2]?.trim(),
-    });
+  if (trimmed) {
+    return trimmed;
   }
-
-  return variables;
+  if (preserveEmptyOptionalFields) {
+    return "";
+  }
+  return undefined;
 }
 
+/**
+ * 使用共享变量引擎替换模板中的用户变量占位符（保留未填变量占位符，不展开系统变量）。
+ *
+ * @param text - Prompt 模板文本
+ * @param values - 用户提供的变量键值映射
+ * @returns 替换后的文本
+ * @throws {never} 本函数为纯计算，不抛出异常
+ */
 export function replacePromptVariables(
   text: string,
   values: Record<string, string>,
 ): string {
-  return text.replace(
-    PROMPT_VARIABLE_REGEX,
-    (_match, rawName: string, rawDefaultValue?: string) => {
-      const name = rawName.trim();
-      const defaultValue = rawDefaultValue?.trim() || "";
-      const value = values[name] || defaultValue;
-      return value || `{{${name}}}`;
-    },
-  );
+  return renderPromptTemplate(text, {
+    values,
+    includeSystemVariables: false,
+    unresolvedBehavior: "placeholder",
+    treatEmptyValueAsUnset: true,
+  });
 }
 
 export function createPromptFormData(

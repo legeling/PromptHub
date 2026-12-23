@@ -1,6 +1,6 @@
 import fs from "fs";
 import path from "path";
-import { app, ipcMain, session } from "electron";
+import { app, clipboard, ipcMain, session } from "electron";
 import { IPC_CHANNELS } from "@prompthub/shared/constants/ipc-channels";
 import {
   getDataDir,
@@ -122,9 +122,21 @@ function registerRuntimePathHandler(): void {
   }));
 }
 
-/** Register app cache, runtime-path, and privacy-scrubbed sync-log handlers. */
+/**
+ * 注册剪贴板文本只读 IPC，供渲染层 `{{CLIPBOARD}}` 动态变量安全读取当前系统剪贴板文本。
+ *
+ * @throws {never} 读取失败时由 Electron IPC 层返回空字符串，不崩溃主进程
+ */
+function registerClipboardReadHandler(): void {
+  ipcMain.handle(IPC_CHANNELS.APP_READ_CLIPBOARD_TEXT, async () => {
+    return clipboard.readText();
+  });
+}
+
+/** Register app cache, runtime-path, clipboard-read, and privacy-scrubbed sync-log handlers. */
 export function registerAppRuntimeIPC(): void {
   registerCacheHandlers();
   registerAutoSyncLogHandler();
   registerRuntimePathHandler();
+  registerClipboardReadHandler();
 }

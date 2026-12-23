@@ -54,6 +54,7 @@ function PromptSelectedCopyDialog({
         userPrompt={
           resolvePromptContentByLanguage(selectedPrompt, showEnglish).userPrompt
         }
+        variableDefinitions={selectedPrompt.variables}
         mode="copy"
         onCopy={(text) =>
           copySelectedPrompt(
@@ -116,6 +117,7 @@ function PromptAiVariableDialog({
         promptId={selectedPrompt.id}
         systemPrompt={getPromptContent(selectedPrompt, showEnglish, "system")}
         userPrompt={getPromptContent(selectedPrompt, showEnglish, "user")}
+        variableDefinitions={selectedPrompt.variables}
         mode="aiTest"
         onAiTest={(system, user, outputFormat, images) =>
           runAiTest(system, user, undefined, outputFormat, images)
@@ -166,6 +168,7 @@ function PromptCompareVariableDialog({
         promptId={selectedPrompt.id}
         systemPrompt={getPromptContent(selectedPrompt, showEnglish, "system")}
         userPrompt={getPromptContent(selectedPrompt, showEnglish, "user")}
+        variableDefinitions={selectedPrompt.variables}
         mode="aiTest"
         onAiTest={(system, user, _format, images) =>
           runModelCompare(system, user, images)
@@ -216,6 +219,7 @@ function PromptQueueCopyDialog(props: QueueCopyDialogProps) {
           resolvePromptContentByLanguage(props.copyPrompt, props.showEnglish)
             .userPrompt
         }
+        variableDefinitions={props.copyPrompt.variables}
         mode="copy"
         onCopy={(text) =>
           handleQueueCopy(

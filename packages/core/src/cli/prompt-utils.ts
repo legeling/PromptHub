@@ -1,5 +1,10 @@
 import { PromptDB } from "../database";
 import { assertPromptContent } from "@prompthub/shared/utils/prompt-content";
+import {
+  renderPromptTemplate,
+  resolvePromptVariableDefinitions,
+  validateRequiredPromptVariables,
+} from "@prompthub/shared/utils/prompt-variables";
 import type {
   CreatePromptDTO,
   Prompt,
@@ -17,6 +22,7 @@ import {
   parseOptionalStringValue,
   parsePositiveNumberOption,
   parsePromptScopeOption,
+  parsePromptVariablesMap,
   parsePromptVisibilityOption,
   parseVariableType,
   parseVariablesOption,
@@ -28,6 +34,23 @@ import {
   type PromptDiffField,
   type PromptDiffResult,
 } from "./args";
+
+const CLI_FLAG_RAW = "--raw";
+const CLI_OPTION_CLIPBOARD = "--clipboard";
+const STDIN_VARIABLE_SENTINEL = "-";
+
+export interface PromptCopyCliArgs {
+  identifier?: string;
+  variables: Record<string, string>;
+  stdinVariableName?: string;
+  clipboardText?: string;
+  raw: boolean;
+}
+
+export interface RenderPromptCopyOptions {
+  clipboardText?: string;
+  now?: Date;
+}
 
 export function resolvePromptCreateArgs(args: string[]): CreatePromptDTO {
   const title = takeOption(args, "--title");
@@ -386,15 +409,125 @@ export function duplicatePrompt(promptDb: PromptDB, id: string): Prompt {
   });
 }
 
+/**
+ * 解析 `prompt copy` 命令行参数，支持任意顺序传入 Prompt 标识、`--var`、`--clipboard` 与 `--raw`。
+ *
+ * 当多个变量同时通过 `--var key=-` 指向标准输入时立即拒绝，避免 stdin 归属歧义。
+ *
+ * @param args - `prompt copy` 之后的原始参数数组
+ * @returns 结构化的复制命令参数
+ * @throws {CliError} 存在未知选项、多余位置参数或多个变量同时指定 `-` 时抛出 `USAGE_ERROR`
+ */
+export function resolvePromptCopyArgs(args: string[]): PromptCopyCliArgs {
+  const workingArgs = [...args];
+  const raw = takeFlag(workingArgs, CLI_FLAG_RAW);
+  const clipboardText = takeOption(workingArgs, CLI_OPTION_CLIPBOARD);
+  const variables = parsePromptVariablesMap(workingArgs);
+
+  ensureNoUnknownOptions(workingArgs);
+
+  if (workingArgs.length > 1) {
+    throw new CliError(
+      "USAGE_ERROR",
+      `prompt copy 仅接受一个 prompt 标识参数，发现多余参数: ${workingArgs.slice(1).join(", ")}`,
+      EXIT_CODES.USAGE,
+    );
+  }
+
+  let identifier: string | undefined;
+  const firstPositional = workingArgs[0]?.trim();
+  if (firstPositional && firstPositional.length > 0) {
+    if (firstPositional.startsWith("-")) {
+      throw new CliError(
+        "USAGE_ERROR",
+        `未知参数: ${firstPositional}`,
+        EXIT_CODES.USAGE,
+      );
+    }
+    identifier = firstPositional;
+  }
+
+  const stdinVariableNames: string[] = [];
+  for (const [name, value] of Object.entries(variables)) {
+    if (value === STDIN_VARIABLE_SENTINEL) {
+      stdinVariableNames.push(name);
+    }
+  }
+
+  if (stdinVariableNames.length > 1) {
+    throw new CliError(
+      "USAGE_ERROR",
+      `只能有一个 --var 参数使用 "-" 从 stdin 读取，冲突变量: ${stdinVariableNames.join(", ")}`,
+      EXIT_CODES.USAGE,
+    );
+  }
+
+  return {
+    identifier,
+    variables,
+    stdinVariableName: stdinVariableNames[0],
+    clipboardText,
+    raw,
+  };
+}
+
+/**
+ * 校验 CLI `prompt copy` 渲染前是否满足 Prompt 定义中 `required: true` 的必填变量要求。
+ *
+ * @param prompt - 目标 Prompt 记录
+ * @param variables - 已解析（含 stdin 注入）的变量键值映射
+ * @throws {CliError} 当必填变量未传入且无默认值时抛出 `USAGE_ERROR`
+ */
+export function validatePromptCopyRequiredVariables(
+  prompt: Prompt,
+  variables: Record<string, string>,
+): void {
+  const resolvedDefinitions = resolvePromptVariableDefinitions(
+    prompt.userPrompt,
+    prompt.variables,
+  );
+  const missingNames = validateRequiredPromptVariables(
+    resolvedDefinitions,
+    variables,
+    true,
+  );
+  if (missingNames.length > 0) {
+    throw new CliError(
+      "USAGE_ERROR",
+      `缺少必填变量: ${missingNames.join(", ")}`,
+      EXIT_CODES.USAGE,
+    );
+  }
+}
+
+/**
+ * 使用共享变量引擎渲染 CLI `prompt copy` 最终正文。
+ *
+ * 与桌面端共享同一解析和渲染口径：支持 `{{name}}`、`{{name:default}}`、内联选项
+ * `{{tone|a|b}}`、`prompt.variables` 默认值以及 8 个系统变量（含 `--clipboard` 注入的 `{{CLIPBOARD}}`）。
+ *
+ * @param prompt - 目标 Prompt 记录
+ * @param variables - 用户通过 `--var` 传入的变量值映射
+ * @param options - 可选系统上下文（`clipboardText` 与 `now`）
+ * @returns 渲染完成的正文字符串
+ * @throws {never} 本函数为纯计算，不抛出异常
+ */
 export function renderPromptCopy(
   prompt: Prompt,
   variables: Record<string, string>,
+  options: RenderPromptCopyOptions = {},
 ): string {
-  let content = prompt.userPrompt;
-  for (const [key, value] of Object.entries(variables)) {
-    content = content.replaceAll(`{{${key}}}`, () => value);
-  }
-  return content;
+  return renderPromptTemplate(prompt.userPrompt, {
+    values: variables,
+    definitions: prompt.variables,
+    systemContext: {
+      now: options.now,
+      clipboardText: options.clipboardText ?? "",
+    },
+    includeSystemVariables: true,
+    unresolvedBehavior: "placeholder",
+    treatEmptyValueAsUnset: false,
+  });
 }
 
 export function requirePrompt(promptDb: PromptDB, id: string): Prompt {

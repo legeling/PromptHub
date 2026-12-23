@@ -176,7 +176,15 @@ export const IPC_CHANNELS = {
   APP_CLEAR_CACHE: "app:clearCache",
   APP_GET_RUNTIME_PATHS: "app:getRuntimePaths",
   APP_APPEND_AUTO_SYNC_LOG: "app:appendAutoSyncLog",
+  APP_READ_CLIPBOARD_TEXT: "app:readClipboardText",
   APP_COMMAND: "app:command",
+
+  // Quick Picker
+  QUICK_PICKER_TOGGLE: "quickPicker:toggle",
+  QUICK_PICKER_HIDE: "quickPicker:hide",
+  QUICK_PICKER_OPEN_IN_MAIN: "quickPicker:openInMain",
+  QUICK_PICKER_SHOWN: "quickPicker:shown",
+  QUICK_PICKER_HIDDEN: "quickPicker:hidden",
 
   // AI transport
   AI_HTTP_REQUEST: "ai:httpRequest",
@@ -492,6 +500,8 @@ export const IPC_CHANNELS = {
   IMAGE_SAVE_BASE64: "image:saveBase64",
   IMAGE_EXISTS: "image:exists",
   IMAGE_CLEAR: "image:clear",
+  IMAGE_START_DRAG: "image:startDrag",
+  IMAGE_STAGE_DRAG: "image:stageDrag",
 
   // Video
   DIALOG_SELECT_VIDEO: "dialog:selectVideo",

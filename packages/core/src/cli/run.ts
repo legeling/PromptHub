@@ -303,8 +303,14 @@ async function runCliOperation(
 
   try {
     const configured = configureCliRuntime(argv, runtimeHooks);
-    const commandIo: CliIO =
-      configured.detail === "quiet" ? { ...io, stdout: () => undefined } : io;
+    let commandIo: CliIO = io;
+    if (configured.detail === "quiet") {
+      commandIo = {
+        ...io,
+        stdout: () => undefined,
+        stdoutRaw: () => undefined,
+      };
+    }
     const context: CliContext = {
       io: commandIo,
       output: configured.output,

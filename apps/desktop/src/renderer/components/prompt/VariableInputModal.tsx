@@ -1,25 +1,44 @@
-import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
-import { Modal, Button } from '../ui';
-import { useToast } from '../ui/Toast';
-import { useTranslation } from 'react-i18next';
-import { CopyIcon, CheckIcon, BracesIcon, HistoryIcon, CalendarIcon, ClockIcon, PlayIcon, Loader2Icon, ImageIcon, XIcon } from 'lucide-react';
-import type { ChatImageAttachment } from '../../services/ai';
+import { useState, useEffect, useMemo, useRef, useCallback } from "react";
+import type { ReactNode } from "react";
+import { Modal, Button, Select } from "../ui";
+import type { SelectOption } from "../ui/Select";
+import { useToast } from "../ui/Toast";
+import { useTranslation } from "react-i18next";
 import {
-  parsePromptVariables,
-  replacePromptVariables,
-  type ParsedPromptVariable,
-} from './prompt-modal-utils';
-import { copyTextToClipboard } from './prompt-copy-utils';
+  AlertCircleIcon,
+  BracesIcon,
+  CheckIcon,
+  ClipboardIcon,
+  CopyIcon,
+  HistoryIcon,
+  ImageIcon,
+  Loader2Icon,
+  PlayIcon,
+  RefreshCwIcon,
+  XIcon,
+} from "lucide-react";
+import type { Variable } from "@prompthub/shared/types";
+import {
+  CLIPBOARD_SYSTEM_VARIABLE,
+  renderPromptTemplate,
+  resolvePromptVariableDefinitions,
+  validateRequiredPromptVariables,
+  type ResolvedPromptVariable,
+} from "@prompthub/shared/utils/prompt-variables";
+import type { ChatImageAttachment } from "../../services/ai";
+import {
+  copyTextToClipboard,
+  readTextFromClipboard,
+} from "./prompt-copy-utils";
 import {
   loadPromptVariableCache,
   savePromptVariableCache,
-} from '../../services/prompt-variable-cache';
+} from "../../services/prompt-variable-cache";
+import styles from "./VariableInputModal.module.css";
 
-type ModalMode = 'copy' | 'aiTest';
+type ModalMode = "copy" | "aiTest";
 
-// Output format type for AI test (Issue #38)
-// AI 测试的输出格式类型
-export type OutputFormatType = 'text' | 'json_object' | 'json_schema';
+export type OutputFormatType = "text" | "json_object" | "json_schema";
 export interface OutputFormatConfig {
   type: OutputFormatType;
   jsonSchema?: {
@@ -42,6 +61,7 @@ interface VariableInputModalProps {
   promptId: string;
   systemPrompt?: string;
   userPrompt: string;
+  variableDefinitions?: Variable[];
   mode?: ModalMode;
   onCopy?: (filledPrompt: string) => void | boolean | Promise<void | boolean>;
   onAiTest?: (
@@ -55,30 +75,28 @@ interface VariableInputModalProps {
 
 const MAX_AI_TEST_IMAGES = 8;
 const MAX_AI_TEST_IMAGE_BYTES = 10 * 1024 * 1024;
+const BYTES_PER_KILOBYTE = 1024;
+const BYTES_PER_MEGABYTE = BYTES_PER_KILOBYTE * BYTES_PER_KILOBYTE;
+const AUTO_GROW_MAX_HEIGHT_PX = 200;
+const COPIED_RESET_DELAY_MS = 2000;
+const INLINE_PILL_OPTION_LIMIT = 5;
+const DEFAULT_JSON_SCHEMA_NAME = "response";
+
 const SUPPORTED_AI_TEST_IMAGE_MIME_TYPES = new Set([
-  'image/png',
-  'image/jpeg',
-  'image/jpg',
-  'image/webp',
-  'image/gif',
+  "image/png",
+  "image/jpeg",
+  "image/jpg",
+  "image/webp",
+  "image/gif",
 ]);
 
-// Parse variables: supports {{name}} and {{name:defaultValue}} formats
-// 解析变量：支持 {{name}} 和 {{name:默认值}} 格式
-// System variables
-// 系统变量
-const SYSTEM_VARIABLES: Record<string, () => string> = {
-  'CURRENT_DATE': () => new Date().toLocaleDateString(),
-  'CURRENT_TIME': () => new Date().toLocaleTimeString(),
-  'CURRENT_DATETIME': () => new Date().toLocaleString(),
-  'CURRENT_YEAR': () => new Date().getFullYear().toString(),
-  'CURRENT_MONTH': () => (new Date().getMonth() + 1).toString().padStart(2, '0'),
-  'CURRENT_DAY': () => new Date().getDate().toString().padStart(2, '0'),
-  'CURRENT_WEEKDAY': () => ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][new Date().getDay()],
-};
-
-// Get variable history from localStorage
-// 从 localStorage 获取历史变量值
+/**
+ * 读取指定 Prompt 的历史变量填槽缓存；读取异常时安全返回空对象。
+ *
+ * @param promptId - Prompt 唯一标识
+ * @returns 变量名到历史值的映射
+ * @throws {never} 本地缓存异常被内部收敛为空对象
+ */
 function getVariableHistory(promptId: string): Record<string, string> {
   try {
     return loadPromptVariableCache(promptId);
@@ -87,78 +105,239 @@ function getVariableHistory(promptId: string): Record<string, string> {
   }
 }
 
-// Save variable values to history
-// 保存变量值到历史
-function saveVariableHistory(promptId: string, variables: Record<string, string>) {
+/**
+ * 持久化指定 Prompt 的用户变量填槽历史（不含临时剪贴板系统变量）。
+ *
+ * @param promptId - Prompt 唯一标识
+ * @param variables - 用户变量值映射
+ * @throws {never} 存储写入失败时静默忽略，不阻断复制与测试
+ */
+function saveVariableHistory(
+  promptId: string,
+  variables: Record<string, string>,
+): void {
   try {
     savePromptVariableCache(promptId, variables);
   } catch {
-    // ignore
+    // 忽略本地存储空间受限异常
   }
 }
 
+/**
+ * 格式化图片体积用于附件卡片和超限提示展示。
+ *
+ * @param bytes - 文件字节数
+ * @returns 人类可读的 KB 或 MB 文本
+ * @throws {never} 本函数不抛出异常
+ */
+function formatImageSize(bytes: number): string {
+  if (bytes >= BYTES_PER_MEGABYTE) {
+    return `${(bytes / BYTES_PER_MEGABYTE).toFixed(1)} MB`;
+  }
+  return `${Math.max(1, Math.round(bytes / BYTES_PER_KILOBYTE))} KB`;
+}
+
+/**
+ * 自动调整多行文本输入框高度以贴合内容，最高限制为 `AUTO_GROW_MAX_HEIGHT_PX`。
+ *
+ * @param textarea - 目标 textarea 元素
+ * @throws {never} 本函数不抛出异常
+ */
+function adjustTextareaHeight(textarea: HTMLTextAreaElement): void {
+  textarea.style.height = "auto";
+  textarea.style.height = `${Math.min(textarea.scrollHeight, AUTO_GROW_MAX_HEIGHT_PX)}px`;
+}
+
+/**
+ * 根据合并后的变量定义与本地历史计算弹窗打开时的初始表单值。
+ *
+ * 优先级：有效历史值 > 默认值 > 下拉选项首项 > 空串。
+ * 当变量存在选项列表且历史值已不在当前选项中时，回退到默认值或首选项，避免下拉框显示非法值。
+ *
+ * @param userVariables - 当前需展示的用户变量定义列表
+ * @param history - 本地缓存的历史输入值
+ * @returns 初始表单键值映射
+ * @throws {never} 本函数不抛出异常
+ */
+function buildInitialVariableValues(
+  userVariables: readonly ResolvedPromptVariable[],
+  history: Record<string, string>,
+): Record<string, string> {
+  const initialVars: Record<string, string> = {};
+
+  for (const variable of userVariables) {
+    const historical = history[variable.name];
+    const hasOptions = Boolean(variable.options && variable.options.length > 0);
+    let initialValue = "";
+
+    if (historical && historical.length > 0) {
+      if (!hasOptions || variable.options?.includes(historical)) {
+        initialValue = historical;
+      }
+    }
+
+    if (initialValue.length === 0 && variable.defaultValue) {
+      initialValue = variable.defaultValue;
+    }
+
+    if (
+      initialValue.length === 0 &&
+      variable.options &&
+      variable.options.length > 0
+    ) {
+      initialValue = variable.options[0];
+    }
+
+    initialVars[variable.name] = initialValue;
+  }
+
+  return initialVars;
+}
+
+/**
+ * 为模板文本与解析后的变量定义列表生成稳定内容签名，
+ * 避免父组件重渲染传入结构等价的新数组引用时误触发弹窗表单重置与剪贴板二次读取。
+ *
+ * @param combinedTemplate - 当前生效的合并模板文本
+ * @param resolvedVariables - 解析后的完整变量定义列表
+ * @returns 反映模板与变量定义实质内容的稳定签名字符串
+ * @throws {never} 本函数仅做纯结构序列化，不抛出异常
+ */
+function buildResolvedVariablesSignature(
+  combinedTemplate: string,
+  resolvedVariables: readonly ResolvedPromptVariable[],
+): string {
+  return JSON.stringify({
+    template: combinedTemplate,
+    variables: resolvedVariables.map((variable) => ({
+      name: variable.name,
+      label: variable.label ?? null,
+      type: variable.type,
+      defaultValue: variable.defaultValue ?? null,
+      options: variable.options ?? null,
+      required: variable.required,
+      isSystem: variable.isSystem,
+      fullMatch: variable.fullMatch ?? null,
+    })),
+  });
+}
+
+/**
+ * 构建变量输入框占位提示文本，在存在示例默认值时补充示例后缀。
+ *
+ * @param basePrompt - 基础输入提示文案
+ * @param exampleLabel - 示例前缀文案
+ * @param defaultValue - 可选默认值
+ * @returns 最终 placeholder 文案
+ * @throws {never} 本函数不抛出异常
+ */
+function buildInputPlaceholder(
+  basePrompt: string,
+  exampleLabel: string,
+  defaultValue?: string,
+): string {
+  if (defaultValue && defaultValue.length > 0) {
+    return `${basePrompt} ${exampleLabel}: ${defaultValue}`;
+  }
+  return basePrompt;
+}
+
+/**
+ * Prompt 变量填槽弹窗：支持普通变量、默认值、内联下拉选项（胶囊单选与下拉选择）、
+ * `Variable` 元信息必填拦截以及 `{{CLIPBOARD}}` 动态剪贴板自动读取与临时覆写。
+ *
+ * @param props - 变量填槽弹窗属性
+ * @returns 弹窗节点；当模板无用户变量且未引用 `{{CLIPBOARD}}` 时返回 `null`
+ * @throws {never} 异步剪贴板与图片读取错误均在组件内收敛为提示
+ */
 export function VariableInputModal({
   isOpen,
   onClose,
   promptId,
   systemPrompt,
   userPrompt,
-  mode = 'copy',
+  variableDefinitions,
+  mode = "copy",
   onCopy,
   onAiTest,
   isAiTesting = false,
-}: VariableInputModalProps) {
+}: VariableInputModalProps): JSX.Element | null {
   const { t } = useTranslation();
   const { showToast } = useToast();
   const [variables, setVariables] = useState<Record<string, string>>({});
+  const [clipboardValue, setClipboardValue] = useState("");
+  const [isClipboardLoading, setIsClipboardLoading] = useState(false);
+  const [syncedClipboardKey, setSyncedClipboardKey] = useState("");
+  const [validationAttempted, setValidationAttempted] = useState(false);
   const [copied, setCopied] = useState(false);
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isMountedRef = useRef(true);
   const isOpenRef = useRef(isOpen);
   const modalSessionRef = useRef(0);
-  // Output format state (Issue #38)
-  // 输出格式状态
-  const [outputFormat, setOutputFormat] = useState<OutputFormatType>('text');
-  const [jsonSchemaName, setJsonSchemaName] = useState('response');
-  const [jsonSchemaContent, setJsonSchemaContent] = useState('');
-  const [imageAttachments, setImageAttachments] = useState<VariableInputImageAttachment[]>([]);
+  const clipboardRequestSeqRef = useRef(0);
+  const [outputFormat, setOutputFormat] = useState<OutputFormatType>("text");
+  const [jsonSchemaName, setJsonSchemaName] = useState(DEFAULT_JSON_SCHEMA_NAME);
+  const [jsonSchemaContent, setJsonSchemaContent] = useState("");
+  const [imageAttachments, setImageAttachments] = useState<
+    VariableInputImageAttachment[]
+  >([]);
 
-  // Parse all variables (including default values)
-  // 解析所有变量（包括默认值）
-  const parsedVariables = useMemo(() => {
-    const combined =
-      mode === 'copy' ? userPrompt : `${systemPrompt || ''}\n${userPrompt}`;
-    return parsePromptVariables(combined).filter(
-      (variable: ParsedPromptVariable) => !SYSTEM_VARIABLES[variable.name],
-    );
+  const combinedTemplate = useMemo(() => {
+    if (mode === "copy") {
+      return userPrompt;
+    }
+    return `${systemPrompt || ""}\n${userPrompt}`;
   }, [mode, systemPrompt, userPrompt]);
 
-  // Initialize variable values (priority: history > default > empty)
-  // 初始化变量值（优先级：历史值 > 默认值 > 空）
-  useEffect(() => {
-    if (isOpen) {
-      if (copiedTimerRef.current) {
-        clearTimeout(copiedTimerRef.current);
-        copiedTimerRef.current = null;
-      }
-      const history = getVariableHistory(promptId);
-      const initialVars: Record<string, string> = {};
+  const resolvedVariables = useMemo(() => {
+    return resolvePromptVariableDefinitions(
+      combinedTemplate,
+      variableDefinitions,
+    );
+  }, [combinedTemplate, variableDefinitions]);
 
-      parsedVariables.forEach((v) => {
-        initialVars[v.name] = history[v.name] || v.defaultValue || '';
-      });
+  const resolvedVariablesSignature = useMemo(() => {
+    return buildResolvedVariablesSignature(combinedTemplate, resolvedVariables);
+  }, [combinedTemplate, resolvedVariables]);
 
-      setVariables(initialVars);
-      setCopied(false);
-      setImageAttachments([]);
-    }
-  }, [isOpen, parsedVariables, promptId]);
+  const userVariables = useMemo(() => {
+    return resolvedVariables.filter((variable) => !variable.isSystem);
+  }, [resolvedVariables]);
+
+  const userVariablesRef = useRef<readonly ResolvedPromptVariable[]>(userVariables);
+  userVariablesRef.current = userVariables;
+
+  const hasClipboardVariable = useMemo(() => {
+    return resolvedVariables.some(
+      (variable) => variable.name === CLIPBOARD_SYSTEM_VARIABLE,
+    );
+  }, [resolvedVariables]);
+
+  const clipboardSessionKey = `${promptId}:${String(hasClipboardVariable)}:${resolvedVariablesSignature}`;
+  const isClipboardSynced = syncedClipboardKey === clipboardSessionKey;
+  const isClipboardPending =
+    isOpen &&
+    hasClipboardVariable &&
+    (!isClipboardSynced || isClipboardLoading);
+
+  let activeClipboardValue = "";
+  if (hasClipboardVariable && isClipboardSynced) {
+    activeClipboardValue = clipboardValue;
+  }
 
   const clearCopiedTimer = useCallback(() => {
     if (copiedTimerRef.current) {
       clearTimeout(copiedTimerRef.current);
       copiedTimerRef.current = null;
     }
+  }, []);
+
+  const canApplyAsyncResult = useCallback((session: number) => {
+    return (
+      isMountedRef.current &&
+      isOpenRef.current &&
+      modalSessionRef.current === session
+    );
   }, []);
 
   useEffect(() => {
@@ -168,6 +347,7 @@ export function VariableInputModal({
       isMountedRef.current = false;
       isOpenRef.current = false;
       modalSessionRef.current += 1;
+      clipboardRequestSeqRef.current += 1;
       clearCopiedTimer();
     };
   }, [clearCopiedTimer]);
@@ -175,52 +355,144 @@ export function VariableInputModal({
   useEffect(() => {
     isOpenRef.current = isOpen;
     modalSessionRef.current += 1;
+    clipboardRequestSeqRef.current += 1;
 
     if (!isOpen) {
       clearCopiedTimer();
+      setClipboardValue("");
+      setIsClipboardLoading(false);
+      setSyncedClipboardKey("");
       setCopied(false);
-    }
-  }, [clearCopiedTimer, isOpen, promptId]);
-
-  const canApplyAsyncResult = useCallback(
-    (session: number) =>
-      isMountedRef.current &&
-      isOpenRef.current &&
-      modalSessionRef.current === session,
-    [],
-  );
-
-  const getEffectiveVariableValues = useCallback(() => {
-    if (mode !== 'copy') {
-      return variables;
+      setValidationAttempted(false);
+      return;
     }
 
-    return parsedVariables.reduce<Record<string, string>>((values, variable) => {
-      const currentValue = variables[variable.name]?.trim();
-      values[variable.name] = currentValue || variable.name;
-      return values;
-    }, {});
-  }, [mode, parsedVariables, variables]);
+    clearCopiedTimer();
+    const history = getVariableHistory(promptId);
+    setVariables(buildInitialVariableValues(userVariablesRef.current, history));
+    setValidationAttempted(false);
+    setCopied(false);
+    setImageAttachments([]);
+    setClipboardValue("");
+    setSyncedClipboardKey(clipboardSessionKey);
 
-  const formatImageSize = (bytes: number): string => {
-    if (bytes >= 1024 * 1024) {
-      return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+    if (!hasClipboardVariable) {
+      setIsClipboardLoading(false);
+      return;
     }
-    return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+
+    const requestSeq = clipboardRequestSeqRef.current;
+    setIsClipboardLoading(true);
+    void readTextFromClipboard().then((text) => {
+      if (
+        !isMountedRef.current ||
+        !isOpenRef.current ||
+        clipboardRequestSeqRef.current !== requestSeq
+      ) {
+        return;
+      }
+      setClipboardValue(text);
+      setIsClipboardLoading(false);
+    });
+  }, [
+    clearCopiedTimer,
+    clipboardSessionKey,
+    hasClipboardVariable,
+    isOpen,
+    promptId,
+  ]);
+
+  const handleRefreshClipboard = async (): Promise<void> => {
+    clipboardRequestSeqRef.current += 1;
+    const requestSeq = clipboardRequestSeqRef.current;
+    setSyncedClipboardKey(clipboardSessionKey);
+    setIsClipboardLoading(true);
+    const text = await readTextFromClipboard();
+    if (
+      !isMountedRef.current ||
+      !isOpenRef.current ||
+      clipboardRequestSeqRef.current !== requestSeq
+    ) {
+      return;
+    }
+    setClipboardValue(text);
+    setIsClipboardLoading(false);
   };
 
-  const readImageFileAsAttachment = (file: File): Promise<VariableInputImageAttachment> => {
+  const missingRequiredNames = useMemo(() => {
+    return validateRequiredPromptVariables(userVariables, variables, false);
+  }, [userVariables, variables]);
+
+  const missingRequiredSet = useMemo(() => {
+    return new Set(missingRequiredNames);
+  }, [missingRequiredNames]);
+
+  const buildRenderValues = useCallback((): Record<string, string> => {
+    const nextValues: Record<string, string> = {};
+
+    for (const variable of userVariables) {
+      const rawValue = variables[variable.name] ?? "";
+      if (mode === "copy") {
+        const trimmed = rawValue.trim();
+        if (trimmed.length > 0) {
+          nextValues[variable.name] = rawValue;
+        } else if (!variable.required) {
+          nextValues[variable.name] = variable.name;
+        } else {
+          nextValues[variable.name] = "";
+        }
+      } else {
+        nextValues[variable.name] = rawValue;
+      }
+    }
+
+    if (hasClipboardVariable) {
+      nextValues[CLIPBOARD_SYSTEM_VARIABLE] = activeClipboardValue;
+    }
+
+    return nextValues;
+  }, [activeClipboardValue, hasClipboardVariable, mode, userVariables, variables]);
+
+  const renderWithUnifiedEngine = useCallback(
+    (text: string): string => {
+      return renderPromptTemplate(text, {
+        values: buildRenderValues(),
+        definitions: variableDefinitions,
+        systemContext: {
+          now: new Date(),
+          clipboardText: activeClipboardValue,
+        },
+        includeSystemVariables: true,
+        unresolvedBehavior: "placeholder",
+        treatEmptyValueAsUnset: true,
+      });
+    },
+    [activeClipboardValue, buildRenderValues, variableDefinitions],
+  );
+
+  const filledPrompt = useMemo(() => {
+    let template = userPrompt;
+    if (mode !== "copy" && systemPrompt) {
+      template = `[System]\n${systemPrompt}\n\n[User]\n${userPrompt}`;
+    }
+
+    return renderWithUnifiedEngine(template);
+  }, [mode, renderWithUnifiedEngine, systemPrompt, userPrompt]);
+
+  const readImageFileAsAttachment = (
+    file: File,
+  ): Promise<VariableInputImageAttachment> => {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => {
-        if (typeof reader.result !== 'string') {
-          reject(new Error(t('prompt.aiTestImageReadFailed')));
+        if (typeof reader.result !== "string") {
+          reject(new Error(t("prompt.aiTestImageReadFailed")));
           return;
         }
 
-        const commaIndex = reader.result.indexOf(',');
+        const commaIndex = reader.result.indexOf(",");
         if (commaIndex === -1) {
-          reject(new Error(t('prompt.aiTestImageReadFailed')));
+          reject(new Error(t("prompt.aiTestImageReadFailed")));
           return;
         }
 
@@ -233,101 +505,96 @@ export function VariableInputModal({
           base64: reader.result.slice(commaIndex + 1),
         });
       };
-      reader.onerror = () => reject(new Error(t('prompt.aiTestImageReadFailed')));
+      reader.onerror = () => {
+        reject(new Error(t("prompt.aiTestImageReadFailed")));
+      };
       reader.readAsDataURL(file);
     });
   };
 
-  const handleImageSelection = async (files: FileList | null) => {
-    if (!files || files.length === 0) return;
+  const handleImageSelection = async (
+    files: FileList | null,
+  ): Promise<void> => {
+    if (!files || files.length === 0) {
+      return;
+    }
 
     const remainingSlots = MAX_AI_TEST_IMAGES - imageAttachments.length;
     if (remainingSlots <= 0) {
-      showToast(t('prompt.aiTestImageLimit', { count: MAX_AI_TEST_IMAGES }), 'error');
+      showToast(
+        t("prompt.aiTestImageLimit", { count: MAX_AI_TEST_IMAGES }),
+        "error",
+      );
       return;
     }
 
     const selectedFiles = Array.from(files);
     if (selectedFiles.length > remainingSlots) {
-      showToast(t('prompt.aiTestImageLimit', { count: MAX_AI_TEST_IMAGES }), 'error');
+      showToast(
+        t("prompt.aiTestImageLimit", { count: MAX_AI_TEST_IMAGES }),
+        "error",
+      );
     }
 
     const acceptedFiles: File[] = [];
     for (const file of selectedFiles.slice(0, remainingSlots)) {
       if (!SUPPORTED_AI_TEST_IMAGE_MIME_TYPES.has(file.type)) {
-        showToast(t('prompt.aiTestImageUnsupported', { name: file.name }), 'error');
+        showToast(
+          t("prompt.aiTestImageUnsupported", { name: file.name }),
+          "error",
+        );
         continue;
       }
       if (file.size > MAX_AI_TEST_IMAGE_BYTES) {
-        showToast(t('prompt.aiTestImageTooLarge', { name: file.name, size: formatImageSize(MAX_AI_TEST_IMAGE_BYTES) }), 'error');
+        showToast(
+          t("prompt.aiTestImageTooLarge", {
+            name: file.name,
+            size: formatImageSize(MAX_AI_TEST_IMAGE_BYTES),
+          }),
+          "error",
+        );
         continue;
       }
       acceptedFiles.push(file);
     }
 
-    if (acceptedFiles.length === 0) return;
+    if (acceptedFiles.length === 0) {
+      return;
+    }
 
     const selectionSession = modalSessionRef.current;
 
     try {
-      const nextAttachments = await Promise.all(acceptedFiles.map(readImageFileAsAttachment));
+      const nextAttachments = await Promise.all(
+        acceptedFiles.map(readImageFileAsAttachment),
+      );
       if (!canApplyAsyncResult(selectionSession)) {
         return;
       }
-      setImageAttachments((prev) => [...prev, ...nextAttachments].slice(0, MAX_AI_TEST_IMAGES));
+      setImageAttachments((prev) =>
+        [...prev, ...nextAttachments].slice(0, MAX_AI_TEST_IMAGES),
+      );
     } catch {
-      // Ignore read failures here; the user can retry selecting the image.
+      // 图片读取失败时静默恢复，允许用户重试选择
     }
   };
 
-  // Replace variables to generate final text
-  // 替换变量生成最终文本
-  const filledPrompt = useMemo(() => {
-    let result = userPrompt;
-    if (mode !== 'copy' && systemPrompt) {
-      result = `[System]\n${systemPrompt}\n\n[User]\n${userPrompt}`;
+  const handleCopy = async (): Promise<void> => {
+    if (isClipboardPending) {
+      return;
     }
 
-    return replacePromptVariables(result, getEffectiveVariableValues());
-  }, [getEffectiveVariableValues, mode, systemPrompt, userPrompt]);
+    if (missingRequiredNames.length > 0) {
+      setValidationAttempted(true);
+      return;
+    }
 
-  // Check if all variables are filled
-  // 检查是否所有变量都已填写
-  const allFilled =
-    mode === 'copy' ||
-    parsedVariables.every((v) => variables[v.name]?.trim());
-
-  // Replace variables (including system variables)
-  // 替换变量（包括系统变量）
-  const replaceVariables = (text: string) => {
-    let result = text;
-
-    // Replace system variables
-    // 替换系统变量
-    Object.entries(SYSTEM_VARIABLES).forEach(([name, getValue]) => {
-      const regex = new RegExp(`\\{\\{\\s*${name}\\s*\\}\\}`, 'g');
-      result = result.replace(regex, getValue());
-    });
-
-    // Replace user variables (including default value format)
-    // 替换用户变量（包括带默认值的格式）
-    result = replacePromptVariables(result, getEffectiveVariableValues());
-
-    return result;
-  };
-
-  const handleCopy = async () => {
-    // Save variable history
-    // 保存变量历史
     saveVariableHistory(promptId, variables);
 
-    const filledUserPrompt = replaceVariables(userPrompt);
-    const result = filledUserPrompt;
+    const result = renderWithUnifiedEngine(userPrompt);
     const copySession = modalSessionRef.current;
 
     try {
-      // The workspace collects queue items before one final clipboard write.
-      // A supplied callback owns copying; this modal must not publish an item.
       if (onCopy) {
         const copyResult = await onCopy(result);
         if (copyResult === false) {
@@ -337,9 +604,9 @@ export function VariableInputModal({
         await copyTextToClipboard(result);
       }
     } catch (error) {
-      console.error('Failed to copy filled prompt', error);
+      console.error("Failed to copy filled prompt", error);
       if (canApplyAsyncResult(copySession)) {
-        showToast(t('prompt.copyFailed'), 'error');
+        showToast(t("prompt.copyFailed"), "error");
       }
       return;
     }
@@ -353,154 +620,504 @@ export function VariableInputModal({
     copiedTimerRef.current = setTimeout(() => {
       setCopied(false);
       copiedTimerRef.current = null;
-    }, 2000);
+    }, COPIED_RESET_DELAY_MS);
   };
 
-  const handleAiTest = () => {
-    // Save variable history
-    // 保存变量历史
+  const handleAiTest = (): void => {
+    if (isClipboardPending) {
+      return;
+    }
+
+    const missingForAiTest = userVariables
+      .filter((variable) => {
+        const value = variables[variable.name];
+        return !value || value.trim().length === 0;
+      })
+      .map((variable) => variable.name);
+
+    if (missingRequiredNames.length > 0 || missingForAiTest.length > 0) {
+      setValidationAttempted(true);
+      return;
+    }
+
     saveVariableHistory(promptId, variables);
 
-    // Replace variables
-    // 替换变量
-    const filledUserPrompt = replaceVariables(userPrompt);
-    const filledSystemPrompt = systemPrompt ? replaceVariables(systemPrompt) : undefined;
+    const filledUserPrompt = renderWithUnifiedEngine(userPrompt);
+    let filledSystemPrompt: string | undefined;
+    if (systemPrompt) {
+      filledSystemPrompt = renderWithUnifiedEngine(systemPrompt);
+    }
 
-    // Build output format config
-    // 构建输出格式配置
     let formatConfig: OutputFormatConfig | undefined;
-    if (outputFormat !== 'text') {
+    if (outputFormat !== "text") {
       formatConfig = { type: outputFormat };
-      if (outputFormat === 'json_schema' && jsonSchemaContent) {
+      if (outputFormat === "json_schema" && jsonSchemaContent) {
         try {
           formatConfig.jsonSchema = {
-            name: jsonSchemaName || 'response',
+            name: jsonSchemaName || DEFAULT_JSON_SCHEMA_NAME,
             strict: true,
             schema: JSON.parse(jsonSchemaContent),
           };
         } catch {
-          // Invalid JSON, ignore schema
+          // 非法 JSON 时忽略 schema 配置
         }
       }
     }
 
-    onAiTest?.(filledSystemPrompt, filledUserPrompt, formatConfig, imageAttachments);
+    onAiTest?.(
+      filledSystemPrompt,
+      filledUserPrompt,
+      formatConfig,
+      imageAttachments,
+    );
   };
 
-  // If no variables, copy original text directly
-  // 如果没有变量，直接复制原文
-  if (parsedVariables.length === 0) {
+  const updateVariableValue = (name: string, nextValue: string): void => {
+    setVariables((prev) => ({
+      ...prev,
+      [name]: nextValue,
+    }));
+  };
+
+  const renderVariableControl = (variable: ResolvedPromptVariable): ReactNode => {
+    const currentValue = variables[variable.name] || "";
+    const isInvalid =
+      validationAttempted && missingRequiredSet.has(variable.name);
+    const placeholder = buildInputPlaceholder(
+      t("prompt.inputVariable", { name: variable.name }),
+      t("prompt.exampleHint", "例如"),
+      variable.defaultValue,
+    );
+
+    if (variable.options && variable.options.length > 0) {
+      if (variable.options.length <= INLINE_PILL_OPTION_LIMIT) {
+        return (
+          <div
+            className={styles.optionGroup}
+            role="radiogroup"
+            aria-label={variable.label || variable.name}
+          >
+            {variable.options.map((option) => {
+              const isSelected = currentValue === option;
+              let pillClassName = styles.optionPill;
+              if (isSelected) {
+                pillClassName = `${styles.optionPill} ${styles.optionPillActive}`;
+              }
+
+              return (
+                <button
+                  key={option}
+                  type="button"
+                  role="radio"
+                  aria-checked={isSelected}
+                  className={pillClassName}
+                  onClick={() => updateVariableValue(variable.name, option)}
+                >
+                  {option}
+                </button>
+              );
+            })}
+          </div>
+        );
+      }
+
+      const selectOptions: SelectOption[] = variable.options.map((option) => ({
+        value: option,
+        label: option,
+        labelText: option,
+      }));
+      return (
+        <Select
+          value={currentValue}
+          onChange={(nextValue) =>
+            updateVariableValue(variable.name, nextValue)
+          }
+          options={selectOptions}
+          placeholder={t("prompt.selectOptionPlaceholder", {
+            name: variable.name,
+            defaultValue: `Select ${variable.name}`,
+          })}
+          ariaLabel={variable.label || variable.name}
+          presentation="form"
+          dropdownWidth="trigger"
+          triggerClassName={styles.selectTrigger}
+        />
+      );
+    }
+
+    if (variable.type === "number" || variable.type === "text") {
+      let inputClassName = styles.textInput;
+      if (isInvalid) {
+        inputClassName = `${styles.textInput} ${styles.inputError}`;
+      }
+      return (
+        <input
+          type={variable.type}
+          value={currentValue}
+          aria-invalid={isInvalid}
+          onChange={(event) =>
+            updateVariableValue(variable.name, event.target.value)
+          }
+          placeholder={placeholder}
+          className={inputClassName}
+        />
+      );
+    }
+
+    let textareaClassName = styles.textareaInput;
+    if (isInvalid) {
+      textareaClassName = `${styles.textareaInput} ${styles.inputError}`;
+    }
+    return (
+      <textarea
+        value={currentValue}
+        aria-invalid={isInvalid}
+        onChange={(event) => {
+          updateVariableValue(variable.name, event.target.value);
+          adjustTextareaHeight(event.target);
+        }}
+        placeholder={placeholder}
+        rows={1}
+        className={textareaClassName}
+        style={{ height: "auto" }}
+        onFocus={(event) => {
+          adjustTextareaHeight(event.target);
+        }}
+      />
+    );
+  };
+
+  if (userVariables.length === 0 && !hasClipboardVariable) {
     return null;
   }
 
+  const getFormatButtonClass = (format: OutputFormatType): string => {
+    if (outputFormat === format) {
+      return `${styles.formatButton} ${styles.formatButtonActive}`;
+    }
+    return styles.formatButton;
+  };
+
+  let footerLeftContent: ReactNode = <div />;
+  if (mode === "aiTest") {
+    footerLeftContent = (
+      <div className={styles.formatSelector}>
+        <span className={styles.formatLabel}>{t("prompt.outputFormat")}:</span>
+        <div className={styles.formatButtons}>
+          <button
+            type="button"
+            onClick={() => setOutputFormat("text")}
+            aria-pressed={outputFormat === "text"}
+            className={getFormatButtonClass("text")}
+          >
+            {t("prompt.outputFormatText")}
+          </button>
+          <button
+            type="button"
+            onClick={() => setOutputFormat("json_object")}
+            aria-pressed={outputFormat === "json_object"}
+            className={getFormatButtonClass("json_object")}
+          >
+            JSON
+          </button>
+          <button
+            type="button"
+            onClick={() => setOutputFormat("json_schema")}
+            aria-pressed={outputFormat === "json_schema"}
+            className={getFormatButtonClass("json_schema")}
+          >
+            Schema
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  let primaryActionButton: ReactNode;
+  if (mode === "copy") {
+    let copyButtonContent: ReactNode = (
+      <>
+        <CopyIcon className={styles.buttonIcon} aria-hidden="true" />
+        {t("prompt.copyResult")}
+      </>
+    );
+    if (copied) {
+      copyButtonContent = (
+        <>
+          <CheckIcon className={styles.buttonIcon} aria-hidden="true" />
+          {t("prompt.copied")}
+        </>
+      );
+    }
+
+    primaryActionButton = (
+      <Button
+        variant="primary"
+        onClick={() => void handleCopy()}
+        disabled={isClipboardPending}
+      >
+        {copyButtonContent}
+      </Button>
+    );
+  } else {
+    let aiTestButtonContent: ReactNode = (
+      <>
+        <PlayIcon className={styles.buttonIcon} aria-hidden="true" />
+        {t("prompt.aiTest")}
+      </>
+    );
+    if (isAiTesting) {
+      aiTestButtonContent = (
+        <>
+          <Loader2Icon className={styles.spinIcon} aria-hidden="true" />
+          {t("prompt.testing")}
+        </>
+      );
+    }
+
+    primaryActionButton = (
+      <Button
+        variant="primary"
+        onClick={handleAiTest}
+        disabled={isAiTesting || isClipboardPending}
+      >
+        {aiTestButtonContent}
+      </Button>
+    );
+  }
+
+  const allAiMissingNames = userVariables
+    .filter((variable) => {
+      const value = variables[variable.name];
+      return !value || value.trim().length === 0;
+    })
+    .map((variable) => variable.name);
+
+  let activeValidationNames = missingRequiredNames;
+  if (mode === "aiTest" && activeValidationNames.length === 0) {
+    activeValidationNames = allAiMissingNames;
+  }
+
   return (
-    <Modal isOpen={isOpen} onClose={onClose} title={t('prompt.variableInput')} size="2xl">
-      <div className="flex flex-col max-h-[70vh]">
-        {/* Scrollable content / 可滚动内容 */}
-        <div className="flex-1 overflow-y-auto space-y-5 pr-1">
-          {/* Variable input / 变量输入 */}
-          <div className="space-y-3">
-            <div className="flex items-center gap-2 text-sm text-muted-foreground">
-              <BracesIcon className="w-4 h-4" aria-hidden="true" />
-              <span>{t('prompt.fillVariables')}</span>
-            </div>
-
-            <div className="grid gap-3">
-              {parsedVariables.map((v) => (
-                <div key={v.name} className="space-y-1.5">
-                  <div className="flex items-start justify-between gap-2">
-                    <label className="text-sm font-medium text-foreground">
-                      {t('prompt.variableName', '变量名')}: <span className="text-primary">{v.name}</span>
-                    </label>
-                    {variables[v.name] && variables[v.name] !== v.defaultValue && (
-                      <span className="flex items-center gap-1 text-xs text-green-600 shrink-0">
-                        <HistoryIcon className="w-3 h-3" aria-hidden="true" />
-                        {t('prompt.fromHistory')}
-                      </span>
-                    )}
-                  </div>
-                  {v.defaultValue && (
-                    <div className="text-xs text-muted-foreground">
-                      {t('prompt.exampleValue', '示例值')}: <span className="text-foreground/80">{v.defaultValue}</span>
-                    </div>
-                  )}
-                  <textarea
-                    value={variables[v.name] || ''}
-                    onChange={(e) => {
-                      setVariables({ ...variables, [v.name]: e.target.value });
-                      // Auto adjust height / 自动调整高度
-                      e.target.style.height = 'auto';
-                      e.target.style.height = Math.min(e.target.scrollHeight, 200) + 'px';
-                    }}
-                    placeholder={`${t('prompt.inputVariable', { name: v.name })}${v.defaultValue ? ` ${t('prompt.exampleHint', '例如')}: ${v.defaultValue}` : ''}`}
-                    rows={1}
-                    className="w-full min-h-[40px] px-4 py-2.5 rounded-xl bg-muted/50 border-0 text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/30 focus:bg-background transition-all duration-base resize-none overflow-hidden"
-                    style={{ height: 'auto' }}
-                    onFocus={(e) => {
-                      // Initialize height / 初始化高度
-                      e.target.style.height = 'auto';
-                      e.target.style.height = Math.min(e.target.scrollHeight, 200) + 'px';
-                    }}
+    <Modal
+      isOpen={isOpen}
+      onClose={onClose}
+      title={t("prompt.variableInput")}
+      size="2xl"
+    >
+      <div className={styles.container}>
+        <div className={styles.scrollArea}>
+          {hasClipboardVariable && (
+            <div className={styles.clipboardCard}>
+              <div className={styles.clipboardHeader}>
+                <div className={styles.clipboardTitle}>
+                  <ClipboardIcon
+                    className={styles.sectionIcon}
+                    aria-hidden="true"
                   />
+                  <span>
+                    {t("prompt.clipboardVariable", "剪贴板动态内容")}
+                  </span>
+                  <span className={styles.clipboardTag}>
+                    {`{{${CLIPBOARD_SYSTEM_VARIABLE}}}`}
+                  </span>
                 </div>
-              ))}
+                <button
+                  type="button"
+                  className={styles.refreshButton}
+                  onClick={() => void handleRefreshClipboard()}
+                >
+                  <RefreshCwIcon
+                    className={styles.smallIcon}
+                    aria-hidden="true"
+                  />
+                  {t("prompt.clipboardRefresh", "重新读取")}
+                </button>
+              </div>
+              <textarea
+                aria-label={t("prompt.clipboardVariable", "剪贴板动态内容")}
+                value={activeClipboardValue}
+                onChange={(event) => {
+                  clipboardRequestSeqRef.current += 1;
+                  setSyncedClipboardKey(clipboardSessionKey);
+                  setIsClipboardLoading(false);
+                  setClipboardValue(event.target.value);
+                  adjustTextareaHeight(event.target);
+                }}
+                placeholder={t(
+                  "prompt.clipboardEmptyHint",
+                  "当前剪贴板为空，可在此直接输入临时内容",
+                )}
+                rows={2}
+                className={styles.textareaInput}
+              />
             </div>
+          )}
+
+          {userVariables.length > 0 && (
+            <div className={styles.section}>
+              <div className={styles.sectionHeader}>
+                <BracesIcon
+                  className={styles.sectionIcon}
+                  aria-hidden="true"
+                />
+                <span>{t("prompt.fillVariables")}</span>
+              </div>
+
+              <div className={styles.fieldList}>
+                {userVariables.map((variable) => {
+                  const currentValue = variables[variable.name] || "";
+                  const showHistoryBadge =
+                    currentValue.length > 0 &&
+                    currentValue !== variable.defaultValue &&
+                    !(variable.options && variable.options.length > 0);
+                  const showFieldError =
+                    validationAttempted &&
+                    missingRequiredSet.has(variable.name);
+                  const displayName = variable.label || variable.name;
+
+                  return (
+                    <div key={variable.name} className={styles.fieldGroup}>
+                      <div className={styles.fieldLabelRow}>
+                        <label className={styles.fieldLabel}>
+                          <span>
+                            {t("prompt.variableName", "变量名")}:{" "}
+                            <span className={styles.variableAccent}>
+                              {displayName}
+                            </span>
+                          </span>
+                          {variable.required && (
+                            <span className={styles.requiredBadge}>
+                              {t("prompt.requiredField", "必填")}
+                            </span>
+                          )}
+                        </label>
+                        {showHistoryBadge && (
+                          <span className={styles.historyBadge}>
+                            <HistoryIcon
+                              className={styles.smallIcon}
+                              aria-hidden="true"
+                            />
+                            {t("prompt.fromHistory")}
+                          </span>
+                        )}
+                      </div>
+
+                      {variable.defaultValue &&
+                        !(variable.options && variable.options.length > 0) && (
+                          <div className={styles.exampleHint}>
+                            {t("prompt.exampleValue", "示例值")}:{" "}
+                            <span className={styles.exampleValue}>
+                              {variable.defaultValue}
+                            </span>
+                          </div>
+                        )}
+
+                      {renderVariableControl(variable)}
+
+                      {showFieldError && (
+                        <div className={styles.fieldErrorText}>
+                          {t("prompt.fieldRequiredError", "此项为必填项")}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {validationAttempted && activeValidationNames.length > 0 && (
+            <div className={styles.validationBanner} role="alert">
+              <AlertCircleIcon
+                className={styles.sectionIcon}
+                aria-hidden="true"
+              />
+              <span>
+                {t("prompt.requiredFieldsMissing", {
+                  names: activeValidationNames.join(", "),
+                  defaultValue: `Please fill in required variables: ${activeValidationNames.join(", ")}`,
+                })}
+              </span>
+            </div>
+          )}
+
+          <div className={styles.previewSection}>
+            <div className={styles.previewTitle}>
+              {t("prompt.previewResult")}
+            </div>
+            <div className={styles.previewBox}>{filledPrompt}</div>
           </div>
 
-          {/* Preview / 预览 */}
-          <div className="space-y-2">
-            <div className="text-sm font-medium text-foreground">{t('prompt.previewResult')}</div>
-            <div className="p-4 rounded-xl bg-muted/50 font-mono text-sm leading-relaxed whitespace-pre-wrap max-h-48 overflow-y-auto">
-              {filledPrompt}
-            </div>
-          </div>
-
-          {mode === 'aiTest' && (
-            <div className="space-y-3">
-              <div className="flex items-center justify-between gap-3">
+          {mode === "aiTest" && (
+            <div className={styles.attachmentSection}>
+              <div className={styles.attachmentHeader}>
                 <div>
-                  <div className="text-sm font-medium text-foreground">{t('prompt.aiTestAttachments')}</div>
-                  <p className="text-xs text-muted-foreground">
-                    {t('prompt.aiTestAttachmentHint', {
+                  <div className={styles.previewTitle}>
+                    {t("prompt.aiTestAttachments")}
+                  </div>
+                  <p className={styles.attachmentHint}>
+                    {t("prompt.aiTestAttachmentHint", {
                       count: MAX_AI_TEST_IMAGES,
                       size: formatImageSize(MAX_AI_TEST_IMAGE_BYTES),
                     })}
                   </p>
                 </div>
-                <label className="flex shrink-0 cursor-pointer items-center gap-2 px-3 py-2 rounded-lg border border-border bg-background text-sm font-medium hover:bg-accent transition-colors">
-                  <ImageIcon className="w-4 h-4" aria-hidden="true" />
-                  {t('prompt.aiTestAddImages')}
+                <label className={styles.uploadLabel}>
+                  <ImageIcon
+                    className={styles.sectionIcon}
+                    aria-hidden="true"
+                  />
+                  {t("prompt.aiTestAddImages")}
                   <input
                     type="file"
-                    aria-label={t('prompt.aiTestAddImages')}
+                    aria-label={t("prompt.aiTestAddImages")}
                     accept="image/png,image/jpeg,image/webp,image/gif"
                     multiple
-                    className="hidden"
+                    className={styles.hiddenInput}
                     onChange={(event) => {
                       void handleImageSelection(event.currentTarget.files);
-                      event.currentTarget.value = '';
+                      event.currentTarget.value = "";
                     }}
                   />
                 </label>
               </div>
 
               {imageAttachments.length > 0 && (
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className={styles.attachmentGrid}>
                   {imageAttachments.map((attachment) => (
-                    <div key={attachment.id} className="relative overflow-hidden rounded-lg border border-border bg-muted/40">
-                      <img src={attachment.dataUrl} alt={attachment.name} className="h-20 w-full object-cover" />
+                    <div key={attachment.id} className={styles.attachmentCard}>
+                      <img
+                        src={attachment.dataUrl}
+                        alt={attachment.name}
+                        className={styles.attachmentThumb}
+                      />
                       <button
                         type="button"
-                        onClick={() => setImageAttachments((prev) => prev.filter((item) => item.id !== attachment.id))}
-                        aria-label={t('prompt.aiTestRemoveImage')}
-                        className="absolute right-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-background/90 text-foreground shadow-sm hover:bg-background"
-                        title={t('prompt.aiTestRemoveImage')}
+                        onClick={() =>
+                          setImageAttachments((prev) =>
+                            prev.filter((item) => item.id !== attachment.id),
+                          )
+                        }
+                        aria-label={t("prompt.aiTestRemoveImage")}
+                        className={styles.removeAttachmentButton}
+                        title={t("prompt.aiTestRemoveImage")}
                       >
-                        <XIcon className="w-3.5 h-3.5" aria-hidden="true" />
+                        <XIcon
+                          className={styles.smallIcon}
+                          aria-hidden="true"
+                        />
                       </button>
-                      <div className="px-2 py-1.5">
-                        <p className="truncate text-xs font-medium" title={attachment.name}>{attachment.name}</p>
-                        <p className="text-[10px] text-muted-foreground">{formatImageSize(attachment.size)}</p>
+                      <div className={styles.attachmentMeta}>
+                        <p
+                          className={styles.attachmentName}
+                          title={attachment.name}
+                        >
+                          {attachment.name}
+                        </p>
+                        <p className={styles.attachmentSize}>
+                          {formatImageSize(attachment.size)}
+                        </p>
                       </div>
                     </div>
                   ))}
@@ -510,125 +1127,42 @@ export function VariableInputModal({
           )}
         </div>
 
-        {/* Fixed action buttons / 固定操作按钮 */}
-        <div className="flex items-center justify-between pt-4 border-t border-border mt-4 shrink-0">
-          {/* Output format selector (Issue #38) - compact version in footer */}
-          {mode === 'aiTest' ? (
-            <div className="flex items-center gap-2">
-              <span className="text-xs text-muted-foreground">{t('prompt.outputFormat')}:</span>
-              <div className="flex gap-1">
-                <button
-                  type="button"
-                  onClick={() => setOutputFormat('text')}
-                  aria-pressed={outputFormat === 'text'}
-                  className={`px-2 py-1 rounded text-xs font-medium transition-colors ${outputFormat === 'text'
-                    ? 'bg-primary text-white'
-                    : 'bg-muted text-muted-foreground hover:bg-accent'
-                    }`}
-                >
-                  {t('prompt.outputFormatText')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setOutputFormat('json_object')}
-                  aria-pressed={outputFormat === 'json_object'}
-                  className={`px-2 py-1 rounded text-xs font-medium transition-colors ${outputFormat === 'json_object'
-                    ? 'bg-primary text-white'
-                    : 'bg-muted text-muted-foreground hover:bg-accent'
-                    }`}
-                >
-                  JSON
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setOutputFormat('json_schema')}
-                  aria-pressed={outputFormat === 'json_schema'}
-                  className={`px-2 py-1 rounded text-xs font-medium transition-colors ${outputFormat === 'json_schema'
-                    ? 'bg-primary text-white'
-                    : 'bg-muted text-muted-foreground hover:bg-accent'
-                    }`}
-                >
-                  Schema
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div /> // Empty placeholder for copy mode
-          )}
-
-          <div className="flex gap-3">
+        <div className={styles.footer}>
+          {footerLeftContent}
+          <div className={styles.footerActions}>
             <Button variant="secondary" onClick={onClose}>
-              {t('common.cancel')}
+              {t("common.cancel")}
             </Button>
-            {mode === 'copy' ? (
-              <Button
-                variant="primary"
-                onClick={() => void handleCopy()}
-                disabled={!allFilled}
-              >
-                {copied ? (
-                  <>
-                    <CheckIcon className="w-4 h-4 mr-1.5" aria-hidden="true" />
-                    {t('prompt.copied')}
-                  </>
-                ) : (
-                  <>
-                    <CopyIcon className="w-4 h-4 mr-1.5" aria-hidden="true" />
-                    {t('prompt.copyResult')}
-                  </>
-                )}
-              </Button>
-            ) : (
-              <Button
-                variant="primary"
-                onClick={handleAiTest}
-                disabled={!allFilled || isAiTesting}
-                className="bg-green-500 hover:bg-green-600"
-              >
-                {isAiTesting ? (
-                  <>
-                    <Loader2Icon
-                      className="w-4 h-4 mr-1.5 animate-spin"
-                      aria-hidden="true"
-                    />
-                    {t('prompt.testing')}
-                  </>
-                ) : (
-                  <>
-                    <PlayIcon className="w-4 h-4 mr-1.5" aria-hidden="true" />
-                    {t('prompt.aiTest')}
-                  </>
-                )}
-              </Button>
-            )}
+            {primaryActionButton}
           </div>
         </div>
 
-        {/* JSON Schema editor modal - show when json_schema selected */}
-        {mode === 'aiTest' && outputFormat === 'json_schema' && (
-          <div className="mt-3 p-3 rounded-lg bg-muted/50 border border-border space-y-2">
-            <div className="flex gap-3">
-              <div className="flex-1 space-y-1">
-                <label className="text-xs text-muted-foreground">{t('prompt.jsonSchemaName')}</label>
-                <input
-                  type="text"
-                  value={jsonSchemaName}
-                  onChange={(e) => setJsonSchemaName(e.target.value)}
-                  placeholder="response"
-                  className="w-full px-3 py-1.5 text-sm bg-background border border-border rounded-md focus:outline-none focus:ring-2 focus:ring-primary/50"
-                />
-              </div>
+        {mode === "aiTest" && outputFormat === "json_schema" && (
+          <div className={styles.schemaPanel}>
+            <div className={styles.schemaField}>
+              <label className={styles.schemaLabel}>
+                {t("prompt.jsonSchemaName")}
+              </label>
+              <input
+                type="text"
+                value={jsonSchemaName}
+                onChange={(event) => setJsonSchemaName(event.target.value)}
+                placeholder={DEFAULT_JSON_SCHEMA_NAME}
+                className={styles.schemaInput}
+              />
             </div>
-            <div className="space-y-1">
-              <label className="text-xs text-muted-foreground">{t('prompt.jsonSchemaContent')}</label>
+            <div className={styles.schemaField}>
+              <label className={styles.schemaLabel}>
+                {t("prompt.jsonSchemaContent")}
+              </label>
               <textarea
                 value={jsonSchemaContent}
-                onChange={(e) => setJsonSchemaContent(e.target.value)}
-                placeholder={t('prompt.jsonSchemaPlaceholder')}
+                onChange={(event) => setJsonSchemaContent(event.target.value)}
+                placeholder={t("prompt.jsonSchemaPlaceholder")}
                 rows={3}
-                className="w-full px-3 py-2 text-sm font-mono bg-background border border-border rounded-md focus:outline-none focus:ring-2 focus:ring-primary/50 resize-none"
+                className={styles.schemaTextarea}
               />
-              <p className="text-xs text-muted-foreground">{t('prompt.jsonSchemaHint')}</p>
+              <p className={styles.schemaHint}>{t("prompt.jsonSchemaHint")}</p>
             </div>
           </div>
         )}

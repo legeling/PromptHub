@@ -202,6 +202,167 @@ describe("prompt CLI commands", () => {
     expect(badOpt.exitCode).toBe(2);
   });
 
+  it("matches non-ASCII Unicode case variants, NFC/NFD forms, and multi-word cross-field AND consistently in CLI search", async () => {
+    const dataArgs = withDataDir(makeTempRoot(tempDirs));
+    const args = [...dataArgs, "prompt"];
+
+    const createRecord = async (
+      title: string,
+      userPrompt: string,
+      tags: string,
+      notes?: string,
+    ): Promise<string> => {
+      const cmd = [
+        ...args,
+        "create",
+        "--title",
+        title,
+        "--user-prompt",
+        userPrompt,
+        "--tags",
+        tags,
+      ];
+      if (notes !== undefined) {
+        cmd.push("--notes", notes);
+      }
+      const created = await execCli(cmd);
+      expect(created.exitCode).toBe(0);
+      return created.json.id as string;
+    };
+
+    const cafeTitleId = await createRecord(
+      "CAFÉ 夏季菜单",
+      "冷萃新品",
+      "FAÇADE",
+    );
+    const cafeBodyId = await createRecord(
+      "法文校对",
+      "保留品牌 CAFÉ 原文",
+      "ÑOÑO",
+      "Über 德语说明",
+    );
+    const nfdId = await createRecord(
+      "CAFE\u0301 NFD 档案",
+      "U\u0308BER 与 D:\\Archive 50% snake_case",
+      "МОСКВА",
+    );
+    const asciiId = await createRecord(
+      "Plain Cafe Control",
+      "plain cafe without accent",
+      "ascii",
+    );
+
+    const searchTitles = async (...searchArgs: string[]): Promise<string[]> => {
+      const res = await execCli([...args, "search", ...searchArgs]);
+      expect(res.exitCode).toBe(0);
+      expect(Array.isArray(res.json)).toBe(true);
+      return res.json.map((row: { id: string }) => row.id).sort();
+    };
+
+    const expectedCafe = [cafeTitleId, cafeBodyId, nfdId].sort();
+    expect(await searchTitles("CAFÉ")).toEqual(expectedCafe);
+    expect(await searchTitles("café")).toEqual(expectedCafe);
+    expect(await searchTitles("Café")).toEqual(expectedCafe);
+    expect(await searchTitles("CAFE\u0301")).toEqual(expectedCafe);
+    expect(await searchTitles("CAFÉ", "原文")).toEqual([cafeBodyId]);
+    expect(await searchTitles("café 原文")).toEqual([cafeBodyId]);
+
+    expect(await searchTitles("façade")).toEqual([cafeTitleId]);
+    expect(await searchTitles("über")).toEqual([cafeBodyId, nfdId].sort());
+    expect(await searchTitles("ñoño")).toEqual([cafeBodyId]);
+    expect(await searchTitles("москва")).toEqual([nfdId]);
+
+    // 保留通配符字面转义与无重音防误召
+    expect(await searchTitles("50%")).toEqual([nfdId]);
+    expect(await searchTitles("snake_case")).toEqual([nfdId]);
+    expect(await searchTitles("\\")).toEqual([nfdId]);
+    expect(await searchTitles("cafe")).toEqual([asciiId]);
+  });
+
+  it("folds Greek final sigma consistently across title, body, tags, and multi-word AND in CLI search", async () => {
+    const dataArgs = withDataDir(makeTempRoot(tempDirs));
+    const args = [...dataArgs, "prompt"];
+
+    const createRecord = async (
+      title: string,
+      userPrompt: string,
+      tags: string,
+      notes: string,
+    ): Promise<string> => {
+      const created = await execCli([
+        ...args,
+        "create",
+        "--title",
+        title,
+        "--user-prompt",
+        userPrompt,
+        "--tags",
+        tags,
+        "--notes",
+        notes,
+      ]);
+      expect(created.exitCode).toBe(0);
+      return created.json.id as string;
+    };
+
+    const greekTitleId = await createRecord(
+      "ΚΟΣΜΟΣ 标题",
+      "普通希腊正文",
+      "希腊标题",
+      "标题专属备注",
+    );
+    const greekBodyId = await createRecord(
+      "希腊正文样本",
+      "正文包含 ΚΟΣΜΟΣ 词条",
+      "希腊正文",
+      "正文专属备注",
+    );
+    const greekTagId = await createRecord(
+      "希腊标签样本",
+      "普通标签测试正文",
+      "ΚΟΣΜΟΣ",
+      "标签专属备注",
+    );
+    await createRecord(
+      "CAFÉ 重音保留对照",
+      "仅包含带重音 CAFÉ",
+      "CAFÉ",
+      "重音对照",
+    );
+
+    const searchIds = async (...searchArgs: string[]): Promise<string[]> => {
+      const res = await execCli([...args, "search", ...searchArgs]);
+      expect(res.exitCode).toBe(0);
+      expect(Array.isArray(res.json)).toBe(true);
+      return res.json.map((row: { id: string }) => row.id).sort();
+    };
+
+    const expectedGreek = [greekTitleId, greekBodyId, greekTagId].sort();
+    const sigmaQueries = [
+      "ΚΟΣΜΟΣ",
+      "κοσμος",
+      "ΚΟΣ",
+      "κοσ",
+      "κος",
+      "ΚοΣ",
+      "κοΣ",
+      "ΟΣ",
+      "Σ",
+      "ς",
+      "σ",
+    ];
+    for (const query of sigmaQueries) {
+      expect(await searchIds(query)).toEqual(expectedGreek);
+    }
+
+    // 多词跨字段 AND 与重音区分保留
+    expect(await searchIds("ΚΟΣ", "标题专属备注")).toEqual([greekTitleId]);
+    expect(await searchIds("κος", "正文专属备注")).toEqual([greekBodyId]);
+    expect(await searchIds("ΚοΣ 标签专属备注")).toEqual([greekTagId]);
+    expect(await searchIds("κοΣ 标签专属备注")).toEqual([greekTagId]);
+    expect(await searchIds("cafe")).toEqual([]);
+  });
+
   it("normalizes CSV tags by trimming whitespace and dropping empty items", async () => {
     const root = makeTempRoot(tempDirs);
 

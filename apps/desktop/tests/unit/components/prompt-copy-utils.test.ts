@@ -6,6 +6,7 @@ import {
   copyTextToClipboard,
   hasUserDefinedPromptVariables,
   resolvePromptContentByLanguage,
+  resolvePromptCopyText,
 } from "../../../src/renderer/components/prompt/prompt-copy-utils";
 
 const basePrompt: Prompt = {
@@ -70,13 +71,48 @@ describe("prompt-copy-utils", () => {
     });
   });
 
-  it("ignores system variables when deciding whether to open the variable modal", () => {
+  it("ignores system variables including CLIPBOARD when deciding whether to open the variable modal", () => {
     expect(
       hasUserDefinedPromptVariables(
         "Today is {{CURRENT_DATE}}",
-        "Use {{CURRENT_TIME}} for the answer",
+        "Use {{CURRENT_TIME}} and {{CLIPBOARD}} for the answer",
       ),
     ).toBe(false);
+  });
+
+  it("expands system variables and reads Electron clipboard on quick copy when CLIPBOARD is referenced", async () => {
+    const readClipboardText = vi.fn().mockResolvedValue("来自 Electron 剪贴板");
+    const originalElectron = window.electron;
+    Object.defineProperty(window, "electron", {
+      configurable: true,
+      value: {
+        ...originalElectron,
+        readClipboardText,
+      },
+    });
+
+    try {
+      const rendered = await resolvePromptCopyText(
+        {
+          userPrompt: "年份:{{CURRENT_YEAR}} 内容:{{CLIPBOARD}}",
+        },
+        { now: new Date(2026, 5, 1) },
+      );
+
+      expect(readClipboardText).toHaveBeenCalledTimes(1);
+      expect(rendered).toBe("年份:2026 内容:来自 Electron 剪贴板");
+
+      const plainRendered = await resolvePromptCopyText({
+        userPrompt: "Plain prompt without system variables",
+      });
+      expect(plainRendered).toBe("Plain prompt without system variables");
+      expect(readClipboardText).toHaveBeenCalledTimes(1);
+    } finally {
+      Object.defineProperty(window, "electron", {
+        configurable: true,
+        value: originalElectron,
+      });
+    }
   });
 
   it("detects user variables and copies only user prompt text", () => {

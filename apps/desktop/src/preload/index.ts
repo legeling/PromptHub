@@ -252,6 +252,37 @@ contextBridge.exposeInMainWorld("electron", {
       path?: string;
       error?: string;
     }>,
+  readClipboardText: () =>
+    ipcRenderer.invoke(IPC_CHANNELS.APP_READ_CLIPBOARD_TEXT) as Promise<string>,
+  quickPicker: {
+    toggle: () =>
+      ipcRenderer.invoke(IPC_CHANNELS.QUICK_PICKER_TOGGLE) as Promise<boolean>,
+    hide: () =>
+      ipcRenderer.invoke(IPC_CHANNELS.QUICK_PICKER_HIDE) as Promise<boolean>,
+    openInMain: (promptId?: string) =>
+      ipcRenderer.invoke(
+        IPC_CHANNELS.QUICK_PICKER_OPEN_IN_MAIN,
+        promptId,
+      ) as Promise<boolean>,
+    onShown: (callback: () => void) => {
+      const listener = () => {
+        callback();
+      };
+      ipcRenderer.on(IPC_CHANNELS.QUICK_PICKER_SHOWN, listener);
+      return () => {
+        ipcRenderer.removeListener(IPC_CHANNELS.QUICK_PICKER_SHOWN, listener);
+      };
+    },
+    onHidden: (callback: () => void) => {
+      const listener = () => {
+        callback();
+      };
+      ipcRenderer.on(IPC_CHANNELS.QUICK_PICKER_HIDDEN, listener);
+      return () => {
+        ipcRenderer.removeListener(IPC_CHANNELS.QUICK_PICKER_HIDDEN, listener);
+      };
+    },
+  },
   setDebugMode: (enabled: boolean) =>
     ipcRenderer.send("app:setDebugMode", enabled),
   toggleDevTools: () => ipcRenderer.send("window:toggleDevTools"),
@@ -416,6 +447,10 @@ contextBridge.exposeInMainWorld("electron", {
       suggestedName,
     ) as Promise<ExportImageResult>,
   openImage: (fileName: string) => ipcRenderer.invoke("image:open", fileName),
+  startImageDrag: (fileName: string) =>
+    ipcRenderer.send(IPC_CHANNELS.IMAGE_START_DRAG, fileName),
+  stageImageDrag: (source: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.IMAGE_STAGE_DRAG, source),
   // Save base64 image with auto-generated filename
   // 保存 base64 图片并自动生成文件名
   saveBase64Image: async (base64: string): Promise<string | null> => {
@@ -661,6 +696,14 @@ declare global {
       openPath?: (
         path: string,
       ) => Promise<{ success: boolean; error?: string }>;
+      readClipboardText?: () => Promise<string>;
+      quickPicker?: {
+        toggle: () => Promise<boolean>;
+        hide: () => Promise<boolean>;
+        openInMain: (promptId?: string) => Promise<boolean>;
+        onShown: (callback: () => void) => () => void;
+        onHidden: (callback: () => void) => () => void;
+      };
       showNotification?: (title: string, body: string) => Promise<boolean>;
       applicationNotifications?: typeof applicationNotifications;
       // Data directory
@@ -786,6 +829,8 @@ declare global {
         suggestedName?: string,
       ) => Promise<ExportImageResult>;
       openImage?: (fileName: string) => Promise<boolean>;
+      startImageDrag?: (fileName: string) => void;
+      stageImageDrag?: (source: string) => Promise<string | null>;
       // Image sync
       // 图片同步相关
       listImages?: () => Promise<string[]>;

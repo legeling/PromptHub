@@ -21,12 +21,11 @@ import {
   type CliDatabaseHooks,
 } from "./types";
 import { PROMPT_HELP } from "./help";
-import { emitSuccess } from "./io";
+import { emitRaw, emitSuccess, readStdinText } from "./io";
 import {
   ensureNoUnknownOptions,
   optionalPositional,
   parseNumberOption,
-  parsePromptVariablesMap,
   requirePositional,
   splitArgsAtTerminator,
   takeFlag,
@@ -41,10 +40,12 @@ import {
   promptVersionTableRows,
   renderPromptCopy,
   requirePrompt,
+  resolvePromptCopyArgs,
   resolvePromptCreateArgs,
   resolvePromptSearchArgs,
   resolvePromptUpdateArgs,
   resolvePromptVersionDiffArgs,
+  validatePromptCopyRequiredVariables,
 } from "./prompt-utils";
 import { resolvePromptIdentifier } from "./select";
 import {
@@ -268,19 +269,48 @@ export async function handlePromptCommand(
   }
 
   if (action === "copy") {
-    const identifier = optionalPositional(args, 1);
-    const copyArgs = args.slice(identifier ? 2 : 1);
-    const variables = parsePromptVariablesMap(copyArgs);
-    ensureNoUnknownOptions(copyArgs);
+    const copyOptions = resolvePromptCopyArgs(args.slice(1));
+    let resolveContext = context;
+    if (copyOptions.stdinVariableName !== undefined) {
+      resolveContext = {
+        ...context,
+        io: {
+          ...context.io,
+          isInteractive: false,
+        },
+      };
+    }
 
-    const prompt = await resolvePromptIdentifier(context, promptDb, identifier);
-    const content = renderPromptCopy(prompt, variables);
+    const prompt = await resolvePromptIdentifier(
+      resolveContext,
+      promptDb,
+      copyOptions.identifier,
+    );
+    const resolvedVariables: Record<string, string> = {
+      ...copyOptions.variables,
+    };
+    if (copyOptions.stdinVariableName !== undefined) {
+      resolvedVariables[copyOptions.stdinVariableName] = await readStdinText(
+        context.io.stdin,
+      );
+    }
+
+    validatePromptCopyRequiredVariables(prompt, resolvedVariables);
+    const content = renderPromptCopy(prompt, resolvedVariables, {
+      clipboardText: copyOptions.clipboardText,
+    });
     promptDb.incrementUsage(prompt.id);
+
+    if (copyOptions.raw) {
+      emitRaw(context, content);
+      return;
+    }
+
     emitSuccess(context, {
       promptId: prompt.id,
       content,
       usageCount: requirePrompt(promptDb, prompt.id).usageCount,
-      variables,
+      variables: resolvedVariables,
     });
     return;
   }

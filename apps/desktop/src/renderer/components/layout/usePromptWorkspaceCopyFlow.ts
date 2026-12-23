@@ -7,10 +7,10 @@ import type {
 } from "@prompthub/shared/types";
 import type { TFunction } from "i18next";
 import {
-  buildPromptCopyText,
   copyTextToClipboard,
   hasUserDefinedPromptVariables,
   resolvePromptContentByLanguage,
+  resolvePromptCopyText,
 } from "../prompt/prompt-copy-utils";
 
 interface CopyState {
@@ -144,7 +144,8 @@ async function copySinglePrompt(
     params.copy.setIsCopyVariableModalOpen(true);
     return;
   }
-  await copyTextToClipboard(buildPromptCopyText(resolvedPrompt));
+  const copyText = await resolvePromptCopyText(resolvedPrompt);
+  await copyTextToClipboard(copyText);
   await params.incrementUsageCount(sourcePromptId);
   params.triggerCopied();
   params.showToast(
@@ -181,7 +182,8 @@ async function processCopyQueue(params: PromptCopyFlowParams) {
   const resolved = resolvePromptContentByLanguage(prompt, params.showEnglish);
   if (hasUserDefinedPromptVariables(undefined, resolved.userPrompt))
     return requestCopyVariables(prompt, params.copy);
-  appendCopyQueueResult(buildPromptCopyText(resolved), params.copy);
+  const copyText = await resolvePromptCopyText(resolved);
+  appendCopyQueueResult(copyText, params.copy);
 }
 
 function isCopyQueueComplete(state: CopyState) {

@@ -140,10 +140,13 @@ describe("prompt-modal-utils", () => {
     ).toBe("Write upgrade guide in English for {{target}}.");
   });
 
-  it("applies each placeholder default independently when no user value is supplied", () => {
+  it("merges duplicate placeholder defaults consistently by variable name when no user value is supplied", () => {
     expect(
       replacePromptVariables("Use {{topic:release notes}} then {{topic}}.", {}),
-    ).toBe("Use release notes then {{topic}}.");
+    ).toBe("Use release notes then release notes.");
+    expect(
+      replacePromptVariables("Use {{tone:fast}} and {{tone:deep}}.", {}),
+    ).toBe("Use fast and fast.");
   });
 
   it("escapes variable names before building replacement regexes", () => {
@@ -152,5 +155,30 @@ describe("prompt-modal-utils", () => {
         "file.name": "CHANGELOG.md",
       }),
     ).toBe("Use CHANGELOG.md and {{fileXname}}.");
+  });
+
+  it("parses and replaces inline dropdown option variables while defaulting to the first option", () => {
+    expect(
+      parsePromptVariables("Tone: {{tone|正式|轻松|技术}} for {{audience}}."),
+    ).toEqual([
+      {
+        fullMatch: "{{tone|正式|轻松|技术}}",
+        name: "tone",
+        defaultValue: "正式",
+        options: ["正式", "轻松", "技术"],
+      },
+      {
+        fullMatch: "{{audience}}",
+        name: "audience",
+        defaultValue: undefined,
+      },
+    ]);
+
+    expect(
+      replacePromptVariables("Tone: {{tone|正式|轻松|技术}}", {}),
+    ).toBe("Tone: 正式");
+    expect(
+      replacePromptVariables("Tone: {{tone|正式|轻松|技术}}", { tone: "技术" }),
+    ).toBe("Tone: 技术");
   });
 });

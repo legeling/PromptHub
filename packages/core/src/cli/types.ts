@@ -27,6 +27,7 @@ export type ExitCode = (typeof EXIT_CODES)[keyof typeof EXIT_CODES];
 
 export interface CliIO {
   stdout: CliWriter;
+  stdoutRaw?: CliWriter;
   stderr: CliWriter;
   stdin?: Readable;
   isInteractive?: boolean;
@@ -89,6 +90,7 @@ export class CliError extends Error {
 export function defaultIO(): CliIO {
   return {
     stdout: (message) => process.stdout.write(`${message}\n`),
+    stdoutRaw: (message) => process.stdout.write(message),
     stderr: (message) => process.stderr.write(`${message}\n`),
     stdin: process.stdin,
     isInteractive: Boolean(process.stdin.isTTY),
