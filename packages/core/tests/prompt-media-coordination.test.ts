@@ -47,7 +47,9 @@ const openDatabases: DatabaseAdapter.Database[] = [];
  * @throws {Error} 初始化文件或表失败。
  */
 function createFixture(memory = false): CoordinationFixture {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ph-media-coord-core-"));
+  const root = fs.realpathSync(
+    fs.mkdtempSync(path.join(os.tmpdir(), "ph-media-coord-core-")),
+  );
   tempRoots.push(root);
 
   const dataDir = path.join(root, "data");

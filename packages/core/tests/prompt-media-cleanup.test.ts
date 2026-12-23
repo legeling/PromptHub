@@ -60,7 +60,9 @@ const openDatabases: DatabaseAdapter.Database[] = [];
  * @throws {Error} 目录或数据库初始化失败。
  */
 function createMediaFixture(): MediaTestFixture {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ph-media-cleanup-core-"));
+  const root = fs.realpathSync(
+    fs.mkdtempSync(path.join(os.tmpdir(), "ph-media-cleanup-core-")),
+  );
   tempRoots.push(root);
 
   const dataDir = path.join(root, "data");

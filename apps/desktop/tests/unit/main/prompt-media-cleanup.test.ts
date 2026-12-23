@@ -1222,7 +1222,7 @@ describe("Desktop prompt IPC orphan media cleanup", () => {
         kind: "images",
         fileName: "ipc-z.png",
       },
-      ipcSecondPath,
+      fs.realpathSync(ipcSecondPath),
     );
     expect(concurrentIpcZ).not.toBeNull();
     concurrentIpcZ!.stage();
