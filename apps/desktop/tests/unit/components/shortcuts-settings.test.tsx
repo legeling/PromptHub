@@ -59,7 +59,10 @@ describe("ShortcutsSettings", () => {
     expect(
       screen.getByText("Redo in code editor").parentElement?.parentElement,
     ).toHaveTextContent("Ctrl + Y");
-    expect(screen.getAllByRole("textbox")).toHaveLength(4);
+    expect(screen.getAllByRole("textbox")).toHaveLength(5);
+    expect(
+      screen.getByRole("textbox", { name: "Shortcut for Quick Picker" }),
+    ).toBeInTheDocument();
     expect(window.electron.setShortcuts).not.toHaveBeenCalled();
   });
 
@@ -109,6 +112,7 @@ describe("ShortcutsSettings", () => {
     installWindowMocks();
     const settings = useSettingsStore.getState();
     settings.setShortcutMode?.("showApp", "global");
+    settings.setShortcutMode?.("quickPicker", "global");
     settings.setShortcutMode?.("newPrompt", "local");
     settings.setShortcutMode?.("search", "local");
     settings.setShortcutMode?.("settings", "local");

@@ -30,6 +30,8 @@ const getShortcutModePath = () => {
 const DEFAULT_SHORTCUTS: Record<string, string> = {
   showApp: 'Alt+Shift+P',           // Show/hide app
                                    // 显示/隐藏应用
+  quickPicker: 'Alt+Shift+Space',   // Quick Picker floating panel
+                                   // 轻量悬浮快速呼出面板
   newPrompt: 'Alt+Shift+N',         // Create new prompt
                                    // 新建 Prompt
   search: 'Alt+Shift+F',            // Search
@@ -39,6 +41,7 @@ const DEFAULT_SHORTCUTS: Record<string, string> = {
 };
 const DEFAULT_SHORTCUT_MODES: Record<string, 'global' | 'local'> = {
   showApp: 'global',
+  quickPicker: 'global',
   newPrompt: 'local',
   search: 'local',
   settings: 'local',
@@ -60,6 +63,67 @@ type ShortcutWindow = Pick<
   BrowserWindow,
   'isMinimized' | 'restore' | 'isVisible' | 'show' | 'hide' | 'focus'
 >;
+
+type DispatchableMainWindow = ShortcutWindow & {
+  isDestroyed?: () => boolean;
+  webContents: {
+    isDestroyed?: () => boolean;
+    send: (channel: string, ...args: unknown[]) => void;
+  };
+};
+
+export interface ShortcutWindowTargets {
+  getMainWindow: () => DispatchableMainWindow | null;
+  toggleQuickPicker: () => void | Promise<void>;
+  emitMainWindowVisibility?: (isVisible: boolean) => void;
+}
+
+let configuredWindowTargets: ShortcutWindowTargets | null = null;
+
+/**
+ * 显式注入主窗口与 Quick Picker 浮窗的分派目标，避免多窗共存时误取 `BrowserWindow.getAllWindows()[0]`。
+ *
+ * @param targets - 主窗口读取器、Quick Picker 切换回调与可选主窗可见性同步回调；传 `null` 恢复默认回退
+ * @throws {never} 本函数仅更新模块内目标引用，不抛出异常
+ */
+export function configureShortcutWindowTargets(
+  targets: ShortcutWindowTargets | null,
+): void {
+  configuredWindowTargets = targets;
+}
+
+/**
+ * 解析主窗口实例：优先使用显式注入的 `getMainWindow`，仅在未注入的旧测试环境下回退到窗口列表首项。
+ *
+ * @returns 可用的主窗口实例；不可用或已销毁时返回 `null`
+ * @throws {never} 本函数不抛出异常
+ */
+function resolveMainWindowForShortcut(): DispatchableMainWindow | null {
+  if (configuredWindowTargets) {
+    const mainWin = configuredWindowTargets.getMainWindow();
+    if (!mainWin) {
+      return null;
+    }
+    if (typeof mainWin.isDestroyed === 'function' && mainWin.isDestroyed()) {
+      return null;
+    }
+    return mainWin;
+  }
+
+  const windows = BrowserWindow.getAllWindows();
+  if (windows.length === 0) {
+    return null;
+  }
+
+  const fallbackWin = windows[0] as unknown as DispatchableMainWindow;
+  if (
+    typeof fallbackWin.isDestroyed === 'function' &&
+    fallbackWin.isDestroyed()
+  ) {
+    return null;
+  }
+  return fallbackWin;
+}
 
 export function toggleWindowForShowApp(
   win: ShortcutWindow,
@@ -176,28 +240,53 @@ function saveShortcutModes(modes: Record<string, 'global' | 'local'>): boolean {
  * 注册单个全局快捷键
  */
 function registerSingleShortcut(action: string, accelerator: string): boolean {
-  if (!accelerator) return false;
-  
+  if (!accelerator) {
+    return false;
+  }
+
   try {
     const success = globalShortcut.register(accelerator, () => {
-      const windows = BrowserWindow.getAllWindows();
-      if (windows.length > 0) {
-        const win = windows[0];
-        
-        // For show-app shortcut: toggle window visibility
-        // 如果是显示应用快捷键，切换窗口显示状态
-        if (action === 'showApp') {
-          toggleWindowForShowApp(win, (isVisible) => {
-            win.webContents.send('window:visibility-changed', isVisible);
+      if (action === 'quickPicker') {
+        if (configuredWindowTargets) {
+          void Promise.resolve(
+            configuredWindowTargets.toggleQuickPicker(),
+          ).catch((error: unknown) => {
+            console.error('Failed to toggle Quick Picker via shortcut:', error);
           });
         }
-        
-        // Send shortcut event to renderer
-        // 发送快捷键触发事件到渲染进程
+        return;
+      }
+
+      const win = resolveMainWindowForShortcut();
+      if (!win) {
+        return;
+      }
+
+      // 如果是显示应用快捷键，切换主窗口显示状态
+      if (action === 'showApp') {
+        toggleWindowForShowApp(win, (isVisible) => {
+          if (configuredWindowTargets?.emitMainWindowVisibility) {
+            configuredWindowTargets.emitMainWindowVisibility(isVisible);
+            return;
+          }
+          if (
+            typeof win.webContents.isDestroyed !== 'function' ||
+            !win.webContents.isDestroyed()
+          ) {
+            win.webContents.send('window:visibility-changed', isVisible);
+          }
+        });
+      }
+
+      // 发送快捷键触发事件到主窗口渲染进程
+      if (
+        typeof win.webContents.isDestroyed !== 'function' ||
+        !win.webContents.isDestroyed()
+      ) {
         win.webContents.send('shortcut:triggered', action);
       }
     });
-    
+
     if (!success) {
       console.warn(`Failed to register shortcut: ${accelerator} for action: ${action}`);
     }
@@ -303,8 +392,10 @@ export function registerShortcutsIPC(): void {
 
     // Broadcast update to all windows (for local shortcut handling)
     // 广播更新给所有窗口（用于局部快捷键处理）
-    BrowserWindow.getAllWindows().forEach(win => {
-      win.webContents.send('shortcuts:updated', shortcuts);
+    BrowserWindow.getAllWindows().forEach((win) => {
+      if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
+        win.webContents.send('shortcuts:updated', shortcuts);
+      }
     });
     
     return saved;

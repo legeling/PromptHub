@@ -7,10 +7,14 @@ import {
   STARTUP_RECOVERY_MODE_PROMPT_WORKSPACE,
 } from "./components/app/cross-device-migration-model";
 import { ToastProvider } from "./components/ui/Toast";
+import { isQuickPickerWindowSearch } from "./components/quick-picker/quick-picker-utils";
 import "./styles/globals.css";
 import { i18nReady } from "./i18n";
 
 const App = React.lazy(() => import("./App"));
+const QuickPickerApp = React.lazy(
+  () => import("./components/quick-picker/QuickPickerApp"),
+);
 const PromptWorkspaceRecovery = React.lazy(
   () => import("./components/app/PromptWorkspaceRecovery"),
 );
@@ -18,8 +22,9 @@ const CrossDeviceStartupRecovery = React.lazy(
   () => import("./components/app/CrossDeviceStartupRecovery"),
 );
 
+const isQuickPickerWindow = isQuickPickerWindowSearch(window.location.search);
 const startupRecoveryMode = resolveStartupRecoveryMode(window.location.search);
-const isStartupRecovery = startupRecoveryMode !== null;
+const isStartupRecovery = !isQuickPickerWindow && startupRecoveryMode !== null;
 
 if (isStartupRecovery) {
   document.documentElement.classList.toggle(
@@ -31,7 +36,7 @@ if (isStartupRecovery) {
 const root = ReactDOM.createRoot(document.getElementById("root")!);
 
 let e2eBackupReady: Promise<void> = Promise.resolve();
-if (!isStartupRecovery && window.electron?.e2e) {
+if (!isQuickPickerWindow && !isStartupRecovery && window.electron?.e2e) {
   e2eBackupReady = import("./services/database-backup").then(
     ({ exportDatabase, restoreFromBackup }) => {
       window.__PROMPTHUB_E2E_BACKUP__ = {
@@ -63,6 +68,10 @@ function renderRenderer(children: React.ReactNode): void {
  * @throws {never} 本函数不主动抛出异常
  */
 function resolveRootView(): React.ReactElement {
+  if (isQuickPickerWindow) {
+    return <QuickPickerApp />;
+  }
+
   if (startupRecoveryMode === STARTUP_RECOVERY_MODE_PROMPT_WORKSPACE) {
     return <PromptWorkspaceRecovery />;
   }

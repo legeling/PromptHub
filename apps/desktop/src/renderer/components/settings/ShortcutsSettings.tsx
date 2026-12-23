@@ -5,6 +5,44 @@ import { useToast } from "../ui/Toast";
 import { SettingSection, ShortcutItem } from "./shared";
 import { ShortcutReference } from "./ShortcutReference";
 
+const DEFAULT_UI_SHORTCUTS: Record<string, string> = {
+  showApp: "Alt+Shift+P",
+  quickPicker: "Alt+Shift+Space",
+  newPrompt: "Alt+Shift+N",
+  search: "Alt+Shift+F",
+  settings: "Alt+Shift+S",
+};
+
+/**
+ * 将快捷键动作键映射为对应的本地化展示标签，避免动态拼接不存在的旧键名。
+ *
+ * @param actionKey - 快捷键动作标识
+ * @param t - i18next 翻译函数
+ * @returns 展示给用户的动作名称
+ * @throws {never} 本函数不抛出异常
+ */
+function resolveShortcutActionLabel(
+  actionKey: string,
+  t: (key: string) => string,
+): string {
+  if (actionKey === "showApp") {
+    return t("settings.shortcutShowApp");
+  }
+  if (actionKey === "quickPicker") {
+    return t("quickPicker.shortcutLabel");
+  }
+  if (actionKey === "newPrompt") {
+    return t("settings.shortcutNewPrompt");
+  }
+  if (actionKey === "search") {
+    return t("settings.shortcutSearch");
+  }
+  if (actionKey === "settings") {
+    return t("settings.shortcutSettings");
+  }
+  return actionKey;
+}
+
 export function ShortcutsSettings() {
   const { t } = useTranslation();
   const { showToast } = useToast();
@@ -13,12 +51,8 @@ export function ShortcutsSettings() {
 
   // Shortcut state
   // 快捷键状态
-  const [shortcuts, setShortcuts] = useState<Record<string, string>>({
-    showApp: "CommandOrControl+Shift+P",
-    newPrompt: "CommandOrControl+N",
-    search: "CommandOrControl+F",
-    settings: "CommandOrControl+,",
-  });
+  const [shortcuts, setShortcuts] =
+    useState<Record<string, string>>(DEFAULT_UI_SHORTCUTS);
   const [shortcutConflicts, setShortcutConflicts] = useState<
     Record<string, string | undefined>
   >({});
@@ -90,9 +124,7 @@ export function ShortcutsSettings() {
       setShortcutConflicts({ ...shortcutConflicts, [key]: conflict });
       showToast(
         t("settings.shortcutConflict", {
-          key: t(
-            `settings.shortcut${conflict.charAt(0).toUpperCase() + conflict.slice(1)}`,
-          ),
+          key: resolveShortcutActionLabel(conflict, t),
         }),
         "error",
       );
@@ -125,6 +157,19 @@ export function ShortcutsSettings() {
             conflict={shortcutConflicts.showApp}
             mode={settings.shortcutModes?.showApp || "global"}
             onModeChange={(mode) => settings.setShortcutMode?.("showApp", mode)}
+          />
+          <ShortcutItem
+            label={t("quickPicker.shortcutLabel")}
+            shortcut={shortcuts.quickPicker || ""}
+            onShortcutChange={(shortcut) =>
+              handleShortcutChange("quickPicker", shortcut)
+            }
+            onClear={() => handleShortcutClear("quickPicker")}
+            conflict={shortcutConflicts.quickPicker}
+            mode={settings.shortcutModes?.quickPicker || "global"}
+            onModeChange={(mode) =>
+              settings.setShortcutMode?.("quickPicker", mode)
+            }
           />
           <ShortcutItem
             label={t("settings.shortcutNewPrompt")}

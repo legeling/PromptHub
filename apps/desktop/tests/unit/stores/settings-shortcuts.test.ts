@@ -47,6 +47,7 @@ describe("settings shortcut mode persistence", () => {
 
     expect(useSettingsStore.getState().shortcutModes).toEqual({
       showApp: "global",
+      quickPicker: "global",
       newPrompt: "global",
       search: "local",
       settings: "local",

@@ -149,6 +149,7 @@ describe("main shortcuts", () => {
 
     expect(getShortcutModes()).toEqual({
       showApp: "global",
+      quickPicker: "global",
       newPrompt: "global",
       search: "local",
       settings: "local",
@@ -156,6 +157,10 @@ describe("main shortcuts", () => {
     expect(mockUnregisterAll).toHaveBeenCalledTimes(1);
     expect(mockRegister).toHaveBeenCalledWith(
       "Alt+Shift+P",
+      expect.any(Function),
+    );
+    expect(mockRegister).toHaveBeenCalledWith(
+      "Alt+Shift+Space",
       expect.any(Function),
     );
     expect(mockRegister).toHaveBeenCalledWith(
@@ -167,9 +172,73 @@ describe("main shortcuts", () => {
     reopened.registerShortcuts();
     expect(reopened.getShortcutModes()).toEqual({
       showApp: "global",
+      quickPicker: "global",
       newPrompt: "global",
       search: "local",
       settings: "local",
     });
+  });
+
+  it("dispatches showApp strictly to mainWindow and quickPicker strictly to toggleQuickPicker when multiple windows coexist", async () => {
+    const callbacks = new Map<string, () => void>();
+    mockRegister.mockImplementation((accelerator: string, cb: () => void) => {
+      callbacks.set(accelerator, cb);
+      return true;
+    });
+
+    const quickPickerWin = {
+      isDestroyed: vi.fn(() => false),
+      isMinimized: vi.fn(() => false),
+      restore: vi.fn(),
+      isVisible: vi.fn(() => true),
+      show: vi.fn(),
+      hide: vi.fn(),
+      focus: vi.fn(),
+      webContents: {
+        isDestroyed: vi.fn(() => false),
+        send: vi.fn(),
+      },
+    };
+    const mainWin = {
+      isDestroyed: vi.fn(() => false),
+      isMinimized: vi.fn(() => false),
+      restore: vi.fn(),
+      isVisible: vi.fn(() => true),
+      show: vi.fn(),
+      hide: vi.fn(),
+      focus: vi.fn(),
+      webContents: {
+        isDestroyed: vi.fn(() => false),
+        send: vi.fn(),
+      },
+    };
+    // 故意把浮窗排在 getAllWindows()[0]，验证不再误触浮窗
+    mockGetAllWindows.mockReturnValue([quickPickerWin, mainWin]);
+
+    const toggleQuickPicker = vi.fn();
+    const emitMainWindowVisibility = vi.fn();
+    const { configureShortcutWindowTargets, registerShortcuts } =
+      await import("../../../src/main/shortcuts");
+
+    configureShortcutWindowTargets({
+      getMainWindow: () => mainWin,
+      toggleQuickPicker,
+      emitMainWindowVisibility,
+    });
+    registerShortcuts();
+
+    callbacks.get("Alt+Shift+P")?.();
+    expect(mainWin.hide).toHaveBeenCalledTimes(1);
+    expect(emitMainWindowVisibility).toHaveBeenCalledWith(false);
+    expect(mainWin.webContents.send).toHaveBeenCalledWith(
+      "shortcut:triggered",
+      "showApp",
+    );
+    expect(quickPickerWin.hide).not.toHaveBeenCalled();
+    expect(quickPickerWin.webContents.send).not.toHaveBeenCalled();
+
+    callbacks.get("Alt+Shift+Space")?.();
+    expect(toggleQuickPicker).toHaveBeenCalledTimes(1);
+    expect(mainWin.show).not.toHaveBeenCalled();
   });
 });

@@ -6,6 +6,8 @@ import type { AppCommand } from "@prompthub/shared/types";
 import { DesktopAppCommandBridge } from "../../../src/renderer/components/app/DesktopAppCommandBridge";
 import { APP_ASSET_WORKFLOW_READY_EVENT } from "../../../src/renderer/components/app/app-command-events";
 import { useAgentStore } from "../../../src/renderer/stores/agent.store";
+import { useFolderStore } from "../../../src/renderer/stores/folder.store";
+import { usePromptStore } from "../../../src/renderer/stores/prompt.store";
 import { useUIStore } from "../../../src/renderer/stores/ui.store";
 import { installWindowMocks } from "../../helpers/window";
 
@@ -230,5 +232,93 @@ describe("DesktopAppCommandBridge", () => {
 
     const view = render(<Harness />);
     expect(() => view.unmount()).not.toThrow();
+  });
+
+  it("opens an unlocked prompt in the main workspace while blocking locked private prompts", async () => {
+    useFolderStore.setState({
+      folders: [
+        {
+          id: "f-private",
+          name: "Private",
+          order: 0,
+          isPrivate: true,
+          hideInAll: false,
+          createdAt: "2026-12-01T00:00:00.000Z",
+          updatedAt: "2026-12-01T00:00:00.000Z",
+        },
+        {
+          id: "f-hidden",
+          name: "Hidden",
+          order: 1,
+          isPrivate: false,
+          hideInAll: true,
+          createdAt: "2026-12-01T00:00:00.000Z",
+          updatedAt: "2026-12-01T00:00:00.000Z",
+        },
+      ],
+      selectedFolderId: null,
+      unlockedFolderIds: new Set<string>(),
+    });
+    usePromptStore.setState({
+      prompts: [
+        {
+          id: "p-public",
+          title: "Public Prompt",
+          tags: [],
+          isFavorite: false,
+          isPinned: false,
+          usageCount: 0,
+          version: 1,
+          currentVersion: 1,
+          createdAt: "2026-12-01T00:00:00.000Z",
+          updatedAt: "2026-12-01T00:00:00.000Z",
+        },
+        {
+          id: "p-private",
+          title: "Private Prompt",
+          folderId: "f-private",
+          tags: [],
+          isFavorite: false,
+          isPinned: false,
+          usageCount: 0,
+          version: 1,
+          currentVersion: 1,
+          createdAt: "2026-12-01T00:00:00.000Z",
+          updatedAt: "2026-12-01T00:00:00.000Z",
+        },
+      ],
+      selectedId: null,
+    });
+
+    const view = render(<Harness initialPage="settings" />);
+
+    // 未解锁私密 Prompt 严禁绕过密码锁直接选中
+    act(() => {
+      deliverCommand({ type: "prompt:open", promptId: "p-private" });
+    });
+    expect(view.getByTestId("page")).toHaveTextContent("home");
+    expect(useUIStore.getState().appModule).toBe("prompt");
+    expect(usePromptStore.getState().selectedId).toBeNull();
+
+    // 普通可见 Prompt 自动切回首页并定位选中
+    act(() => {
+      deliverCommand({ type: "prompt:open", promptId: "p-public" });
+    });
+    expect(usePromptStore.getState().selectedId).toBe("p-public");
+  });
+
+  it("keeps the current settings page when prompt:open carries no promptId", () => {
+    useUIStore.setState({ appModule: "agents", viewMode: "prompt" });
+    usePromptStore.setState({ prompts: [], selectedId: null });
+    const view = render(<Harness initialPage="settings" />);
+
+    act(() => {
+      deliverCommand({ type: "prompt:open", promptId: undefined });
+      deliverCommand({ type: "prompt:open", promptId: "   " });
+    });
+
+    expect(view.getByTestId("page")).toHaveTextContent("settings");
+    expect(useUIStore.getState().appModule).toBe("agents");
+    expect(usePromptStore.getState().selectedId).toBeNull();
   });
 });

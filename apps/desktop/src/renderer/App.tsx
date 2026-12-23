@@ -323,6 +323,9 @@ function App() {
               case "showApp":
                 window.electron?.toggleVisibility?.();
                 break;
+              case "quickPicker":
+                window.electron?.quickPicker?.toggle?.();
+                break;
               case "newPrompt":
                 window.dispatchEvent(new CustomEvent("shortcut:newPrompt"));
                 break;

@@ -44,11 +44,8 @@ import { createStartupLaunchController } from "./startup-launch";
 import { bindWindowState, readWindowState } from "./window-state";
 import { readLanguageSetting } from "./settings/language-setting";
 import { createMenu } from "./menu";
-import {
-  registerShortcuts,
-  registerShortcutsIPC,
-  toggleWindowForShowApp,
-} from "./shortcuts";
+import { configureShortcutWindowTargets, registerShortcuts, registerShortcutsIPC, toggleWindowForShowApp } from "./shortcuts";
+import { createDefaultQuickPickerController, destroyQuickPickerIfSoleWindow, registerQuickPickerIPC } from "./quick-picker-window";
 import { initUpdater, registerUpdaterIPC } from "./updater";
 import { registerS3IPC } from "./s3";
 import { registerCausalSyncIPC } from "./ipc/causal-sync.ipc";
@@ -283,6 +280,12 @@ const dispatchFromTray = (command: AppCommand) =>
     sendCommand: (pendingCommand) =>
       sendToMainWindow(IPC_CHANNELS.APP_COMMAND, pendingCommand),
   });
+const quickPickerController = createDefaultQuickPickerController({
+  baseDir: __dirname,
+  isDev,
+  isQuitting: () => isQuitting,
+  getDatabase: () => appDb,
+});
 const trayController = createTrayController({
   agentManagementEnabled: true,
   buildMenu: (template) => Menu.buildFromTemplate(template),
@@ -601,6 +604,7 @@ async function createWindow() {
 
   mainWindow.on("closed", () => {
     mainWindow = null;
+    destroyQuickPickerIfSoleWindow(quickPickerController, process.platform);
   });
 }
 
@@ -1401,19 +1405,23 @@ app.whenReady().then(async () => {
     // 创建菜单
     createMenu();
 
-    // Register global shortcuts
-    // 注册快捷键
+    configureShortcutWindowTargets({
+      getMainWindow: () => mainWindow,
+      toggleQuickPicker: () => quickPickerController.toggle(),
+      emitMainWindowVisibility: emitWindowVisibility,
+    });
     registerShortcuts();
-
-    // Register WebDAV IPC (bypass CORS)
-    // 注册 WebDAV IPC（绕过 CORS）
+    registerQuickPickerIPC(quickPickerController, (promptId) => {
+      if (promptId) {
+        dispatchFromTray({ type: "prompt:open", promptId });
+        return;
+      }
+      return createWindow();
+    });
     registerWebDAVIPC();
     registerS3IPC();
     registerCausalSyncIPC();
     registerE2EIPC();
-
-    // Register shortcuts IPC
-    // 注册快捷键 IPC
     registerShortcutsIPC();
 
     await createWindow();
@@ -1469,24 +1477,18 @@ app.whenReady().then(async () => {
   }
 });
 
-// Quit when all windows are closed (Windows & Linux)
-// 所有窗口关闭时退出（Windows & Linux）
 app.on("window-all-closed", () => {
+  destroyQuickPickerIfSoleWindow(quickPickerController, process.platform);
   if (process.platform !== "darwin") {
     app.quit();
   }
 });
-
-// Cleanup before quitting
-// 应用退出前清理
-// Native update quit closes windows before app's before-quit event. Release
-// the tray close guard now, but keep database cleanup in before-quit below.
 nativeAutoUpdater.on("before-quit-for-update", () => {
   isQuitting = true;
 });
-
 app.on("before-quit", () => {
   isQuitting = true;
+  quickPickerController.destroy();
   disposeWindowState?.();
   closeDatabase();
 });

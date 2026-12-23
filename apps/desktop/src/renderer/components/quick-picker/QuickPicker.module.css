@@ -1,0 +1,603 @@
+.shell {
+  width: 100vw;
+  height: 100vh;
+  background: hsl(var(--card));
+  color: hsl(var(--foreground));
+  border: 1px solid hsl(var(--border));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.header {
+  height: 48px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 14px;
+  border-bottom: 1px solid hsl(var(--border));
+  -webkit-app-region: drag;
+}
+
+.searchIcon {
+  width: 16px;
+  height: 16px;
+  color: hsl(var(--muted-foreground));
+  flex-shrink: 0;
+}
+
+.searchInput {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  border: 0;
+  background: transparent;
+  color: hsl(var(--foreground));
+  font-size: 14px;
+  font-family: inherit;
+  -webkit-app-region: no-drag;
+}
+
+.searchInput:focus,
+.searchInput:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+.searchInput::placeholder {
+  color: hsl(var(--muted-foreground));
+}
+
+.clearBtn {
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: hsl(var(--muted-foreground));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+
+.clearBtn:hover {
+  background: hsl(var(--muted));
+  color: hsl(var(--foreground));
+}
+
+.sortPill {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: hsl(var(--muted-foreground));
+  background: hsl(var(--muted) / 0.78);
+  border-radius: 5px;
+  padding: 2px 7px;
+  white-space: nowrap;
+  -webkit-app-region: no-drag;
+}
+
+.sortPillRelevance {
+  background: hsl(var(--primary) / 0.12);
+  color: hsl(var(--primary));
+  font-weight: 500;
+}
+
+.body,
+.fillContent {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+.listPane,
+.fillFormPane {
+  width: 340px;
+  flex-shrink: 0;
+  border-right: 1px solid hsl(var(--border));
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: hsl(var(--background) / 0.45);
+}
+
+.listScroll,
+.previewScroll,
+.fillScroll,
+.fillLiveScroll {
+  flex: 1;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.listScroll {
+  padding: 6px;
+}
+
+.listItem {
+  width: 100%;
+  text-align: left;
+  border: 1px solid transparent;
+  background: transparent;
+  color: hsl(var(--foreground));
+  border-radius: 8px;
+  padding: 7px 10px;
+  margin-bottom: 2px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.listItem:hover {
+  background: hsl(var(--accent) / 0.7);
+}
+
+.listItemActive,
+.listItemActive:hover {
+  background: hsl(var(--primary));
+  color: hsl(var(--primary-foreground));
+}
+
+.listItemMain {
+  flex: 1;
+  min-width: 0;
+}
+
+.listItemTop,
+.listItemSub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.listItemSub {
+  margin-top: 2px;
+}
+
+.listItemTitle,
+.listItemDesc,
+.fillTitle,
+.previewHint {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.listItemTitle {
+  font-weight: 500;
+  flex: 1;
+}
+
+.listItemDesc,
+.previewHint,
+.fieldMeta,
+.fieldErrorText,
+.previewMeta,
+.previewNote,
+.fillLiveHeader,
+.footer,
+.footerLink,
+.clipboardActionBtn,
+.statusError {
+  font-size: 11px;
+}
+
+.listItemDesc,
+.previewHint,
+.fieldMeta,
+.previewMeta,
+.previewNote,
+.fillLiveHeader,
+.footer,
+.footerLink,
+.clipboardActionBtn {
+  color: hsl(var(--muted-foreground));
+}
+
+.listItemDesc {
+  flex: 1;
+}
+
+.listItemActive .listItemDesc {
+  color: hsl(var(--primary-foreground) / 0.82);
+}
+
+.pinIcon,
+.iconSm {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+}
+
+.pinIcon {
+  color: hsl(var(--primary));
+}
+
+.listItemActive .pinIcon {
+  color: hsl(var(--primary-foreground));
+}
+
+.badge {
+  flex-shrink: 0;
+  font-size: 10px;
+  line-height: 1;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: hsl(var(--muted) / 0.82);
+  color: hsl(var(--muted-foreground));
+}
+
+.listItemActive .badge {
+  background: hsl(var(--primary-foreground) / 0.18);
+  color: hsl(var(--primary-foreground));
+}
+
+.hl,
+.previewToken {
+  background: hsl(var(--primary) / 0.16);
+  color: hsl(var(--primary));
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
+.listItemActive .hl {
+  background: hsl(var(--primary-foreground) / 0.24);
+  color: hsl(var(--primary-foreground));
+}
+
+.slotKeycap {
+  flex-shrink: 0;
+  min-width: 24px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: hsl(var(--card));
+  color: hsl(var(--foreground));
+  border: 1px solid hsl(var(--border));
+}
+
+.listItemActive .slotKeycap {
+  background: hsl(var(--primary-foreground));
+  color: hsl(var(--primary));
+  border-color: hsl(var(--primary-foreground));
+}
+
+.emptyState {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  text-align: center;
+  color: hsl(var(--muted-foreground));
+  font-size: 12px;
+}
+
+.previewPane,
+.fillLivePane,
+.fillView {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.fillLivePane {
+  background: hsl(var(--background) / 0.4);
+}
+
+.previewScroll,
+.fillScroll {
+  padding: 11px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.previewTitle {
+  font-size: 14px;
+  font-weight: 600;
+  margin: 0;
+  word-break: break-word;
+}
+
+.previewMeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.previewCode {
+  margin: 0;
+  padding: 9px 10px;
+  border-radius: 8px;
+  background: hsl(var(--muted) / 0.45);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.previewNote {
+  padding: 6px 9px;
+  border-radius: 7px;
+  background: hsl(var(--muted) / 0.48);
+}
+
+.previewActionRow,
+.fillTopbar {
+  padding: 8px 14px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.previewActionRow {
+  border-top: 1px solid hsl(var(--border));
+  justify-content: space-between;
+}
+
+.fillTopbar {
+  border-bottom: 1px solid hsl(var(--border));
+  background: hsl(var(--background) / 0.45);
+}
+
+.primaryBtn,
+.secondaryBtn,
+.optionPill,
+.clipboardActionBtn {
+  border-radius: 7px;
+  font-size: 12px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.primaryBtn {
+  border: 0;
+  padding: 5px 11px;
+  font-weight: 500;
+  background: hsl(var(--primary));
+  color: hsl(var(--primary-foreground));
+}
+
+.primaryBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.secondaryBtn,
+.clipboardActionBtn {
+  border: 1px solid hsl(var(--border));
+  background: hsl(var(--card));
+}
+
+.secondaryBtn {
+  padding: 4px 9px;
+  color: hsl(var(--foreground));
+}
+
+.clipboardActionBtn {
+  border-radius: 5px;
+  padding: 2px 6px;
+}
+
+.secondaryBtn:hover,
+.optionPill:hover,
+.customSelectOption:hover,
+.clipboardActionBtn:hover,
+.footerLink:hover {
+  background: hsl(var(--accent));
+}
+
+.fillTitle {
+  font-weight: 600;
+  flex: 1;
+}
+
+.fieldGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.fieldLabelRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.fieldLabel {
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.fieldRequired,
+.fieldErrorText,
+.statusError {
+  color: hsl(var(--destructive));
+}
+
+.fieldRequired {
+  margin-left: 2px;
+}
+
+.fieldInput,
+.fieldTextarea,
+.customSelectTrigger {
+  width: 100%;
+  border: 1px solid hsl(var(--input));
+  border-radius: 7px;
+  background: hsl(var(--background));
+  color: hsl(var(--foreground));
+  font-family: inherit;
+  font-size: 12px;
+  padding: 6px 9px;
+}
+
+.fieldTextarea {
+  resize: vertical;
+  min-height: 48px;
+}
+
+.fieldInput:focus,
+.fieldTextarea:focus {
+  border-color: hsl(var(--ring) / 0.65);
+  box-shadow: 0 0 0 2px hsl(var(--ring) / 0.16);
+}
+
+.fieldError {
+  border-color: hsl(var(--destructive));
+}
+
+.optionGroup {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.optionPill {
+  border: 1px solid hsl(var(--border));
+  border-radius: 6px;
+  background: hsl(var(--background));
+  color: hsl(var(--foreground));
+  padding: 4px 10px;
+}
+
+.optionPillActive {
+  background: hsl(var(--primary));
+  border-color: hsl(var(--primary));
+  color: hsl(var(--primary-foreground));
+  font-weight: 500;
+}
+
+.customSelectWrap {
+  position: relative;
+}
+
+.customSelectTrigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  cursor: pointer;
+}
+
+.customSelectMenu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 20;
+  max-height: 150px;
+  overflow-y: auto;
+  border-radius: 7px;
+  border: 1px solid hsl(var(--border));
+  background: hsl(var(--popover));
+  padding: 4px;
+}
+
+.customSelectOption {
+  width: 100%;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: hsl(var(--foreground));
+  font-size: 12px;
+  padding: 5px 8px;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.customSelectOptionActive {
+  background: hsl(var(--primary) / 0.14);
+  color: hsl(var(--primary));
+  font-weight: 500;
+}
+
+.fillLiveHeader {
+  padding: 10px 14px 6px;
+  font-weight: 600;
+}
+
+.fillLiveScroll {
+  padding: 0 14px 12px;
+}
+
+.footer {
+  height: 32px;
+  flex-shrink: 0;
+  border-top: 1px solid hsl(var(--border));
+  background: hsl(var(--muted) / 0.45);
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.footerHints {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.hintItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.kbd {
+  font-family: inherit;
+  font-size: 10px;
+  line-height: 1;
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: hsl(var(--card) / 0.85);
+  border: 1px solid hsl(var(--border) / 0.7);
+  color: hsl(var(--foreground));
+}
+
+.footerLink {
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+
+.footerLink:hover {
+  color: hsl(var(--foreground));
+}
+
+.statusError {
+  padding: 4px 14px;
+  border-top: 1px solid hsl(var(--border));
+  background: hsl(var(--destructive) / 0.08);
+}

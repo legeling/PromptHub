@@ -33,6 +33,7 @@ export type AppCommand =
   | { type: "notification:open"; category: NotificationCategory; module?: "skill" | "mcp" | "plugin" }
   | AgentAssetCommand
   | { type: "prompt:quick-add"; mode: PromptQuickAddMode }
+  | { type: "prompt:open"; promptId?: string }
   | { type: "settings:open" }
   | { type: "updater:open" }
   | FutureAgentManagementCommand

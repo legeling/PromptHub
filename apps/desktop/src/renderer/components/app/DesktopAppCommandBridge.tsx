@@ -6,9 +6,15 @@ import type {
   CommunityShareDeepLinkEvent,
 } from "@prompthub/shared/types";
 
+import {
+  collectHiddenInAllFolderIds,
+  isPromptLockedByPrivatePolicy,
+} from "@prompthub/shared/utils/folder-visibility";
 import { AgentDeepLinkImportDialog } from "../agent/AgentDeepLinkImportDialog";
 import { LazyCommunityShareImportDialog } from "../community-share/LazyCommunityShareModals";
 import { useAgentStore } from "../../stores/agent.store";
+import { useFolderStore } from "../../stores/folder.store";
+import { usePromptStore } from "../../stores/prompt.store";
 import { useUIStore, type AppModule } from "../../stores/ui.store";
 import {
   APP_ASSET_WORKFLOW_READY_EVENT,
@@ -38,6 +44,52 @@ function getTargetModule(command: WorkflowCommand): AppModule {
     return "prompt";
   }
   return command.asset === "rule" ? "rules" : command.asset;
+}
+
+/**
+ * 在主窗口提示词工作区中安全定位目标 Prompt。
+ *
+ * 严格遵守私密目录锁定边界：若目标条目位于未解锁私密目录或其后代目录下，
+ * 严禁选中或切换进入该目录，防止从 Quick Picker 绕过主密码锁。
+ *
+ * @param promptId - 目标 Prompt 唯一标识
+ * @throws {never} 本函数仅更新渲染层视图选中状态，不抛出异常
+ */
+function openPromptInWorkspace(promptId?: string): void {
+  if (!promptId) {
+    return;
+  }
+
+  const promptStore = usePromptStore.getState();
+  const folderStore = useFolderStore.getState();
+  const target = promptStore.prompts.find((item) => item.id === promptId);
+  if (!target) {
+    return;
+  }
+
+  if (
+    isPromptLockedByPrivatePolicy(
+      target,
+      folderStore.folders,
+      folderStore.unlockedFolderIds,
+    )
+  ) {
+    return;
+  }
+
+  const hiddenFolderIds = collectHiddenInAllFolderIds(folderStore.folders);
+  if (target.folderId && hiddenFolderIds.has(target.folderId)) {
+    if (folderStore.selectedFolderId !== target.folderId) {
+      folderStore.selectFolder(target.folderId);
+    }
+  } else if (
+    folderStore.selectedFolderId !== null &&
+    folderStore.selectedFolderId !== target.folderId
+  ) {
+    folderStore.selectFolder(null);
+  }
+
+  promptStore.selectPrompt(target.id);
 }
 
 export function DesktopAppCommandBridge({
@@ -78,6 +130,16 @@ export function DesktopAppCommandBridge({
           onNavigate("home");
           setAppModule("agents");
           return;
+        case "prompt:open": {
+          const targetPromptId = command.promptId?.trim();
+          if (!targetPromptId) {
+            return;
+          }
+          onNavigate("home");
+          setAppModule("prompt");
+          openPromptInWorkspace(targetPromptId);
+          return;
+        }
         case "agent:import-provider":
           onNavigate("home");
           setAppModule("agents");

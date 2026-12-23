@@ -109,8 +109,8 @@
     {
       "name": "renderer css total",
       "pattern": "assets/*.css",
-      "maxGzipBytes": 36864,
-      "$baseline": "31.96 KB gzip on 2026-12-06 after Prompt Store, MCP URL/handshake/pause, and Skill self-heal CSS modules."
+      "maxGzipBytes": 41984,
+      "$baseline": "39.31 KB gzip on 2026-12-21 after PromptTableView (SEARCH-EXPLAIN-072), VariableInputModal (VAR-ENGINE-072), and QuickPickerApp (QUICK-PICKER-072) CSS modules."
     }
   ]
 }

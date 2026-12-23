@@ -31,6 +31,7 @@ const LEGACY_DESKTOP_HOME_MODULE_DEFAULT: readonly DesktopHomeModule[] = [
 ];
 export const DEFAULT_SHORTCUT_MODES: Record<string, "global" | "local"> = {
   showApp: "global",
+  quickPicker: "global",
   newPrompt: "local",
   search: "local",
   settings: "local",
