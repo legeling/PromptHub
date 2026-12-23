@@ -11,6 +11,7 @@ import { ColumnConfigMenu } from './ColumnConfigMenu';
 import { PromptTableThumbnail } from './PromptTableThumbnail';
 import { PromptBatchActionBar } from './PromptBatchActionBar';
 import { PromptListEmptyState } from './PromptListEmptyState';
+import styles from './PromptTableView.module.css';
 import { usePromptBatchSelection } from './usePromptBatchSelection';
 import { parsePromptVariables } from './prompt-modal-utils';
 import {
@@ -25,6 +26,50 @@ const TABLE_DATE_COLUMN_ID = 'updatedAt';
 const TABLE_CREATED_AT_LABEL_KEY = 'prompt.createdAt';
 const FIRST_TABLE_PAGE = 1;
 const DEFAULT_TABLE_PAGE_SIZE = 10;
+const TABLE_TITLE_CELL_LEFT_PADDING_PX = 16;
+const TABLE_TITLE_CELL_HORIZONTAL_PADDING_PX = 32;
+const TABLE_TITLE_INDENT_STEP_PX = 16;
+const TABLE_TITLE_GUIDE_OFFSET_PX = 6;
+const TABLE_TITLE_MIN_CONTENT_WIDTH_PX = 72;
+const TABLE_TITLE_MAX_VISUAL_DEPTH = 5;
+
+/**
+ * 计算表格标题列在当前列宽与节点层级下安全可用的视觉左缩进与树线横坐标。
+ *
+ * 在窄列宽或深层父子嵌套下，保留真实层级语义的同时为标题与来源微标签预留最小可读宽度，
+ * 避免固定每层累加缩进把深层节点标题挤成 0 px。
+ *
+ * @param depth - 节点在树中的真实深度（根节点为 0）
+ * @param columnWidth - 当前标题列宽度（px）
+ * @returns 视觉缩进像素值与树线左侧偏移像素值
+ * @throws {never} 本函数为纯计算，不主动抛出异常
+ */
+function getTableTitleIndentLayout(
+  depth: number,
+  columnWidth: number,
+): { visualIndentPx: number; guideLeftPx: number } {
+  const safeDepth = Math.max(0, depth);
+  const clampedDepth = Math.min(safeDepth, TABLE_TITLE_MAX_VISUAL_DEPTH);
+  const desiredIndentPx = clampedDepth * TABLE_TITLE_INDENT_STEP_PX;
+  const innerWidthPx = Math.max(
+    0,
+    columnWidth - TABLE_TITLE_CELL_HORIZONTAL_PADDING_PX,
+  );
+  const maxIndentByWidthPx = Math.max(
+    0,
+    innerWidthPx - TABLE_TITLE_MIN_CONTENT_WIDTH_PX,
+  );
+  const visualIndentPx = Math.min(desiredIndentPx, maxIndentByWidthPx);
+  const guideLeftPx =
+    TABLE_TITLE_CELL_LEFT_PADDING_PX +
+    Math.max(0, visualIndentPx - TABLE_TITLE_INDENT_STEP_PX) +
+    TABLE_TITLE_GUIDE_OFFSET_PX;
+
+  return {
+    visualIndentPx,
+    guideLeftPx,
+  };
+}
 
 function escapeRegExp(str: string) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -639,13 +684,18 @@ export function PromptTableView({
                 );
                 let searchMatchBadge: ReactNode = null;
                 if (searchMatchSource) {
+                  const searchMatchLabel = getPromptSearchExplainLabel(
+                    searchMatchSource,
+                    t,
+                  );
                   searchMatchBadge = (
                     <span
                       data-testid="prompt-table-search-match-source"
                       data-match-source={searchMatchSource}
-                      className="inline-flex shrink-0 items-center rounded border border-border/70 bg-muted/40 px-1.5 py-0.5 text-[11px] leading-none text-muted-foreground"
+                      title={searchMatchLabel}
+                      className={`${styles.searchMatchBadge} rounded border border-border/70 bg-muted/40 px-1.5 py-0.5 text-[11px] leading-none text-muted-foreground`}
                     >
-                      {getPromptSearchExplainLabel(searchMatchSource, t)}
+                      {searchMatchLabel}
                     </span>
                   );
                 }
@@ -673,11 +723,52 @@ export function PromptTableView({
                         </td>
                       );
 
-                    case 'title':
+                    case 'title': {
+                      const { visualIndentPx, guideLeftPx } =
+                        getTableTitleIndentLayout(promptDepth, column.width);
+                      let collapseToggleButton: ReactNode = null;
+                      if (promptChildCount > 0) {
+                        let collapseLabel = t('prompt.collapsePrompt', {
+                          title: prompt.title,
+                        });
+                        let collapseIcon = (
+                          <ChevronDownIcon
+                            aria-hidden="true"
+                            className="h-3.5 w-3.5"
+                          />
+                        );
+                        if (isPromptCollapsed) {
+                          collapseLabel = t('prompt.expandPrompt', {
+                            title: prompt.title,
+                          });
+                          collapseIcon = (
+                            <ChevronRightIcon
+                              aria-hidden="true"
+                              className="h-3.5 w-3.5"
+                            />
+                          );
+                        }
+
+                        collapseToggleButton = (
+                          <button
+                            type="button"
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              togglePromptCollapse(prompt.id);
+                            }}
+                            aria-label={collapseLabel}
+                            title={collapseLabel}
+                            className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                          >
+                            {collapseIcon}
+                          </button>
+                        );
+                      }
+
                       return (
                         <td
                           key={column.id}
-                          className="relative px-4 py-3"
+                          className={`relative px-4 py-3 ${styles.titleCell}`}
                           style={colWidth}
                         >
                           {promptDepth > 0 && (
@@ -685,80 +776,61 @@ export function PromptTableView({
                               <span
                                 aria-hidden="true"
                                 className="absolute bottom-3 top-3 w-px bg-primary/30"
-                                style={{ left: `${16 + (promptDepth - 1) * 16 + 6}px` }}
+                                style={{ left: `${guideLeftPx}px` }}
                               />
                               <span
                                 aria-hidden="true"
                                 className="absolute h-px w-3 bg-primary/30"
-                                style={{ left: `${16 + (promptDepth - 1) * 16 + 6}px`, top: '1.35rem' }}
+                                style={{ left: `${guideLeftPx}px`, top: '1.35rem' }}
                               />
                             </>
                           )}
                           <div
-                            className="flex min-w-0 items-center gap-2"
-                            style={{ paddingLeft: `${promptDepth * 16}px` }}
+                            className={styles.titleCellRow}
+                            style={{ paddingLeft: `${visualIndentPx}px` }}
                           >
-                            {promptChildCount > 0 ? (
+                            <div className={styles.titleLeading}>
+                              {collapseToggleButton}
+                              <GripVerticalIcon
+                                aria-hidden="true"
+                                className="h-3.5 w-3.5 shrink-0 cursor-grab text-muted-foreground/55"
+                              />
+                              {promptDepth > 0 && (
+                                <CornerDownRightIcon
+                                  aria-hidden="true"
+                                  className="h-3.5 w-3.5 shrink-0 text-primary/70"
+                                />
+                              )}
+                              <PromptTableThumbnail prompt={prompt} />
+                            </div>
+                            <div className={styles.titleMain}>
                               <button
                                 type="button"
                                 onClick={(event) => {
                                   event.stopPropagation();
-                                  togglePromptCollapse(prompt.id);
+                                  if (selection.active) {
+                                    selection.toggle(prompt.id);
+                                    return;
+                                  }
+                                  onSelect(prompt.id);
+                                  onViewDetail(prompt);
                                 }}
-                                aria-label={t(isPromptCollapsed ? 'prompt.expandPrompt' : 'prompt.collapsePrompt', {
-                                  title: prompt.title,
-                                })}
-                                title={t(isPromptCollapsed ? 'prompt.expandPrompt' : 'prompt.collapsePrompt', {
-                                  title: prompt.title,
-                                })}
-                                className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                                className={`${styles.titleButton} font-medium text-foreground hover:text-primary truncate text-left block`}
+                                title={prompt.title}
                               >
-                                {isPromptCollapsed ? (
-                                  <ChevronRightIcon aria-hidden="true" className="h-3.5 w-3.5" />
-                                ) : (
-                                  <ChevronDownIcon aria-hidden="true" className="h-3.5 w-3.5" />
-                                )}
+                                {renderHighlightedText(prompt.title, highlightTerms, highlightClassName)}
                               </button>
-                            ) : (
-                              null
-                            )}
-                            <GripVerticalIcon
-                              aria-hidden="true"
-                              className="h-3.5 w-3.5 shrink-0 cursor-grab text-muted-foreground/55"
-                            />
-                            {promptDepth > 0 && (
-                              <CornerDownRightIcon
-                                aria-hidden="true"
-                                className="h-3.5 w-3.5 shrink-0 text-primary/70"
-                              />
-                            )}
-                            <PromptTableThumbnail prompt={prompt} />
-                            <button
-                              type="button"
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                if (selection.active) {
-                                  selection.toggle(prompt.id);
-                                  return;
-                                }
-                                onSelect(prompt.id);
-                                onViewDetail(prompt);
-                              }}
-                              className="min-w-0 font-medium text-foreground hover:text-primary truncate text-left block"
-                              title={prompt.title}
-                            >
-                              {renderHighlightedText(prompt.title, highlightTerms, highlightClassName)}
-                            </button>
-                            {promptChildCount > 0 && (
-                              <span
-                                className="inline-flex shrink-0 items-center gap-1 rounded border border-border/70 bg-muted/40 px-1.5 py-0.5 text-[11px] leading-none text-muted-foreground"
-                                aria-label={t('prompt.childPromptCountShort', { count: promptChildCount })}
-                              >
-                                <GitBranchIcon aria-hidden="true" className="h-3 w-3" />
-                                {t('prompt.childPromptCountShort', { count: promptChildCount })}
-                              </span>
-                            )}
-                            {searchMatchBadge}
+                              {promptChildCount > 0 && (
+                                <span
+                                  className="inline-flex shrink-0 items-center gap-1 rounded border border-border/70 bg-muted/40 px-1.5 py-0.5 text-[11px] leading-none text-muted-foreground"
+                                  aria-label={t('prompt.childPromptCountShort', { count: promptChildCount })}
+                                >
+                                  <GitBranchIcon aria-hidden="true" className="h-3 w-3" />
+                                  {t('prompt.childPromptCountShort', { count: promptChildCount })}
+                                </span>
+                              )}
+                              {searchMatchBadge}
+                            </div>
                           </div>
                           {promptParentTitle && (
                             <div
@@ -771,6 +843,7 @@ export function PromptTableView({
                           )}
                         </td>
                       );
+                    }
 
                     case 'description':
                       return (

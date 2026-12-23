@@ -48,6 +48,32 @@ const SCORE_FULLTEXT_MATCH = 10;
 const SCORE_TITLE_ASCII_SUBSEQUENCE = 5;
 const MAX_SUBSEQUENCE_TITLE_LENGTH = 120;
 const ASCII_ALNUM_SUBSEQUENCE_PATTERN = /^[a-z0-9]{3,}$/;
+const UNICODE_NORMALIZATION_FORM = "NFC";
+const GREEK_FINAL_SIGMA_PATTERN = /\u03c2/g;
+const GREEK_SMALL_SIGMA_CHAR = "\u03c3";
+const WHITESPACE_SPLIT_PATTERN = /\s+/;
+
+/**
+ * 对桌面渲染层搜索查询与摘要字段执行与 SQL 层一致的 Unicode NFC 规范化、
+ * 全字符集小写折叠与希腊语词尾 Sigma（`ς → σ`）位置无关折叠。
+ *
+ * 防止 NFD/NFC 组合字符、非 ASCII 大写或希腊语词尾 Sigma 位置差异导致本地过滤、
+ * 打分与命中来源微标签和 SQL 检索层口径不一致。
+ *
+ * @param value - 原始文本
+ * @returns NFC 规范化、转小写并将词尾 Sigma（`ς`）统一折叠为 `σ` 后的字符串
+ * @throws {never} 本函数为纯计算，不主动抛出异常
+ */
+function normalizeSearchText(value: string): string {
+  if (value.length === 0) {
+    return "";
+  }
+
+  return value
+    .normalize(UNICODE_NORMALIZATION_FORM)
+    .toLowerCase()
+    .replace(GREEK_FINAL_SIGMA_PATTERN, GREEK_SMALL_SIGMA_CHAR);
+}
 
 interface FilterVisiblePromptsOptions {
   prompts: PromptSummary[];
@@ -109,13 +135,14 @@ interface PreparedPromptSearchQuery {
 function preparePromptSearchQuery(
   trimmedQuery: string,
 ): PreparedPromptSearchQuery {
-  const rawTerms = trimmedQuery
-    .toLowerCase()
-    .split(/\s+/)
+  const rawTerms = normalizeSearchText(trimmedQuery)
+    .split(WHITESPACE_SPLIT_PATTERN)
     .filter((term) => term.length > 0);
   const keywords = Array.from(new Set(rawTerms));
-  const normalizedQuery =
-    keywords.length === 1 ? keywords[0] : rawTerms.join(" ");
+  let normalizedQuery = rawTerms.join(" ");
+  if (keywords.length === 1) {
+    normalizedQuery = keywords[0];
+  }
   const allowAsciiSubsequence =
     keywords.length === 1 &&
     ASCII_ALNUM_SUBSEQUENCE_PATTERN.test(normalizedQuery);
@@ -316,12 +343,12 @@ function scorePromptSearchMatch(
   query: PreparedPromptSearchQuery,
   fullTextMatchedIds?: ReadonlySet<string>,
 ): number {
-  const titleLower = prompt.title.toLowerCase();
-  const descLower = (prompt.description || "").toLowerCase();
-  const lowerTags =
-    prompt.tags.length > 0
-      ? prompt.tags.map((tag) => tag.toLowerCase())
-      : [];
+  const titleLower = normalizeSearchText(prompt.title);
+  const descLower = normalizeSearchText(prompt.description || "");
+  const lowerTags: string[] = [];
+  for (const tag of prompt.tags) {
+    lowerTags.push(normalizeSearchText(tag));
+  }
   const matchedFullText = Boolean(fullTextMatchedIds?.has(prompt.id));
 
   if (query.keywords.length > 1) {
@@ -412,15 +439,15 @@ export function getPromptSearchMatchSources(
   }
 
   const preparedQuery = preparePromptSearchQuery(trimmedQuery);
-  const titleLower = prompt.title.toLowerCase();
+  const titleLower = normalizeSearchText(prompt.title);
   let descLower = "";
   if (prompt.description) {
-    descLower = prompt.description.toLowerCase();
+    descLower = normalizeSearchText(prompt.description);
   }
 
   const lowerTags: string[] = [];
   for (const tag of prompt.tags) {
-    lowerTags.push(tag.toLowerCase());
+    lowerTags.push(normalizeSearchText(tag));
   }
 
   const matchedFullText = Boolean(fullTextMatchedIds?.has(prompt.id));
@@ -526,7 +553,7 @@ export function getPromptSearchExplainSource(
   }
 
   const preparedQuery = preparePromptSearchQuery(trimmedQuery);
-  const titleLower = prompt.title.toLowerCase();
+  const titleLower = normalizeSearchText(prompt.title);
   const uncoveredByTitle: string[] = [];
 
   for (const keyword of preparedQuery.keywords) {
@@ -541,12 +568,12 @@ export function getPromptSearchExplainSource(
 
   let descLower = "";
   if (prompt.description) {
-    descLower = prompt.description.toLowerCase();
+    descLower = normalizeSearchText(prompt.description);
   }
 
   const lowerTags: string[] = [];
   for (const tag of prompt.tags) {
-    lowerTags.push(tag.toLowerCase());
+    lowerTags.push(normalizeSearchText(tag));
   }
 
   const matchedFullText = Boolean(fullTextMatchedIds?.has(prompt.id));
@@ -687,8 +714,10 @@ export function sortVisiblePrompts(
   sortOrder: SortOrder,
 ): PromptSummary[] {
   const sorted = [...prompts];
-  const childCountById =
-    sortBy === "childCount" ? getDirectChildCountById(prompts) : new Map();
+  let childCountById = new Map<string, number>();
+  if (sortBy === "childCount") {
+    childCountById = getDirectChildCountById(prompts);
+  }
   sorted.sort((a, b) => {
     let comparison = 0;
     switch (sortBy) {
@@ -714,7 +743,10 @@ export function sortVisiblePrompts(
         comparison = 0;
     }
 
-    const sortComparison = sortOrder === "asc" ? comparison : -comparison;
+    let sortComparison = -comparison;
+    if (sortOrder === "asc") {
+      sortComparison = comparison;
+    }
     if (sortBy === "childCount" && sortComparison !== 0) {
       return sortComparison;
     }

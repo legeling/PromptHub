@@ -1,0 +1,47 @@
+.titleCell {
+  overflow: hidden;
+}
+
+.titleCellRow {
+  display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
+  align-items: center;
+  column-gap: 0.5rem;
+  row-gap: 0.25rem;
+}
+
+.titleLeading {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.titleMain {
+  display: flex;
+  flex: 1 1 4.5rem;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 0.5rem;
+  row-gap: 0.25rem;
+  min-width: min(100%, 4.5rem);
+  max-width: 100%;
+}
+
+.titleButton {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.searchMatchBadge {
+  display: inline-block;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+}

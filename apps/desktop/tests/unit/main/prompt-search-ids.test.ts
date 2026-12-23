@@ -255,4 +255,125 @@ describe("PromptDB.searchIds", () => {
     ]);
     expect(db.searchIds("alpha [")).toEqual([]);
   });
+
+  it("matches non-ASCII Unicode case variants and NFC/NFD forms consistently across text columns, JSON tags, and multi-word cross-field AND", () => {
+    const cafeTitle = db.create({
+      title: "CAFÉ 夏季菜单",
+      userPrompt: "冷萃新品",
+      tags: ["FAÇADE"],
+    });
+    const cafeBody = db.create({
+      title: "法文校对",
+      userPrompt: "保留品牌 CAFÉ 原文",
+      notes: "复核 Über 德语段落",
+      tags: ["ÑOÑO"],
+    });
+    const nfdEntry = db.create({
+      title: "CAFE\u0301 NFD 档案",
+      description: "U\u0308BER 描述",
+      systemPrompt: "МОСКВА 系统指令",
+      userPrompt: "N\u0303OÑO 正文",
+      tags: ["CAFE\u0301", "МОСКВА"],
+    });
+    db.create({
+      title: "纯 ASCII 对照",
+      userPrompt: "plain cafe without accent",
+      tags: ["plain"],
+    });
+
+    // 法语 CAFÉ / café / Café / NFD CAFE\u0301 全部一致召回
+    const expectedCafeIds = [cafeTitle.id, cafeBody.id, nfdEntry.id].sort();
+    expect(db.searchIds("CAFÉ").sort()).toEqual(expectedCafeIds);
+    expect(db.searchIds("café").sort()).toEqual(expectedCafeIds);
+    expect(db.searchIds("Café").sort()).toEqual(expectedCafeIds);
+    expect(db.searchIds("CAFE\u0301").sort()).toEqual(expectedCafeIds);
+    expect(db.searchIds("cafe\u0301").sort()).toEqual(expectedCafeIds);
+
+    // 大小写混合的多词跨字段 AND（如 accent.log 的 CAFÉ 原文）
+    expect(db.searchIds("CAFÉ 原文")).toEqual([cafeBody.id]);
+    expect(db.searchIds("café 原文")).toEqual([cafeBody.id]);
+    expect(db.searchIds("cafe\u0301 原文")).toEqual([cafeBody.id]);
+
+    // 德语、法语 Ç、西语 Ñ、西里尔字母（含 JSON tags 与 NFC/NFD）
+    expect(db.searchIds("façade")).toEqual([cafeTitle.id]);
+    expect(db.searchIds("ÜBER").sort()).toEqual(
+      [cafeBody.id, nfdEntry.id].sort(),
+    );
+    expect(db.searchIds("über").sort()).toEqual(
+      [cafeBody.id, nfdEntry.id].sort(),
+    );
+    expect(db.searchIds("u\u0308ber").sort()).toEqual(
+      [cafeBody.id, nfdEntry.id].sort(),
+    );
+    expect(db.searchIds("ñoño").sort()).toEqual(
+      [cafeBody.id, nfdEntry.id].sort(),
+    );
+    expect(db.searchIds("москва")).toEqual([nfdEntry.id]);
+    expect(db.searchIds("Москва")).toEqual([nfdEntry.id]);
+
+    // 多词跨字段 AND 跨非 ASCII 标题/标签/正文
+    expect(db.searchIds("ñoño 德语段落")).toEqual([cafeBody.id]);
+    expect(db.searchIds("москва n\u0303oño")).toEqual([nfdEntry.id]);
+
+    // 防误召：无重音 ASCII cafe 不应误命中仅有 CAFÉ 的记录（仅命中对照组）
+    expect(db.searchIds("cafe")).toHaveLength(1);
+    // 空字节拦截与通配符转义仍严格生效
+    expect(db.searchIds("CAFÉ\0原文")).toEqual([]);
+  });
+
+  it("folds Greek final sigma (U+03C2) to standard lowercase sigma (U+03C3) consistently across title, body, tags, and multi-field AND", () => {
+    const greekTitle = db.create({
+      title: "ΚΟΣΜΟΣ 标题",
+      userPrompt: "普通希腊正文",
+      notes: "标题专属备注",
+      tags: ["希腊标题"],
+    });
+    const greekBody = db.create({
+      title: "希腊正文样本",
+      userPrompt: "正文包含 ΚΟΣΜΟΣ 词条",
+      notes: "正文专属备注",
+      tags: ["希腊正文"],
+    });
+    const greekTag = db.create({
+      title: "希腊标签样本",
+      userPrompt: "普通标签测试正文",
+      notes: "标签专属备注",
+      tags: ["ΚΟΣΜΟΣ"],
+    });
+    db.create({
+      title: "CAFÉ 重音保留对照",
+      userPrompt: "仅包含带重音 CAFÉ",
+      tags: ["CAFÉ"],
+    });
+
+    const expectedGreekIds = [greekTitle.id, greekBody.id, greekTag.id].sort();
+    const sigmaQueries = [
+      "ΚΟΣΜΟΣ",
+      "κοσμος",
+      "ΚΟΣ",
+      "κοσ",
+      "κος",
+      "ΚοΣ",
+      "κοΣ",
+      "ΟΣ",
+      "ος",
+      "ΣΜ",
+      "σμ",
+      "Σ",
+      "ς",
+      "σ",
+    ];
+    for (const query of sigmaQueries) {
+      expect(db.searchIds(query).sort()).toEqual(expectedGreekIds);
+    }
+
+    // 多词跨字段 AND 组合（词尾 Sigma 变体 + 备注字段）
+    expect(db.searchIds("ΚΟΣ 标题专属备注")).toEqual([greekTitle.id]);
+    expect(db.searchIds("κος 正文专属备注")).toEqual([greekBody.id]);
+    expect(db.searchIds("ΚοΣ 标签专属备注")).toEqual([greekTag.id]);
+    expect(db.searchIds("κοΣ 标签专属备注")).toEqual([greekTag.id]);
+
+    // 保留重音区分：无重音 cafe 仍不误召 CAFÉ
+    expect(db.searchIds("cafe")).toEqual([]);
+  });
 });
