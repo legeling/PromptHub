@@ -52,6 +52,7 @@ function PromptDetailImages() {
               })}
               className="h-[86px] w-[86px] object-contain hover:scale-105 transition-transform duration-smooth cursor-pointer"
               fallbackClassName="h-[86px] w-[86px]"
+              enableNativeDrag
               onClick={() => detail.setPreviewImage(image)}
             />
           </div>
@@ -68,23 +69,25 @@ function PromptDetailTag({ tag }: { tag: string }) {
   const removeLabel = `${t("prompt.removeTag", "Remove tag").replace(/\s*\{\{tag\}\}/g, "")}: ${tag}`;
   return (
     <span
-      className={`inline-flex max-w-full items-center rounded-full text-xs font-medium transition-colors ${filtered ? "bg-primary text-white" : "bg-accent text-accent-foreground"}`}
+      className={`focus-group-ring inline-flex max-w-full items-center rounded-full text-xs font-medium transition-colors ${filtered ? "bg-primary text-white" : "bg-accent text-accent-foreground"}`}
     >
       <button
         type="button"
+        data-focus-ring="none"
         onClick={() => detail.handleTagFilterClick(tag)}
         title={t("prompt.filterByTag", "Filter by tag")}
-        className={`inline-flex min-w-0 items-center gap-1 rounded-l-full px-3 py-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 ${filtered ? "hover:bg-primary/90" : "hover:bg-primary hover:text-white"}`}
+        className={`inline-flex min-w-0 items-center gap-1 rounded-l-full px-3 py-1.5 transition-colors focus-visible:outline-none focus-visible:ring-0 ${filtered ? "hover:bg-primary/90 focus-visible:bg-black/15" : "hover:bg-primary hover:text-white focus-visible:bg-primary/15 focus-visible:text-primary"}`}
       >
         <HashIcon aria-hidden="true" className="h-3 w-3 shrink-0" />
         <span className="max-w-[11rem] truncate">{tag}</span>
       </button>
       <button
         type="button"
+        data-focus-ring="none"
         onClick={() => void detail.handleDetailRemoveTag(tag)}
         title={removeLabel}
         aria-label={removeLabel}
-        className={`inline-flex items-center justify-center rounded-r-full py-1.5 pl-1 pr-2 transition-colors focus-visible:outline-none focus-visible:ring-2 ${filtered ? "text-white/85 hover:bg-primary/90 hover:text-white focus-visible:ring-primary-foreground/30" : "text-muted-foreground hover:bg-destructive/10 hover:text-destructive focus-visible:ring-destructive/30"}`}
+        className={`inline-flex items-center justify-center rounded-r-full py-1.5 pl-1 pr-2 transition-colors focus-visible:outline-none focus-visible:ring-0 ${filtered ? "text-white/85 hover:bg-primary/90 hover:text-white focus-visible:bg-black/15 focus-visible:text-white" : "text-muted-foreground hover:bg-destructive/10 hover:text-destructive focus-visible:bg-destructive/15 focus-visible:text-destructive"}`}
       >
         <XIcon aria-hidden="true" className="h-3 w-3" />
       </button>

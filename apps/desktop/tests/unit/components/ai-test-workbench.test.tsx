@@ -27,6 +27,23 @@ const publishNotificationMock = vi
 const chatCompletionMock = vi.fn();
 const multiModelCompareMock = vi.fn();
 const generateImageMock = vi.fn();
+const DRAG_TEST_PNG =
+  "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAGklEQVR42mOYsnjHf0oww6gBowaMGjBcDAAAIk3uH0+RjJoAAAAASUVORK5CYII=";
+const DRAG_TEST_TOKEN = "drag-staged://a4da8c3f-258e-421d-ab60-07bdb61a3cc2";
+const SECOND_DRAG_TOKEN = "drag-staged://943b92fa-7696-46d3-8906-bca296749ef1";
+const DRAG_TEST_REMOTE = "https://example.com/generated.png";
+const GENERATED_DRAG_CASES = Object.freeze([
+  {
+    result: { url: DRAG_TEST_REMOTE },
+    source: DRAG_TEST_REMOTE,
+    kind: "HTTPS",
+  },
+  {
+    result: { b64_json: DRAG_TEST_PNG },
+    source: "data:image/png;base64," + DRAG_TEST_PNG,
+    kind: "Base64",
+  },
+]);
 
 vi.mock("../../../src/renderer/services/ai", async (importOriginal) => {
   const actual =
@@ -715,6 +732,172 @@ describe("AiTestModal workbench", () => {
       "https://example.com/generated.png",
     );
     expect(onAddImage).toHaveBeenCalledWith("generated-local.png");
+  });
+
+  /**
+   * 挂载完整弹窗并走真实生成入口，避免直接构造子组件的本地文件绕过上游筛选。
+   * @throws {Error} 生成按钮或预览未渲染时断言失败。
+   */
+  async function mountDragResult() {
+    const add = vi.fn();
+    const drag = vi.fn();
+    window.electron.startImageDrag = drag;
+    window.electron.downloadImage = vi.fn().mockResolvedValue("saved.png");
+    window.electron.saveImageBase64 = vi.fn().mockResolvedValue(true);
+    await renderWithI18n(
+      <ToastProvider>
+        <AiTestModal
+          isOpen
+          onClose={vi.fn()}
+          onAddImage={add}
+          prompt={{ ...prompt, promptType: "image" }}
+        />
+      </ToastProvider>,
+      { language: "en" },
+    );
+
+    const run = screen.getAllByRole("button", { name: "Test Image" }).at(-1)!;
+    await act(async () => {
+      fireEvent.click(run);
+    });
+    const image = screen.getByRole("img", { name: "Generated 1" });
+    return { add, drag, image, run };
+  }
+
+  it.each(GENERATED_DRAG_CASES)(
+    "$kind 生图仅在暂存完成后允许拖出，添加到提示词仍使用原始结果",
+    async ({ result, source, kind }) => {
+      const pending = createDeferred<string | null>();
+      const stage = vi.fn().mockReturnValue(pending.promise);
+      window.electron.stageImageDrag = stage;
+      generateImageMock.mockResolvedValue({ data: [result] });
+      const { add, drag, image } = await mountDragResult();
+      expect(stage).toHaveBeenCalledWith(source);
+      expect(image).toHaveAttribute("src", source);
+      expect(image).toHaveAttribute("draggable", "false");
+      fireEvent.dragStart(image);
+      expect(drag).not.toHaveBeenCalled();
+
+      await act(async () => pending.resolve(DRAG_TEST_TOKEN));
+      expect(image).toHaveAttribute("draggable", "true");
+      expect(fireEvent.dragStart(image)).toBe(false);
+      expect(drag).toHaveBeenCalledWith(DRAG_TEST_TOKEN);
+      expect(window.electron.downloadImage).not.toHaveBeenCalled();
+      expect(window.electron.saveImageBase64).not.toHaveBeenCalled();
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Add to Prompt" }));
+      });
+      expect(add).toHaveBeenCalledTimes(1);
+      if (kind === "HTTPS") {
+        expect(window.electron.downloadImage).toHaveBeenCalledWith(source);
+        expect(add).toHaveBeenCalledWith("saved.png");
+      } else {
+        expect(window.electron.saveImageBase64).toHaveBeenCalledWith(
+          add.mock.calls[0][0],
+          DRAG_TEST_PNG,
+        );
+      }
+      expect(stage).toHaveBeenCalledTimes(1);
+      fireEvent.error(image);
+      expect(image).toHaveAttribute("draggable", "false");
+      fireEvent.dragStart(image);
+      expect(drag).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(GENERATED_DRAG_CASES)(
+    "$kind 暂存被拒或出错不开放原地址，仍可保存",
+    async ({ result, kind }) => {
+      const stage = vi.fn().mockResolvedValue(null);
+      if (kind === "HTTPS") {
+        stage.mockRejectedValue(new Error("staging unavailable"));
+      }
+      window.electron.stageImageDrag = stage;
+      generateImageMock.mockResolvedValue({ data: [result] });
+      const { add, drag, image } = await mountDragResult();
+      expect(stage).toHaveBeenCalledTimes(1);
+      expect(image).toHaveAttribute("draggable", "false");
+      fireEvent.dragStart(image);
+      expect(drag).not.toHaveBeenCalled();
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Add to Prompt" }));
+      });
+      expect(add).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("多图暂存逆序完成时只启用各自已就绪的令牌", async () => {
+    const first = createDeferred<string | null>();
+    const second = createDeferred<string | null>();
+    const stage = vi.fn()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    window.electron.stageImageDrag = stage;
+    generateImageMock.mockResolvedValue({
+      data: GENERATED_DRAG_CASES.map(({ result }) => result),
+    });
+
+    const { image, drag } = await mountDragResult();
+    const next = screen.getByRole("img", { name: "Generated 2" });
+    expect(stage).toHaveBeenCalledTimes(2);
+    await act(async () => second.resolve(SECOND_DRAG_TOKEN));
+    expect(image).toHaveAttribute("draggable", "false");
+    expect(next).toHaveAttribute("draggable", "true");
+    fireEvent.dragStart(next);
+    expect(drag).toHaveBeenLastCalledWith(SECOND_DRAG_TOKEN);
+
+    await act(async () => first.resolve(DRAG_TEST_TOKEN));
+    fireEvent.dragStart(image);
+    expect(drag).toHaveBeenLastCalledWith(DRAG_TEST_TOKEN);
+    fireEvent.dragStart(next);
+    expect(drag).toHaveBeenLastCalledWith(SECOND_DRAG_TOKEN);
+  });
+
+  it("重新生图时忽略上一轮迟到的暂存令牌，即便结果地址相同", async () => {
+    const stale = createDeferred<string | null>();
+    const stage = vi.fn().mockReturnValueOnce(stale.promise).mockResolvedValue(null);
+    window.electron.stageImageDrag = stage;
+    const { run, drag } = await mountDragResult();
+    await act(async () => {
+      fireEvent.click(run);
+    });
+    expect(stage).toHaveBeenCalledTimes(2);
+    await act(async () => stale.resolve(DRAG_TEST_TOKEN));
+    const next = screen.getByRole("img", { name: "Generated 1" });
+    expect(next).toHaveAttribute("draggable", "false");
+    fireEvent.dragStart(next);
+    expect(drag).not.toHaveBeenCalled();
+  });
+
+  it("已选和未选的缺图按钮只读出安全文件名或序号", async () => {
+    const images = [
+      "/fixture/private-dir/lost.png",
+      "C:\\private-dir\\",
+      "data:image/png;base64,YQ==",
+    ];
+    await renderWithI18n(
+      <ToastProvider>
+        <AiTestModal
+          isOpen
+          onClose={vi.fn()}
+          prompt={{ ...prompt, promptType: "image", images }}
+        />
+      </ToastProvider>,
+      { language: "en" },
+    );
+
+    for (const name of ["lost.png", "#2", "#3"]) {
+      const button = screen.getByRole("button", {
+        name: "Deselect reference image " + name,
+      });
+      fireEvent.error(button.querySelector("img")!);
+      expect(button).toHaveAttribute("aria-pressed", "true");
+      expect(button.outerHTML).not.toContain("private-dir");
+      fireEvent.click(button);
+      expect(button).toHaveAttribute("aria-label", "Select reference image " + name);
+      expect(button).toHaveAttribute("aria-pressed", "false");
+    }
   });
 
   it("cleans up generated image download links when the browser click fails", async () => {

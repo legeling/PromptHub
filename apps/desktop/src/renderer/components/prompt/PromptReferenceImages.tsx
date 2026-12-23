@@ -1,9 +1,13 @@
 import { DownloadIcon, XIcon } from "lucide-react";
-import { useState, type ReactElement } from "react";
+import { useCallback, useState, type DragEvent, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { usePromptImageExport } from "../../hooks/usePromptImageExport";
+import {
+  canStartManagedImageDrag,
+  startManagedImageDragFromRenderer,
+} from "../../utils/image-drag-out";
 import { ImagePreviewModal } from "../ui/ImagePreviewModal";
-import { resolveLocalImageSrc } from "../../utils/media-url";
+import { LocalImage } from "../ui/LocalImage";
 
 interface PromptReferenceImagesProps {
   images: readonly string[];
@@ -28,32 +32,66 @@ export function PromptReferenceImages({
 }: PromptReferenceImagesProps): ReactElement {
   const { t } = useTranslation();
   const [preview, setPreview] = useState<string | null>(null);
+  const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
   const { isExporting, exportImage } = usePromptImageExport();
+
+  const handleErrorStateChange = useCallback(
+    (key: string, hasError: boolean): void => {
+      setFailedImages((prev) => {
+        if (Boolean(prev[key]) === hasError) {
+          return prev;
+        }
+        return {
+          ...prev,
+          [key]: hasError,
+        };
+      });
+    },
+    [],
+  );
 
   return (
     <>
       {images.map((image, index) => {
+        const itemKey = `${image}-${index}`;
+        const isFailed = Boolean(failedImages[itemKey]);
+        const canDragOut = !isFailed && canStartManagedImageDrag(image);
         const downloadLabel = t("prompt.downloadReferenceImage", {
           index: index + 1,
           defaultValue: "Download reference image {{index}}",
         });
+        const handleDragStart = (event: DragEvent<HTMLButtonElement>): void => {
+          if (!canDragOut) {
+            return;
+          }
+          event.preventDefault();
+          event.stopPropagation();
+          startManagedImageDragFromRenderer(image);
+        };
         return (
           <div
-            key={`${image}-${index}`}
+            key={itemKey}
             className="group relative h-24 w-24 overflow-hidden rounded-lg border border-border"
           >
             <button
               type="button"
+              draggable={canDragOut}
+              onDragStart={handleDragStart}
               onClick={() => setPreview(image)}
               aria-label={t("prompt.previewReferenceImage", {
                 index: index + 1,
               })}
               className="h-full w-full cursor-zoom-in focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
             >
-              <img
-                src={resolveLocalImageSrc(image)}
+              <LocalImage
+                src={image}
                 alt={`preview-${index}`}
                 className="h-full w-full object-cover"
+                fallbackClassName="h-full w-full"
+                enableNativeDrag
+                onErrorStateChange={(hasError) =>
+                  handleErrorStateChange(itemKey, hasError)
+                }
               />
             </button>
             <button

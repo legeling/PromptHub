@@ -16,7 +16,38 @@ import type {
   GenerationOutputRecord,
 } from "@prompthub/shared/types";
 import { useTranslation } from "react-i18next";
+import { getGeneratedImageDragProps } from "../../utils/image-drag-out";
 import { resolveLocalGenerationImageSrc } from "../../utils/media-url";
+
+/**
+ * 批次清单存放字面文件名，逐段编码防止百分号被预览协议解释为第二次转义。
+ * @throws {URIError} 仅当清单包含无效的 Unicode 代理项时编码失败。
+ */
+function reviewSource(batchId: string, fileName: string): string {
+  return resolveLocalGenerationImageSrc(
+    encodeURIComponent(batchId) + "/" + encodeURIComponent(fileName),
+  );
+}
+
+/**
+ * 大图与缩略图共用同一预览地址，加载失败仅关闭该地址的拖出能力。
+ * @throws {never} 失败状态保留原有点击预览操作。
+ */
+function ReviewImage({
+  src,
+  ...props
+}: React.ImgHTMLAttributes<HTMLImageElement> & { src: string }) {
+  const [failedSource, setFailedSource] = useState<string>();
+  return (
+    <img
+      {...props}
+      src={src}
+      {...getGeneratedImageDragProps(src, failedSource === src)}
+      onError={() => setFailedSource(src)}
+      onLoad={() => setFailedSource(undefined)}
+    />
+  );
+}
 
 interface ReviewSelection {
   batchId: string;
@@ -119,8 +150,8 @@ function ReviewThumbnail({
           { index: slotIndex + 1 },
         )}
       >
-        <img
-          src={resolveLocalGenerationImageSrc(`${batch.id}/${output.fileName}`)}
+        <ReviewImage
+          src={reviewSource(batch.id, output.fileName)}
           alt=""
           className="h-full w-full object-cover"
           loading="lazy"
@@ -280,9 +311,7 @@ export function ImageGenerationReviewStage(
   const output = focusedSlot?.output;
   if (!output || !focusedSlot) return null;
   const selection = { batchId: props.batch.id, output };
-  const source = resolveLocalGenerationImageSrc(
-    `${props.batch.id}/${output.fileName}`,
-  );
+  const source = reviewSource(props.batch.id, output.fileName);
 
   return (
     <section className="flex h-full min-h-0 flex-col items-center overflow-y-auto px-5 py-4">
@@ -311,7 +340,7 @@ export function ImageGenerationReviewStage(
           })}
           className="flex h-full min-h-56 w-full items-center justify-center overflow-hidden rounded-lg bg-muted/10 p-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
         >
-          <img
+          <ReviewImage
             src={source}
             alt={t("generation.outputAlt", {
               index: focusedSlot.index + 1,

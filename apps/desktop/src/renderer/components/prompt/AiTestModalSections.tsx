@@ -1,4 +1,4 @@
-import type { RefObject } from "react";
+import { useEffect, useState, type RefObject } from "react";
 import type { TFunction } from "i18next";
 import {
   DownloadIcon,
@@ -8,13 +8,108 @@ import {
   XIcon,
 } from "lucide-react";
 
+import { isWebRuntime } from "../../runtime";
 import type { AIModelConfig } from "../../stores/settings.store";
+import {
+  extractSafeDisplayImageName,
+  getGeneratedImageDragProps,
+} from "../../utils/image-drag-out";
+import { resolveLocalImageSrc } from "../../utils/media-url";
 import { LocalImage } from "../ui/LocalImage";
 import {
   MAX_AI_TEST_IMAGE_BYTES,
   MAX_AI_TEST_IMAGES,
   type AiTestImageAttachment,
 } from "./ai-test-modal-config";
+
+const STAGEABLE_IMAGE = /^(?:https:\/\/|data:image\/)/iu;
+
+interface DragResults {
+  images: string[];
+  tokens: Record<number, string>;
+}
+
+/**
+ * 每张生成图独立准备，不等待整批。以本轮数组身份隔离关闭弹窗或重试后迟到的令牌。
+ * @throws {never} 暂存失败时仍可正常预览和添加到提示词。
+ */
+export function useGeneratedImageDragTokens(images: string[], active: boolean) {
+  const [results, setResults] = useState<DragResults>();
+  useEffect(() => {
+    const stage = window.electron?.stageImageDrag;
+    if (
+      !active ||
+      !images.length ||
+      isWebRuntime() ||
+      typeof stage !== "function" ||
+      typeof window.electron?.startImageDrag !== "function"
+    ) {
+      setResults(undefined);
+      return;
+    }
+
+    let cancelled = false;
+
+    /**
+     * 按结果下标单独发布，后返回的旧请求不能覆盖当前图片。
+     * @throws {never} 单张图片失败时保留其它图片的拖出能力。
+     */
+    async function prepare(source: string, index: number) {
+      try {
+        const token = await stage?.(source);
+        if (cancelled || !token) {
+          return;
+        }
+        setResults((previous) => {
+          const tokens = { ...previous?.tokens };
+          tokens[index] = token;
+          return { images, tokens };
+        });
+      } catch {
+        // 不把含签名的原始链接或 Base64 写入错误日志。
+        return;
+      }
+    }
+
+    setResults(undefined);
+    images.forEach((source, index) => {
+      if (STAGEABLE_IMAGE.test(source)) {
+        void prepare(source, index);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [active, images]);
+
+  if (active && results?.images === images) {
+    return results.tokens;
+  }
+  return undefined;
+}
+
+/**
+ * 读屏标签与缺失占位复用同一脱敏规则，无法提取文件名时仅朗读序号。
+ * @throws {never} 文件名不可用不影响选择操作。
+ */
+function referenceLabel(
+  t: TFunction,
+  selected: boolean,
+  image: string,
+  index: number,
+): string {
+  const name = extractSafeDisplayImageName(image) || "#" + (index + 1);
+  if (selected) {
+    return t("prompt.aiTestDeselectReferenceImage", {
+      name,
+      defaultValue: "Deselect reference image " + name,
+    });
+  }
+  return t("prompt.aiTestSelectReferenceImage", {
+    name,
+    defaultValue: "Select reference image " + name,
+  });
+}
 
 interface AiTestAttachmentsProps {
   attachments: AiTestImageAttachment[];
@@ -92,24 +187,19 @@ export function AiTestAttachments({
             )}
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            {promptImages.map((imageName) => {
+            {promptImages.map((imageName, index) => {
               const selected = selectedReferenceImages.includes(imageName);
               return (
                 <button
                   type="button"
                   key={imageName}
                   onClick={() => onToggleReference(imageName)}
-                  aria-label={
-                    selected
-                      ? t("prompt.aiTestDeselectReferenceImage", {
-                          name: imageName,
-                          defaultValue: `Deselect reference image ${imageName}`,
-                        })
-                      : t("prompt.aiTestSelectReferenceImage", {
-                          name: imageName,
-                          defaultValue: `Select reference image ${imageName}`,
-                        })
-                  }
+                  aria-label={referenceLabel(
+                    t,
+                    selected,
+                    imageName,
+                    index,
+                  )}
                   aria-pressed={selected}
                   className={`relative overflow-hidden rounded-lg border text-left transition-colors ${
                     selected
@@ -123,6 +213,7 @@ export function AiTestAttachments({
                     aria-hidden="true"
                     className="h-24 w-full object-cover"
                     fallbackClassName="h-24 w-full"
+                    enableNativeDrag
                   />
                   <div className="absolute left-1.5 top-1.5 rounded-md bg-background/90 px-1.5 py-0.5 text-[10px] font-medium">
                     {selected
@@ -187,6 +278,7 @@ export function AiTestAttachments({
 interface AiImageGenerationSectionProps {
   defaultImageModel: AIModelConfig | null;
   generatedImages: string[];
+  generatedDragTokens?: Record<number, string>;
   imageGenerationError: string | null;
   isLoading: boolean;
   onAddImage?: (imageUrl: string) => void;
@@ -199,6 +291,7 @@ interface AiImageGenerationSectionProps {
 export function AiImageGenerationSection({
   defaultImageModel,
   generatedImages,
+  generatedDragTokens,
   imageGenerationError,
   isLoading,
   onAddImage,
@@ -207,6 +300,14 @@ export function AiImageGenerationSection({
   providerName,
   t,
 }: AiImageGenerationSectionProps) {
+  const [failedGeneratedIndices, setFailedGeneratedIndices] = useState<
+    Record<number, boolean>
+  >({});
+
+  useEffect(() => {
+    setFailedGeneratedIndices({});
+  }, [generatedImages]);
+
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
@@ -259,40 +360,56 @@ export function AiImageGenerationSection({
             {t("settings.generatedImages", "生成的图片")}
           </h4>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {generatedImages.map((imageUrl, index) => (
-              <div
-                key={index}
-                className="relative group rounded-lg overflow-hidden border border-border"
-              >
-                <img
-                  src={imageUrl}
-                  alt={`Generated ${index + 1}`}
-                  className="w-full h-auto object-cover"
-                />
-                <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2">
-                  {onAddImage && (
+            {generatedImages.map((imageUrl, index) => {
+              const isFailed = Boolean(failedGeneratedIndices[index]);
+              const dragProps = getGeneratedImageDragProps(
+                imageUrl,
+                isFailed,
+                generatedDragTokens?.[index],
+              );
+
+              return (
+                <div
+                  key={index}
+                  className="relative group rounded-lg overflow-hidden border border-border"
+                >
+                  <img
+                    src={resolveLocalImageSrc(imageUrl)}
+                    alt={`Generated ${index + 1}`}
+                    {...dragProps}
+                    onError={() => {
+                      setFailedGeneratedIndices((prev) => ({
+                        ...prev,
+                        [index]: true,
+                      }));
+                    }}
+                    className="w-full h-auto object-cover"
+                  />
+                  <div className="pointer-events-none absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2">
+                    {onAddImage && (
+                      <button
+                        type="button"
+                        onClick={() => onAddImage(imageUrl)}
+                        className="pointer-events-auto flex items-center gap-1 px-3 py-2 rounded-lg bg-primary text-white text-xs font-medium hover:bg-primary/90"
+                        title={t("prompt.addToPrompt", "添加到 Prompt")}
+                      >
+                        <PlusIcon className="w-4 h-4" aria-hidden="true" />
+                        {t("prompt.addToPrompt", "添加到 Prompt")}
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={() => onAddImage(imageUrl)}
-                      className="flex items-center gap-1 px-3 py-2 rounded-lg bg-primary text-white text-xs font-medium hover:bg-primary/90"
-                      title={t("prompt.addToPrompt", "添加到 Prompt")}
+                      onClick={() => onDownloadImage(imageUrl, index)}
+                      aria-label={t("common.download", "下载")}
+                      className="pointer-events-auto flex items-center gap-1 px-3 py-2 rounded-lg bg-muted text-foreground text-xs font-medium hover:bg-muted/80"
+                      title={t("common.download", "下载")}
                     >
-                      <PlusIcon className="w-4 h-4" aria-hidden="true" />
-                      {t("prompt.addToPrompt", "添加到 Prompt")}
+                      <DownloadIcon className="w-4 h-4" aria-hidden="true" />
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => onDownloadImage(imageUrl, index)}
-                    aria-label={t("common.download", "下载")}
-                    className="flex items-center gap-1 px-3 py-2 rounded-lg bg-muted text-foreground text-xs font-medium hover:bg-muted/80"
-                    title={t("common.download", "下载")}
-                  >
-                    <DownloadIcon className="w-4 h-4" aria-hidden="true" />
-                  </button>
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}

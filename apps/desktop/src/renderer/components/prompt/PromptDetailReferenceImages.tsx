@@ -57,6 +57,7 @@ export function PromptDetailReferenceImages({
                 })}
                 className="max-h-[200px] max-w-[200px] cursor-pointer object-cover transition-transform duration-smooth hover:scale-105"
                 fallbackClassName="h-[150px] w-[200px]"
+                enableNativeDrag
                 onClick={() => onPreview(img)}
               />
               <button

@@ -29,6 +29,7 @@ export function BackgroundImageBackdrop({
           alt={alt}
           className="h-full w-full object-cover object-center"
           fallbackClassName="h-full w-full"
+          enableNativeDrag={false}
         />
       </div>
       <div

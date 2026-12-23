@@ -55,6 +55,7 @@ import {
 } from "./ai-test-modal-config";
 import {
   AiImageGenerationSection,
+  useGeneratedImageDragTokens,
   AiTestAttachments,
 } from "./AiTestModalSections";
 
@@ -84,6 +85,7 @@ export function AiTestModal({
     null,
   );
   const [generatedImages, setGeneratedImages] = useState<string[]>([]);
+  const generatedDragTokens = useGeneratedImageDragTokens(generatedImages, isOpen);
   const [imageGenerationError, setImageGenerationError] = useState<
     string | null
   >(null);
@@ -1422,6 +1424,7 @@ export function AiTestModal({
               <AiImageGenerationSection
                 defaultImageModel={defaultImageModel}
                 generatedImages={generatedImages}
+                generatedDragTokens={generatedDragTokens}
                 imageGenerationError={imageGenerationError}
                 isLoading={isImageLoading}
                 onAddImage={

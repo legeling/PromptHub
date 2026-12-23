@@ -16,6 +16,8 @@ export function PromptTableThumbnail({ prompt }: { prompt: PromptSummary }): Rea
         alt={prompt.title}
         aria-label={t('prompt.preview')}
         className="h-12 w-12 rounded-md border border-border/60 object-cover"
+        compactFallback
+        enableNativeDrag={false}
         onClick={imageSrc ? () => setPreviewOpen(true) : undefined}
       />
       <ImagePreviewModal

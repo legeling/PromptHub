@@ -1,5 +1,5 @@
-import { BrowserWindow, ipcMain, dialog, shell } from "electron";
-import type { IpcMainInvokeEvent, OpenDialogOptions } from "electron";
+import { app, BrowserWindow, ipcMain, dialog, shell } from "electron";
+import type { IpcMainEvent, IpcMainInvokeEvent, OpenDialogOptions } from "electron";
 import * as http from "http";
 import * as https from "https";
 import path from "path";
@@ -21,9 +21,17 @@ import {
 } from "../services/skill-installer-remote";
 import { getHttpRequestAgent } from "../services/network-proxy";
 import { exportImageWithDialog } from "../services/image-export";
+import {
+  ImageDragStaging,
+  startManagedImageDrag,
+} from "../services/image-drag-out";
 import { getImagesDir, getVideosDir } from "../runtime-paths";
 
-const BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u;
+// 长度与填充位另行校验，避免重复分组在大图上耗尽正则栈。
+const BASE64_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/u;
+const DRAG_DATA_PREFIX = /^data:image\/(?:png|jpe?g|gif|webp);base64,/iu;
+const DRAG_REMOTE_PREFIX = /^https:\/\//iu;
+const DRAG_REMOTE_PROTOCOL = "https:";
 const IMAGE_EXTENSIONS = new Set([".jpg", ".jpeg", ".png", ".gif", ".webp"]);
 const VIDEO_EXTENSIONS = new Set([".mp4", ".webm", ".mov", ".avi", ".mkv"]);
 
@@ -116,15 +124,30 @@ function detectImageBufferExtension(buffer: Buffer): string | null {
   return null;
 }
 
+/**
+ * 所有跳转都重新校验公网地址并固定请求目标；自动暂存仅允许 HTTPS，不能降级到明文。
+ * @throws {Error} 协议、地址、响应类型、大小或跳转次数不符合约束，或请求失败。
+ */
 async function downloadImageBuffer(
   targetUrl: string,
   redirectCount = 0,
+  httpsOnly = false,
+  baseUrl?: URL,
 ): Promise<{ buffer: Buffer; finalUrl: string; contentType?: string }> {
   if (redirectCount > IMAGE_DOWNLOAD_MAX_REDIRECTS) {
     throw new Error("Too many redirects while downloading image");
   }
 
-  const parsedUrl = new URL(targetUrl);
+  const parsedUrl = new URL(targetUrl, baseUrl);
+  if (
+    httpsOnly &&
+    (parsedUrl.protocol !== DRAG_REMOTE_PROTOCOL ||
+      parsedUrl.username ||
+      parsedUrl.password)
+  ) {
+    throw new Error("Invalid staging URL");
+  }
+
   if (
     !(["http:", "https:"] as const).includes(
       parsedUrl.protocol as "http:" | "https:",
@@ -169,8 +192,12 @@ async function downloadImageBuffer(
 
         if (statusCode >= 300 && statusCode < 400 && location) {
           response.resume();
-          const nextUrl = new URL(location, parsedUrl).toString();
-          void downloadImageBuffer(nextUrl, redirectCount + 1)
+          void downloadImageBuffer(
+            location,
+            redirectCount + 1,
+            httpsOnly,
+            parsedUrl,
+          )
             .then(resolve)
             .catch(reject);
           return;
@@ -387,7 +414,92 @@ function showSenderOwnedOpenDialog(
     : dialog.showOpenDialog(options);
 }
 
+/**
+ * 复用下载与保存的安全限制，文件后缀只认内容，避免把外部地址或伪装的载荷直接交给系统。
+ * @throws {Error} 不支持的来源、不可用的外站、超限数据或非图片字节交由暂存服务降级。
+ */
+async function readDragImage(source: string) {
+  const prefix = DRAG_DATA_PREFIX.exec(source);
+  let buffer: Buffer;
+  if (prefix) {
+    buffer = decodeMediaBase64(source.slice(prefix[0].length));
+  } else {
+    if (!DRAG_REMOTE_PREFIX.test(source) || !(await isValidExternalUrl(source))) {
+      throw new Error("Invalid staging source");
+    }
+    const downloaded = await downloadImageBuffer(
+      source,
+      0,
+      true,
+    );
+    buffer = downloaded.buffer;
+  }
+
+  const extension = detectImageBufferExtension(buffer);
+  if (!extension) {
+    throw new Error("Unsupported image bytes");
+  }
+  return { buffer, extension };
+}
+
+/**
+ * 将暂存绑定到主进程，弹窗关闭后仍给系统接收方留出读取时间。
+ * @throws {never} 宿主缺少退出通知或临时目录时保留已落盘图片的拖出能力。
+ */
+function createImageDragStaging(): ImageDragStaging | undefined {
+  try {
+    if (typeof app.once !== "function") {
+      return undefined;
+    }
+
+    const staging = new ImageDragStaging(app.getPath("temp"));
+    app.once("before-quit", () => staging.dispose());
+    return staging;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * 大文件准备异步完成，拖出事件只同步校验来源并发起原生操作。
+ * @throws {Error} 重复注册同名 IPC 时由 Electron 报错。
+ */
+function registerImageDragIPC(): void {
+  // 仅提供请求响应的宿主不能接收同步拖出，避免在这类环境中创建无人清理的临时文件。
+  if (typeof ipcMain.on !== "function") {
+    return;
+  }
+
+  const staging = createImageDragStaging();
+  ipcMain.handle(
+    IPC_CHANNELS.IMAGE_STAGE_DRAG,
+    (event: IpcMainInvokeEvent, source: unknown) => {
+      if (!staging || typeof source !== "string") {
+        return null;
+      }
+      return staging.stage(event.sender.id, () => readDragImage(source));
+    },
+  );
+
+  ipcMain.on(
+    IPC_CHANNELS.IMAGE_START_DRAG,
+    (event: IpcMainEvent, source: unknown) => {
+      startManagedImageDrag(
+        event.sender,
+        source,
+        { staging },
+      );
+    },
+  );
+}
+
+/**
+ * 同时注册图片管理与原生拖出，避免在每次打开弹窗时重复安装退出监听。
+ * @throws {Error} 重复注册同名 IPC 时由 Electron 报错。
+ */
 export function registerImageIPC(): void {
+  registerImageDragIPC();
+
   // Select images
   ipcMain.handle(IPC_CHANNELS.DIALOG_SELECT_IMAGE, async (event) => {
     const result = await showSenderOwnedOpenDialog(event, {

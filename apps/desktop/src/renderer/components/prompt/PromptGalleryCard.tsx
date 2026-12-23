@@ -1,5 +1,5 @@
-import { memo, useState } from "react";
-import type { KeyboardEvent } from "react";
+import { memo, useEffect, useState } from "react";
+import type { DragEvent, KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
 import type { PromptSummary } from "@prompthub/shared/types";
 import {
@@ -10,6 +10,10 @@ import {
   StarIcon,
   VideoIcon,
 } from "lucide-react";
+import {
+  canStartManagedImageDrag,
+  startManagedImageDragFromRenderer,
+} from "../../utils/image-drag-out";
 import { resolveLocalImageSrc, resolveLocalVideoSrc } from "../../utils/media-url";
 
 function escapeRegExp(str: string) {
@@ -94,9 +98,27 @@ export const GalleryCard = memo(function GalleryCard({
 
   // Determine media source: prioritize image, then video
   // 确定媒体源：优先图片，其次视频
-  const hasImage = prompt.images && prompt.images.length > 0 && !imageError;
+  const rawImageSrc = prompt.images?.[0] ?? "";
+  useEffect(() => {
+    setImageError(false);
+  }, [rawImageSrc]);
+
+  const hasImage = rawImageSrc.length > 0 && !imageError;
   const hasVideo = prompt.videos && prompt.videos.length > 0 && !videoError;
-  const imageSrc = hasImage ? resolveLocalImageSrc(prompt.images![0]) : null;
+  let imageSrc: string | null = null;
+  if (hasImage) {
+    imageSrc = resolveLocalImageSrc(rawImageSrc);
+  }
+  const canDragImage =
+    !selectable && hasImage && canStartManagedImageDrag(rawImageSrc);
+  const handleImageDragStart = (event: DragEvent<HTMLImageElement>): void => {
+    if (!canDragImage) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    startManagedImageDragFromRenderer(rawImageSrc);
+  };
   const videoSrc = hasVideo ? resolveLocalVideoSrc(prompt.videos![0]) : null;
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== "Enter" && event.key !== " ") {
@@ -135,6 +157,8 @@ export const GalleryCard = memo(function GalleryCard({
             alt={prompt.title}
             className="w-full h-full object-cover transition-transform duration-slow group-hover:scale-110"
             loading="lazy"
+            draggable={canDragImage}
+            onDragStart={handleImageDragStart}
             onError={() => setImageError(true)}
           />
         ) : videoSrc ? (

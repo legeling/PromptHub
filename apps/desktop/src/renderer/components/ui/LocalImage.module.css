@@ -1,0 +1,46 @@
+.fallback {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 6px;
+  overflow: hidden;
+  text-align: center;
+  background: hsl(var(--muted) / 0.45);
+  color: hsl(var(--muted-foreground));
+  box-sizing: border-box;
+}
+
+.fallbackCompact {
+  padding: 0;
+  gap: 0;
+}
+
+.fallbackIcon {
+  width: 18px;
+  height: 18px;
+  opacity: 0.65;
+  flex-shrink: 0;
+}
+
+.fallbackFileName {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  line-height: 1.25;
+  text-decoration: line-through;
+  opacity: 0.85;
+}
+
+.fallbackHint {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10px;
+  line-height: 1.25;
+  opacity: 0.72;
+}
