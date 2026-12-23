@@ -1,6 +1,10 @@
 import { matchesPromptUpdateCondition, PROMPT_UPDATE_CONFLICT, type PromptUpdateCondition } from "@prompthub/shared/utils/prompt-update-condition";
 import { assertVersionImportMatches } from "./version-import";
 import {
+  checkPromptMediaBeforeCommit,
+  runPromptMediaTransaction,
+} from "./prompt-media-coordination";
+import {
   buildPromptKeywordFilterSql,
   containsNullByte,
 } from "./prompt-search-filter";
@@ -18,6 +22,8 @@ import type {
   ResourceVisibility,
 } from "@prompthub/shared/types";
 
+const DEFAULT_PROMPT_VISIBILITY = "private";
+
 /**
  * Build an FTS5 MATCH expression from a user keyword.
  * 将用户搜索关键词构建为 FTS5 MATCH 表达式。
@@ -27,6 +33,7 @@ import type {
  * query matches records containing every term rather than requiring one
  * exact adjacency. Returns null when nothing searchable remains, letting
  * the caller skip keyword filtering entirely.
+ * @throws {never} 只处理字符串。
  */
 export function buildFtsPhraseQuery(keyword: string, matchHanTitlePrefix = false): string | null {
   const phrases = keyword
@@ -92,6 +99,32 @@ interface PromptVersionRow {
   created_at: number;
 }
 
+/**
+ * 导入时间为空时沿用原有当前时间语义。
+ * @throws {never} 无效时间由下游 SQLite 校验。
+ */
+function importTime(value?: string | null): number {
+  if (value) {
+    return new Date(value).getTime();
+  }
+  return Date.now();
+}
+
+/**
+ * 调用者显式传入空值表示清空，只有 undefined 表示沿用旧值。
+ * @throws {never} 只返回选定字段。
+ */
+function updatedField<T>(incoming: T | undefined, stored: T): T {
+  if (incoming !== undefined) {
+    return incoming;
+  }
+  return stored;
+}
+
+/**
+ * 检查直接绑定的文本，避免 SQLite 将其截断。
+ * @throws {Error} 文本包含空字符。
+ */
 function assertPromptTextHasNoNullBytes(
   data:
     | CreatePromptDTO
@@ -108,6 +141,10 @@ function assertPromptTextHasNoNullBytes(
   }
 }
 
+/**
+ * 将导入的历史版本转换为可持久化的行。
+ * @throws {Error} 文本、时间戳或变量无法表示。
+ */
 function normalizeImportedPromptVersion(
   version: PromptVersion,
 ): PromptVersionRow {
@@ -123,9 +160,7 @@ function normalizeImportedPromptVersion(
     variables: JSON.stringify(version.variables ?? []),
     note: version.note ?? null,
     ai_response: version.aiResponse ?? null,
-    created_at: version.createdAt
-      ? new Date(version.createdAt).getTime()
-      : Date.now(),
+    created_at: importTime(version.createdAt),
   };
 }
 
@@ -180,13 +215,23 @@ export class PromptDB {
   /**
    * Create Prompt
    * 创建 Prompt
+   * 首版和正文共享一个提交点，媒体冲突时一起回滚。
+   * @throws {Error} 内容不合法、媒体冲突或持久化失败。
    */
   create(data: CreatePromptDTO): Prompt {
     assertPromptTextHasNoNullBytes(data);
     assertPromptContent(data);
-    return this.db.transaction(() => this.createWithInitialVersion(data))();
+    return runPromptMediaTransaction(this.db, () => {
+      const prompt = this.createWithInitialVersion(data);
+      checkPromptMediaBeforeCommit(this.db, prompt.id, prompt);
+      return prompt;
+    });
   }
 
+  /**
+   * 在调用方事务中写入正文和初始版本。
+   * @throws {Error} 插入失败或首版不完整。
+   */
   private createWithInitialVersion(data: CreatePromptDTO): Prompt {
     const id = uuidv4();
     const now = Date.now();
@@ -201,7 +246,7 @@ export class PromptDB {
 
     stmt.run(
       id,
-      data.visibility || "private",
+      data.visibility || DEFAULT_PROMPT_VISIBILITY,
       data.title,
       data.description || null,
       data.promptType || "text",
@@ -237,16 +282,21 @@ export class PromptDB {
   /**
    * Get Prompt by ID
    * 根据 ID 获取 Prompt
+   * @throws {Error} 查询或行转换失败。
    */
   getById(id: string): Prompt | null {
     const stmt = this.db.prepare("SELECT * FROM prompts WHERE id = ?");
     const row = stmt.get(id) as PromptRow | undefined;
-    return row ? this.rowToPrompt(row) : null;
+    if (!row) {
+      return null;
+    }
+    return this.rowToPrompt(row);
   }
 
   /**
    * Get all Prompts
    * 获取所有 Prompt
+   * @throws {Error} 查询或行转换失败。
    */
   getAll(): Prompt[] {
     const stmt = this.db.prepare(
@@ -266,6 +316,7 @@ export class PromptDB {
    *
    * 获取所有 Prompt 的轻量列表投影：只读列表视图需要的字段，
    * 刻意不读大文本列，缩小列表主路径的传输体积。
+   * @throws {Error} 查询或行转换失败。
    */
   getAllMeta(): PromptSummary[] {
     const stmt = this.db.prepare(
@@ -305,30 +356,43 @@ export class PromptDB {
    * 更新 Prompt
    * Performance optimized: Builds return object in memory instead of re-querying
    * 性能优化：在内存中构建返回对象，而不是重新查询
+   * 基于同一快照写入变更，可见性扩大时连同历史版本核验。
+   * @throws {Error} 并发版本不符、附件冲突或更新失败。
    */
   update(id: string, data: UpdatePromptDTO, expected?: PromptUpdateCondition): Prompt | null {
     assertPromptTextHasNoNullBytes(data);
-    return this.db.transaction(() => {
+    return runPromptMediaTransaction(this.db, () => {
       const current = this.getById(id);
       if (expected !== undefined && !matchesPromptUpdateCondition(current, expected)) {
         throw new Error(PROMPT_UPDATE_CONFLICT);
       }
-      return current ? this.updateExisting(current, data) : null;
-    })();
+      if (!current) {
+        return null;
+      }
+      const updated = this.updateExisting(current, data);
+      // 变更可见性会把已有媒体暴露给其他用户，需要按最终作用域重新校验。
+      if (data.visibility !== undefined && data.visibility !== current.visibility) {
+        checkPromptMediaBeforeCommit(this.db, id, updated);
+        for (const version of this.getVersions(id)) {
+          checkPromptMediaBeforeCommit(this.db, id, version);
+        }
+      } else {
+        checkPromptMediaBeforeCommit(this.db, id, data);
+      }
+      return updated;
+    });
   }
 
+  /**
+   * 按已读取的当前记录生成增量并在同一事务中写入新版本。
+   * @throws {Error} 正文不可用或持久化失败。
+   */
   private updateExisting(existingPrompt: Prompt, data: UpdatePromptDTO): Prompt {
     const id = existingPrompt.id;
     if (data.systemPrompt !== undefined || data.userPrompt !== undefined) {
       assertPromptContent({
-        systemPrompt:
-          data.systemPrompt !== undefined
-            ? data.systemPrompt
-            : existingPrompt.systemPrompt,
-        userPrompt:
-          data.userPrompt !== undefined
-            ? data.userPrompt
-            : existingPrompt.userPrompt,
+        systemPrompt: updatedField(data.systemPrompt, existingPrompt.systemPrompt),
+        userPrompt: updatedField(data.userPrompt, existingPrompt.userPrompt),
       });
     }
 
@@ -399,11 +463,11 @@ export class PromptDB {
     }
     if (data.isFavorite !== undefined) {
       updates.push("is_favorite = ?");
-      values.push(data.isFavorite ? 1 : 0);
+      values.push(Number(Boolean(data.isFavorite)));
     }
     if (data.isPinned !== undefined) {
       updates.push("is_pinned = ?");
-      values.push(data.isPinned ? 1 : 0);
+      values.push(Number(Boolean(data.isPinned)));
     }
     if (data.source !== undefined) {
       updates.push("source = ?");
@@ -495,6 +559,7 @@ export class PromptDB {
   /**
    * Delete Prompt
    * 删除 Prompt
+   * @throws {Error} 数据库执行失败。
    */
   delete(id: string): boolean {
     const stmt = this.db.prepare("DELETE FROM prompts WHERE id = ?");
@@ -541,7 +606,7 @@ export class PromptDB {
 
     if (query.isFavorite !== undefined) {
       sql += " AND is_favorite = ?";
-      params.push(query.isFavorite ? 1 : 0);
+      params.push(Number(Boolean(query.isFavorite)));
     }
 
     if (query.tags && query.tags.length > 0) {
@@ -565,7 +630,10 @@ export class PromptDB {
           usageCount: "usage_count",
         } as Record<string, string>
       )[sortBy] ?? "updated_at";
-    const safeOrder = sortOrder.toUpperCase() === "ASC" ? "ASC" : "DESC";
+    let safeOrder = "DESC";
+    if (sortOrder.toUpperCase() === "ASC") {
+      safeOrder = "ASC";
+    }
     sql += ` ORDER BY ${sortColumn} ${safeOrder}`;
 
     // Pagination
@@ -618,6 +686,7 @@ export class PromptDB {
   /**
    * Increment usage count
    * 增加使用次数
+   * @throws {Error} 更新计数失败。
    */
   incrementUsage(id: string): void {
     const stmt = this.db.prepare(
@@ -648,31 +717,29 @@ export class PromptDB {
   /**
    * Create version
    * 创建版本
+   * 在同一写事务读取当前内容，保存历史快照并更新版本号。
+   * @throws {Error} 插入、更新或提交前媒体校验失败。
    */
   createVersion(promptId: string, note?: string): PromptVersion | null {
     assertPromptTextHasNoNullBytes({ note });
-    const prompt = this.getById(promptId);
-    if (!prompt) return null;
-
-    const txn = this.db.transaction(() => {
-      // Re-read current_version inside transaction for consistency
-      const freshRow = this.db
-        .prepare("SELECT current_version FROM prompts WHERE id = ?")
-        .get(promptId) as { current_version: number } | undefined;
-      if (!freshRow) return null;
-
-      const version = (freshRow.current_version ?? 0) + 1;
+    return runPromptMediaTransaction(this.db, () => {
+      // 直接从同一事务取正文和版本号，等待后重试绝不复用之前的快照。
+      const prompt = this.getById(promptId);
+      if (!prompt) {
+        return null;
+      }
+      const version = (prompt.currentVersion ?? 0) + 1;
       const id = uuidv4();
       const now = Date.now();
 
       this.db
         .prepare(
           `
-        INSERT INTO prompt_versions (
-          id, prompt_id, version, system_prompt, system_prompt_en, user_prompt,
-          user_prompt_en, variables, note, ai_response, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `,
+      INSERT INTO prompt_versions (
+        id, prompt_id, version, system_prompt, system_prompt_en, user_prompt,
+        user_prompt_en, variables, note, ai_response, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `,
         )
         .run(
           id,
@@ -694,7 +761,7 @@ export class PromptDB {
         .prepare("UPDATE prompts SET current_version = ? WHERE id = ?")
         .run(version, promptId);
 
-      return {
+      const snapshot: PromptVersion = {
         id,
         promptId,
         version,
@@ -706,15 +773,16 @@ export class PromptDB {
         note: note ?? null,
         aiResponse: prompt.lastAiResponse,
         createdAt: new Date(now).toISOString(),
-      } as PromptVersion;
+      };
+      checkPromptMediaBeforeCommit(this.db, promptId, snapshot);
+      return snapshot;
     });
-
-    return txn();
   }
 
   /**
    * Get all versions
    * 获取所有版本
+   * @throws {Error} 查询或转换失败。
    */
   getVersions(promptId: string): PromptVersion[] {
     const stmt = this.db.prepare(
@@ -724,6 +792,10 @@ export class PromptDB {
     return rows.map((row) => this.rowToVersion(row));
   }
 
+  /**
+   * 按标识删除历史记录。
+   * @throws {Error} 删除失败。
+   */
   deleteVersion(versionId: string): boolean {
     const versionRow = this.db
       .prepare("SELECT version FROM prompt_versions WHERE id = ?")
@@ -740,11 +812,13 @@ export class PromptDB {
   /**
    * Insert a version row directly (for backup restore).
    * 直接插入版本行（用于备份恢复）。
+   * 按稳定标识恢复历史，验证已存在版本的内容一致性。
+   * @throws {Error} 历史冲突或版本引用了已回收媒体。
    */
   insertVersionDirect(version: PromptVersion): PromptVersion {
     const row = normalizeImportedPromptVersion(version);
     const candidate = this.rowToVersion(row);
-    return this.db.transaction(() => {
+    return runPromptMediaTransaction(this.db, () => {
       // The typed adapter row is normalized before semantic JSON comparison.
       const existing = this.db
         .prepare(
@@ -771,73 +845,96 @@ export class PromptDB {
       const stored = this.db
         .prepare("SELECT * FROM prompt_versions WHERE id = ?")
         .get(row.id) as PromptVersionRow | undefined;
-      const persisted = stored ? [this.rowToVersion(stored)] : [];
-      assertVersionImportMatches("Prompt", row.id, persisted, candidate);
+      const persisted: PromptVersion[] = [];
+      if (stored) {
+        persisted.push(this.rowToVersion(stored));
+      }
+      assertVersionImportMatches(
+        "Prompt",
+        row.id,
+        persisted,
+        candidate,
+      );
+      checkPromptMediaBeforeCommit(this.db, row.prompt_id, persisted[0]);
       return persisted[0];
-    })();
+    });
   }
 
-  /** Explicit recovery only: replace reviewed version identities/slots atomically. */
+  /**
+   * 仅恢复流程可原子替换已核准的历史版本，全部共用一次提交。
+   * @throws {Error} 任一版本写入失败或含无效媒体引用。
+   */
   replaceVersionsForRecovery(versions: readonly PromptVersion[]): void {
     const normalized = versions.map((version) =>
       this.rowToVersion(normalizeImportedPromptVersion(version)),
     );
-    this.db.transaction(() => {
+    // 每个版本登记到同一提交点，任一冲突连同已删除的旧记录一起回滚。
+    runPromptMediaTransaction(this.db, () => {
       const remove = this.db.prepare(
         "DELETE FROM prompt_versions WHERE id = ? OR (prompt_id = ? AND version = ?)",
       );
-      for (const version of normalized)
+      for (const version of normalized) {
         remove.run(version.id, version.promptId, version.version);
-      for (const version of normalized) this.insertVersionDirect(version);
-    })();
+      }
+      for (const version of normalized) {
+        this.insertVersionDirect(version);
+      }
+    });
   }
 
+  /**
+   * 按稳定标识导入，在写事务最终归属下检查附件。
+   * @throws {Error} 记录非法、媒体冲突或导入失败。
+   */
   insertPromptDirect(prompt: Prompt): void {
     assertPromptTextHasNoNullBytes(prompt);
-    this.db.prepare(UPSERT_PROMPT_SQL).run({
-      "@id": prompt.id,
-      "@owner_user_id": prompt.ownerUserId ?? null,
-      "@visibility": prompt.visibility ?? "private",
-      "@title": prompt.title,
-      "@description": prompt.description ?? null,
-      "@prompt_type": prompt.promptType ?? "text",
-      "@system_prompt": prompt.systemPrompt ?? null,
-      "@system_prompt_en": prompt.systemPromptEn ?? null,
-      "@user_prompt": prompt.userPrompt,
-      "@user_prompt_en": prompt.userPromptEn ?? null,
-      "@variables": JSON.stringify(prompt.variables ?? []),
-      "@tags": JSON.stringify(prompt.tags ?? []),
-      "@folder_id": prompt.folderId ?? null,
-      "@parent_id": prompt.parentId ?? null,
-      "@sort_order": prompt.order ?? 0,
-      "@images": JSON.stringify(prompt.images ?? []),
-      "@videos": JSON.stringify(prompt.videos ?? []),
-      "@is_favorite": prompt.isFavorite ? 1 : 0,
-      "@is_pinned": prompt.isPinned ? 1 : 0,
-      "@current_version": prompt.currentVersion ?? prompt.version ?? 1,
-      "@usage_count": prompt.usageCount ?? 0,
-      "@source": prompt.source ?? null,
-      "@notes": prompt.notes ?? null,
-      "@last_ai_response": prompt.lastAiResponse ?? null,
-      "@created_at": prompt.createdAt
-        ? new Date(prompt.createdAt).getTime()
-        : Date.now(),
-      "@updated_at": prompt.updatedAt
-        ? new Date(prompt.updatedAt).getTime()
-        : Date.now(),
+    runPromptMediaTransaction(this.db, () => {
+      checkPromptMediaBeforeCommit(this.db, prompt.id, prompt);
+      this.db.prepare(UPSERT_PROMPT_SQL).run({
+        "@id": prompt.id,
+        "@owner_user_id": prompt.ownerUserId ?? null,
+        "@visibility": prompt.visibility ?? DEFAULT_PROMPT_VISIBILITY,
+        "@title": prompt.title,
+        "@description": prompt.description ?? null,
+        "@prompt_type": prompt.promptType ?? "text",
+        "@system_prompt": prompt.systemPrompt ?? null,
+        "@system_prompt_en": prompt.systemPromptEn ?? null,
+        "@user_prompt": prompt.userPrompt,
+        "@user_prompt_en": prompt.userPromptEn ?? null,
+        "@variables": JSON.stringify(prompt.variables ?? []),
+        "@tags": JSON.stringify(prompt.tags ?? []),
+        "@folder_id": prompt.folderId ?? null,
+        "@parent_id": prompt.parentId ?? null,
+        "@sort_order": prompt.order ?? 0,
+        "@images": JSON.stringify(prompt.images ?? []),
+        "@videos": JSON.stringify(prompt.videos ?? []),
+        "@is_favorite": Number(Boolean(prompt.isFavorite)),
+        "@is_pinned": Number(Boolean(prompt.isPinned)),
+        "@current_version": prompt.currentVersion ?? prompt.version ?? 1,
+        "@usage_count": prompt.usageCount ?? 0,
+        "@source": prompt.source ?? null,
+        "@notes": prompt.notes ?? null,
+        "@last_ai_response": prompt.lastAiResponse ?? null,
+        "@created_at": importTime(prompt.createdAt),
+        "@updated_at": importTime(prompt.updatedAt),
+      });
     });
   }
 
   /**
    * Rollback to specified version
    * 回滚到指定版本
+   * 读取指定历史内容并作为新的修改写入。
+   * @throws {Error} 版本内容非法或所引用媒体不可用。
    */
   rollback(promptId: string, version: number): Prompt | null {
     const stmt = this.db.prepare(
       "SELECT * FROM prompt_versions WHERE prompt_id = ? AND version = ?",
     );
     const row = stmt.get(promptId, version) as PromptVersionRow | undefined;
-    if (!row) return null;
+    if (!row) {
+      return null;
+    }
 
     const versionData = this.rowToVersion(row);
 
@@ -854,6 +951,7 @@ export class PromptDB {
   /**
    * Get all unique tags across all prompts
    * 获取所有唯一的标签
+   * @throws {Error} 标签查询失败。
    */
   getAllTags(): string[] {
     const rows = this.db
@@ -866,15 +964,17 @@ export class PromptDB {
     for (const row of rows) {
       try {
         const tags = JSON.parse(row.tags);
-        if (Array.isArray(tags)) {
-          for (const tag of tags) {
-            if (typeof tag === "string" && tag.trim()) {
-              tagSet.add(tag.trim());
-            }
+        if (!Array.isArray(tags)) {
+          continue;
+        }
+        for (const tag of tags) {
+          if (typeof tag === "string" && tag.trim()) {
+            tagSet.add(tag.trim());
           }
         }
-      } catch (e) {
-        // ignore invalid json
+      } catch {
+        // 旧版非法标签行不应使整张标签列表不可读。
+        continue;
       }
     }
 
@@ -888,9 +988,12 @@ export class PromptDB {
    * before its pointer advances, so the canonical graph never carries a
    * `current_version` that has no matching version row.
    * 全局重命名标签：每次变更都新建一条版本行，确保 current_version 有对应行。
+   * @throws {Error} 写入或新增版本失败。
    */
   renameTag(oldTag: string, newTag: string): void {
-    if (!oldTag || !newTag || oldTag === newTag) return;
+    if (!oldTag || !newTag || oldTag === newTag) {
+      return;
+    }
 
     const txn = this.db.transaction(() => {
       // Match parsed values: JSON can encode the same tag with different escapes.
@@ -920,7 +1023,12 @@ export class PromptDB {
           // Replace oldTag with newTag.
           // If newTag already exists in the array, just remove oldTag (to avoid duplicates)
           const newTags = Array.from(
-            new Set(tags.map((t) => (t === oldTag ? newTag : t))),
+            new Set(tags.map((value) => {
+              if (value === oldTag) {
+                return newTag;
+              }
+              return value;
+            })),
           );
           updateStmt.run(JSON.stringify(newTags), now, row.id);
           // Persist a version row then let createVersion advance the pointer.
@@ -938,9 +1046,12 @@ export class PromptDB {
    * before its pointer advances, so the canonical graph never carries a
    * `current_version` without a matching version row.
    * 全局删除标签：每次删除都同步保留一条新版本行，指针与版本集合保持一致。
+   * @throws {Error} 数据库更新或历史写入失败。
    */
   deleteTag(tag: string): void {
-    if (!tag) return;
+    if (!tag) {
+      return;
+    }
 
     const txn = this.db.transaction(() => {
       const rows = this.db
@@ -984,12 +1095,18 @@ export class PromptDB {
    * tag when deletion is refused (0 when the tag is gone/unreferenced).
    *
    * 事务化：仅当没有任何 prompt 引用该标签时才删除，防止竞态；返回仍引用数。
+   * @throws {Error} 读取或事务执行失败。
    */
   deleteTagIfUnreferenced(tag: string): {
     deleted: boolean;
     referenced: number;
   } {
-    if (!tag) return { deleted: true, referenced: 0 };
+    if (!tag) {
+      return {
+        deleted: true,
+        referenced: 0,
+      };
+    }
 
     const result = {
       deleted: false,
@@ -1005,7 +1122,10 @@ export class PromptDB {
         try {
           const parsed = JSON.parse(row.tags ?? "[]") as unknown;
           if (Array.isArray(parsed) && parsed.includes(tag)) {
-            matched.push({ id: row.id, tags: parsed as string[] });
+            matched.push({
+              id: row.id,
+              tags: parsed as string[],
+            });
           }
         } catch {
           // ignore unparseable rows, mirroring deleteTag behavior
@@ -1025,6 +1145,8 @@ export class PromptDB {
 
   /**
    * Move a prompt under another prompt, or reorder it within the same level.
+   * 移动提示词并整理同级排序。
+   * @throws {Error} 目标无效或写入失败。
    */
   movePrompt(
     promptId: string,
@@ -1043,7 +1165,11 @@ export class PromptDB {
         .prepare("SELECT id, parent_id FROM prompts WHERE id = ?")
         .get(promptId) as { id: string; parent_id: string | null } | undefined;
 
-      if (!current) return;
+      if (!current) {
+
+        return;
+
+      }
 
       if (newParentId === promptId) {
         throw new Error("Cannot move a prompt under itself");
@@ -1092,6 +1218,7 @@ export class PromptDB {
   /**
    * Recursively adopt the parent's folder for the moved subtree.
    * 将移动子树的 folder_id 同步为目标父节点的 folder_id；移动到根不动。
+   * @throws {Error} 递归更新失败。
    */
   private syncPromptSubtreeFolder(
     promptId: string,
@@ -1116,6 +1243,10 @@ export class PromptDB {
       .run(promptId, parentId, timestamp);
   }
 
+  /**
+   * 拒绝不存在或造成环的父节点。
+   * @throws {Error} 父节点选择无效或查询失败。
+   */
   private assertValidPromptParent(
     promptId: string,
     parentId: string | null,
@@ -1148,23 +1279,29 @@ export class PromptDB {
     }
   }
 
+  /**
+   * 按显示顺序取得同级提示词标识。
+   * @throws {Error} 查询失败。
+   */
   private getPromptSiblingIds(parentId: string | null): string[] {
-    const stmt =
-      parentId === null
-        ? this.db.prepare(
-            "SELECT id FROM prompts WHERE parent_id IS NULL ORDER BY sort_order ASC, updated_at DESC, id ASC",
-          )
-        : this.db.prepare(
-            "SELECT id FROM prompts WHERE parent_id = ? ORDER BY sort_order ASC, updated_at DESC, id ASC",
-          );
-
-    const rows = (
-      parentId === null ? stmt.all() : stmt.all(parentId)
-    ) as Array<{ id: string }>;
-
+    const rows = this.readSiblings(parentId, "id") as Array<{ id: string }>;
     return rows.map((row) => row.id);
   }
 
+  /**
+   * 两处兄弟节点读取共享同一排序规则，IS 同时支持根节点和具体父节点。
+   * @throws {Error} 查询失败向上抛出。
+   */
+  private readSiblings(parentId: string | null, fields: "id" | "*"): unknown[] {
+    return this.db.prepare(
+      `SELECT ${fields} FROM prompts WHERE parent_id IS ? ORDER BY sort_order ASC, updated_at DESC, id ASC`,
+    ).all(parentId);
+  }
+
+  /**
+   * 按输入序列写回同级顺序。
+   * @throws {Error} 更新失败。
+   */
   private rewritePromptSiblingOrder(
     parentId: string | null,
     orderedIds: string[],
@@ -1180,7 +1317,12 @@ export class PromptDB {
 
     orderedIds.forEach((id, index) => {
       if (id === movedPromptId) {
-        movedStmt.run(parentId, index, movedAt ?? Date.now(), id);
+        movedStmt.run(
+          parentId,
+          index,
+          movedAt ?? Date.now(),
+          id,
+        );
         return;
       }
 
@@ -1190,19 +1332,11 @@ export class PromptDB {
 
   /**
    * Get children of a prompt in stored sibling order.
+   * 读取指定父节点的直接子项。
+   * @throws {Error} 查询或行转换失败。
    */
   getChildren(parentId: string | null): Prompt[] {
-    const stmt =
-      parentId === null
-        ? this.db.prepare(
-            "SELECT * FROM prompts WHERE parent_id IS NULL ORDER BY sort_order ASC, updated_at DESC, id ASC",
-          )
-        : this.db.prepare(
-            "SELECT * FROM prompts WHERE parent_id = ? ORDER BY sort_order ASC, updated_at DESC, id ASC",
-          );
-    const rows = (
-      parentId === null ? stmt.all() : stmt.all(parentId)
-    ) as PromptRow[];
+    const rows = this.readSiblings(parentId, "*") as PromptRow[];
     return rows.map((row) => this.rowToPrompt(row));
   }
 
@@ -1210,12 +1344,13 @@ export class PromptDB {
    * Convert database row to Prompt object
 
    * 数据库行转 Prompt 对象
+   * @throws {Error} 存储内容无法解析。
    */
   private rowToPrompt(row: PromptRow): Prompt {
     return {
       id: row.id,
       ownerUserId: row.owner_user_id ?? undefined,
-      visibility: (row.visibility as ResourceVisibility) ?? "private",
+      visibility: (row.visibility as ResourceVisibility) ?? DEFAULT_PROMPT_VISIBILITY,
       title: row.title,
       description: row.description,
       promptType: row.prompt_type || "text",
@@ -1246,6 +1381,7 @@ export class PromptDB {
   /**
    * Convert database row to PromptSummary (list projection)
    * 数据库行转 PromptSummary（列表投影）
+   * @throws {Error} 元数据无法解析。
    */
   private rowToPromptSummary(row: {
     id: string;
@@ -1271,7 +1407,7 @@ export class PromptDB {
     return {
       id: row.id,
       ownerUserId: row.owner_user_id ?? undefined,
-      visibility: (row.visibility as ResourceVisibility) ?? "private",
+      visibility: (row.visibility as ResourceVisibility) ?? DEFAULT_PROMPT_VISIBILITY,
       title: row.title,
       description: row.description,
       promptType: row.prompt_type || "text",
@@ -1295,6 +1431,7 @@ export class PromptDB {
   /**
    * Convert database row to PromptVersion object
    * 数据库行转 PromptVersion 对象
+   * @throws {Error} 历史数据无法解析。
    */
   private rowToVersion(row: PromptVersionRow): PromptVersion {
     return {

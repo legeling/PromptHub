@@ -1,8 +1,6 @@
-import fs from "node:fs";
 import { shell } from "electron";
 import {
   getErrnoCode,
-  isMissingFileError,
   reclaimUnreferencedPromptMedia,
   type PromptMediaCleanupLogger,
   type PromptMediaCleanupResult,
@@ -17,8 +15,10 @@ import {
   getVideosDir,
 } from "../runtime-paths";
 
+const TRASH_SUCCESS = "reclaimed";
+const TRASH_UNAVAILABLE = "ENOSYS";
 const TRASH_UNSUPPORTED_ERRNO_CODES = new Set([
-  "ENOSYS",
+  TRASH_UNAVAILABLE,
   "ENOTSUP",
   "EOPNOTSUPP",
 ]);
@@ -42,43 +42,6 @@ export interface DesktopPromptMediaCleanupOptions {
  */
 function isTrashUnsupportedError(error: unknown): boolean {
   return TRASH_UNSUPPORTED_ERRNO_CODES.has(getErrnoCode(error));
-}
-
-/**
- * 复核目标仍为非符号链接常规文件后直接移除（仅用于无回收站环境或回收站明确不受支持时的兜底）。
- *
- * @param targetPath - 已通过共享边界校验的文件绝对路径
- * @returns 移除结果（`reclaimed` 或 `missing`）
- * @throws {Error} 复核发现软链/目录或 `unlink` 失败时向上抛出交由上层记告警
- */
-async function unlinkVerifiedRegularFile(
-  targetPath: string,
-): Promise<PromptMediaFileRemovalOutcome> {
-  let stats: fs.Stats;
-  try {
-    stats = fs.lstatSync(targetPath);
-  } catch (error) {
-    if (isMissingFileError(error)) {
-      return "missing";
-    }
-
-    throw error;
-  }
-
-  if (stats.isSymbolicLink() || !stats.isFile()) {
-    throw new Error(`Refusing non-regular media target: ${targetPath}`);
-  }
-
-  try {
-    await fs.promises.unlink(targetPath);
-    return "reclaimed";
-  } catch (error) {
-    if (isMissingFileError(error)) {
-      return "missing";
-    }
-
-    throw error;
-  }
 }
 
 /**
@@ -124,44 +87,31 @@ export async function reclaimDesktopPromptMedia(
 ): Promise<PromptMediaCleanupResult> {
   const logger = options.logger ?? console;
   const trashItem = resolveTrashItemFunction(options.trashItem);
+  const resolvedImagesDir = options.imagesDir ?? getImagesDir();
+  const resolvedVideosDir = options.videosDir ?? getVideosDir();
+  const resolvedRootPath = options.rootPath ?? getUserDataPath();
+  const resolvedSkillsDir = options.skillsDir ?? getSkillsDir();
 
-  const removeFile = async (
-    targetPath: string,
-    kind: "images" | "videos",
-    fileName: string,
-  ): Promise<PromptMediaFileRemovalOutcome> => {
-    if (trashItem === null) {
-      return unlinkVerifiedRegularFile(targetPath);
+  // 系统回收站只接触唯一暂存路径。让 Core 在事务外统一执行恢复与回退复核。
+  const removeFile = async (stagedPath: string): Promise<PromptMediaFileRemovalOutcome> => {
+    if (!trashItem) {
+      throw Object.assign(new Error("System trash is unavailable"), {
+        code: TRASH_UNAVAILABLE,
+      });
     }
-
-    try {
-      await trashItem(targetPath);
-      return "reclaimed";
-    } catch (error) {
-      if (isMissingFileError(error)) {
-        return "missing";
-      }
-
-      if (isTrashUnsupportedError(error)) {
-        logger.warn(
-          `[prompt-media-cleanup] System trash unsupported for ${kind}/${fileName}; falling back to direct unlink`,
-          error,
-        );
-        return unlinkVerifiedRegularFile(targetPath);
-      }
-
-      throw error;
-    }
+    await trashItem(stagedPath);
+    return TRASH_SUCCESS;
   };
 
   return reclaimUnreferencedPromptMedia({
     database,
     candidates,
-    imagesDir: options.imagesDir ?? getImagesDir(),
-    videosDir: options.videosDir ?? getVideosDir(),
-    rootPath: options.rootPath ?? getUserDataPath(),
-    skillsDir: options.skillsDir ?? getSkillsDir(),
+    imagesDir: resolvedImagesDir,
+    videosDir: resolvedVideosDir,
+    rootPath: resolvedRootPath,
+    skillsDir: resolvedSkillsDir,
     removeFile,
+    isTrashUnsupported: isTrashUnsupportedError,
     logger,
   });
 }

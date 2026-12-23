@@ -1,13 +1,15 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
-  extractEmbeddedMediaReferencesFromText,
-  normalizeLocalMediaFileName,
   normalizeMediaComparisonKey,
   type DatabaseAdapter,
   type PromptMediaFileSet,
   type ReferencedPromptMediaSet,
 } from "@prompthub/db";
+import {
+  collectEmbeddedMediaSpellings,
+  collectProtectedMediaFileNames,
+} from "@prompthub/db/prompt-media-parser";
 import { assertStoragePathComponentsSafe } from "./runtime-storage-context";
 import { getManagedSkillPackagePath } from "./skill-storage-files";
 import { getSkillHistoryDirectory } from "./skill-version-files";
@@ -225,7 +227,10 @@ function openRegularFileReadOnlyNoFollow(filePath: string): {
     if (!stats.isFile()) {
       throw new Error(`Opened target is not a regular file: ${path.basename(filePath)}`);
     }
-    return { fd, stats };
+    return {
+      fd,
+      stats,
+    };
   } catch (error) {
     fs.closeSync(fd);
     throw error;
@@ -241,7 +246,13 @@ function openRegularFileReadOnlyNoFollow(filePath: string): {
  */
 function peekHasNullByte(fd: number): boolean {
   const probe = Buffer.allocUnsafe(BINARY_PEEK_BYTES);
-  const bytesRead = fs.readSync(fd, probe, 0, probe.length, 0);
+  const bytesRead = fs.readSync(
+    fd,
+    probe,
+    0,
+    probe.length,
+    0,
+  );
   if (bytesRead <= 0) {
     return false;
   }
@@ -440,10 +451,7 @@ function inspectLegacySettingsFile(
     for (const rawName of extractBackgroundImageValuesFromSettingsObject(
       parsed,
     )) {
-      const normalized = normalizeLocalMediaFileName(rawName, "images");
-      if (normalized !== null) {
-        protectedImages.add(normalized);
-      }
+      collectProtectedMediaFileNames(protectedImages, rawName, "images");
     }
     return { incomplete: false };
   } catch (error) {
@@ -689,7 +697,7 @@ function inspectSkillDiskFile(
       }
 
       quota.scannedTextBytes += buffer.byteLength;
-      extractEmbeddedMediaReferencesFromText(
+      collectEmbeddedMediaSpellings(
         buffer.toString("utf8"),
         target,
         candidates,
@@ -759,7 +767,10 @@ function walkSkillDirectory(
   }
 
   const stack: Array<{ dirPath: string; depth: number }> = [
-    { dirPath: resolvedStart, depth: 0 },
+    {
+      dirPath: resolvedStart,
+      depth: 0,
+    },
   ];
 
   while (stack.length > 0) {
@@ -806,19 +817,24 @@ function walkSkillDirectory(
         continue;
       }
 
+      if (entry.isDirectory() && SKIPPED_SKILL_SUBDIR_NAMES.has(entry.name)) {
+        continue;
+      }
+
+      if (entry.isDirectory() && current.depth >= MAX_SKILL_SCAN_DEPTH) {
+        logger.warn(
+          `[prompt-media-cleanup] Skill directory exceeded depth limit (${MAX_SKILL_SCAN_DEPTH}); skipping media cleanup conservatively`,
+        );
+        quota.incomplete = true;
+        quota.reasons.add("skill-depth-exceeded");
+        continue;
+      }
+
       if (entry.isDirectory()) {
-        if (SKIPPED_SKILL_SUBDIR_NAMES.has(entry.name)) {
-          continue;
-        }
-        if (current.depth >= MAX_SKILL_SCAN_DEPTH) {
-          logger.warn(
-            `[prompt-media-cleanup] Skill directory exceeded depth limit (${MAX_SKILL_SCAN_DEPTH}); skipping media cleanup conservatively`,
-          );
-          quota.incomplete = true;
-          quota.reasons.add("skill-depth-exceeded");
-          continue;
-        }
-        stack.push({ dirPath: childPath, depth: current.depth + 1 });
+        stack.push({
+          dirPath: childPath,
+          depth: current.depth + 1,
+        });
         continue;
       }
 
@@ -849,21 +865,30 @@ function querySkillDiskLocations(
   ownerUserId: string | undefined,
 ): { scopedToOwner: boolean; rows: SkillRow[] } {
   if (!database) {
-    return { scopedToOwner: false, rows: [] };
+    return {
+      scopedToOwner: false,
+      rows: [],
+    };
   }
 
   const tables = database
     .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'skills'")
     .all() as NameRow[];
   if (tables.length === 0) {
-    return { scopedToOwner: false, rows: [] };
+    return {
+      scopedToOwner: false,
+      rows: [],
+    };
   }
 
   const columns = new Set(
     (database.pragma("table_info(skills)") as NameRow[]).map((row) => row.name),
   );
   if (!columns.has("id")) {
-    return { scopedToOwner: false, rows: [] };
+    return {
+      scopedToOwner: false,
+      rows: [],
+    };
   }
 
   let selectRepoExpr = "NULL AS local_repo_path";
@@ -882,7 +907,10 @@ function querySkillDiskLocations(
           `SELECT id, ${selectRepoExpr} FROM skills WHERE owner_user_id = ? OR owner_user_id IS NULL OR visibility = 'shared'`,
         )
         .all(ownerUserId) as SkillRow[];
-      return { scopedToOwner: true, rows };
+      return {
+        scopedToOwner: true,
+        rows,
+      };
     }
 
     const rows = database
@@ -890,11 +918,17 @@ function querySkillDiskLocations(
         `SELECT id, ${selectRepoExpr} FROM skills WHERE owner_user_id = ? OR owner_user_id IS NULL`,
       )
       .all(ownerUserId) as SkillRow[];
-    return { scopedToOwner: true, rows };
+    return {
+      scopedToOwner: true,
+      rows,
+    };
   }
 
   if (!columns.has("local_repo_path")) {
-    return { scopedToOwner: false, rows: [] };
+    return {
+      scopedToOwner: false,
+      rows: [],
+    };
   }
 
   const rows = database
@@ -902,7 +936,10 @@ function querySkillDiskLocations(
       "SELECT id, local_repo_path FROM skills WHERE local_repo_path IS NOT NULL AND local_repo_path != ''",
     )
     .all() as SkillRow[];
-  return { scopedToOwner: false, rows };
+  return {
+    scopedToOwner: false,
+    rows,
+  };
 }
 
 /**
@@ -998,24 +1035,29 @@ function scanSkillDiskReferences(
       return;
     }
     seenScanDirs.add(resolved);
-    dirsToScan.push({ dirPath: resolved, rootGuard });
+    dirsToScan.push({
+      dirPath: resolved,
+      rootGuard,
+    });
   };
 
   if (skillLocations.scopedToOwner) {
     // 校验已存在的技能根目录本身非软链，防止被替换后漏检
     for (const skillRoot of skillRoots) {
-      if (isSameOrInsidePath(resolvedRoot, skillRoot)) {
-        try {
-          assertStoragePathComponentsSafe(resolvedRoot, skillRoot);
-        } catch (error) {
-          if (!isNotFoundError(error)) {
-            logger.warn(
-              "[prompt-media-cleanup] Unsafe managed skill root; skipping media cleanup conservatively",
-              error,
-            );
-            quota.incomplete = true;
-            quota.reasons.add("skill-root-unsafe");
-          }
+      if (!isSameOrInsidePath(resolvedRoot, skillRoot)) {
+        continue;
+      }
+
+      try {
+        assertStoragePathComponentsSafe(resolvedRoot, skillRoot);
+      } catch (error) {
+        if (!isNotFoundError(error)) {
+          logger.warn(
+            "[prompt-media-cleanup] Unsafe managed skill root; skipping media cleanup conservatively",
+            error,
+          );
+          quota.incomplete = true;
+          quota.reasons.add("skill-root-unsafe");
         }
       }
     }

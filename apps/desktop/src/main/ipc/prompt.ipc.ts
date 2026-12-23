@@ -14,6 +14,7 @@ import {
   hasPromptMediaCandidates,
   readPromptDeleteMediaCandidates,
   readPromptMediaReferencesById,
+  runPromptMediaTransactionAsync,
   type PromptMediaFileSet,
 } from "@prompthub/db";
 import { ipcMain } from "electron";
@@ -46,7 +47,8 @@ import type {
 
 /**
  * Register Prompt-related IPC handlers
- * 注册 Prompt 相关 IPC 处理器
+ * 注册 Prompt 相关 IPC 处理器。媒体写冲突在主事务回滚后异步等待，不阻塞回收回调。
+ * @throws {Error} 注册失败、参数无效或保存冲突由 IPC 返回调用方。
  */
 export function registerPromptIPC(
   db: PromptDB,
@@ -116,8 +118,7 @@ export function registerPromptIPC(
   ipcMain.handle(
     IPC_CHANNELS.PROMPT_CREATE,
     async (_, data: CreatePromptDTO) => {
-      const created = db.create(data);
-      return created;
+      return runPromptMediaTransactionAsync(rawDb, () => db.create(data));
     },
   );
 
@@ -174,12 +175,17 @@ export function registerPromptIPC(
     ) => {
       const tracksMediaChange =
         data.images !== undefined || data.videos !== undefined;
-      let beforeMedia: PromptMediaFileSet | null = null;
-      if (tracksMediaChange) {
-        beforeMedia = readPromptMediaReferencesById(rawDb, id);
-      }
-
-      const updated = db.update(id, data, expected);
+      // 让步重试必须重新读解绑前的快照。异步回收严格晚于业务提交。
+      const { beforeMedia, updated } = await runPromptMediaTransactionAsync(rawDb, () => {
+        let previous: PromptMediaFileSet | null = null;
+        if (tracksMediaChange) {
+          previous = readPromptMediaReferencesById(rawDb, id);
+        }
+        return {
+          beforeMedia: previous,
+          updated: db.update(id, data, expected),
+        };
+      });
       if (updated !== null && beforeMedia !== null) {
         const candidates = computeUnboundPromptMediaCandidates(
           beforeMedia,
@@ -197,8 +203,10 @@ export function registerPromptIPC(
   // Delete Prompt
   // 删除 Prompt
   ipcMain.handle(IPC_CHANNELS.PROMPT_DELETE, async (_, id: string) => {
-    const beforeMedia = readPromptDeleteMediaCandidates(rawDb, id);
-    const deleted = db.delete(id);
+    const { beforeMedia, deleted } = rawDb.transaction(() => ({
+      beforeMedia: readPromptDeleteMediaCandidates(rawDb, id),
+      deleted: db.delete(id),
+    }))();
     if (deleted) {
       const candidates = computeUnboundPromptMediaCandidates(beforeMedia);
       if (hasPromptMediaCandidates(candidates)) {
@@ -234,7 +242,9 @@ export function registerPromptIPC(
     IPC_CHANNELS.PROMPT_COPY,
     async (_, id: string, variables: Record<string, string>) => {
       const prompt = db.getById(id);
-      if (!prompt) return null;
+      if (!prompt) {
+        return null;
+      }
 
       // Replace variables
       // 替换变量
@@ -267,7 +277,7 @@ export function registerPromptIPC(
   ipcMain.handle(
     IPC_CHANNELS.PROMPT_INSERT_DIRECT,
     async (_, prompt: Prompt) => {
-      db.insertPromptDirect(prompt);
+      await runPromptMediaTransactionAsync(rawDb, () => db.insertPromptDirect(prompt));
       return true;
     },
   );
@@ -351,7 +361,7 @@ export function registerPromptIPC(
         }
       }
 
-      const restore = rawDb.transaction(() => {
+      await runPromptMediaTransactionAsync(rawDb, () => {
         rawDb.exec("DELETE FROM prompt_output_format_items");
         rawDb.exec("DELETE FROM prompt_relations");
         rawDb.exec("DELETE FROM prompt_versions");
@@ -375,7 +385,6 @@ export function registerPromptIPC(
         }
       });
 
-      restore();
       return {
         promptCount: payload.prompts.length,
         folderCount: payload.folders.length,
@@ -415,8 +424,9 @@ export function registerPromptIPC(
   ipcMain.handle(
     IPC_CHANNELS.VERSION_CREATE,
     async (_, promptId: string, note?: string) => {
-      const created = db.createVersion(promptId, note);
-      return created;
+      return runPromptMediaTransactionAsync(rawDb, () =>
+        db.createVersion(promptId, note),
+      );
     },
   );
 
@@ -425,8 +435,9 @@ export function registerPromptIPC(
   ipcMain.handle(
     IPC_CHANNELS.VERSION_ROLLBACK,
     async (_, promptId: string, version: number) => {
-      const rolledBack = db.rollback(promptId, version);
-      return rolledBack;
+      return runPromptMediaTransactionAsync(rawDb, () =>
+        db.rollback(promptId, version),
+      );
     },
   );
 
@@ -438,7 +449,7 @@ export function registerPromptIPC(
   ipcMain.handle(
     IPC_CHANNELS.VERSION_INSERT_DIRECT,
     async (_, version: PromptVersion) => {
-      db.insertVersionDirect(version);
+      await runPromptMediaTransactionAsync(rawDb, () => db.insertVersionDirect(version));
       return true;
     },
   );
@@ -534,7 +545,12 @@ export function registerPromptIPC(
 
   ipcMain.handle(
     IPC_CHANNELS.PROMPT_OUTPUT_FORMAT_REORDER,
-    async (_, sourcePromptId: string, itemId: string, newSortOrder: number) => {
+    async (
+      _,
+      sourcePromptId: string,
+      itemId: string,
+      newSortOrder: number,
+    ) => {
       outputFormatDb.reorder(sourcePromptId, itemId, newSortOrder);
       return true;
     },

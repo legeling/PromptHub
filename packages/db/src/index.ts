@@ -89,6 +89,27 @@ export {
   migrateMcpServerPaused,
 } from "./mcp-schema";
 export { PromptDB, buildFtsPhraseQuery } from "./prompt";
+export { withoutMediaBusyWait } from "./prompt-media-lock-store";
+export {
+  PROMPT_MEDIA_RECLAIM_CONFLICT_CODE,
+  PromptMediaReclaimConflictError,
+  extractPromptWriteMediaRefs,
+  hasWaitingPromptMediaWriter,
+  republishReclaimedPromptMedia,
+  resolvePromptMediaLockScope,
+  runPromptMediaTransaction,
+  runPromptMediaTransactionAsync,
+  tryAcquirePromptMediaReclaimLock,
+  waitForInProcessPromptMediaReclaim,
+  withPromptMediaWriteLocks,
+  type PromptMediaCoordinationOptions,
+  type PromptMediaLockPhase,
+  type PromptMediaLockRole,
+  type PromptMediaLockTarget,
+  type PromptMediaReclaimLockHandle,
+  type PromptMediaReclaimReceiptOutcome,
+  type PromptMediaWritePayload,
+} from "./prompt-media-coordination";
 export {
   collectReferencedPromptMedia,
   computeUnboundPromptMediaCandidates,

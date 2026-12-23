@@ -635,6 +635,174 @@ describe("PromptDB (in-memory SQLite)", () => {
       expect(db.search({ keyword: "朋克\0注入" })).toEqual([]);
       expect(prepareSpy).not.toHaveBeenCalled();
     });
+
+    it("matches non-ASCII Unicode case variants and NFC/NFD forms in PromptDB.search and safely handles NULL/non-string SQL values", () => {
+      const cafeTitle = db.create({
+        title: "CAFÉ 夏季菜单",
+        userPrompt: "冷萃新品",
+        tags: ["CAFÉ"],
+      });
+      const cafeBody = db.create({
+        title: "法文校对",
+        userPrompt: "保留品牌 CAFÉ 原文",
+        notes: "Über 德语批注",
+        tags: ["ÑOÑO"],
+      });
+      const nfdRow = db.create({
+        title: "CAFE\u0301 归档",
+        description: "МОСКВА 俄语摘要",
+        userPrompt: "U\u0308BER 与 N\u0303OÑO 对照",
+        tags: ["МОСКВА"],
+      });
+      db.create({
+        title: "纯 ASCII 对照",
+        userPrompt: "plain cafe without diacritic",
+        tags: ["ascii"],
+      });
+
+      const expectedCafe = [cafeTitle.id, cafeBody.id, nfdRow.id].sort();
+      expect(
+        db
+          .search({ keyword: "CAFÉ" })
+          .map((row) => row.id)
+          .sort(),
+      ).toEqual(expectedCafe);
+      expect(
+        db
+          .search({ keyword: "café" })
+          .map((row) => row.id)
+          .sort(),
+      ).toEqual(expectedCafe);
+      expect(
+        db
+          .search({ keyword: "CAFE\u0301" })
+          .map((row) => row.id)
+          .sort(),
+      ).toEqual(expectedCafe);
+      expect(
+        db.search({ keyword: "CAFÉ 原文" }).map((row) => row.id),
+      ).toEqual([cafeBody.id]);
+      expect(
+        db.search({ keyword: "café 原文" }).map((row) => row.id),
+      ).toEqual([cafeBody.id]);
+      expect(
+        db
+          .search({ keyword: "über" })
+          .map((row) => row.id)
+          .sort(),
+      ).toEqual([cafeBody.id, nfdRow.id].sort());
+      expect(
+        db
+          .search({ keyword: "ñoño" })
+          .map((row) => row.id)
+          .sort(),
+      ).toEqual([cafeBody.id, nfdRow.id].sort());
+      expect(
+        db.search({ keyword: "москва" }).map((row) => row.id),
+      ).toEqual([nfdRow.id]);
+
+      // 直接核验自定义 SQL 标量函数对 NULL、数字、空串与 NFD 的安全兜底，绝不在 SQL 执行期抛错
+      const probe = rawDb
+        .prepare(
+          "SELECT prompthub_search_norm(NULL) AS nilVal, prompthub_search_norm(42) AS numVal, prompthub_search_norm('') AS emptyVal, prompthub_search_norm(?) AS nfdVal",
+        )
+        .get("CAFE\u0301") as {
+        nilVal: string;
+        numVal: string;
+        emptyVal: string;
+        nfdVal: string;
+      };
+      expect(probe).toEqual({
+        nilVal: "",
+        numVal: "42",
+        emptyVal: "",
+        nfdVal: "café",
+      });
+    });
+
+    it("folds Greek final sigma consistently in PromptDB.search and prompthub_search_norm while preserving diacritics", () => {
+      const greekTitle = db.create({
+        title: "ΚΟΣΜΟΣ 标题",
+        userPrompt: "普通希腊正文",
+        notes: "标题专属备注",
+        tags: ["希腊标题"],
+      });
+      const greekBody = db.create({
+        title: "希腊正文样本",
+        userPrompt: "正文包含 ΚΟΣΜΟΣ 词条",
+        notes: "正文专属备注",
+        tags: ["希腊正文"],
+      });
+      const greekTag = db.create({
+        title: "希腊标签样本",
+        userPrompt: "普通标签测试正文",
+        notes: "标签专属备注",
+        tags: ["ΚΟΣΜΟΣ"],
+      });
+      db.create({
+        title: "CAFÉ 重音保留对照",
+        userPrompt: "仅包含带重音 CAFÉ",
+        tags: ["CAFÉ"],
+      });
+
+      const expectedGreek = [greekTitle.id, greekBody.id, greekTag.id].sort();
+      const sigmaQueries = [
+        "ΚΟΣΜΟΣ",
+        "κοσμος",
+        "ΚΟΣ",
+        "κοσ",
+        "κος",
+        "ΚοΣ",
+        "κοΣ",
+        "ΟΣ",
+        "Σ",
+        "ς",
+        "σ",
+      ];
+      for (const keyword of sigmaQueries) {
+        expect(
+          db
+            .search({ keyword })
+            .map((row) => row.id)
+            .sort(),
+        ).toEqual(expectedGreek);
+      }
+
+      expect(
+        db.search({ keyword: "ΚΟΣ 标题专属备注" }).map((row) => row.id),
+      ).toEqual([greekTitle.id]);
+      expect(
+        db.search({ keyword: "κος 正文专属备注" }).map((row) => row.id),
+      ).toEqual([greekBody.id]);
+      expect(
+        db.search({ keyword: "ΚοΣ 标签专属备注" }).map((row) => row.id),
+      ).toEqual([greekTag.id]);
+      expect(
+        db.search({ keyword: "κοΣ 标签专属备注" }).map((row) => row.id),
+      ).toEqual([greekTag.id]);
+      expect(db.search({ keyword: "cafe" })).toEqual([]);
+
+      const sigmaProbe = rawDb
+        .prepare(
+          "SELECT prompthub_search_norm(?) AS fullWord, prompthub_search_norm(?) AS upperPrefix, prompthub_search_norm(?) AS lowerFinal, prompthub_search_norm(?) AS mixedOne, prompthub_search_norm(?) AS mixedTwo, prompthub_search_norm(?) AS finalOnly",
+        )
+        .get("ΚΟΣΜΟΣ", "ΚΟΣ", "κος", "ΚοΣ", "κοΣ", "ς") as {
+        fullWord: string;
+        upperPrefix: string;
+        lowerFinal: string;
+        mixedOne: string;
+        mixedTwo: string;
+        finalOnly: string;
+      };
+      expect(sigmaProbe).toEqual({
+        fullWord: "κοσμοσ",
+        upperPrefix: "κοσ",
+        lowerFinal: "κοσ",
+        mixedOne: "κοσ",
+        mixedTwo: "κοσ",
+        finalOnly: "σ",
+      });
+    });
   });
 
   // ─────────────────────────────────────────────

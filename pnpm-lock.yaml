@@ -638,6 +638,12 @@ importers:
       '@prompthub/shared':
         specifier: workspace:*
         version: link:../shared
+      character-entities:
+        specifier: 2.0.2
+        version: 2.0.2
+      micromark-util-decode-numeric-character-reference:
+        specifier: 2.0.2
+        version: 2.0.2
       node-sqlite3-wasm:
         specifier: ^0.8.30
         version: 0.8.53

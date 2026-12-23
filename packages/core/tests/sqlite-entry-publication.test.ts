@@ -237,25 +237,126 @@ it("upgrades a populated previous schema and preserves data through repeated reo
   expectState("new");
 });
 
-function compileDatabaseModule(name: string): string {
-  const sourcePath = path.resolve(`../db/src/${name}.ts`);
-  const source = fs.readFileSync(sourcePath, "utf8");
-  const compiled = ts.transpileModule(source, {
-    compilerOptions: {
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.ESNext,
-    },
-  }).outputText;
-  const modulePath = path.join(root, `${name}.mjs`);
-  const driverPath = createRequire(sourcePath).resolve("node-sqlite3-wasm");
-  fs.writeFileSync(
+const DATABASE_SOURCE_ROOT = fs.realpathSync(
+  new URL("../../db/src", import.meta.url),
+);
+const SQLITE_DRIVER = "node-sqlite3-wasm";
+const DATABASE_COMPILER_OPTIONS = Object.freeze({
+  target: ts.ScriptTarget.ES2022,
+  module: ts.ModuleKind.ESNext,
+  moduleResolution: ts.ModuleResolutionKind.Bundler,
+});
+
+/**
+ * 只读取转译后仍需加载的模块，避免编译纯类型依赖或误改 SQL 字符串。
+ * @throws 若 TypeScript 无法解析转译结果，向测试报告原始错误。
+ */
+function databaseRuntimeImports(
+  modulePath: string,
+  code: string,
+): ts.StringLiteralLike[] {
+  const file = ts.createSourceFile(
     modulePath,
-    compiled.replace(
-      '"node-sqlite3-wasm"',
-      JSON.stringify(pathToFileURL(driverPath).href),
-    ),
+    code,
+    DATABASE_COMPILER_OPTIONS.target,
+    true,
   );
-  return pathToFileURL(modulePath).href;
+  const imports: ts.StringLiteralLike[] = [];
+
+  function visit(node: ts.Node): void {
+    let specifier: ts.Expression | undefined;
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+      specifier = node.moduleSpecifier;
+    } else if (
+      ts.isCallExpression(node) &&
+      node.expression.kind === ts.SyntaxKind.ImportKeyword
+    ) {
+      [specifier] = node.arguments;
+    }
+
+    if (specifier && ts.isStringLiteralLike(specifier)) {
+      imports.push(specifier);
+      return;
+    }
+    ts.forEachChild(node, visit);
+  }
+
+  visit(file);
+  return imports;
+}
+
+/**
+ * 子进程没有 Vitest 的解析器，需在临时目录镜像数据库模块并补齐 ESM 扩展名。
+ * @throws 依赖无法解析、越出数据库源码目录或读写失败时终止测试，避免误判退出原因。
+ */
+function compileDatabaseModule(
+  sourceName: string,
+  compiled: Set<string>,
+): string {
+  const sourcePath = fs.realpathSync(
+    path.resolve(DATABASE_SOURCE_ROOT, sourceName),
+  );
+  const relative = path.relative(DATABASE_SOURCE_ROOT, sourcePath);
+  if (
+    path.isAbsolute(relative) ||
+    relative.startsWith(`..${path.sep}`) ||
+    !relative.endsWith(ts.Extension.Ts) ||
+    relative.endsWith(ts.Extension.Dts)
+  ) {
+    throw new Error(`Invalid database test module: ${sourceName}`);
+  }
+
+  const modulePath = path.join(
+    root,
+    relative.replace(/\.ts$/, ts.Extension.Mjs),
+  );
+  if (compiled.has(sourcePath)) {
+    return modulePath;
+  }
+
+  // 先登记再递归，让循环依赖和两个入口共享同一份临时模块。
+  compiled.add(sourcePath);
+  const source = fs.readFileSync(sourcePath, "utf8");
+  let code = ts.transpileModule(source, {
+    compilerOptions: DATABASE_COMPILER_OPTIONS,
+  }).outputText;
+
+  // 从末尾替换，前面尚未处理的模块名位置不会随路径长度变化。
+  for (const specifier of databaseRuntimeImports(modulePath, code).reverse()) {
+    const request = specifier.text;
+    let url: string;
+    if (ts.isExternalModuleNameRelative(request)) {
+      const { resolvedModule } = ts.resolveModuleName(
+        request,
+        sourcePath,
+        DATABASE_COMPILER_OPTIONS,
+        ts.sys,
+      );
+      if (!resolvedModule) {
+        throw new Error(`Cannot resolve ${request} from ${sourcePath}`);
+      }
+
+      const dependency = compileDatabaseModule(
+        resolvedModule.resolvedFileName,
+        compiled,
+      );
+      const local = path.relative(path.dirname(modulePath), dependency);
+      url = `./${local.split(path.sep).map(encodeURIComponent).join("/")}`;
+    } else if (request === SQLITE_DRIVER) {
+      url = pathToFileURL(createRequire(sourcePath).resolve(request)).href;
+    } else {
+      continue;
+    }
+
+    code =
+      code.slice(0, specifier.getStart()) +
+      JSON.stringify(url) +
+      code.slice(specifier.end);
+  }
+
+  fs.mkdirSync(path.dirname(modulePath), { recursive: true });
+  fs.writeFileSync(modulePath, code);
+  return modulePath;
 }
 
 it.each(["before", "after"] as const)(
@@ -268,8 +369,13 @@ it.each(["before", "after"] as const)(
     const publication = pathToFileURL(
       path.resolve("src/canonical-entry-publication.ts"),
     ).href;
-    const adapter = compileDatabaseModule("adapter");
-    const receipts = compileDatabaseModule("storage-publication");
+    const compiled = new Set<string>();
+    const adapter = pathToFileURL(
+      compileDatabaseModule("adapter.ts", compiled),
+    ).href;
+    const receipts = pathToFileURL(
+      compileDatabaseModule("storage-publication.ts", compiled),
+    ).href;
     const script = `
     import fs from 'node:fs';
     import Database from ${JSON.stringify(adapter)};

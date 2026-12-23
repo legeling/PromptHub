@@ -1,11 +1,8 @@
 import type Database from "./adapter";
 import {
-  LOCAL_IMAGE_PROTOCOL_PREFIX,
-  LOCAL_VIDEO_PROTOCOL_PREFIX,
-  RELATIVE_ASSETS_IMAGES_PREFIX,
-  RELATIVE_ASSETS_VIDEOS_PREFIX,
-  WEB_IMAGE_API_PREFIX,
-  WEB_VIDEO_API_PREFIX,
+  EMBEDDED_MEDIA_MARKERS,
+  collectEmbeddedMediaSpellings,
+  collectProtectedMediaFileNames,
   computeUnboundPromptMediaCandidates,
   createEmptyPromptMediaFileSet,
   extractEmbeddedMediaReferencesFromText,
@@ -15,6 +12,7 @@ import {
   normalizeLocalMediaFileName,
   normalizeMediaComparisonKey,
   protectCandidatesMentionedInRawText,
+  validateMediaReferenceName,
   validateSafeMediaBaseFileName,
   type PromptMediaFileSet,
   type PromptMediaKind,
@@ -85,6 +83,8 @@ const TABLE_SKILLS = "skills";
 const TABLE_SKILL_VERSIONS = "skill_versions";
 const TABLE_PROMPT_TEST_RUNS = "prompt_test_runs";
 
+const COLUMN_ID = "id";
+const COLUMN_PROMPT_ID = "prompt_id";
 const COLUMN_IMAGES = "images";
 const COLUMN_VIDEOS = "videos";
 const COLUMN_REQUEST_JSON = "request_json";
@@ -136,15 +136,6 @@ const EMBEDDED_TEXT_TABLE_SPECS: ReadonlyArray<{
     ],
   },
 ];
-
-const EMBEDDED_MEDIA_SQL_MARKERS = [
-  LOCAL_IMAGE_PROTOCOL_PREFIX,
-  LOCAL_VIDEO_PROTOCOL_PREFIX,
-  WEB_IMAGE_API_PREFIX,
-  WEB_VIDEO_API_PREFIX,
-  RELATIVE_ASSETS_IMAGES_PREFIX,
-  RELATIVE_ASSETS_VIDEOS_PREFIX,
-] as const;
 
 /**
  * 安全解析 JSON 字符串数组列；损坏或非数组时返回 `null` 供上层触发保守保护。
@@ -233,86 +224,32 @@ export function readPromptDeleteMediaCandidates(
   database: Database.Database,
   promptId: string,
 ): PromptMediaFileSet {
-  const rawImages: string[] = [];
-  const rawVideos: string[] = [];
+  const candidates = createEmptyPromptMediaFileSet();
   const tables = listExistingTableNames(database);
-
-  if (tables.has(TABLE_PROMPTS)) {
-    const promptColumns = listTableColumns(database, TABLE_PROMPTS);
-    const selectColumns: string[] = [];
-    const hasImages = promptColumns.has(COLUMN_IMAGES);
-    const hasVideos = promptColumns.has(COLUMN_VIDEOS);
-    if (hasImages) {
-      selectColumns.push(COLUMN_IMAGES);
-    }
-    if (hasVideos) {
-      selectColumns.push(COLUMN_VIDEOS);
+  for (const table of [TABLE_PROMPTS, TABLE_PROMPT_VERSIONS]) {
+    if (!tables.has(table)) {
+      continue;
     }
 
-    if (selectColumns.length > 0) {
-      const row = database
-        .prepare(
-          `SELECT ${selectColumns.join(", ")} FROM ${TABLE_PROMPTS} WHERE id = ?`,
-        )
-        .get(promptId) as Record<string, string | null> | undefined;
+    const columns = listTableColumns(database, table);
+    const selected = [COLUMN_IMAGES, COLUMN_VIDEOS].filter((column) => columns.has(column));
+    if (selected.length === 0) {
+      continue;
+    }
 
-      if (row) {
-        if (hasImages) {
-          const parsedImages = parseJsonStringArrayColumn(row[COLUMN_IMAGES] ?? null);
-          if (parsedImages !== null) {
-            rawImages.push(...parsedImages);
-          }
-        }
-        if (hasVideos) {
-          const parsedVideos = parseJsonStringArrayColumn(row[COLUMN_VIDEOS] ?? null);
-          if (parsedVideos !== null) {
-            rawVideos.push(...parsedVideos);
-          }
-        }
-      }
+    let idColumn = COLUMN_ID;
+    if (table === TABLE_PROMPT_VERSIONS) {
+      idColumn = COLUMN_PROMPT_ID;
+    }
+    const rows = database
+      .prepare(`SELECT ${selected.join(", ")} FROM ${table} WHERE ${idColumn} = ?`)
+      .all(promptId) as Partial<PromptMediaRow>[];
+    for (const row of rows) {
+      candidates.images.push(...(parseJsonStringArrayColumn(row.images ?? null) ?? []));
+      candidates.videos.push(...(parseJsonStringArrayColumn(row.videos ?? null) ?? []));
     }
   }
-
-  if (tables.has(TABLE_PROMPT_VERSIONS)) {
-    const versionColumns = listTableColumns(database, TABLE_PROMPT_VERSIONS);
-    const selectColumns: string[] = [];
-    const hasImages = versionColumns.has(COLUMN_IMAGES);
-    const hasVideos = versionColumns.has(COLUMN_VIDEOS);
-    if (hasImages) {
-      selectColumns.push(COLUMN_IMAGES);
-    }
-    if (hasVideos) {
-      selectColumns.push(COLUMN_VIDEOS);
-    }
-
-    if (selectColumns.length > 0) {
-      const rows = database
-        .prepare(
-          `SELECT ${selectColumns.join(", ")} FROM ${TABLE_PROMPT_VERSIONS} WHERE prompt_id = ?`,
-        )
-        .all(promptId) as Array<Record<string, string | null>>;
-
-      for (const row of rows) {
-        if (hasImages) {
-          const parsedImages = parseJsonStringArrayColumn(row[COLUMN_IMAGES] ?? null);
-          if (parsedImages !== null) {
-            rawImages.push(...parsedImages);
-          }
-        }
-        if (hasVideos) {
-          const parsedVideos = parseJsonStringArrayColumn(row[COLUMN_VIDEOS] ?? null);
-          if (parsedVideos !== null) {
-            rawVideos.push(...parsedVideos);
-          }
-        }
-      }
-    }
-  }
-
-  return extractPromptMediaReferences({
-    images: rawImages,
-    videos: rawVideos,
-  });
+  return extractPromptMediaReferences(candidates);
 }
 
 /**
@@ -490,15 +427,17 @@ function collectStructuredColumnValue(
 
   const parsed = parseJsonStringArrayColumn(rawJson);
   if (parsed === null) {
-    protectCandidatesMentionedInRawText(rawJson, kind, candidates, targetSet);
+    protectCandidatesMentionedInRawText(
+      rawJson,
+      kind,
+      candidates,
+      targetSet,
+    );
     return;
   }
 
   for (const item of parsed) {
-    const normalized = normalizeLocalMediaFileName(item, kind);
-    if (normalized !== null) {
-      targetSet.add(normalizeMediaComparisonKey(normalized));
-    }
+    collectProtectedMediaFileNames(targetSet, item, kind);
   }
 }
 
@@ -547,10 +486,20 @@ function collectStructuredMediaColumns(
 
   for (const row of rows) {
     if (hasImages) {
-      collectStructuredColumnValue(row.images, "images", candidates, target.images);
+      collectStructuredColumnValue(
+        row.images,
+        "images",
+        candidates,
+        target.images,
+      );
     }
     if (hasVideos) {
-      collectStructuredColumnValue(row.videos, "videos", candidates, target.videos);
+      collectStructuredColumnValue(
+        row.videos,
+        "videos",
+        candidates,
+        target.videos,
+      );
     }
   }
 }
@@ -582,7 +531,7 @@ function collectEmbeddedTextColumnReferences(
     }
 
     const markerClauses: string[] = [];
-    for (const marker of EMBEDDED_MEDIA_SQL_MARKERS) {
+    for (const marker of EMBEDDED_MEDIA_MARKERS) {
       markerClauses.push(`INSTR(LOWER(t.${column}), '${marker}') > 0`);
     }
 
@@ -591,7 +540,7 @@ function collectEmbeddedTextColumnReferences(
 
     for (const row of rows) {
       if (typeof row.text_value === "string") {
-        extractEmbeddedMediaReferencesFromText(row.text_value, target, candidates);
+        collectEmbeddedMediaSpellings(row.text_value, target, candidates);
       }
     }
   }
@@ -658,10 +607,7 @@ function collectGenerationBatchReferences(
         continue;
       }
 
-      const normalized = normalizeLocalMediaFileName(refRecord.fileName, "images");
-      if (normalized !== null) {
-        target.images.add(normalizeMediaComparisonKey(normalized));
-      }
+      collectProtectedMediaFileNames(target.images, refRecord.fileName, COLUMN_IMAGES);
     }
   }
 }
@@ -718,7 +664,7 @@ function collectSettingsTableBackgroundImages(
         candidateString = parsed;
       }
     } catch {
-      candidateString = trimmed;
+      candidateString = row.value;
       protectCandidatesMentionedInRawText(
         trimmed,
         "images",
@@ -728,10 +674,7 @@ function collectSettingsTableBackgroundImages(
     }
 
     if (candidateString !== null) {
-      const normalized = normalizeLocalMediaFileName(candidateString, "images");
-      if (normalized !== null) {
-        target.images.add(normalizeMediaComparisonKey(normalized));
-      }
+      collectProtectedMediaFileNames(target.images, candidateString, COLUMN_IMAGES);
     }
   }
 }
@@ -755,6 +698,21 @@ function collectSettingsTableBackgroundImages(
 export function collectReferencedPromptMedia(
   database: Database.Database,
   options: CollectReferencedPromptMediaOptions = {},
+): ReferencedPromptMediaSet {
+  const names = collectReferenceSpellings(database, options);
+  return {
+    images: new Set(Array.from(names.images, normalizeMediaComparisonKey)),
+    videos: new Set(Array.from(names.videos, normalizeMediaComparisonKey)),
+  };
+}
+
+/**
+ * 保留各引用的原始路径段。规范键只适于快速排除，不能代替卷上的实际文件身份。
+ * @throws {Error} 查询失败交由上层保留候选。
+ */
+function collectReferenceSpellings(
+  database: Database.Database,
+  options: CollectReferencedPromptMediaOptions,
 ): ReferencedPromptMediaSet {
   const referenced: ReferencedPromptMediaSet = {
     images: new Set<string>(),
@@ -827,21 +785,14 @@ export function collectReferencedPromptMedia(
     );
   }
 
-  if (options.extraProtected) {
-    const emptyExcluded = new Set<string>();
-    for (const image of filterNormalizedMediaList(
-      options.extraProtected.images,
-      "images",
-      emptyExcluded,
-    )) {
-      referenced.images.add(normalizeMediaComparisonKey(image));
-    }
-    for (const video of filterNormalizedMediaList(
-      options.extraProtected.videos,
-      "videos",
-      emptyExcluded,
-    )) {
-      referenced.videos.add(normalizeMediaComparisonKey(video));
+  for (const kind of [COLUMN_IMAGES, COLUMN_VIDEOS] as const) {
+    for (const value of options.extraProtected?.[kind] ?? []) {
+      // 磁盘扫描返回的是已展开的基名。再解码会把字面 %23 错认成井号。
+      if (validateMediaReferenceName(value) !== null) {
+        referenced[kind].add(value);
+      } else {
+        collectProtectedMediaFileNames(referenced[kind], value, kind);
+      }
     }
   }
 
@@ -857,6 +808,7 @@ export function collectReferencedPromptMedia(
  * @param candidates - 本次被删除/编辑解绑的媒体候选集合
  * @param extraProtected - 可选外部受保护文件名集合（例如历史磁盘设置文件、Skill 磁盘正文与历史快照）
  * @param ownerUserId - 可选多用户归属作用域 ID（供 Self-Hosted Web 独立资产目录使用）
+ * @param isReferencedFile - 在已核验的原目录或暂存目录按原始拼写复核规范键未命中的文件
  * @returns 确认零引用且文件名安全的待回收媒体集合
  * @throws {Error} 底层 SQLite 查询异常时向上传播
  */
@@ -865,27 +817,31 @@ export function resolveReclaimablePromptMedia(
   candidates: PromptMediaFileSet,
   extraProtected?: Partial<PromptMediaFileSet>,
   ownerUserId?: string,
+  isReferencedFile?: (
+    kind: PromptMediaKind,
+    fileName: string,
+    references: ReadonlySet<string>,
+  ) => boolean,
 ): PromptMediaFileSet {
   if (!hasPromptMediaCandidates(candidates)) {
     return createEmptyPromptMediaFileSet();
   }
 
-  const referenced = collectReferencedPromptMedia(database, {
+  const names = collectReferenceSpellings(database, {
     candidates,
     extraProtected,
     ownerUserId,
   });
-
-  return {
-    images: filterNormalizedMediaList(
-      candidates.images,
-      "images",
-      referenced.images,
-    ),
-    videos: filterNormalizedMediaList(
-      candidates.videos,
-      "videos",
-      referenced.videos,
-    ),
-  };
+  const result = createEmptyPromptMediaFileSet();
+  for (const kind of [COLUMN_IMAGES, COLUMN_VIDEOS] as const) {
+    if (!candidates[kind].length) {
+      continue;
+    }
+    const keys = new Set(Array.from(names[kind], normalizeMediaComparisonKey));
+    const unmatched = filterNormalizedMediaList(candidates[kind], kind, keys);
+    result[kind] = unmatched.filter((fileName) =>
+      !isReferencedFile?.(kind, fileName, names[kind]),
+    );
+  }
+  return result;
 }

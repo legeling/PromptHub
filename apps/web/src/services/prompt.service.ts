@@ -10,6 +10,7 @@ import {
   extractPromptMediaReferences,
   hasPromptMediaCandidates,
   readPromptDeleteMediaCandidates,
+  runPromptMediaTransaction,
   type PromptMediaFileSet,
 } from '@prompthub/db';
 import { reclaimUnreferencedPromptMediaSync } from '@prompthub/core';
@@ -37,6 +38,14 @@ import { ErrorCode } from '../utils/response.js';
 import { normalizeMediaFileName } from './media-filename.js';
 import { getMediaDir } from './media-workspace.js';
 import { syncPromptWorkspaceFromDatabase } from './prompt-workspace.js';
+
+const HTTP_STATUS = {
+  forbidden: 403,
+  notFound: 404,
+  invalid: 422,
+} as const;
+const PRIVATE_VISIBILITY = 'private';
+const SHARED_VISIBILITY = 'shared';
 
 export interface PromptActor {
   userId: string;
@@ -161,10 +170,12 @@ export interface PromptSummaryListResult {
   total: number;
 }
 
+/** 解析列表字段并兼容缺省值。 @throws {Error} 字段不是合法 JSON。 */
 function parseJsonArray<T>(value: string | null | undefined): T[] {
   return JSON.parse(value || '[]') as T[];
 }
 
+/** 为缺少类型的旧记录选取默认类型。 @throws {never} 只选择类型。 */
 function resolvePromptType(rawType: Prompt['promptType'] | null): PromptType {
   if (rawType) {
     return rawType;
@@ -173,12 +184,27 @@ function resolvePromptType(rawType: Prompt['promptType'] | null): PromptType {
   return DEFAULT_PROMPT_TYPE;
 }
 
+/**
+ * 将未知错误转为既有路由提示，业务错误保留原消息。
+ * @throws {never} 仅选择错误文本。
+ */
+function describeFailure(error: unknown, fallback: string): string {
+  if (error instanceof Error) {
+    return error.message;
+  }
+  return fallback;
+}
+
 export class PromptService {
   private readonly db = getServerDatabase();
   private readonly promptDb = new PromptDB(this.db);
   private readonly relationDb = new PromptRelationDB(this.db);
   private readonly outputFormatDb = new PromptOutputFormatDB(this.db);
 
+  /**
+   * 新建与属主绑定共用事务，提交时再按最终可见范围合并检查媒体。
+   * @throws {Error} 权限、归属或媒体校验失败。
+   */
   create(actor: PromptActor, data: CreatePromptDTO): Prompt {
     // Upstream #219: when the client omits visibility for a folder assignment,
     // derive it from the target folder instead of forcing the private default
@@ -186,20 +212,24 @@ export class PromptService {
     // permissions: a non-admin targeting a shared folder keeps the original
     // 422 validation failure instead of surfacing a different error class.
     const visibility =
-      data.visibility ?? this.resolveInferredVisibility(actor, data.folderId, 'private', 'create');
+      data.visibility ?? this.resolveInferredVisibility(
+        actor,
+        data.folderId,
+        PRIVATE_VISIBILITY,
+        'create',
+      );
     this.assertCanCreate(actor, visibility);
     this.assertFolderAllowed(actor, data.folderId ?? undefined, visibility);
     this.assertMediaReferencesAllowed(data.images, 'image');
     this.assertMediaReferencesAllowed(data.videos, 'video');
 
-    return this.db.transaction(() => {
+    return runPromptMediaTransaction(this.db, () => {
       const prompt = this.promptDb.create(data);
       this.db
         .prepare('UPDATE prompts SET owner_user_id = ?, visibility = ? WHERE id = ?')
         .run(actor.userId, visibility, prompt.id);
-
       return this.getById(actor, prompt.id);
-    })();
+    });
   }
 
   /**
@@ -241,17 +271,18 @@ export class PromptService {
     );
   }
 
+  /** 读取当前用户可见的完整记录。 @throws {Error} 记录不存在或不可读。 */
   getById(actor: PromptActor, id: string): Prompt {
     const row = this.getRow(id);
     if (!row) {
-      throw new PromptServiceError(404, ErrorCode.NOT_FOUND, 'Prompt not found');
+      throw new PromptServiceError(HTTP_STATUS.notFound, ErrorCode.NOT_FOUND, 'Prompt not found');
     }
 
     this.assertCanRead(actor, row);
 
     const prompt = this.promptDb.getById(id);
     if (!prompt) {
-      throw new PromptServiceError(404, ErrorCode.NOT_FOUND, 'Prompt not found');
+      throw new PromptServiceError(HTTP_STATUS.notFound, ErrorCode.NOT_FOUND, 'Prompt not found');
     }
 
     return {
@@ -261,88 +292,106 @@ export class PromptService {
     };
   }
 
+  /**
+   * 只在提交后清理真实属主的目录。让步重试时重新读取原数据和权限。
+   * @throws {Error} 权限或整组媒体检查失败，事务整体回滚。
+   */
   update(actor: PromptActor, id: string, data: UpdatePromptDTO): Prompt {
+    const { owner, previous, updated } = runPromptMediaTransaction(this.db, () =>
+      this.updateAndReadOwner(actor, id, data),
+    );
+    if (owner && previous) {
+      this.reclaimUnboundMedia(
+        owner,
+        computeUnboundPromptMediaCandidates(previous, extractPromptMediaReferences(updated)),
+      );
+    }
+    return updated;
+  }
+
+  /**
+   * 显式可见性优先，只有目标文件夹改变时才推断新值。同事务验证全部历史版本作用域。
+   * @throws {PromptServiceError} 用户不可写、目标不存在或目录归属不匹配。
+   */
+  private updateAndReadOwner(actor: PromptActor, id: string, data: UpdatePromptDTO) {
     const row = this.getRequiredRow(id);
     this.assertCanWrite(actor, row);
-
     const existing = this.promptDb.getById(id);
     if (!existing) {
-      throw new PromptServiceError(404, ErrorCode.NOT_FOUND, 'Prompt not found');
+      throw new PromptServiceError(HTTP_STATUS.notFound, ErrorCode.NOT_FOUND, 'Prompt not found');
     }
-    const nextFolderId = data.folderId !== undefined ? data.folderId : existing.folderId;
-    // Upstream #219: derive visibility from the destination folder when the
-    // update actually moves the prompt and the client sent no explicit
-    // visibility. Folder-preserving edits keep the stored visibility as-is,
-    // and inference never escalates actor permissions.
-    const folderIsChanging = nextFolderId !== existing.folderId;
-    const nextVisibility =
-      data.visibility ??
-      (folderIsChanging
-        ? this.resolveInferredVisibility(actor, nextFolderId, row.visibility, 'update')
-        : row.visibility);
+
+    let nextFolderId = existing.folderId;
+    if (data.folderId !== undefined) {
+      nextFolderId = data.folderId;
+    }
+    let nextVisibility = data.visibility ?? row.visibility;
+    if (data.visibility === undefined && nextFolderId !== existing.folderId) {
+      nextVisibility = this.resolveInferredVisibility(
+        actor,
+        nextFolderId,
+        row.visibility,
+        'update',
+      );
+    }
     if (nextVisibility !== row.visibility && actor.role !== 'admin') {
       throw new PromptServiceError(
-        403,
+        HTTP_STATUS.forbidden,
         ErrorCode.FORBIDDEN,
         'Only admin can change shared visibility',
       );
     }
-
     this.assertFolderAllowed(actor, nextFolderId ?? undefined, nextVisibility);
     this.assertMediaReferencesAllowed(data.images, 'image');
     this.assertMediaReferencesAllowed(data.videos, 'video');
 
-    const tracksMediaChange = data.images !== undefined || data.videos !== undefined;
-    let beforeMedia: PromptMediaFileSet | null = null;
-    if (tracksMediaChange) {
-      beforeMedia = extractPromptMediaReferences(existing);
+    let previous: PromptMediaFileSet | null = null;
+    if (data.images !== undefined || data.videos !== undefined) {
+      previous = extractPromptMediaReferences(existing);
     }
-
-    const updated = this.db.transaction(() => {
-      const prompt = this.promptDb.update(id, data);
-      if (!prompt) {
-        throw new PromptServiceError(404, ErrorCode.NOT_FOUND, 'Prompt not found');
-      }
-
-      if (nextVisibility !== row.visibility) {
-        this.db.prepare('UPDATE prompts SET visibility = ? WHERE id = ?').run(nextVisibility, id);
-      }
-
-      return this.getById(actor, id);
-    })();
-
-    if (beforeMedia !== null) {
-      const candidates = computeUnboundPromptMediaCandidates(
-        beforeMedia,
-        extractPromptMediaReferences(updated),
-      );
-      if (hasPromptMediaCandidates(candidates)) {
-        const mediaOwnerUserId = row.owner_user_id ?? actor.userId;
-        this.reclaimUnboundMedia(mediaOwnerUserId, candidates);
-      }
+    const prompt = this.promptDb.update(id, {
+      ...data,
+      visibility: nextVisibility,
+    });
+    if (!prompt) {
+      throw new PromptServiceError(HTTP_STATUS.notFound, ErrorCode.NOT_FOUND, 'Prompt not found');
     }
-
-    return updated;
+    return {
+      owner: row.owner_user_id,
+      previous,
+      updated: this.getById(actor, id),
+    };
   }
 
+  /**
+   * 同事务取得解绑集合与属主。空属主无法确定物理目录，禁止猜测为当前管理员。
+   * @throws {PromptServiceError} 记录不可写或删除失败。
+   */
   delete(actor: PromptActor, id: string): void {
-    const row = this.getRequiredRow(id);
-    this.assertCanWrite(actor, row);
-
-    const beforeMedia = readPromptDeleteMediaCandidates(this.db, id);
-    const deleted = this.promptDb.delete(id);
-    if (!deleted) {
-      throw new PromptServiceError(404, ErrorCode.NOT_FOUND, 'Prompt not found');
-    }
-
-    const candidates = computeUnboundPromptMediaCandidates(beforeMedia);
-    if (hasPromptMediaCandidates(candidates)) {
-      const mediaOwnerUserId = row.owner_user_id ?? actor.userId;
-      this.reclaimUnboundMedia(mediaOwnerUserId, candidates);
+    const { owner, candidates } = this.db.transaction(() => {
+      const row = this.getRequiredRow(id);
+      this.assertCanWrite(actor, row);
+      const previous = readPromptDeleteMediaCandidates(this.db, id);
+      if (!this.promptDb.delete(id)) {
+        throw new PromptServiceError(HTTP_STATUS.notFound, ErrorCode.NOT_FOUND, 'Prompt not found');
+      }
+      return {
+        owner: row.owner_user_id,
+        candidates: computeUnboundPromptMediaCandidates(previous),
+      };
+    })();
+    if (owner) {
+      this.reclaimUnboundMedia(owner, candidates);
     }
   }
 
-  move(actor: PromptActor, id: string, parentId: string | null, order: number): Prompt {
+  /** 校验父项可见范围并调整提示词位置。 @throws {Error} 目标不可写或结构不合法。 */
+  move(
+    actor: PromptActor,
+    id: string,
+    parentId: string | null,
+    order: number,
+  ): Prompt {
     const row = this.getRequiredRow(id);
     this.assertCanWrite(actor, row);
 
@@ -356,20 +405,22 @@ export class PromptService {
       this.promptDb.movePrompt(id, parentId, order);
     } catch (error) {
       throw new PromptServiceError(
-        422,
+        HTTP_STATUS.invalid,
         ErrorCode.VALIDATION_ERROR,
-        error instanceof Error ? error.message : 'Unable to move prompt',
+        describeFailure(error, 'Unable to move prompt'),
       );
     }
 
     return this.getById(actor, id);
   }
 
+  /** 检查两端权限后创建关系。 @throws {Error} 端点不可写或关系冲突。 */
   createRelation(actor: PromptActor, data: CreatePromptRelationDTO): PromptRelation {
     this.assertRelationEndpointsWritable(actor, data.sourcePromptId, data.targetPromptId);
     return this.runRelationMutation(() => this.relationDb.create(data));
   }
 
+  /** 列出两端均可见的提示词关系。 @throws {Error} 来源不可见或读取失败。 */
   listRelations(actor: PromptActor, query: PromptRelationQuery = {}): PromptRelation[] {
     if (query.promptId) {
       this.assertCanRead(actor, this.getRequiredRow(query.promptId));
@@ -378,6 +429,7 @@ export class PromptService {
     return this.relationDb.list(query).filter((relation) => this.canReadRelation(actor, relation));
   }
 
+  /** 校验端点后修改关系。 @throws {Error} 目标不存在或不可写。 */
   updateRelation(actor: PromptActor, id: string, data: UpdatePromptRelationDTO): PromptRelation {
     const relation = this.getRequiredRelation(id);
     this.assertRelationEndpointsWritable(actor, relation.sourcePromptId, relation.targetPromptId);
@@ -385,17 +437,20 @@ export class PromptService {
     return this.runRelationMutation(() => this.relationDb.update(id, data));
   }
 
+  /** 检查端点权限后删除关系。 @throws {Error} 目标不存在或不可写。 */
   deleteRelation(actor: PromptActor, id: string): void {
     const relation = this.getRequiredRelation(id);
     this.assertRelationEndpointsWritable(actor, relation.sourcePromptId, relation.targetPromptId);
     this.relationDb.delete(id);
   }
 
+  /** 新增连接两个提示词的输出格式项。 @throws {Error} 端点不合法或不可写。 */
   createOutputFormat(actor: PromptActor, data: CreateOutputFormatItemDTO): OutputFormatItem {
     this.assertOutputEndpointsWritable(actor, data.sourcePromptId, data.targetPromptId);
     return this.runOutputFormatMutation(() => this.outputFormatDb.create(data));
   }
 
+  /** 列出允许查看的输出格式项。 @throws {Error} 读取失败或来源不可见。 */
   listOutputFormats(actor: PromptActor, query: OutputFormatItemQuery = {}): OutputFormatItem[] {
     if (query.sourcePromptId) {
       this.assertCanRead(actor, this.getRequiredRow(query.sourcePromptId));
@@ -404,33 +459,47 @@ export class PromptService {
     return this.outputFormatDb.list(query).filter((item) => this.canReadOutputFormat(actor, item));
   }
 
+  /** 检查端点后更新输出格式。 @throws {Error} 记录不可写或无效。 */
   updateOutputFormat(actor: PromptActor, id: string, data: UpdateOutputFormatItemDTO): OutputFormatItem {
     const item = this.getRequiredOutputFormat(id);
     this.assertOutputEndpointsWritable(actor, item.sourcePromptId, item.targetPromptId);
     return this.runOutputFormatMutation(() => this.outputFormatDb.update(id, data));
   }
 
+  /** 校验两端写权限后移除输出格式项。 @throws {Error} 目标不存在或不可写。 */
   deleteOutputFormat(actor: PromptActor, id: string): void {
     const item = this.getRequiredOutputFormat(id);
     this.assertOutputEndpointsWritable(actor, item.sourcePromptId, item.targetPromptId);
     this.outputFormatDb.delete(id);
   }
 
-  reorderOutputFormat(actor: PromptActor, sourcePromptId: string, itemId: string, sortOrder: number): void {
+  /** 在指定来源内调整输出格式顺序。 @throws {Error} 来源不符或不可写。 */
+  reorderOutputFormat(
+    actor: PromptActor,
+    sourcePromptId: string,
+    itemId: string,
+    sortOrder: number,
+  ): void {
     const item = this.getRequiredOutputFormat(itemId);
     if (item.sourcePromptId !== sourcePromptId) {
-      throw new PromptServiceError(422, ErrorCode.VALIDATION_ERROR, 'Output format item source does not match');
+      throw new PromptServiceError(HTTP_STATUS.invalid, ErrorCode.VALIDATION_ERROR, 'Output format item source does not match');
     }
     this.assertOutputEndpointsWritable(actor, item.sourcePromptId, item.targetPromptId);
     this.outputFormatDb.reorder(sourcePromptId, itemId, sortOrder);
   }
 
+  /**
+   * 按现有可写范围导入提示词并保留已有记录归属。
+   * @throws {Error} 归属、目录或媒体不合法。
+   */
   insertDirect(actor: PromptActor, prompt: Prompt): Prompt {
-    const visibility = prompt.visibility ?? 'private';
+    const visibility = prompt.visibility ?? PRIVATE_VISIBILITY;
     this.assertCanCreate(actor, visibility);
 
     const existing = this.getRow(prompt.id);
-    if (existing) this.assertCanWrite(actor, existing);
+    if (existing) {
+      this.assertCanWrite(actor, existing);
+    }
     this.assertFolderAllowed(actor, prompt.folderId ?? undefined, visibility);
     this.promptDb.insertPromptDirect({
       ...prompt,
@@ -441,32 +510,32 @@ export class PromptService {
     return this.getById(actor, prompt.id);
   }
 
+  /**
+   * 复制和绑定私有属主同事务提交，失败不得遗留无属主的 Prompt 或初始版本。
+   * @throws {Error} 原记录不可见、目标不可写或附件已回收。
+   */
   duplicate(actor: PromptActor, id: string): Prompt {
-    const existing = this.getById(actor, id);
-    const folderId = this.getCopyFolderId(actor, existing.folderId ?? undefined);
-
-    const duplicated = this.promptDb.create({
-      title: `${existing.title} (Copy)`,
-      description: existing.description ?? undefined,
-      promptType: existing.promptType,
-      systemPrompt: existing.systemPrompt ?? undefined,
-      systemPromptEn: existing.systemPromptEn ?? undefined,
-      userPrompt: existing.userPrompt,
-      userPromptEn: existing.userPromptEn ?? undefined,
-      variables: existing.variables,
-      tags: existing.tags,
-      folderId,
-      images: existing.images,
-      videos: existing.videos,
-      source: existing.source ?? undefined,
-      notes: existing.notes ?? undefined,
+    return runPromptMediaTransaction(this.db, () => {
+      const existing = this.getById(actor, id);
+      const folderId = this.getCopyFolderId(actor, existing.folderId ?? undefined);
+      return this.create(actor, {
+        visibility: PRIVATE_VISIBILITY,
+        title: `${existing.title} (Copy)`,
+        description: existing.description ?? undefined,
+        promptType: existing.promptType,
+        systemPrompt: existing.systemPrompt ?? undefined,
+        systemPromptEn: existing.systemPromptEn ?? undefined,
+        userPrompt: existing.userPrompt,
+        userPromptEn: existing.userPromptEn ?? undefined,
+        variables: existing.variables,
+        tags: existing.tags,
+        folderId,
+        images: existing.images,
+        videos: existing.videos,
+        source: existing.source ?? undefined,
+        notes: existing.notes ?? undefined,
+      });
     });
-
-    this.db
-      .prepare('UPDATE prompts SET owner_user_id = ?, visibility = ? WHERE id = ?')
-      .run(actor.userId, 'private', duplicated.id);
-
-    return this.getById(actor, duplicated.id);
   }
 
   /**
@@ -484,7 +553,7 @@ export class PromptService {
 
     const updated = this.promptDb.incrementUsageAndReturn(id);
     if (!updated) {
-      throw new PromptServiceError(404, ErrorCode.NOT_FOUND, 'Prompt not found');
+      throw new PromptServiceError(HTTP_STATUS.notFound, ErrorCode.NOT_FOUND, 'Prompt not found');
     }
 
     return {
@@ -494,23 +563,32 @@ export class PromptService {
     };
   }
 
+  /** 查询用户可读提示词的历史版本。 @throws {Error} 记录不可见或读取失败。 */
   getVersions(actor: PromptActor, id: string): PromptVersion[] {
     this.getById(actor, id);
     return this.promptDb.getVersions(id);
   }
 
+  /**
+   * 在可写提示词上记录当前内容。
+   * @throws {Error} 记录不可写或附件冲突。
+   */
   createVersion(actor: PromptActor, id: string, note?: string): PromptVersion {
     const row = this.getRequiredRow(id);
     this.assertCanWrite(actor, row);
 
     const version = this.promptDb.createVersion(id, note);
     if (!version) {
-      throw new PromptServiceError(404, ErrorCode.NOT_FOUND, 'Prompt not found');
+      throw new PromptServiceError(HTTP_STATUS.notFound, ErrorCode.NOT_FOUND, 'Prompt not found');
     }
 
     return version;
   }
 
+  /**
+   * 向可写提示词恢复历史版本。
+   * @throws {Error} 版本不一致或媒体已回收。
+   */
   insertVersionDirect(actor: PromptActor, version: PromptVersion): PromptVersion {
     const row = this.getRequiredRow(version.promptId);
     this.assertCanWrite(actor, row);
@@ -518,6 +596,7 @@ export class PromptService {
     return this.promptDb.insertVersionDirect(version);
   }
 
+  /** 查验所属提示词后按版本标识删除。 @throws {Error} 记录不可写或版本不存在。 */
   deleteVersionById(actor: PromptActor, versionId: string): void {
     const row = this.db
       .prepare(
@@ -529,17 +608,18 @@ export class PromptService {
       .get(versionId) as PromptRow | undefined;
 
     if (!row) {
-      throw new PromptServiceError(404, ErrorCode.NOT_FOUND, 'Prompt version not found');
+      throw new PromptServiceError(HTTP_STATUS.notFound, ErrorCode.NOT_FOUND, 'Prompt version not found');
     }
 
     this.assertCanWrite(actor, row);
 
     const deleted = this.promptDb.deleteVersion(versionId);
     if (!deleted) {
-      throw new PromptServiceError(404, ErrorCode.NOT_FOUND, 'Prompt version not found');
+      throw new PromptServiceError(HTTP_STATUS.notFound, ErrorCode.NOT_FOUND, 'Prompt version not found');
     }
   }
 
+  /** 确认版本与目标提示词一致后删除。 @throws {Error} 版本不匹配或权限不足。 */
   deleteVersion(actor: PromptActor, id: string, versionId: string): void {
     const row = this.getRequiredRow(id);
     this.assertCanWrite(actor, row);
@@ -547,28 +627,38 @@ export class PromptService {
     const versionRow = this.db.prepare('SELECT prompt_id FROM prompt_versions WHERE id = ?').get(versionId) as { prompt_id: string }
       | undefined;
     if (!versionRow || versionRow.prompt_id !== id) {
-      throw new PromptServiceError(404, ErrorCode.NOT_FOUND, 'Prompt version not found');
+      throw new PromptServiceError(HTTP_STATUS.notFound, ErrorCode.NOT_FOUND, 'Prompt version not found');
     }
 
     const deleted = this.promptDb.deleteVersion(versionId);
     if (!deleted) {
-      throw new PromptServiceError(404, ErrorCode.NOT_FOUND, 'Prompt version not found');
+      throw new PromptServiceError(HTTP_STATUS.notFound, ErrorCode.NOT_FOUND, 'Prompt version not found');
     }
   }
 
+  /**
+   * 按指定历史版本还原内容。
+   * @throws {Error} 版本不可用或写入被拒。
+   */
   rollback(actor: PromptActor, id: string, version: number): Prompt {
     const row = this.getRequiredRow(id);
     this.assertCanWrite(actor, row);
 
     const prompt = this.promptDb.rollback(id, version);
     if (!prompt) {
-      throw new PromptServiceError(404, ErrorCode.NOT_FOUND, 'Prompt version not found');
+      throw new PromptServiceError(HTTP_STATUS.notFound, ErrorCode.NOT_FOUND, 'Prompt version not found');
     }
 
     return this.getById(actor, id);
   }
 
-  diff(actor: PromptActor, id: string, fromVersion: number, toVersion: number): PromptDiffResult {
+  /** 按字段比较两个可见版本。 @throws {Error} 版本不存在或用户不可读。 */
+  diff(
+    actor: PromptActor,
+    id: string,
+    fromVersion: number,
+    toVersion: number,
+  ): PromptDiffResult {
     this.getById(actor, id);
 
     const versions = this.promptDb.getVersions(id);
@@ -576,21 +666,56 @@ export class PromptService {
     const to = versions.find((version) => version.version === toVersion);
 
     if (!from || !to) {
-      throw new PromptServiceError(404, ErrorCode.NOT_FOUND, 'Prompt version not found');
+      throw new PromptServiceError(HTTP_STATUS.notFound, ErrorCode.NOT_FOUND, 'Prompt version not found');
     }
 
     const fields: PromptDiffResult['fields'] = [];
 
-    this.pushDiff(fields, 'systemPrompt', from.systemPrompt, to.systemPrompt);
-    this.pushDiff(fields, 'systemPromptEn', from.systemPromptEn, to.systemPromptEn);
-    this.pushDiff(fields, 'userPrompt', from.userPrompt, to.userPrompt);
-    this.pushDiff(fields, 'userPromptEn', from.userPromptEn, to.userPromptEn);
-    this.pushDiff(fields, 'variables', JSON.stringify(from.variables), JSON.stringify(to.variables));
-    this.pushDiff(fields, 'aiResponse', from.aiResponse, to.aiResponse);
+    this.pushDiff(
+      fields,
+      'systemPrompt',
+      from.systemPrompt,
+      to.systemPrompt,
+    );
+    this.pushDiff(
+      fields,
+      'systemPromptEn',
+      from.systemPromptEn,
+      to.systemPromptEn,
+    );
+    this.pushDiff(
+      fields,
+      'userPrompt',
+      from.userPrompt,
+      to.userPrompt,
+    );
+    this.pushDiff(
+      fields,
+      'userPromptEn',
+      from.userPromptEn,
+      to.userPromptEn,
+    );
+    this.pushDiff(
+      fields,
+      'variables',
+      JSON.stringify(from.variables),
+      JSON.stringify(to.variables),
+    );
+    this.pushDiff(
+      fields,
+      'aiResponse',
+      from.aiResponse,
+      to.aiResponse,
+    );
 
-    return { from, to, fields };
+    return {
+      from,
+      to,
+      fields,
+    };
   }
 
+  /** 去重汇总用户有权查看的标签。 @throws {Error} 查询失败。 */
   getAllTags(actor: PromptActor): string[] {
     const tagSet = new Set<string>();
 
@@ -603,6 +728,7 @@ export class PromptService {
     return Array.from(tagSet).sort((left, right) => left.localeCompare(right));
   }
 
+  /** 只更新允许当前用户修改的标签。 @throws {Error} 参数不合法或更新失败。 */
   renameTag(actor: PromptActor, oldTag: string, newTag: string): void {
     if (!oldTag || !newTag || oldTag === newTag) {
       return;
@@ -613,19 +739,30 @@ export class PromptService {
         return null;
       }
 
-      return Array.from(new Set(tags.map((tag) => (tag === oldTag ? newTag : tag))));
+      const renamed = tags.map((tag) => {
+        if (tag === oldTag) {
+          return newTag;
+        }
+        return tag;
+      });
+      return Array.from(new Set(renamed));
     });
   }
 
+  /** 在事务内统计仍使用标签的可写记录。 @throws {Error} 检查引用失败。 */
   deleteTag(actor: PromptActor, tag: string): PromptTagDeleteResult {
     return this.db.transaction(() => {
       const referenced = this.getTagRowsForWrite(actor).filter(
         (row) => this.parseTags(row.tags).includes(tag),
       ).length;
-      return { deleted: referenced === 0, referenced };
+      return {
+        deleted: referenced === 0,
+        referenced,
+      };
     })();
   }
 
+  /** 把数据库当前内容同步到工作区。 @throws {Error} 同步失败。 */
   syncWorkspace(): void {
     syncPromptWorkspaceFromDatabase(this.promptDb, new FolderDB(this.db));
   }
@@ -681,6 +818,7 @@ export class PromptService {
     };
   }
 
+  /** 按可见性和筛选参数执行列表投影。 @throws {Error} 列表查询失败。 */
   private getVisibleRows<TRow>(
     actor: PromptActor,
     query: SearchQuery,
@@ -711,6 +849,7 @@ export class PromptService {
     return this.db.prepare(sql).all(...filter.params) as TRow[];
   }
 
+  /** 使用相同可见范围统计匹配行数。 @throws {Error} 统计失败。 */
   private countVisibleRows(actor: PromptActor, query: SearchQuery): number {
     const filter = this.buildPromptListFilter(actor, query);
     const row = this.db
@@ -719,6 +858,7 @@ export class PromptService {
     return row?.total ?? 0;
   }
 
+  /** 合并租户、可见性和搜索筛选条件。 @throws {Error} 筛选条件无法解析。 */
   private buildPromptListFilter(
     actor: PromptActor,
     query: SearchQuery,
@@ -726,18 +866,18 @@ export class PromptService {
     whereSql: string;
     params: Array<string | number>;
   } {
-    const scope = query.scope ?? 'private';
+    const scope = query.scope ?? PRIVATE_VISIBILITY;
     const clauses: string[] = [];
     const params: Array<string | number> = [];
 
-    if (scope === 'private') {
+    if (scope === PRIVATE_VISIBILITY) {
       clauses.push('owner_user_id = ? AND visibility = ?');
-      params.push(actor.userId, 'private');
-    } else if (scope === 'shared') {
+      params.push(actor.userId, PRIVATE_VISIBILITY);
+    } else if (scope === SHARED_VISIBILITY) {
       clauses.push("visibility = 'shared'");
     } else {
       clauses.push('((owner_user_id = ? AND visibility = ?) OR visibility = ?)');
-      params.push(actor.userId, 'private', 'shared');
+      params.push(actor.userId, PRIVATE_VISIBILITY, SHARED_VISIBILITY);
     }
 
     if (query.keyword) {
@@ -764,7 +904,7 @@ export class PromptService {
 
     if (query.isFavorite !== undefined) {
       clauses.push('is_favorite = ?');
-      params.push(query.isFavorite ? 1 : 0);
+      params.push(Number(Boolean(query.isFavorite)));
     }
 
     return {
@@ -773,6 +913,7 @@ export class PromptService {
     };
   }
 
+  /** 将允许的排序参数映射到固定 SQL 表达式。 @throws {never} 不访问数据库。 */
   private getPromptListOrderSql(query: SearchQuery): string {
     const sortColumn =
       {
@@ -781,7 +922,10 @@ export class PromptService {
         updatedAt: 'updated_at',
         usageCount: 'usage_count',
       }[query.sortBy ?? 'updatedAt'] ?? 'updated_at';
-    const sortOrder = query.sortOrder === 'asc' ? 'ASC' : 'DESC';
+    let sortOrder = 'DESC';
+    if (query.sortOrder === 'asc') {
+      sortOrder = 'ASC';
+    }
     return `ORDER BY ${sortColumn} ${sortOrder}`;
   }
 
@@ -817,6 +961,7 @@ export class PromptService {
     };
   }
 
+  /** 把可见的提示词行映射为业务对象。 @throws {Error} 行内容无法解析。 */
   private rowToPrompt(row: PromptListRow): Prompt {
     return {
       ...this.rowToPromptSummary(row),
@@ -830,6 +975,7 @@ export class PromptService {
     };
   }
 
+  /** 查询包含本人私有及共享数据的标签范围。 @throws {Error} 读取失败。 */
   private getTagRowsForRead(actor: PromptActor): PromptTagRow[] {
     return this.db
       .prepare(
@@ -840,9 +986,10 @@ export class PromptService {
            AND ((owner_user_id = ? AND visibility = ?) OR visibility = ?)
          ORDER BY updated_at DESC`,
       )
-      .all(actor.userId, 'private', 'shared') as PromptTagRow[];
+      .all(actor.userId, PRIVATE_VISIBILITY, SHARED_VISIBILITY) as PromptTagRow[];
   }
 
+  /** 按角色限定可批量修改的标签范围。 @throws {Error} 读取失败。 */
   private getTagRowsForWrite(actor: PromptActor): PromptTagRow[] {
     if (actor.role === 'admin') {
       return this.db
@@ -854,7 +1001,7 @@ export class PromptService {
              AND ((owner_user_id = ? AND visibility = ?) OR visibility = ?)
            ORDER BY updated_at DESC`,
         )
-        .all(actor.userId, 'private', 'shared') as PromptTagRow[];
+        .all(actor.userId, PRIVATE_VISIBILITY, SHARED_VISIBILITY) as PromptTagRow[];
     }
 
     return this.db
@@ -867,9 +1014,10 @@ export class PromptService {
            AND visibility = ?
          ORDER BY updated_at DESC`,
       )
-      .all(actor.userId, 'private') as PromptTagRow[];
+      .all(actor.userId, PRIVATE_VISIBILITY) as PromptTagRow[];
   }
 
+  /** 过滤旧数据中不可用的标签字段。 @throws {never} 无效标签按空集合处理。 */
   private parseTags(rawTags: string | null): string[] {
     try {
       const tags = JSON.parse(rawTags ?? '[]');
@@ -885,6 +1033,7 @@ export class PromptService {
     }
   }
 
+  /** 只写回当前用户可修改的标签变更。 @throws {Error} 批量更新失败。 */
   private updateScopedTags(actor: PromptActor, update: (tags: string[]) => string[] | null): void {
     const rows = this.getTagRowsForWrite(actor);
     const updateStmt = this.db.prepare(`
@@ -909,22 +1058,25 @@ export class PromptService {
     transaction();
   }
 
+  /** 读取指定关系并确认存在。 @throws {Error} 关系不存在或读取失败。 */
   private getRequiredRelation(id: string): PromptRelation {
     const relation = this.relationDb.getById(id);
     if (!relation) {
-      throw new PromptServiceError(404, ErrorCode.NOT_FOUND, 'Prompt relation not found');
+      throw new PromptServiceError(HTTP_STATUS.notFound, ErrorCode.NOT_FOUND, 'Prompt relation not found');
     }
     return relation;
   }
 
+  /** 取得指定输出格式项。 @throws {Error} 记录不存在或读取失败。 */
   private getRequiredOutputFormat(id: string): OutputFormatItem {
     const item = this.outputFormatDb.getById(id);
     if (!item) {
-      throw new PromptServiceError(404, ErrorCode.NOT_FOUND, 'Output format item not found');
+      throw new PromptServiceError(HTTP_STATUS.notFound, ErrorCode.NOT_FOUND, 'Output format item not found');
     }
     return item;
   }
 
+  /** 确认关系两端均允许写入。 @throws {Error} 任一端点不可写或范围不匹配。 */
   private assertRelationEndpointsWritable(actor: PromptActor, sourcePromptId: string, targetPromptId: string): void {
     const source = this.getRequiredRow(sourcePromptId);
     const target = this.getRequiredRow(targetPromptId);
@@ -933,6 +1085,7 @@ export class PromptService {
     this.assertMatchingVisibility(source, target, 'Related prompts must have matching visibility');
   }
 
+  /** 校验输出格式的两个端点。 @throws {Error} 记录不可写或范围不一致。 */
   private assertOutputEndpointsWritable(
     actor: PromptActor,
     sourcePromptId: string,
@@ -947,18 +1100,21 @@ export class PromptService {
     }
   }
 
+  /** 限制关联两端使用相同可见范围。 @throws {Error} 两端可见范围不同。 */
   private assertMatchingVisibility(source: PromptRow, target: PromptRow, message: string): void {
     if (source.visibility !== target.visibility) {
-      throw new PromptServiceError(422, ErrorCode.VALIDATION_ERROR, message);
+      throw new PromptServiceError(HTTP_STATUS.invalid, ErrorCode.VALIDATION_ERROR, message);
     }
   }
 
+  /** 判断关系两端对当前用户是否均可见。 @throws {Error} 查询端点失败。 */
   private canReadRelation(actor: PromptActor, relation: PromptRelation): boolean {
     return (
       this.canReadPrompt(actor, relation.sourcePromptId) && this.canReadPrompt(actor, relation.targetPromptId)
     );
   }
 
+  /** 判断输出格式两端是否均可见。 @throws {Error} 查询端点失败。 */
   private canReadOutputFormat(actor: PromptActor, item: OutputFormatItem): boolean {
     return (
       this.canReadPrompt(actor, item.sourcePromptId) &&
@@ -966,18 +1122,20 @@ export class PromptService {
     );
   }
 
+  /** 按属主和可见性判断是否可以读取。 @throws {Error} 读取权限数据失败。 */
   private canReadPrompt(actor: PromptActor, id: string): boolean {
     const row = this.getRow(id);
     return (
-      row !== null && (row.visibility === 'shared' || row.owner_user_id === actor.userId)
+      row !== null && (row.visibility === SHARED_VISIBILITY || row.owner_user_id === actor.userId)
     );
   }
 
+  /** 将关系写入错误转换为服务层错误。 @throws {Error} 关系变更失败。 */
   private runRelationMutation(mutation: () => PromptRelation | null): PromptRelation {
     try {
       const relation = mutation();
       if (!relation) {
-        throw new PromptServiceError(404, ErrorCode.NOT_FOUND, 'Prompt relation not found');
+        throw new PromptServiceError(HTTP_STATUS.notFound, ErrorCode.NOT_FOUND, 'Prompt relation not found');
       }
       return relation;
     } catch (error) {
@@ -985,18 +1143,19 @@ export class PromptService {
         throw error;
       }
       throw new PromptServiceError(
-        422,
+        HTTP_STATUS.invalid,
         ErrorCode.VALIDATION_ERROR,
-        error instanceof Error ? error.message : 'Unable to update prompt relation',
+        describeFailure(error, 'Unable to update prompt relation'),
       );
     }
   }
 
+  /** 为输出格式写入统一转换业务错误。 @throws {Error} 输出格式变更失败。 */
   private runOutputFormatMutation(mutation: () => OutputFormatItem | null): OutputFormatItem {
     try {
       const item = mutation();
       if (!item) {
-        throw new PromptServiceError(404, ErrorCode.NOT_FOUND, 'Output format item not found');
+        throw new PromptServiceError(HTTP_STATUS.notFound, ErrorCode.NOT_FOUND, 'Output format item not found');
       }
       return item;
     } catch (error) {
@@ -1004,33 +1163,37 @@ export class PromptService {
         throw error;
       }
       throw new PromptServiceError(
-        422,
+        HTTP_STATUS.invalid,
         ErrorCode.VALIDATION_ERROR,
-        error instanceof Error ? error.message : 'Unable to update output format',
+        describeFailure(error, 'Unable to update output format'),
       );
     }
   }
 
+  /** 按主键读取权限判断所需的行。 @throws {Error} 查询失败。 */
   private getRow(id: string): PromptRow | null {
     const row = this.db.prepare('SELECT id, owner_user_id, visibility FROM prompts WHERE id = ?').get(id) as PromptRow
       | undefined;
     return row ?? null;
   }
 
+  /** 读取用于权限判断的必需记录。 @throws {Error} 提示词不存在或读取失败。 */
   private getRequiredRow(id: string): PromptRow {
     const row = this.getRow(id);
     if (!row) {
-      throw new PromptServiceError(404, ErrorCode.NOT_FOUND, 'Prompt not found');
+      throw new PromptServiceError(HTTP_STATUS.notFound, ErrorCode.NOT_FOUND, 'Prompt not found');
     }
     return row;
   }
 
+  /** 限制共享提示词的创建权限。 @throws {Error} 当前用户不能创建指定类型。 */
   private assertCanCreate(actor: PromptActor, visibility: 'private' | 'shared'): void {
-    if (visibility === 'shared' && actor.role !== 'admin') {
-      throw new PromptServiceError(403, ErrorCode.FORBIDDEN, 'Only admin can create shared prompts');
+    if (visibility === SHARED_VISIBILITY && actor.role !== 'admin') {
+      throw new PromptServiceError(HTTP_STATUS.forbidden, ErrorCode.FORBIDDEN, 'Only admin can create shared prompts');
     }
   }
 
+  /** 查询目标文件夹可见性。 @throws {Error} 目录查询失败。 */
   private resolveFolderVisibility(
     folderId: string | null | undefined,
   ): 'private' | 'shared' | undefined {
@@ -1045,6 +1208,8 @@ export class PromptService {
    * The derived value is honored only when the actor could legitimately hold
    * it (shared requires admin); otherwise the previous/default visibility is
    * preserved so existing validation errors stay identical.
+   * 仅在未指定可见性时依据目录和角色推断。
+   * @throws {Error} 目标目录不可用。
    */
   private resolveInferredVisibility(
     actor: PromptActor,
@@ -1056,7 +1221,7 @@ export class PromptService {
     if (!inferred || inferred === fallback) {
       return fallback;
     }
-    if (intent === 'create' && actor.role !== 'admin' && inferred === 'shared') {
+    if (intent === 'create' && actor.role !== 'admin' && inferred === SHARED_VISIBILITY) {
       return fallback;
     }
     if (intent === 'update' && actor.role !== 'admin') {
@@ -1065,12 +1230,14 @@ export class PromptService {
     return inferred;
   }
 
+  /** 读取校验目录权限所需字段。 @throws {Error} 查询失败。 */
   private getFolderRow(id: string): FolderRow | null {
     const row = this.db.prepare('SELECT id, owner_user_id, visibility FROM folders WHERE id = ?').get(id) as FolderRow
       | undefined;
     return row ?? null;
   }
 
+  /** 验证目录权限以及提示词与目录的可见范围。 @throws {Error} 无法使用指定目录。 */
   private assertFolderAllowed(
     actor: PromptActor,
     folderId: string | undefined,
@@ -1082,25 +1249,26 @@ export class PromptService {
 
     const folder = this.getFolderRow(folderId);
     if (!folder) {
-      throw new PromptServiceError(404, ErrorCode.NOT_FOUND, 'Folder not found');
+      throw new PromptServiceError(HTTP_STATUS.notFound, ErrorCode.NOT_FOUND, 'Folder not found');
     }
 
-    if (folder.visibility === 'private' && folder.owner_user_id !== actor.userId) {
-      throw new PromptServiceError(404, ErrorCode.NOT_FOUND, 'Folder not found');
+    if (folder.visibility === PRIVATE_VISIBILITY && folder.owner_user_id !== actor.userId) {
+      throw new PromptServiceError(HTTP_STATUS.notFound, ErrorCode.NOT_FOUND, 'Folder not found');
     }
 
     if (folder.visibility !== visibility) {
       throw new PromptServiceError(
-        422,
+        HTTP_STATUS.invalid,
         ErrorCode.VALIDATION_ERROR,
         'Prompt folder visibility must match prompt visibility',
       );
     }
   }
 
+  /** 为私有副本选择当前用户可用的目录。 @throws {Error} 目录读取失败。 */
   private getCopyFolderId(actor: PromptActor, folderId: string | undefined): string | undefined {
     try {
-      this.assertFolderAllowed(actor, folderId, 'private');
+      this.assertFolderAllowed(actor, folderId, PRIVATE_VISIBILITY);
       return folderId;
     } catch (routeError) {
       if (routeError instanceof PromptServiceError) {
@@ -1110,12 +1278,13 @@ export class PromptService {
     }
   }
 
+  /** 检查附件列表是否符合媒体引用格式。 @throws {Error} 媒体引用不合法。 */
   private assertMediaReferencesAllowed(fileNames: string[] | undefined, label: 'image' | 'video'): void {
     for (const fileName of fileNames ?? []) {
       try {
         normalizeMediaFileName(fileName, `Invalid ${label} filename`);
       } catch {
-        throw new PromptServiceError(422, ErrorCode.VALIDATION_ERROR, `Invalid ${label} filename: ${fileName}`);
+        throw new PromptServiceError(HTTP_STATUS.invalid, ErrorCode.VALIDATION_ERROR, `Invalid ${label} filename: ${fileName}`);
       }
     }
   }
@@ -1133,6 +1302,9 @@ export class PromptService {
     mediaOwnerUserId: string,
     candidates: PromptMediaFileSet,
   ): void {
+    if (!hasPromptMediaCandidates(candidates) || this.db.inTransaction) {
+      return;
+    }
     reclaimUnreferencedPromptMediaSync({
       database: this.db,
       candidates,
@@ -1145,29 +1317,32 @@ export class PromptService {
     });
   }
 
+  /** 确认共享或本人私有记录可见。 @throws {Error} 记录对用户不可见。 */
   private assertCanRead(actor: PromptActor, row: PromptRow): void {
-    if (row.visibility === 'shared') {
+    if (row.visibility === SHARED_VISIBILITY) {
       return;
     }
 
     if (row.owner_user_id !== actor.userId) {
-      throw new PromptServiceError(404, ErrorCode.NOT_FOUND, 'Prompt not found');
+      throw new PromptServiceError(HTTP_STATUS.notFound, ErrorCode.NOT_FOUND, 'Prompt not found');
     }
   }
 
+  /** 限制共享与私有提示词的修改权限。 @throws {Error} 用户无权修改。 */
   private assertCanWrite(actor: PromptActor, row: PromptRow): void {
-    if (row.visibility === 'shared') {
+    if (row.visibility === SHARED_VISIBILITY) {
       if (actor.role !== 'admin') {
-        throw new PromptServiceError(403, ErrorCode.FORBIDDEN, 'Only admin can modify shared prompts');
+        throw new PromptServiceError(HTTP_STATUS.forbidden, ErrorCode.FORBIDDEN, 'Only admin can modify shared prompts');
       }
       return;
     }
 
     if (row.owner_user_id !== actor.userId) {
-      throw new PromptServiceError(404, ErrorCode.NOT_FOUND, 'Prompt not found');
+      throw new PromptServiceError(HTTP_STATUS.notFound, ErrorCode.NOT_FOUND, 'Prompt not found');
     }
   }
 
+  /** 按照用户要求排列摘要列表。 @throws {Error} 排序字段无法比较。 */
   private sortPrompts<T extends PromptSummary>(
     prompts: T[],
     sortBy: SearchQuery['sortBy'],
@@ -1203,6 +1378,7 @@ export class PromptService {
     return copy;
   }
 
+  /** 仅追加实际变化的版本字段。 @throws {never} 只更新本次比较结果。 */
   private pushDiff(
     fields: PromptDiffResult['fields'],
     field: PromptDiffResult['fields'][number]['field'],
@@ -1213,7 +1389,11 @@ export class PromptService {
     const toValue = to ?? '';
 
     if (fromValue !== toValue) {
-      fields.push({ field, from: fromValue, to: toValue });
+      fields.push({
+        field,
+        from: fromValue,
+        to: toValue,
+      });
     }
   }
 }

@@ -8,6 +8,7 @@ import {
 } from "../plugin-storage-file-snapshot";
 import fs from "fs";
 import path from "path";
+import { republishReclaimedPromptMedia, type PromptMediaKind } from "@prompthub/db";
 
 import {
   isDatabaseEmpty,
@@ -45,6 +46,10 @@ import { coreCliSkillService, type CliSkillService } from "./skill";
 
 const WORKSPACE_BUNDLE_KIND = "prompthub-cli-workspace";
 const WORKSPACE_BUNDLE_VERSION = 2;
+const BINARY_BUNDLE_VERSION = 3;
+const SNAPSHOT_VERSION = "prompthub-cli-workspace-v2";
+const MEDIA_ENCODING = "base64";
+
 export interface CliWorkspaceBundleV2 {
   kind: typeof WORKSPACE_BUNDLE_KIND;
   version: typeof WORKSPACE_BUNDLE_VERSION | 3;
@@ -81,10 +86,18 @@ export interface ParsedCliWorkspaceBundle {
   legacyVersion: 1 | 2 | 3 | "raw-sync";
 }
 
+/**
+ * 识别可按键访问的工作区对象。
+ * @throws {never} 只检查值类型。
+ */
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/**
+ * 规范化导入路径并限制在工作区内。
+ * @throws {Error} 相对路径不合法。
+ */
 function normalizeRelativePath(relativePath: string): string {
   if (/[\u0000-\u001F\u007F]/u.test(relativePath)) {
     throw new Error(
@@ -107,6 +120,10 @@ function normalizeRelativePath(relativePath: string): string {
   return withoutPrefix;
 }
 
+/**
+ * 把常规文件编码为工作区快照，忽略暂存子目录。
+ * @throws {Error} 无法枚举目录或读取文件。
+ */
 function readMediaDirectory(dir: string): Record<string, string> | undefined {
   if (!fs.existsSync(dir)) {
     return undefined;
@@ -117,11 +134,59 @@ function readMediaDirectory(dir: string): Record<string, string> | undefined {
       continue;
     }
     const filePath = path.join(dir, entry.name);
-    result[entry.name] = fs.readFileSync(filePath).toString("base64");
+    result[entry.name] = fs.readFileSync(filePath).toString(MEDIA_ENCODING);
   }
-  return Object.keys(result).length > 0 ? result : undefined;
+  return nonemptySnapshot(result);
 }
 
+/**
+ * 旧工作区按记录、媒体分两阶段导入。仅对已回收的裸名提前独占写回随包实物。
+ * 其他文件维持原顺序。这里不清状态，必须由提交事务验证文件身份后清除。
+ * @throws {Error} 发布失败先停止本次导入，禁止带着已知缺件提交。
+ */
+function prepareWorkspaceMedia(
+  db: DatabaseAdapter.Database | undefined,
+  kind: PromptMediaKind,
+  dir: string,
+  files: Record<string, string> | undefined,
+): Record<string, string> | undefined {
+  if (!db || !files) {
+    return files;
+  }
+
+  const remaining = { ...files };
+  for (const [fileName, encoded] of Object.entries(files)) {
+    const published = republishReclaimedPromptMedia(
+      db,
+      {
+        kind,
+        fileName,
+      },
+      dir,
+      () => Buffer.from(encoded, MEDIA_ENCODING),
+    );
+    if (published) {
+      delete remaining[fileName];
+    }
+  }
+  return remaining;
+}
+
+/**
+ * 空快照省略可选字段，沿用旧版本的传输格式。
+ * @throws {never} 仅读取对象键。
+ */
+function nonemptySnapshot<T extends object>(value: T): T | undefined {
+  if (Object.keys(value).length > 0) {
+    return value;
+  }
+  return undefined;
+}
+
+/**
+ * 按旧导入协议还原剩余媒体，禁止使用嵌套路径。
+ * @throws {Error} 路径不合法或写盘失败。
+ */
 function writeMediaDirectory(
   dir: string,
   files: Record<string, string> | undefined,
@@ -137,29 +202,39 @@ function writeMediaDirectory(
     }
     fs.writeFileSync(
       path.join(dir, relativePath),
-      Buffer.from(contentBase64, "base64"),
+      Buffer.from(contentBase64, MEDIA_ENCODING),
     );
   }
 }
 
+/**
+ * 汇总工作区关联的 MCP 和插件文件。
+ * @throws {Error} 读取托管文件失败。
+ */
 function createAgentAssetFilesSnapshot(): AgentAssetFilesSnapshot | undefined {
   const mcp = exportMcpStorageFiles();
   const plugins = exportPluginStorageFiles();
   const snapshot: AgentAssetFilesSnapshot = {};
-  if (mcp.length > 0) snapshot.mcp = mcp;
-  if (plugins.length > 0) snapshot.plugins = plugins;
-  return Object.keys(snapshot).length > 0 ? snapshot : undefined;
+  if (mcp.length > 0) {
+    snapshot.mcp = mcp;
+  }
+  if (plugins.length > 0) {
+    snapshot.plugins = plugins;
+  }
+  return nonemptySnapshot(snapshot);
 }
 
+/**
+ * 统计工作区导入和导出的条目数量。
+ * @throws {never} 只汇总已解析的快照。
+ */
 export function createCliWorkspaceSummary(
   snapshot: SyncSnapshot,
 ): CliWorkspaceSummary {
-  const skillFileCount = snapshot.skillFiles
-    ? Object.values(snapshot.skillFiles).reduce(
-        (total, files) => total + (files?.length ?? 0),
-        0,
-      )
-    : 0;
+  const skillFileCount = Object.values(snapshot.skillFiles ?? {}).reduce(
+    (total, files) => total + (files?.length ?? 0),
+    0,
+  );
   return {
     prompts: snapshot.prompts.length,
     folders: snapshot.folders.length,
@@ -175,6 +250,10 @@ export function createCliWorkspaceSummary(
   };
 }
 
+/**
+ * 按技能收集可携带的托管文件。
+ * @throws {Error} 无法读取托管内容。
+ */
 async function collectSkillFilesSnapshot(
   skillDb: SkillDB,
   skillService: CliSkillService,
@@ -190,9 +269,13 @@ async function collectSkillFilesSnapshot(
       skillFiles[skill.id] = files;
     }
   }
-  return Object.keys(skillFiles).length > 0 ? skillFiles : undefined;
+  return nonemptySnapshot(skillFiles);
 }
 
+/**
+ * 生成可同步的工作区数据包。
+ * @throws {Error} 读取本地数据或编码快照失败。
+ */
 export async function createCliWorkspaceBundle(
   promptDb: PromptDB,
   folderDb: FolderDB,
@@ -211,15 +294,22 @@ export async function createCliWorkspaceBundle(
   );
   const pluginSnapshot = new CorePluginLibraryService().exportSnapshot();
   const skillFiles = await collectSkillFilesSnapshot(skillDb, skillService);
-  const relationDb = db ? new PromptRelationDB(db) : null;
-  const outputFormatDb = db ? new PromptOutputFormatDB(db) : null;
-  const promptRelations = relationDb?.list() ?? [];
-  const outputFormatItems = outputFormatDb?.list() ?? [];
+  let promptRelations: PromptRelation[] = [];
+  let outputFormatItems: OutputFormatItem[] = [];
+  if (db) {
+    promptRelations = new PromptRelationDB(db).list();
+    outputFormatItems = new PromptOutputFormatDB(db).list();
+  }
   const exportedAt = new Date().toISOString();
+  let snapshotVersion = SNAPSHOT_VERSION;
+  if (hasEncodedSkillSnapshots({
+    skillFiles,
+    skillVersions,
+  })) {
+    snapshotVersion = SKILL_SNAPSHOT_SYNC_VERSION;
+  }
   const payload: SyncSnapshot = {
-    version: hasEncodedSkillSnapshots({ skillFiles, skillVersions })
-      ? SKILL_SNAPSHOT_SYNC_VERSION
-      : "prompthub-cli-workspace-v2",
+    version: snapshotVersion,
     exportedAt,
     prompts,
     promptVersions,
@@ -241,14 +331,22 @@ export async function createCliWorkspaceBundle(
     videos: readMediaDirectory(getVideosDir()),
   };
 
+  let version: CliWorkspaceBundleV2["version"] = WORKSPACE_BUNDLE_VERSION;
+  if (hasEncodedSkillSnapshots(payload)) {
+    version = BINARY_BUNDLE_VERSION;
+  }
   return {
     kind: WORKSPACE_BUNDLE_KIND,
-    version: hasEncodedSkillSnapshots(payload) ? 3 : WORKSPACE_BUNDLE_VERSION,
+    version,
     exportedAt,
     payload,
   };
 }
 
+/**
+ * 将旧数据包映射到当前同步快照。
+ * @throws {Error} 旧快照格式无法转换。
+ */
 function snapshotFromLegacyBundle(
   bundle: LegacyCliWorkspaceBundleV1,
 ): SyncSnapshot {
@@ -265,14 +363,20 @@ function snapshotFromLegacyBundle(
   };
 }
 
+/**
+ * 验证同步快照的必要字段和集合。
+ * @throws {Error} 缺少必要字段或字段类型不合法。
+ */
 function assertSyncSnapshotShape(value: Record<string, unknown>): SyncSnapshot {
   const skillFiles = value.skillFiles as SyncSnapshot["skillFiles"];
-  for (const files of Object.values(skillFiles ?? {}))
+  for (const files of Object.values(skillFiles ?? {})) {
     validateSkillFileSnapshots(files);
+  }
   if (Array.isArray(value.skillVersions)) {
     for (const version of value.skillVersions) {
-      if (version.filesSnapshot !== undefined)
+      if (version.filesSnapshot !== undefined) {
         validateSkillFileSnapshots(version.filesSnapshot);
+      }
     }
   }
   if (
@@ -284,23 +388,32 @@ function assertSyncSnapshotShape(value: Record<string, unknown>): SyncSnapshot {
   ) {
     throw new Error("workspace import file has invalid SyncSnapshot shape");
   }
-  const promptVersions = Array.isArray(value.promptVersions)
-    ? value.promptVersions
-    : Array.isArray(value.versions)
-      ? value.versions
-      : [];
+  let promptVersions: PromptVersion[] = [];
+  if (Array.isArray(value.promptVersions)) {
+    promptVersions = value.promptVersions;
+  } else if (Array.isArray(value.versions)) {
+    promptVersions = value.versions;
+  }
+  let versions = promptVersions;
+  if (Array.isArray(value.versions)) {
+    versions = value.versions;
+  }
+  let skillVersions: SyncSnapshot["skillVersions"] = [];
+  if (Array.isArray(value.skillVersions)) {
+    skillVersions = value.skillVersions;
+  }
   return {
     ...(value as unknown as SyncSnapshot),
-    promptVersions: promptVersions as PromptVersion[],
-    versions: (Array.isArray(value.versions)
-      ? value.versions
-      : promptVersions) as PromptVersion[],
-    skillVersions: Array.isArray(value.skillVersions)
-      ? (value.skillVersions as SyncSnapshot["skillVersions"])
-      : [],
+    promptVersions,
+    versions,
+    skillVersions,
   };
 }
 
+/**
+ * 解析工作区数据包并识别兼容的历史格式。
+ * @throws {Error} 输入不受支持或内容不合法。
+ */
 export function parseCliWorkspaceBundle(
   text: string,
 ): ParsedCliWorkspaceBundle {
@@ -330,11 +443,12 @@ export function parseCliWorkspaceBundle(
     isRecord(parsed.payload)
   ) {
     const payload = assertSyncSnapshotShape(parsed.payload);
+    let exportedAt = payload.exportedAt;
+    if (typeof parsed.exportedAt === "string") {
+      exportedAt = parsed.exportedAt;
+    }
     return {
-      exportedAt:
-        typeof parsed.exportedAt === "string"
-          ? parsed.exportedAt
-          : payload.exportedAt,
+      exportedAt,
       payload,
       legacyVersion: parsed.version,
     };
@@ -352,6 +466,10 @@ export function parseCliWorkspaceBundle(
   throw new Error("workspace import file format is unsupported");
 }
 
+/**
+ * 按外键依赖顺序清空导入目标记录，保留存储发布状态。
+ * @throws {Error} 清理目标数据失败。
+ */
 export function clearCliWorkspaceData(db: DatabaseAdapter.Database): void {
   new SkillDB(db).deleteAll();
   const transaction = db.transaction(() => {
@@ -367,6 +485,10 @@ export function clearCliWorkspaceData(db: DatabaseAdapter.Database): void {
   transaction();
 }
 
+/**
+ * 检查导入前是否已有工作区内容。
+ * @throws {Error} 本地库或规则清单读取失败。
+ */
 export async function hasCliWorkspaceData(
   db: DatabaseAdapter.Database,
 ): Promise<boolean> {
@@ -386,6 +508,10 @@ export async function hasCliWorkspaceData(
   return false;
 }
 
+/**
+ * 在提示词导入后还原关系。
+ * @throws {Error} 关系写入失败。
+ */
 function restorePromptRelations(
   db: DatabaseAdapter.Database,
   relations: PromptRelation[] | undefined,
@@ -399,6 +525,10 @@ function restorePromptRelations(
   }
 }
 
+/**
+ * 还原提示词输出格式项。
+ * @throws {Error} 目标无效或写入失败。
+ */
 function restoreOutputFormatItems(
   db: DatabaseAdapter.Database,
   items: OutputFormatItem[] | undefined,
@@ -412,6 +542,10 @@ function restoreOutputFormatItems(
   }
 }
 
+/**
+ * 在技能元数据恢复后还原托管文件。
+ * @throws {Error} 本地文件恢复失败。
+ */
 async function restoreSkillFiles(
   skillDb: SkillDB,
   skillFiles: Record<string, SkillFileSnapshot[]> | undefined,
@@ -431,6 +565,10 @@ async function restoreSkillFiles(
   }
 }
 
+/**
+ * 按父项优先排列待恢复记录。
+ * @throws {Error} 输入关系无法处理。
+ */
 function orderByParentFirst<T extends { id: string; parentId?: string | null }>(
   items: T[],
 ): T[] {
@@ -465,6 +603,10 @@ function orderByParentFirst<T extends { id: string; parentId?: string | null }>(
   return ordered;
 }
 
+/**
+ * 只提前写回受回收保护的缺失实物，再恢复记录及剩余文件。
+ * @throws {Error} 文件不可用、媒体冲突或任一还原步骤失败。
+ */
 export async function restoreCliWorkspaceSnapshot(
   snapshot: SyncSnapshot,
   dbs: {
@@ -478,6 +620,18 @@ export async function restoreCliWorkspaceSnapshot(
   } = {},
 ): Promise<CliWorkspaceSummary> {
   const skillService = options.skillService ?? coreCliSkillService;
+  const images = prepareWorkspaceMedia(
+    options.db,
+    "images",
+    getImagesDir(),
+    snapshot.images,
+  );
+  const videos = prepareWorkspaceMedia(
+    options.db,
+    "videos",
+    getVideosDir(),
+    snapshot.videos,
+  );
 
   for (const folder of orderByParentFirst(snapshot.folders)) {
     dbs.folderDb.insertFolderDirect(folder);
@@ -517,15 +671,14 @@ export async function restoreCliWorkspaceSnapshot(
     restoreMcpStorageFiles(snapshot.agentAssetFiles.mcp);
   }
   if (snapshot.agentAssetFiles?.plugins) {
-    restorePluginStorageFiles(
-      snapshot.agentAssetFiles.plugins,
-      snapshot.pluginLibrary
-        ? {
-            library: snapshot.pluginLibrary,
-            packages: snapshot.pluginPackages,
-          }
-        : undefined,
-    );
+    let pluginSnapshot;
+    if (snapshot.pluginLibrary) {
+      pluginSnapshot = {
+        library: snapshot.pluginLibrary,
+        packages: snapshot.pluginPackages,
+      };
+    }
+    restorePluginStorageFiles(snapshot.agentAssetFiles.plugins, pluginSnapshot);
   }
   if (snapshot.mcpLibrary) {
     new CoreMcpLibraryService().write(
@@ -538,8 +691,8 @@ export async function restoreCliWorkspaceSnapshot(
       packages: snapshot.pluginPackages,
     });
   }
-  writeMediaDirectory(getImagesDir(), snapshot.images);
-  writeMediaDirectory(getVideosDir(), snapshot.videos);
+  writeMediaDirectory(getImagesDir(), images);
+  writeMediaDirectory(getVideosDir(), videos);
 
   return createCliWorkspaceSummary(snapshot);
 }
