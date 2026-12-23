@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { acquireStorageMaintenanceIntent } from "@prompthub/core";
 import {
   GenerationDB,
@@ -46,10 +46,23 @@ vi.mock("electron", () => ({
   },
 }));
 
-const CLI_ENTRY = path.resolve(
+const REPO_ROOT = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
-  "../../../../../apps/cli/out/prompthub.cjs",
+  "../../../../..",
 );
+const CLI_ENTRY = path.resolve(REPO_ROOT, "apps/cli/out/prompthub.cjs");
+
+function ensureBuiltCli(): void {
+  if (fs.existsSync(CLI_ENTRY)) {
+    return;
+  }
+  const pnpmBin = process.platform === "win32" ? "pnpm.cmd" : "pnpm";
+  execFileSync(pnpmBin, ["--filter", "prompthub-cli", "build"], {
+    cwd: REPO_ROOT,
+    stdio: "pipe",
+    timeout: 60_000,
+  });
+}
 const CLI_LIMIT_MS = 10_000;
 const CHILD_READY_MS = 12_000;
 const CHILD_POLL_MS = 15;
@@ -265,6 +278,10 @@ function pausedWriter(
 }
 
 describe("Desktop prompt IPC orphan media cleanup", () => {
+  beforeAll(() => {
+    ensureBuiltCli();
+  }, 60_000);
+
   let root: string;
   let database: DatabaseAdapter.Database;
   let promptDb: PromptDB;

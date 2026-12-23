@@ -737,36 +737,35 @@ describe("prompt media reference analysis and orphan cleanup", () => {
       images: [nfcName],
     });
 
-    const beforeDoomed = readPromptDeleteMediaCandidates(fixture.db, doomed.id);
-    expect(fixture.promptDb.delete(doomed.id)).toBe(true);
+    const deleteAndReclaim = async (promptId: string) => {
+      const before = readPromptDeleteMediaCandidates(fixture.db, promptId);
+      expect(fixture.promptDb.delete(promptId)).toBe(true);
+      return reclaimUnreferencedPromptMedia({
+        database: fixture.db,
+        candidates: computeUnboundPromptMediaCandidates(before),
+        imagesDir: fixture.imagesDir,
+        videosDir: fixture.videosDir,
+        rootPath: fixture.root,
+      });
+    };
 
-    const protectedResult = await reclaimUnreferencedPromptMedia({
-      database: fixture.db,
-      candidates: computeUnboundPromptMediaCandidates(beforeDoomed),
-      imagesDir: fixture.imagesDir,
-      videosDir: fixture.videosDir,
-      rootPath: fixture.root,
-    });
+    const protectedResult = await deleteAndReclaim(doomed.id);
     expect(protectedResult.reclaimed.images).toEqual([]);
     expect(fs.existsSync(mediaPath)).toBe(true);
 
-    // 再删除绑定 NFD 附件的最后一条结构化引用，物理文件应正确释放
-    const nfdAttached = fixture.promptDb.create({
-      title: "NFD structured attachment",
-      userPrompt: "Last structured owner",
-      images: [nfdName],
-    });
+    // 归一化同卷（macOS APFS）下 NFD 直接释放物理文件；字节精确卷（Linux ext4）仅精确 NFC 拼写可释放
+    const volumeAliasesNfd = fs.existsSync(path.join(fixture.imagesDir, nfdName));
+    const nfdAttached = fixture.promptDb.create({ title: "NFD structured", userPrompt: "Owner", images: [nfdName] });
     expect(fixture.promptDb.delete(survivor.id)).toBe(true);
-    const beforeFinal = readPromptDeleteMediaCandidates(fixture.db, nfdAttached.id);
-    expect(fixture.promptDb.delete(nfdAttached.id)).toBe(true);
-    const freedResult = await reclaimUnreferencedPromptMedia({
-      database: fixture.db,
-      candidates: computeUnboundPromptMediaCandidates(beforeFinal),
-      imagesDir: fixture.imagesDir,
-      videosDir: fixture.videosDir,
-      rootPath: fixture.root,
-    });
-    expect(freedResult.reclaimed.images.length).toBe(1);
+    const freedResult = await deleteAndReclaim(nfdAttached.id);
+    if (volumeAliasesNfd) {
+      expect(freedResult.reclaimed.images.length).toBe(1);
+    } else {
+      expect(freedResult.reclaimed.images).toEqual([]);
+      expect(fs.existsSync(mediaPath)).toBe(true);
+      const nfcAttached = fixture.promptDb.create({ title: "NFC structured", userPrompt: "Exact", images: [nfcName] });
+      expect((await deleteAndReclaim(nfcAttached.id)).reclaimed.images).toEqual([nfcName]);
+    }
     expect(fs.existsSync(mediaPath)).toBe(false);
   });
 
