@@ -3,33 +3,15 @@ import fs from "fs";
 import path from "path";
 import { PassThrough } from "stream";
 
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
 import { closeDatabase, resetRuntimePaths } from "@prompthub/core";
 
 import { execCli, makeTempRoot, withDataDir } from "./helpers/cli-harness";
-
-const REPO_ROOT = path.resolve(__dirname, "../../..");
-const BUILT_CLI_ENTRY = path.resolve(__dirname, "../out/prompthub.cjs");
-
-function ensureBuiltCli(): void {
-  if (fs.existsSync(BUILT_CLI_ENTRY)) {
-    return;
-  }
-  const pnpmBin = process.platform === "win32" ? "pnpm.cmd" : "pnpm";
-  execFileSync(pnpmBin, ["--filter", "prompthub-cli", "build"], {
-    cwd: REPO_ROOT,
-    stdio: "pipe",
-    timeout: 60_000,
-  });
-}
+import { getCliProcessEntry } from "./helpers/cli-process";
 
 describe("CLI prompt copy unified variable engine, --raw, --clipboard, and stdin pipe (VAR-ENGINE-072)", () => {
   const tempDirs: string[] = [];
-
-  beforeAll(() => {
-    ensureBuiltCli();
-  }, 60_000);
 
   afterEach(() => {
     closeDatabase();
@@ -376,7 +358,7 @@ describe("CLI prompt copy unified variable engine, --raw, --clipboard, and stdin
       return execFileSync(
         process.execPath,
         [
-          BUILT_CLI_ENTRY,
+          getCliProcessEntry(),
           "--data-dir",
           dataDir,
           "prompt",
