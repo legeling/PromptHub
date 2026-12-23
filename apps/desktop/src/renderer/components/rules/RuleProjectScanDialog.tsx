@@ -143,7 +143,7 @@ export function RuleProjectScanDialog({
                   "rules.projectScanPathPlaceholder",
                   "Choose or enter a project root directory path",
                 )}
-                className="h-9 min-w-0 flex-1 rounded-lg border border-border bg-background px-3 text-xs text-foreground outline-none transition-colors focus:border-primary/50 disabled:opacity-50"
+                className="h-9 min-w-0 flex-1 rounded-lg border border-border bg-background px-3 text-xs text-foreground outline-none transition-colors focus:border-primary/50 focus:ring-2 focus:ring-primary/20 disabled:opacity-50"
               />
               <Button
                 type="button"
@@ -198,7 +198,7 @@ export function RuleProjectScanDialog({
                 "rules.projectScanProjectNamePlaceholder",
                 "Leave blank to use folder name",
               )}
-              className="h-9 w-full rounded-lg border border-border bg-background px-3 text-xs text-foreground outline-none transition-colors focus:border-primary/50 disabled:opacity-50"
+              className="h-9 w-full rounded-lg border border-border bg-background px-3 text-xs text-foreground outline-none transition-colors focus:border-primary/50 focus:ring-2 focus:ring-primary/20 disabled:opacity-50"
             />
           </div>
         </div>

@@ -25,6 +25,14 @@ describe("Textarea", () => {
     });
     expect(onChange).toHaveBeenCalledTimes(1);
   });
+
+  it("suppresses inner textarea focus ring so only the outer frame renders focus-within", () => {
+    render(<Textarea value="" onChange={vi.fn()} placeholder="framed" />);
+    const textarea = screen.getByPlaceholderText("framed");
+    expect(textarea).toHaveAttribute("data-focus-ring", "none");
+    expect(textarea.className).toContain("focus-visible:ring-0");
+    expect(textarea.parentElement?.className).toContain("focus-within:ring-2");
+  });
 });
 
 describe("handleMarkdownListKeyDown", () => {

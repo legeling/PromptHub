@@ -355,7 +355,7 @@ export function SkillScanPreview({
                       "skill.searchImportPlaceholder",
                       "Search by name, description, tags, platform, or path",
                     )}
-                    className="h-10 w-full rounded-xl border border-border app-wallpaper-surface pl-9 pr-3 text-sm outline-none transition-colors focus:border-primary/40"
+                    className="h-10 w-full rounded-xl border border-border app-wallpaper-surface pl-9 pr-3 text-sm outline-none transition-colors focus:border-primary/50 focus:ring-2 focus:ring-primary/20"
                   />
                 </label>
                 <button

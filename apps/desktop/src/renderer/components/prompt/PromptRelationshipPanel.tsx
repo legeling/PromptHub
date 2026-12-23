@@ -5,11 +5,11 @@ import {
   GitBranchIcon,
   Link2Icon,
   PlusIcon,
-  SearchIcon,
   SparklesIcon,
   Trash2Icon,
   UnlinkIcon,
 } from "lucide-react";
+import { SearchInput } from "../ui/SearchInput";
 import { useTranslation } from "react-i18next";
 import type {
   CreatePromptRelationDTO,
@@ -344,28 +344,21 @@ function RelationSearch({
 
   return (
     <div className="relative mb-3">
-      <div className="flex items-center gap-2 rounded-lg border border-border bg-card px-2.5 focus-within:border-primary/40 focus-within:ring-2 focus-within:ring-primary/20">
-        <SearchIcon
-          aria-hidden="true"
-          className="h-4 w-4 shrink-0 text-muted-foreground"
-        />
-        <input
-          ref={inputRef}
-          type="text"
-          value={query}
-          disabled={disabled}
-          onChange={(event) => onQueryChange(event.target.value)}
-          placeholder={t(
-            "prompt.relationships.searchPlaceholder",
-            "Search prompts to link…",
-          )}
-          aria-label={t(
-            "prompt.relationships.searchPlaceholder",
-            "Search prompts to link…",
-          )}
-          className="h-9 min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-muted-foreground disabled:opacity-50"
-        />
-      </div>
+      <SearchInput
+        ref={inputRef}
+        value={query}
+        disabled={disabled}
+        onChange={(event) => onQueryChange(event.target.value)}
+        placeholder={t(
+          "prompt.relationships.searchPlaceholder",
+          "Search prompts to link…",
+        )}
+        aria-label={t(
+          "prompt.relationships.searchPlaceholder",
+          "Search prompts to link…",
+        )}
+        inputClassName="h-9 text-xs"
+      />
 
       {showResults && (
         <div className="absolute z-20 mt-1 max-h-64 w-full overflow-auto rounded-lg border border-border bg-popover p-1 shadow-lg">

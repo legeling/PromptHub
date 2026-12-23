@@ -142,7 +142,7 @@ function NpxSourceBar({
               "skill.npxProjectDirPlaceholder",
               "Optional project directory (auto-detects skills-lock.json)",
             )}
-            className="h-9 min-w-0 flex-1 rounded-lg border border-border bg-background px-2.5 text-xs text-foreground outline-none transition-colors focus:border-primary/50"
+            className="h-9 min-w-0 flex-1 rounded-lg border border-border bg-background px-2.5 text-xs text-foreground outline-none transition-colors focus:border-primary/50 focus:ring-2 focus:ring-primary/20"
           />
           <Button
             variant="secondary"
@@ -177,7 +177,7 @@ function NpxSourceBar({
               "skill.npxLockPathPlaceholder",
               "Optional lockfile path (.skill-lock.json / skills-lock.json)",
             )}
-            className="h-9 min-w-0 flex-1 rounded-lg border border-border bg-background px-2.5 text-xs text-foreground outline-none transition-colors focus:border-primary/50"
+            className="h-9 min-w-0 flex-1 rounded-lg border border-border bg-background px-2.5 text-xs text-foreground outline-none transition-colors focus:border-primary/50 focus:ring-2 focus:ring-primary/20"
           />
           <Button
             variant="secondary"

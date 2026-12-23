@@ -218,4 +218,21 @@ describe("Select", () => {
       "false",
     );
   });
+
+  it("uses keyboard-only focus-visible ring classes on the default trigger button", async () => {
+    await renderWithI18n(
+      <Select
+        value="en"
+        onChange={vi.fn()}
+        ariaLabel="Focus check"
+        options={[{ value: "en", label: "English" }]}
+      />,
+      { language: "en" },
+    );
+
+    const trigger = screen.getByRole("button", { name: "Focus check" });
+    expect(trigger.className).toContain("focus-visible:ring-2");
+    expect(trigger.className).toContain("focus-visible:ring-primary/30");
+    expect(trigger.className).not.toMatch(/\bfocus:ring-/);
+  });
 });

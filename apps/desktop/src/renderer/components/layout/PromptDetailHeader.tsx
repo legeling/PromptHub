@@ -37,7 +37,7 @@ function PromptDetailTitle() {
           }
           onKeyDown={detail.handleDetailInlineEditKeyDown}
           placeholder={t("prompt.titlePlaceholder")}
-          className="h-10 w-full rounded-none border border-border/70 bg-card px-4 text-xl font-bold text-foreground outline-none appearance-none placeholder:text-muted-foreground/60 focus:border-primary/40 focus:ring-2 focus:ring-inset focus:ring-primary/20"
+          className="h-10 w-full rounded-lg border border-border/70 bg-card px-4 text-xl font-bold text-foreground outline-none appearance-none placeholder:text-muted-foreground/60 focus:border-primary/50 focus:ring-2 focus:ring-primary/20"
         />
       ) : (
         <h2

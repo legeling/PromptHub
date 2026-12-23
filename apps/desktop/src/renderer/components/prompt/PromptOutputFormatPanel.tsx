@@ -1,11 +1,11 @@
 import { useMemo, useState, useCallback, type DragEvent } from "react";
 import {
   PlusIcon,
-  SearchIcon,
   Trash2Icon,
   GripVerticalIcon,
   HashIcon,
 } from "lucide-react";
+import { SearchInput } from "../ui/SearchInput";
 import { useTranslation } from "react-i18next";
 import type {
   CreateOutputFormatItemDTO,
@@ -274,27 +274,20 @@ function OutputFormatSearch({
 
   return (
     <div className="relative mb-3">
-      <div className="flex items-center gap-2 rounded-lg border border-border bg-card px-2.5 focus-within:border-primary/40 focus-within:ring-2 focus-within:ring-primary/20">
-        <SearchIcon
-          aria-hidden="true"
-          className="h-4 w-4 shrink-0 text-muted-foreground"
-        />
-        <input
-          type="text"
-          value={query}
-          disabled={disabled}
-          onChange={(event) => onQueryChange(event.target.value)}
-          placeholder={t(
-            "prompt.customOutputFormat.searchPlaceholder",
-            "Search prompts to add…",
-          )}
-          aria-label={t(
-            "prompt.customOutputFormat.searchPlaceholder",
-            "Search prompts to add…",
-          )}
-          className="h-9 min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-muted-foreground disabled:opacity-50"
-        />
-      </div>
+      <SearchInput
+        value={query}
+        disabled={disabled}
+        onChange={(event) => onQueryChange(event.target.value)}
+        placeholder={t(
+          "prompt.customOutputFormat.searchPlaceholder",
+          "Search prompts to add…",
+        )}
+        aria-label={t(
+          "prompt.customOutputFormat.searchPlaceholder",
+          "Search prompts to add…",
+        )}
+        inputClassName="h-9 text-xs"
+      />
 
       {showResults && (
         <div className="absolute z-20 mt-1 max-h-64 w-full overflow-auto rounded-lg border border-border bg-popover p-1 shadow-lg">

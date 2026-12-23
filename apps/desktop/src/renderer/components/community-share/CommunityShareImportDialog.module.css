@@ -129,6 +129,7 @@
 }
 
 .ruleTargetSelect:focus {
-  outline: 2px solid hsl(var(--ring) / 0.4);
-  outline-offset: 1px;
+  outline: none;
+  border-color: hsl(var(--ring) / 0.65);
+  box-shadow: 0 0 0 2px hsl(var(--ring) / 0.16);
 }

@@ -413,7 +413,7 @@ function QwenDefinitionsPanel() {
                           type="button"
                           aria-current={active}
                           onClick={() => setSelected(id)}
-                          className={`w-full border-l-2 px-4 py-3 text-left transition-colors ${
+                          className={`w-full rounded-md border-l-2 px-4 py-3 text-left transition-colors ${
                             active
                               ? "border-primary bg-accent"
                               : "border-transparent hover:bg-accent/60"

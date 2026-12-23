@@ -363,7 +363,7 @@ export function RulesSidebarPanel({
                   type="button"
                   aria-expanded={!collapsedRuleSections[section.id]}
                   onClick={() => toggleRuleSection(section.id)}
-                  className="flex w-full items-center gap-1 text-left text-xs font-medium uppercase tracking-[0.18em] text-muted-foreground transition-colors hover:text-foreground"
+                  className="flex w-full items-center gap-1 rounded-md text-left text-xs font-medium uppercase tracking-[0.18em] text-muted-foreground transition-colors hover:text-foreground"
                 >
                   {collapsedRuleSections[section.id] ? (
                     <ChevronRightIcon
@@ -422,7 +422,7 @@ export function RulesSidebarPanel({
                           void selectRule(item.file.id);
                           if (currentPage !== "home") onNavigate("home");
                         }}
-                        className="w-full text-left"
+                        className="w-full rounded-xl text-left"
                       >
                         <div className="flex items-center gap-3">
                           <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-muted text-muted-foreground">

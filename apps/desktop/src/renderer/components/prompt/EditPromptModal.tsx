@@ -996,11 +996,11 @@ export function EditPromptModal({
             </div>
             <textarea
               ref={fullscreenTextareaRef}
-              className="flex-1 w-full p-6 resize-none bg-background border-none outline-none text-base font-mono leading-relaxed"
+              className="flex-1 w-full p-6 resize-none bg-background border-none outline-none focus-visible:ring-0 text-base font-mono leading-relaxed"
               value={fullscreenValue}
               onChange={(e) => updateFullscreenValue(e.target.value)}
               onKeyDown={handleFullscreenKeyDown}
-              autoFocus
+              autoFocus data-focus-ring="none"
               placeholder={t("prompt.typeYourPrompt")}
             />
           </div>

@@ -233,6 +233,7 @@ export function CommunityPackageShareBody({
                 <input
                   type="text"
                   readOnly
+                  data-focus-ring="none"
                   value={activeRecord.shareUrl}
                   aria-label={t("communityShare.managed.webLinkLabel", {
                     defaultValue: "Community share link",
@@ -496,6 +497,7 @@ export function CommunityPackageShareBody({
                     <input
                       type="text"
                       readOnly
+                      data-focus-ring="none"
                       value={githubShareUrl}
                       aria-label={t("communityShare.wizard.shareLinkLabel", {
                         defaultValue: "GitHub repository link",

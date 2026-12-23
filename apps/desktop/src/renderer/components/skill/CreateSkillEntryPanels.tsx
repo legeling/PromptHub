@@ -87,10 +87,10 @@ export function CreateSkillFullscreenEditor({
           </div>
           <textarea
             ref={textareaRef}
-            className="flex-1 w-full p-6 resize-none bg-background border-none outline-none text-base font-mono leading-relaxed"
+            className="flex-1 w-full p-6 resize-none bg-background border-none outline-none focus-visible:ring-0 text-base font-mono leading-relaxed"
             value={instructions}
             onChange={(event) => onInstructionsChange(event.target.value)}
-            autoFocus
+            autoFocus data-focus-ring="none"
             placeholder={t(
               "skill.instructionsPlaceholder",
               "Enter skill instructions or SKILL.md content...",

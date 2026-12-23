@@ -527,6 +527,45 @@ describe("Agent workspace shell", () => {
     expect(overview).toHaveFocus();
   });
 
+  it("scrolls newly focused tabs into view and raises the header above the panel for focus rings", async () => {
+    await renderWorkspaceAndSettleOverview();
+
+    const overview = screen.getByRole("tab", { name: /overview/i });
+    const skills = screen.getByRole("tab", { name: /^skills$/i });
+    const sessions = screen.getByRole("tab", { name: /sessions/i });
+    const header = overview.closest("header");
+
+    expect(header).toHaveClass("relative", "z-[1]");
+
+    const skillsScrollIntoView = vi.fn();
+    const sessionsScrollIntoView = vi.fn();
+    Object.defineProperty(skills, "scrollIntoView", {
+      configurable: true,
+      value: skillsScrollIntoView,
+    });
+    Object.defineProperty(sessions, "scrollIntoView", {
+      configurable: true,
+      value: sessionsScrollIntoView,
+    });
+
+    overview.focus();
+    fireEvent.keyDown(overview, { key: "ArrowRight" });
+    expect(skills).toHaveFocus();
+    expect(skillsScrollIntoView).toHaveBeenCalledTimes(1);
+    expect(skillsScrollIntoView).toHaveBeenCalledWith({
+      block: "nearest",
+      inline: "nearest",
+    });
+
+    fireEvent.keyDown(skills, { key: "End" });
+    expect(sessions).toHaveFocus();
+    expect(sessionsScrollIntoView).toHaveBeenCalledTimes(1);
+    expect(sessionsScrollIntoView).toHaveBeenCalledWith({
+      block: "nearest",
+      inline: "nearest",
+    });
+  });
+
   it("keeps the tab panel flush with the workspace without a page canvas", async () => {
     await renderWorkspaceAndSettleOverview();
 

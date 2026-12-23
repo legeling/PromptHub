@@ -609,9 +609,10 @@ export function SkillDetailView() {
                 {isEditing ? (
                   <div className="flex flex-col">
                     <textarea
+                      data-focus-ring="none"
                       value={editedInstructions}
                       onChange={(e) => setEditedInstructions(e.target.value)}
-                      className="w-full h-[400px] p-5 bg-background text-sm font-mono border-none focus:ring-0 focus:outline-none resize-none overflow-auto"
+                      className="w-full h-[400px] p-5 bg-background text-sm font-mono border-none focus:ring-0 focus-visible:ring-0 focus:outline-none resize-none overflow-auto"
                       placeholder={t("skill.instructionsPlaceholder")}
                     />
                     <div className="p-3 bg-accent/30 border-t border-border flex justify-end gap-2">

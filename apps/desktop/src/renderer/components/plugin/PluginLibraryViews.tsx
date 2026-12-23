@@ -132,7 +132,7 @@ export function PluginBatchTagDialog({
                 "plugin.enterTagHint",
                 "Enter new tag and press Enter",
               )}
-              className="mt-2 h-11 w-full rounded-xl border border-border app-wallpaper-surface px-3 text-sm outline-none transition-colors focus:border-primary/40"
+              className="mt-2 h-11 w-full rounded-xl border border-border app-wallpaper-surface px-3 text-sm outline-none transition-colors focus:border-primary/50 focus:ring-2 focus:ring-primary/20"
             />
           </label>
           <div className="text-xs text-muted-foreground">

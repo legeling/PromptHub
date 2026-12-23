@@ -28,7 +28,7 @@
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  border-right: 1px solid var(--border);
+  border-right: 1px solid hsl(var(--border));
   background: hsl(var(--muted) / 0.3);
 }
 
@@ -37,7 +37,7 @@
   align-items: center;
   justify-content: space-between;
   padding: 0.5rem 0.75rem;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid hsl(var(--border));
   gap: 0.25rem;
 }
 
@@ -190,7 +190,7 @@
 /* ── Tree footer ── */
 .skill-file-editor__tree-footer {
   padding: 0.5rem 0.75rem;
-  border-top: 1px solid var(--border);
+  border-top: 1px solid hsl(var(--border));
 }
 
 .skill-file-editor__open-explorer-btn {
@@ -206,7 +206,7 @@
   font-weight: 500;
   color: hsl(var(--muted-foreground));
   background: hsl(var(--accent) / 0.5);
-  border: 1px solid var(--border);
+  border: 1px solid hsl(var(--border));
   cursor: pointer;
   transition: all 0.15s;
 }
@@ -244,7 +244,7 @@
   justify-content: space-between;
   gap: 0.25rem 0.5rem;
   padding: 0.25rem 0.75rem;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid hsl(var(--border));
   min-height: 2.5rem;
   flex-shrink: 0;
   background: hsl(var(--muted) / 0.2);
@@ -581,7 +581,7 @@
   align-items: center;
   justify-content: space-between;
   padding: 0.25rem 0.75rem;
-  border-top: 1px solid var(--border);
+  border-top: 1px solid hsl(var(--border));
   font-size: 0.65rem;
   color: hsl(var(--muted-foreground));
   background: hsl(var(--muted) / 0.2);
@@ -635,7 +635,7 @@
   background: hsl(var(--card));
   border-radius: 0.75rem;
   box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.25);
-  border: 1px solid var(--border);
+  border: 1px solid hsl(var(--border));
   width: 100%;
   max-width: 24rem;
   padding: 1.5rem;
@@ -651,7 +651,7 @@
   width: 100%;
   padding: 0.5rem 0.75rem;
   background: hsl(var(--muted) / 0.5);
-  border: 1px solid var(--border);
+  border: 1px solid hsl(var(--border));
   border-radius: 0.5rem;
   font-size: 0.85rem;
   color: hsl(var(--foreground));
@@ -660,7 +660,8 @@
 }
 
 .skill-file-editor__dialog-input:focus {
-  box-shadow: 0 0 0 2px hsl(var(--primary) / 0.3);
+  border-color: hsl(var(--ring) / 0.65);
+  box-shadow: 0 0 0 2px hsl(var(--ring) / 0.16);
 }
 
 .skill-file-editor__dialog-hint {

@@ -229,21 +229,21 @@ export function GitlabTokenSettings() {
   }
 
   let hostInputClassName =
-    "h-9 w-full rounded-lg border border-transparent bg-muted px-3 font-mono text-sm placeholder:text-muted-foreground/50 focus:border-primary/40 focus:outline-none";
+    "h-9 w-full rounded-lg border border-transparent bg-muted px-3 font-mono text-sm placeholder:text-muted-foreground/50 focus:border-primary/50 focus:ring-2 focus:ring-primary/20 focus:outline-none";
   if (hostError !== null) {
     hostInputClassName =
       "h-9 w-full rounded-lg border border-destructive/60 bg-muted px-3 font-mono text-sm placeholder:text-muted-foreground/50 focus:border-destructive focus:outline-none";
   }
 
   let usernameInputClassName =
-    "h-9 w-full rounded-lg border border-transparent bg-muted px-3 font-mono text-sm placeholder:text-muted-foreground/50 focus:border-primary/40 focus:outline-none";
+    "h-9 w-full rounded-lg border border-transparent bg-muted px-3 font-mono text-sm placeholder:text-muted-foreground/50 focus:border-primary/50 focus:ring-2 focus:ring-primary/20 focus:outline-none";
   if (usernameError !== null) {
     usernameInputClassName =
       "h-9 w-full rounded-lg border border-destructive/60 bg-muted px-3 font-mono text-sm placeholder:text-muted-foreground/50 focus:border-destructive focus:outline-none";
   }
 
   let tokenInputClassName =
-    "h-9 flex-1 rounded-lg border border-transparent bg-muted px-3 font-mono text-sm placeholder:text-muted-foreground/50 focus:border-primary/40 focus:outline-none";
+    "h-9 flex-1 rounded-lg border border-transparent bg-muted px-3 font-mono text-sm placeholder:text-muted-foreground/50 focus:border-primary/50 focus:ring-2 focus:ring-primary/20 focus:outline-none";
   if (tokenError !== null) {
     tokenInputClassName =
       "h-9 flex-1 rounded-lg border border-destructive/60 bg-muted px-3 font-mono text-sm placeholder:text-muted-foreground/50 focus:border-destructive focus:outline-none";

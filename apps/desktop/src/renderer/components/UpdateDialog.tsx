@@ -600,7 +600,7 @@ export function UpdateDialog({
                   type="button"
                   onClick={handleBackupBeforeUpgrade}
                   disabled={isCreatingBackup || isInstalling}
-                  className="inline-flex items-center gap-2 text-primary hover:underline disabled:opacity-50"
+                  className="inline-flex items-center gap-2 rounded-md text-primary hover:underline disabled:opacity-50"
                 >
                   {isCreatingBackup ? (
                     <Loader2Icon
@@ -635,7 +635,7 @@ export function UpdateDialog({
                 onClick={() =>
                   window.electron?.updater?.openDownloadedUpdate?.()
                 }
-                className="inline-flex items-center gap-2 hover:text-foreground"
+                className="inline-flex items-center gap-2 rounded-md hover:text-foreground"
               >
                 <FolderOpenIcon aria-hidden="true" className="h-4 w-4" />
                 {t("settings.openDownloadFolder")}

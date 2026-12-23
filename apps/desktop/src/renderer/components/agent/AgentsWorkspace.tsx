@@ -289,17 +289,31 @@ function AgentTabs({
   const tabs = getAgentWorkspaceTabs(agent);
   const enabledTabs = tabs.filter((tab) => isWorkspaceTabEnabled(agent, tab));
 
+  function focusTabElement(tab: AgentWorkspaceTabKey) {
+    const element = tabRefs.current.get(tab);
+    if (!element) return;
+    element.focus();
+    element.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }
+
   useEffect(() => {
     const focusedElement = document.activeElement;
     const focusWasInTablist = [...tabRefs.current.values()].some(
       (element) => element === focusedElement,
     );
-    if (focusWasInTablist) tabRefs.current.get(activeTab)?.focus();
+    const targetElement = tabRefs.current.get(activeTab);
+    if (
+      focusWasInTablist &&
+      targetElement &&
+      targetElement !== focusedElement
+    ) {
+      focusTabElement(activeTab);
+    }
   }, [activeTab, agent.id]);
 
   function selectAndFocus(tab: AgentWorkspaceTabKey) {
     onSelect(tab);
-    tabRefs.current.get(tab)?.focus();
+    focusTabElement(tab);
   }
 
   function handleTabKeyDown(
@@ -330,7 +344,7 @@ function AgentTabs({
     <div
       role="tablist"
       aria-label={t("agents.workspaceTabs", "Agent workspace")}
-      className="flex gap-4 overflow-x-auto"
+      className="-m-1 flex gap-4 overflow-x-auto p-1"
     >
       {tabs.map((tab) => {
         const enabled = isWorkspaceTabEnabled(agent, tab);
@@ -355,7 +369,7 @@ function AgentTabs({
             title={guidance ? t(guidance.key, guidance.fallback) : undefined}
             onClick={() => onSelect(tab.key)}
             onKeyDown={(event) => handleTabKeyDown(event, tab.key)}
-            className={`shrink-0 border-b-2 px-0.5 py-3.5 text-sm font-medium transition-colors ${selected ? "border-primary text-foreground" : "border-transparent text-muted-foreground hover:text-foreground"} disabled:cursor-not-allowed disabled:opacity-35`}
+            className={`shrink-0 scroll-mx-1 rounded-md border-b-2 px-0.5 py-3.5 text-sm font-medium transition-colors ${selected ? "border-primary text-foreground" : "border-transparent text-muted-foreground hover:text-foreground"} disabled:cursor-not-allowed disabled:opacity-35`}
           >
             {t(tab.labelKey, tab.fallback)}
           </button>
@@ -503,7 +517,7 @@ export function AgentsWorkspace() {
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
       {!isAssetDetailOpen ? (
-        <header className="border-b border-border bg-card px-5 pb-0 pt-6 shadow-sm app-wallpaper-panel-strong">
+        <header className="relative z-[1] border-b border-border bg-card px-5 pb-0 pt-6 shadow-sm app-wallpaper-panel-strong">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <AgentIdentity agent={agent} />
             <AgentHeaderActions

@@ -146,7 +146,7 @@ function ScanFilters({ controller }: CreateSkillLocalScanPanelProps) {
             "skill.searchImportPlaceholder",
             "搜索名称、描述、标签、平台或路径",
           )}
-          className="h-10 w-full rounded-xl border border-border app-wallpaper-surface pl-9 pr-3 text-sm outline-none transition-colors focus:border-primary/40"
+          className="h-10 w-full rounded-xl border border-border app-wallpaper-surface pl-9 pr-3 text-sm outline-none transition-colors focus:border-primary/50 focus:ring-2 focus:ring-primary/20"
         />
       </label>
       <button

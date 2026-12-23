@@ -131,6 +131,7 @@ export function CommunityShareManagedPane({
           <input
             type="text"
             readOnly
+            data-focus-ring="none"
             value={record.shareUrl}
             aria-label={t("communityShare.managed.webLinkLabel", {
               defaultValue: "Share link",
@@ -186,6 +187,7 @@ export function CommunityShareManagedPane({
           <input
             type="text"
             readOnly
+            data-focus-ring="none"
             value={record.deepLinkUrl}
             aria-label={t("communityShare.managed.deepLinkLabel", {
               defaultValue: "Desktop app link",

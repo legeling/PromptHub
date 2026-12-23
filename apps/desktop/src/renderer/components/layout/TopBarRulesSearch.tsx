@@ -1,10 +1,5 @@
-import { ToolbarSearchFrame } from "../ui/ToolbarSearchFrame";
-import {
-  ChevronDownIcon,
-  ChevronUpIcon,
-  SearchIcon,
-  XIcon,
-} from "lucide-react";
+import { SearchInput } from "../ui/SearchInput";
+import { ChevronDownIcon, ChevronUpIcon } from "lucide-react";
 import {
   type RefObject,
   useCallback,
@@ -90,77 +85,60 @@ export function TopBarRulesSearch({ searchInputRef }: TopBarRulesSearchProps) {
   };
 
   return (
-    <ToolbarSearchFrame>
-      <SearchIcon
-        aria-hidden="true"
-        className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none z-20 transition-colors duration-quick group-focus-within/search:text-primary"
-      />
-      <input
-        ref={searchInputRef}
-        type="text"
-        aria-label={t("rules.searchPlaceholder", "Search rule files...")}
-        placeholder={t("rules.searchPlaceholder", "Search rule files...")}
-        value={rulesSearchQuery}
-        onChange={(event) => setRulesSearchQuery(event.target.value)}
-        onKeyDown={handleKeyDown}
-        readOnly={false}
-        className="relative z-10 min-w-0 w-full h-9 pl-9 pr-32 rounded-lg border border-transparent bg-transparent text-sm placeholder:text-muted-foreground focus:outline-none"
-        style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
-      />
-      {rulesSearchQuery ? (
-        <div
-          className="absolute right-2 top-1/2 z-20 -translate-y-1/2 flex items-center gap-1"
-          style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
-        >
-          <span className="text-xs text-muted-foreground tabular-nums px-1">
-            {searchResultCount > 0
-              ? `${currentResultIndex + 1}/${searchResultCount}`
-              : t("header.noResults", "No results")}
-          </span>
+    <SearchInput
+      ref={searchInputRef}
+      variant="toolbar"
+      type="text"
+      aria-label={t("rules.searchPlaceholder", "Search rule files...")}
+      placeholder={t("rules.searchPlaceholder", "Search rule files...")}
+      value={rulesSearchQuery}
+      onChange={(event) => setRulesSearchQuery(event.target.value)}
+      onKeyDown={handleKeyDown}
+      readOnly={false}
+      onClear={() => setRulesSearchQuery("")}
+      clearLabel={t("header.clearSearch", "清除搜索")}
+      clearButtonClassName="p-1 hover:bg-accent/60"
+      inputClassName="pr-32"
+      rightSlot={
+        rulesSearchQuery && (
+          <>
+            <span className="text-xs text-muted-foreground tabular-nums px-1">
+              {searchResultCount > 0
+                ? `${currentResultIndex + 1}/${searchResultCount}`
+                : t("header.noResults", "No results")}
+            </span>
 
-          {searchResultCount > 1 ? (
-            <>
-              <button
-                type="button"
-                onClick={() => navigateResult("prev")}
-                className="p-1 rounded hover:bg-accent/60 transition-colors"
-                aria-label={t("header.prevResult", "上一个 (Shift+Tab)")}
-                title={t("header.prevResult", "上一个 (Shift+Tab)")}
-              >
-                <ChevronUpIcon
-                  aria-hidden="true"
-                  className="w-3.5 h-3.5 text-muted-foreground"
-                />
-              </button>
-              <button
-                type="button"
-                onClick={() => navigateResult("next")}
-                className="p-1 rounded hover:bg-accent/60 transition-colors"
-                aria-label={t("header.nextResult", "下一个 (Tab)")}
-                title={t("header.nextResult", "下一个 (Tab)")}
-              >
-                <ChevronDownIcon
-                  aria-hidden="true"
-                  className="w-3.5 h-3.5 text-muted-foreground"
-                />
-              </button>
-            </>
-          ) : null}
-
-          <button
-            type="button"
-            onClick={() => setRulesSearchQuery("")}
-            className="p-1 rounded hover:bg-accent/60 transition-colors"
-            aria-label={t("header.clearSearch", "清除搜索")}
-            title={t("header.clearSearch", "清除搜索")}
-          >
-            <XIcon
-              aria-hidden="true"
-              className="w-3.5 h-3.5 text-muted-foreground"
-            />
-          </button>
-        </div>
-      ) : null}
-    </ToolbarSearchFrame>
+            {searchResultCount > 1 && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => navigateResult("prev")}
+                  className="p-1 rounded hover:bg-accent/60 transition-colors"
+                  aria-label={t("header.prevResult", "上一个 (Shift+Tab)")}
+                  title={t("header.prevResult", "上一个 (Shift+Tab)")}
+                >
+                  <ChevronUpIcon
+                    aria-hidden="true"
+                    className="w-3.5 h-3.5 text-muted-foreground"
+                  />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigateResult("next")}
+                  className="p-1 rounded hover:bg-accent/60 transition-colors"
+                  aria-label={t("header.nextResult", "下一个 (Tab)")}
+                  title={t("header.nextResult", "下一个 (Tab)")}
+                >
+                  <ChevronDownIcon
+                    aria-hidden="true"
+                    className="w-3.5 h-3.5 text-muted-foreground"
+                  />
+                </button>
+              </>
+            )}
+          </>
+        )
+      }
+    />
   );
 }

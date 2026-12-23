@@ -218,22 +218,48 @@
       "rlig" 1,
       "calt" 1;
   }
-  /* Remove default yellow focus outline and use custom style */
-  /* 移除默认的黄色 focus 边框，使用自定义样式 */
+  /* Remove default browser focus outline on pointer focus */
+  /* 移除指针点击时的默认焦点边框 */
   button:focus,
   input:focus,
   select:focus,
-  textarea:focus {
+  textarea:focus,
+  a:focus {
     outline: none;
   }
-  /* Add custom focus style for elements that need it */
-  /* 为需要的元素添加自定义 focus 样式 */
-  button:focus-visible,
-  input:focus-visible,
+  /* Keyboard-only restrained outline for interactive controls (low specificity so utility classes override cleanly) */
+  /* 交互控件保留低权重键盘圆角焦点轮廓，避免压过组件自带的 focus-visible:outline-none；子按钮可通过 data-focus-ring="none" 交由外层组合容器承接 */
+  button:where(:not([data-focus-ring="none"])):focus-visible,
   select:focus-visible,
-  textarea:focus-visible {
-    @apply ring-2 ring-primary/50 ring-offset-0;
+  a:focus-visible,
+  input:where([type="checkbox"], [type="radio"]):focus-visible {
+    outline: 2px solid hsl(var(--ring) / 0.45);
+    outline-offset: 1px;
   }
+  /* Zero-specificity soft fallback ring for standalone text inputs; skipped when data-focus-ring="none" */
+  /* 独立文本输入使用 0 优先级柔和单层兜底焦点环，嵌入式无边框输入通过 data-focus-ring="none" 豁免 */
+  :where(
+      input:not([type="checkbox"]):not([type="radio"]):not(
+          [data-focus-ring="none"]
+        ):focus-visible,
+      textarea:not([data-focus-ring="none"]):focus-visible
+    ) {
+    box-shadow: 0 0 0 1.5px hsl(var(--ring) / 0.28);
+  }
+  /* Hide WebKit native search clear icon only when a custom clear button is provided */
+  /* 仅在提供自定义清除按钮的搜索框上隐藏 WebKit 原生清除图标，避免误伤原生一键清空 */
+  input[type="search"][data-custom-search-clear="true"]::-webkit-search-cancel-button,
+  input[type="search"][data-custom-search-clear="true"]::-webkit-search-decoration {
+    -webkit-appearance: none;
+    appearance: none;
+  }
+}
+
+/* Unified rounded outer focus ring for split/composite controls whose inner buttons opt out */
+/* 拆分/组合控件统一在外层完整圆角容器绘制四边圆角焦点环，避免中线出现半截直角断框 */
+.focus-group-ring:has(:focus-visible) {
+  outline: 2px solid hsl(var(--ring) / 0.45);
+  outline-offset: 1px;
 }
 
 /* Custom scrollbar */

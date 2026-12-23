@@ -66,4 +66,16 @@ describe('Button Component', () => {
         const button = screen.getByText('Large');
         expect(button.className).toContain('h-12');
     });
+
+    it('uses keyboard-only focus-visible rings across all variants without pointer focus:ring classes', () => {
+        const variants = ['primary', 'secondary', 'ghost', 'danger'] as const;
+        for (const variant of variants) {
+            const { unmount } = render(<Button variant={variant}>{variant}</Button>);
+            const button = screen.getByRole('button', { name: variant });
+            expect(button.className).toContain('focus-visible:ring-2');
+            expect(button.className).toContain('focus-visible:ring-offset-2');
+            expect(button.className).not.toMatch(/\bfocus:ring-/);
+            unmount();
+        }
+    });
 });

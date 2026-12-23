@@ -21,7 +21,7 @@ import { Button, ConfirmDialog, Input, Select } from "../ui";
 
 const EXTENSION_KINDS = ["subagent", "hooks"] as const;
 const SELECT_TRIGGER_CLASS =
-  "flex h-8 w-full items-center justify-between gap-2 rounded-md border border-border bg-card px-2.5 text-left text-xs text-foreground outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-primary/30 disabled:cursor-not-allowed disabled:opacity-50";
+  "flex h-8 w-full items-center justify-between gap-2 rounded-md border border-border bg-card px-2.5 text-left text-xs text-foreground outline-none transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 disabled:cursor-not-allowed disabled:opacity-50";
 
 export function AgentExtensionsPanel({
   agentId,
@@ -203,7 +203,7 @@ export function AgentExtensionsPanel({
                   selectKind(next);
                   tabRefs.current.get(next)?.focus();
                 }}
-                className={`inline-flex items-center gap-2 border-b-2 px-1 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 disabled:cursor-not-allowed disabled:opacity-50 ${kind === value ? "border-primary text-foreground" : "border-transparent text-muted-foreground hover:text-foreground"}`}
+                className={`inline-flex items-center gap-2 rounded-md border-b-2 px-1 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 disabled:cursor-not-allowed disabled:opacity-50 ${kind === value ? "border-primary text-foreground" : "border-transparent text-muted-foreground hover:text-foreground"}`}
               >
                 <Icon aria-hidden="true" className="h-4 w-4" />
                 {t(`agents.agentExtensions.${value}`)}
@@ -363,7 +363,7 @@ export function AgentExtensionsPanel({
                   key={file}
                   disabled={busy || dirty}
                   aria-current={selected === file ? "page" : undefined}
-                  className={`block w-full break-all rounded-md border p-2.5 text-left text-xs transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 ${selected === file ? "border-primary/20 bg-primary/10 text-primary" : "border-transparent text-muted-foreground"}`}
+                  className={`block w-full break-all rounded-md border p-2.5 text-left text-xs transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 ${selected === file ? "border-primary/20 bg-primary/10 text-primary" : "border-transparent text-muted-foreground"}`}
                   onClick={() => setSelected(file)}
                 >
                   {file}
@@ -424,10 +424,11 @@ export function AgentExtensionsPanel({
             </div>
             <textarea
               id="agent-extension-content"
+              data-focus-ring="none"
               aria-label={t("agents.agentExtensions.content")}
               spellCheck={false}
               disabled={busy}
-              className="min-h-56 w-full flex-1 resize-none border-0 bg-card p-4 font-mono text-sm leading-6 text-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/30"
+              className="min-h-56 w-full flex-1 resize-none border-0 bg-card p-4 font-mono text-sm leading-6 text-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/25"
               value={content}
               onChange={(event) => {
                 setContent(event.target.value);

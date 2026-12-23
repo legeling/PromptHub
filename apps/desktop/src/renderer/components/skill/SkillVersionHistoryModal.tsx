@@ -496,7 +496,7 @@ export function SkillVersionHistoryModal({
                         onChange={(event) =>
                           setCompareTarget(event.target.value as CompareTarget)
                         }
-                        className="h-10 rounded-xl border border-border app-wallpaper-surface px-3 text-sm outline-none transition-colors focus:border-primary/40"
+                        className="h-10 rounded-xl border border-border app-wallpaper-surface px-3 text-sm outline-none transition-colors focus:border-primary/50 focus:ring-2 focus:ring-primary/20"
                       >
                         {compareOptions.map((option) => (
                           <option key={option.id} value={option.id}>

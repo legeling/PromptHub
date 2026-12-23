@@ -5,11 +5,9 @@ import {
   LayoutGridIcon,
   MessageSquareTextIcon,
   RefreshCwIcon,
-  SearchIcon,
   UploadCloudIcon,
   VideoIcon,
   WifiOffIcon,
-  XIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
@@ -19,6 +17,7 @@ import type {
 } from "@prompthub/shared/types";
 
 import { Button } from "../ui/Button";
+import { SearchInput } from "../ui/SearchInput";
 import {
   TRUST_FILTER_OPTIONS,
   TYPE_FILTER_OPTIONS,
@@ -258,38 +257,26 @@ export function PromptStoreFilterBar({
           </div>
         </div>
 
-        <form onSubmit={handleSubmit} className={styles.searchForm}>
-          <SearchIcon
-            aria-hidden="true"
-            className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
-          />
-          <input
-            type="text"
-            value={searchDraft}
-            onChange={(event) => {
-              onSearchDraftChange(event.target.value);
-            }}
-            placeholder={t("promptStore.searchPlaceholder", {
-              defaultValue: "Search prompts or tags...",
-            })}
-            aria-label={t("promptStore.searchPlaceholder", {
-              defaultValue: "Search prompts or tags...",
-            })}
-            className={styles.searchInput}
-          />
-          {searchDraft.length > 0 && (
-            <button
-              type="button"
-              onClick={() => {
-                onSearchDraftChange("");
-              }}
-              aria-label={t("common.clearSearch", { defaultValue: "Clear search" })}
-              className={styles.clearButton}
-            >
-              <XIcon aria-hidden="true" className="h-3.5 w-3.5" />
-            </button>
-          )}
-        </form>
+        <SearchInput
+          onSubmit={handleSubmit}
+          value={searchDraft}
+          onChange={(event) => {
+            onSearchDraftChange(event.target.value);
+          }}
+          onClear={() => {
+            onSearchDraftChange("");
+          }}
+          clearLabel={t("common.clearSearch", { defaultValue: "Clear search" })}
+          placeholder={t("promptStore.searchPlaceholder", {
+            defaultValue: "Search prompts or tags...",
+          })}
+          aria-label={t("promptStore.searchPlaceholder", {
+            defaultValue: "Search prompts or tags...",
+          })}
+          containerClassName="h-[2.125rem] w-64 max-w-full rounded-[0.625rem] bg-background/75"
+          iconClassName="h-3.5 w-3.5"
+          inputClassName="text-[0.8125rem]"
+        />
       </div>
 
       {showOfflineBanner && (

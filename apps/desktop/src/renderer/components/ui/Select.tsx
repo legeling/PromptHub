@@ -160,7 +160,7 @@ export function Select({
           `
             w-full h-10 px-3 rounded-lg bg-muted border-0 text-sm text-left
             flex items-center justify-between gap-2
-            focus:outline-none focus:ring-2 focus:ring-primary/30
+            focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/30
             transition-all duration-quick
             ${disabled ? "opacity-50 cursor-not-allowed" : "cursor-pointer hover:bg-muted/80"}
             ${isOpen ? "ring-2 ring-primary/30" : ""}

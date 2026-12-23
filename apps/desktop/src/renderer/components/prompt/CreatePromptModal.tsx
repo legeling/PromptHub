@@ -544,10 +544,10 @@ export function CreatePromptModal({
         </div>
         <div className="flex-1 overflow-hidden">
           <textarea
-            className="w-full h-full p-8 resize-none bg-background border-none outline-none text-lg font-mono leading-relaxed"
+            className="w-full h-full p-8 resize-none bg-background border-none outline-none focus-visible:ring-0 text-lg font-mono leading-relaxed"
             value={fullscreenValue}
             onChange={(e) => updateFullscreenValue(e.target.value)}
-            autoFocus
+            autoFocus data-focus-ring="none"
             placeholder={t("prompt.typeYourPrompt")}
           />
         </div>

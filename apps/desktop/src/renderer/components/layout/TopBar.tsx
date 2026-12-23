@@ -1,14 +1,13 @@
 import { WorkspaceRefreshButton } from "./WorkspaceRefreshButton";
+import { SearchInput } from "../ui/SearchInput";
 import { ToolbarSearchFrame } from "../ui/ToolbarSearchFrame";
 import {
-  SearchIcon,
   PanelLeftIcon,
   PlusIcon,
   FolderPlusIcon,
   SunIcon,
   MoonIcon,
   DownloadIcon,
-  XIcon,
   ChevronUpIcon,
   ChevronDownIcon,
   SparklesIcon,
@@ -821,108 +820,93 @@ export function TopBar({
               <TopBarRulesSearch searchInputRef={searchInputRef} />
             </Suspense>
           ) : showTopBarSearch ? (
-            <ToolbarSearchFrame>
-              <SearchIcon className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none z-20 transition-colors duration-quick group-focus-within/search:text-primary" />
-              <input
-                ref={searchInputRef}
-                type="text"
-                placeholder={
-                  appModule === "skill"
-                    ? isProjectSkillView
+            <SearchInput
+              ref={searchInputRef}
+              variant="toolbar"
+              type="text"
+              placeholder={
+                appModule === "skill"
+                  ? isProjectSkillView
+                    ? t(
+                        "header.searchProjectSkills",
+                        "Search project skills...",
+                      )
+                    : isAgentSkillView
                       ? t(
-                          "header.searchProjectSkills",
-                          "Search project skills...",
+                          "header.searchAgentSkills",
+                          "Search agent skills...",
                         )
-                      : isAgentSkillView
-                        ? t(
-                            "header.searchAgentSkills",
-                            "Search agent skills...",
-                          )
-                        : t("header.searchSkill", "Search skills...")
-                    : appModule === "mcp"
-                      ? t("header.searchMcp", "Search MCP...")
-                      : appModule === "plugin"
-                        ? t("plugin.searchPlaceholder", "Search Plugins")
-                        : t("header.searchWithShortcut", {
-                            key: /mac/i.test(navigator.userAgent)
-                              ? "⌘F"
-                              : "Ctrl+F",
-                          })
-                }
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                onKeyDown={handleKeyDown}
-                readOnly={false}
-                className="relative z-10 min-w-0 w-full h-9 pl-9 pr-32 rounded-lg border border-transparent bg-transparent text-sm placeholder:text-muted-foreground focus:outline-none"
-                style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
-              />
-              {/* 右侧控件：结果计数 + 导航按钮 + 清除按钮 */}
-              {searchQuery && (
-                <div
-                  className="absolute right-2 top-1/2 z-20 -translate-y-1/2 flex items-center gap-1"
-                  style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
-                >
-                  {/* 结果计数 */}
-                  {showSearchResultCount ? (
-                    <span className="text-xs text-muted-foreground tabular-nums px-1">
-                      {searchResultCount > 0
-                        ? showSearchNavigation
-                          ? `${activeResultIndex + 1}/${searchResultCount}`
-                          : t("header.resultsCount", {
-                              count: searchResultCount,
-                              defaultValue: `${searchResultCount} results`,
-                            })
-                        : t("header.noResults", "No results")}
-                    </span>
-                  ) : null}
-                  {/* 上下导航按钮 */}
-                  {showSearchNavigation && searchResultCount > 1 && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => navigateResult("prev")}
-                        className="p-1 rounded hover:bg-accent/60 transition-colors"
-                        aria-label={t(
-                          "header.prevResult",
-                          "上一个 (Shift+Tab)",
-                        )}
-                        title={t("header.prevResult", "上一个 (Shift+Tab)")}
-                      >
-                        <ChevronUpIcon
-                          aria-hidden="true"
-                          className="w-3.5 h-3.5 text-muted-foreground"
-                        />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => navigateResult("next")}
-                        className="p-1 rounded hover:bg-accent/60 transition-colors"
-                        aria-label={t("header.nextResult", "下一个 (Tab)")}
-                        title={t("header.nextResult", "下一个 (Tab)")}
-                      >
-                        <ChevronDownIcon
-                          aria-hidden="true"
-                          className="w-3.5 h-3.5 text-muted-foreground"
-                        />
-                      </button>
-                    </>
-                  )}
-                  {/* 清除按钮 */}
-                  <button
-                    type="button"
-                    onClick={() => setSearchQuery("")}
-                    className="p-1 rounded hover:bg-accent/60 transition-colors"
-                    aria-label={t("header.clearSearch", "清除搜索")}
-                    title={t("header.clearSearch", "清除搜索")}
-                  >
-                    <XIcon
-                      aria-hidden="true"
-                      className="w-3.5 h-3.5 text-muted-foreground"
-                    />
-                  </button>
-                </div>
-              )}
-            </ToolbarSearchFrame>
+                      : t("header.searchSkill", "Search skills...")
+                  : appModule === "mcp"
+                    ? t("header.searchMcp", "Search MCP...")
+                    : appModule === "plugin"
+                      ? t("plugin.searchPlaceholder", "Search Plugins")
+                      : t("header.searchWithShortcut", {
+                          key: /mac/i.test(navigator.userAgent)
+                            ? "⌘F"
+                            : "Ctrl+F",
+                        })
+              }
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={handleKeyDown}
+              readOnly={false}
+              onClear={() => setSearchQuery("")}
+              clearLabel={t("header.clearSearch", "清除搜索")}
+              clearButtonClassName="p-1 hover:bg-accent/60"
+              inputClassName="pr-32"
+              rightSlot={
+                searchQuery && (
+                  <>
+                    {/* 结果计数 */}
+                    {showSearchResultCount && (
+                      <span className="text-xs text-muted-foreground tabular-nums px-1">
+                        {searchResultCount > 0
+                          ? showSearchNavigation
+                            ? `${activeResultIndex + 1}/${searchResultCount}`
+                            : t("header.resultsCount", {
+                                count: searchResultCount,
+                                defaultValue: `${searchResultCount} results`,
+                              })
+                          : t("header.noResults", "No results")}
+                      </span>
+                    )}
+                    {/* 上下导航按钮 */}
+                    {showSearchNavigation && searchResultCount > 1 && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => navigateResult("prev")}
+                          className="p-1 rounded hover:bg-accent/60 transition-colors"
+                          aria-label={t(
+                            "header.prevResult",
+                            "上一个 (Shift+Tab)",
+                          )}
+                          title={t("header.prevResult", "上一个 (Shift+Tab)")}
+                        >
+                          <ChevronUpIcon
+                            aria-hidden="true"
+                            className="w-3.5 h-3.5 text-muted-foreground"
+                          />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => navigateResult("next")}
+                          className="p-1 rounded hover:bg-accent/60 transition-colors"
+                          aria-label={t("header.nextResult", "下一个 (Tab)")}
+                          title={t("header.nextResult", "下一个 (Tab)")}
+                        >
+                          <ChevronDownIcon
+                            aria-hidden="true"
+                            className="w-3.5 h-3.5 text-muted-foreground"
+                          />
+                        </button>
+                      </>
+                    )}
+                  </>
+                )
+              }
+            />
           ) : null}
         </div>
 
@@ -960,11 +944,12 @@ export function TopBar({
           {showCreateButton && (
             <div
               ref={createMenuRef}
-              className="flex items-center rounded-lg bg-primary text-primary-foreground shadow-sm hover:bg-primary/90 transition-all ml-4 relative h-8"
+              className="focus-group-ring flex items-center rounded-lg bg-primary text-primary-foreground shadow-sm hover:bg-primary/90 transition-all ml-4 relative h-8"
               style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
             >
               <button
                 type="button"
+                data-focus-ring="none"
                 onClick={async () => {
                   if (appModule === "skill") {
                     if (isProjectSkillView) {
@@ -991,10 +976,10 @@ export function TopBar({
                     }
                   }
                 }}
-                className={`flex items-center gap-1.5 h-full text-sm font-medium active:scale-press-in transition-transform ${
+                className={`flex items-center gap-1.5 h-full text-sm font-medium active:scale-press-in transition-all focus-visible:outline-none focus-visible:bg-black/15 ${
                   appModule === "prompt"
-                    ? "pl-3 pr-2 border-r border-primary-foreground/20"
-                    : "px-3"
+                    ? "rounded-l-lg pl-3 pr-2 border-r border-primary-foreground/20"
+                    : "rounded-lg px-3"
                 }`}
               >
                 {appModule === "skill" ? (
@@ -1027,6 +1012,7 @@ export function TopBar({
                 <>
                   <button
                     type="button"
+                    data-focus-ring="none"
                     onClick={() => {
                       if (!isCreateMenuOpen) {
                         updateCreateMenuPosition();
@@ -1037,7 +1023,7 @@ export function TopBar({
                     aria-expanded={isCreateMenuOpen}
                     aria-label={t("header.createMenu", "Creation mode")}
                     title={t("header.createMenu", "Creation mode")}
-                    className="flex items-center justify-center h-full px-1.5 hover:bg-black/10 transition-colors rounded-r-lg"
+                    className="flex items-center justify-center h-full px-1.5 hover:bg-black/10 focus-visible:outline-none focus-visible:bg-black/15 transition-colors rounded-r-lg"
                   >
                     <ChevronDownIcon
                       aria-hidden="true"

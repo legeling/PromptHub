@@ -1,7 +1,7 @@
 import type { FormEvent, ReactNode } from "react";
 import type { TFunction } from "i18next";
-import { SearchIcon, XIcon } from "lucide-react";
 import type { SkillCategory, SkillStoreSource } from "@prompthub/shared/types";
+import { SearchInput } from "../ui/SearchInput";
 import {
   SKILLS_SH_FILTERS,
   normalizeSkillsShFilterKey,
@@ -77,35 +77,20 @@ export function SkillStoreFilterBar(props: SkillStoreFilterBarProps) {
 
 function StoreSearch(props: SkillStoreFilterBarProps) {
   return (
-    <form
-      data-testid="skill-store-local-search-form"
+    <SearchInput
+      containerTestId="skill-store-local-search-form"
+      accentFocusBorder={false}
       onSubmit={props.onSearchSubmit}
-      className="flex w-full items-center gap-2 rounded-xl border border-border/70 bg-card/70 px-3 py-2 transition-colors focus-within:bg-background"
-    >
-      <SearchIcon
-        aria-hidden="true"
-        className="h-4 w-4 shrink-0 text-muted-foreground"
-      />
-      <input
-        type="text"
-        value={props.searchDraft}
-        onChange={(event) => props.onSearchDraftChange(event.target.value)}
-        placeholder={props.t("skill.searchStore", "Search skills...")}
-        aria-label={props.t("skill.searchStore", "Search skills...")}
-        className="h-6 min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground focus:ring-0 focus-visible:ring-0"
-      />
-      {props.searchDraft ? (
-        <button
-          type="button"
-          onClick={props.onClearSearch}
-          className="rounded-lg p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-          aria-label={props.t("common.clearSearch", "Clear search")}
-          title={props.t("common.clearSearch", "Clear search")}
-        >
-          <XIcon aria-hidden="true" className="h-3.5 w-3.5" />
-        </button>
-      ) : null}
-    </form>
+      value={props.searchDraft}
+      onChange={(event) => props.onSearchDraftChange(event.target.value)}
+      onClear={props.onClearSearch}
+      clearLabel={props.t("common.clearSearch", "Clear search")}
+      placeholder={props.t("skill.searchStore", "Search skills...")}
+      aria-label={props.t("skill.searchStore", "Search skills...")}
+      containerClassName="w-full rounded-xl border-border/70 bg-card/70 px-3 py-2 focus-within:bg-background"
+      inputClassName="h-6"
+      clearButtonClassName="rounded-lg p-1.5"
+    />
   );
 }
 

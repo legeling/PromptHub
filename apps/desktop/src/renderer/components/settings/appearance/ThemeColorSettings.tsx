@@ -96,11 +96,12 @@ export function ThemeColorSettings(): ReactElement {
             {t("settings.customColor")}
             <input
               type="color"
+              data-focus-ring="none"
               value={settings.customThemeHex}
               onChange={(event) =>
                 settings.setCustomThemeHex(event.target.value)
               }
-              className="h-9 w-12 rounded-lg border border-border bg-transparent p-1"
+              className="h-9 w-12 cursor-pointer rounded-lg border border-border bg-card p-1 focus:outline-none focus-visible:border-primary/50 focus-visible:ring-2 focus-visible:ring-primary/20"
             />
           </label>
           <CustomColorInput />

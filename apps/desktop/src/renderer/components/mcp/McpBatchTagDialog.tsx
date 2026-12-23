@@ -116,7 +116,7 @@ export function McpBatchTagDialog({
               }
             }}
             placeholder={t("mcp.enterTagHint", "Enter new tag and press Enter")}
-            className="h-11 w-full rounded-xl border border-border app-wallpaper-surface px-3 text-sm outline-none transition-colors focus:border-primary/40"
+            className="h-11 w-full rounded-xl border border-border app-wallpaper-surface px-3 text-sm outline-none transition-colors focus:border-primary/50 focus:ring-2 focus:ring-primary/20"
           />
           <div className="text-xs text-muted-foreground">
             {t("mcp.batchTagAffected", {

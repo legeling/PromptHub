@@ -3,10 +3,10 @@ import { useTranslation } from "react-i18next";
 import {
   CheckIcon,
   ChevronDownIcon,
-  SearchIcon,
   TagsIcon,
   XIcon,
 } from "lucide-react";
+import { SearchInput } from "../ui/SearchInput";
 import { filterSkillTagOptions } from "../../services/skill-tag-options";
 
 interface SkillTagSearchFilterProps {
@@ -135,21 +135,14 @@ export function SkillTagSearchFilter({
       {open ? (
         <div className="absolute right-0 top-11 z-40 w-72 overflow-hidden rounded-2xl border border-border app-wallpaper-panel-strong p-1 shadow-xl">
           <div className="p-1.5">
-            <label className="flex items-center gap-2 rounded-lg border border-border bg-muted/40 px-2.5 py-1.5 text-sm">
-              <SearchIcon
-                aria-hidden="true"
-                className="h-4 w-4 shrink-0 text-muted-foreground"
-              />
-              <input
-                ref={searchRef}
-                type="text"
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-                placeholder={t("skill.tagFilterSearch", "Search tags")}
-                aria-label={t("skill.tagFilterSearch", "Search tags")}
-                className="w-full bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
-              />
-            </label>
+            <SearchInput
+              ref={searchRef}
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder={t("skill.tagFilterSearch", "Search tags")}
+              aria-label={t("skill.tagFilterSearch", "Search tags")}
+              containerClassName="bg-muted/40 py-1.5"
+            />
           </div>
 
           <div

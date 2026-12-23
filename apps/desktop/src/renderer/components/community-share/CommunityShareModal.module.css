@@ -51,7 +51,9 @@
 
 .input:focus,
 .select:focus {
-  border-color: hsl(var(--primary));
+  outline: none;
+  border-color: hsl(var(--ring) / 0.65);
+  box-shadow: 0 0 0 2px hsl(var(--ring) / 0.16);
 }
 
 .select {
@@ -203,6 +205,11 @@
   background: hsl(var(--card));
 }
 
+.linkBox:focus-within {
+  border-color: hsl(var(--ring) / 0.65);
+  box-shadow: 0 0 0 2px hsl(var(--ring) / 0.16);
+}
+
 .linkInput {
   flex: 1;
   min-width: 0;
@@ -212,6 +219,12 @@
   font-size: 0.8125rem;
   outline: none;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.linkInput:focus,
+.linkInput:focus-visible {
+  outline: none;
+  box-shadow: none;
 }
 
 .stickyFooter {

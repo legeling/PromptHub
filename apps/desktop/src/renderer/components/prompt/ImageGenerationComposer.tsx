@@ -190,19 +190,20 @@ function PromptVariables(
         {props.sourcePrompt.variables.map((variable) => (
           <label
             key={variable.name}
-            className="flex h-8 min-w-0 items-center gap-1 rounded-md border border-border bg-background px-2"
+            className="flex h-8 min-w-0 items-center gap-1 rounded-md border border-border bg-background px-2 transition-colors focus-within:border-primary/50 focus-within:ring-2 focus-within:ring-primary/20"
           >
             <span className="shrink-0 text-[10px] text-muted-foreground">
               {variable.label || variable.name}
             </span>
             <input
               aria-label={variable.label || variable.name}
+              data-focus-ring="none"
               value={props.variableValues[variable.name] ?? ""}
               onChange={(event) =>
                 props.onVariableChange(variable.name, event.target.value)
               }
               placeholder={variable.required ? "*" : ""}
-              className="min-w-8 flex-1 bg-transparent text-xs outline-none"
+              className="min-w-8 flex-1 bg-transparent text-xs outline-none focus-visible:ring-0"
             />
           </label>
         ))}
@@ -350,25 +351,28 @@ function CountField({
       <div className="flex h-10 overflow-hidden rounded-md border border-input bg-background focus-within:border-primary/60 focus-within:ring-2 focus-within:ring-primary/10">
         <button
           type="button"
+          data-focus-ring="none"
           onClick={() => onCountChange(Math.max(1, count - 1))}
-          className="flex w-7 shrink-0 items-center justify-center border-r border-border hover:bg-muted"
+          className="flex w-7 shrink-0 items-center justify-center rounded-l-md border-r border-border hover:bg-muted focus-visible:outline-none focus-visible:bg-muted"
           aria-label={t("generation.decreaseCount")}
         >
           <MinusIcon className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
         <input
           aria-label={t("generation.count")}
+          data-focus-ring="none"
           type="number"
           min={1}
           max={100}
           value={count}
           onChange={(event) => onCountChange(Number(event.target.value))}
-          className="min-w-0 flex-1 bg-transparent px-1 text-center text-sm outline-none"
+          className="min-w-0 flex-1 bg-transparent px-1 text-center text-sm outline-none focus-visible:ring-0"
         />
         <button
           type="button"
+          data-focus-ring="none"
           onClick={() => onCountChange(Math.min(100, count + 1))}
-          className="flex w-7 shrink-0 items-center justify-center border-l border-border hover:bg-muted"
+          className="flex w-7 shrink-0 items-center justify-center rounded-r-md border-l border-border hover:bg-muted focus-visible:outline-none focus-visible:bg-muted"
           aria-label={t("generation.increaseCount")}
         >
           <PlusIcon className="h-3.5 w-3.5" aria-hidden="true" />

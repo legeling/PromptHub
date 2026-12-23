@@ -232,7 +232,7 @@ export function CommunityShareEngagementBar({
             placeholder={t("communityShare.engagement.reportReasonPlaceholder", {
               defaultValue: "Reason (e.g., spam, malicious command, leaked key)",
             })}
-            className="h-8 w-full rounded-lg border border-border bg-background px-2.5 text-xs text-foreground outline-none focus:border-primary/50"
+            className="h-8 w-full rounded-lg border border-border bg-background px-2.5 text-xs text-foreground outline-none focus:border-primary/50 focus:ring-2 focus:ring-primary/20"
           />
           <input
             type="text"
@@ -245,7 +245,7 @@ export function CommunityShareEngagementBar({
             placeholder={t("communityShare.engagement.reportDetailsPlaceholder", {
               defaultValue: "Optional details...",
             })}
-            className="h-8 w-full rounded-lg border border-border bg-background px-2.5 text-xs text-foreground outline-none focus:border-primary/50"
+            className="h-8 w-full rounded-lg border border-border bg-background px-2.5 text-xs text-foreground outline-none focus:border-primary/50 focus:ring-2 focus:ring-primary/20"
           />
           <div className="flex items-center justify-end gap-2">
             <button

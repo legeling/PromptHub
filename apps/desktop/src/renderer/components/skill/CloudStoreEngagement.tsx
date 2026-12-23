@@ -179,7 +179,7 @@ export function CloudStoreEngagement({ slug }: CloudStoreEngagementProps) {
             maxLength={2000}
             rows={2}
             placeholder={t("cloudStore.reportDetailsPlaceholder", "Optional details")}
-            className="mt-2 w-full resize-none rounded-lg border border-border bg-background px-2 py-1.5 text-xs text-foreground outline-none focus:border-primary/50"
+            className="mt-2 w-full resize-none rounded-lg border border-border bg-background px-2 py-1.5 text-xs text-foreground outline-none focus:border-primary/50 focus:ring-2 focus:ring-primary/20"
           />
         </div>
       )}

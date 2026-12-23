@@ -646,7 +646,7 @@ export function FolderModal({ isOpen, onClose, folder }: FolderModalProps) {
                       setParentId(undefined);
                       setShowParentSelect(false);
                     }}
-                    className={`w-full px-3 py-2 text-left text-sm hover:bg-muted transition-colors flex items-center gap-2 ${
+                    className={`w-full rounded-md px-3 py-2 text-left text-sm hover:bg-muted transition-colors flex items-center gap-2 ${
                       !parentId ? 'bg-primary/10 text-primary' : ''
                     }`}
                   >
@@ -663,7 +663,7 @@ export function FolderModal({ isOpen, onClose, folder }: FolderModalProps) {
                         setParentId(f.id);
                         setShowParentSelect(false);
                       }}
-                      className={`w-full px-3 py-2 text-left text-sm hover:bg-muted transition-colors flex items-center gap-2 ${
+                      className={`w-full rounded-md px-3 py-2 text-left text-sm hover:bg-muted transition-colors flex items-center gap-2 ${
                         parentId === f.id ? 'bg-primary/10 text-primary' : ''
                       }`}
                       style={{ paddingLeft: `${(depth + 1) * 12 + 12}px` }}

@@ -50,4 +50,32 @@ describe("Input", () => {
     const input = screen.getByPlaceholderText("pwd") as HTMLInputElement;
     expect(input.type).toBe("password");
   });
+
+  it("renders embedded variant as a bare frameless input with data-focus-ring none", () => {
+    const { container } = render(
+      <Input variant="embedded" placeholder="Embedded" />,
+    );
+    const input = screen.getByPlaceholderText("Embedded");
+
+    expect(container.firstElementChild).toBe(input);
+    expect(input).toHaveAttribute("data-focus-ring", "none");
+    expect(input.className).toContain("bg-transparent");
+    expect(input.className).toContain("border-0");
+    expect(input.className).toContain("focus-visible:ring-0");
+  });
+
+  it("applies unified single-layer soft focus ring for default and outlined variants", () => {
+    const variants = ["default", "outlined"] as const;
+    for (const variant of variants) {
+      const { unmount } = render(
+        <Input variant={variant} placeholder={variant} />,
+      );
+      const input = screen.getByPlaceholderText(variant);
+      expect(input).not.toHaveAttribute("data-focus-ring");
+      expect(input.className).toContain("focus:border-primary/50");
+      expect(input.className).toContain("focus:ring-2");
+      expect(input.className).toContain("focus:ring-primary/20");
+      unmount();
+    }
+  });
 });

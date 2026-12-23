@@ -53,7 +53,7 @@ function PluginListItem({
     <button
       type="button"
       onClick={onSelect}
-      className={`flex w-full min-w-0 items-start gap-3 border-b border-border/70 px-4 py-3 text-left transition-colors last:border-b-0 ${
+      className={`flex w-full min-w-0 items-start gap-3 rounded-md border-b border-border/70 px-4 py-3 text-left transition-colors last:border-b-0 ${
         selected ? "bg-primary/10" : "hover:bg-accent"
       }`}
     >

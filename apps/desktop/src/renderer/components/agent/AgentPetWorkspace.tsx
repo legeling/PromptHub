@@ -366,7 +366,7 @@ function PetEditModal({
             value={name}
             maxLength={120}
             onChange={(event) => setName(event.target.value)}
-            className="mt-2 h-10 w-full rounded-md border border-border bg-background px-3 text-sm outline-none focus:border-primary"
+            className="mt-2 h-10 w-full rounded-md border border-border bg-background px-3 text-sm outline-none focus:border-primary/50 focus:ring-2 focus:ring-primary/20"
           />
         </label>
         <label className="block text-sm font-medium text-foreground">
@@ -376,7 +376,7 @@ function PetEditModal({
             maxLength={1_000}
             rows={5}
             onChange={(event) => setDescription(event.target.value)}
-            className="mt-2 w-full resize-none rounded-md border border-border bg-background px-3 py-2 text-sm outline-none focus:border-primary"
+            className="mt-2 w-full resize-none rounded-md border border-border bg-background px-3 py-2 text-sm outline-none focus:border-primary/50 focus:ring-2 focus:ring-primary/20"
           />
         </label>
         <div className="flex justify-end gap-2 border-t border-border pt-4">
@@ -623,7 +623,7 @@ export function AgentPetWorkspace(props: AgentPetWorkspaceProps) {
                     submitStoreSearch();
                   }}
                   placeholder={t("agents.appearance.searchPets")}
-                  className="h-10 w-full rounded-md border border-border bg-card pl-9 pr-3 text-sm outline-none focus:border-primary"
+                  className="h-10 w-full rounded-md border border-border bg-card pl-9 pr-3 text-sm outline-none focus:border-primary/50 focus:ring-2 focus:ring-primary/20"
                 />
               </label>
               <button

@@ -151,4 +151,28 @@ describe("SkillTagSearchFilter", () => {
       screen.getByRole("button", { name: "Filter by tag" }),
     ).toHaveAttribute("aria-expanded", "false");
   });
+
+  it("refocuses the tag search input when clicking the magnifying icon after selecting a tag", async () => {
+    const user = userEvent.setup();
+    await renderWithI18n(
+      <SkillTagSearchFilter
+        options={options}
+        selected={[]}
+        onToggle={vi.fn()}
+        onClear={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Filter by tag" }));
+    const search = screen.getByRole("textbox", { name: "Search tags" });
+    expect(search).toHaveFocus();
+
+    await user.click(tagCheckbox("editor"));
+    expect(search).not.toHaveFocus();
+
+    const searchIcon = search.parentElement?.querySelector("svg");
+    expect(searchIcon).not.toBeNull();
+    await user.click(searchIcon as SVGSVGElement);
+    expect(search).toHaveFocus();
+  });
 });

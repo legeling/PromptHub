@@ -258,6 +258,7 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(
           <textarea
             ref={setRefs}
             id={textareaId}
+            data-focus-ring="none"
             value={value}
             onChange={onChange}
             onScroll={handleScroll}
@@ -265,7 +266,7 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(
             aria-describedby={describedBy}
             aria-invalid={error ? true : ariaInvalid}
             className={clsx(
-              'flex-1 min-w-0 py-3 bg-transparent border-0',
+              'flex-1 min-w-0 py-3 bg-transparent border-0 focus-visible:ring-0',
               embedded ? 'min-h-0' : 'min-h-[120px]',
               showLineNumbers ? 'pl-2 pr-4' : 'px-4',
               'text-sm placeholder:text-muted-foreground',
