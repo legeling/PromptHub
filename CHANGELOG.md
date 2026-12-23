@@ -4,6 +4,48 @@
 
 后续改动将记录于此。 / Changes after 0.7.1 will be recorded here.
 
+## [0.7.2] - 2026-12-23
+
+### Features
+
+- **Frameless Floating Quick Picker (`Alt+Shift+Space`)**: Adds a lightweight, always-on-top Quick Picker window supporting both global and in-app shortcut modes. Search prompts in real time, copy top matches immediately with `Cmd/Ctrl+1-9/0`, fill variables inline directly inside the floating panel, or jump straight to the full workspace with "Open in Main Window", while keeping locked private folders and hidden-from-all folders strictly excluded.
+- **Unified Prompt Variable Engine (Desktop & CLI)**: Shares a single variable parser and renderer across Desktop and the standalone CLI (`prompthub-cli`), adding dynamic `{{CLIPBOARD}}` substitution, inline option pills (`{{var|option1|option2}}`), required-field validation, and per-prompt value memory. The CLI adds `--raw` output and `--var key=-` standard input support for automation scripts.
+- **Native OS Image Drag-Out & Safe Missing-Media Fallback**: Drag local reference images, gallery covers, AI test generated images, and Image Generation Workbench outputs directly out of PromptHub into Finder, Explorer, browsers, or external AI tools, backed by isolated temporary staging with automatic cleanup for newly generated test outputs. Missing local images now show a clear strikethrough filename fallback and compact table-row tooltip without revealing host directory paths.
+- **Search Match Source Badges & Relevance Indicator (#31)**: Displays match source badges (Title, Content, Tags, Notes) and a relevance sort indicator during search so you can immediately see why each prompt matched, paired with stricter multi-term AND matching and consistent full-text search parity in the CLI.
+- **Safe Orphan Prompt Media Reclamation (#255)**: Automatically reclaims unreferenced local prompt images and videos when prompts are updated or deleted across Desktop, Self-Hosted Web, and CLI, with cross-process coordination, Markdown and reference-definition protection, and OS trash/recycle-bin safety on Desktop.
+
+### Improvements
+
+- **Unified Search Inputs & Consistent Keyboard Focus Rings**: Consolidates search boxes across the Prompt workspace, Rules, Skills, Prompt Store, and Settings onto a single reusable search input with clean clear buttons, removes stray click-retained outlines, eliminates clipped or split focus rings on composite toolbar buttons, detail tags, image-count steppers, and Agent workspace tabs, and ensures full keyboard tab scrolling in narrow windows.
+- **Unicode Search Normalization & IME Handling (#31)**: Aligns case-insensitive Unicode search normalization across Desktop, Self-Hosted Web, and SQLite (including Greek final Sigma folding) and improves IME composition handling during live search.
+
+### Fixes
+
+- **Search Selection, Pagination & Stale Detail Protection**: Preserves batch selection and cold-start selection reliably during live full-text filtering, resets table pagination cleanly when changing page size, aligns folder tree search ordering, and clears stale detail states cleanly.
+- **CLI Argument Parsing & Variable Substitution Parity**: Isolates the `--` terminator across global and help parsing in the CLI, merges multi-positional prompt search terms cleanly, and aligns `prompthub prompt copy` variable parsing and validation with Desktop.
+
+---
+
+<!-- lang:zh -->
+
+### 新功能
+
+- **轻量悬浮速取面板（`⌥+⇧+Space` / `Alt+Shift+Space`）**：新增无框置顶的悬浮速取面板，支持全局与应用内双模式快捷呼出；可实时检索提示词、按 `⌘/Ctrl+1–9/0` 一键速选复制、在面板内直接行内填槽变量或一键「在主窗打开」，并严格隔离未解锁私密目录与隐藏目录。
+- **统一变量引擎（桌面端与 CLI 共用）**：桌面端与独立 CLI（`prompthub-cli`）共用统一变量解析与渲染引擎，新增 `{{CLIPBOARD}}` 动态剪贴板替换、内联单选胶囊 `{{var|选项1|选项2}}`、必填校验拦截与记忆历史；CLI 同步新增 `--raw` 原文输出与 `--var key=-` 标准输入读取，方便脚本自动化集成。
+- **参考图与生成图 OS 原生拖出及缺失图安全降级**：支持将详情页、画廊卡片、AI 测试生图结果及生图工作台产物直接拖出至 Finder、资源管理器、浏览器或外部 AI 工具（新生成测试图经隔离临时目录暂存并自动清理）；缺失本地图自动降级为带删除线的安全文件名提示与紧凑表格悬停提示，不暴露宿主机目录路径。
+- **搜索命中来源徽标与相关性排序指示（#31）**：搜索结果清晰展示命中来源徽标（标题、正文、标签、备注）与相关性排序提示，配合更严格的多词 AND 精准匹配及 CLI 全文检索口径对齐，快速定位目标提示词。
+- **未引用孤儿媒体安全回收（#255）**：在桌面端、自托管 Web 与 CLI 更新或删除提示词时自动安全回收不再被引用的本地图片与视频，内置跨进程协调、Markdown 引用定义保护及桌面端废纸篓安全删除机制。
+
+### 改进
+
+- **全局焦点态规范与统一搜索输入框**：统一提示词工作区、规则、Skills、商店与设置页的搜索框组件与清除按钮体验，消除鼠标点击残留焦框以及顶栏拆分按钮、详情标签胶囊、生图步进器与 Agent 工作区选项卡的断框/叠环/裁切问题，并支持窄窗键盘切页自动滚入可视区。
+- **Unicode 搜索归一化与输入法体验优化（#31）**：统一桌面端、自托管 Web 与 SQLite 的大小写与 Unicode 归一化口径（含希腊语词尾 Sigma 折叠），并优化中文输入法拼写期间的实时搜索防抖与交互。
+
+### 问题修复
+
+- **搜索批选保持、分页同步与过期详情清理**：修复全文检索期间批量选择与冷启动选中态丢失、切换分页大小时页码未校准、目录树搜索排序不一致及过期详情残留等问题。
+- **CLI 参数分隔与变量替换一致性**：修复 CLI 全局与帮助参数解析中的 `--` 终止符隔离问题、合并多位置提示词搜索词，并确保 `prompthub prompt copy` 与桌面端遵循一致的变量语法和校验规则。
+
 ## [0.7.1] - 2026-12-17
 
 ### Features

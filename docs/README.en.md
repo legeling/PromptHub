@@ -15,6 +15,8 @@ A local-first workspace for prompts, skills, and AI coding assets.
 
 The latest stable release is `0.7.1`, published on 2026-12-17.
 
+[Local release candidate](../CHANGELOG.md#072---2026-12-23) · `0.7.2`
+
   <br/>
 
 ![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white)
