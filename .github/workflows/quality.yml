@@ -24,11 +24,18 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
+          set -euo pipefail
           if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
             node scripts/detect-ci-surfaces.mjs --all >> "$GITHUB_OUTPUT"
           else
-            git diff --name-only --diff-filter=ACMR "$BASE_SHA" "$GITHUB_SHA" \
-              | node scripts/detect-ci-surfaces.mjs >> "$GITHUB_OUTPUT"
+            if [[ -z "${BASE_SHA}" || -z "${GITHUB_SHA}" ]]; then
+              echo "Missing pull_request base or head SHA for surface detection" >&2
+              exit 1
+            fi
+            node scripts/detect-ci-surfaces.mjs \
+              --base "$BASE_SHA" \
+              --head "$GITHUB_SHA" \
+              >> "$GITHUB_OUTPUT"
           fi
 
   governance:

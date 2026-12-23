@@ -3,6 +3,11 @@ import test from "node:test";
 
 import { VERIFICATION_CHECKS } from "../checks.mts";
 import {
+  parseGitNameStatusZ,
+  parseGitNulPathList,
+  validateGitRef,
+} from "../git-diff.mjs";
+import {
   ALL_PRODUCT_SURFACES,
   selectAffectedSurfaces,
 } from "../surface-graph.mjs";
@@ -331,4 +336,89 @@ test("quick omits build and E2E while release includes dependency closure", () =
     }).map((item) => item.id),
     ["unit", "build"],
   );
+  assert.deepEqual(
+    selectChecks(checks, {
+      profile: "changed",
+      surfaces: new Set(),
+    }),
+    [],
+  );
+});
+
+test("selectAffectedSurfaces distinguishes confirmed empty diffs from invalid inputs and unknown paths", () => {
+  const empty = selectAffectedSurfaces([]);
+  assert.equal(empty.status, "no-changes");
+  assert.equal(empty.fallbackToAll, false);
+  assert.deepEqual([...empty.surfaces], []);
+  assert.deepEqual(empty.unknownPaths, []);
+
+  const invalid = selectAffectedSurfaces(null as unknown as string[]);
+  assert.equal(invalid.status, "invalid-input");
+  assert.equal(invalid.fallbackToAll, true);
+  assert.deepEqual(
+    [...invalid.surfaces].sort(),
+    [...ALL_PRODUCT_SURFACES].sort(),
+  );
+
+  const matched = selectAffectedSurfaces(["apps/cli/src/run.ts"]);
+  assert.equal(matched.status, "matched");
+  assert.equal(matched.fallbackToAll, false);
+  assert.deepEqual([...matched.surfaces], ["cli"]);
+
+  const unknown = selectAffectedSurfaces(["unmapped/file.ts"]);
+  assert.equal(unknown.status, "unknown-paths");
+  assert.equal(unknown.fallbackToAll, true);
+  assert.deepEqual(unknown.unknownPaths, ["unmapped/file.ts"]);
+});
+
+test("git diff -z parsers capture deletes, renames, copies, and reject malformed streams or unsafe refs", () => {
+  assert.deepEqual(parseGitNameStatusZ(""), []);
+  assert.deepEqual(
+    parseGitNameStatusZ(
+      "D\0apps/desktop/src/old.ts\0R100\0apps/desktop/src/a.ts\0apps/cli/src/a.ts\0C090\0packages/core/src/x.ts\0apps/web/src/x.ts\0M\0apps/mobile/src/中文 空格.ts\0",
+    ),
+    [
+      "apps/desktop/src/old.ts",
+      "apps/desktop/src/a.ts",
+      "apps/cli/src/a.ts",
+      "packages/core/src/x.ts",
+      "apps/web/src/x.ts",
+      "apps/mobile/src/中文 空格.ts",
+    ],
+  );
+  assert.throws(
+    () => parseGitNameStatusZ("M\0apps/cli/src/a.ts"),
+    /missing trailing NUL/,
+  );
+  assert.throws(
+    () => parseGitNameStatusZ("R100\0apps/desktop/src/a.ts\0"),
+    /Malformed git diff --name-status -z rename\/copy record/,
+  );
+  assert.throws(
+    () => parseGitNameStatusZ("Z\0apps/cli/src/a.ts\0"),
+    /Unsupported git diff --name-status -z status token/,
+  );
+  assert.throws(
+    () => parseGitNameStatusZ("R999\0apps/desktop/src/a.ts\0apps/cli/src/a.ts\0"),
+    /Unsupported git diff --name-status -z status token/,
+  );
+  assert.throws(
+    () => parseGitNameStatusZ("C101\0apps/desktop/src/a.ts\0apps/cli/src/a.ts\0"),
+    /Unsupported git diff --name-status -z status token/,
+  );
+
+  assert.deepEqual(parseGitNulPathList(""), []);
+  assert.deepEqual(
+    parseGitNulPathList("apps/cli/src/new.ts\0apps/cli/src/new.ts\0"),
+    ["apps/cli/src/new.ts"],
+  );
+  assert.throws(
+    () => parseGitNulPathList("apps/cli/src/new.ts"),
+    /missing trailing NUL/,
+  );
+
+  assert.equal(validateGitRef("origin/main", "--base"), "origin/main");
+  assert.throws(() => validateGitRef("", "--base"), /empty/i);
+  assert.throws(() => validateGitRef("--output=x", "--base"), /start with '-'/);
+  assert.throws(() => validateGitRef("HEAD\nfoo", "--base"), /control/);
 });

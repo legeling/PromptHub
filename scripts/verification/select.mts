@@ -186,6 +186,10 @@ export function selectChecks(
   checks: VerificationCheck[],
   options: SelectionOptions,
 ): VerificationCheck[] {
+  if (options.surfaces && options.surfaces.size === 0) {
+    return [];
+  }
+
   const byId = new Map(checks.map((check) => [check.id, check]));
   const selected = new Set<string>();
 

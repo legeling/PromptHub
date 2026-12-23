@@ -74,6 +74,35 @@ export type ExecutionSummary = {
   results: VerificationResult[];
 };
 
+export type ReadErrorPolicy = "fail" | "expand";
+
+export type ChangeScopeMode =
+  | "all"
+  | "explicit"
+  | "working-tree"
+  | "base-to-working-tree"
+  | "ref-range";
+
+export type ChangeScopeStatus =
+  | "all-surfaces"
+  | "explicit-surfaces"
+  | "matched"
+  | "no-changes"
+  | "unknown-paths"
+  | "invalid-input"
+  | "read-error";
+
+export type ChangeScope = {
+  mode: ChangeScopeMode;
+  status: ChangeScopeStatus;
+  baseRef?: string;
+  headRef?: string;
+  changedPaths: string[];
+  unknownPaths: string[];
+  fallbackToAll: boolean;
+  error?: string;
+};
+
 export type ExecuteOptions = {
   concurrency?: number;
   quiet?: boolean;
