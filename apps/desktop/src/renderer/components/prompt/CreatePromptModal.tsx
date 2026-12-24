@@ -36,10 +36,24 @@ import {
   mergePromptTagCatalog,
   hasPromptFormChanges,
 } from "./prompt-modal-utils";
-import { usePromptMediaManager } from "./usePromptMediaManager";
+import {
+  usePromptMediaManager,
+  type AddedPromptImagePayload,
+} from "./usePromptMediaManager";
 import { usePromptNativeFullscreen } from "./usePromptNativeFullscreen";
 import { resolveLocalVideoSrc } from "../../utils/media-url";
 import { PromptReferenceImages } from "./PromptReferenceImages";
+import {
+  IMAGE_METADATA_BANNER_MODE_CREATE,
+  ImageMetadataDetectedBanner,
+} from "./ImageMetadataDetectedBanner";
+import {
+  detectImageGenerationMetadata,
+  mergeImageMetadataNotes,
+  type DetectedImageGenerationMetadata,
+} from "./image-generation-metadata-format";
+
+const PROMPT_TYPE_IMAGE: PromptType = "image";
 
 interface CreatePromptModalProps {
   isOpen: boolean;
@@ -98,6 +112,17 @@ export function CreatePromptModal({
   const [userTab, setUserTab] = useState<"edit" | "preview">("edit");
   const [systemTab, setSystemTab] = useState<"edit" | "preview">("edit");
   const [showUnsavedDialog, setShowUnsavedDialog] = useState(false);
+  const [detectedImageMetadata, setDetectedImageMetadata] =
+    useState<DetectedImageGenerationMetadata | null>(null);
+  const [showMetadataOverwriteChoice, setShowMetadataOverwriteChoice] =
+    useState(false);
+  const isMountedRef = useRef(true);
+  const isOpenRef = useRef(isOpen);
+  const lastAcceptedProbeRef = useRef<{ sessionId: number; probeSeq: number }>({
+    sessionId: 0,
+    probeSeq: 0,
+  });
+  const imagesRef = useRef<string[]>([]);
   const sourceSuggestionsCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const folders = useFolderStore((state) => state.folders);
@@ -143,6 +168,63 @@ export function CreatePromptModal({
     return mergePromptTagCatalog(unlockedPrompts, promptTagCatalog);
   }, [folders, promptTagCatalog, prompts, unlockedFolderIds]);
 
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      isOpenRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    isOpenRef.current = isOpen;
+    if (!isOpen) {
+      setDetectedImageMetadata(null);
+      setShowMetadataOverwriteChoice(false);
+    }
+  }, [isOpen]);
+
+  const handleImagesAdded = useCallback((items: AddedPromptImagePayload[]) => {
+    if (items.length === 0 || !isMountedRef.current || !isOpenRef.current) {
+      return;
+    }
+
+    // 校验来自媒体管理器的单调会话与探测序号，拒绝任何旧会话或旧序号的延迟回调覆盖新图状态
+    const latestItem = items[items.length - 1];
+    const previous = lastAcceptedProbeRef.current;
+    if (latestItem.sessionId < previous.sessionId) {
+      return;
+    }
+    if (
+      latestItem.sessionId === previous.sessionId &&
+      latestItem.probeSeq < previous.probeSeq
+    ) {
+      return;
+    }
+    lastAcceptedProbeRef.current = {
+      sessionId: latestItem.sessionId,
+      probeSeq: latestItem.probeSeq,
+    };
+
+    let matched: DetectedImageGenerationMetadata | null = null;
+    for (let index = items.length - 1; index >= 0; index -= 1) {
+      const candidateItem = items[index];
+      const candidate = detectImageGenerationMetadata(
+        candidateItem.bytes,
+        candidateItem.fileName,
+      );
+      if (candidate !== null) {
+        matched = candidate;
+        break;
+      }
+    }
+
+    if (matched !== null) {
+      setDetectedImageMetadata(matched);
+      setShowMetadataOverwriteChoice(false);
+    }
+  }, []);
+
   const {
     imageUrl,
     images,
@@ -161,12 +243,127 @@ export function CreatePromptModal({
     handleMediaDragOver,
     handleMediaDrop,
     handleUrlUpload,
+    invalidateImageProbe,
     isDraggingMedia,
   } = usePromptMediaManager({
     isOpen,
     translate: (key, fallback) => t(key, fallback),
     showToast,
+    onImagesAdded: handleImagesAdded,
   });
+
+  imagesRef.current = images;
+
+  useEffect(() => {
+    if (images.length === 0) {
+      setDetectedImageMetadata(null);
+      setShowMetadataOverwriteChoice(false);
+      return;
+    }
+
+    if (
+      detectedImageMetadata !== null &&
+      !images.includes(detectedImageMetadata.fileName)
+    ) {
+      setDetectedImageMetadata(null);
+      setShowMetadataOverwriteChoice(false);
+    }
+  }, [detectedImageMetadata, images]);
+
+  const handleRemoveReferenceImage = useCallback(
+    (index: number) => {
+      const removedFileName = images[index];
+      handleRemoveImage(index);
+      if (
+        removedFileName &&
+        detectedImageMetadata &&
+        detectedImageMetadata.fileName === removedFileName
+      ) {
+        setDetectedImageMetadata(null);
+        setShowMetadataOverwriteChoice(false);
+      }
+    },
+    [detectedImageMetadata, handleRemoveImage, images],
+  );
+
+  const applyDetectedMetadata = useCallback(
+    (replacePromptBody: boolean) => {
+      if (
+        !detectedImageMetadata ||
+        !imagesRef.current.includes(detectedImageMetadata.fileName)
+      ) {
+        setDetectedImageMetadata(null);
+        setShowMetadataOverwriteChoice(false);
+        return;
+      }
+
+      const positivePrompt =
+        detectedImageMetadata.metadata.positivePrompt.trim();
+      const didReplacePrompt = replacePromptBody && positivePrompt.length > 0;
+      if (didReplacePrompt) {
+        setUserPrompt(positivePrompt);
+      }
+
+      setNotes((prevNotes) =>
+        mergeImageMetadataNotes(
+          prevNotes,
+          detectedImageMetadata.formattedNotes,
+        ),
+      );
+
+      if (promptType !== PROMPT_TYPE_IMAGE) {
+        setPromptType(PROMPT_TYPE_IMAGE);
+      }
+
+      setShowMetadataOverwriteChoice(false);
+      setDetectedImageMetadata(null);
+
+      if (didReplacePrompt) {
+        showToast(
+          t(
+            "imageMetadata.appliedToast",
+            "Filled prompt and parameters from image metadata",
+          ),
+          "success",
+        );
+        return;
+      }
+
+      showToast(
+        t(
+          "imageMetadata.notesAppendedToast",
+          "Appended generation parameters to notes",
+        ),
+        "success",
+      );
+    },
+    [detectedImageMetadata, promptType, showToast, t],
+  );
+
+  const handleApplyMetadataClick = useCallback(() => {
+    if (
+      !detectedImageMetadata ||
+      !imagesRef.current.includes(detectedImageMetadata.fileName)
+    ) {
+      setDetectedImageMetadata(null);
+      setShowMetadataOverwriteChoice(false);
+      return;
+    }
+
+    const hasExistingPromptBody = userPrompt.trim().length > 0;
+    if (hasExistingPromptBody && detectedImageMetadata.hasPositivePrompt) {
+      setShowMetadataOverwriteChoice(true);
+      return;
+    }
+
+    applyDetectedMetadata(true);
+  }, [applyDetectedMetadata, detectedImageMetadata, userPrompt]);
+
+  const handleDismissDetectedMetadata = useCallback(() => {
+    invalidateImageProbe();
+    setDetectedImageMetadata(null);
+    setShowMetadataOverwriteChoice(false);
+  }, [invalidateImageProbe]);
 
   const {
     fullscreenTitle,
@@ -305,11 +502,15 @@ export function CreatePromptModal({
     setUserTab("edit");
     setSystemTab("edit");
     setShowUnsavedDialog(false);
+    invalidateImageProbe();
+    setDetectedImageMetadata(null);
+    setShowMetadataOverwriteChoice(false);
     clearSourceSuggestionsCloseTimer();
   }, [
     clearSourceSuggestionsCloseTimer,
     defaultFolderId,
     defaultPromptType,
+    invalidateImageProbe,
     setImages,
     setVideos,
   ]);
@@ -405,7 +606,7 @@ export function CreatePromptModal({
       <div className="flex flex-wrap gap-3">
         <PromptReferenceImages
           images={images}
-          onRemove={handleRemoveImage}
+          onRemove={handleRemoveReferenceImage}
           suggestedNamePrefix={title}
         />
         {videos.map((video, index) => (
@@ -597,7 +798,12 @@ export function CreatePromptModal({
           </div>
         }
       >
-        <div className="space-y-5">
+        <div
+          className="space-y-5"
+          onDragOver={handleMediaDragOver}
+          onDragLeave={handleMediaDragLeave}
+          onDrop={handleMediaDrop}
+        >
           {/* 标题 */}
           <div className="space-y-1.5">
             <label
@@ -925,6 +1131,20 @@ export function CreatePromptModal({
               </div>
             )}
           </div>
+
+          {detectedImageMetadata !== null &&
+            images.includes(detectedImageMetadata.fileName) && (
+              <ImageMetadataDetectedBanner
+                detected={detectedImageMetadata}
+                mode={IMAGE_METADATA_BANNER_MODE_CREATE}
+                onPrimaryAction={handleApplyMetadataClick}
+                onDismiss={handleDismissDetectedMetadata}
+                showOverwriteChoice={showMetadataOverwriteChoice}
+                onOverwritePromptAndNotes={() => applyDetectedMetadata(true)}
+                onAppendNotesOnly={() => applyDetectedMetadata(false)}
+                onCancelOverwrite={() => setShowMetadataOverwriteChoice(false)}
+              />
+            )}
 
           {/* User Prompt */}
           <div className="space-y-2">

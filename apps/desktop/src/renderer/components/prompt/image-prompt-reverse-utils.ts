@@ -5,6 +5,20 @@ import type {
   ModelRouteDefaults,
   ScenarioModelDefaults,
 } from "../../stores/settings.store";
+import {
+  IMAGE_METADATA_SUMMARY_KEY_MODEL,
+  IMAGE_METADATA_SUMMARY_KEY_SAMPLER,
+  IMAGE_METADATA_SUMMARY_KEY_SIZE,
+  stripAssetDirectoryPath,
+  type DetectedImageGenerationMetadata,
+} from "./image-generation-metadata-format";
+import type { QuickAddGeneratedDraft } from "./quick-add-utils";
+
+const OFFLINE_DRAFT_TITLE_MAX_LENGTH = 48;
+const OFFLINE_DRAFT_TITLE_CLAUSE_SPLIT_PATTERN = /[\r\n,，;；。]+/;
+const OFFLINE_DRAFT_FILE_EXTENSION_PATTERN = /\.[^./\\]+$/;
+const OFFLINE_DRAFT_DESCRIPTION_SEPARATOR = " · ";
+const PROMPT_TYPE_IMAGE = "image";
 
 interface ResolveImagePromptReverseConfigOptions {
   aiModels: AIModelConfig[];
@@ -92,4 +106,90 @@ ${context.tagsString}
 - 如有必要，在 userPrompt 末尾加入 concise negative prompt / avoid 子句。
 - 输出必须可直接粘贴到 Midjourney、Stable Diffusion、Flux 等生图模型中测试。
 - 不要返回除 JSON 以外的任何内容。`;
+}
+
+/**
+ * 为离线反推草稿推导简洁可读的默认标题：优先取正向词首段短语，否则回退文件名或默认标题。
+ *
+ * @param detected - 规范化后的离线图片元数据
+ * @param fallbackTitle - 兜底默认标题
+ * @returns 可直接编辑的草稿标题
+ * @throws {never} 本函数不主动抛出异常
+ */
+function buildOfflineReverseDraftTitle(
+  detected: DetectedImageGenerationMetadata,
+  fallbackTitle: string,
+): string {
+  const positiveText = detected.metadata.positivePrompt.trim();
+  if (positiveText.length > 0) {
+    const clauses = positiveText.split(
+      OFFLINE_DRAFT_TITLE_CLAUSE_SPLIT_PATTERN,
+    );
+    for (const clause of clauses) {
+      const cleaned = clause.trim();
+      if (cleaned.length > 0) {
+        if (cleaned.length <= OFFLINE_DRAFT_TITLE_MAX_LENGTH) {
+          return cleaned;
+        }
+        return cleaned.slice(0, OFFLINE_DRAFT_TITLE_MAX_LENGTH).trimEnd();
+      }
+    }
+  }
+
+  const safeBaseName = stripAssetDirectoryPath(detected.fileName).replace(
+    OFFLINE_DRAFT_FILE_EXTENSION_PATTERN,
+    "",
+  );
+  if (safeBaseName.length > 0) {
+    return safeBaseName.slice(0, OFFLINE_DRAFT_TITLE_MAX_LENGTH);
+  }
+
+  return fallbackTitle;
+}
+
+/**
+ * 构建用于以图反推弹窗单行描述字段的紧凑摘要。
+ *
+ * @param detected - 规范化后的离线图片元数据
+ * @returns 单行描述摘要
+ * @throws {never} 本函数不主动抛出异常
+ */
+function buildOfflineReverseDraftDescription(
+  detected: DetectedImageGenerationMetadata,
+): string {
+  const parts: string[] = [detected.sourceLabel];
+  for (const item of detected.summaryItems) {
+    if (
+      item.key === IMAGE_METADATA_SUMMARY_KEY_MODEL ||
+      item.key === IMAGE_METADATA_SUMMARY_KEY_SAMPLER ||
+      item.key === IMAGE_METADATA_SUMMARY_KEY_SIZE
+    ) {
+      parts.push(item.value);
+    }
+  }
+
+  return parts.join(OFFLINE_DRAFT_DESCRIPTION_SEPARATOR);
+}
+
+/**
+ * 根据离线识别到的 AI 生图元数据构建可直接编辑并保存的反推草稿。
+ *
+ * @param detected - 规范化后的离线图片元数据
+ * @param fallbackTitle - 无可用正向词或文件名时的默认标题
+ * @returns 可直接写入以图反推草稿态的对象
+ * @throws {never} 本函数不主动抛出异常
+ */
+export function buildOfflineReverseDraft(
+  detected: DetectedImageGenerationMetadata,
+  fallbackTitle: string,
+): QuickAddGeneratedDraft {
+  return {
+    title: buildOfflineReverseDraftTitle(detected, fallbackTitle),
+    promptType: PROMPT_TYPE_IMAGE,
+    systemPrompt: "",
+    userPrompt: detected.metadata.positivePrompt.trim(),
+    description: buildOfflineReverseDraftDescription(detected),
+    suggestedFolder: null,
+    tags: [detected.metadata.source],
+  };
 }

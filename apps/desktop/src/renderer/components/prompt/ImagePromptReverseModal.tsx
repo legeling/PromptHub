@@ -18,15 +18,26 @@ import { useSettingsStore } from "../../stores/settings.store";
 import { resolveLocalImageSrc } from "../../utils/media-url";
 import { renderFolderIcon } from "../layout/folderIconHelper";
 import { Checkbox } from "../ui/Checkbox";
+import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { Select } from "../ui/Select";
 import { UnsavedChangesDialog } from "../ui/UnsavedChangesDialog";
 import { useToast } from "../ui/Toast";
 import type { Variable } from "@prompthub/shared/types";
 import {
   buildImagePromptReverseInstruction,
+  buildOfflineReverseDraft,
   IMAGE_PROMPT_REVERSE_SYSTEM_PROMPT,
   resolveImagePromptReverseConfig,
 } from "./image-prompt-reverse-utils";
+import {
+  IMAGE_METADATA_BANNER_MODE_REVERSE,
+  ImageMetadataDetectedBanner,
+} from "./ImageMetadataDetectedBanner";
+import {
+  decodeBase64ToUint8Array,
+  detectImageGenerationMetadata,
+  type DetectedImageGenerationMetadata,
+} from "./image-generation-metadata-format";
 import {
   type QuickAddGeneratedDraft,
   parseQuickAddGeneratedDraft,
@@ -43,6 +54,29 @@ interface ReverseImageInput {
 }
 
 const MAX_IMAGE_PROMPT_REVERSE_IMAGE_BYTES = 20 * 1024 * 1024;
+const DRAFT_REPLACE_ACTION_OFFLINE = "offline";
+const DRAFT_REPLACE_ACTION_VISION_AI = "vision_ai";
+const DRAFT_REPLACE_ACTION_IMAGE_FILE = "image_file";
+const DRAFT_REPLACE_ACTION_SELECT_IMAGE = "select_image";
+const DRAFT_REPLACE_ACTION_REMOVE_IMAGE = "remove_image";
+
+type PendingDraftReplaceAction =
+  | {
+      kind: typeof DRAFT_REPLACE_ACTION_OFFLINE;
+    }
+  | {
+      kind: typeof DRAFT_REPLACE_ACTION_VISION_AI;
+    }
+  | {
+      kind: typeof DRAFT_REPLACE_ACTION_IMAGE_FILE;
+      file: File;
+    }
+  | {
+      kind: typeof DRAFT_REPLACE_ACTION_SELECT_IMAGE;
+    }
+  | {
+      kind: typeof DRAFT_REPLACE_ACTION_REMOVE_IMAGE;
+    };
 
 interface ImagePromptReverseModalProps {
   isOpen: boolean;
@@ -52,6 +86,7 @@ interface ImagePromptReverseModalProps {
     userPrompt: string;
     systemPrompt?: string;
     description?: string;
+    notes?: string;
     folderId?: string;
     promptType?: "text" | "image";
     tags?: string[];
@@ -139,11 +174,51 @@ export function ImagePromptReverseModal({
   const [isCreating, setIsCreating] = useState(false);
   const [isDraggingImage, setIsDraggingImage] = useState(false);
   const [draft, setDraft] = useState<QuickAddGeneratedDraft | null>(null);
+  const [draftNotes, setDraftNotes] = useState("");
+  const [isOfflineDraft, setIsOfflineDraft] = useState(false);
+  const [isDraftDirty, setIsDraftDirty] = useState(false);
+  const [pendingDraftReplaceAction, setPendingDraftReplaceAction] =
+    useState<PendingDraftReplaceAction | null>(null);
+  const [detectedMetadata, setDetectedMetadata] =
+    useState<DetectedImageGenerationMetadata | null>(null);
   const [showUnsavedDialog, setShowUnsavedDialog] = useState(false);
   const isMountedRef = useRef(true);
   const isOpenRef = useRef(isOpen);
   const modalSessionRef = useRef(0);
+  const imageProbeSeqRef = useRef(0);
   const isCreatingRef = useRef(false);
+  const draftMutationVersionRef = useRef(0);
+  const hasOpenConfirmDialogRef = useRef(false);
+  const isDraftDirtyRef = useRef(false);
+
+  hasOpenConfirmDialogRef.current =
+    pendingDraftReplaceAction !== null || showUnsavedDialog;
+  isDraftDirtyRef.current = draft !== null && isDraftDirty;
+
+  const markDraftEdited = useCallback(() => {
+    draftMutationVersionRef.current += 1;
+    isDraftDirtyRef.current = true;
+    setIsDraftDirty(true);
+  }, []);
+
+  const openDraftReplaceConfirmation = useCallback(
+    (action: PendingDraftReplaceAction) => {
+      // 同步标记确认框打开态，防止同一渲染周期内连续触发背景粘贴穿透确认框
+      hasOpenConfirmDialogRef.current = true;
+      setPendingDraftReplaceAction(action);
+    },
+    [],
+  );
+
+  const closeDraftReplaceConfirmation = useCallback(() => {
+    hasOpenConfirmDialogRef.current = showUnsavedDialog;
+    setPendingDraftReplaceAction(null);
+  }, [showUnsavedDialog]);
+
+  const closeUnsavedDialog = useCallback(() => {
+    hasOpenConfirmDialogRef.current = pendingDraftReplaceAction !== null;
+    setShowUnsavedDialog(false);
+  }, [pendingDraftReplaceAction]);
 
   const reverseConfig = useMemo(
     () =>
@@ -184,12 +259,40 @@ export function ImagePromptReverseModal({
   useEffect(() => {
     isOpenRef.current = isOpen;
     modalSessionRef.current += 1;
+    imageProbeSeqRef.current += 1;
   }, [isOpen]);
 
   const canApplyAsyncResult = useCallback(
     (sessionId = modalSessionRef.current) =>
       isMountedRef.current && isOpenRef.current && sessionId === modalSessionRef.current,
     [],
+  );
+
+  const canCommitAsyncImageLoad = useCallback(
+    (
+      sessionId: number,
+      probeSeq: number,
+      startDraftVersion: number,
+      confirmedDraftOverwrite: boolean,
+    ) => {
+      if (
+        !canApplyAsyncResult(sessionId) ||
+        probeSeq !== imageProbeSeqRef.current
+      ) {
+        return false;
+      }
+      if (
+        draftMutationVersionRef.current !== startDraftVersion ||
+        hasOpenConfirmDialogRef.current
+      ) {
+        return false;
+      }
+      if (!confirmedDraftOverwrite && isDraftDirtyRef.current) {
+        return false;
+      }
+      return true;
+    },
+    [canApplyAsyncResult],
   );
 
   const hasUnsavedChanges = useCallback(
@@ -199,6 +302,7 @@ export function ImagePromptReverseModal({
 
   const handleCloseRequest = useCallback(() => {
     if (hasUnsavedChanges()) {
+      hasOpenConfirmDialogRef.current = true;
       setShowUnsavedDialog(true);
       return;
     }
@@ -210,6 +314,9 @@ export function ImagePromptReverseModal({
       return;
     }
 
+    draftMutationVersionRef.current += 1;
+    hasOpenConfirmDialogRef.current = false;
+    isDraftDirtyRef.current = false;
     setGuidance("");
     setSelectedFolderId(defaultFolderId);
     setIsSubmitting(false);
@@ -217,6 +324,11 @@ export function ImagePromptReverseModal({
     isCreatingRef.current = false;
     setIsDraggingImage(false);
     setDraft(null);
+    setDraftNotes("");
+    setIsOfflineDraft(false);
+    setIsDraftDirty(false);
+    setPendingDraftReplaceAction(null);
+    setDetectedMetadata(null);
     setReverseImage(null);
   }, [defaultFolderId, isOpen, setReverseImage]);
 
@@ -225,11 +337,19 @@ export function ImagePromptReverseModal({
       return;
     }
 
+    draftMutationVersionRef.current += 1;
+    hasOpenConfirmDialogRef.current = false;
+    isDraftDirtyRef.current = false;
     setIsSubmitting(false);
     setIsCreating(false);
     isCreatingRef.current = false;
     setIsDraggingImage(false);
     setDraft(null);
+    setDraftNotes("");
+    setIsOfflineDraft(false);
+    setIsDraftDirty(false);
+    setPendingDraftReplaceAction(null);
+    setDetectedMetadata(null);
     setShowUnsavedDialog(false);
     setReverseImage(null);
   }, [isOpen, setReverseImage]);
@@ -245,8 +365,8 @@ export function ImagePromptReverseModal({
     };
   }, [imageInput]);
 
-  const handleImageFile = useCallback(
-    async (file: File) => {
+  const executeImageFileLoad = useCallback(
+    async (file: File, confirmedDraftOverwrite = false) => {
       const imageSession = modalSessionRef.current;
 
       if (!file.type.startsWith("image/")) {
@@ -268,13 +388,37 @@ export function ImagePromptReverseModal({
         return;
       }
 
+      // 每次切图递增探测序号并快照草稿版本，防止晚到的异步读图覆盖读取期间的手工编辑或关闭确认框
+      imageProbeSeqRef.current += 1;
+      const probeSeq = imageProbeSeqRef.current;
+      const startDraftVersion = draftMutationVersionRef.current;
+
       const buffer = await file.arrayBuffer();
-      if (!canApplyAsyncResult(imageSession)) {
+      if (
+        !canCommitAsyncImageLoad(
+          imageSession,
+          probeSeq,
+          startDraftVersion,
+          confirmedDraftOverwrite,
+        )
+      ) {
         return;
       }
 
+      const detected = detectImageGenerationMetadata(
+        new Uint8Array(buffer),
+        file.name || "",
+      );
+
       const fileName = await window.electron?.saveImageBuffer?.(buffer);
-      if (!canApplyAsyncResult(imageSession)) {
+      if (
+        !canCommitAsyncImageLoad(
+          imageSession,
+          probeSeq,
+          startDraftVersion,
+          confirmedDraftOverwrite,
+        )
+      ) {
         return;
       }
 
@@ -283,6 +427,7 @@ export function ImagePromptReverseModal({
         return;
       }
 
+      isDraftDirtyRef.current = false;
       setReverseImage({
         name: file.name || fileName,
         mimeType: file.type || getImageMimeType(fileName),
@@ -291,54 +436,234 @@ export function ImagePromptReverseModal({
         previewUrl: URL.createObjectURL(file),
       });
       setDraft(null);
+      setDraftNotes("");
+      setIsOfflineDraft(false);
+      setIsDraftDirty(false);
+      if (detected !== null) {
+        setDetectedMetadata({
+          ...detected,
+          fileName: file.name || fileName,
+        });
+      } else {
+        setDetectedMetadata(null);
+      }
       showToast(t("imageReverse.imageReady", "Image added"), "success");
     },
-    [canApplyAsyncResult, setReverseImage, showToast, t],
+    [canCommitAsyncImageLoad, setReverseImage, showToast, t],
   );
 
-  const handleSelectImage = useCallback(async () => {
-    const imageSession = modalSessionRef.current;
+  const requestImageFileChange = useCallback(
+    (file: File) => {
+      if (hasOpenConfirmDialogRef.current) {
+        return;
+      }
 
-    const filePaths = await window.electron?.selectImage?.();
-    if (!canApplyAsyncResult(imageSession)) {
+      if (!file.type.startsWith("image/")) {
+        showToast(t("imageReverse.unsupported", "Only image files are supported."), "error");
+        return;
+      }
+
+      if (file.size > MAX_IMAGE_PROMPT_REVERSE_IMAGE_BYTES) {
+        showToast(
+          t(
+            "imageReverse.tooLarge",
+            "Image must be {{size}} or smaller.",
+            {
+              size: formatImageSize(MAX_IMAGE_PROMPT_REVERSE_IMAGE_BYTES),
+            },
+          ),
+          "error",
+        );
+        return;
+      }
+
+      // 草稿已手工编辑时，粘贴（含同图）或拖入图片均先进入确认，确认前完整保留原图与手写草稿
+      if (isDraftDirtyRef.current) {
+        openDraftReplaceConfirmation({
+          kind: DRAFT_REPLACE_ACTION_IMAGE_FILE,
+          file,
+        });
+        return;
+      }
+
+      void executeImageFileLoad(file, false);
+    },
+    [executeImageFileLoad, openDraftReplaceConfirmation, showToast, t],
+  );
+
+  const executeSelectImage = useCallback(
+    async (confirmedDraftOverwrite = false) => {
+      const imageSession = modalSessionRef.current;
+      imageProbeSeqRef.current += 1;
+      const probeSeq = imageProbeSeqRef.current;
+      const startDraftVersion = draftMutationVersionRef.current;
+
+      const filePaths = await window.electron?.selectImage?.();
+      if (
+        !canCommitAsyncImageLoad(
+          imageSession,
+          probeSeq,
+          startDraftVersion,
+          confirmedDraftOverwrite,
+        )
+      ) {
+        return;
+      }
+
+      if (!filePaths || filePaths.length === 0) {
+        return;
+      }
+
+      const savedImages = await window.electron?.saveImage?.([filePaths[0]]);
+      if (
+        !canCommitAsyncImageLoad(
+          imageSession,
+          probeSeq,
+          startDraftVersion,
+          confirmedDraftOverwrite,
+        )
+      ) {
+        return;
+      }
+
+      const fileName = savedImages?.[0];
+      if (!fileName) {
+        showToast(t("prompt.uploadFailed", "Image upload failed"), "error");
+        return;
+      }
+
+      const base64 = await window.electron?.readImageBase64?.(fileName);
+      if (
+        !canCommitAsyncImageLoad(
+          imageSession,
+          probeSeq,
+          startDraftVersion,
+          confirmedDraftOverwrite,
+        )
+      ) {
+        return;
+      }
+
+      if (!base64) {
+        showToast(t("prompt.uploadFailed", "Image upload failed"), "error");
+        return;
+      }
+
+      const decodedBytes = decodeBase64ToUint8Array(base64);
+      let detected: DetectedImageGenerationMetadata | null = null;
+      if (decodedBytes !== null) {
+        detected = detectImageGenerationMetadata(decodedBytes, fileName);
+      }
+
+      isDraftDirtyRef.current = false;
+      setReverseImage({
+        name: fileName,
+        mimeType: getImageMimeType(fileName),
+        base64,
+        fileName,
+        previewUrl: resolveLocalImageSrc(fileName),
+      });
+      setDraft(null);
+      setDraftNotes("");
+      setIsOfflineDraft(false);
+      setIsDraftDirty(false);
+      setDetectedMetadata(detected);
+      showToast(t("imageReverse.imageReady", "Image added"), "success");
+    },
+    [canCommitAsyncImageLoad, setReverseImage, showToast, t],
+  );
+
+  const requestSelectImage = useCallback(() => {
+    if (hasOpenConfirmDialogRef.current) {
       return;
     }
 
-    if (!filePaths || filePaths.length === 0) {
+    if (isDraftDirtyRef.current) {
+      openDraftReplaceConfirmation({
+        kind: DRAFT_REPLACE_ACTION_SELECT_IMAGE,
+      });
       return;
     }
 
-    const savedImages = await window.electron?.saveImage?.([filePaths[0]]);
-    if (!canApplyAsyncResult(imageSession)) {
-      return;
-    }
+    void executeSelectImage(false);
+  }, [executeSelectImage, openDraftReplaceConfirmation]);
 
-    const fileName = savedImages?.[0];
-    if (!fileName) {
-      showToast(t("prompt.uploadFailed", "Image upload failed"), "error");
-      return;
-    }
-
-    const base64 = await window.electron?.readImageBase64?.(fileName);
-    if (!canApplyAsyncResult(imageSession)) {
-      return;
-    }
-
-    if (!base64) {
-      showToast(t("prompt.uploadFailed", "Image upload failed"), "error");
-      return;
-    }
-
-    setReverseImage({
-      name: fileName,
-      mimeType: getImageMimeType(fileName),
-      base64,
-      fileName,
-      previewUrl: resolveLocalImageSrc(fileName),
-    });
+  const executeRemoveImage = useCallback(() => {
+    imageProbeSeqRef.current += 1;
+    draftMutationVersionRef.current += 1;
+    isDraftDirtyRef.current = false;
+    setReverseImage(null);
     setDraft(null);
-    showToast(t("imageReverse.imageReady", "Image added"), "success");
-  }, [canApplyAsyncResult, setReverseImage, showToast, t]);
+    setDraftNotes("");
+    setIsOfflineDraft(false);
+    setIsDraftDirty(false);
+    setPendingDraftReplaceAction(null);
+    setDetectedMetadata(null);
+  }, [setReverseImage]);
+
+  const requestRemoveImage = useCallback(() => {
+    if (hasOpenConfirmDialogRef.current) {
+      return;
+    }
+
+    if (isDraftDirtyRef.current) {
+      openDraftReplaceConfirmation({
+        kind: DRAFT_REPLACE_ACTION_REMOVE_IMAGE,
+      });
+      return;
+    }
+
+    executeRemoveImage();
+  }, [executeRemoveImage, openDraftReplaceConfirmation]);
+
+  const applyOfflineMetadataDraft = useCallback(() => {
+    if (!detectedMetadata) {
+      return;
+    }
+
+    const offlineDraft = buildOfflineReverseDraft(
+      detectedMetadata,
+      t("prompt.newPrompt"),
+    );
+    draftMutationVersionRef.current += 1;
+    isDraftDirtyRef.current = false;
+    setDraft(offlineDraft);
+    setDraftNotes(detectedMetadata.formattedNotes);
+    setIsOfflineDraft(true);
+    setIsDraftDirty(false);
+    setPendingDraftReplaceAction(null);
+    showToast(
+      t(
+        "imageMetadata.offlineDraftReady",
+        "Offline generation parameters loaded into draft",
+      ),
+      "success",
+    );
+  }, [detectedMetadata, showToast, t]);
+
+  const handleAdoptOfflineMetadata = useCallback(() => {
+    if (!detectedMetadata || hasOpenConfirmDialogRef.current) {
+      return;
+    }
+
+    // 草稿已有手工修改时严禁静默覆盖，需先经用户确认
+    if (isDraftDirtyRef.current) {
+      openDraftReplaceConfirmation({
+        kind: DRAFT_REPLACE_ACTION_OFFLINE,
+      });
+      return;
+    }
+
+    applyOfflineMetadataDraft();
+  }, [
+    applyOfflineMetadataDraft,
+    detectedMetadata,
+    openDraftReplaceConfirmation,
+  ]);
+
+  const handleDismissDetectedMetadata = useCallback(() => {
+    setDetectedMetadata(null);
+  }, []);
 
   useEffect(() => {
     if (!isOpen) {
@@ -350,15 +675,22 @@ export function ImagePromptReverseModal({
         item.type.startsWith("image/"),
       );
       const file = imageItem?.getAsFile();
-      if (file) {
-        event.preventDefault();
-        void handleImageFile(file);
+      if (!file) {
+        return;
       }
+
+      event.preventDefault();
+      // 任意确认弹窗打开期间严格忽略背景粘贴事件，绝不关闭确认框或改动原图与草稿
+      if (hasOpenConfirmDialogRef.current) {
+        return;
+      }
+
+      requestImageFileChange(file);
     };
 
     window.addEventListener("paste", handlePaste);
     return () => window.removeEventListener("paste", handlePaste);
-  }, [handleImageFile, isOpen]);
+  }, [isOpen, requestImageFileChange]);
 
   const resolveMatchedFolderId = useCallback(
     (suggestedFolder?: string | null) => {
@@ -384,7 +716,7 @@ export function ImagePromptReverseModal({
     [folders, selectedFolderId],
   );
 
-  const handleReverse = async () => {
+  const executeVisionReverse = async () => {
     const reverseSession = modalSessionRef.current;
 
     if (isSubmitting) {
@@ -462,7 +794,12 @@ export function ImagePromptReverseModal({
         return;
       }
 
+      draftMutationVersionRef.current += 1;
+      isDraftDirtyRef.current = false;
       setDraft(generatedDraft);
+      setDraftNotes("");
+      setIsOfflineDraft(false);
+      setIsDraftDirty(false);
       showToast(t("imageReverse.draftReady", "Reverse draft is ready"), "success");
     } catch (error) {
       if (!canApplyAsyncResult(reverseSession)) {
@@ -474,6 +811,64 @@ export function ImagePromptReverseModal({
       if (canApplyAsyncResult(reverseSession)) {
         setIsSubmitting(false);
       }
+    }
+  };
+
+  const handleReverse = async () => {
+    if (isSubmitting) {
+      return;
+    }
+
+    if (!imageInput) {
+      showToast(t("imageReverse.needsImage", "Please add an image first."), "error");
+      return;
+    }
+
+    if (!reverseConfig) {
+      showToast(
+        t(
+          "imageReverse.noVisionModelDesc",
+          "Configure a vision-capable chat model in Settings > AI Model Workbench, then select it in the Vision model route.",
+        ),
+        "error",
+      );
+      return;
+    }
+
+    if (isDraftDirtyRef.current) {
+      openDraftReplaceConfirmation({
+        kind: DRAFT_REPLACE_ACTION_VISION_AI,
+      });
+      return;
+    }
+
+    await executeVisionReverse();
+  };
+
+  const handleConfirmDraftReplace = () => {
+    const action = pendingDraftReplaceAction;
+    closeDraftReplaceConfirmation();
+    if (!action) {
+      return;
+    }
+    if (action.kind === DRAFT_REPLACE_ACTION_OFFLINE) {
+      applyOfflineMetadataDraft();
+      return;
+    }
+    if (action.kind === DRAFT_REPLACE_ACTION_VISION_AI) {
+      void executeVisionReverse();
+      return;
+    }
+    if (action.kind === DRAFT_REPLACE_ACTION_IMAGE_FILE) {
+      void executeImageFileLoad(action.file, true);
+      return;
+    }
+    if (action.kind === DRAFT_REPLACE_ACTION_SELECT_IMAGE) {
+      void executeSelectImage(true);
+      return;
+    }
+    if (action.kind === DRAFT_REPLACE_ACTION_REMOVE_IMAGE) {
+      executeRemoveImage();
     }
   };
 
@@ -492,17 +887,27 @@ export function ImagePromptReverseModal({
     const createSession = modalSessionRef.current;
 
     try {
-      const createdPrompt = await onCreate({
-        title: draft.title,
-        userPrompt: draft.userPrompt,
-        systemPrompt: draft.systemPrompt,
-        description: draft.description,
-        folderId: resolveMatchedFolderId(draft.suggestedFolder),
-        promptType: "image",
-        tags: draft.tags,
-        images: attachReferenceImage && imageInput ? [imageInput.fileName] : undefined,
-        variables: extractPromptVariables(draft.userPrompt),
-      });
+      const trimmedNotes = draftNotes.trim();
+      const createPayload: Parameters<ImagePromptReverseModalProps["onCreate"]>[0] =
+        {
+          title: draft.title,
+          userPrompt: draft.userPrompt,
+          systemPrompt: draft.systemPrompt,
+          description: draft.description,
+          folderId: resolveMatchedFolderId(draft.suggestedFolder),
+          promptType: "image",
+          tags: draft.tags,
+          images: undefined,
+          variables: extractPromptVariables(draft.userPrompt),
+        };
+      if (attachReferenceImage && imageInput) {
+        createPayload.images = [imageInput.fileName];
+      }
+      if (trimmedNotes.length > 0) {
+        createPayload.notes = trimmedNotes;
+      }
+
+      const createdPrompt = await onCreate(createPayload);
 
       if (!canApplyAsyncResult(createSession)) {
         return;
@@ -585,19 +990,24 @@ export function ImagePromptReverseModal({
           <div
             role="button"
             tabIndex={0}
-            onClick={() => void handleSelectImage()}
+            onClick={requestSelectImage}
             onKeyDown={(event) => {
               if (event.key === "Enter" || event.key === " ") {
                 event.preventDefault();
-                void handleSelectImage();
+                requestSelectImage();
               }
             }}
             onDragEnter={(event) => {
               event.preventDefault();
-              setIsDraggingImage(true);
+              if (!hasOpenConfirmDialogRef.current) {
+                setIsDraggingImage(true);
+              }
             }}
             onDragOver={(event) => {
               event.preventDefault();
+              if (hasOpenConfirmDialogRef.current) {
+                return;
+              }
               event.dataTransfer.dropEffect = "copy";
               setIsDraggingImage(true);
             }}
@@ -608,11 +1018,14 @@ export function ImagePromptReverseModal({
             onDrop={(event) => {
               event.preventDefault();
               setIsDraggingImage(false);
+              if (hasOpenConfirmDialogRef.current) {
+                return;
+              }
               const file = Array.from(event.dataTransfer.files).find((entry) =>
                 entry.type.startsWith("image/"),
               );
               if (file) {
-                void handleImageFile(file);
+                requestImageFileChange(file);
               }
             }}
             className={`flex cursor-pointer flex-col items-center justify-center rounded-2xl border border-dashed px-4 text-center transition-all duration-200 ${
@@ -641,8 +1054,7 @@ export function ImagePromptReverseModal({
                     type="button"
                     onClick={(event) => {
                       event.stopPropagation();
-                      setReverseImage(null);
-                      setDraft(null);
+                      requestRemoveImage();
                     }}
                     className="mt-3 rounded-lg border border-border px-3 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                   >
@@ -675,6 +1087,15 @@ export function ImagePromptReverseModal({
             )}
           </div>
 
+          {imageInput !== null && detectedMetadata !== null && (
+            <ImageMetadataDetectedBanner
+              detected={detectedMetadata}
+              mode={IMAGE_METADATA_BANNER_MODE_REVERSE}
+              onPrimaryAction={handleAdoptOfflineMetadata}
+              onDismiss={handleDismissDetectedMetadata}
+            />
+          )}
+
           <div className="space-y-2">
             <label className="text-sm font-medium text-muted-foreground">
               {t("imageReverse.guidance", "Extra guidance (optional)")}
@@ -683,7 +1104,6 @@ export function ImagePromptReverseModal({
               value={guidance}
               onChange={(event) => {
                 setGuidance(event.target.value);
-                setDraft(null);
               }}
               aria-label={t("imageReverse.guidance", "Extra guidance (optional)")}
               placeholder={t(
@@ -744,9 +1164,10 @@ export function ImagePromptReverseModal({
                     </label>
                     <input
                       value={draft.title}
-                      onChange={(event) =>
-                        setDraft({ ...draft, title: event.target.value })
-                      }
+                      onChange={(event) => {
+                        setDraft({ ...draft, title: event.target.value });
+                        markDraftEdited();
+                      }}
                       aria-label={t("imageReverse.draftTitleLabel", "Draft title")}
                       className="h-10 w-full rounded-lg border border-border bg-background px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
                     />
@@ -758,9 +1179,10 @@ export function ImagePromptReverseModal({
                     </label>
                     <textarea
                       value={draft.userPrompt}
-                      onChange={(event) =>
-                        setDraft({ ...draft, userPrompt: event.target.value })
-                      }
+                      onChange={(event) => {
+                        setDraft({ ...draft, userPrompt: event.target.value });
+                        markDraftEdited();
+                      }}
                       aria-label={t(
                         "imageReverse.draftPromptLabel",
                         "Generated prompt",
@@ -776,9 +1198,10 @@ export function ImagePromptReverseModal({
                       </label>
                       <input
                         value={draft.description ?? ""}
-                        onChange={(event) =>
-                          setDraft({ ...draft, description: event.target.value })
-                        }
+                        onChange={(event) => {
+                          setDraft({ ...draft, description: event.target.value });
+                          markDraftEdited();
+                        }}
                         aria-label={t("prompt.description", "Description")}
                         className="h-10 w-full rounded-lg border border-border bg-background px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
                       />
@@ -789,20 +1212,44 @@ export function ImagePromptReverseModal({
                       </label>
                       <input
                         value={draft.tags.join(", ")}
-                        onChange={(event) =>
+                        onChange={(event) => {
                           setDraft({
                             ...draft,
                             tags: event.target.value
                               .split(",")
                               .map((tag) => tag.trim())
                               .filter(Boolean),
-                          })
-                        }
+                          });
+                          markDraftEdited();
+                        }}
                         aria-label={t("prompt.tags", "Tags")}
                         className="h-10 w-full rounded-lg border border-border bg-background px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
                       />
                     </div>
                   </div>
+
+                  {(isOfflineDraft || draftNotes.length > 0) && (
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-medium text-muted-foreground">
+                        {t(
+                          "imageMetadata.notesLabel",
+                          "Generation parameters & notes",
+                        )}
+                      </label>
+                      <textarea
+                        value={draftNotes}
+                        onChange={(event) => {
+                          setDraftNotes(event.target.value);
+                          markDraftEdited();
+                        }}
+                        aria-label={t(
+                          "imageMetadata.notesLabel",
+                          "Generation parameters & notes",
+                        )}
+                        className="min-h-[92px] w-full resize-y rounded-lg border border-border bg-background px-3 py-2 text-xs leading-relaxed text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                      />
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -874,9 +1321,18 @@ export function ImagePromptReverseModal({
                 aria-hidden="true"
               />
             )}
-            {draft
-              ? t("imageReverse.regenerate", "Regenerate")
-              : t("imageReverse.reverse", "Reverse")}
+            {(() => {
+              if (!draft) {
+                return t("imageReverse.reverse", "Reverse");
+              }
+              if (isOfflineDraft) {
+                return t(
+                  "imageMetadata.reverseWithVisionAi",
+                  "Reverse again with Vision AI",
+                );
+              }
+              return t("imageReverse.regenerate", "Regenerate");
+            })()}
           </button>
           {draft && (
             <button
@@ -899,15 +1355,75 @@ export function ImagePromptReverseModal({
         </div>
       </div>
 
+      <ConfirmDialog
+        isOpen={pendingDraftReplaceAction !== null}
+        onClose={closeDraftReplaceConfirmation}
+        onConfirm={handleConfirmDraftReplace}
+        title={t("imageMetadata.replaceDraftTitle", "Replace edited draft")}
+        message={(() => {
+          if (pendingDraftReplaceAction === null) {
+            return "";
+          }
+          if (pendingDraftReplaceAction.kind === DRAFT_REPLACE_ACTION_VISION_AI) {
+            return t(
+              "imageMetadata.replaceDraftAiMessage",
+              "The current draft has manual edits. Re-running Vision AI will replace them if it succeeds. Continue?",
+            );
+          }
+          if (
+            pendingDraftReplaceAction.kind === DRAFT_REPLACE_ACTION_IMAGE_FILE ||
+            pendingDraftReplaceAction.kind === DRAFT_REPLACE_ACTION_SELECT_IMAGE
+          ) {
+            return t(
+              "imageMetadata.replaceDraftImageMessage",
+              "The current draft has manual edits. Replacing the image will clear the draft. Continue?",
+            );
+          }
+          if (
+            pendingDraftReplaceAction.kind === DRAFT_REPLACE_ACTION_REMOVE_IMAGE
+          ) {
+            return t(
+              "imageMetadata.replaceDraftRemoveImageMessage",
+              "The current draft has manual edits. Removing the image will clear the draft. Continue?",
+            );
+          }
+          return t(
+            "imageMetadata.replaceDraftOfflineMessage",
+            "The current draft has manual edits. Applying offline parameters will replace them. Continue?",
+          );
+        })()}
+        confirmText={(() => {
+          if (pendingDraftReplaceAction === null) {
+            return t("imageMetadata.replaceDraftConfirm", "Replace draft");
+          }
+          if (pendingDraftReplaceAction.kind === DRAFT_REPLACE_ACTION_VISION_AI) {
+            return t("imageMetadata.continueVisionReverse", "Continue reverse");
+          }
+          if (
+            pendingDraftReplaceAction.kind === DRAFT_REPLACE_ACTION_IMAGE_FILE ||
+            pendingDraftReplaceAction.kind === DRAFT_REPLACE_ACTION_SELECT_IMAGE
+          ) {
+            return t("imageMetadata.replaceImageConfirm", "Replace image");
+          }
+          if (
+            pendingDraftReplaceAction.kind === DRAFT_REPLACE_ACTION_REMOVE_IMAGE
+          ) {
+            return t("imageMetadata.removeImageConfirm", "Remove image");
+          }
+          return t("imageMetadata.replaceDraftConfirm", "Replace draft");
+        })()}
+        cancelText={t("common.cancel", "Cancel")}
+      />
+
       <UnsavedChangesDialog
         isOpen={showUnsavedDialog}
-        onClose={() => setShowUnsavedDialog(false)}
+        onClose={closeUnsavedDialog}
         onSave={() => {
-          setShowUnsavedDialog(false);
+          closeUnsavedDialog();
           void handleCreate();
         }}
         onDiscard={() => {
-          setShowUnsavedDialog(false);
+          closeUnsavedDialog();
           onClose();
         }}
       />

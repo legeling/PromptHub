@@ -74,12 +74,54 @@ function readFileAsBase64(file: File): Promise<string> {
   });
 }
 
+const BASE64_DATA_URL_MARKER = ",";
+
+/** 新增图片时向调用方透传的原始字节与会话序号载体（用于离线元数据探测防竞态）。 */
+export interface AddedPromptImagePayload {
+  fileName: string;
+  bytes: Uint8Array;
+  sessionId: number;
+  probeSeq: number;
+}
+
+/**
+ * 安全将 Base64 或 Data URL 文本解码为 `Uint8Array`，非法输入返回 `null`。
+ *
+ * @param rawBase64 - Base64 字符串或 Data URL
+ * @returns 解码后的字节视图或 `null`
+ * @throws {never} 本函数捕获异常并返回 `null`
+ */
+function decodeBase64Bytes(rawBase64: string): Uint8Array | null {
+  const trimmed = rawBase64.trim();
+  if (trimmed.length === 0) {
+    return null;
+  }
+
+  const markerIndex = trimmed.indexOf(BASE64_DATA_URL_MARKER);
+  let payload = trimmed;
+  if (markerIndex !== -1) {
+    payload = trimmed.slice(markerIndex + 1);
+  }
+
+  try {
+    const binary = globalThis.atob(payload);
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index += 1) {
+      bytes[index] = binary.charCodeAt(index);
+    }
+    return bytes;
+  } catch {
+    return null;
+  }
+}
+
 interface PromptMediaManagerOptions {
   isOpen: boolean;
   initialImages?: string[];
   initialVideos?: string[];
   translate: (key: string, fallback?: string) => string;
   showToast: (message: string, type?: "info" | "success" | "error") => void;
+  onImagesAdded?: (items: AddedPromptImagePayload[]) => void;
 }
 
 /**
@@ -100,6 +142,7 @@ export function usePromptMediaManager({
   initialVideos = [],
   translate,
   showToast,
+  onImagesAdded,
 }: PromptMediaManagerOptions) {
   const [images, setImages] = useState<string[]>(initialImages);
   const [videos, setVideos] = useState<string[]>(initialVideos);
@@ -110,6 +153,11 @@ export function usePromptMediaManager({
   const [isDraggingMedia, setIsDraggingMedia] = useState(false);
   const isMountedRef = useRef(true);
   const isOpenRef = useRef(isOpen);
+  const modalSessionRef = useRef(0);
+  const imageProbeSeqRef = useRef(0);
+  const activeImagesRef = useRef<string[]>(initialImages);
+  const onImagesAddedRef = useRef(onImagesAdded);
+  onImagesAddedRef.current = onImagesAdded;
 
   useEffect(() => {
     // StrictMode replays setup after cleanup; async media results must remain
@@ -118,11 +166,16 @@ export function usePromptMediaManager({
     return () => {
       isMountedRef.current = false;
       isOpenRef.current = false;
+      modalSessionRef.current += 1;
+      imageProbeSeqRef.current += 1;
     };
   }, []);
 
   useEffect(() => {
     isOpenRef.current = isOpen;
+    // 弹窗打开或关闭均推进会话号，确保旧会话中尚未返回的异步读图/探测结果全部失效
+    modalSessionRef.current += 1;
+    imageProbeSeqRef.current += 1;
     if (!isOpen) {
       setIsDownloadingImage(false);
       setIsDraggingMedia(false);
@@ -130,9 +183,33 @@ export function usePromptMediaManager({
   }, [isOpen]);
 
   const canApplyAsyncResult = useCallback(
-    () => isMountedRef.current && isOpenRef.current,
+    (sessionId = modalSessionRef.current) =>
+      isMountedRef.current &&
+      isOpenRef.current &&
+      sessionId === modalSessionRef.current,
     [],
   );
+
+  const updateImages = useCallback(
+    (next: string[] | ((prev: string[]) => string[])) => {
+      let resolved: string[];
+      if (typeof next === "function") {
+        resolved = next(activeImagesRef.current);
+      } else {
+        resolved = next;
+      }
+      activeImagesRef.current = resolved;
+      if (resolved.length === 0) {
+        imageProbeSeqRef.current += 1;
+      }
+      setImages(resolved);
+    },
+    [],
+  );
+
+  const invalidateImageProbe = useCallback(() => {
+    imageProbeSeqRef.current += 1;
+  }, []);
 
   const showMediaUploadError = useCallback(() => {
     showToast(
@@ -186,16 +263,17 @@ export function usePromptMediaManager({
     );
 
     if (imagesChanged) {
-      setImages(initialImages);
+      updateImages(initialImages);
       prevInitialImagesRef.current = initialImages;
     }
     if (videosChanged) {
       setVideos(initialVideos);
       prevInitialVideosRef.current = initialVideos;
     }
-  }, [initialImages, initialVideos, isOpen]);
+  }, [initialImages, initialVideos, isOpen, updateImages]);
 
   const handleSelectImage = useCallback(async () => {
+    const opSession = modalSessionRef.current;
     try {
       const selectImage = window.electron?.selectImage;
       if (!selectImage) {
@@ -203,12 +281,16 @@ export function usePromptMediaManager({
       }
 
       const filePaths = await selectImage();
-      if (!canApplyAsyncResult()) {
+      if (!canApplyAsyncResult(opSession)) {
         return;
       }
       if (!filePaths || filePaths.length === 0) {
         return;
       }
+
+      // 确认选中文件后立即分配单调探测序号，后续移除/换图/关窗均可立刻作废本次读图
+      imageProbeSeqRef.current += 1;
+      const probeSeq = imageProbeSeqRef.current;
 
       const saveImage = window.electron?.saveImage;
       if (!saveImage) {
@@ -216,7 +298,7 @@ export function usePromptMediaManager({
       }
 
       const savedImages = await saveImage(filePaths);
-      if (!canApplyAsyncResult()) {
+      if (!canApplyAsyncResult(opSession)) {
         return;
       }
       if (savedImages.length === 0) {
@@ -224,19 +306,75 @@ export function usePromptMediaManager({
         return;
       }
 
-      setImages((prev) => [...prev, ...savedImages]);
+      updateImages((prev) => [...prev, ...savedImages]);
+
+      // 选择本地图片后按需异步读取字节供元数据探测器使用，返回前复核会话、序号与图片仍在当前列表
+      const readImageBase64 = window.electron?.readImageBase64;
+      if (
+        onImagesAddedRef.current &&
+        typeof readImageBase64 === "function"
+      ) {
+        void Promise.all(
+          savedImages.map(async (fileName) => {
+            try {
+              const encoded = await readImageBase64(fileName);
+              if (!encoded) {
+                return null;
+              }
+              const bytes = decodeBase64Bytes(encoded);
+              if (bytes === null) {
+                return null;
+              }
+              return {
+                fileName,
+                bytes,
+                sessionId: opSession,
+                probeSeq,
+              };
+            } catch {
+              return null;
+            }
+          }),
+        ).then((resolvedItems) => {
+          if (
+            !canApplyAsyncResult(opSession) ||
+            probeSeq !== imageProbeSeqRef.current
+          ) {
+            return;
+          }
+          const validItems: AddedPromptImagePayload[] = [];
+          for (const item of resolvedItems) {
+            if (
+              item !== null &&
+              activeImagesRef.current.includes(item.fileName)
+            ) {
+              validItems.push(item);
+            }
+          }
+          if (validItems.length > 0 && onImagesAddedRef.current) {
+            onImagesAddedRef.current(validItems);
+          }
+        });
+      }
     } catch (error) {
-      if (!canApplyAsyncResult()) {
+      if (!canApplyAsyncResult(opSession)) {
         return;
       }
       console.error("Failed to select images:", error);
       showMediaUploadError();
     }
-  }, [canApplyAsyncResult, showMediaUploadError]);
+  }, [canApplyAsyncResult, showMediaUploadError, updateImages]);
 
-  const handleRemoveImage = useCallback((index: number) => {
-    setImages((prev) => prev.filter((_, itemIndex) => itemIndex !== index));
-  }, []);
+  const handleRemoveImage = useCallback(
+    (index: number) => {
+      // 移除图片立即推进探测序号，阻断该图仍在飞行中的异步元数据读取回写
+      imageProbeSeqRef.current += 1;
+      updateImages((prev) =>
+        prev.filter((_, itemIndex) => itemIndex !== index),
+      );
+    },
+    [updateImages],
+  );
 
   const handleSelectVideo = useCallback(async () => {
     try {
@@ -267,15 +405,24 @@ export function usePromptMediaManager({
   }, []);
 
   const saveDroppedImage = useCallback(
-    async (file: File): Promise<string | null> => {
+    async (
+      file: File,
+      opSession: number,
+    ): Promise<{ fileName: string; base64: string } | null> => {
       const extension = getFileExtension(file);
       const fileName = buildDroppedMediaFileName(file, extension);
       const base64 = await readFileAsBase64(file);
-      if (!canApplyAsyncResult()) {
+      if (!canApplyAsyncResult(opSession)) {
         return null;
       }
       const saved = await window.electron?.saveImageBase64?.(fileName, base64);
-      return saved && canApplyAsyncResult() ? fileName : null;
+      if (!saved || !canApplyAsyncResult(opSession)) {
+        return null;
+      }
+      return {
+        fileName,
+        base64,
+      };
     },
     [canApplyAsyncResult],
   );
@@ -339,20 +486,56 @@ export function usePromptMediaManager({
         return;
       }
 
+      const opSession = modalSessionRef.current;
+      let probeSeq = imageProbeSeqRef.current;
+      if (imageFiles.length > 0) {
+        imageProbeSeqRef.current += 1;
+        probeSeq = imageProbeSeqRef.current;
+      }
+
       try {
-        const savedImages = (
-          await Promise.all(imageFiles.map(saveDroppedImage))
-        ).filter((fileName): fileName is string => Boolean(fileName));
+        const savedImageRecords = (
+          await Promise.all(
+            imageFiles.map((file) => saveDroppedImage(file, opSession)),
+          )
+        ).filter(
+          (entry): entry is { fileName: string; base64: string } =>
+            entry !== null,
+        );
+        const savedImages = savedImageRecords.map((entry) => entry.fileName);
         const savedVideos = (
           await Promise.all(videoFiles.map(saveDroppedVideo))
         ).filter((fileName): fileName is string => Boolean(fileName));
 
-        if (!canApplyAsyncResult()) {
+        if (!canApplyAsyncResult(opSession)) {
           return;
         }
 
         if (savedImages.length > 0) {
-          setImages((prev) => [...prev, ...savedImages]);
+          updateImages((prev) => [...prev, ...savedImages]);
+          if (
+            onImagesAddedRef.current &&
+            probeSeq === imageProbeSeqRef.current
+          ) {
+            const addedPayloads: AddedPromptImagePayload[] = [];
+            for (const record of savedImageRecords) {
+              const bytes = decodeBase64Bytes(record.base64);
+              if (
+                bytes !== null &&
+                activeImagesRef.current.includes(record.fileName)
+              ) {
+                addedPayloads.push({
+                  fileName: record.fileName,
+                  bytes,
+                  sessionId: opSession,
+                  probeSeq,
+                });
+              }
+            }
+            if (addedPayloads.length > 0) {
+              onImagesAddedRef.current(addedPayloads);
+            }
+          }
         }
         if (savedVideos.length > 0) {
           setVideos((prev) => [...prev, ...savedVideos]);
@@ -373,7 +556,7 @@ export function usePromptMediaManager({
           );
         }
       } catch (error) {
-        if (!canApplyAsyncResult()) {
+        if (!canApplyAsyncResult(opSession)) {
           return;
         }
         console.error("Failed to save dropped media:", error);
@@ -392,6 +575,7 @@ export function usePromptMediaManager({
       saveDroppedVideo,
       showToast,
       translate,
+      updateImages,
     ],
   );
 
@@ -421,7 +605,7 @@ export function usePromptMediaManager({
         }
 
         if (fileName) {
-          setImages((prev) => [...prev, fileName]);
+          updateImages((prev) => [...prev, fileName]);
           showToast(
             translate("prompt.uploadSuccess", "Media added"),
             "success",
@@ -457,7 +641,7 @@ export function usePromptMediaManager({
         }
       }
     },
-    [canApplyAsyncResult, showImageUrlError, showToast, translate],
+    [canApplyAsyncResult, showImageUrlError, showToast, translate, updateImages],
   );
 
   useEffect(() => {
@@ -471,19 +655,36 @@ export function usePromptMediaManager({
         if (item.type.indexOf("image") !== -1) {
           const blob = item.getAsFile();
           if (blob) {
+            const opSession = modalSessionRef.current;
+            imageProbeSeqRef.current += 1;
+            const probeSeq = imageProbeSeqRef.current;
             setPendingPastes(n => n + 1);
             try {
               const buffer = await blob.arrayBuffer();
-              if (!canApplyAsyncResult()) {
+              if (!canApplyAsyncResult(opSession)) {
                 return;
               }
               const fileName = await window.electron?.saveImageBuffer?.(buffer);
               if (!fileName) throw new Error("Clipboard image was not saved");
-              if (canApplyAsyncResult()) {
-                setImages((prev) => [...prev, fileName]);
+              if (canApplyAsyncResult(opSession)) {
+                updateImages((prev) => [...prev, fileName]);
+                if (
+                  onImagesAddedRef.current &&
+                  probeSeq === imageProbeSeqRef.current &&
+                  activeImagesRef.current.includes(fileName)
+                ) {
+                  onImagesAddedRef.current([
+                    {
+                      fileName,
+                      bytes: new Uint8Array(buffer),
+                      sessionId: opSession,
+                      probeSeq,
+                    },
+                  ]);
+                }
               }
             } catch (error) {
-              if (!canApplyAsyncResult()) {
+              if (!canApplyAsyncResult(opSession)) {
                 return;
               }
               console.error("Failed to save pasted image:", error);
@@ -500,7 +701,7 @@ export function usePromptMediaManager({
     return () => {
       window.removeEventListener("paste", handlePaste);
     };
-  }, [canApplyAsyncResult, isOpen, showMediaUploadError]);
+  }, [canApplyAsyncResult, isOpen, showMediaUploadError, updateImages]);
 
   return {
     isPasting: pendingPastes > 0,
@@ -509,7 +710,7 @@ export function usePromptMediaManager({
     isDownloadingImage,
     isDraggingMedia,
     setImageUrl,
-    setImages,
+    setImages: updateImages,
     setShowUrlInput,
     setVideos,
     showUrlInput,
@@ -522,5 +723,6 @@ export function usePromptMediaManager({
     handleMediaDragOver,
     handleMediaDrop,
     handleUrlUpload,
+    invalidateImageProbe,
   };
 }
