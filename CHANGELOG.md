@@ -4,6 +4,30 @@
 
 后续改动将记录于此。 / Changes after 0.7.2 will be recorded here.
 
+## [0.7.3] - 2026-12-24
+
+### Features
+
+- **Offline AI Image Metadata Extraction & Zero-Key Prompt Creation**: Drop or select AI-generated PNG, JPEG, or WebP images from Stable Diffusion / Automatic1111, Forge, ComfyUI, NovelAI, InvokeAI, or SwarmUI directly inside **New Prompt** or **Reverse Prompt from Image** to extract positive and negative prompts plus generation parameters (model, sampler, steps, CFG, seed, and dimensions) completely offline without configuring a vision API key. Protects existing handwritten text with explicit overwrite or append-to-notes choices and asks for confirmation before discarding edited drafts.
+- **Local Read-Only MCP Server (`prompthub serve-mcp`) & 4-Host Quick Setup**: Adds `prompthub serve-mcp` to the standalone CLI (`prompthub-cli`) so MCP-compatible AI assistants can search, read, and render your local public prompt library over stdio JSON-RPC (`search_prompts`, `get_prompt`, `render_prompt`, `list_folders`, plus native `prompts/list` and `prompts/get`) while keeping private and hidden folders strictly isolated. Adds a one-click configuration card for **Claude Code**, **Codex**, **Cursor**, and **Claude Desktop** under Desktop **Settings › CLI Tools** across all 7 interface languages.
+
+### Fixes
+
+- **Resilient Backup Restore & Snapshot Creation with Missing Local Media**: Prevents backup imports, cross-device workspace restores, and initial canonical snapshots from failing when a prompt references a local image or video that is already missing on disk. Intact media is restored byte-for-byte, missing references remain intact with safe fallback display and path-free structured warnings across both legacy and current storage layouts, while symlinks, directories, traversal paths, permission errors, and tampered objects remain strictly blocked.
+
+---
+
+<!-- lang:zh -->
+
+### 新功能
+
+- **AI 生图元数据离线解析与零 Key 快速建卡**：在桌面端「新建 Prompt」与「以图反推」中直接拖入或选择 Stable Diffusion / Automatic1111、Forge、ComfyUI、NovelAI、InvokeAI 或 SwarmUI 生成的 PNG、JPEG、WebP 图片，无需配置视觉大模型 API Key 即可完全离线提取正负向提示词与生成参数（模型、采样器、步数、CFG、种子与尺寸）；已有手写正文时提供三选一防静默覆盖保护，改稿后换图或移除也会先确认再操作。
+- **本地只读 MCP 服务（`prompthub serve-mcp`）与 4 端一键配置卡片**：在独立 CLI（`prompthub-cli`）新增 `prompthub serve-mcp` 标准输入输出只读 MCP 服务，向支持 MCP 的 AI 助手开放公开提示词库检索、读取与变量渲染能力（`search_prompts`、`get_prompt`、`render_prompt`、`list_folders` 及标准 `prompts/list`、`prompts/get`），并严格隔离私密目录与隐藏目录；桌面端「设置 › CLI 工具」同步新增 **Claude Code**、**Codex**、**Cursor**、**Claude Desktop** 4 端一键复制配置卡片，完整适配 7 种界面语言。
+
+### 问题修复
+
+- **含缺失本地参考媒体的备份恢复与快照建点容错**：修复当提示词引用了磁盘上已不存在的本地图片或视频时，跨设备备份导入、工作区恢复以及新旧存储布局首次建点被直接阻断的问题；正常媒体逐字节完整恢复，缺失媒体保留原引用并输出不含宿主机路径的结构化告警，同时对符号链接、目录、路径穿越、权限异常与对象篡改继续严格拦截。
+
 ## [0.7.2] - 2026-12-23
 
 ### Features
