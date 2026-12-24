@@ -20,6 +20,7 @@ import { mapNpxSkillsLockErrorToCliError } from "./skill-npx-command";
 import { normalizeSkillCommandError } from "./skill/errors";
 import { NpxSkillsLockError } from "../skills/npx-skills-import";
 import { handleMcpCommand } from "./mcp-command";
+import { handleServeMcpCommand } from "./serve-mcp-command";
 import { CliRemoteSyncError } from "./sync-command";
 import {
   SkillPackageEntryLimitError,
@@ -135,6 +136,7 @@ const CLI_ERROR_CODE_SCAN_LIMIT = "SKILL_PACKAGE_SCAN_LIMIT_EXCEEDED";
 const CLI_ERROR_CODE_ENTRY_LIMIT = "SKILL_PACKAGE_ENTRY_LIMIT_EXCEEDED";
 const CLI_ERROR_CODE_DATABASE_BUSY = "DATABASE_BUSY";
 const CLI_ERROR_CODE_INTERNAL = "INTERNAL_ERROR";
+const RESOURCE_SERVE_MCP = "serve-mcp";
 
 /**
  * 将 CLI 命令执行期间抛出的领域异常或系统异常统一转换为带标准退出码的 `CliError`。
@@ -379,6 +381,10 @@ async function runCliOperation(
     }
     if (resource === "mcp") {
       await handleMcpCommand(commandArgs, context, databaseHooks);
+      return EXIT_CODES.OK;
+    }
+    if (resource === RESOURCE_SERVE_MCP) {
+      await handleServeMcpCommand(commandArgs, context);
       return EXIT_CODES.OK;
     }
     if (resource === "plugin") {

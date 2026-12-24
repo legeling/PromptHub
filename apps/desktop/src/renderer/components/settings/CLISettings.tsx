@@ -16,6 +16,7 @@ import type {
   CliStatus,
 } from "@prompthub/shared/types";
 import { SettingItem, SettingSection } from "./shared";
+import { CliMcpConnectCard } from "./CliMcpConnectCard";
 import { useToast } from "../ui/Toast";
 import { copyTextToClipboard } from "../../utils/clipboard";
 import { useCLIStatusStore } from "../../stores/cli-status.store";
@@ -412,6 +413,11 @@ export function CLISettings() {
           ) : null}
         </div>
       </SettingSection>
+
+      <CliMcpConnectCard
+        isCliInstalled={status.installed}
+        isCliStatusPending={isInitialCheck}
+      />
     </div>
   );
 }
