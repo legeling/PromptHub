@@ -7,16 +7,18 @@ import path from "path";
 import {
   getDataDir,
   getMcpLibraryFilePath,
+  getRuntimeStorageContext,
+  LEGACY_LAYOUT_EPOCH,
   readMcpLibraryRecoverySource,
   copyMcpHistoricalContents,
   exportMcpStorageSnapshot,
   MCP_STORAGE_SNAPSHOT_FILE,
   collectPromptCanonicalGraph,
   getUserDataPath,
-  getImagesDir,
-  getVideosDir,
   materializeCanonicalStorageShadow,
   resolveDisplayedRuleFileName,
+  resolveManagedPromptMediaSource,
+  resolveRuntimeStorageContext,
   ruleGroupForKnownId,
   stageCanonicalStorageDatabase,
   type CanonicalGenerationShadowInput,
@@ -24,6 +26,9 @@ import {
   type CanonicalPluginShadowInput,
   type CanonicalSkillShadowInput,
   type MaterializeCanonicalStorageShadowResult,
+  type MissingPromptMediaWarning,
+  type PromptMediaSourceResolution,
+  type RuntimeStorageContext,
   type StageCanonicalStorageDatabaseResult,
 } from "@prompthub/core";
 import { PluginStorage } from "@prompthub/core/plugin-storage";
@@ -62,6 +67,7 @@ const IGNORED_PACKAGE_DIRECTORIES = new Set([
 export interface CanonicalStorageProjectorOptions {
   database: DatabaseAdapter.Database;
   targetPath: string;
+  activeRoot?: string;
   readRules?: () => RuleFileContent[];
   skills?: readonly CanonicalSkillShadowInput[];
   mcpLibrary?: McpLibraryFile;
@@ -79,7 +85,8 @@ export interface CanonicalStorageProjectorOptions {
     prompt: unknown,
     kind: "image" | "video",
     reference: string,
-  ) => string;
+  ) => PromptMediaSourceResolution;
+  onMissingPromptMedia?: (warning: MissingPromptMediaWarning) => void;
 }
 
 export interface CanonicalStorageProjectionResult {
@@ -292,15 +299,115 @@ function collectPlugins(
   });
 }
 
-function resolveDefaultPromptMediaSource(
-  _prompt: unknown,
+const MEDIA_KIND_IMAGE = "image" as const;
+const MANAGED_IMAGES_DIR_NAME = "images";
+const MANAGED_VIDEOS_DIR_NAME = "videos";
+const CANONICAL_ASSETS_DIR_NAME = "assets";
+const MEDIA_ROOT_ESCAPE_ERROR_MESSAGE =
+  "Managed prompt media root escapes boundary";
+const MISSING_PROMPT_MEDIA_WARN_MESSAGE =
+  "[canonical-storage] Skipped missing prompt media source during snapshot materialization";
+
+/**
+ * 获取当前投影所对应的存储上下文：显式传入 `activeRoot` 时直接按该根目录解析实际布局，
+ * 避免关闭数据库直接建点时受默认运行时路径缓存影响；未传入时沿用当前运行时存储上下文。
+ *
+ * @param activeRoot - 可选的活动存储根目录
+ * @returns 已解析的运行时存储上下文
+ * @throws {Error} 根目录布局状态损坏或存在混合布局冲突时抛出
+ */
+function resolveProjectorStorageContext(
+  activeRoot?: string,
+): RuntimeStorageContext {
+  if (activeRoot !== undefined) {
+    return resolveRuntimeStorageContext(activeRoot);
+  }
+
+  return getRuntimeStorageContext();
+}
+
+/**
+ * 按当前存储布局解析受管媒体目录中的本地媒体文件，并执行可信根边界与软链校验。
+ * 旧布局（`layoutEpoch === 0`）受管媒体位于 `<activeRoot>/images` 与 `<activeRoot>/videos`，
+ * 必须以 `activeRoot` 作为可信边界起点并严格限定仅允许这两个受管子目录；
+ * 新布局（`layoutEpoch === 1`）继续以 `data` 作为可信边界并限定为 `<data>/assets/{images,videos}`。
+ * 仅在路径合法且磁盘上确认缺失（`ENOENT`）时返回缺失状态，符号链接、目录、越界与权限错误一律抛错阻断。
+ *
+ * @param storageContext - 当前活动工作区已解析的存储上下文
+ * @param kind - 媒体类型（`image` 或 `video`）
+ * @param reference - 逻辑相对媒体引用
+ * @returns 校验后的存在路径或确认缺失状态
+ * @throws {Error} 媒体根目录越界、路径穿越、命中软链/非普通文件或文件系统权限异常时抛出
+ */
+function resolvePromptMediaSourceForContext(
+  storageContext: RuntimeStorageContext,
   kind: "image" | "video",
   reference: string,
-): string {
-  return path.join(
-    kind === "image" ? getImagesDir() : getVideosDir(),
-    ...reference.split("/"),
+): PromptMediaSourceResolution {
+  let mediaRoot = storageContext.videosPath;
+  let managedMediaDirName = MANAGED_VIDEOS_DIR_NAME;
+  if (kind === MEDIA_KIND_IMAGE) {
+    mediaRoot = storageContext.imagesPath;
+    managedMediaDirName = MANAGED_IMAGES_DIR_NAME;
+  }
+
+  let boundaryRoot = storageContext.dataPath;
+  let expectedMediaRoot = path.join(
+    storageContext.dataPath,
+    CANONICAL_ASSETS_DIR_NAME,
+    managedMediaDirName,
   );
+  if (storageContext.layoutEpoch === LEGACY_LAYOUT_EPOCH) {
+    // 旧布局尚未迁移到 data/assets，媒体直接位于 activeRoot 下；仍强制核对确切受管子目录，绝不放宽到任意路径。
+    boundaryRoot = storageContext.activeRoot;
+    expectedMediaRoot = path.join(
+      storageContext.activeRoot,
+      managedMediaDirName,
+    );
+  }
+
+  if (path.resolve(mediaRoot) !== path.resolve(expectedMediaRoot)) {
+    throw new Error(MEDIA_ROOT_ESCAPE_ERROR_MESSAGE);
+  }
+
+  return resolveManagedPromptMediaSource(mediaRoot, reference, {
+    boundaryRoot,
+  });
+}
+
+/**
+ * 构造默认受管媒体解析函数，供 canonical 投影阶段按当前工作区实际布局校验并读取媒体文件。
+ *
+ * @param activeRoot - 可选的活动存储根目录
+ * @returns 绑定目标存储上下文的受管媒体解析器
+ * @throws {Error} 内部解析遇到非法布局、路径越界、软链或权限异常时抛出
+ */
+function createDefaultPromptMediaSourceResolver(
+  activeRoot?: string,
+): (
+  prompt: unknown,
+  kind: "image" | "video",
+  reference: string,
+) => PromptMediaSourceResolution {
+  return (_prompt, kind, reference) => {
+    const storageContext = resolveProjectorStorageContext(activeRoot);
+    return resolvePromptMediaSourceForContext(storageContext, kind, reference);
+  };
+}
+
+/**
+ * 记录 canonical 投影期间跳过的磁盘缺失本地媒体结构化告警，严格禁止输出宿主机绝对路径。
+ *
+ * @param warning - 脱敏缺失媒体告警详情
+ * @throws {never} 本函数不主动抛出异常
+ */
+function logMissingPromptMediaWarning(warning: MissingPromptMediaWarning): void {
+  console.warn(MISSING_PROMPT_MEDIA_WARN_MESSAGE, {
+    promptId: warning.promptId,
+    kind: warning.kind,
+    reference: warning.reference,
+    reason: warning.reason,
+  });
 }
 
 function assertProjectionCounts(
@@ -398,12 +505,24 @@ export async function projectCanonicalStorageShadow(
   try {
     // Capture and materialize without yielding between rows and their files.
     const storage = collectCanonicalStorageInput(options);
+    let resolvePromptMediaSource = options.resolvePromptMediaSource;
+    if (resolvePromptMediaSource === undefined) {
+      resolvePromptMediaSource = createDefaultPromptMediaSourceResolver(
+        options.activeRoot,
+      );
+    }
+
+    let onMissingPromptMedia = options.onMissingPromptMedia;
+    if (onMissingPromptMedia === undefined) {
+      onMissingPromptMedia = logMissingPromptMediaWarning;
+    }
+
     const materialized = materializeCanonicalStorageShadow({
       targetPath,
       ...storage,
       deviceId: options.deviceId,
-      resolvePromptMediaSource:
-        options.resolvePromptMediaSource ?? resolveDefaultPromptMediaSource,
+      resolvePromptMediaSource,
+      onMissingPromptMedia,
     });
     if (hasAdoptedMcp(options.database)) {
       const destination = path.join(targetPath, "mcp");

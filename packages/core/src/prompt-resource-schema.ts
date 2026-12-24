@@ -30,6 +30,7 @@ export interface PromptResourceDocument {
   tagReferences: CanonicalTagReference[];
   mediaReferences: PromptMediaReferences;
   mediaObjects?: PromptMediaObjectReference[];
+  missingMediaReferences?: PromptMediaReferences;
   [key: string]: unknown;
 }
 
@@ -344,16 +345,102 @@ function validateVersionSet(prompt: Prompt, versions: PromptVersion[]): void {
   }
 }
 
+const MEDIA_KIND_IMAGE = "image" as const;
+const MEDIA_KIND_VIDEO = "video" as const;
+const MEDIA_KEY_SEPARATOR = "\0";
+
+/**
+ * 校验并规范化单条 Prompt 中声明为磁盘确认缺失（`ENOENT`）的媒体引用清单。
+ * 要求缺失清单中的每项引用均属于该 Prompt 自身声明的 `images`/`videos` 且不重复；
+ * 若列表为空则返回 `undefined`，保证无缺失媒体的文档与历史格式逐字节兼容。
+ *
+ * @param prompt - 所属 Prompt 对象
+ * @param value - 原始缺失媒体引用结构
+ * @returns 校验且规范化排序后的缺失引用结构，或无缺失时返回 `undefined`
+ * @throws {Error} 缺失清单结构非法、重复或引用不属于该 Prompt 时抛出
+ */
+function validateMissingMediaReferences(
+  prompt: Prompt,
+  value: unknown,
+): PromptMediaReferences | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+
+  if (!isRecord(value)) {
+    throw new Error("Prompt resource missingMediaReferences must be an object");
+  }
+
+  const images = validatePromptMediaReferences(
+    value.images ?? [],
+    "missingMediaReferences.images",
+  );
+  const videos = validatePromptMediaReferences(
+    value.videos ?? [],
+    "missingMediaReferences.videos",
+  );
+
+  if (images.length === 0 && videos.length === 0) {
+    return undefined;
+  }
+
+  const promptImages = new Set(prompt.images ?? []);
+  const promptVideos = new Set(prompt.videos ?? []);
+  const seenImages = new Set<string>();
+  const seenVideos = new Set<string>();
+
+  for (const reference of images) {
+    if (!promptImages.has(reference) || seenImages.has(reference)) {
+      throw new Error(
+        "Prompt resource missing media references do not match the Prompt",
+      );
+    }
+
+    seenImages.add(reference);
+  }
+
+  for (const reference of videos) {
+    if (!promptVideos.has(reference) || seenVideos.has(reference)) {
+      throw new Error(
+        "Prompt resource missing media references do not match the Prompt",
+      );
+    }
+
+    seenVideos.add(reference);
+  }
+
+  return {
+    images: [...seenImages].sort((left, right) => left.localeCompare(right)),
+    videos: [...seenVideos].sort((left, right) => left.localeCompare(right)),
+  };
+}
+
+/**
+ * 构建单条 Prompt 及其全部版本的规范化 canonical 资源文档。
+ * 当调用方传入 `mediaObjects` 和/或 `missingMediaReferences` 时，严格校验两者互斥且并集精确覆盖全部媒体引用。
+ *
+ * @param promptInput - Prompt 记录
+ * @param versionInputs - 全部历史版本列表
+ * @param mediaObjects - 已写入内容寻址仓库的媒体对象清单
+ * @param missingMediaReferences - 确认磁盘缺失（`ENOENT`）的媒体引用清单
+ * @returns 校验通过的 Prompt 与版本文档集合
+ * @throws {Error} 字段非法、版本链断裂或媒体清单不完整时抛出
+ */
 export function createPromptResourceDocuments(
   promptInput: Prompt,
   versionInputs: readonly PromptVersion[],
   mediaObjects: readonly PromptMediaObjectReference[] = [],
+  missingMediaReferences?: PromptMediaReferences,
 ): PromptResourceDocuments {
   const prompt = validatePrompt(structuredClone(promptInput));
   const versions = versionInputs.map((version) =>
     validateVersion(structuredClone(version)),
   );
   validateVersionSet(prompt, versions);
+  const validatedMissingMedia = validateMissingMediaReferences(
+    prompt,
+    missingMediaReferences,
+  );
   const promptDocument: PromptResourceDocument = {
     kind: PROMPT_RESOURCE_KIND,
     schemaVersion: PROMPT_RESOURCE_SCHEMA_VERSION,
@@ -363,10 +450,22 @@ export function createPromptResourceDocuments(
       images: [...prompt.images!],
       videos: [...prompt.videos!],
     },
-    ...(mediaObjects.length > 0
-      ? { mediaObjects: validateMediaObjects(prompt, mediaObjects) }
-      : {}),
   };
+
+  if (mediaObjects.length > 0) {
+    promptDocument.mediaObjects = validateMediaObjects(
+      prompt,
+      mediaObjects,
+      validatedMissingMedia,
+    );
+  } else if (validatedMissingMedia !== undefined) {
+    assertMissingMediaCoversAllReferences(prompt, validatedMissingMedia);
+  }
+
+  if (validatedMissingMedia !== undefined) {
+    promptDocument.missingMediaReferences = validatedMissingMedia;
+  }
+
   const versionDocuments = versions
     .sort((left, right) => left.version - right.version)
     .map((version) => ({
@@ -377,30 +476,104 @@ export function createPromptResourceDocuments(
         version,
       } as PromptVersionResourceDocument,
     }));
-  return { promptDocument, versionDocuments };
+  return {
+    promptDocument,
+    versionDocuments,
+  };
 }
 
+/**
+ * 构建缺失媒体引用键集合（`${kind}\0${reference}`），供完整性校验复用。
+ *
+ * @param missingMediaReferences - 已校验的缺失媒体清单
+ * @returns 缺失键集合
+ * @throws {never} 本函数不主动抛出异常
+ */
+function buildMissingMediaKeySet(
+  missingMediaReferences?: PromptMediaReferences,
+): Set<string> {
+  const missingKeys = new Set<string>();
+  if (missingMediaReferences === undefined) {
+    return missingKeys;
+  }
+
+  for (const reference of missingMediaReferences.images) {
+    missingKeys.add(`${MEDIA_KIND_IMAGE}${MEDIA_KEY_SEPARATOR}${reference}`);
+  }
+
+  for (const reference of missingMediaReferences.videos) {
+    missingKeys.add(`${MEDIA_KIND_VIDEO}${MEDIA_KEY_SEPARATOR}${reference}`);
+  }
+
+  return missingKeys;
+}
+
+/**
+ * 当 `mediaObjects` 省略但存在 `missingMediaReferences` 时，校验全部媒体引用均已登记为确认缺失，防止隐性遗漏。
+ *
+ * @param prompt - 所属 Prompt
+ * @param missingMediaReferences - 已校验的缺失媒体清单
+ * @throws {Error} 存在未登记为缺失且未写入对象的媒体引用时抛出
+ */
+function assertMissingMediaCoversAllReferences(
+  prompt: Prompt,
+  missingMediaReferences: PromptMediaReferences,
+): void {
+  const expected = new Set([
+    ...prompt.images!.map(
+      (reference) => `${MEDIA_KIND_IMAGE}${MEDIA_KEY_SEPARATOR}${reference}`,
+    ),
+    ...prompt.videos!.map(
+      (reference) => `${MEDIA_KIND_VIDEO}${MEDIA_KEY_SEPARATOR}${reference}`,
+    ),
+  ]);
+  const missingKeys = buildMissingMediaKeySet(missingMediaReferences);
+  if (missingKeys.size !== expected.size) {
+    throw new Error("Prompt resource media objects are incomplete");
+  }
+}
+
+/**
+ * 校验 `mediaObjects` 与可选 `missingMediaReferences` 互斥且并集精确覆盖 Prompt 声明的全部本地媒体引用。
+ *
+ * @param prompt - 所属 Prompt
+ * @param value - 原始 `mediaObjects` 数组
+ * @param missingMediaReferences - 可选已校验的缺失媒体清单
+ * @returns 按类型与引用名规范排序后的媒体对象数组
+ * @throws {Error} 结构非法、哈希非法、重复、冲突或遗漏任意引用时抛出
+ */
 function validateMediaObjects(
   prompt: Prompt,
   value: unknown,
+  missingMediaReferences?: PromptMediaReferences,
 ): PromptMediaObjectReference[] {
   if (!Array.isArray(value)) {
     throw new Error("Prompt resource mediaObjects must be an array");
   }
   const expected = new Set([
-    ...prompt.images!.map((reference) => `image\0${reference}`),
-    ...prompt.videos!.map((reference) => `video\0${reference}`),
+    ...prompt.images!.map(
+      (reference) => `${MEDIA_KIND_IMAGE}${MEDIA_KEY_SEPARATOR}${reference}`,
+    ),
+    ...prompt.videos!.map(
+      (reference) => `${MEDIA_KIND_VIDEO}${MEDIA_KEY_SEPARATOR}${reference}`,
+    ),
   ]);
+  const missingKeys = buildMissingMediaKeySet(missingMediaReferences);
   const seen = new Set<string>();
   const objects = value.map((entry) => {
-    if (!isRecord(entry) || (entry.kind !== "image" && entry.kind !== "video")) {
+    if (
+      !isRecord(entry) ||
+      (entry.kind !== MEDIA_KIND_IMAGE && entry.kind !== MEDIA_KIND_VIDEO)
+    ) {
       throw new Error("Prompt resource media object is invalid");
     }
     assertString(entry.reference, "media object reference");
     validateLogicalMediaReference(entry.reference, "media object reference");
-    const key = `${entry.kind}\0${entry.reference}`;
-    if (!expected.has(key) || seen.has(key)) {
-      throw new Error("Prompt resource media object does not match media references");
+    const key = `${entry.kind}${MEDIA_KEY_SEPARATOR}${entry.reference}`;
+    if (!expected.has(key) || seen.has(key) || missingKeys.has(key)) {
+      throw new Error(
+        "Prompt resource media object does not match media references",
+      );
     }
     if (
       typeof entry.sha256 !== "string" ||
@@ -413,7 +586,7 @@ function validateMediaObjects(
     seen.add(key);
     return entry as unknown as PromptMediaObjectReference;
   });
-  if (seen.size !== expected.size) {
+  if (seen.size + missingKeys.size !== expected.size) {
     throw new Error("Prompt resource media objects are incomplete");
   }
   return objects.sort(
@@ -467,19 +640,42 @@ function validatePromptDocument(
   if (JSON.stringify(value.mediaReferences) !== JSON.stringify(expectedMedia)) {
     throw new Error("Prompt resource media references do not match the Prompt");
   }
-  const mediaObjects =
-    value.mediaObjects === undefined
-      ? undefined
-      : validateMediaObjects(prompt, value.mediaObjects);
-  return {
+  const validatedMissingMedia = validateMissingMediaReferences(
+    prompt,
+    value.missingMediaReferences,
+  );
+  let mediaObjects: PromptMediaObjectReference[] | undefined;
+  if (value.mediaObjects !== undefined) {
+    mediaObjects = validateMediaObjects(
+      prompt,
+      value.mediaObjects,
+      validatedMissingMedia,
+    );
+  } else if (validatedMissingMedia !== undefined) {
+    assertMissingMediaCoversAllReferences(prompt, validatedMissingMedia);
+  }
+
+  const document: PromptResourceDocument = {
     ...value,
     kind: PROMPT_RESOURCE_KIND,
-    schemaVersion: 1,
+    schemaVersion: PROMPT_RESOURCE_SCHEMA_VERSION,
     prompt,
     tagReferences: expectedTags,
     mediaReferences: expectedMedia,
-    ...(mediaObjects ? { mediaObjects } : {}),
-  } as PromptResourceDocument;
+  };
+  if (mediaObjects !== undefined) {
+    document.mediaObjects = mediaObjects;
+  } else {
+    delete document.mediaObjects;
+  }
+
+  if (validatedMissingMedia !== undefined) {
+    document.missingMediaReferences = validatedMissingMedia;
+  } else {
+    delete document.missingMediaReferences;
+  }
+
+  return document;
 }
 
 function parseVersionDocument(

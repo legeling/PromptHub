@@ -11,6 +11,7 @@ import {
   createRendererPersistenceStore,
   AgentSettingsRepository,
   materializeCanonicalStorageShadow,
+  PROMPT_MEDIA_SKIP_REASON_ENOENT,
   stageCanonicalStorageDatabase,
   readPromptCanonicalGraph,
   readRuleResourceBundle,
@@ -19,7 +20,9 @@ import {
   materializeGenerationResourceBundle,
   readGenerationResourceBundle,
   readContentAddressedObject,
+  writeRuntimeLayoutState,
 } from "@prompthub/core";
+import { createWorkspaceSnapshot } from "@prompthub/core/workspace-snapshot";
 import {
   DatabaseAdapter,
   FolderDB,
@@ -31,7 +34,7 @@ import {
   recordCurrentLegacySchemaMigrations,
 } from "@prompthub/db";
 import type { GenerationBatchManifest, Prompt } from "@prompthub/shared/types";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { zipSync } from "fflate";
 import { GenerationDB } from "@prompthub/db";
 import { migrateGenerationSqliteV1 } from "@prompthub/core/migrations/generation-sqlite-v1";
@@ -163,10 +166,34 @@ describe("portable snapshot restore", () => {
     return root;
   }
 
+  function packDirectoryToZip(directoryPath: string, archivePath: string): void {
+    const files: Record<string, Uint8Array> = {};
+    const visit = (currentDir: string, prefix = ""): void => {
+      for (const entry of fs.readdirSync(currentDir, { withFileTypes: true })) {
+        let relativePath = entry.name;
+        if (prefix.length > 0) {
+          relativePath = `${prefix}/${entry.name}`;
+        }
+        const absolutePath = path.join(currentDir, entry.name);
+        if (entry.isDirectory()) {
+          visit(absolutePath, relativePath);
+        } else {
+          files[relativePath] = fs.readFileSync(absolutePath);
+        }
+      }
+    };
+    visit(directoryPath);
+    fs.writeFileSync(archivePath, zipSync(files));
+  }
+
   function createArchive(
     root: string,
     payload: Record<string, unknown>,
-    options: { generationFile?: string; orphanCanonical?: boolean } = {},
+    options: {
+      generationFile?: string;
+      orphanCanonical?: boolean;
+      includeMedia?: boolean;
+    } = {},
   ): string {
     const sourceRoot = path.join(root, "portable-source");
     const promptProjection = path.join(sourceRoot, "data", "prompts");
@@ -226,9 +253,9 @@ describe("portable snapshot restore", () => {
               scope: {
                 prompts: true,
                 folders: true,
-                versions: false,
-                images: false,
-                videos: false,
+                versions: Boolean(options.includeMedia),
+                images: Boolean(options.includeMedia),
+                videos: Boolean(options.includeMedia),
                 aiConfig: false,
                 settings: false,
                 rules: false,
@@ -244,20 +271,8 @@ describe("portable snapshot restore", () => {
       ],
       operationId: "portable-restore-test",
     });
-    const files: Record<string, Uint8Array> = {};
-    const visit = (directoryPath: string, prefix = ""): void => {
-      for (const entry of fs.readdirSync(directoryPath, {
-        withFileTypes: true,
-      })) {
-        const relativePath = prefix ? `${prefix}/${entry.name}` : entry.name;
-        const absolutePath = path.join(directoryPath, entry.name);
-        if (entry.isDirectory()) visit(absolutePath, relativePath);
-        else files[relativePath] = fs.readFileSync(absolutePath);
-      }
-    };
-    visit(snapshotPath);
     const archivePath = path.join(root, "portable.zip");
-    fs.writeFileSync(archivePath, zipSync(files));
+    packDirectoryToZip(snapshotPath, archivePath);
     return archivePath;
   }
 
@@ -382,20 +397,8 @@ describe("portable snapshot restore", () => {
         },
       ],
     });
-    const files: Record<string, Uint8Array> = {};
-    const visit = (directoryPath: string, prefix = ""): void => {
-      for (const entry of fs.readdirSync(directoryPath, {
-        withFileTypes: true,
-      })) {
-        const relativePath = prefix ? `${prefix}/${entry.name}` : entry.name;
-        const absolutePath = path.join(directoryPath, entry.name);
-        if (entry.isDirectory()) visit(absolutePath, relativePath);
-        else files[relativePath] = fs.readFileSync(absolutePath);
-      }
-    };
-    visit(snapshotPath);
     const archivePath = path.join(root, "canonical-mismatch.zip");
-    fs.writeFileSync(archivePath, zipSync(files));
+    packDirectoryToZip(snapshotPath, archivePath);
     return archivePath;
   }
 
@@ -1072,5 +1075,411 @@ describe("portable snapshot restore", () => {
     expect(plugin.id).toBe("custom:demo");
     expect(plugin.source.kind).toBe("local");
     expect(JSON.stringify(plugin)).not.toContain("another-machine");
+  });
+
+  it("restores a backup containing missing local media into a fresh sandbox while preserving intact media and references", async () => {
+    const root = createActiveRoot();
+    const presentImageBytes = Buffer.from("present-png-bytes", "utf8");
+    const promptWithMissingOnly: Prompt = {
+      ...prompt("prompt-missing-only", "Missing Only Prompt"),
+      images: [
+        "lost-on-disk.png",
+      ],
+    };
+    const promptWithPresentOnly: Prompt = {
+      ...prompt("prompt-present-only", "Present Only Prompt"),
+      images: [
+        "intact.png",
+      ],
+    };
+    const promptWithMixedMedia: Prompt = {
+      ...prompt("prompt-mixed-media", "Mixed Media Prompt"),
+      images: [
+        "intact.png",
+        "also-missing.png",
+      ],
+      videos: [
+        "missing-clip.mp4",
+      ],
+    };
+
+    const logicalText = JSON.stringify({
+      kind: "prompthub-export",
+      exportedAt: "2026-08-11T00:00:00.000Z",
+      scope: {
+        prompts: true,
+        folders: true,
+        versions: true,
+        images: true,
+        videos: true,
+        aiConfig: false,
+        settings: false,
+        rules: false,
+        skills: false,
+        mcp: false,
+        plugins: false,
+        agents: false,
+      },
+      payload: {
+        version: 2,
+        exportedAt: "2026-08-11T00:00:00.000Z",
+        prompts: [
+          promptWithMissingOnly,
+          promptWithPresentOnly,
+          promptWithMixedMedia,
+        ],
+        folders: [],
+        versions: [
+          {
+            id: "ver-missing-only",
+            promptId: "prompt-missing-only",
+            version: 1,
+            userPrompt: "Missing Only Prompt",
+            variables: [],
+            createdAt: "2026-08-11T00:00:00.000Z",
+          },
+          {
+            id: "ver-present-only",
+            promptId: "prompt-present-only",
+            version: 1,
+            userPrompt: "Present Only Prompt",
+            variables: [],
+            createdAt: "2026-08-11T00:00:00.000Z",
+          },
+          {
+            id: "ver-mixed-media",
+            promptId: "prompt-mixed-media",
+            version: 1,
+            userPrompt: "Mixed Media Prompt",
+            variables: [],
+            createdAt: "2026-08-11T00:00:00.000Z",
+          },
+        ],
+        images: {
+          "intact.png": presentImageBytes.toString("base64"),
+        },
+        videos: {},
+      },
+    });
+
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    let result: Awaited<ReturnType<typeof restorePortableLogicalSnapshot>>;
+    let recordedWarnCalls: unknown[][];
+    try {
+      result = await restorePortableLogicalSnapshot({
+        logicalText,
+        activeRoot: root,
+        encryption,
+        getAvailableBytes: () => Number.MAX_SAFE_INTEGER,
+      });
+      recordedWarnCalls = [...warnSpy.mock.calls];
+    } finally {
+      warnSpy.mockRestore();
+    }
+
+    expect(result.success, JSON.stringify(result)).toBe(true);
+    const missingWarnings = recordedWarnCalls.filter(
+      ([message]) =>
+        typeof message === "string" &&
+        message.includes("Skipped missing prompt media source"),
+    );
+    expect(missingWarnings).toHaveLength(3);
+    expect(JSON.stringify(missingWarnings)).not.toContain(root);
+
+    const restoredImagePath = path.join(
+      root,
+      "data",
+      "assets",
+      "images",
+      "intact.png",
+    );
+    expect(fs.readFileSync(restoredImagePath)).toEqual(presentImageBytes);
+    expect(
+      fs.existsSync(
+        path.join(root, "data", "assets", "images", "lost-on-disk.png"),
+      ),
+    ).toBe(false);
+
+    const graph = readPromptCanonicalGraph(path.join(root, "data"));
+    expect(graph.snapshot.prompts).toHaveLength(3);
+
+    const db = new DatabaseAdapter(path.join(root, "data", "prompthub.db"), {
+      readOnly: true,
+    });
+    try {
+      const integrityRows = db.pragma("integrity_check") as Array<{
+        integrity_check: string;
+      }>;
+      expect(integrityRows).toEqual([
+        {
+          integrity_check: "ok",
+        },
+      ]);
+
+      const promptDb = new PromptDB(db);
+      expect(promptDb.getById("prompt-missing-only")?.images).toEqual([
+        "lost-on-disk.png",
+      ]);
+      expect(promptDb.getById("prompt-present-only")?.images).toEqual([
+        "intact.png",
+      ]);
+      expect(promptDb.getById("prompt-mixed-media")?.images).toEqual([
+        "intact.png",
+        "also-missing.png",
+      ]);
+      expect(promptDb.getById("prompt-mixed-media")?.videos).toEqual([
+        "missing-clip.mp4",
+      ]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("restores a ZIP portable snapshot archive with missing media into a fresh sandbox and fails closed on tampered or unsafe media", async () => {
+    const root = createActiveRoot();
+    const presentBytes = Buffer.from("zip-archive-present-image", "utf8");
+    const archivePath = createArchive(
+      root,
+      {
+        version: 2,
+        exportedAt: "2026-08-11T00:00:00.000Z",
+        prompts: [
+          {
+            ...prompt("zip-missing-prompt", "Zip Missing"),
+            images: [
+              "zip-missing.png",
+            ],
+          },
+          {
+            ...prompt("zip-intact-prompt", "Zip Intact"),
+            images: [
+              "zip-intact.png",
+            ],
+          },
+        ],
+        folders: [],
+        versions: [
+          {
+            id: "zip-ver-1",
+            promptId: "zip-missing-prompt",
+            version: 1,
+            userPrompt: "Zip Missing",
+            variables: [],
+            createdAt: "2026-08-11T00:00:00.000Z",
+          },
+          {
+            id: "zip-ver-2",
+            promptId: "zip-intact-prompt",
+            version: 1,
+            userPrompt: "Zip Intact",
+            variables: [],
+            createdAt: "2026-08-11T00:00:00.000Z",
+          },
+        ],
+        images: {
+          "zip-intact.png": presentBytes.toString("base64"),
+        },
+        videos: {},
+      },
+      {
+        includeMedia: true,
+      },
+    );
+
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    let restoreResult: Awaited<ReturnType<typeof restorePortableSnapshotArchive>>;
+    try {
+      restoreResult = await restorePortableSnapshotArchive({
+        archivePath,
+        activeRoot: root,
+        cacheRoot: path.join(root, "cache"),
+        encryption,
+        getAvailableBytes: () => Number.MAX_SAFE_INTEGER,
+      });
+    } finally {
+      warnSpy.mockRestore();
+    }
+
+    expect(restoreResult.success, JSON.stringify(restoreResult)).toBe(true);
+    expect(
+      fs.readFileSync(
+        path.join(root, "data", "assets", "images", "zip-intact.png"),
+      ),
+    ).toEqual(presentBytes);
+
+    const db = new DatabaseAdapter(path.join(root, "data", "prompthub.db"), {
+      readOnly: true,
+    });
+    try {
+      const promptDb = new PromptDB(db);
+      expect(promptDb.getById("zip-missing-prompt")?.images).toEqual([
+        "zip-missing.png",
+      ]);
+      expect(promptDb.getById("zip-intact-prompt")?.images).toEqual([
+        "zip-intact.png",
+      ]);
+      expect(db.pragma("integrity_check")).toEqual([
+        {
+          integrity_check: "ok",
+        },
+      ]);
+    } finally {
+      db.close();
+    }
+
+    // 越界路径引用（../escape.png）仍必须严格 fail-closed 阻断且不破坏既有数据
+    const traversalText = JSON.stringify({
+      kind: "prompthub-export",
+      exportedAt: "2026-08-11T00:00:00.000Z",
+      scope: {
+        prompts: true,
+        folders: true,
+        versions: true,
+        images: true,
+        videos: true,
+        aiConfig: false,
+        settings: false,
+        rules: false,
+        skills: false,
+        mcp: false,
+        plugins: false,
+        agents: false,
+      },
+      payload: {
+        version: 2,
+        exportedAt: "2026-08-11T00:00:00.000Z",
+        prompts: [
+          {
+            ...prompt("bad-traversal", "Bad Traversal"),
+            images: [
+              "../escape.png",
+            ],
+          },
+        ],
+        folders: [],
+        versions: [
+          {
+            id: "bad-traversal-v1",
+            promptId: "bad-traversal",
+            version: 1,
+            userPrompt: "Bad Traversal",
+            variables: [],
+            createdAt: "2026-08-11T00:00:00.000Z",
+          },
+        ],
+        images: {},
+        videos: {},
+      },
+    });
+    const traversalResult = await restorePortableLogicalSnapshot({
+      logicalText: traversalText,
+      activeRoot: root,
+      encryption,
+      getAvailableBytes: () => Number.MAX_SAFE_INTEGER,
+    });
+    expect(traversalResult.success).toBe(false);
+  });
+
+  it("emits desensitized structured warnings when restoring a workspace ZIP with missing local media", async () => {
+    const sourceRoot = createActiveRoot();
+    const targetRoot = createActiveRoot();
+    writeRuntimeLayoutState(sourceRoot, { identityRoot: sourceRoot });
+    writeRuntimeLayoutState(targetRoot, { identityRoot: targetRoot });
+
+    const presentBytes = Buffer.from("workspace-intact-image-bytes", "utf8");
+    const sourceImagesDir = path.join(sourceRoot, "data", "assets", "images");
+    fs.mkdirSync(sourceImagesDir, { recursive: true });
+    fs.writeFileSync(path.join(sourceImagesDir, "ws-intact.png"), presentBytes);
+
+    const sourceDb = new DatabaseAdapter(
+      path.join(sourceRoot, "data", "prompthub.db"),
+    );
+    let mixedPromptId = "";
+    try {
+      const created = new PromptDB(sourceDb).create({
+        title: "Workspace Mixed Media",
+        userPrompt: "Workspace Mixed Media",
+        images: ["ws-intact.png", "ws-lost-image.png"],
+        videos: ["ws-lost-video.mp4"],
+      });
+      mixedPromptId = created.id;
+    } finally {
+      sourceDb.close();
+    }
+
+    const snapshotDir = path.join(sourceRoot, "workspace-snapshot-dir");
+    createWorkspaceSnapshot({
+      activeRoot: sourceRoot,
+      destinationPath: snapshotDir,
+      includeMedia: true,
+    });
+
+    const workspaceZipPath = path.join(targetRoot, "workspace-missing.zip");
+    packDirectoryToZip(snapshotDir, workspaceZipPath);
+
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    let restoreResult: Awaited<ReturnType<typeof restorePortableSnapshotArchive>>;
+    let recordedWarnCalls: unknown[][];
+    try {
+      restoreResult = await restorePortableSnapshotArchive({
+        archivePath: workspaceZipPath,
+        activeRoot: targetRoot,
+        cacheRoot: path.join(targetRoot, "cache"),
+        encryption,
+        getAvailableBytes: () => Number.MAX_SAFE_INTEGER,
+      });
+      recordedWarnCalls = [...warnSpy.mock.calls];
+    } finally {
+      warnSpy.mockRestore();
+    }
+
+    expect(restoreResult.success, JSON.stringify(restoreResult)).toBe(true);
+    const missingWarnings = recordedWarnCalls.filter(
+      ([message]) =>
+        typeof message === "string" &&
+        message.includes("Skipped missing prompt media source"),
+    );
+    expect(missingWarnings.map(([, payload]) => payload)).toEqual([
+      {
+        promptId: mixedPromptId,
+        kind: "image",
+        reference: "ws-lost-image.png",
+        reason: PROMPT_MEDIA_SKIP_REASON_ENOENT,
+      },
+      {
+        promptId: mixedPromptId,
+        kind: "video",
+        reference: "ws-lost-video.mp4",
+        reason: PROMPT_MEDIA_SKIP_REASON_ENOENT,
+      },
+    ]);
+    const serializedWarnings = JSON.stringify(missingWarnings);
+    expect(serializedWarnings).not.toContain(sourceRoot);
+    expect(serializedWarnings).not.toContain(targetRoot);
+
+    expect(
+      fs.readFileSync(
+        path.join(targetRoot, "data", "assets", "images", "ws-intact.png"),
+      ),
+    ).toEqual(presentBytes);
+    expect(
+      fs.existsSync(
+        path.join(targetRoot, "data", "assets", "images", "ws-lost-image.png"),
+      ),
+    ).toBe(false);
+    const restoredDb = new DatabaseAdapter(
+      path.join(targetRoot, "data", "prompthub.db"),
+      { readOnly: true },
+    );
+    try {
+      const restoredPrompt = new PromptDB(restoredDb).getById(mixedPromptId);
+      expect(restoredPrompt?.images).toEqual([
+        "ws-intact.png",
+        "ws-lost-image.png",
+      ]);
+      expect(restoredPrompt?.videos).toEqual(["ws-lost-video.mp4"]);
+    } finally {
+      restoredDb.close();
+    }
   });
 });

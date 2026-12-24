@@ -60,8 +60,10 @@ import {
 import {
   materializePromptCanonicalGraph,
   collectPromptCanonicalGraph,
+  type MissingPromptMediaWarning,
   type PromptCanonicalGraphManifest,
   type PromptCanonicalGraphSnapshot,
+  type PromptMediaSourceResolution,
 } from "./prompt-canonical-export";
 import { readPromptCanonicalGraph } from "./prompt-canonical-import";
 import {
@@ -124,7 +126,8 @@ export interface MaterializeCanonicalStorageShadowInput {
     prompt: Prompt,
     kind: "image" | "video",
     reference: string,
-  ) => string;
+  ) => PromptMediaSourceResolution;
+  onMissingPromptMedia?: (warning: MissingPromptMediaWarning) => void;
 }
 
 export interface MaterializeCanonicalStorageShadowResult {
@@ -427,6 +430,7 @@ export function materializeCanonicalStorageShadow(
     {
       createdAt: input.createdAt,
       resolveMediaSource: input.resolvePromptMediaSource,
+      onMissingMedia: input.onMissingPromptMedia,
       materializeAdditionalDomains: (stagePath) => {
         domainCounts = materializeAdditionalDomains(
           stagePath,

@@ -5,7 +5,10 @@ import {
 } from "@prompthub/core/workspace-snapshot";
 import { migrateWorkspaceData } from "@prompthub/core/workspace-data-migrations";
 import { initializeMcpStorage } from "@prompthub/core/mcp-storage-migration";
-import { resolveRuntimeStorageContext } from "@prompthub/core/runtime-storage-context";
+import {
+  resolveRuntimeStorageContext,
+  type RuntimeStorageContext,
+} from "@prompthub/core/runtime-storage-context";
 import { workspaceSnapshotPreview } from "./workspace-snapshot-preview";
 import { skillVersionPayloadEntry } from "@prompthub/core/skill-version-files";
 import { SkillMetadataDB } from "@prompthub/db";
@@ -28,7 +31,11 @@ import {
   parsePortableLogicalEnvelope,
   PORTABLE_SNAPSHOT_MAX_ENTRIES,
   MAX_PORTABLE_LOGICAL_BYTES,
+  PROMPT_MEDIA_SKIP_REASON_ENOENT,
+  PROMPT_MEDIA_SOURCE_STATUS_MISSING,
+  resolveManagedPromptMediaSource,
   runJournaledStorageRestore,
+  type MissingPromptMediaWarning,
   type PortableLogicalEnvelope,
   type PortableSnapshotResult,
   type RendererPersistenceEncryption,
@@ -84,6 +91,11 @@ const RESTORE_ENTRY_NAMES = [
 ];
 const SECRET_KEY_PATTERN =
   /(?:api[_-]?key|password|secret|token|access[_-]?key|private[_-]?key)/iu;
+const WORKSPACE_MEDIA_KIND_IMAGE = "image" as const;
+const WORKSPACE_MEDIA_KIND_VIDEO = "video" as const;
+const REMOTE_MEDIA_URL_PATTERN = /^https?:\/\//iu;
+const WORKSPACE_MISSING_MEDIA_WARN_MESSAGE =
+  "[portable-restore] Skipped missing prompt media source during workspace snapshot restore";
 
 export interface PortableSnapshotRestoreResult {
   success: boolean;
@@ -999,6 +1011,91 @@ async function estimateArchiveExtractedBytes(
   return Math.max(archiveSizeBytes, clampedUncompressed);
 }
 
+/**
+ * 在全量工作区 ZIP 恢复暂存阶段检查所有 Prompt 引用的受管本地图片与视频，
+ * 收集确认在磁盘缺失（`ENOENT`）的脱敏告警清单；路径穿越、软链或非普通文件一律 fail-closed 抛错阻断。
+ *
+ * @param database - 暂存工作区 SQLite 数据库连接
+ * @param storageContext - 暂存工作区存储上下文
+ * @returns 不含宿主机绝对路径的缺失媒体结构化告警列表
+ * @throws {Error} 媒体引用存在路径穿越、命中软链/非普通文件或文件系统权限异常时抛出
+ */
+function collectWorkspaceMissingPromptMediaWarnings(
+  database: Database.Database,
+  storageContext: RuntimeStorageContext,
+): MissingPromptMediaWarning[] {
+  const warnings: MissingPromptMediaWarning[] = [];
+  const prompts = new PromptDB(database).getAll();
+
+  for (const prompt of prompts) {
+    const mediaGroups: ReadonlyArray<{
+      kind:
+        | typeof WORKSPACE_MEDIA_KIND_IMAGE
+        | typeof WORKSPACE_MEDIA_KIND_VIDEO;
+      mediaRoot: string;
+      references: readonly string[];
+    }> = [
+      {
+        kind: WORKSPACE_MEDIA_KIND_IMAGE,
+        mediaRoot: storageContext.imagesPath,
+        references: prompt.images ?? [],
+      },
+      {
+        kind: WORKSPACE_MEDIA_KIND_VIDEO,
+        mediaRoot: storageContext.videosPath,
+        references: prompt.videos ?? [],
+      },
+    ];
+
+    for (const group of mediaGroups) {
+      for (const reference of group.references) {
+        // 远端 HTTP/HTTPS 媒体地址不属于本地受管资产目录，跳过本地磁盘缺失判定。
+        if (REMOTE_MEDIA_URL_PATTERN.test(reference)) {
+          continue;
+        }
+
+        const resolution = resolveManagedPromptMediaSource(
+          group.mediaRoot,
+          reference,
+          {
+            boundaryRoot: storageContext.dataPath,
+          },
+        );
+        if (
+          typeof resolution !== "string" &&
+          resolution.status === PROMPT_MEDIA_SOURCE_STATUS_MISSING
+        ) {
+          warnings.push({
+            promptId: prompt.id,
+            kind: group.kind,
+            reference,
+            reason: PROMPT_MEDIA_SKIP_REASON_ENOENT,
+          });
+        }
+      }
+    }
+  }
+
+  return warnings;
+}
+
+/**
+ * 输出全量工作区 ZIP 恢复确认缺失的受管本地媒体结构化告警，严格禁止输出宿主机绝对路径。
+ *
+ * @param warning - 脱敏缺失媒体告警详情
+ * @throws {never} 本函数不主动抛出异常
+ */
+function logMissingWorkspacePromptMediaWarning(
+  warning: MissingPromptMediaWarning,
+): void {
+  console.warn(WORKSPACE_MISSING_MEDIA_WARN_MESSAGE, {
+    promptId: warning.promptId,
+    kind: warning.kind,
+    reference: warning.reference,
+    reason: warning.reason,
+  });
+}
+
 export async function restorePortableSnapshotArchive(
   options: RestorePortableSnapshotOptions,
 ): Promise<PortableSnapshotRestoreResult> {
@@ -1038,6 +1135,8 @@ export async function restorePortableSnapshotArchive(
       destinationPath: extractionPath,
     });
     if (isWorkspaceSnapshot(snapshot)) {
+      // 仅在全量工作区恢复原子切换完成后再输出脱敏缺图告警，避免失败回滚时产生误导日志。
+      const missingMediaWarnings: MissingPromptMediaWarning[] = [];
       const restored = await restoreWorkspaceSnapshot({
         snapshotPath: snapshot.path,
         activeRoot,
@@ -1045,8 +1144,20 @@ export async function restorePortableSnapshotArchive(
           const storageContext = resolveRuntimeStorageContext(root);
           migrateWorkspaceData(database, root, storageContext.skillsPath);
           initializeMcpStorage({ database, storageContext });
+          const collectedWarnings = collectWorkspaceMissingPromptMediaWarnings(
+            database,
+            storageContext,
+          );
+          for (const warning of collectedWarnings) {
+            missingMediaWarnings.push(warning);
+          }
         },
       });
+
+      for (const warning of missingMediaWarnings) {
+        logMissingWorkspacePromptMediaWarning(warning);
+      }
+
       return {
         success: true,
         needsRestart: true,

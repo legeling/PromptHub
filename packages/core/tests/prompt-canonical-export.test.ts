@@ -17,6 +17,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   collectPromptCanonicalGraph,
   materializePromptCanonicalGraph,
+  PROMPT_MEDIA_SKIP_REASON_ENOENT,
+  resolveManagedPromptMediaSource,
+  type MissingPromptMediaWarning,
   type PromptCanonicalGraphSnapshot,
 } from "../src/prompt-canonical-export";
 import {
@@ -738,5 +741,256 @@ describe("prompt canonical export", () => {
     expect(() =>
       stagePromptCanonicalDatabase(target, invalidDatabasePath),
     ).toThrow(/canonical graph file inventory count mismatch: unexpected\.txt/);
+  });
+
+  it("skips only confirmed ENOENT prompt media while preserving references, intact objects, warnings, and tamper checks", () => {
+    const root = createRoot();
+    const dataRoot = path.join(root, "data");
+    const imagesDir = path.join(dataRoot, "assets", "images");
+    const videosDir = path.join(dataRoot, "assets", "videos");
+    fs.mkdirSync(imagesDir, { recursive: true });
+    fs.mkdirSync(videosDir, { recursive: true });
+
+    const presentBytes = Buffer.from("verified-png-payload", "utf8");
+    fs.writeFileSync(path.join(imagesDir, "ok.png"), presentBytes);
+
+    const missingOnlyPrompt: Prompt = {
+      ...prompt("prompt-missing"),
+      images: [
+        "missing-only.png",
+      ],
+      videos: [],
+    };
+    const mixedPrompt: Prompt = {
+      ...prompt("prompt-mixed"),
+      images: [
+        "ok.png",
+        "gone.png",
+      ],
+      videos: [
+        "gone.mp4",
+      ],
+    };
+
+    const warnings: MissingPromptMediaWarning[] = [];
+    const target = path.join(root, "canonical-with-missing");
+    materializePromptCanonicalGraph(
+      target,
+      {
+        prompts: [
+          missingOnlyPrompt,
+          mixedPrompt,
+        ],
+        promptVersions: [
+          version("prompt-missing"),
+          version("prompt-mixed"),
+        ],
+        folders: [],
+        promptRelations: [],
+        outputFormatItems: [],
+      },
+      {
+        resolveMediaSource: (_prompt, kind, reference) => {
+          let mediaDir = videosDir;
+          if (kind === "image") {
+            mediaDir = imagesDir;
+          }
+          return resolveManagedPromptMediaSource(mediaDir, reference, {
+            boundaryRoot: dataRoot,
+          });
+        },
+        onMissingMedia: (warning) => {
+          warnings.push(warning);
+        },
+      },
+    );
+
+    expect(warnings).toEqual([
+      {
+        promptId: "prompt-missing",
+        kind: "image",
+        reference: "missing-only.png",
+        reason: PROMPT_MEDIA_SKIP_REASON_ENOENT,
+      },
+      {
+        promptId: "prompt-mixed",
+        kind: "image",
+        reference: "gone.png",
+        reason: PROMPT_MEDIA_SKIP_REASON_ENOENT,
+      },
+      {
+        promptId: "prompt-mixed",
+        kind: "video",
+        reference: "gone.mp4",
+        reason: PROMPT_MEDIA_SKIP_REASON_ENOENT,
+      },
+    ]);
+    expect(JSON.stringify(warnings)).not.toContain(root);
+
+    const parsedGraph = readPromptCanonicalGraph(target);
+    expect(parsedGraph.snapshot.prompts).toHaveLength(2);
+    const restoredMixed = parsedGraph.snapshot.prompts.find(
+      (item) => item.id === "prompt-mixed",
+    );
+    const restoredMissing = parsedGraph.snapshot.prompts.find(
+      (item) => item.id === "prompt-missing",
+    );
+    expect(restoredMissing?.images).toEqual([
+      "missing-only.png",
+    ]);
+    expect(restoredMixed?.images).toEqual([
+      "ok.png",
+      "gone.png",
+    ]);
+    expect(restoredMixed?.videos).toEqual([
+      "gone.mp4",
+    ]);
+    expect(parsedGraph.mediaObjects).toHaveLength(1);
+    expect(parsedGraph.mediaObjects[0].reference).toBe("ok.png");
+    expect(parsedGraph.mediaObjects[0].byteSize).toBe(presentBytes.length);
+
+    // 篡改正常对象的校验字节仍必须严格 fail-closed 拦截
+    const hash = parsedGraph.mediaObjects[0].sha256;
+    const objectPath = path.join(
+      target,
+      "assets",
+      "objects",
+      "sha256",
+      hash.slice(0, 2),
+      hash,
+    );
+    fs.writeFileSync(objectPath, "corrupted-bytes", "utf8");
+    expect(() => readPromptCanonicalGraph(target)).toThrow(
+      /canonical graph file size mismatch|canonical graph file hash mismatch|content-addressed/u,
+    );
+  });
+
+  it("fails closed on symlinks, dangling symlinks, directories, traversal, symlinked parents, and EACCES", () => {
+    const root = createRoot();
+    const dataRoot = path.join(root, "data");
+    const imagesDir = path.join(dataRoot, "assets", "images");
+    fs.mkdirSync(imagesDir, { recursive: true });
+
+    const outsideFile = path.join(root, "outside.png");
+    fs.writeFileSync(outsideFile, "secret", "utf8");
+
+    // 1. 活符号链接必须阻断
+    const liveLink = path.join(imagesDir, "live-link.png");
+    fs.symlinkSync(outsideFile, liveLink);
+    expect(() =>
+      resolveManagedPromptMediaSource(imagesDir, "live-link.png", {
+        boundaryRoot: dataRoot,
+      }),
+    ).toThrow(/regular file/u);
+
+    // 2. 悬空/断链符号链接同样必须阻断（不可误判为 ENOENT 跳过）
+    const brokenLink = path.join(imagesDir, "broken-link.png");
+    fs.symlinkSync(path.join(root, "does-not-exist.png"), brokenLink);
+    expect(() =>
+      resolveManagedPromptMediaSource(imagesDir, "broken-link.png", {
+        boundaryRoot: dataRoot,
+      }),
+    ).toThrow(/regular file/u);
+    expect(() =>
+      materializePromptCanonicalGraph(
+        path.join(root, "canonical-broken-link"),
+        {
+          prompts: [
+            {
+              ...prompt("prompt-broken-link"),
+              images: [
+                "broken-link.png",
+              ],
+            },
+          ],
+          promptVersions: [
+            version("prompt-broken-link"),
+          ],
+          folders: [],
+          promptRelations: [],
+          outputFormatItems: [],
+        },
+        {
+          resolveMediaSource: () => brokenLink,
+        },
+      ),
+    ).toThrow(/regular file/u);
+
+    // 3. 目录伪装为图片文件必须阻断
+    const dirAsImage = path.join(imagesDir, "dir-image.png");
+    fs.mkdirSync(dirAsImage);
+    expect(() =>
+      resolveManagedPromptMediaSource(imagesDir, "dir-image.png", {
+        boundaryRoot: dataRoot,
+      }),
+    ).toThrow(/regular file/u);
+
+    // 4. 越界路径穿越必须阻断
+    expect(() =>
+      resolveManagedPromptMediaSource(imagesDir, "../outside.png", {
+        boundaryRoot: dataRoot,
+      }),
+    ).toThrow(/unsafe media reference/u);
+
+    // 5. 软链父目录即使指向不存在文件也必须阻断（防止软链目录逃逸被误判为 ENOENT）
+    const symlinkSubdir = path.join(imagesDir, "escape-dir");
+    fs.symlinkSync(path.join(root, "nonexistent-target-dir"), symlinkSubdir);
+    expect(() =>
+      resolveManagedPromptMediaSource(imagesDir, "escape-dir/ghost.png", {
+        boundaryRoot: dataRoot,
+      }),
+    ).toThrow(/directory is unsafe/u);
+
+    // 6. 权限拒绝（EACCES）必须阻断而非跳过
+    if (process.platform !== "win32" && typeof process.getuid === "function" && process.getuid() !== 0) {
+      const lockedFile = path.join(imagesDir, "locked.png");
+      fs.writeFileSync(lockedFile, "private-bytes", "utf8");
+      fs.chmodSync(lockedFile, 0o000);
+      try {
+        expect(() =>
+          materializePromptCanonicalGraph(
+            path.join(root, "canonical-locked-file"),
+            {
+              prompts: [
+                {
+                  ...prompt("prompt-locked"),
+                  images: [
+                    "locked.png",
+                  ],
+                },
+              ],
+              promptVersions: [
+                version("prompt-locked"),
+              ],
+              folders: [],
+              promptRelations: [],
+              outputFormatItems: [],
+            },
+            {
+              resolveMediaSource: (_prompt, _kind, reference) =>
+                resolveManagedPromptMediaSource(imagesDir, reference, {
+                  boundaryRoot: dataRoot,
+                }),
+            },
+          ),
+        ).toThrow();
+      } finally {
+        fs.chmodSync(lockedFile, 0o600);
+      }
+
+      const lockedDir = path.join(imagesDir, "locked-dir");
+      fs.mkdirSync(lockedDir);
+      fs.writeFileSync(path.join(lockedDir, "nested.png"), "bytes", "utf8");
+      fs.chmodSync(lockedDir, 0o000);
+      try {
+        expect(() =>
+          resolveManagedPromptMediaSource(imagesDir, "locked-dir/nested.png", {
+            boundaryRoot: dataRoot,
+          }),
+        ).toThrow();
+      } finally {
+        fs.chmodSync(lockedDir, 0o700);
+      }
+    }
   });
 });

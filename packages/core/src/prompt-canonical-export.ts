@@ -20,7 +20,9 @@ import type {
 import {
   PROMPT_RESOURCE_SCHEMA_VERSION,
   createPromptResourceDocuments,
+  validatePromptMediaReferences,
   type CanonicalTagReference,
+  type PromptMediaReferences,
   type PromptResourceDocuments,
   type PromptMediaObjectReference,
 } from "./prompt-resource-schema";
@@ -34,6 +36,39 @@ import { storeContentAddressedObject } from "./content-addressed-object-store";
 export const PROMPT_CANONICAL_GRAPH_KIND = "prompthub-prompt-canonical-graph";
 export const PROMPT_CANONICAL_GRAPH_VERSION = 1;
 export const PROMPT_CANONICAL_GRAPH_MANIFEST_FILE = "catalog.json";
+
+/** 受管媒体源解析状态常量：文件存在且通过路径与软链安全检查。 */
+export const PROMPT_MEDIA_SOURCE_STATUS_PRESENT = "present" as const;
+
+/** 受管媒体源解析状态常量：路径合法且确认磁盘上不存在（`ENOENT`）。 */
+export const PROMPT_MEDIA_SOURCE_STATUS_MISSING = "missing" as const;
+
+/** 跳过媒体对象写入的唯一允许原因：目标文件在磁盘上确认缺失（`ENOENT`）。 */
+export const PROMPT_MEDIA_SKIP_REASON_ENOENT = "source_missing_enoent" as const;
+
+const MEDIA_KIND_IMAGE = "image" as const;
+const MEDIA_KIND_VIDEO = "video" as const;
+const ERRNO_ENOENT = "ENOENT";
+
+/** 受管 Prompt 媒体源解析结果（兼容旧版直接返回路径字符串及新版显式状态）。 */
+export type PromptMediaSourceResolution =
+  | string
+  | {
+      status: typeof PROMPT_MEDIA_SOURCE_STATUS_PRESENT;
+      filePath: string;
+    }
+  | {
+      status: typeof PROMPT_MEDIA_SOURCE_STATUS_MISSING;
+      reason: typeof PROMPT_MEDIA_SKIP_REASON_ENOENT;
+    };
+
+/** 导出 canonical 快照时跳过磁盘缺失本地媒体的脱敏告警（不含宿主机绝对路径）。 */
+export interface MissingPromptMediaWarning {
+  promptId: string;
+  kind: typeof MEDIA_KIND_IMAGE | typeof MEDIA_KIND_VIDEO;
+  reference: string;
+  reason: typeof PROMPT_MEDIA_SKIP_REASON_ENOENT;
+}
 
 export interface PromptCanonicalGraphSnapshot {
   prompts: Prompt[];
@@ -72,9 +107,10 @@ export interface MaterializePromptCanonicalGraphOptions {
   materializeAdditionalDomains?: (stagePath: string) => void;
   resolveMediaSource?: (
     prompt: Prompt,
-    kind: "image" | "video",
+    kind: typeof MEDIA_KIND_IMAGE | typeof MEDIA_KIND_VIDEO,
     reference: string,
-  ) => string;
+  ) => PromptMediaSourceResolution;
+  onMissingMedia?: (warning: MissingPromptMediaWarning) => void;
   resolvePromptRevision?: (prompt: Prompt, defaultRevision: number) => number;
   resolveExistingPromptBundle?: (prompt: Prompt) => string | undefined;
   resolveExistingObjectSource?: (sha256: string) => string;
@@ -423,11 +459,221 @@ function writePromptSources(
   }));
 }
 
+/**
+ * 判断底层文件系统异常的错误码是否为严格缺失（`ENOENT`）。
+ *
+ * @param error - 捕获到的原始错误
+ * @returns 错误码为 `ENOENT` 时返回 `true`，其余错误（如 `EACCES`/`ENOTDIR`/`EIO`）一律返回 `false`
+ * @throws {never} 本函数不主动抛出异常
+ */
+function isEnoentError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) {
+    return false;
+  }
+
+  return (error as NodeJS.ErrnoException).code === ERRNO_ENOENT;
+}
+
+/**
+ * 校验从 `boundaryRoot` 到 `targetDirectory` 之间所有已存在的目录段均为非软链普通目录。
+ * 若沿途遇到未创建的子目录（`ENOENT`），返回 `false` 指示目录链尚未落盘；
+ * 任何符号链接、普通文件、越界路径或权限错误一律立即抛出阻断。
+ *
+ * @param boundaryRoot - 可信受管根边界目录
+ * @param targetDirectory - 目标受管媒体根目录
+ * @returns 目标目录已存在且全链安全返回 `true`；目标目录或其下级尚未创建返回 `false`
+ * @throws {Error} 路径逃逸边界、命中符号链接/非目录或读权限异常时抛出
+ */
+function verifyManagedDirectoryChain(
+  boundaryRoot: string,
+  targetDirectory: string,
+): boolean {
+  const resolvedBoundary = path.resolve(boundaryRoot);
+  const resolvedTarget = path.resolve(targetDirectory);
+  const relative = path.relative(resolvedBoundary, resolvedTarget);
+
+  if (
+    relative.startsWith("..") ||
+    path.isAbsolute(relative)
+  ) {
+    throw new Error("Managed prompt media root escapes boundary");
+  }
+
+  let current = resolvedBoundary;
+  const segments: string[] = [];
+  if (relative.length > 0) {
+    for (const segment of relative.split(path.sep)) {
+      if (segment.length > 0) {
+        segments.push(segment);
+      }
+    }
+  }
+
+  const checkDirectory = (directoryPath: string): boolean => {
+    try {
+      const stats = fs.lstatSync(directoryPath);
+      if (stats.isSymbolicLink() || !stats.isDirectory()) {
+        throw new Error("Managed prompt media root is unsafe");
+      }
+      return true;
+    } catch (error) {
+      if (isEnoentError(error)) {
+        return false;
+      }
+      throw error;
+    }
+  };
+
+  if (!checkDirectory(current)) {
+    return false;
+  }
+
+  for (const segment of segments) {
+    current = path.join(current, segment);
+    if (!checkDirectory(current)) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+/**
+ * 在受管媒体目录下安全解析单条本地媒体引用：
+ * - 严格拦截路径穿越、符号链接（含悬空软链）、非普通文件及目录边界逃逸；
+ * - 仅在路径合法、沿途无软链且确认目标文件在磁盘上不存在（`ENOENT`）时返回 `missing`；
+ * - `EACCES`、`ENOTDIR`、I/O 错误、目录或软链一律 fail-closed 抛错阻断。
+ *
+ * @param mediaRoot - 受管媒体根目录（如 `<data>/assets/images` 或 `<data>/assets/videos`）
+ * @param reference - Prompt 中记录的逻辑相对媒体引用
+ * @param options - 可选边界根目录（如 `<data>`），用于同时校验 `mediaRoot` 上级目录无软链逃逸
+ * @returns 显式 `present`（附校验后的本地路径）或 `missing`（仅限 `ENOENT`）
+ * @throws {Error} 引用非法、命中软链/非普通文件或文件系统权限/IO 异常时抛出
+ */
+export function resolveManagedPromptMediaSource(
+  mediaRoot: string,
+  reference: string,
+  options: { boundaryRoot?: string } = {},
+): PromptMediaSourceResolution {
+  validatePromptMediaReferences([reference], "media");
+  const resolvedRoot = path.resolve(mediaRoot);
+
+  if (options.boundaryRoot !== undefined) {
+    const rootExists = verifyManagedDirectoryChain(
+      options.boundaryRoot,
+      resolvedRoot,
+    );
+    if (!rootExists) {
+      return {
+        status: PROMPT_MEDIA_SOURCE_STATUS_MISSING,
+        reason: PROMPT_MEDIA_SKIP_REASON_ENOENT,
+      };
+    }
+  } else {
+    try {
+      const rootStats = fs.lstatSync(resolvedRoot);
+      if (rootStats.isSymbolicLink() || !rootStats.isDirectory()) {
+        throw new Error("Managed prompt media root is unsafe");
+      }
+    } catch (error) {
+      if (isEnoentError(error)) {
+        return {
+          status: PROMPT_MEDIA_SOURCE_STATUS_MISSING,
+          reason: PROMPT_MEDIA_SKIP_REASON_ENOENT,
+        };
+      }
+      throw error;
+    }
+  }
+
+  const segments = reference.split("/");
+  const candidatePath = path.resolve(resolvedRoot, ...segments);
+  if (
+    candidatePath === resolvedRoot ||
+    !candidatePath.startsWith(`${resolvedRoot}${path.sep}`)
+  ) {
+    throw new Error("Prompt media path escapes managed root");
+  }
+
+  let currentDirectory = resolvedRoot;
+  for (let index = 0; index < segments.length - 1; index += 1) {
+    currentDirectory = path.join(currentDirectory, segments[index]);
+    try {
+      const dirStats = fs.lstatSync(currentDirectory);
+      if (dirStats.isSymbolicLink() || !dirStats.isDirectory()) {
+        throw new Error("Managed prompt media directory is unsafe");
+      }
+    } catch (error) {
+      if (isEnoentError(error)) {
+        return {
+          status: PROMPT_MEDIA_SOURCE_STATUS_MISSING,
+          reason: PROMPT_MEDIA_SKIP_REASON_ENOENT,
+        };
+      }
+      throw error;
+    }
+  }
+
+  try {
+    const leafStats = fs.lstatSync(candidatePath);
+    if (leafStats.isSymbolicLink() || !leafStats.isFile()) {
+      throw new Error("content-addressed object source must be a regular file");
+    }
+  } catch (error) {
+    if (isEnoentError(error)) {
+      return {
+        status: PROMPT_MEDIA_SOURCE_STATUS_MISSING,
+        reason: PROMPT_MEDIA_SKIP_REASON_ENOENT,
+      };
+    }
+    throw error;
+  }
+
+  return {
+    status: PROMPT_MEDIA_SOURCE_STATUS_PRESENT,
+    filePath: candidatePath,
+  };
+}
+
+/**
+ * 探测旧版直接返回路径字符串的 `resolveMediaSource` 结果：
+ * 仅在父目录不是软链且目标 `lstatSync` 严格返回 `ENOENT` 时判定为磁盘缺失；
+ * 符号链接（含悬空软链）、目录、`EACCES`、不可读文件及其他 I/O 故障一律不跳过，交由对象存储 fail-closed 阻断。
+ *
+ * @param sourcePath - 调用方解析出的本地媒体文件路径
+ * @returns 确认磁盘缺失（`ENOENT`）返回 `true`，否则返回 `false`
+ * @throws {Error} 父目录为符号链接或非目录时主动抛出阻断
+ */
+function isConfirmedMissingPlainMediaSource(sourcePath: string): boolean {
+  const parentDirectory = path.dirname(sourcePath);
+  try {
+    const parentStats = fs.lstatSync(parentDirectory);
+    if (parentStats.isSymbolicLink() || !parentStats.isDirectory()) {
+      throw new Error("content-addressed object source parent is unsafe");
+    }
+  } catch (error) {
+    if (!isEnoentError(error)) {
+      throw error;
+    }
+  }
+
+  try {
+    fs.lstatSync(sourcePath);
+    return false;
+  } catch (error) {
+    if (isEnoentError(error)) {
+      return true;
+    }
+    return false;
+  }
+}
+
 function materializePrompt(
   stagePath: string,
   sourceRoot: string,
   entry: ValidatedPromptEntry,
   resolveMediaSource?: MaterializePromptCanonicalGraphOptions["resolveMediaSource"],
+  onMissingMedia?: MaterializePromptCanonicalGraphOptions["onMissingMedia"],
   resolvePromptRevision?: MaterializePromptCanonicalGraphOptions["resolvePromptRevision"],
   resolveExistingPromptBundle?: MaterializePromptCanonicalGraphOptions["resolveExistingPromptBundle"],
   resolveExistingObjectSource?: MaterializePromptCanonicalGraphOptions["resolveExistingObjectSource"],
@@ -484,17 +730,51 @@ function materializePrompt(
     return;
   }
   const mediaObjects: PromptMediaObjectReference[] = [];
+  const missingImages: string[] = [];
+  const missingVideos: string[] = [];
   if (resolveMediaSource) {
     const objectsRoot = path.join(stagePath, "assets", "objects");
-    for (const [kind, references] of [
-      ["image", prompt.images ?? []],
-      ["video", prompt.videos ?? []],
-    ] as const) {
+    const mediaGroups: ReadonlyArray<
+      readonly [
+        typeof MEDIA_KIND_IMAGE | typeof MEDIA_KIND_VIDEO,
+        readonly string[],
+      ]
+    > = [
+      [MEDIA_KIND_IMAGE, prompt.images ?? []],
+      [MEDIA_KIND_VIDEO, prompt.videos ?? []],
+    ];
+    for (const [kind, references] of mediaGroups) {
       for (const reference of references) {
-        const stored = storeContentAddressedObject(
-          objectsRoot,
-          resolveMediaSource(prompt, kind, reference),
-        );
+        const resolved = resolveMediaSource(prompt, kind, reference);
+        let sourcePath: string | null = null;
+        if (typeof resolved === "string") {
+          if (isConfirmedMissingPlainMediaSource(resolved)) {
+            sourcePath = null;
+          } else {
+            sourcePath = resolved;
+          }
+        } else if (resolved.status === PROMPT_MEDIA_SOURCE_STATUS_MISSING) {
+          sourcePath = null;
+        } else {
+          sourcePath = resolved.filePath;
+        }
+
+        if (sourcePath === null) {
+          if (kind === MEDIA_KIND_IMAGE) {
+            missingImages.push(reference);
+          } else {
+            missingVideos.push(reference);
+          }
+          onMissingMedia?.({
+            promptId: prompt.id,
+            kind,
+            reference,
+            reason: PROMPT_MEDIA_SKIP_REASON_ENOENT,
+          });
+          continue;
+        }
+
+        const stored = storeContentAddressedObject(objectsRoot, sourcePath);
         mediaObjects.push({
           kind,
           reference,
@@ -504,10 +784,20 @@ function materializePrompt(
       }
     }
   }
+
+  let missingMediaReferences: PromptMediaReferences | undefined;
+  if (missingImages.length > 0 || missingVideos.length > 0) {
+    missingMediaReferences = {
+      images: missingImages,
+      videos: missingVideos,
+    };
+  }
+
   const documents = createPromptResourceDocuments(
     prompt,
     entry.documents.versionDocuments.map((version) => version.document.version),
     mediaObjects,
+    missingMediaReferences,
   );
   materializeResourceBundle({
     bundlePath: path.join(
@@ -642,6 +932,7 @@ function materializeStage(
   stagePath: string,
   graph: ValidatedGraph,
   resolveMediaSource?: MaterializePromptCanonicalGraphOptions["resolveMediaSource"],
+  onMissingMedia?: MaterializePromptCanonicalGraphOptions["onMissingMedia"],
   resolvePromptRevision?: MaterializePromptCanonicalGraphOptions["resolvePromptRevision"],
   resolveExistingPromptBundle?: MaterializePromptCanonicalGraphOptions["resolveExistingPromptBundle"],
   resolveExistingObjectSource?: MaterializePromptCanonicalGraphOptions["resolveExistingObjectSource"],
@@ -655,6 +946,7 @@ function materializeStage(
       path.join(sourcePath, entry.prompt.id),
       entry,
       resolveMediaSource,
+      onMissingMedia,
       resolvePromptRevision,
       resolveExistingPromptBundle,
       resolveExistingObjectSource,
@@ -689,6 +981,7 @@ export function materializePromptCanonicalGraph(
       stagePath,
       graph,
       options.resolveMediaSource,
+      options.onMissingMedia,
       options.resolvePromptRevision,
       options.resolveExistingPromptBundle,
       options.resolveExistingObjectSource,

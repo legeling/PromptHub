@@ -17,6 +17,7 @@ import {
   readMcpServerResourceBundle,
   parseMcpBindingConfigDocument,
   resolveDisplayedRuleFileName,
+  resolveManagedPromptMediaSource,
   ruleGroupForKnownId,
   writeCanonicalStorageAuthority,
   writeRuntimeLayoutState,
@@ -50,6 +51,10 @@ import {
   createCanonicalStorageCheckpoint,
   type CanonicalStorageCheckpointManifest,
 } from "./canonical-storage-checkpoint";
+
+const PROMPT_MEDIA_KIND_IMAGE = "image";
+const PROMPT_MEDIA_SUBDIR_IMAGES = "images";
+const PROMPT_MEDIA_SUBDIR_VIDEOS = "videos";
 
 interface CandidateOptions {
   stageRoot: string;
@@ -587,14 +592,20 @@ export async function prepareCanonicalPortableCandidate(
           ? collectGenerations(options.stageRoot)
           : collectGenerationResources(database, options.stageRoot),
         agentProviders: options.agentProviders,
-        resolvePromptMediaSource: (_prompt, kind, reference) =>
-          path.join(
-            options.stageRoot,
-            "data",
-            "assets",
-            kind === "image" ? "images" : "videos",
+        resolvePromptMediaSource: (_prompt, kind, reference) => {
+          let mediaSubdir = PROMPT_MEDIA_SUBDIR_VIDEOS;
+          if (kind === PROMPT_MEDIA_KIND_IMAGE) {
+            mediaSubdir = PROMPT_MEDIA_SUBDIR_IMAGES;
+          }
+
+          return resolveManagedPromptMediaSource(
+            path.join(options.stageRoot, "data", "assets", mediaSubdir),
             reference,
-          ),
+            {
+              boundaryRoot: path.join(options.stageRoot, "data"),
+            },
+          );
+        },
       });
     } finally {
       database.close();

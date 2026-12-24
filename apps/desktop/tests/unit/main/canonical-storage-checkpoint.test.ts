@@ -5,8 +5,14 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 
-import { closeDatabase, DatabaseAdapter, initDatabase } from "@prompthub/db";
-import { writeRuntimeLayoutState } from "@prompthub/core";
+import { closeDatabase, DatabaseAdapter, initDatabase, PromptDB } from "@prompthub/db";
+import {
+  configureRuntimePaths,
+  PROMPT_MEDIA_SKIP_REASON_ENOENT,
+  resetRuntimePaths,
+  writeRuntimeLayoutState,
+  type MissingPromptMediaWarning,
+} from "@prompthub/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -21,6 +27,7 @@ describe("canonical storage checkpoint", () => {
 
   afterEach(() => {
     closeDatabase();
+    resetRuntimePaths();
     for (const root of roots.splice(0)) {
       fs.rmSync(root, { recursive: true, force: true });
     }
@@ -275,5 +282,96 @@ describe("canonical storage checkpoint", () => {
     expect(path.basename(stagePath!)).not.toContain(
       path.basename(longTargetPath),
     );
+  });
+
+  it("builds initial canonical checkpoint when local media is ENOENT while failing closed on symlinked media", async () => {
+    const root = fs.mkdtempSync(
+      path.join(os.tmpdir(), "prompthub-canonical-missing-media-"),
+    );
+    roots.push(root);
+    configureRuntimePaths({
+      userDataPath: root,
+      exePath: process.execPath,
+      isPackaged: false,
+      platform: process.platform,
+    });
+
+    const imagesDir = path.join(root, "data", "assets", "images");
+    fs.mkdirSync(imagesDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(imagesDir, "present.png"),
+      "checkpoint-present-image",
+      "utf8",
+    );
+
+    const database = initDatabase(path.join(root, "data", "prompthub.db"));
+    const promptDb = new PromptDB(database);
+    promptDb.create({
+      title: "Mixed Checkpoint Prompt",
+      userPrompt: "Has present and missing images",
+      images: [
+        "present.png",
+        "absent-on-disk.png",
+      ],
+    });
+
+    const warnings: MissingPromptMediaWarning[] = [];
+    const targetPath = path.join(root, "checkpoint-missing-ok");
+    const result = await createCanonicalStorageCheckpoint({
+      database,
+      targetPath,
+      readRules: () => [],
+      mcpLibrary: {
+        kind: "prompthub-mcp-library",
+        version: 1,
+        updatedAt: "2026-08-11T01:00:00.000Z",
+        servers: [],
+        bindings: [],
+      },
+      plugins: [],
+      pluginVersions: new Map(),
+      generations: [],
+      deviceId: "device-1",
+      onMissingPromptMedia: (warning) => {
+        warnings.push(warning);
+      },
+    });
+
+    expect(verifyCanonicalStorageCheckpoint(targetPath)).toEqual(
+      result.manifest,
+    );
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatchObject({
+      kind: "image",
+      reference: "absent-on-disk.png",
+      reason: PROMPT_MEDIA_SKIP_REASON_ENOENT,
+    });
+    expect(JSON.stringify(warnings)).not.toContain(root);
+
+    // 若磁盘上缺失图片位置被替换为符号链接（含悬空软链），必须立即 fail-closed 拒绝建点
+    fs.symlinkSync(
+      path.join(root, "outside-missing.png"),
+      path.join(imagesDir, "absent-on-disk.png"),
+    );
+    const unsafeTargetPath = path.join(root, "checkpoint-symlink-fail");
+    await expect(
+      createCanonicalStorageCheckpoint({
+        database,
+        targetPath: unsafeTargetPath,
+        readRules: () => [],
+        mcpLibrary: {
+          kind: "prompthub-mcp-library",
+          version: 1,
+          updatedAt: "2026-08-11T01:00:00.000Z",
+          servers: [],
+          bindings: [],
+        },
+        plugins: [],
+        pluginVersions: new Map(),
+        generations: [],
+        deviceId: "device-1",
+      }),
+    ).rejects.toThrow(/regular file/u);
+    expect(fs.existsSync(unsafeTargetPath)).toBe(false);
   });
 });

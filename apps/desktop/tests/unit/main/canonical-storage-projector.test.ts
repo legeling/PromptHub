@@ -10,10 +10,13 @@ import {
   acquireStorageMaintenanceIntent,
   configureRuntimePaths,
   getImagesDir,
+  getVideosDir,
+  PROMPT_MEDIA_SKIP_REASON_ENOENT,
   readCanonicalStorageShadow,
   resetRuntimePaths,
   stageCanonicalStorageDatabase,
   writeRuntimeLayoutState,
+  type MissingPromptMediaWarning,
 } from "@prompthub/core";
 import {
   closeDatabase,
@@ -24,10 +27,34 @@ import {
   SkillDB,
 } from "@prompthub/db";
 
+import {
+  createCanonicalCheckpointFromClosedDatabase,
+  verifyCanonicalStorageCheckpoint,
+} from "../../../src/main/services/canonical-storage-checkpoint";
 import { projectCanonicalStorageShadow } from "../../../src/main/services/canonical-storage-projector";
 import { GenerationLibrary } from "../../../src/main/services/generation-library";
 
 const PNG_BYTES = Buffer.from("89504e470d0a1a0a0a00000000", "hex");
+const EMPTY_MCP_LIBRARY = {
+  kind: "prompthub-mcp-library" as const,
+  version: 1 as const,
+  updatedAt: "2026-08-11T00:00:00.000Z",
+  servers: [],
+  bindings: [],
+};
+const LAYOUT_MODES = [
+  "legacy",
+  "canonical",
+] as const;
+const PRESENT_IMAGE_NAME = "present-image.png";
+const MISSING_IMAGE_NAME = "missing-image.png";
+const PRESENT_VIDEO_NAME = "present-video.mp4";
+const MISSING_VIDEO_NAME = "missing-video.mp4";
+const PRESENT_IMAGE_CONTENT = "present-image-payload";
+const PRESENT_VIDEO_CONTENT = "present-video-payload";
+const TRAVERSAL_MEDIA_REFERENCE = "../prompthub.db";
+const EXPECTED_PRESENT_OBJECT_COUNT = 2;
+const EXPECTED_MISSING_WARNING_COUNT = 2;
 
 describe("canonical storage production projector", () => {
   const roots: string[] = [];
@@ -402,4 +429,203 @@ describe("canonical storage production projector", () => {
     expect(prompts.getById(prompt.id)?.title).toBe("After edit");
     expect(fs.readFileSync(imagePath, "utf8")).toBe("after-image-bytes");
   });
+
+  for (const layoutMode of LAYOUT_MODES) {
+    it(`projects initial snapshot and closed-db checkpoint for present and missing images/videos in ${layoutMode} layout`, async () => {
+      const root = fs.mkdtempSync(
+        path.join(os.tmpdir(), `prompthub-projector-${layoutMode}-media-`),
+      );
+      roots.push(root);
+
+      let databasePath = path.join(root, "prompthub.db");
+      if (layoutMode === "canonical") {
+        writeRuntimeLayoutState(root, { identityRoot: root });
+        databasePath = path.join(root, "data", "prompthub.db");
+      }
+
+      configureRuntimePaths({ userDataPath: root });
+      fs.mkdirSync(path.dirname(databasePath), { recursive: true });
+      const database = initDatabase(databasePath);
+      const promptDb = new PromptDB(database);
+      const createdPrompt = promptDb.create({
+        title: `Mixed ${layoutMode} media`,
+        userPrompt: "Verify present and missing image and video references",
+        images: [
+          PRESENT_IMAGE_NAME,
+          MISSING_IMAGE_NAME,
+        ],
+        videos: [
+          PRESENT_VIDEO_NAME,
+          MISSING_VIDEO_NAME,
+        ],
+      });
+
+      const imagesDir = getImagesDir();
+      const videosDir = getVideosDir();
+      fs.mkdirSync(imagesDir, { recursive: true });
+      fs.mkdirSync(videosDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(imagesDir, PRESENT_IMAGE_NAME),
+        PRESENT_IMAGE_CONTENT,
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(videosDir, PRESENT_VIDEO_NAME),
+        PRESENT_VIDEO_CONTENT,
+        "utf8",
+      );
+
+      const projectionWarnings: MissingPromptMediaWarning[] = [];
+      const shadowTarget = path.join(root, "canonical-shadow");
+      const projectionResult = await projectCanonicalStorageShadow({
+        database,
+        targetPath: shadowTarget,
+        readRules: () => [],
+        mcpLibrary: EMPTY_MCP_LIBRARY,
+        plugins: [],
+        pluginVersions: new Map(),
+        generations: [],
+        onMissingPromptMedia: (warning) => {
+          projectionWarnings.push(warning);
+        },
+      });
+
+      const shadow = readCanonicalStorageShadow(projectionResult.targetPath);
+      expect(shadow.promptGraph.snapshot.prompts).toHaveLength(1);
+      expect(shadow.promptGraph.snapshot.prompts[0].images).toEqual([
+        PRESENT_IMAGE_NAME,
+        MISSING_IMAGE_NAME,
+      ]);
+      expect(shadow.promptGraph.snapshot.prompts[0].videos).toEqual([
+        PRESENT_VIDEO_NAME,
+        MISSING_VIDEO_NAME,
+      ]);
+      expect(
+        fs.readdirSync(path.join(shadowTarget, "assets", "objects", "sha256")),
+      ).toHaveLength(EXPECTED_PRESENT_OBJECT_COUNT);
+      expect(projectionWarnings).toEqual([
+        {
+          promptId: createdPrompt.id,
+          kind: "image",
+          reference: MISSING_IMAGE_NAME,
+          reason: PROMPT_MEDIA_SKIP_REASON_ENOENT,
+        },
+        {
+          promptId: createdPrompt.id,
+          kind: "video",
+          reference: MISSING_VIDEO_NAME,
+          reason: PROMPT_MEDIA_SKIP_REASON_ENOENT,
+        },
+      ]);
+      expect(JSON.stringify(projectionWarnings)).not.toContain(root);
+
+      // 关闭活跃数据库连接后，再验证独立关库建点在相同布局下同样成功并输出一致脱敏告警。
+      closeDatabase();
+      const closedWarnings: MissingPromptMediaWarning[] = [];
+      const checkpointTarget = path.join(
+        root,
+        "backups",
+        "canonical",
+        "closed-checkpoint",
+      );
+      const checkpointResult = await createCanonicalCheckpointFromClosedDatabase(
+        {
+          activeRoot: root,
+          sourceDatabasePath: databasePath,
+          targetPath: checkpointTarget,
+          readRules: () => [],
+          mcpLibrary: EMPTY_MCP_LIBRARY,
+          plugins: [],
+          pluginVersions: new Map(),
+          generations: [],
+          getAvailableBytes: () => Number.MAX_SAFE_INTEGER,
+          onMissingPromptMedia: (warning) => {
+            closedWarnings.push(warning);
+          },
+        },
+      );
+
+      expect(verifyCanonicalStorageCheckpoint(checkpointTarget)).toEqual(
+        checkpointResult.manifest,
+      );
+      expect(closedWarnings).toHaveLength(EXPECTED_MISSING_WARNING_COUNT);
+      expect(JSON.stringify(closedWarnings)).not.toContain(root);
+    });
+  }
+
+  it.skipIf(process.platform === "win32")(
+    "fails closed on symlinked legacy media roots, dangling symlinked files, and parent traversal references",
+    async () => {
+      const root = fs.mkdtempSync(
+        path.join(os.tmpdir(), "prompthub-projector-legacy-security-"),
+      );
+      roots.push(root);
+      configureRuntimePaths({ userDataPath: root });
+      const database = initDatabase(path.join(root, "prompthub.db"));
+      const promptDb = new PromptDB(database);
+
+      // 1) 越界路径穿越试图从 <activeRoot>/images 访问 <activeRoot>/prompthub.db，必须立即拒绝。
+      const traversalPrompt = promptDb.create({
+        title: "Traversal attack",
+        userPrompt: "Must fail closed",
+        images: [TRAVERSAL_MEDIA_REFERENCE],
+      });
+      const traversalTarget = path.join(root, "shadow-traversal");
+      await expect(
+        projectCanonicalStorageShadow({
+          database,
+          targetPath: traversalTarget,
+          readRules: () => [],
+          mcpLibrary: EMPTY_MCP_LIBRARY,
+          plugins: [],
+          pluginVersions: new Map(),
+          generations: [],
+        }),
+      ).rejects.toThrow(/unsafe media reference/u);
+      expect(fs.existsSync(traversalTarget)).toBe(false);
+
+      // 2) 旧布局受管图片目录内出现悬空符号链接，必须 fail-closed 拒绝。
+      promptDb.update(traversalPrompt.id, {
+        images: [MISSING_IMAGE_NAME],
+      });
+      const legacyImagesDir = getImagesDir();
+      fs.mkdirSync(legacyImagesDir, { recursive: true });
+      fs.symlinkSync(
+        path.join(root, "outside-missing.png"),
+        path.join(legacyImagesDir, MISSING_IMAGE_NAME),
+      );
+      const symlinkFileTarget = path.join(root, "shadow-symlink-file");
+      await expect(
+        projectCanonicalStorageShadow({
+          database,
+          targetPath: symlinkFileTarget,
+          readRules: () => [],
+          mcpLibrary: EMPTY_MCP_LIBRARY,
+          plugins: [],
+          pluginVersions: new Map(),
+          generations: [],
+        }),
+      ).rejects.toThrow(/regular file/u);
+      expect(fs.existsSync(symlinkFileTarget)).toBe(false);
+
+      // 3) 旧布局受管图片目录本身被替换为符号链接，必须 fail-closed 拒绝。
+      fs.rmSync(legacyImagesDir, { recursive: true, force: true });
+      const outsideDir = path.join(root, "outside-dir");
+      fs.mkdirSync(outsideDir, { recursive: true });
+      fs.symlinkSync(outsideDir, legacyImagesDir);
+      const symlinkRootTarget = path.join(root, "shadow-symlink-root");
+      await expect(
+        projectCanonicalStorageShadow({
+          database,
+          targetPath: symlinkRootTarget,
+          readRules: () => [],
+          mcpLibrary: EMPTY_MCP_LIBRARY,
+          plugins: [],
+          pluginVersions: new Map(),
+          generations: [],
+        }),
+      ).rejects.toThrow(/Managed prompt media root is unsafe/u);
+      expect(fs.existsSync(symlinkRootTarget)).toBe(false);
+    },
+  );
 });
