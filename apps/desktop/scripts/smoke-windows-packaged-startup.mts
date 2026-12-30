@@ -3,6 +3,7 @@ import {
   spawnSync,
   type ChildProcessWithoutNullStreams,
 } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -27,6 +28,15 @@ type SeedDatabase = {
 const SeedDatabase = sqlite3Wasm.Database as new (path: string) => SeedDatabase;
 
 const STARTUP_TIMEOUT_MS = 60_000;
+const INSTALLER_TIMEOUT_MS = 180_000;
+const PARKED_SUFFIX = ".prompthub-upgrade-data";
+const VERIFY_INSTALLER = "--verify-installer";
+const INSTALL_DIRECTORY = "prompthub-installed-acceptance";
+const DOWNLOAD_DIRECTORY = "candidate-download";
+const OLD_INSTALL_SENTINEL = "acceptance-old-install.txt";
+const UNINSTALLER_NAME = "Uninstall PromptHub.exe";
+const STARTUP_LOG = "startup.log";
+const PROTECTION_STOP_CODE = 2;
 const POLL_INTERVAL_MS = 250;
 const PROCESS_EXIT_GRACE_MS = 5_000;
 const MAX_CAPTURED_OUTPUT_CHARS = 64 * 1024;
@@ -43,8 +53,7 @@ interface StartupEvent {
   error?: unknown;
 }
 
-function seedUpgradeProfile(appDataPath: string): string {
-  const userDataPath = path.join(appDataPath, "PromptHub");
+function seedUpgradeProfile(userDataPath: string): void {
   fs.mkdirSync(userDataPath, { recursive: true });
   const database = new SeedDatabase(path.join(userDataPath, "prompthub.db"));
   try {
@@ -74,7 +83,6 @@ function seedUpgradeProfile(appDataPath: string): string {
     "utf8",
   );
   seedPackagedSkillRecovery(userDataPath);
-  return userDataPath;
 }
 
 function readStartupEvents(logPath: string): StartupEvent[] {
@@ -377,6 +385,168 @@ async function reproduceReleasedSkillFailure(
   );
 }
 
+/**
+ * 只对隔离样本的主库和真实升级快照取指纹。没有快照时不允许空比较通过。
+ * @throws 若缺少主库、清单、快照库或发现链接则终止验收。
+ */
+function upgradeFingerprint(directory: string): string {
+  const upgrades = path.join(directory, "backups", "safety-points", "upgrades");
+  const files = fs.readdirSync(upgrades, { recursive: true, encoding: "utf8" });
+  const names = files.map((file) => path.basename(file));
+  if (
+    !names.includes("backup-manifest.json") ||
+    !names.includes("prompthub.db")
+  ) {
+    throw new Error("Missing managed upgrade snapshot");
+  }
+  const digest = createHash("sha256");
+  const database = path.join(directory, "data", "prompthub.db");
+  for (const file of [
+    database,
+    ...files.sort().map((file) => path.join(upgrades, file)),
+  ]) {
+    const stat = fs.lstatSync(file);
+    if (stat.isDirectory()) {
+      continue;
+    }
+    if (!stat.isFile()) {
+      throw new Error("Unexpected link or special file in the upgrade fixture");
+    }
+    digest.update(JSON.stringify([path.relative(directory, file), stat.size]));
+    digest.update(fs.readFileSync(file));
+  }
+  return digest.digest("hex");
+}
+
+interface InstallerFixture {
+  installation: string;
+  executable: string;
+  installer: string;
+  target: string;
+  parked: string;
+  sentinel: string;
+}
+
+/**
+ * 仅允许托管验收机使用已知空闲路径，首次启动就在最终位置建立存储根身份。
+ * @throws 非隔离环境、路径异常或已有数据时拒绝接管。
+ */
+function getInstallerFixture(executable: string): InstallerFixture | undefined {
+  const argument = process.argv.indexOf(VERIFY_INSTALLER);
+  if (argument < 0) {
+    return;
+  }
+  const candidate = process.argv[argument + 1];
+  const temp = process.env.RUNNER_TEMP;
+  if (
+    !candidate ||
+    !temp ||
+    process.env.GITHUB_ACTIONS !== "true" ||
+    process.env.RUNNER_ENVIRONMENT !== "github-hosted"
+  ) {
+    throw new Error(
+      "Installer acceptance requires an isolated GitHub-hosted runner",
+    );
+  }
+  const root = fs.realpathSync.native(temp);
+  const installer = fs.realpathSync.native(candidate);
+  const installation = path.join(root, INSTALL_DIRECTORY);
+  const target = path.join(installation, "data");
+  const parked = installation + PARKED_SUFFIX;
+  const sentinel = path.join(installation, OLD_INSTALL_SENTINEL);
+  if (
+    path.relative(
+      fs.realpathSync.native(executable),
+      path.join(installation, "PromptHub.exe"),
+    ) ||
+    path.relative(
+      path.dirname(installer),
+      path.join(root, DOWNLOAD_DIRECTORY),
+    ) ||
+    [target, parked, sentinel].some((file) =>
+      fs.lstatSync(file, { throwIfNoEntry: false }),
+    )
+  ) {
+    throw new Error("Refusing to change a non-isolated installation");
+  }
+  return {
+    installation,
+    executable,
+    installer,
+    target,
+    parked,
+    sentinel,
+  };
+}
+
+/**
+ * 检查暂存冲突和真实覆盖安装，保留原位的库供下一次打包启动验证。
+ * @throws 卸载顺序异常、NSIS 失败、样本变化或遗留暂存目录时终止。
+ */
+function verifyInstallerUpgrade(
+  fixture: InstallerFixture,
+  scratch: string,
+): void {
+  const { installation, executable, installer, target, parked, sentinel } =
+    fixture;
+  const before = upgradeFingerprint(target);
+  const runInstaller = () => {
+    const result = spawnSync(
+      installer,
+      ["/S", "--updated", `/D=${installation}`],
+      {
+        windowsHide: true,
+        timeout: INSTALLER_TIMEOUT_MS,
+      },
+    );
+    if (result.error) {
+      throw result.error;
+    }
+    return result.status;
+  };
+
+  // 普通文件应被旧卸载器移除，用于排除同版本安装直接跳过导致的假通过。
+  fs.writeFileSync(sentinel, "old installation", { flag: "wx" });
+  fs.mkdirSync(parked);
+  if (
+    runInstaller() !== PROTECTION_STOP_CODE ||
+    !fs.existsSync(sentinel) ||
+    upgradeFingerprint(target) !== before
+  ) {
+    throw new Error("Staging collision did not stop the old uninstall");
+  }
+  fs.rmdirSync(parked);
+  // 暂时移走隔离安装的卸载器，强制走静默 ExecWait 失败分支，验证退出前已经归位。
+  const uninstaller = path.join(installation, UNINSTALLER_NAME);
+  const held = path.join(scratch, UNINSTALLER_NAME);
+  fs.renameSync(uninstaller, held);
+  try {
+    if (
+      runInstaller() !== PROTECTION_STOP_CODE ||
+      fs.existsSync(parked) ||
+      !fs.existsSync(sentinel) ||
+      upgradeFingerprint(target) !== before
+    ) {
+      throw new Error("Silent uninstall failure did not restore the profile");
+    }
+  } finally {
+    if (!fs.existsSync(uninstaller)) {
+      fs.renameSync(held, uninstaller);
+    }
+  }
+  const status = runInstaller();
+  if (
+    status !== 0 ||
+    fs.existsSync(sentinel) ||
+    !fs.existsSync(executable) ||
+    fs.existsSync(parked) ||
+    upgradeFingerprint(target) !== before
+  ) {
+    throw new Error(`Installer did not preserve the profile (exit ${status})`);
+  }
+  console.log("NSIS preserved the installed database and upgrade snapshot.");
+}
+
 async function main(): Promise<void> {
   if (process.platform !== "win32") {
     throw new Error("The packaged Windows startup smoke must run on Windows");
@@ -390,7 +560,10 @@ async function main(): Promise<void> {
     );
   }
 
-  const runnerTemp = process.env.RUNNER_TEMP ?? os.tmpdir();
+  const fixture = getInstallerFixture(executablePath);
+  const runnerTemp = fs.realpathSync.native(
+    process.env.RUNNER_TEMP ?? os.tmpdir(),
+  );
   const root = fs.mkdtempSync(
     path.join(runnerTemp, "prompthub-win-startup-long-profile-"),
   );
@@ -400,10 +573,13 @@ async function main(): Promise<void> {
     const userProfilePath = path.join(root, "User");
     fs.mkdirSync(localAppDataPath, { recursive: true });
     fs.mkdirSync(userProfilePath, { recursive: true });
-    const userDataPath = seedUpgradeProfile(appDataPath);
-    const logPath = path.join(userDataPath, "logs", "startup.log");
+    const defaultRoot = path.join(appDataPath, "PromptHub");
+    const userDataPath = fixture?.target ?? defaultRoot;
+    seedUpgradeProfile(userDataPath);
+    const logPath = path.join(userDataPath, "logs", STARTUP_LOG);
     const environment = {
       ...process.env,
+      RUNNER_TEMP: runnerTemp,
       APPDATA: appDataPath,
       LOCALAPPDATA: localAppDataPath,
       USERPROFILE: userProfilePath,
@@ -463,6 +639,20 @@ async function main(): Promise<void> {
           : "snapshot-created",
     });
     verifyUpgradeData(userDataPath);
+    if (fixture) {
+      verifyInstallerUpgrade(fixture, root);
+      // 隔离首次启动留下的控制文件，只让空日志目录参与第二次启动选库。
+      if (fs.existsSync(defaultRoot)) {
+        if (
+          fs.existsSync(path.join(defaultRoot, "prompthub.db")) ||
+          fs.existsSync(path.join(defaultRoot, "data", "prompthub.db"))
+        ) {
+          throw new Error("First launch initialized the wrong database");
+        }
+        fs.renameSync(defaultRoot, path.join(root, "first-launch-default"));
+      }
+      fs.mkdirSync(path.join(defaultRoot, "logs"), { recursive: true });
+    }
     const secondLaunch = await launchPackagedApp({
       executablePath,
       environment,
@@ -473,6 +663,14 @@ async function main(): Promise<void> {
       expectedMigrationStatus: "already-complete",
     });
     verifyUpgradeData(userDataPath);
+    if (
+      fixture &&
+      (fs.existsSync(path.join(defaultRoot, "logs", STARTUP_LOG)) ||
+        fs.existsSync(path.join(defaultRoot, "prompthub.db")) ||
+        fs.existsSync(path.join(defaultRoot, "data", "prompthub.db")))
+    ) {
+      throw new Error("Second launch selected the logs-only default root");
+    }
     console.log(
       "Packaged Windows 0.5.9 upgrade startup preserved data across two launches.",
     );
@@ -484,7 +682,14 @@ async function main(): Promise<void> {
       ),
     );
   } finally {
-    await removePackagedStartupRoot(root);
+    // 所有候选路径在建样前均已确认不存在，任一路清理失败也不跳过其他路径。
+    const ownedPaths = [root];
+    if (fixture) {
+      ownedPaths.push(fixture.target, fixture.parked, fixture.sentinel);
+    }
+    await Promise.all(
+      ownedPaths.map((file) => removePackagedStartupRoot(file)),
+    );
   }
 }
 

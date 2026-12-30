@@ -4,6 +4,8 @@ import { describe, expect, it } from "vitest";
 
 describe("windows installer config", () => {
   const configPath = path.join(process.cwd(), "electron-builder.config.cjs");
+  const guard = fs.readFileSync("resources/upgrade-data.nsh", "utf8");
+  const hooks = fs.readFileSync("resources/installer.nsh", "utf8");
 
   const loadConfig = (releaseSign: boolean) => {
     const previousValue = process.env.PROMPTHUB_MAC_RELEASE_SIGN;
@@ -68,6 +70,131 @@ describe("windows installer config", () => {
     expect(contents).toContain("PROMPTHUB_INSTALL_STATE_KEY");
     expect(contents).toContain("customInit");
     expect(contents).toContain("customInstall");
+  });
+
+  it("protects data before either old uninstaller and restores it before launch", () => {
+    const builder = require.resolve("app-builder-lib/package.json", {
+      paths: [path.dirname(require.resolve("electron-builder/package.json"))],
+    });
+    const templates = path.join(path.dirname(builder), "templates", "nsis");
+    const installer = fs.readFileSync(
+      path.join(templates, "installer.nsi"),
+      "utf8",
+    );
+    const section = fs.readFileSync(
+      path.join(templates, "installSection.nsh"),
+      "utf8",
+    );
+    const util = fs.readFileSync(
+      path.join(templates, "include", "installUtil.nsh"),
+      "utf8",
+    );
+    expect(util).toContain("!insertmacro customUnInstallCheckCurrentUser");
+    expect(util).toContain("!insertmacro customUnInstallCheck");
+
+    // 若上游调整宏的执行位置，必须复核安装顺序，不能仅检查自定义脚本存在。
+    expect(installer).toMatch(
+      /!insertmacro customHeader[\s\S]*Section "install"[\s\S]*!include "installSection.nsh"/,
+    );
+    expect(section).toMatch(
+      /!insertmacro uninstallOldVersion SHELL_CONTEXT[\s\S]*!insertmacro uninstallOldVersion HKEY_CURRENT_USER[\s\S]*!insertmacro customInstall[\s\S]*!insertmacro doStartApp/,
+    );
+    expect(hooks).toContain('!include "upgrade-data.nsh"');
+    expect(hooks).toMatch(/!macro customInstall\s+Call phRestoreData/);
+    expect(guard).toMatch(
+      /!macro customHeader[\s\S]*Section "-Protect PromptHub data"[\s\S]*!insertmacro customCheckAppRunning[\s\S]*Call phCheckTree[\s\S]*Rename "\$INSTDIR\\data"/,
+    );
+    expect(guard).toContain('!define PH_PARK_SUFFIX ".prompthub-upgrade-data"');
+    expect(guard).toContain('Rename "$phParked" "$INSTDIR\\data"');
+    expect(guard).toMatch(/Function \.onInstFailed\s+Call phRestoreData/);
+    expect(guard).toMatch(/Function \.onGUIEnd\s+Call phRestoreData/);
+    expect(guard).not.toMatch(/taskkill|\/REBOOTOK/i);
+  });
+
+  it("normalizes both roots and scans a distinct existing install before allowing a move", () => {
+    expect(hooks).toMatch(
+      /StrCpy \$installMode all\s+StrCpy \$hasPerMachineInstallation "1"/,
+    );
+    expect(guard).toMatch(
+      /GetFullPathName \$0[\s\S]*GetLongPathNameW[\s\S]*PathIsRootW[\s\S]*StrCpy \$0 "\$0" -1/,
+    );
+    expect(guard).toContain("!insertmacro phNormalizeRoot $INSTDIR");
+    expect(guard).toMatch(
+      /phNormalizeRoot \$1\s+!insertmacro phAttributes "\$1"\s+\S+ \$4 != -1\s+\S+ \$1 != \$INSTDIR\s+!insertmacro phAttributes "\$1\\data"[\s\S]*?Push "\$1"\s+Call phCheckTree/,
+    );
+    expect(guard).toMatch(
+      /phAttributes "\$2"\s+\S+ \$4 == -1\s+StrCpy \$phMissing/,
+    );
+  });
+
+  it("restores synchronously on both uninstall failures and second process timeout", () => {
+    const failure = guard
+      .split("!macro phCheckUninstallResult")[1]
+      .split("!macroend")[0];
+    expect(failure).toMatch(
+      /\$\{Errors\}[\s\S]*\$R0 == 0[\s\S]*Call phRestoreData[\s\S]*SetErrorLevel [^\n]+\s+Quit/,
+    );
+    expect(guard).toMatch(
+      /!macro customUnInstallCheck\s+[\s\S]*?phCheckUninstallResult \$phMissingHKLM/,
+    );
+    expect(guard).toMatch(
+      /!macro customUnInstallCheckCurrentUser\s+!insertmacro phCheckUninstallResult \$phMissingHKCU/,
+    );
+    expect(guard).toMatch(
+      /IDRETRY phWaitAgain\s+!ifndef BUILD_UNINSTALLER\s+Call phRestoreData\s+!endif\s+SetErrorLevel/,
+    );
+    const restore = guard
+      .split("Function phRestoreData")[1]
+      .split("FunctionEnd")[0];
+    expect(restore).toMatch(
+      /phRestoring != "1"\s+StrCpy \$phRestoring "1"\s+Push \$4\s+Push \$5/,
+    );
+    expect(restore).toMatch(
+      /PH_RESTORE_ATTEMPTS[\s\S]*Rename [^\n]+[\s\S]*IntOp \$5 \$5 - 1[\s\S]*Sleep [^\n]+\s+Goto phRetryRestore/,
+    );
+    expect(restore).toMatch(/StrCpy \$phRestoring ""\s+Pop \$5\s+Pop \$4/);
+  });
+
+  it("skips missing uninstall roots and clears the enumeration error", () => {
+    expect(guard).toMatch(/FindClose \$1\s+ClearErrors/);
+    expect(guard).toMatch(
+      /!macro customUnInit\s+!insertmacro phAttributes "\$INSTDIR"\s+\S+ \$4 != -1[\s\S]*Call un.phCheckTree\s+\S+endif\}\s+ClearErrors/,
+    );
+    expect(guard).toContain("Uninstall stopped");
+  });
+
+  it("checks the candidate installer hooks and runs the isolated NSIS upgrade probe", () => {
+    const workflow = fs.readFileSync(
+      path.resolve("../../.github/workflows/windows-installer-acceptance.yml"),
+      "utf8",
+    );
+    expect(workflow).toContain("apps/desktop/resources/installer.nsh");
+    expect(workflow).toContain("apps/desktop/resources/upgrade-data.nsh");
+    expect(workflow).toContain("apps/desktop/electron-builder.config.cjs");
+    expect(workflow).toContain("realpathSync.native(process.env.RUNNER_TEMP)");
+    expect(workflow).toContain("$env:RUNNER_TEMP = $runnerRoot");
+    expect(workflow).toMatch(
+      /Invoke-CandidateSetup \$previousRoot 0[\s\S]*'IndexedDB'[\s\S]*Invoke-CandidateSetup \$installRoot 2[\s\S]*::Delete\(\$marker, \$false\)[\s\S]*Invoke-CandidateSetup \$installRoot 0/,
+    );
+    const smoke = fs.readFileSync(
+      "scripts/smoke-windows-packaged-startup.mts",
+      "utf8",
+    );
+    expect(smoke).toMatch(
+      /fixture\?\.target \?\? defaultRoot[\s\S]*seedUpgradeProfile\(userDataPath\)[\s\S]*path.join\(userDataPath, "logs", STARTUP_LOG\)/,
+    );
+    expect(smoke).toMatch(
+      /verifyInstallerUpgrade\(fixture, root\)[\s\S]*mkdirSync\(path.join\(defaultRoot, "logs"\)[\s\S]*secondLaunch = await launchPackagedApp[\s\S]*eventOffset: firstLaunch.nextEventOffset[\s\S]*verifyUpgradeData\(userDataPath\)/,
+    );
+    expect(smoke).toMatch(
+      /renameSync\(uninstaller, held\)[\s\S]*upgradeFingerprint\(target\)[\s\S]*finally[\s\S]*renameSync\(held, uninstaller\)/,
+    );
+    expect(smoke).toContain(
+      "ownedPaths.push(fixture.target, fixture.parked, fixture.sentinel)",
+    );
+    expect(workflow).toContain(
+      "scripts/smoke-windows-packaged-startup.mts $env:PROMPTHUB_E2E_EXECUTABLE_PATH --verify-installer $installer",
+    );
   });
 
   it("ships the pinned Codex Dream Skin runtime outside the asar archive", () => {

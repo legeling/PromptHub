@@ -34,6 +34,7 @@ describe("data path bootstrap", () => {
     tempDirs.push(appDataDir);
 
     const configuredPath = path.join(appDataDir, "external-data");
+    fs.mkdirSync(configuredPath);
     writeConfiguredDataPath(appDataDir, configuredPath);
 
     expect(readConfiguredDataPath(appDataDir)).toBe(configuredPath);
@@ -88,9 +89,15 @@ describe("data path bootstrap", () => {
 
     const expectedPath = path.win32.join("D:\\toolkits\\PromptHub", "data");
 
-    // Simulate: defaultUserDataPath has no data, install-scoped path has data
-    const hasExistingAppDataMock = (targetPath: string): boolean =>
-      targetPath === expectedPath;
+    const physicalRoot = path.join(rootDir, "data");
+    fs.mkdirSync(path.join(physicalRoot, "skills"), { recursive: true });
+    expect(
+      getInstallScopedDataPath(
+        "D:\\toolkits\\PromptHub\\PromptHub.exe",
+        "win32",
+        true,
+      ),
+    ).toBe(expectedPath);
 
     expect(
       resolveInitialUserDataPath(
@@ -103,11 +110,11 @@ describe("data path bootstrap", () => {
         },
         {
           readConfiguredDataPath: () => null,
-          hasExistingAppData: hasExistingAppDataMock,
+          getInstallScopedDataPath: () => physicalRoot,
           isPathWritable: () => true,
         },
       ),
-    ).toBe(expectedPath);
+    ).toBe(physicalRoot);
   });
 
   it("falls back to defaultUserDataPath when install-scoped path has no existing data (upgrade protection)", () => {
@@ -133,7 +140,6 @@ describe("data path bootstrap", () => {
         },
         {
           readConfiguredDataPath: () => null,
-          hasExistingAppData: () => false,
           isPathWritable: () => true,
         },
       ),
@@ -167,7 +173,6 @@ describe("data path bootstrap", () => {
         },
         {
           readConfiguredDataPath: () => null,
-          hasExistingAppData: () => false,
           isPathWritable: () => true,
         },
       ),
@@ -506,7 +511,6 @@ describe("data path bootstrap", () => {
           },
           {
             readConfiguredDataPath: () => null,
-            hasExistingAppData: () => false,
             isPathWritable: () => true,
           },
         ),

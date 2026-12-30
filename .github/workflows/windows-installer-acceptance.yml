@@ -30,7 +30,7 @@ jobs:
         shell: pwsh
         run: |
           if ($env:RELEASE_TAG -notmatch '^v\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$') { throw 'Expected a stable or prerelease candidate tag' }
-          git diff --exit-code $env:RELEASE_TAG HEAD -- apps/desktop/src packages/core/src packages/db/src packages/shared pnpm-lock.yaml
+          git diff --exit-code $env:RELEASE_TAG HEAD -- apps/desktop/src apps/desktop/resources/installer.nsh apps/desktop/resources/upgrade-data.nsh apps/desktop/electron-builder.config.cjs packages/core/src packages/db/src packages/shared pnpm-lock.yaml
           if ($LASTEXITCODE -ne 0) { throw 'Candidate application source differs from acceptance checkout' }
       - uses: actions/setup-node@v6
         with:
@@ -61,13 +61,36 @@ jobs:
         shell: pwsh
         run: |
           $version = $env:RELEASE_TAG.Substring(1)
-          $installer = Join-Path $env:RUNNER_TEMP "candidate-download/PromptHub-Setup-$version-x64.exe"
-          $installRoot = Join-Path $env:RUNNER_TEMP 'prompthub-installed-acceptance'
-          $process = Start-Process -FilePath $installer -ArgumentList @('/S', "/D=$installRoot") -Wait -PassThru
-          if ($process.ExitCode -ne 0) { throw "Installer exited $($process.ExitCode)" }
+          $runnerRoot = node -p "require('node:fs').realpathSync.native(process.env.RUNNER_TEMP)"
+          if ($LASTEXITCODE -ne 0 -or !$runnerRoot) { throw 'Cannot normalize runner temp directory' }
+          $env:RUNNER_TEMP = $runnerRoot
+          $installer = Join-Path $runnerRoot "candidate-download/PromptHub-Setup-$version-x64.exe"
+          $installRoot = Join-Path $runnerRoot 'prompthub-installed-acceptance'
+          $previousRoot = Join-Path $runnerRoot 'prompthub-previous-acceptance'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or (Test-Path $previousRoot) -or (Test-Path $installRoot)) {
+            throw 'Refusing to reuse an existing installation'
+          }
+          function Invoke-CandidateSetup([string]$Destination, [int]$ExpectedExit) {
+            $process = Start-Process -FilePath $installer -ArgumentList @('/S', "/D=$Destination") -Wait -PassThru
+            if ($process.ExitCode -ne $ExpectedExit) { throw "Installer exited $($process.ExitCode), expected $ExpectedExit" }
+          }
+          Invoke-CandidateSetup $previousRoot 0
+          $previousExe = Join-Path $previousRoot 'PromptHub.exe'
+          if (!(Test-Path $previousExe)) { throw 'Previous installation missing' }
+          # Refuse relocation with protected data, then accept the same clean old tree.
+          $marker = Join-Path $previousRoot 'IndexedDB'
+          New-Item -ItemType Directory -Path $marker -ErrorAction Stop | Out-Null
+          try {
+            Invoke-CandidateSetup $installRoot 2
+            if (!(Test-Path $previousExe) -or !(Test-Path $marker)) { throw 'Protected old tree changed' }
+          } finally {
+            if (Test-Path $marker) { [IO.Directory]::Delete($marker, $false) }
+          }
+          Invoke-CandidateSetup $installRoot 0
+          if (Test-Path $previousExe) { throw 'Clean old installation was not removed' }
           $env:PROMPTHUB_E2E_EXECUTABLE_PATH = Join-Path $installRoot 'PromptHub.exe'
           if (!(Test-Path $env:PROMPTHUB_E2E_EXECUTABLE_PATH)) { throw 'Installed executable is missing' }
-          pnpm exec node --experimental-strip-types scripts/smoke-windows-packaged-startup.mts $env:PROMPTHUB_E2E_EXECUTABLE_PATH
+          pnpm exec node --experimental-strip-types scripts/smoke-windows-packaged-startup.mts $env:PROMPTHUB_E2E_EXECUTABLE_PATH --verify-installer $installer
           if ($LASTEXITCODE -ne 0) { throw 'Installed Skill upgrade recovery failed' }
           $env:PROMPTHUB_E2E_INSTALLER_PATH = $installer
           $env:PROMPTHUB_E2E_HEADED = '0'
