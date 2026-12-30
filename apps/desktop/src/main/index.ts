@@ -219,7 +219,10 @@ const packagedStartupSmoke =
     env: process.env,
     isPackaged: app.isPackaged,
     platform: process.platform,
-    onExit: () => setImmediate(() => app.quit()),
+    onExit: () => {
+      logStartupEvent({ event: "startup:smoke_ready" });
+      setImmediate(() => app.quit());
+    },
     logMigration: (status) =>
       logStartupEvent({
         event: "startup:renderer_persistence_migration",
@@ -364,6 +367,7 @@ function registerDatabaseBoundIpc(database: Database.Database): void {
       });
       packagedStartupSmoke.controller.onRendererPersistenceMigration(result);
     },
+    packagedStartupSmoke.controller.onRendererPersistenceRead,
   );
 }
 
@@ -1149,11 +1153,7 @@ app.whenReady().then(async () => {
       return;
     }
 
-    // A second packaged instance on Windows may still reach whenReady() before quit
-    // if we only call app.quit() after failing the single-instance lock.
-    // Guard bootstrap here so the loser instance never continues into createWindow/loadFile.
-    // Windows 上第二个实例在拿不到单实例锁后，仍可能先进入 whenReady() 再退出。
-    // 这里再次拦截，确保失败实例不会继续执行 createWindow/loadFile。
+    // Windows 上失去单实例锁的进程仍可能先进入 whenReady()，必须在打开库和窗口前拦截。
     if (!gotTheLock && !isE2E) {
       app.quit();
       return;

@@ -220,13 +220,15 @@ describe("ipc index registration order", () => {
       },
     );
     const migrationCallback = vi.fn();
+    const readCallback = vi.fn();
     const { registerAllIPC } = await import("../../../src/main/ipc/index");
 
-    registerAllIPC(database, vi.fn(), vi.fn(), migrationCallback);
+    registerAllIPC(database, vi.fn(), vi.fn(), migrationCallback, readCallback);
     expect(registerSettingsIPCMock).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({
         onRendererPersistenceMigration: migrationCallback,
+        onRendererPersistenceRead: readCallback,
       }),
     );
     expect(rebind).toBeDefined();
@@ -236,6 +238,7 @@ describe("ipc index registration order", () => {
       expect.anything(),
       expect.objectContaining({
         onRendererPersistenceMigration: migrationCallback,
+        onRendererPersistenceRead: readCallback,
       }),
     );
   });

@@ -28,6 +28,7 @@ export type PackagedStartupSmokeRendererPersistenceMigrationStatus =
 
 export interface PackagedStartupSmokeExitBarrier {
   signalWindowReady(): void;
+  signalRendererPersistenceRead(): void;
   signalRendererPersistenceMigration(
     status: PackagedStartupSmokeRendererPersistenceMigrationStatus,
   ): void;
@@ -36,6 +37,7 @@ export interface PackagedStartupSmokeExitBarrier {
 export interface PackagedStartupSmokeController {
   enabled: boolean;
   onWindowReady(): void;
+  onRendererPersistenceRead(): void;
   onRendererPersistenceMigration(result: {
     status: PackagedStartupSmokeRendererPersistenceMigrationStatus;
   }): void;
@@ -151,10 +153,11 @@ export function createPackagedStartupSmokeExitBarrier(options: {
   let windowReady = false;
   let migrationStatus: PackagedStartupSmokeRendererPersistenceMigrationStatus | null =
     null;
+  let persistedStateRead = false;
   let exitCalled = false;
 
   const tryExit = (): void => {
-    if (!options.enabled || exitCalled || !windowReady || !migrationStatus) {
+    if (!options.enabled || exitCalled || !windowReady || !persistedStateRead) {
       return;
     }
     exitCalled = true;
@@ -164,6 +167,14 @@ export function createPackagedStartupSmokeExitBarrier(options: {
   return {
     signalWindowReady() {
       windowReady = true;
+      tryExit();
+    },
+    signalRendererPersistenceRead() {
+      // 渲染层先 await migrate 再 get。迁移前的其他读取不能证明新连接可用。
+      if (!migrationStatus) {
+        return;
+      }
+      persistedStateRead = true;
       tryExit();
     },
     signalRendererPersistenceMigration(status) {
@@ -184,6 +195,7 @@ export function createPackagedStartupSmokeController(options: {
   return {
     enabled: options.enabled,
     onWindowReady: barrier.signalWindowReady,
+    onRendererPersistenceRead: barrier.signalRendererPersistenceRead,
     onRendererPersistenceMigration(result) {
       if (!options.enabled) return;
       options.logMigration(result.status);

@@ -13,6 +13,7 @@ import { createUpgradeDataSnapshot } from "../../../src/main/services/upgrade-ba
 import { DatabaseAdapter, SCHEMA } from "@prompthub/db";
 import {
   checkUpgradeRows,
+  waitForPackagedLaunch,
   requireSnapshot,
 } from "../../../scripts/smoke-windows-packaged-startup.mts";
 import { tmpdir } from "node:os";
@@ -260,6 +261,95 @@ describe("Windows installer branch and release acceptance", () => {
         "0.7.3",
       ),
     ).toThrow();
+  });
+
+  it("requires fresh, complete events from the installed data root and the launched PID, even on exit zero", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "ph-installed-startup-"));
+    const userDataPath = path.join(root, "installation", "data");
+    const logs = path.join(userDataPath, "logs");
+    const other = path.join(root, "AppData", "Roaming", "PromptHub");
+    const pid = process.pid;
+    const child = { pid, exitCode: 0, signalCode: null };
+    const options = {
+      userDataPath,
+      eventOffset: 1,
+      expectedCanonicalStatus: "already-canonical",
+      expectedMigrationStatus: "already-complete",
+      requireUpgradeProof: true,
+    } as const;
+    const events = [
+      { event: "startup:upgrade_backup", status: "snapshot-created" },
+      {
+        event: "startup:canonical_storage_authority",
+        status: "already-canonical",
+      },
+      { event: "startup:db_initialized", userDataPath, dbEmpty: false },
+      { event: "startup:window_ready" },
+      {
+        event: "startup:renderer_persistence_migration",
+        status: "already-complete",
+      },
+      { event: "startup:smoke_ready" },
+    ].map((event) => ({ ...event, pid }));
+    const write = (records: object[]) =>
+      writeFileSync(
+        path.join(logs, "startup.log"),
+        [events.at(-1), ...records]
+          .map((record) => JSON.stringify(record))
+          .join("\n") + "\n",
+      );
+    try {
+      mkdirSync(logs, { recursive: true });
+      mkdirSync(path.join(other, "logs"), { recursive: true });
+      write(events);
+      await expect(waitForPackagedLaunch(child, options)).resolves.toEqual(
+        events,
+      );
+      await expect(
+        waitForPackagedLaunch(child, { ...options, userDataPath: other }),
+      ).rejects.toThrow("Incomplete");
+      await expect(
+        waitForPackagedLaunch({ ...child, pid: pid + 1 }, options),
+      ).rejects.toThrow("Incomplete");
+      await expect(
+        waitForPackagedLaunch({ ...child, exitCode: 1 }, options),
+      ).rejects.toThrow("cleanly");
+      await expect(
+        waitForPackagedLaunch(
+          { ...child, signalCode: "SIGTERM", exitCode: null },
+          options,
+        ),
+      ).rejects.toThrow("cleanly");
+      write(events.slice(0, -1));
+      await expect(waitForPackagedLaunch(child, options)).rejects.toThrow(
+        "Incomplete",
+      );
+      write(
+        events.map((event) => {
+          if (event.event === "startup:db_initialized") {
+            return { ...event, userDataPath: other };
+          }
+          return event;
+        }),
+      );
+      await expect(waitForPackagedLaunch(child, options)).rejects.toThrow(
+        "Incomplete",
+      );
+      write([
+        ...events,
+        {
+          pid,
+          event: "startup:canonical_storage_authority",
+          status: "recovery-required",
+          error: "invalid prompt version",
+        },
+      ]);
+      await expect(waitForPackagedLaunch(child, options)).rejects.toThrow(
+        "invalid prompt version",
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("preserves guarded Skill metadata and independently verifies the live and snapshot files", async () => {

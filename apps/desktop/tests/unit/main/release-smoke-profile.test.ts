@@ -196,12 +196,14 @@ describe("packaged startup smoke profile", () => {
     expect(setup.controller.enabled).toBe(true);
     setup.controller.onRendererPersistenceMigration({ status: "migrated" });
     setup.controller.onWindowReady();
+    expect(exit).not.toHaveBeenCalled();
+    setup.controller.onRendererPersistenceRead();
     expect(logMigration).toHaveBeenCalledWith("migrated");
     expect(exit).toHaveBeenCalledOnce();
   });
 
   it.each(["migration-first", "window-first"] as const)(
-    "exits once after both smoke signals arrive (%s)",
+    "waits for the post-migration read before exiting (%s)",
     (order) => {
       const exit = vi.fn();
       const barrier = createPackagedStartupSmokeExitBarrier({
@@ -209,6 +211,7 @@ describe("packaged startup smoke profile", () => {
         onExit: exit,
       });
 
+      barrier.signalRendererPersistenceRead();
       if (order === "migration-first") {
         barrier.signalRendererPersistenceMigration("migrated");
         expect(exit).not.toHaveBeenCalled();
@@ -219,6 +222,8 @@ describe("packaged startup smoke profile", () => {
         barrier.signalRendererPersistenceMigration("migrated");
       }
 
+      expect(exit).not.toHaveBeenCalled();
+      barrier.signalRendererPersistenceRead();
       expect(exit).toHaveBeenCalledOnce();
     },
   );
@@ -233,7 +238,9 @@ describe("packaged startup smoke profile", () => {
     barrier.signalWindowReady();
     barrier.signalWindowReady();
     barrier.signalRendererPersistenceMigration("migrated");
+    barrier.signalRendererPersistenceRead();
     barrier.signalRendererPersistenceMigration("already-complete");
+    barrier.signalRendererPersistenceRead();
     barrier.signalWindowReady();
 
     expect(exit).toHaveBeenCalledOnce();
@@ -248,6 +255,7 @@ describe("packaged startup smoke profile", () => {
 
     barrier.signalRendererPersistenceMigration("migrated");
     barrier.signalWindowReady();
+    barrier.signalRendererPersistenceRead();
 
     expect(exit).not.toHaveBeenCalled();
   });
@@ -263,6 +271,8 @@ describe("packaged startup smoke profile", () => {
 
     controller.onWindowReady();
     controller.onRendererPersistenceMigration({ status: "migrated" });
+    expect(exit).not.toHaveBeenCalled();
+    controller.onRendererPersistenceRead();
 
     expect(logMigration).toHaveBeenCalledWith("migrated");
     expect(exit).toHaveBeenCalledOnce();

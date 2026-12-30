@@ -32,6 +32,7 @@ const SeedDatabase = sqlite3Wasm.Database as new (path: string) => SeedDatabase;
 const BRANCH_BASELINE = "v0.7.2";
 const ALTERNATE_DIRECTORY = "prompthub-relocated-acceptance";
 const FIXTURE_ID = "windows-upgrade-roundtrip";
+const INITIAL_PROMPT_VERSION = 1;
 const PROMPT_BODY = "跨版本保留 Prompt";
 // 独立烟测由 Node 直接执行，固定 ID 只含无需转义的字符，与受管目录编码一致。
 const SKILL_PACKAGE = path.join("data", "skills", FIXTURE_ID, "files");
@@ -59,6 +60,9 @@ const PACKAGED_STARTUP_SMOKE_AUTO_EXIT_ENV =
   "PROMPTHUB_PACKAGED_STARTUP_SMOKE_AUTO_EXIT";
 
 interface StartupEvent {
+  pid?: number;
+  userDataPath?: string;
+  dbEmpty?: boolean;
   currentVersion?: string;
   previousVersion?: string;
   snapshotBackupId?: string;
@@ -174,25 +178,20 @@ function formatFailureDiagnostics(rootPath: string, output: string): string {
   const relativeFiles = files.map((filePath) =>
     path.relative(rootPath, filePath),
   );
-  const startupLogs = files
-    .filter((filePath) => path.basename(filePath) === "startup.log")
-    .map((filePath) => {
-      let content: string;
-      try {
-        content = fs
-          .readFileSync(filePath, "utf8")
-          .slice(-MAX_DIAGNOSTIC_LOG_CHARS);
-      } catch (error) {
-        content = `<unreadable: ${error instanceof Error ? error.message : String(error)}>`;
-      }
-      return `--- ${path.relative(rootPath, filePath)} ---\n${content}`;
-    });
+  // 单独读取目标日志，避免大量快照文件触发诊断文件数上限后漏掉真正的启动记录。
+  const logPath = path.join(rootPath, "logs", STARTUP_LOG);
+  let content: string;
+  try {
+    content = fs.readFileSync(logPath, "utf8").slice(-MAX_DIAGNOSTIC_LOG_CHARS);
+  } catch (error) {
+    content = `<unreadable: ${String(error)}>`;
+  }
   return [
-    `Isolated root: ${rootPath}`,
+    `Expected userData root: ${rootPath}`,
     `Files (${relativeFiles.length}${files.length === MAX_DIAGNOSTIC_FILES ? "+" : ""}):`,
     relativeFiles.join("\n") || "<none>",
-    "Startup logs:",
-    startupLogs.join("\n") || "<none>",
+    logPath,
+    content,
     "Child output:",
     output || "<none>",
   ].join("\n");
@@ -212,105 +211,126 @@ interface LaunchResult {
   nextEventOffset: number;
 }
 
-interface LaunchOptions {
-  executablePath: string;
-  environment: NodeJS.ProcessEnv;
-  logPath: string;
-  rootPath: string;
+interface LaunchExpectation {
+  userDataPath: string;
+  requireUpgradeProof?: boolean;
   eventOffset: number;
   expectedCanonicalStatus: ExpectedCanonicalStatus;
   expectedMigrationStatus: ExpectedMigrationStatus;
   expectedUpgradeStatus?: "snapshot-created" | "not-an-upgrade";
 }
 
-function readLaunchEvents(
-  logPath: string,
-  eventOffset: number,
-): StartupEvent[] {
-  return readStartupEvents(logPath).slice(eventOffset);
+interface LaunchOptions extends LaunchExpectation {
+  executablePath: string;
+  environment: NodeJS.ProcessEnv;
 }
 
 function findStartupFailure(events: StartupEvent[]): StartupEvent | undefined {
-  return events.find((entry) =>
-    [
-      "startup:upgrade_backup_failed_to_bootstrap",
-      "startup:canonical_storage_authority_failed",
-    ].includes(String(entry.event)),
+  return events.find(
+    (entry) =>
+      [
+        "startup:upgrade_backup_failed_to_bootstrap",
+        "startup:canonical_storage_authority_failed",
+      ].includes(String(entry.event)) ||
+      entry.status === "recovery-required" ||
+      entry.status === "snapshot-failed",
   );
 }
 
-function launchIsReady(
-  events: StartupEvent[],
-  expectedCanonicalStatus: ExpectedCanonicalStatus,
-  expectedMigrationStatus: ExpectedMigrationStatus,
-  expectedUpgradeStatus: "snapshot-created" | "not-an-upgrade",
-): boolean {
-  const windowReady = events.some(
-    (entry) => entry.event === "startup:window_ready",
-  );
-  const canonicalReady = events.some(
-    (entry) =>
-      entry.event === "startup:canonical_storage_authority" &&
-      entry.status === expectedCanonicalStatus,
-  );
-  const migrationReady = events.some(
-    (entry) =>
-      entry.event === "startup:renderer_persistence_migration" &&
-      entry.status === expectedMigrationStatus,
-  );
-  if (expectedCanonicalStatus === "already-canonical") {
-    return canonicalReady && migrationReady && windowReady;
-  }
-  const upgradeCreated = events.some(
-    (entry) =>
-      entry.event === "startup:upgrade_backup" &&
-      entry.status === expectedUpgradeStatus,
-  );
-  return upgradeCreated && canonicalReady && migrationReady && windowReady;
-}
-
-async function waitForPackagedLaunch(
-  child: ChildProcessWithoutNullStreams,
-  logPath: string,
-  eventOffset: number,
-  expectedCanonicalStatus: ExpectedCanonicalStatus,
-  expectedMigrationStatus: ExpectedMigrationStatus,
-  expectedUpgradeStatus: "snapshot-created" | "not-an-upgrade",
-  getOutput: () => string,
+/**
+ * 仅认本次子进程在指定数据根追加的记录。退出后再次读取，避免漏掉晚到的失败事件。
+ * @throws 出现恢复状态、读错数据库、异常退出或缺少完整事件时阻断验收。
+ */
+export async function waitForPackagedLaunch(
+  child: Pick<
+    ChildProcessWithoutNullStreams,
+    "pid" | "exitCode" | "signalCode"
+  >,
+  options: LaunchExpectation,
 ): Promise<StartupEvent[]> {
-  const deadline = Date.now() + STARTUP_TIMEOUT_MS;
+  const {
+    userDataPath,
+    eventOffset,
+    expectedCanonicalStatus,
+    expectedMigrationStatus,
+    requireUpgradeProof,
+  } = options;
+  const logPath = path.join(userDataPath, "logs", STARTUP_LOG);
+  let deadline = Date.now() + STARTUP_TIMEOUT_MS;
+  if (!child.pid) {
+    throw new Error("Missing packaged process ID");
+  }
+  console.log("Checking packaged startup", child.pid, logPath, eventOffset);
   while (Date.now() < deadline) {
-    const events = readLaunchEvents(logPath, eventOffset);
-    const startupFailure = findStartupFailure(events);
-    if (startupFailure) {
+    const events = readStartupEvents(logPath)
+      .slice(eventOffset)
+      .filter((entry) => entry.pid === child.pid);
+    const failure = findStartupFailure(events);
+    if (failure) {
       throw new Error(
-        `Packaged startup reported ${String(startupFailure.event)}: ${String(startupFailure.error ?? "unknown error")}`,
+        `Packaged startup reported ${String(failure.event)}: ${String(failure.error ?? failure.status)}`,
       );
     }
+    if (child.signalCode || (child.exitCode !== null && child.exitCode !== 0)) {
+      throw new Error(
+        `Packaged app did not exit cleanly (${child.signalCode ?? child.exitCode})`,
+      );
+    }
+    // 窗口与迁移均就绪后仍沿用原来的退出时限，退出码为零也必须核对最终日志。
     if (
-      launchIsReady(
-        events,
-        expectedCanonicalStatus,
-        expectedMigrationStatus,
-        expectedUpgradeStatus,
+      events.some((entry) => entry.event === "startup:window_ready") &&
+      events.some(
+        (entry) => entry.event === "startup:renderer_persistence_migration",
       )
     ) {
-      return events;
+      deadline = Math.min(deadline, Date.now() + PROCESS_EXIT_GRACE_MS);
     }
-    if (child.exitCode !== null) {
-      throw new Error(
-        `Packaged app exited before startup completed (code ${child.exitCode}).\n${getOutput()}`,
+    if (child.exitCode === 0) {
+      const db = events.find(
+        (entry) => entry.event === "startup:db_initialized",
       );
+      const hasEvent = (name: string, status?: string) =>
+        events.some(
+          (entry) =>
+            entry.event === name &&
+            (status === undefined || entry.status === status),
+        );
+      if (
+        !db?.userDataPath ||
+        path.relative(userDataPath, db.userDataPath) ||
+        !hasEvent(
+          "startup:upgrade_backup",
+          options.expectedUpgradeStatus ?? "snapshot-created",
+        ) ||
+        !hasEvent(
+          "startup:canonical_storage_authority",
+          expectedCanonicalStatus,
+        ) ||
+        !hasEvent(
+          "startup:renderer_persistence_migration",
+          expectedMigrationStatus,
+        ) ||
+        !hasEvent("startup:window_ready") ||
+        (requireUpgradeProof &&
+          (db.dbEmpty !== false || !hasEvent("startup:smoke_ready")))
+      ) {
+        throw new Error(
+          `Incomplete packaged startup for PID ${child.pid} in ${logPath}: ${JSON.stringify(events)}`,
+        );
+      }
+      return events;
     }
     await delay(POLL_INTERVAL_MS);
   }
   throw new Error(
-    `Timed out waiting for packaged Windows upgrade startup.\n${getOutput()}`,
+    `Timed out waiting for packaged Windows startup and clean exit in ${logPath}`,
   );
 }
 
 function stopProcessTree(child: ChildProcessWithoutNullStreams): void {
-  if (child.exitCode !== null || child.pid === undefined) return;
+  if (child.exitCode !== null || child.signalCode || child.pid === undefined) {
+    return;
+  }
   spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
     stdio: "ignore",
     windowsHide: true,
@@ -328,18 +348,20 @@ function spawnPackagedApp(
   });
 }
 
-async function launchPackagedApp({
-  executablePath,
-  environment,
-  logPath,
-  rootPath,
-  eventOffset,
-  expectedCanonicalStatus,
-  expectedMigrationStatus,
-  expectedUpgradeStatus = "snapshot-created",
-}: LaunchOptions): Promise<LaunchResult> {
+async function launchPackagedApp(
+  options: LaunchOptions,
+): Promise<LaunchResult> {
+  const { executablePath, environment, userDataPath } = options;
+  const logPath = path.join(userDataPath, "logs", STARTUP_LOG);
   let output = "";
   const child = spawnPackagedApp(executablePath, environment);
+  let outputClosed = false;
+  child.once("close", () => {
+    outputClosed = true;
+  });
+  child.on("error", (error) => {
+    output = appendBounded(output, Buffer.from(error.message));
+  });
   child.stdout.on("data", (chunk: Buffer) => {
     output = appendBounded(output, chunk);
   });
@@ -348,27 +370,27 @@ async function launchPackagedApp({
   });
 
   try {
-    const events = await waitForPackagedLaunch(
-      child,
-      logPath,
-      eventOffset,
-      expectedCanonicalStatus,
-      expectedMigrationStatus,
-      expectedUpgradeStatus,
-      () => output,
-    );
-    await waitForPackagedProcessExit(child, PROCESS_EXIT_GRACE_MS);
-    if (child.exitCode !== 0) {
-      throw new Error(
-        `Packaged app did not exit cleanly after startup (code ${child.exitCode}).\n${output}`,
-      );
+    const events = await waitForPackagedLaunch(child, options);
+    // exit 可能先于 stderr 排空，残留进程持有管道也不能无限等待。
+    const deadline = Date.now() + PROCESS_EXIT_GRACE_MS;
+    while (!outputClosed) {
+      if (Date.now() >= deadline) {
+        throw new Error("Packaged process output remained open after exit");
+      }
+      await delay(POLL_INTERVAL_MS);
+    }
+    if (
+      options.requireUpgradeProof &&
+      output.includes("Database already closed")
+    ) {
+      throw new Error("Packaged upgrade accessed a closed database");
     }
     return {
       events,
       nextEventOffset: readStartupEvents(logPath).length,
     };
   } catch (error) {
-    console.error(formatFailureDiagnostics(rootPath, output));
+    console.error(formatFailureDiagnostics(userDataPath, output));
     throw error;
   } finally {
     stopProcessTree(child);
@@ -439,7 +461,7 @@ function upgradeFingerprint(directory: string): string {
 interface NativeVerifier {
   exec(sql: string): unknown;
   prepare(sql: string): {
-    run(...bindings: string[]): unknown;
+    run(...bindings: (string | number)[]): unknown;
     get(...bindings: string[]): unknown;
   };
   close(): void;
@@ -468,16 +490,30 @@ export function checkUpgradeRows(
     try {
       fs.writeFileSync(entry, SKILL_BODY, { flag: "wx" });
       created = true;
+      // 与 PromptDB.create 一致，当前版本必须指向同一事务内的首版，否则启动会进入恢复模式。
+      const now = Date.now();
       database
         .prepare(
-          "INSERT INTO prompts(id,title,user_prompt,created_at,updated_at) VALUES(?,?,?,unixepoch(),unixepoch())",
+          "INSERT INTO prompts(id,title,user_prompt,current_version,created_at,updated_at) VALUES(?,?,?,?,?,?)",
         )
-        .run(FIXTURE_ID, FIXTURE_ID, PROMPT_BODY);
+        .run(
+          FIXTURE_ID,
+          FIXTURE_ID,
+          PROMPT_BODY,
+          INITIAL_PROMPT_VERSION,
+          now,
+          now,
+        );
       database
         .prepare(
-          "INSERT INTO skills(id,name,local_repo_path,created_at,updated_at) VALUES(?,?,?,unixepoch(),unixepoch())",
+          "INSERT INTO prompt_versions(id,prompt_id,version,user_prompt,created_at) VALUES(?,?,?,?,?)",
         )
-        .run(FIXTURE_ID, FIXTURE_ID, managed);
+        .run(FIXTURE_ID, FIXTURE_ID, INITIAL_PROMPT_VERSION, PROMPT_BODY, now);
+      database
+        .prepare(
+          "INSERT INTO skills(id,name,local_repo_path,created_at,updated_at) VALUES(?,?,?,?,?)",
+        )
+        .run(FIXTURE_ID, FIXTURE_ID, managed, now, now);
       database.exec("COMMIT");
     } catch (error) {
       database.exec("ROLLBACK");
@@ -489,7 +525,7 @@ export function checkUpgradeRows(
   }
   const row = database
     .prepare(
-      "SELECT p.user_prompt, s.name, s.local_repo_path, s.content FROM prompts p JOIN skills s ON p.id=s.id WHERE p.id=?",
+      "SELECT p.user_prompt, p.current_version, v.user_prompt AS version_body, s.name, s.local_repo_path, s.content FROM prompts p JOIN prompt_versions v ON v.prompt_id=p.id AND v.version=p.current_version JOIN skills s ON p.id=s.id WHERE p.id=?",
     )
     .get(FIXTURE_ID) as Record<string, unknown> | undefined;
   const check = database.prepare("PRAGMA quick_check").get() as {
@@ -498,6 +534,8 @@ export function checkUpgradeRows(
   if (
     check.quick_check !== "ok" ||
     row?.user_prompt !== PROMPT_BODY ||
+    row.current_version !== INITIAL_PROMPT_VERSION ||
+    row.version_body !== PROMPT_BODY ||
     row.name !== FIXTURE_ID ||
     row.local_repo_path !== managed ||
     row.content !== null
@@ -805,8 +843,7 @@ async function main(): Promise<void> {
         {
           executablePath: path.resolve(baseline),
           environment,
-          logPath,
-          rootPath: root,
+          userDataPath,
           eventOffset: initialEventCount,
           expectedCanonicalStatus: "waiting-renderer-migration",
           expectedMigrationStatus: "migrated",
@@ -833,8 +870,7 @@ async function main(): Promise<void> {
     const firstLaunch = await launchPackagedApp({
       executablePath,
       environment,
-      logPath,
-      rootPath: root,
+      userDataPath,
       eventOffset: initialEventCount,
       expectedCanonicalStatus: "waiting-renderer-migration",
       expectedMigrationStatus: "migrated",
@@ -881,12 +917,18 @@ async function main(): Promise<void> {
       }
       fs.mkdirSync(path.join(defaultRoot, "logs"), { recursive: true });
     }
+    let secondUpgradeStatus: LaunchExpectation["expectedUpgradeStatus"] =
+      "not-an-upgrade";
+    if (baselineTag) {
+      secondUpgradeStatus = "snapshot-created";
+    }
     const secondLaunch = await launchPackagedApp({
       executablePath,
       environment,
-      logPath,
-      rootPath: root,
+      userDataPath,
       eventOffset: firstLaunch.nextEventOffset,
+      requireUpgradeProof: Boolean(baselineTag),
+      expectedUpgradeStatus: secondUpgradeStatus,
       expectedCanonicalStatus: "already-canonical",
       expectedMigrationStatus: "already-complete",
     });
