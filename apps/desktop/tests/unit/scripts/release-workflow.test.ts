@@ -1,6 +1,15 @@
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { getManagedSkillPackagePath } from "@prompthub/core/skill-storage-files";
+import { ensureSkillPayloadGuards } from "@prompthub/db/init";
+import { createUpgradeDataSnapshot } from "../../../src/main/services/upgrade-backup";
 import { DatabaseAdapter, SCHEMA } from "@prompthub/db";
 import {
   checkUpgradeRows,
@@ -253,24 +262,74 @@ describe("Windows installer branch and release acceptance", () => {
     ).toThrow();
   });
 
-  it("reopens seeded Prompt and Skill records and detects modified content on disk", () => {
+  it("preserves guarded Skill metadata and independently verifies the live and snapshot files", async () => {
     const directory = mkdtempSync(path.join(tmpdir(), "ph-upgrade-rows-"));
-    const file = path.join(directory, "prompthub.db");
+    const data = path.join(directory, "data");
+    const file = path.join(data, "prompthub.db");
+    const id = "windows-upgrade-roundtrip";
+    const managed = getManagedSkillPackagePath(id, path.join(data, "skills"));
+    const entry = path.join(managed, "SKILL.md");
     try {
+      mkdirSync(data);
       const database = new DatabaseAdapter(file);
       try {
         database.exec("BEGIN");
         database.exec(SCHEMA);
+        ensureSkillPayloadGuards(database);
         database.exec("COMMIT");
-        checkUpgradeRows(database, true);
+        checkUpgradeRows(database, directory, { seed: true });
+        expect(() =>
+          checkUpgradeRows(database, directory, { seed: true }),
+        ).toThrow("EEXIST");
+        checkUpgradeRows(database, directory);
+        expect(
+          database
+            .prepare(
+              "SELECT name, local_repo_path, content FROM skills WHERE id=?",
+            )
+            .get(id),
+        ).toEqual({
+          name: id,
+          local_repo_path: managed,
+          content: null,
+        });
+        expect(() =>
+          database.exec("UPDATE skills SET content='inline'"),
+        ).toThrow("Skill content must be stored in files");
       } finally {
         database.close();
       }
+      const { backupPath } = await createUpgradeDataSnapshot(directory, {
+        fromVersion: "0.7.2",
+        toVersion: "0.7.3",
+      });
+      const copy = path.join(backupPath, path.relative(directory, entry));
+      const snapshot = new DatabaseAdapter(
+        path.join(backupPath, "data", "prompthub.db"),
+      );
+      try {
+        const verifyCopy = () =>
+          checkUpgradeRows(snapshot, backupPath, { liveRoot: directory });
+        verifyCopy();
+        const bytes = readFileSync(entry);
+        expect(readFileSync(copy)).toEqual(bytes);
+        // 只改快照最后一个字节，避免通过长度检查或误读活动路径漏报。
+        bytes[bytes.length - 1] ^= 1;
+        writeFileSync(copy, bytes);
+        expect(verifyCopy).toThrow("SKILL.md SHA-256");
+      } finally {
+        snapshot.close();
+      }
       const reopened = new DatabaseAdapter(file);
       try {
-        checkUpgradeRows(reopened);
-        reopened.exec("UPDATE skills SET content='changed'");
-        expect(() => checkUpgradeRows(reopened)).toThrow("content mismatch");
+        checkUpgradeRows(reopened, directory);
+        reopened.exec("UPDATE skills SET local_repo_path = NULL");
+        expect(() => checkUpgradeRows(reopened, directory)).toThrow(
+          "metadata mismatch",
+        );
+        reopened.prepare("UPDATE skills SET local_repo_path=?").run(managed);
+        rmSync(entry);
+        expect(() => checkUpgradeRows(reopened, directory)).toThrow("SKILL.md");
       } finally {
         reopened.close();
       }

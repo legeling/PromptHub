@@ -33,7 +33,11 @@ const BRANCH_BASELINE = "v0.7.2";
 const ALTERNATE_DIRECTORY = "prompthub-relocated-acceptance";
 const FIXTURE_ID = "windows-upgrade-roundtrip";
 const PROMPT_BODY = "跨版本保留 Prompt";
-const SKILL_BODY = "# Preserved Skill\nUpgrade test content";
+// 独立烟测由 Node 直接执行，固定 ID 只含无需转义的字符，与受管目录编码一致。
+const SKILL_PACKAGE = path.join("data", "skills", FIXTURE_ID, "files");
+const SKILL_ENTRY = path.join(SKILL_PACKAGE, "SKILL.md");
+const SKILL_BODY = `---\nname: ${FIXTURE_ID}\ndescription: Upgrade fixture\n---\n# Preserved Skill\nUpgrade test content\n`;
+const SKILL_SHA256 = createHash("sha256").update(SKILL_BODY).digest("hex");
 const STARTUP_TIMEOUT_MS = 60_000;
 const INSTALLER_TIMEOUT_MS = 180_000;
 const PARKED_SUFFIX = ".prompthub-upgrade-data";
@@ -411,8 +415,12 @@ function upgradeFingerprint(directory: string): string {
   }
   const digest = createHash("sha256");
   const database = path.join(directory, "data", "prompthub.db");
+  const protectedFiles = [database];
+  if (process.env.PROMPTHUB_WINDOWS_BASELINE_TAG) {
+    protectedFiles.push(path.join(directory, SKILL_ENTRY));
+  }
   for (const file of [
-    database,
+    ...protectedFiles,
     ...files.sort().map((file) => path.join(upgrades, file)),
   ]) {
     const stat = fs.lstatSync(file);
@@ -437,42 +445,82 @@ interface NativeVerifier {
   close(): void;
 }
 
+interface UpgradeCheckOptions {
+  seed?: boolean;
+  liveRoot?: string;
+}
+
 /**
- * 仅在已退出的旧版创建的真实库中写入样本，随后对活动库及快照使用相同查询。
+ * 仅旧版退出后写入受管文件和元数据。快照库仍指向活动目录，验收必须读取快照自己的副本。
  * @throws 表结构不兼容、样本缺失、内容变化或完整性检查失败时中断验收。
  */
-export function checkUpgradeRows(database: NativeVerifier, seed = false): void {
+export function checkUpgradeRows(
+  database: NativeVerifier,
+  directory: string,
+  { seed = false, liveRoot = directory }: UpgradeCheckOptions = {},
+): void {
+  const managed = path.join(liveRoot, SKILL_PACKAGE);
+  const entry = path.join(directory, SKILL_ENTRY);
   if (seed) {
+    fs.mkdirSync(managed, { recursive: true });
     database.exec("BEGIN IMMEDIATE");
-    database
-      .prepare(
-        "INSERT INTO prompts(id,title,user_prompt,created_at,updated_at) VALUES(?,?,?,unixepoch(),unixepoch())",
-      )
-      .run(FIXTURE_ID, FIXTURE_ID, PROMPT_BODY);
-    database
-      .prepare(
-        "INSERT INTO skills(id,name,content,created_at,updated_at) VALUES(?,?,?,unixepoch(),unixepoch())",
-      )
-      .run(FIXTURE_ID, FIXTURE_ID, SKILL_BODY);
-    database.exec("COMMIT");
+    let created = false;
+    try {
+      fs.writeFileSync(entry, SKILL_BODY, { flag: "wx" });
+      created = true;
+      database
+        .prepare(
+          "INSERT INTO prompts(id,title,user_prompt,created_at,updated_at) VALUES(?,?,?,unixepoch(),unixepoch())",
+        )
+        .run(FIXTURE_ID, FIXTURE_ID, PROMPT_BODY);
+      database
+        .prepare(
+          "INSERT INTO skills(id,name,local_repo_path,created_at,updated_at) VALUES(?,?,?,unixepoch(),unixepoch())",
+        )
+        .run(FIXTURE_ID, FIXTURE_ID, managed);
+      database.exec("COMMIT");
+    } catch (error) {
+      database.exec("ROLLBACK");
+      if (created) {
+        fs.unlinkSync(entry);
+      }
+      throw error;
+    }
   }
   const row = database
     .prepare(
-      "SELECT p.user_prompt, s.content FROM prompts p JOIN skills s ON p.id=s.id WHERE p.id=?",
+      "SELECT p.user_prompt, s.name, s.local_repo_path, s.content FROM prompts p JOIN skills s ON p.id=s.id WHERE p.id=?",
     )
-    .get(FIXTURE_ID) as { user_prompt: string; content: string } | undefined;
+    .get(FIXTURE_ID) as Record<string, unknown> | undefined;
   const check = database.prepare("PRAGMA quick_check").get() as {
     quick_check: string;
   };
   if (
     check.quick_check !== "ok" ||
     row?.user_prompt !== PROMPT_BODY ||
-    row.content !== SKILL_BODY
+    row.name !== FIXTURE_ID ||
+    row.local_repo_path !== managed ||
+    row.content !== null
   ) {
     throw new Error(
-      "SQLite integrity or preserved Prompt/Skill content mismatch",
+      "SQLite integrity or preserved Prompt/Skill metadata mismatch",
     );
   }
+  if (
+    !fs.lstatSync(entry).isFile() ||
+    path.relative(
+      fs.realpathSync.native(directory),
+      fs.realpathSync.native(entry),
+    ) !== SKILL_ENTRY
+  ) {
+    throw new Error("Unsafe managed SKILL.md path");
+  }
+  const bytes = fs.readFileSync(entry);
+  const digest = createHash("sha256").update(bytes).digest("hex");
+  if (digest !== SKILL_SHA256 || bytes.toString("utf8") !== SKILL_BODY) {
+    throw new Error("SKILL.md SHA-256 or content mismatch");
+  }
+  console.log("Verified managed SKILL.md SHA-256", digest);
 }
 
 /**
@@ -482,7 +530,7 @@ export function checkUpgradeRows(database: NativeVerifier, seed = false): void {
 function checkNativeLibrary(
   root: string,
   directory: string,
-  seed = false,
+  options: UpgradeCheckOptions = {},
 ): void {
   const NativeDatabase = createRequire(import.meta.url)(
     path.join(root, "native-verifier", "node_modules", "better-sqlite3"),
@@ -494,11 +542,11 @@ function checkNativeLibrary(
     path.join(directory, "data", "prompthub.db"),
     {
       fileMustExist: true,
-      readonly: !seed,
+      readonly: !options.seed,
     },
   );
   try {
-    checkUpgradeRows(database, seed);
+    checkUpgradeRows(database, directory, options);
   } finally {
     database.close();
   }
@@ -810,7 +858,7 @@ async function main(): Promise<void> {
         ) {
           throw new Error("Expected the official baseline before upgrade");
         }
-        checkNativeLibrary(runnerTemp, userDataPath, true);
+        checkNativeLibrary(runnerTemp, userDataPath, { seed: true });
       }
       verifyInstallerUpgrade(fixture, root);
       if (
@@ -853,6 +901,7 @@ async function main(): Promise<void> {
       checkNativeLibrary(
         runnerTemp,
         path.join(userDataPath, "backups", "safety-points", "upgrades", id),
+        { liveRoot: userDataPath },
       );
       console.log(
         "Verified Prompt and Skill in the live database and the baseline safety snapshot",
