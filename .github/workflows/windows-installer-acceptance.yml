@@ -6,13 +6,18 @@ on:
       tag:
         description: Existing candidate release tag (drafts are supported)
         type: string
-        required: true
+        required: false
+      baseline_tag:
+        description: Branch-only upgrade probe from v0.7.2 (leave tag empty)
+        type: string
+        required: false
 
 permissions:
   contents: read
 
 jobs:
   installed-recovery:
+    if: inputs.baseline_tag == ''
     runs-on: windows-latest
     timeout-minutes: 20
     permissions:
@@ -103,3 +108,107 @@ jobs:
           path: apps/desktop/test-results
           if-no-files-found: ignore
           retention-days: 7
+
+  branch-upgrade:
+    if: inputs.baseline_tag != ''
+    runs-on: windows-latest
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      BASELINE_TAG: ${{ inputs.baseline_tag }}
+      RELEASE_TAG: ${{ inputs.tag }}
+    steps:
+      - name: Require exactly one supported branch baseline
+        run: |
+          if ($env:RELEASE_TAG -or $env:BASELINE_TAG -cne 'v0.7.2' -or $env:GITHUB_REF_TYPE -ne 'branch' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+            throw 'Use tag alone for release acceptance or baseline_tag=v0.7.2 alone on a branch'
+          }
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 9.15.0
+          run_install: false
+      - run: pnpm install --frozen-lockfile
+      - name: Build the checked-out Windows x64 NSIS installer without publishing
+        working-directory: apps/desktop
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw 'Unexpected checkout' }
+          pnpm build
+          if ($LASTEXITCODE -ne 0) { throw 'Desktop build failed' }
+          pnpm exec electron-builder --config electron-builder.config.cjs --win nsis --x64 --publish never
+          if ($LASTEXITCODE -ne 0) { throw 'NSIS build failed' }
+      - name: Prepare an isolated native SQLite verifier
+        run: |
+          $sandbox = Join-Path $env:RUNNER_TEMP "ph257-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          New-Item -ItemType Directory -Path $sandbox -ErrorAction Stop | Out-Null
+          "PH_UPGRADE_ROOT=$sandbox" >> $env:GITHUB_ENV
+          npm install --prefix "$sandbox/native-verifier" --no-save --no-package-lock --no-audit --no-fund better-sqlite3@12.4.1
+          if ($LASTEXITCODE -ne 0) { throw 'Native SQLite verifier install failed' }
+      - name: Download and verify the official v0.7.2 installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $file = 'PromptHub-Setup-0.7.2-x64.exe'
+          gh release download $env:BASELINE_TAG --repo $env:GITHUB_REPOSITORY --pattern $file --dir "$env:PH_UPGRADE_ROOT/baseline-download"
+          if ($LASTEXITCODE -ne 0) { throw 'Official baseline download failed' }
+          $sha = (Get-FileHash "$env:PH_UPGRADE_ROOT/baseline-download/$file" -Algorithm SHA256).Hash
+          if ($sha -ne '920a62aaf40b0933d65b309e98375059a9c4ed4700402f341cb4488976819f70') { throw 'Baseline digest mismatch' }
+      - name: Upgrade the installed baseline, reopen its library and verify clean relocation
+        working-directory: apps/desktop
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = node -p "require('node:fs').realpathSync.native(process.env.PH_UPGRADE_ROOT)"
+          if ($LASTEXITCODE -ne 0 -or !$root) { throw 'Cannot normalize runner temp directory' }
+          $env:RUNNER_TEMP = $root
+          $origin = Join-Path $root 'prompthub-installed-acceptance'
+          $alternate = Join-Path $root 'prompthub-relocated-acceptance'
+          $download = Join-Path $root 'candidate-download'
+          foreach ($dir in @($origin, $alternate, $download)) {
+            if ((Test-Path -LiteralPath $dir) -or (Test-Path -LiteralPath "$dir.prompthub-upgrade-data")) { throw "Unexpected existing path $dir" }
+          }
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $file = "PromptHub-Setup-$version-x64.exe"
+          New-Item -ItemType Directory -Path $download | Out-Null
+          $candidate = Join-Path $download $file
+          Copy-Item -LiteralPath "dist/$file" -Destination $candidate
+          $baseline = Join-Path $root 'baseline-download/PromptHub-Setup-0.7.2-x64.exe'
+          function Install-PromptHubCandidate([string]$Setup, [string]$Destination) {
+            $process = Start-Process -FilePath $Setup -ArgumentList @('/S', "/D=$Destination") -Wait -PassThru
+            if ($process.ExitCode -ne 0 -or !(Test-Path "$Destination/PromptHub.exe")) { throw "Installation failed at $Destination" }
+          }
+          try {
+            Install-PromptHubCandidate $baseline $origin
+            $env:PROMPTHUB_WINDOWS_BASELINE_TAG = $env:BASELINE_TAG
+            pnpm exec node --experimental-strip-types scripts/smoke-windows-packaged-startup.mts "$origin/PromptHub.exe" --verify-installer $candidate
+            if ($LASTEXITCODE -ne 0) { throw 'Cross-version upgrade failed' }
+            if ((Test-Path "$origin/data") -or (Test-Path "$origin.prompthub-upgrade-data")) { throw 'Probe cleanup incomplete' }
+            Install-PromptHubCandidate $candidate $alternate
+            if (Test-Path "$origin/PromptHub.exe") { throw 'Clean relocation left the original installation' }
+          } finally {
+            foreach ($dir in @($alternate, $origin)) {
+              $uninstall = Join-Path $dir 'Uninstall PromptHub.exe'
+              if ((Test-Path $uninstall) -and (Test-Path "$dir/PromptHub.exe")) {
+                $process = Start-Process -FilePath $uninstall -ArgumentList @('/S', "_?=$dir") -Wait -PassThru
+                if ($process.ExitCode -ne 0 -or (Test-Path "$dir/PromptHub.exe")) { throw "Uninstall failed at $dir" }
+              }
+            }
+          }
+      - name: Remove the job-owned sandbox
+        if: always() && runner.environment == 'github-hosted'
+        run: |
+          $sandbox = Join-Path $env:RUNNER_TEMP "ph257-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          if ($env:PH_UPGRADE_ROOT -eq $sandbox -and (Test-Path -LiteralPath $sandbox)) {
+            Remove-Item -LiteralPath $sandbox -Recurse -Force
+          }

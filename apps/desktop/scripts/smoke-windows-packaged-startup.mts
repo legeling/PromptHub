@@ -5,7 +5,9 @@ import {
 } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
+import { fileURLToPath } from "node:url";
 import path from "node:path";
 import sqlite3Wasm from "node-sqlite3-wasm";
 import {
@@ -27,6 +29,11 @@ type SeedDatabase = {
 
 const SeedDatabase = sqlite3Wasm.Database as new (path: string) => SeedDatabase;
 
+const BRANCH_BASELINE = "v0.7.2";
+const ALTERNATE_DIRECTORY = "prompthub-relocated-acceptance";
+const FIXTURE_ID = "windows-upgrade-roundtrip";
+const PROMPT_BODY = "跨版本保留 Prompt";
+const SKILL_BODY = "# Preserved Skill\nUpgrade test content";
 const STARTUP_TIMEOUT_MS = 60_000;
 const INSTALLER_TIMEOUT_MS = 180_000;
 const PARKED_SUFFIX = ".prompthub-upgrade-data";
@@ -48,6 +55,9 @@ const PACKAGED_STARTUP_SMOKE_AUTO_EXIT_ENV =
   "PROMPTHUB_PACKAGED_STARTUP_SMOKE_AUTO_EXIT";
 
 interface StartupEvent {
+  currentVersion?: string;
+  previousVersion?: string;
+  snapshotBackupId?: string;
   event?: unknown;
   status?: unknown;
   error?: unknown;
@@ -418,6 +428,117 @@ function upgradeFingerprint(directory: string): string {
   return digest.digest("hex");
 }
 
+interface NativeVerifier {
+  exec(sql: string): unknown;
+  prepare(sql: string): {
+    run(...bindings: string[]): unknown;
+    get(...bindings: string[]): unknown;
+  };
+  close(): void;
+}
+
+/**
+ * 仅在已退出的旧版创建的真实库中写入样本，随后对活动库及快照使用相同查询。
+ * @throws 表结构不兼容、样本缺失、内容变化或完整性检查失败时中断验收。
+ */
+export function checkUpgradeRows(database: NativeVerifier, seed = false): void {
+  if (seed) {
+    database.exec("BEGIN IMMEDIATE");
+    database
+      .prepare(
+        "INSERT INTO prompts(id,title,user_prompt,created_at,updated_at) VALUES(?,?,?,unixepoch(),unixepoch())",
+      )
+      .run(FIXTURE_ID, FIXTURE_ID, PROMPT_BODY);
+    database
+      .prepare(
+        "INSERT INTO skills(id,name,content,created_at,updated_at) VALUES(?,?,?,unixepoch(),unixepoch())",
+      )
+      .run(FIXTURE_ID, FIXTURE_ID, SKILL_BODY);
+    database.exec("COMMIT");
+  }
+  const row = database
+    .prepare(
+      "SELECT p.user_prompt, s.content FROM prompts p JOIN skills s ON p.id=s.id WHERE p.id=?",
+    )
+    .get(FIXTURE_ID) as { user_prompt: string; content: string } | undefined;
+  const check = database.prepare("PRAGMA quick_check").get() as {
+    quick_check: string;
+  };
+  if (
+    check.quick_check !== "ok" ||
+    row?.user_prompt !== PROMPT_BODY ||
+    row.content !== SKILL_BODY
+  ) {
+    throw new Error(
+      "SQLite integrity or preserved Prompt/Skill content mismatch",
+    );
+  }
+}
+
+/**
+ * 独立的 Windows Node 原生驱动校验安装包实际写出的 SQLite，不允许不存在时自动建库。
+ * @throws 驱动加载、打开或数据校验失败时透传，关闭连接后才允许启动安装器。
+ */
+function checkNativeLibrary(
+  root: string,
+  directory: string,
+  seed = false,
+): void {
+  const NativeDatabase = createRequire(import.meta.url)(
+    path.join(root, "native-verifier", "node_modules", "better-sqlite3"),
+  ) as new (
+    file: string,
+    options: { fileMustExist: boolean; readonly: boolean },
+  ) => NativeVerifier;
+  const database = new NativeDatabase(
+    path.join(directory, "data", "prompthub.db"),
+    {
+      fileMustExist: true,
+      readonly: !seed,
+    },
+  );
+  try {
+    checkUpgradeRows(database, seed);
+  } finally {
+    database.close();
+  }
+}
+
+/**
+ * 以每次启动新增的日志判别实际版本，禁止用同包重装替代双版本验收。
+ * @throws 版本、快照创建状态或快照目录标识不符合预期时中断。
+ */
+export function requireSnapshot(
+  events: StartupEvent[],
+  from: string,
+  to: string,
+): string {
+  const event = events.find((item) => item.event === "startup:upgrade_backup");
+  const id = event?.snapshotBackupId;
+  if (
+    event?.previousVersion !== from ||
+    event.currentVersion !== to ||
+    from === to ||
+    event.status !== "snapshot-created" ||
+    typeof id !== "string" ||
+    !/^v[\w.-]+$/u.test(id)
+  ) {
+    throw new Error(`Missing verified upgrade snapshot for ${from} -> ${to}`);
+  }
+  console.log("Verified installed version transition", from, to, id);
+  return id;
+}
+
+/**
+ * 比对打包目录与安装目录中的应用主体，区分同版本号的发布包和本次分支包。
+ * @throws 应用主体不可读时终止。
+ */
+function applicationDigest(directory: string): string {
+  return createHash("sha256")
+    .update(fs.readFileSync(path.join(directory, "resources", "app.asar")))
+    .digest("hex");
+}
+
 interface InstallerFixture {
   installation: string;
   executable: string;
@@ -490,10 +611,10 @@ function verifyInstallerUpgrade(
   const { installation, executable, installer, target, parked, sentinel } =
     fixture;
   const before = upgradeFingerprint(target);
-  const runInstaller = () => {
+  const runInstaller = (destination = installation) => {
     const result = spawnSync(
       installer,
-      ["/S", "--updated", `/D=${installation}`],
+      ["/S", "--updated", `/D=${destination}`],
       {
         windowsHide: true,
         timeout: INSTALLER_TIMEOUT_MS,
@@ -507,6 +628,21 @@ function verifyInstallerUpgrade(
 
   // 普通文件应被旧卸载器移除，用于排除同版本安装直接跳过导致的假通过。
   fs.writeFileSync(sentinel, "old installation", { flag: "wx" });
+  if (process.env.PROMPTHUB_WINDOWS_BASELINE_TAG) {
+    const alternate = path.join(
+      path.dirname(installation),
+      ALTERNATE_DIRECTORY,
+    );
+    if (
+      runInstaller(alternate) !== PROTECTION_STOP_CODE ||
+      fs.existsSync(path.join(alternate, "PromptHub.exe")) ||
+      !fs.existsSync(sentinel) ||
+      upgradeFingerprint(target) !== before
+    ) {
+      throw new Error("Relocation with old data was not blocked");
+    }
+    console.log("Protected old installation rejected relocation");
+  }
   fs.mkdirSync(parked);
   if (
     runInstaller() !== PROTECTION_STOP_CODE ||
@@ -544,7 +680,10 @@ function verifyInstallerUpgrade(
   ) {
     throw new Error(`Installer did not preserve the profile (exit ${status})`);
   }
-  console.log("NSIS preserved the installed database and upgrade snapshot.");
+  console.log(
+    "NSIS preserved the installed database and upgrade snapshot. SHA-256:",
+    before,
+  );
 }
 
 async function main(): Promise<void> {
@@ -561,6 +700,15 @@ async function main(): Promise<void> {
   }
 
   const fixture = getInstallerFixture(executablePath);
+  const baselineTag = process.env.PROMPTHUB_WINDOWS_BASELINE_TAG;
+  if (
+    baselineTag &&
+    (!fixture ||
+      baselineTag !== BRANCH_BASELINE ||
+      process.argv.includes("--baseline-executable"))
+  ) {
+    throw new Error("Invalid branch upgrade fixture");
+  }
   const runnerTemp = fs.realpathSync.native(
     process.env.RUNNER_TEMP ?? os.tmpdir(),
   );
@@ -576,6 +724,15 @@ async function main(): Promise<void> {
     const defaultRoot = path.join(appDataPath, "PromptHub");
     const userDataPath = fixture?.target ?? defaultRoot;
     seedUpgradeProfile(userDataPath);
+    if (baselineTag) {
+      // 旧版可能已在默认目录创建日志。仅为旧版选定样本，安装新版前隔离这个指针。
+      fs.mkdirSync(defaultRoot, { recursive: true });
+      fs.writeFileSync(
+        path.join(defaultRoot, "data-path.json"),
+        JSON.stringify({ dataPath: userDataPath }),
+        { flag: "wx" },
+      );
+    }
     const logPath = path.join(userDataPath, "logs", STARTUP_LOG);
     const environment = {
       ...process.env,
@@ -640,7 +797,30 @@ async function main(): Promise<void> {
     });
     verifyUpgradeData(userDataPath);
     if (fixture) {
+      const unpacked = path.resolve("dist", "win-unpacked");
+      if (baselineTag) {
+        requireSnapshot(
+          firstLaunch.events,
+          previousVersion,
+          baselineTag.slice(1),
+        );
+        if (
+          applicationDigest(fixture.installation) ===
+          applicationDigest(unpacked)
+        ) {
+          throw new Error("Expected the official baseline before upgrade");
+        }
+        checkNativeLibrary(runnerTemp, userDataPath, true);
+      }
       verifyInstallerUpgrade(fixture, root);
+      if (
+        baselineTag &&
+        applicationDigest(fixture.installation) !== applicationDigest(unpacked)
+      ) {
+        throw new Error(
+          "Installed application does not match the branch build",
+        );
+      }
       // 隔离首次启动留下的控制文件，只让空日志目录参与第二次启动选库。
       if (fs.existsSync(defaultRoot)) {
         if (
@@ -663,6 +843,21 @@ async function main(): Promise<void> {
       expectedMigrationStatus: "already-complete",
     });
     verifyUpgradeData(userDataPath);
+    if (baselineTag) {
+      const id = requireSnapshot(
+        secondLaunch.events,
+        baselineTag.slice(1),
+        candidateVersion,
+      );
+      checkNativeLibrary(runnerTemp, userDataPath);
+      checkNativeLibrary(
+        runnerTemp,
+        path.join(userDataPath, "backups", "safety-points", "upgrades", id),
+      );
+      console.log(
+        "Verified Prompt and Skill in the live database and the baseline safety snapshot",
+      );
+    }
     if (
       fixture &&
       (fs.existsSync(path.join(defaultRoot, "logs", STARTUP_LOG)) ||
@@ -693,4 +888,9 @@ async function main(): Promise<void> {
   }
 }
 
-await main();
+if (
+  process.argv[1] &&
+  !path.relative(process.argv[1], fileURLToPath(import.meta.url))
+) {
+  await main();
+}

@@ -1,6 +1,11 @@
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { DatabaseAdapter, SCHEMA } from "@prompthub/db";
+import {
+  checkUpgradeRows,
+  requireSnapshot,
+} from "../../../scripts/smoke-windows-packaged-startup.mts";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -164,5 +169,116 @@ describe("release workflow secret guards", () => {
     expect(workflowSource).not.toContain(
       "gh release edit ${GITHUB_REF_NAME} --draft=false",
     );
+  });
+});
+
+describe("Windows installer branch and release acceptance", () => {
+  const source = readFileSync(
+    path.resolve(
+      process.cwd(),
+      "../../.github/workflows/windows-installer-acceptance.yml",
+    ),
+    "utf8",
+  ).replaceAll("\r\n", "\n");
+  const [release, branch] = source.split("\n  branch-upgrade:");
+
+  it("retains the exact source guard only for candidate tags", () => {
+    expect(release).toContain("if: inputs.baseline_tag == ''");
+    expect(release).toContain(
+      "git diff --exit-code $env:RELEASE_TAG HEAD -- apps/desktop/src apps/desktop/resources/installer.nsh apps/desktop/resources/upgrade-data.nsh",
+    );
+    expect(release).toContain("gh release download $env:RELEASE_TAG");
+    expect(branch).toContain("if: inputs.baseline_tag != ''");
+    expect(branch).toContain(
+      "$env:RELEASE_TAG -or $env:BASELINE_TAG -cne 'v0.7.2'",
+    );
+    expect(branch).toContain("contents: read");
+    expect(branch).not.toMatch(
+      /contents: write|gh release (create|upload)|git diff --exit-code/,
+    );
+  });
+
+  it("uses a pinned official baseline and the Windows runner build before clean relocation", () => {
+    expect(branch).toContain("ref: ${{ github.sha }}");
+    expect(branch).toContain(
+      "electron-builder --config electron-builder.config.cjs --win nsis --x64 --publish never",
+    );
+    expect(branch).toContain("better-sqlite3@12.4.1");
+    expect(branch).toContain("Get-FileHash");
+    expect(branch).toMatch(
+      /Install-PromptHubCandidate \$baseline \$origin[\s\S]*--verify-installer \$candidate[\s\S]*Install-PromptHubCandidate \$candidate \$alternate/,
+    );
+    expect(branch).toContain(
+      "if: always() && runner.environment == 'github-hosted'",
+    );
+    expect(packagedStartupSmokeSource).toContain("runInstaller(alternate)");
+    expect(packagedStartupSmokeSource).toContain(
+      "applicationDigest(fixture.installation) !== applicationDigest(unpacked)",
+    );
+  });
+
+  it("rejects same-version retries, wrong versions and missing or invalid safety points", () => {
+    const event = {
+      event: "startup:upgrade_backup",
+      previousVersion: "0.7.2",
+      currentVersion: "0.7.3",
+      snapshotBackupId: "v0.7.2-2026-12-30T12-00-00-000Z",
+      status: "snapshot-created",
+    };
+    expect(requireSnapshot([event], "0.7.2", "0.7.3")).toBe(
+      event.snapshotBackupId,
+    );
+    expect(() => requireSnapshot([], "0.7.2", "0.7.3")).toThrow();
+    expect(() => requireSnapshot([event], "0.7.1", "0.7.3")).toThrow();
+    expect(() =>
+      requireSnapshot(
+        [{ ...event, previousVersion: "0.7.3" }],
+        "0.7.3",
+        "0.7.3",
+      ),
+    ).toThrow();
+    expect(() =>
+      requireSnapshot(
+        [{ ...event, snapshotBackupId: "../invalid" }],
+        "0.7.2",
+        "0.7.3",
+      ),
+    ).toThrow();
+    expect(() =>
+      requireSnapshot(
+        [{ ...event, status: "snapshot-failed" }],
+        "0.7.2",
+        "0.7.3",
+      ),
+    ).toThrow();
+  });
+
+  it("reopens seeded Prompt and Skill records and detects modified content on disk", () => {
+    const directory = mkdtempSync(path.join(tmpdir(), "ph-upgrade-rows-"));
+    const file = path.join(directory, "prompthub.db");
+    try {
+      const database = new DatabaseAdapter(file);
+      try {
+        database.exec("BEGIN");
+        database.exec(SCHEMA);
+        database.exec("COMMIT");
+        checkUpgradeRows(database, true);
+      } finally {
+        database.close();
+      }
+      const reopened = new DatabaseAdapter(file);
+      try {
+        checkUpgradeRows(reopened);
+        reopened.exec("UPDATE skills SET content='changed'");
+        expect(() => checkUpgradeRows(reopened)).toThrow("content mismatch");
+      } finally {
+        reopened.close();
+      }
+    } finally {
+      rmSync(directory, {
+        recursive: true,
+        force: true,
+      });
+    }
   });
 });
