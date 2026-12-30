@@ -4,7 +4,7 @@ import {
   handleSkillImportNpx,
 } from "./skill-npx-command";
 import { SkillDB } from "../database";
-import type { Skill } from "@prompthub/shared/types";
+import type { Skill, SkillSafetyReport } from "@prompthub/shared/types";
 import {
   CliError,
   EXIT_CODES,
@@ -36,6 +36,26 @@ import {
   skillTableRows,
   skillVersionTableRows,
 } from "./select";
+
+/**
+ * 表格不能直接渲染对象数组，在显示时展开提示并保持 JSON 结构不变。
+ * @throws {Error} 命令行输出失败时向调用方传播。
+ */
+function emitSafetyReport(context: CliContext, report: SkillSafetyReport): void {
+  if (context.output !== "table") {
+    emitSuccess(context, report);
+    return;
+  }
+
+  emitSuccess(context, {
+    ...report,
+    findings: report.findings.map((item) =>
+      [item.filePath, item.title, item.detail, item.evidence]
+        .filter(Boolean)
+        .join(" — "),
+    ),
+  });
+}
 
 export async function uninstallSkillFromPlatforms(
   skillService: CliSkillService,
@@ -585,7 +605,7 @@ export async function handleSkillCommand(
       sourceUrl: skill.source_url,
       localRepoPath: skill.local_repo_path,
     });
-    emitSuccess(context, report);
+    emitSafetyReport(context, report);
     return;
   }
 

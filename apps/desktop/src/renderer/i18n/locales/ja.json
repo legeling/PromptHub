@@ -4129,6 +4129,7 @@
     "translateRefreshed": "Translation refreshed",
     "weeklyInstalls": "Weekly Installs",
     "safetyFinding": {
+      "skipped-referenced-file": "参照先のファイルは未確認です",
       "shell-pipe-exec": "Detected pipe-to-shell execution",
       "dangerous-delete": "Detected destructive delete command",
       "encoded-powershell": "Detected encoded PowerShell execution",
@@ -4152,6 +4153,7 @@
       "script-file": "Repository contains executable scripts"
     },
     "safetyFindingDetail": {
+      "skipped-referenced-file": "手順で使うこのファイルの内容を確認できませんでした。操作する前に元のファイルを確認してください。",
       "shell-pipe-exec": "リモート内容を直接シェルへパイプ実行すると未検証のコードが動作する可能性があるため、文脈を確認してください。",
       "dangerous-delete": "広範囲や意図しないディレクトリを削除しないよう、削除対象を文脈の中で慎重に確認してください。",
       "encoded-powershell": "実行前にエンコードされた PowerShell ペイロードをデコードして内容を確認してください。",
@@ -4207,6 +4209,7 @@
     "updateReviewFiles": "変更ファイル",
     "updateReviewDiff": "最新の差分",
     "updateReviewNoTextDiff": "SKILL.md の行差分はありません。",
+    "updateReviewSkippedReference": "手順で使う次のファイルはここではプレビューできません。操作する前に元のファイルを確認してください。",
     "updateReviewDiffTruncated": "プレビューは省略されています。書き込み前に完全なパッケージを確認します。",
     "updateReviewSafetyResult": "安全結果",
     "updateReviewOverwriteWarning": "確認するとローカルの変更が置き換えられます。",

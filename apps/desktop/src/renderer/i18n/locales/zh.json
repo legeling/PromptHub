@@ -4036,6 +4036,7 @@
     "safetySummaryBlocked": "发现明显危险模式，共检查 {{count}} 个文件。当前建议直接拦截，不要继续安装。",
     "securityAudits": "安全审计",
     "safetyFinding": {
+      "skipped-referenced-file": "引用的文件未检查",
       "shell-pipe-exec": "检测到远程下载后直接管道执行",
       "dangerous-delete": "检测到高危删除命令",
       "encoded-powershell": "检测到编码后的 PowerShell 执行",
@@ -4059,6 +4060,7 @@
       "script-file": "仓库包含脚本文件"
     },
     "safetyFindingDetail": {
+      "skipped-referenced-file": "说明里用到了这个文件，本次没能检查它的内容。按说明操作前，请先查看原文件。",
       "shell-pipe-exec": "请结合上下文核查该命令，直接将远程内容通过管道交给解释器执行可能运行未经验证的代码。",
       "dangerous-delete": "请结合上下文仔细核对删除范围，避免误删根目录、用户目录或大范围重要文件。",
       "encoded-powershell": "运行前请先解码并审查该 PowerShell 载荷的具体内容。",
@@ -4207,6 +4209,7 @@
     "updateReviewFiles": "变更文件",
     "updateReviewDiff": "最新差异",
     "updateReviewNoTextDiff": "没有可显示的 SKILL.md 行差异。",
+    "updateReviewSkippedReference": "说明里用到了以下文件，这里无法预览它们的内容。按说明操作前，请先查看原文件。",
     "updateReviewDiffTruncated": "预览已截断，写入前仍会检查完整软件包。",
     "updateReviewSafetyResult": "安全结果",
     "updateReviewOverwriteWarning": "确认后将替换本地修改。",

@@ -8,9 +8,15 @@ import {
   scanSkillPackageSecrets,
   MAX_SKILL_PACKAGE_SECRET_FINDINGS,
 } from "./skill-package-policy";
+import {
+  findSkippedSkillReferences,
+  isSkillEntryPath,
+  SKILL_ENTRY_PATH,
+} from "./skill-skipped-references";
 
 interface ContentScanInput extends SkillSafetyScanInput {
   files?: readonly SkillFileSnapshot[];
+  skippedPaths?: readonly string[];
 }
 
 const CONTENT_RULES = [
@@ -68,15 +74,30 @@ function selectedTextFiles(
     .filter((file) => file.encoding !== "base64")
     .map((file) => ({ path: file.relativePath, content: file.content }));
   if (input.content !== undefined) {
-    const entry = files.find((file) => file.path.toLowerCase() === "skill.md");
-    if (entry) entry.content = input.content;
-    else if (input.content)
-      files.unshift({ path: "SKILL.md", content: input.content });
+    const entry = files.find((file) => isSkillEntryPath(file.path));
+    if (entry) {
+      entry.content = input.content;
+    } else if (input.content) {
+      files.unshift({
+        path: SKILL_ENTRY_PATH,
+        content: input.content,
+      });
+    }
   }
   return files;
 }
 
-/** Pure advisory assessment. Source, channel, reputation and network are not inputs. */
+const SAFE_SUMMARY =
+  "No matching content risks found. Static analysis is not a safety guarantee.";
+const RISK_SUMMARY =
+  "Potential content risks found. Review the findings in context.";
+export const SKIPPED_SUMMARY =
+  "Some referenced files weren’t checked. Review them before following the instructions.";
+
+/**
+ * 只评估已提供的内容。未检查的文件不能当成高风险证据，更不能阻止导入或分发。
+ * @throws {never} 纯本地分析，不执行命令。
+ */
 export function scanSkillContent(
   input: ContentScanInput,
   scannedAt = Date.now(),
@@ -94,14 +115,34 @@ export function scanSkillContent(
       filePath: finding.path,
     });
   }
-  const bounded = findings.slice(0, MAX_SKILL_PACKAGE_SECRET_FINDINGS);
+
+  const skipped = [...(input.skippedPaths ?? [])];
+  for (const file of input.files ?? []) {
+    if (file.encoding === "base64") {
+      skipped.push(file.relativePath);
+    }
+  }
+  const warnings = findSkippedSkillReferences(files, skipped);
+  let level: SkillSafetyReport["level"] = "safe";
+  let recommendedAction: SkillSafetyReport["recommendedAction"] = "allow";
+  let summary = SAFE_SUMMARY;
+  if (findings.length) {
+    level = "high-risk";
+    recommendedAction = "review";
+    summary = RISK_SUMMARY;
+  } else if (warnings.length) {
+    level = "warn";
+    summary = SKIPPED_SUMMARY;
+  }
+
   return {
-    level: bounded.length ? "high-risk" : "safe",
-    summary: bounded.length
-      ? "Potential content risks found. Review the findings in context."
-      : "No matching content risks found. Static analysis is not a safety guarantee.",
-    findings: bounded,
-    recommendedAction: bounded.length ? "review" : "allow",
+    level,
+    summary,
+    // 两类结果各自有上限，避免高危项挤掉本地跳过提示或反过来丢失高危项。
+    findings: findings
+      .slice(0, MAX_SKILL_PACKAGE_SECRET_FINDINGS)
+      .concat(warnings),
+    recommendedAction,
     scannedAt,
     checkedFileCount: files.length,
     scanMethod: "preflight",

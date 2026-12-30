@@ -1,3 +1,4 @@
+import { SKIPPED_REFERENCE_CODE } from "@prompthub/shared/utils/skill-skipped-references";
 import { useMemo } from "react";
 import { getRuntimeCapabilities } from "../../runtime";
 import { useTranslation } from "react-i18next";
@@ -51,6 +52,7 @@ const SOURCE_CODES = new Set([
   "insecure-source-url",
 ]);
 const REPO_CODES = new Set([
+  SKIPPED_REFERENCE_CODE,
   "persistence-file",
   "high-risk-binary",
   "script-file",
@@ -327,6 +329,7 @@ function SafetyFinding({
     },
   }[finding.severity];
   const detailText = getSkillSafetyFindingDetail(t, finding, scanMethod);
+  const showReferences = finding.code === SKIPPED_REFERENCE_CODE;
   return (
     <div className={`rounded-lg border px-4 py-3 ${config.className}`}>
       <div className="flex items-start gap-3">
@@ -346,23 +349,38 @@ function SafetyFinding({
                 × {finding.count}
               </span>
             ) : null}
-            {finding.filePaths[0] ? (
+            {!showReferences && finding.filePaths[0] && (
               <span className="text-[10px] text-muted-foreground font-mono truncate">
                 {finding.filePaths[0]}
               </span>
-            ) : null}
+            )}
           </div>
           {detailText && (
             <p className="mt-1 text-xs text-muted-foreground leading-relaxed">
               {detailText}
             </p>
           )}
-          {finding.evidences[0] ? (
+          {showReferences && (
+            <ul className="mt-1.5 space-y-1">
+              {finding.findings.map((item, index) => (
+                <li
+                  key={index}
+                  className="flex flex-wrap gap-x-2 rounded bg-muted/60 px-2 py-1 font-mono text-xs"
+                >
+                  <span className="break-all">{item.filePath}</span>
+                  <span className="break-all text-muted-foreground">
+                    {item.evidence}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+          {!showReferences && finding.evidences[0] && (
             <code className="mt-1.5 block text-[11px] bg-muted/60 rounded px-2 py-1 text-muted-foreground font-mono break-all">
               {finding.evidences[0]}
             </code>
-          ) : null}
-          {finding.filePaths.length > 1 ? (
+          )}
+          {!showReferences && finding.filePaths.length > 1 && (
             <div className="mt-2 flex flex-wrap gap-1.5">
               {finding.filePaths.slice(1, 5).map((filePath) => (
                 <span
@@ -378,7 +396,7 @@ function SafetyFinding({
                 </span>
               ) : null}
             </div>
-          ) : null}
+          )}
         </div>
       </div>
     </div>

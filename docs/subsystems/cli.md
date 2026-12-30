@@ -115,6 +115,10 @@
 
 ---
 
+### 3.9 Skill 文本检查与跳过提示
+
+- `prompthub skill scan-safety <id 或 name>` 与桌面静态扫描共用引用判断。若说明里用到本次未检查的文件，JSON 的 `skipped-referenced-file` 条目给出目标 `filePath` 和引用位置 `evidence`，表格也展示路径与提示。仅有此类提示时返回 `warn` 和 `allow`，不计入已检查文件数，不降低已有高风险结论，不阻止导入或分发。
+
 ## 4. 重要约束与故障语义
 
 - **版本强对齐**：`packages/core/src/cli/types.ts` 中的 `CLI_VERSION` 必须与根 `package.json` 及 `apps/cli/package.json` 保持完全一致（由 `scripts/version-alignment.test.mjs` 强制门禁）。

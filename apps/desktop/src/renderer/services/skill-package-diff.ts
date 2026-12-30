@@ -1,3 +1,8 @@
+import {
+  findSkippedSkillReferences,
+  isSkillEntryPath,
+  SKILL_ENTRY_PATH,
+} from "@prompthub/shared/utils/skill-skipped-references";
 import type {
   SkillPackageSnapshot,
   SkillPackageSnapshotFile,
@@ -21,7 +26,7 @@ function fallbackFiles(
   if (snapshot.files?.length) return snapshot.files;
   return [
     {
-      path: "SKILL.md",
+      path: SKILL_ENTRY_PATH,
       sizeBytes: new TextEncoder().encode(snapshot.content).byteLength,
       contentHash: snapshot.directoryFingerprint,
       kind: "text",
@@ -91,4 +96,44 @@ export function buildSkillPackageDiff(
         },
       ];
     });
+}
+
+/**
+ * 仅比对即将安装的版本。入口有独立的完整正文，不能因文件列表省略了它而误报。
+ * @throws {never} 仅使用已传输的快照，不再申请读取文件。
+ */
+export function getSkippedPreviewReferences(
+  snapshot?: SkillPackageSnapshot | null,
+): string[] {
+  if (!snapshot?.files?.length) {
+    return [];
+  }
+
+  const files = [
+    {
+      path: SKILL_ENTRY_PATH,
+      content: snapshot.content,
+    },
+  ];
+  const skipped: string[] = [];
+  for (const file of snapshot.files) {
+    if (isSkillEntryPath(file.path)) {
+      continue;
+    }
+    if (
+      file.kind === "binary" ||
+      file.contentTruncated ||
+      file.content === undefined
+    ) {
+      skipped.push(file.path);
+      continue;
+    }
+    files.push({
+      path: file.path,
+      content: file.content,
+    });
+  }
+  return findSkippedSkillReferences(files, skipped).flatMap(
+    (finding) => finding.filePath ?? [],
+  );
 }

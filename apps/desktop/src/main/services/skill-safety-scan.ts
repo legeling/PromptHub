@@ -6,11 +6,15 @@ import type {
   SkillSafetyReport,
   SkillSafetyScanInput,
 } from "@prompthub/shared/types";
-import { scanSkillContent } from "@prompthub/shared/utils/skill-content-scan";
+import { SKIPPED_REFERENCE_CODE } from "@prompthub/shared/utils/skill-skipped-references";
+import {
+  scanSkillContent,
+  SKIPPED_SUMMARY,
+} from "@prompthub/shared/utils/skill-content-scan";
 import {
   isSafetyScanTextEntry,
   readSkillTextEntriesForSafetyScan,
-  toSafetyScanFileSnapshots,
+  collectSafetyScanFiles,
 } from "@prompthub/core/skills/file-snapshot";
 import { chatCompletion } from "./ai-client";
 import { isInternalSkillRepoEntry } from "./skill-installer-repo";
@@ -50,7 +54,7 @@ function contentReport(
   return scanSkillContent(
     {
       content: input.content,
-      files: toSafetyScanFileSnapshots(publicEntries),
+      ...collectSafetyScanFiles(publicEntries),
     },
     now,
   );
@@ -220,6 +224,7 @@ function parseAIReport(
     for (const raw of parsed.findings as AIFindingRaw[]) {
       if (
         typeof raw.code === "string" &&
+        raw.code !== SKIPPED_REFERENCE_CODE &&
         isValidSeverity(raw.severity) &&
         typeof raw.title === "string" &&
         typeof raw.detail === "string"
@@ -423,7 +428,12 @@ async function runAIScan(
   const aiChat = deps.aiChat ?? chatCompletion;
   const now = (deps.now ?? Date.now)();
 
-  const userPrompt = buildAIUserPrompt(input, repoFiles, preflightFindings);
+  // 跳过状态只能由读取器判定，避免模型对同一次跳过重复给出风险结论。
+  const userPrompt = buildAIUserPrompt(
+    input,
+    repoFiles,
+    preflightFindings.filter((item) => item.code !== SKIPPED_REFERENCE_CODE),
+  );
 
   const result = await aiChat(
     aiConfig,
@@ -438,7 +448,18 @@ async function runAIScan(
     },
   );
 
-  return parseAIReport(result.content, checkedFileCount, now);
+  const report = parseAIReport(result.content, checkedFileCount, now);
+  const warnings = preflightFindings.filter(
+    (item) => item.code === SKIPPED_REFERENCE_CODE,
+  );
+  if (warnings.length) {
+    report.findings.push(...warnings);
+    if (report.level === "safe") {
+      report.level = "warn";
+      report.summary = SKIPPED_SUMMARY;
+    }
+  }
+  return report;
 }
 
 export async function scanSkillSafety(

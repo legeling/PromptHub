@@ -243,3 +243,34 @@ describe("Skill scan provenance from backup to displayed report", () => {
     expect(screen.queryByText(backendStaticDetail)).not.toBeInTheDocument();
   });
 });
+
+it("pairs each skipped file with its own reference line", async () => {
+  const paths = ["one.bin", "two.bin"];
+  await renderWithI18n(
+    <SkillSafetyReportModal
+      isOpen
+      isScanning={false}
+      report={{
+        level: "warn",
+        summary: "Review",
+        recommendedAction: "allow",
+        checkedFileCount: 1,
+        scannedAt: 1,
+        scanMethod: "preflight",
+        findings: paths.map((filePath, index) => ({
+          code: "skipped-referenced-file",
+          severity: "warn",
+          title: "Skipped",
+          detail: "Review",
+          filePath,
+          evidence: "SKILL.md:" + (index + 1),
+        })),
+      }}
+      onClose={vi.fn()}
+      onRescan={vi.fn()}
+    />,
+  );
+  for (const [index, path] of paths.entries()) {
+    expect(screen.getByText(path).closest("li")).toHaveTextContent("SKILL.md:" + (index + 1));
+  }
+});

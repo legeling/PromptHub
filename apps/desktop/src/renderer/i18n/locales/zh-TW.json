@@ -4082,6 +4082,7 @@
     "restore": "還原",
     "restoring": "還原中...",
     "safetyFinding": {
+      "skipped-referenced-file": "引用的檔案未檢查",
       "shell-pipe-exec": "偵測到從遠端下載後直接透過管線執行指令",
       "dangerous-delete": "偵測到高風險刪除指令",
       "encoded-powershell": "偵測到執行經編碼的 PowerShell 指令",
@@ -4105,6 +4106,7 @@
       "script-file": "儲存庫包含可執行腳本檔案"
     },
     "safetyFindingDetail": {
+      "skipped-referenced-file": "說明中用到了這個檔案，這次未能檢查它的內容。依照說明操作前，請先查看原始檔案。",
       "shell-pipe-exec": "請結合上下文核查此指令，直接將遠端內容透過管線交給直譯器執行可能運行未經驗證的程式碼。",
       "dangerous-delete": "請結合上下文仔細核對刪除範圍，避免誤刪根目錄、使用者目錄或大範圍重要檔案。",
       "encoded-powershell": "執行前請先解碼並審查該 PowerShell 載荷的實際內容。",
@@ -4207,6 +4209,7 @@
     "updateReviewFiles": "變更檔案",
     "updateReviewDiff": "最新差異",
     "updateReviewNoTextDiff": "沒有可顯示的 SKILL.md 行差異。",
+    "updateReviewSkippedReference": "說明中用到了以下檔案，這裡無法預覽它們的內容。依照說明操作前，請先查看原始檔案。",
     "updateReviewDiffTruncated": "預覽已截斷，寫入前仍會檢查完整套件。",
     "updateReviewSafetyResult": "安全結果",
     "updateReviewOverwriteWarning": "確認後將取代本機修改。",

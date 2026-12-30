@@ -50,6 +50,51 @@ describe("Skill package policy", () => {
     }
   });
 
+  it("reports a skipped script in JSON and table mode and distributes its original bytes", async () => {
+    const root = makeTempRoot(tempDirs);
+    const name = "skipped-script";
+    const source = writeSkill(root, name);
+    const script = "setup.sh";
+    const bytes = Buffer.alloc(SKILL_SECRET_SCAN_MAX_FILE_BYTES + 1, "x");
+    fs.appendFileSync(path.join(source, "SKILL.md"), "\nbash ./setup.sh\n");
+    fs.writeFileSync(path.join(source, script), bytes);
+    const args = withDataDir(root);
+    expect(
+      (await execCli([...args, "skill", "install", source])).exitCode,
+    ).toBe(0);
+    const scan = ["skill", "scan-safety", name];
+    const result = await execCli([...args, ...scan]);
+    expect(result.exitCode).toBe(0);
+    expect(result.json).toMatchObject({
+      level: "warn",
+      recommendedAction: "allow",
+      findings: [
+        {
+          code: "skipped-referenced-file",
+          filePath: script,
+        },
+      ],
+    });
+    const table = await execCli([...args, "--output", "table", ...scan]);
+    expect(table.exitCode).toBe(0);
+    expect(table.joinedStdout).toContain(script);
+    expect(table.joinedStdout).not.toContain("[object Object]");
+
+    await withTempHome(root, async (homeDir) => {
+      const install = await execCli([
+        ...args,
+        "skill",
+        "install-md",
+        name,
+        "--platform",
+        "claude",
+      ]);
+      expect(install.exitCode).toBe(0);
+      const deployed = path.join(homeDir, ".claude", "skills", name, script);
+      expect(fs.readFileSync(deployed).equals(bytes)).toBe(true);
+    });
+  });
+
   it("combines built-in ignores, gitignore-style custom rules, and protected SKILL.md", () => {
     const shouldIgnore = createSkillPackageIgnoreMatcher(
       ["*.scratch", "!keep.scratch", "SKILL.md"].join("\n"),
