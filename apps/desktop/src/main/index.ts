@@ -59,9 +59,10 @@ import {
 } from "./testing/e2e";
 import { configureE2ESecretStorage } from "./testing/e2e-secret-storage";
 import {
+  assertUpgradeDataRestored,
   getHistoricalDefaultUserDataPath,
   getStorageOperationControlDirectory,
-  readConfiguredDataPath,
+  getDataPathStatus,
   resolveInitialUserDataPath,
   writeConfiguredDataPath,
 } from "./data-path";
@@ -218,7 +219,10 @@ const packagedStartupSmoke =
     env: process.env,
     isPackaged: app.isPackaged,
     platform: process.platform,
-    onExit: () => setImmediate(() => app.quit()),
+    onExit: () => {
+      logStartupEvent({ event: "startup:smoke_ready" });
+      setImmediate(() => app.quit());
+    },
     logMigration: (status) =>
       logStartupEvent({
         event: "startup:renderer_persistence_migration",
@@ -237,6 +241,7 @@ if (packagedStartupSmoke.appDataPath) {
 }
 configureE2ETestProfile();
 if (!isE2E) {
+  assertUpgradeDataRestored(process.execPath, process.platform, app.isPackaged);
   const appDataPath = app.getPath("appData");
   const rootRecovery = recoverPendingStorageRootChangeSync({
     controlDirectory: getStorageOperationControlDirectory(appDataPath),
@@ -362,6 +367,7 @@ function registerDatabaseBoundIpc(database: Database.Database): void {
       });
       packagedStartupSmoke.controller.onRendererPersistenceMigration(result);
     },
+    packagedStartupSmoke.controller.onRendererPersistenceRead,
   );
 }
 
@@ -479,7 +485,7 @@ async function createWindow() {
         persistedMinimizeOnLaunch = getMinimizeOnLaunchSetting(appDb);
       }
       if (startupLaunch.shouldHideOnReadyToShow(persistedMinimizeOnLaunch)) {
-        createTray();
+        trayController.create();
         emitWindowVisibility(false);
       } else {
         mainWindow?.show();
@@ -610,8 +616,8 @@ async function createWindow() {
 
 const startupLaunch = createStartupLaunchController({
   argv: process.argv,
-  createTray,
-  destroyTray,
+  createTray: trayController.create,
+  destroyTray: trayController.destroy,
   execPath: process.execPath,
   getCloseAction: () => closeAction,
   getLoginItemSettings: (query) => app.getLoginItemSettings(query),
@@ -642,7 +648,7 @@ registerWindowControlIPC({
     if (remember) closeAction = action;
     if (action === "minimize") {
       mainWindow?.hide();
-      createTray();
+      trayController.create();
     } else {
       isQuitting = true;
       mainWindow?.close();
@@ -659,14 +665,6 @@ registerWindowControlIPC({
 });
 
 registerAppRuntimeIPC();
-
-function createTray() {
-  trayController.create();
-}
-
-function destroyTray() {
-  trayController.destroy();
-}
 
 // Select folder dialog
 // 选择文件夹对话框
@@ -715,18 +713,8 @@ ipcMain.handle("data:getPath", () => {
 
 ipcMain.handle("data:getStatus", () => {
   const currentPath = app.getPath("userData");
-  const configuredPath = readConfiguredDataPath(app.getPath("appData"));
-  const resolvedCurrentPath = path.resolve(currentPath);
-  const resolvedConfiguredPath = configuredPath
-    ? path.resolve(configuredPath)
-    : null;
-
   return {
-    configuredPath,
-    currentPath,
-    needsRestart:
-      !!resolvedConfiguredPath &&
-      resolvedConfiguredPath !== resolvedCurrentPath,
+    ...getDataPathStatus(app.getPath("appData"), currentPath),
     storage: getStorageDiagnostic(currentPath, {
       controlDirectory: getStorageOperationControlDirectory(
         app.getPath("appData"),
@@ -1133,10 +1121,6 @@ function scheduleAppRelaunch(delayMs = 0): void {
   relaunch();
 }
 
-/**
- * Build the list of candidate paths where a previous database might reside.
- * On Windows this includes %APPDATA%/PromptHub (the Electron default).
- */
 registerDataPathChangeIPC({
   closeDatabase: () => {
     closeDatabase();
@@ -1169,11 +1153,7 @@ app.whenReady().then(async () => {
       return;
     }
 
-    // A second packaged instance on Windows may still reach whenReady() before quit
-    // if we only call app.quit() after failing the single-instance lock.
-    // Guard bootstrap here so the loser instance never continues into createWindow/loadFile.
-    // Windows 上第二个实例在拿不到单实例锁后，仍可能先进入 whenReady() 再退出。
-    // 这里再次拦截，确保失败实例不会继续执行 createWindow/loadFile。
+    // Windows 上失去单实例锁的进程仍可能先进入 whenReady()，必须在打开库和窗口前拦截。
     if (!gotTheLock && !isE2E) {
       app.quit();
       return;
@@ -1483,15 +1463,34 @@ app.on("window-all-closed", () => {
     app.quit();
   }
 });
-nativeAutoUpdater.on("before-quit-for-update", () => {
+/**
+ * 更新器可能先发出升级退出事件再关闭窗口。两个入口共用释放流程，避免托盘拦截和重复关库。
+ * @throws {never} 每个步骤独立记录错误，保证更新器继续调用 app.quit。
+ */
+function releaseDesktopForQuit(): void {
   isQuitting = true;
-});
-app.on("before-quit", () => {
-  isQuitting = true;
-  quickPickerController.destroy();
-  disposeWindowState?.();
-  closeDatabase();
-});
+  nativeAutoUpdater.removeListener("before-quit-for-update", releaseDesktopForQuit);
+  app.removeListener("before-quit", releaseDesktopForQuit);
+  const steps = {
+    tray: trayController.destroy,
+    quickPicker: quickPickerController.destroy,
+    windowState: () => disposeWindowState?.(),
+    database: () => {
+      appDb = null;
+      closeDatabase();
+    },
+  };
+  for (const [name, release] of Object.entries(steps)) {
+    try {
+      release();
+    } catch (error) {
+      console.error("[Quit] cleanup failed", name, error);
+    }
+  }
+}
+
+nativeAutoUpdater.on("before-quit-for-update", releaseDesktopForQuit);
+app.on("before-quit", releaseDesktopForQuit);
 
 export function getMainWindow() {
   return mainWindow;

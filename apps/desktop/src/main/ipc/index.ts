@@ -448,6 +448,7 @@ function registerAllIpcGroups(
   onRendererPersistenceMigration: (
     result: RendererPersistenceMigrationResult,
   ) => void | Promise<void> = () => undefined,
+  onRendererPersistenceRead?: () => void,
 ): void {
   const promptDB = new PromptDB(db);
   const folderDB = new FolderDB(db);
@@ -469,6 +470,7 @@ function registerAllIpcGroups(
     registerSettingsIPC(db, {
       rendererPersistence,
       onRendererPersistenceMigration,
+      onRendererPersistenceRead,
     }),
   );
   registerIpcGroup("cloud", () => registerCloudIPC());
@@ -480,6 +482,7 @@ function registerAllIpcGroups(
         setDbRef,
         onAgentProviderRuntime,
         onRendererPersistenceMigration,
+        onRendererPersistenceRead,
       ),
     ),
   );
@@ -651,6 +654,7 @@ export function registerAllIPC(
   onRendererPersistenceMigration: (
     result: RendererPersistenceMigrationResult,
   ) => void | Promise<void> = () => undefined,
+  onRendererPersistenceRead?: () => void,
 ): void {
   resetAllRegisteredIpcHandlers();
   const captured = new Set<string>();
@@ -666,6 +670,7 @@ export function registerAllIPC(
       setDbRef,
       onAgentProviderRuntime,
       onRendererPersistenceMigration,
+      onRendererPersistenceRead,
     );
     registeredAllIpcChannels = captured;
   } catch (error) {

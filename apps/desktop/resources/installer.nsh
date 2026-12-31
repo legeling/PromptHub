@@ -1,3 +1,5 @@
+!include "upgrade-data.nsh"
+
 !define PROMPTHUB_INSTALL_STATE_KEY "Software\\PromptHub\\InstallerState"
 
 !macro customInit
@@ -11,6 +13,8 @@
 
     ${if} $R2 != ""
       StrCpy $installMode all
+      StrCpy $hasPerMachineInstallation "1"
+      StrCpy $phMachineFallback "$R2"
       SetShellVarContext all
       StrCpy $INSTDIR "$R2"
     ${elseif} $R3 != ""
@@ -22,6 +26,7 @@
 !macroend
 
 !macro customInstall
+  Call phRestoreData
   WriteRegStr SHELL_CONTEXT "${PROMPTHUB_INSTALL_STATE_KEY}" InstallLocation "$INSTDIR"
   WriteRegStr SHELL_CONTEXT "${PROMPTHUB_INSTALL_STATE_KEY}" InstallMode "$installMode"
 !macroend

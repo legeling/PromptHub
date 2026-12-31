@@ -46,6 +46,24 @@ function resolvePlatformPath(
   return path.resolve(targetPath);
 }
 
+/**
+ * Windows 上按路径语义比较盘符、大小写和分隔符，保留根目录语义。
+ * @throws {never} 不访问磁盘。
+ */
+export function isSamePlatformPath(
+  left: string,
+  right: string,
+  platform: NodeJS.Platform,
+): boolean {
+  if (platform === "win32") {
+    return (
+      path.win32.resolve(left).toLowerCase() ===
+      path.win32.resolve(right).toLowerCase()
+    );
+  }
+  return path.resolve(left) === path.resolve(right);
+}
+
 function dirnamePlatformPath(
   targetPath: string,
   platform: NodeJS.Platform,
@@ -75,13 +93,15 @@ export interface DataPathResolverOptions {
 
 interface DataPathResolverDeps {
   readConfiguredDataPath: (appDataPath: string) => string | null;
-  hasExistingAppData: (targetPath: string) => boolean;
+  parkedPathExists: typeof pathExistsLinkSafe;
+  getInstallScopedDataPath: typeof getInstallScopedDataPath;
   isPathWritable: (targetPath: string) => boolean;
 }
 
 const defaultDeps: DataPathResolverDeps = {
   readConfiguredDataPath,
-  hasExistingAppData,
+  parkedPathExists: pathExistsLinkSafe,
+  getInstallScopedDataPath,
   isPathWritable,
 };
 
@@ -101,7 +121,9 @@ function flushDirectory(directoryPath: string): void {
   }
 }
 
-export function getStorageOperationControlDirectory(appDataPath: string): string {
+export function getStorageOperationControlDirectory(
+  appDataPath: string,
+): string {
   return path.join(appDataPath, CONFIG_DIR_NAME, "operations");
 }
 
@@ -112,24 +134,32 @@ export function getHistoricalDefaultUserDataPath(
   return joinPlatformPath(appDataPath, LEGACY_PRODUCT_NAME, platform);
 }
 
+/**
+ * 只有指针文件确实不存在时才允许自动选库。损坏、不可读或悬空链接都需要人工恢复。
+ * @throws 指针不可安全读取时抛出 DATA_ROOT_UNAVAILABLE。
+ */
 export function readConfiguredDataPath(appDataPath: string): string | null {
   const configPath = getConfigFilePath(appDataPath);
   try {
-    if (!fs.existsSync(configPath)) {
+    const stat = readLinkSafeStats(configPath);
+    if (!stat) {
       return null;
     }
-
+    if (!stat.isFile()) {
+      throw new Error("Invalid data pointer file");
+    }
     const parsed = JSON.parse(fs.readFileSync(configPath, "utf8")) as {
       dataPath?: unknown;
     };
-    if (typeof parsed.dataPath !== "string" || parsed.dataPath.trim() === "") {
-      return null;
+    if (
+      typeof parsed?.dataPath !== "string" ||
+      !path.isAbsolute(parsed.dataPath)
+    ) {
+      throw new Error("Invalid data pointer path");
     }
-
     return path.resolve(parsed.dataPath);
-  } catch (error) {
-    console.warn("[DataPath] Failed to read configured data path:", error);
-    return null;
+  } catch (cause) {
+    throw new Error(ROOT_UNAVAILABLE, { cause });
   }
 }
 
@@ -272,6 +302,17 @@ export function hasExistingAppData(targetPath: string): boolean {
 }
 
 export function inspectDataPath(targetPath: string): DataPathInspection {
+  return inspectRoot(targetPath, false);
+}
+
+/**
+ * 启动时用同一次属性读取区分首次运行与不安全的默认根，避免链接被视作没有持久数据。
+ * @throws 默认根是链接或非目录时阻断启动，普通探测仍仅返回空标记。
+ */
+function inspectRoot(
+  targetPath: string,
+  rejectUnsafe: boolean,
+): DataPathInspection {
   const resolvedTargetPath = path.resolve(targetPath);
   const targetStat = targetPath ? readLinkSafeStats(resolvedTargetPath) : null;
   if (!targetStat) {
@@ -283,7 +324,11 @@ export function inspectDataPath(targetPath: string): DataPathInspection {
     };
   }
 
-  if (targetStat.isSymbolicLink()) {
+  if (targetStat.isSymbolicLink() || !targetStat.isDirectory()) {
+    if (rejectUnsafe) {
+      throw new Error(ROOT_UNAVAILABLE);
+    }
+
     return {
       targetPath: resolvedTargetPath,
       exists: true,
@@ -377,14 +422,32 @@ export function isDefaultPerUserInstallDir(
   return normalized.includes("\\appdata\\local\\programs\\");
 }
 
-export function isPathWritable(targetPath: string): boolean {
+/**
+ * Windows 的 W_OK 不验证 NTFS ACL。只在已有目录独占创建随机探针，绝不覆盖或创建数据根。
+ * @throws {never} 属性、创建、关闭或清理失败均视为不可写。
+ */
+export function isPathWritable(
+  targetPath: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
   try {
-    // Only test writability of existing directories — never create directories
-    // as a side effect of a read-only probe.
-    if (!fs.existsSync(targetPath)) {
+    if (!isLinkSafeDataPathRoot(targetPath)) {
       return false;
     }
-    fs.accessSync(targetPath, fs.constants.W_OK);
+    if (platform === "win32") {
+      const probe = path.join(
+        targetPath,
+        `.prompthub-write-${crypto.randomUUID()}`,
+      );
+      const descriptor = fs.openSync(probe, "wx");
+      try {
+        fs.closeSync(descriptor);
+      } finally {
+        fs.unlinkSync(probe);
+      }
+    } else {
+      fs.accessSync(targetPath, fs.constants.W_OK);
+    }
     return true;
   } catch {
     return false;
@@ -418,38 +481,141 @@ export function getInstallScopedDataPath(
   return joinPlatformPath(installDir, "data", platform);
 }
 
+const PARKED_DATA_SUFFIX = ".prompthub-upgrade-data";
+const PENDING_UPGRADE =
+  "UPGRADE_DATA_PENDING — 升级数据尚未归位，请保留安装目录旁的 .prompthub-upgrade-data 文件夹。Keep the staged data folder until setup finishes.";
+const ROOT_UNAVAILABLE =
+  "DATA_ROOT_UNAVAILABLE — 请重新连接数据盘并确认原数据目录可读写。Reconnect the original data drive and check its permissions.";
+const DATABASE_MARKERS = new Set(["prompthub.db", "data/prompthub.db"]);
+const TRANSIENT_MARKERS = new Set(["logs", "Session Storage"]);
+
+/**
+ * 安装器尚未归还目录时禁止启动恢复事务或初始化新库。
+ * @throws 检测到未归位的数据或无法安全判断时中止。
+ */
+export function assertUpgradeDataRestored(
+  exePath: string,
+  platform: NodeJS.Platform,
+  isPackaged: boolean,
+  exists = pathExistsLinkSafe,
+): void {
+  if (isPackaged && platform === "win32") {
+    const parked =
+      dirnamePlatformPath(resolvePlatformPath(exePath, platform), platform) +
+      PARKED_DATA_SUFFIX;
+    if (exists(parked)) {
+      throw new Error(PENDING_UPGRADE);
+    }
+  }
+}
+
+/**
+ * 缺失的外部磁盘不会在下次启动时生效，保留原指针用于诊断，但不反复要求用户重启。
+ * @throws 读取已配置目录的属性失败时透传错误。
+ */
+export function getDataPathStatus(
+  appDataPath: string,
+  currentPath: string,
+  platform: NodeJS.Platform = process.platform,
+) {
+  const configuredPath = readConfiguredDataPath(appDataPath);
+  return {
+    configuredPath,
+    currentPath,
+    needsRestart:
+      configuredPath !== null &&
+      !isSamePlatformPath(currentPath, configuredPath, platform) &&
+      isLinkSafeDataPathRoot(configuredPath) &&
+      (!isSamePlatformPath(
+        configuredPath,
+        path.resolve(appDataPath, LEGACY_PRODUCT_NAME),
+        platform,
+      ) ||
+        hasDurableMarkers(inspectDataPath(configuredPath))),
+  };
+}
+
+/**
+ * 启动日志和会话缓存本身不代表历史用户库，IndexedDB 等旧布局仍保留迁移优先级。
+ * @throws {never} 仅读取已收集的标记。
+ */
+function hasDurableMarkers(inspection: DataPathInspection): boolean {
+  return inspection.markers.some(
+    (marker) => !TRANSIENT_MARKERS.has(marker.name),
+  );
+}
+
+/**
+ * 只看两代真实数据库文件的位置。数据库损坏或版本过高由原有恢复流程处理，
+ * 不能因为打不开就切换到另一份较旧的数据库。
+ * @throws {never} 仅读取检查结果。
+ */
+function hasDatabase(inspection: DataPathInspection): boolean {
+  return inspection.markers.some((marker) => DATABASE_MARKERS.has(marker.name));
+}
+
+/**
+ * 按已存在的显式根、默认数据库、安装树数据库、历史资产的顺序选库。
+ * 缺盘时不改写原指针，以免用户接回磁盘后无法找回原库。
+ * @throws 当安装器仍在保护数据、唯一指定库不可达或目录无法安全读取时阻止空库初始化。
+ */
 export function resolveInitialUserDataPath(
   options: DataPathResolverOptions,
-  deps: DataPathResolverDeps = defaultDeps,
+  overrides: Partial<DataPathResolverDeps> = {},
 ): string {
-  const configuredPath = deps.readConfiguredDataPath(options.appDataPath);
-  if (configuredPath) {
-    return configuredPath;
+  const deps = {
+    ...defaultDeps,
+    ...overrides,
+  };
+  assertUpgradeDataRestored(
+    options.exePath,
+    options.platform,
+    options.isPackaged,
+    deps.parkedPathExists,
+  );
+
+  const configured = deps.readConfiguredDataPath(options.appDataPath);
+  const isDefault =
+    configured !== null &&
+    isSamePlatformPath(
+      configured,
+      options.defaultUserDataPath,
+      options.platform,
+    );
+
+  if (configured && !isDefault) {
+    try {
+      if (
+        isLinkSafeDataPathRoot(configured) &&
+        deps.isPathWritable(configured)
+      ) {
+        return configured;
+      }
+    } catch (cause) {
+      throw new Error(ROOT_UNAVAILABLE, { cause });
+    }
+    throw new Error(ROOT_UNAVAILABLE);
   }
 
-  if (deps.hasExistingAppData(options.defaultUserDataPath)) {
+  const preferred = inspectRoot(options.defaultUserDataPath, true);
+  if (hasDatabase(preferred) || (isDefault && hasDurableMarkers(preferred))) {
     return options.defaultUserDataPath;
   }
 
-  const installScopedPath = getInstallScopedDataPath(
+  const historical = deps.getInstallScopedDataPath(
     options.exePath,
     options.platform,
     options.isPackaged,
   );
-
-  if (
-    installScopedPath &&
-    deps.isPathWritable(
-      dirnamePlatformPath(installScopedPath, options.platform),
-    )
-  ) {
-    // Only use the install-scoped path if it already contains user data.
-    // Without this guard, upgrades from older versions (which never wrote
-    // data-path.json or the NSIS InstallerState registry key) would silently
-    // create a brand-new empty data directory next to the executable, causing
-    // the user's existing data in %APPDATA%/PromptHub to become invisible.
-    if (deps.hasExistingAppData(installScopedPath)) {
-      return installScopedPath;
+  if (historical) {
+    const previous = inspectDataPath(historical);
+    const preferLegacy =
+      !hasDurableMarkers(preferred) && hasDurableMarkers(previous);
+    if (hasDatabase(previous) || preferLegacy) {
+      if (!deps.isPathWritable(historical)) {
+        throw new Error(ROOT_UNAVAILABLE);
+      }
+      return historical;
     }
   }
 

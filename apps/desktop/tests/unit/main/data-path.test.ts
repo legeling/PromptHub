@@ -27,6 +27,25 @@ describe("data path bootstrap", () => {
     }
   });
 
+  it("rejects a linked default even without a pointer before consulting installation data", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "linked-default-"));
+    tempDirs.push(root);
+    const destination = path.join(root, "actual");
+    const userData = path.join(root, "PromptHub");
+    fs.mkdirSync(destination);
+    fs.symlinkSync(destination, userData, "junction");
+
+    expect(() =>
+      resolveInitialUserDataPath({
+        appDataPath: root,
+        defaultUserDataPath: userData,
+        exePath: path.join(root, "Application", "PromptHub.exe"),
+        isPackaged: true,
+        platform: "win32",
+      }),
+    ).toThrow("DATA_ROOT_UNAVAILABLE");
+  });
+
   it("prefers persisted data path config when present", () => {
     const appDataDir = fs.mkdtempSync(
       path.join(os.tmpdir(), "prompthub-appdata-"),
@@ -34,6 +53,7 @@ describe("data path bootstrap", () => {
     tempDirs.push(appDataDir);
 
     const configuredPath = path.join(appDataDir, "external-data");
+    fs.mkdirSync(configuredPath);
     writeConfiguredDataPath(appDataDir, configuredPath);
 
     expect(readConfiguredDataPath(appDataDir)).toBe(configuredPath);
@@ -88,9 +108,15 @@ describe("data path bootstrap", () => {
 
     const expectedPath = path.win32.join("D:\\toolkits\\PromptHub", "data");
 
-    // Simulate: defaultUserDataPath has no data, install-scoped path has data
-    const hasExistingAppDataMock = (targetPath: string): boolean =>
-      targetPath === expectedPath;
+    const physicalRoot = path.join(rootDir, "data");
+    fs.mkdirSync(path.join(physicalRoot, "skills"), { recursive: true });
+    expect(
+      getInstallScopedDataPath(
+        "D:\\toolkits\\PromptHub\\PromptHub.exe",
+        "win32",
+        true,
+      ),
+    ).toBe(expectedPath);
 
     expect(
       resolveInitialUserDataPath(
@@ -103,11 +129,11 @@ describe("data path bootstrap", () => {
         },
         {
           readConfiguredDataPath: () => null,
-          hasExistingAppData: hasExistingAppDataMock,
+          getInstallScopedDataPath: () => physicalRoot,
           isPathWritable: () => true,
         },
       ),
-    ).toBe(expectedPath);
+    ).toBe(physicalRoot);
   });
 
   it("falls back to defaultUserDataPath when install-scoped path has no existing data (upgrade protection)", () => {
@@ -133,7 +159,6 @@ describe("data path bootstrap", () => {
         },
         {
           readConfiguredDataPath: () => null,
-          hasExistingAppData: () => false,
           isPathWritable: () => true,
         },
       ),
@@ -167,7 +192,6 @@ describe("data path bootstrap", () => {
         },
         {
           readConfiguredDataPath: () => null,
-          hasExistingAppData: () => false,
           isPathWritable: () => true,
         },
       ),
@@ -506,7 +530,6 @@ describe("data path bootstrap", () => {
           },
           {
             readConfiguredDataPath: () => null,
-            hasExistingAppData: () => false,
             isPathWritable: () => true,
           },
         ),

@@ -66,6 +66,7 @@ export function registerSettingsIPC(
   db: Database.Database,
   options: {
     rendererPersistence?: RendererPersistenceStore;
+    onRendererPersistenceRead?: () => void;
     onRendererPersistenceMigration?: (
       result: RendererPersistenceMigrationResult,
     ) => void | Promise<void>;
@@ -136,13 +137,16 @@ export function registerSettingsIPC(
   );
   ipcMain.handle(IPC_CHANNELS.SETTINGS_RENDERER_PERSISTENCE_GET, async () => {
     const state = await persistence.readHydratedState();
-    return {
+    const result = {
       ...state,
       settings: {
         ...state.settings,
         ...new AgentSettingsRepository(db).read(),
       },
     };
+    // 仅在持久化状态和 Agent 设置都成功读取后，才允许打包烟测退出。
+    options.onRendererPersistenceRead?.();
+    return result;
   });
   ipcMain.handle(
     IPC_CHANNELS.SETTINGS_RENDERER_PERSISTENCE_REPLACE_SETTINGS,
