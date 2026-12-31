@@ -46,6 +46,8 @@
 - 应用升级启动时，遇到无法识别的旧 Skill 目录会完整保留原文件并继续启动，不阻断主流程；受管历史软链由 `skill-platform-symlink-startup.ts` 与 `skill-platform-symlink-reconciliation.ts` 按规范化目录去重协调修复。Antigravity CLI 历史 `~/.gemini/antigravity-cli/skills` 下受管 Skill 由 `antigravity-cli-skills-v1` 幂等迁移至与 Antigravity 桌面端共享的 `~/.gemini/config/skills`（同 ID 去重、冲突 fail-closed、非托管用户 Skill 原样保留并通过只读发现兼容可见）；Kimi Code 2.x 主写入与扫描遵循 `$KIMI_CODE_HOME/skills`（默认 `~/.kimi-code/skills`，环境变量命中软链时安全回退），同时经 `skill-installer-agent-discovery.ts` 与 `skill-installer-platform.ts` 对 Kimi CLI 1.x 历史 `~/.kimi/skills` 保持只读发现与非空实质安装识别，绝不静默丢弃、误删旧目录或在空目录误报已安装；仅当 `~/.kimi/skills` 与当前生效写入根不同时才按只读兼容目录发现，显式将 `KIMI_CODE_HOME` 指向 `~/.kimi` 时视为主写入根。
 - **项目级 `.git/info/exclude` 零 Git 污染**：`packages/core/src/skills/git-exclude.ts` 在项目级分发（兼容标准 `.git` 与 Git worktree `.git` 指针/`commondir`）时通过独立受管标记块维护 `.git/info/exclude`，不触碰项目 `.gitignore`，卸载时自动清理受管块并保留用户手工规则。
 - **外部同名 Skill 双向裁决**：`getSkillMdInstallStatusDetailsForSkill` 在检测到外部非托管同名目录时附带 `sameNameConflict`（含双侧路径、更新时间、文件数与摘要）；用户经 `skill:resolveSameNameConflict` 可选择 `keep_agent`（保留原件跳过）或 `use_library`（先完整备份 Agent 原件至 `backups/skill-conflicts/` 再替换为库版）。
+  - 详情页和快速安装使用同一冲突弹窗。单个 Agent 直接对比并选择版本。多个 Agent 默认只勾选打开时的 Agent，点击对比不会更改选择。可全选、清空或只选当前对比项。提交时按勾选范围逐项执行，未选中的 Agent 不发起裁决。
+  - 多个 Agent 的处理结果分别保留在弹窗中。失败不影响后续目标，重试只对勾选的失败项重复各自上次的决定。成功项锁定，每批只用新增成功项刷新状态，刷新失败保留弹窗并提示，不会重做备份或替换。失败回执只显示已知平台错误码对应的本地化原因或通用提示，不回显原始异常。保留原件仅跳过本次下发，不改变今后的默认策略。
 - **外部删源 Dangling 断链阻断与清理**：当本地源目录被外部删除或目标软链失效时，状态标为 `dangling` 并以 `source-dangling` 错误码阻止继续分发；用户可通过 `skill:cleanupDangling` 清理失效软链、激活记录与孤立源绑定。
 
 ### 3.4 四合一零后端市场底座与上游聚合

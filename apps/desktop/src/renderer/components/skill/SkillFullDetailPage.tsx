@@ -365,6 +365,10 @@ export function SkillFullDetailPage({
       "",
     [effectiveSkillMdContent, selectedSkill?.description],
   );
+  useEffect(() => {
+    setActiveSameNameConflicts([]);
+  }, [selectedSkillRecordId]);
+
   // Refresh when skill changes
   useEffect(() => {
     if (!runtimeCapabilities.skillFileEditing && activeTab === "files") {
@@ -1450,23 +1454,20 @@ export function SkillFullDetailPage({
       </Modal>
 
       <SkillSameNameConflictDialog
-        isOpen={activeSameNameConflicts.length > 0}
+        isOpen={activeSameNameConflicts[0]?.skillId === selectedSkill.id}
         conflicts={activeSameNameConflicts}
         onClose={() => {
           setActiveSameNameConflicts([]);
         }}
         onResolved={async (results) => {
-          try {
-            await refreshInstallStatus();
-            showToast(
-              t("skill.sameNameConflict.resolvedToast", {
-                count: results.length,
-              }),
-              "success",
-            );
-          } catch {
-            showToast(t("skill.sameNameConflict.refreshFailed"), "error");
-          }
+          // 刷新失败由弹窗单独提示，避免把已完成的替换误列为可重试项。
+          await refreshInstallStatus();
+          showToast(
+            t("skill.sameNameConflict.resolvedToast", {
+              count: results.length,
+            }),
+            "success",
+          );
         }}
       />
 
