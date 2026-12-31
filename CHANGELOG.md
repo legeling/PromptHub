@@ -14,6 +14,7 @@
 ### Fixes
 
 - **Restore a backup to an empty workspace from the CLI** without `--force-clear`, even if your Agents already have global rules on this computer. Existing workspace data is still protected from accidental replacement.
+- **Fixed an occasional Windows installer crash** (`0xC0000005`) when reading the default installation folder during a fresh install.
 - **Windows upgrades protect your data** by closing the database, releasing its lock and removing the tray icon before the updater takes over. Before uninstalling the old version, the installer moves the entire `data` folder from the installation directory, including snapshots, to a temporary location on the same drive. It restores the folder before the new version starts.
 - **Windows startup finds your existing library** even when the default folder contains only an empty `logs` directory. If your chosen data folder is unavailable or points through a link, PromptHub stops and keeps your setting so you can reconnect the drive or correct the path.
 
@@ -29,6 +30,7 @@
 ### 问题修复
 
 - **修复 CLI 首次导入备份时误报工作区非空的问题**。即使本机已有 Agent 全局规则，也可以直接把备份导入空工作区，无需添加 `--force-clear`。已有数据的工作区仍会阻止意外覆盖。
+- **修复 Windows 安装程序偶发崩溃的问题**。全新安装时，读取默认安装目录偶尔会触发访问冲突（`0xC0000005`）。
 - **Windows 升级时保护数据库和快照**。应用在更新前关闭数据库、释放文件锁并移除托盘图标。安装程序在卸载旧版前，会把安装目录中的整个 `data` 文件夹连同快照临时移到同一磁盘上的安全位置，在新版启动前原样放回。
 - **Windows 启动时识别原有资料库**。默认目录只含空的 `logs` 文件夹时，仍会读取安装目录中的旧库。如果指定的数据目录无法访问或是链接，PromptHub 会停止启动并保留原设置，方便你重新连接磁盘或更正路径。
 

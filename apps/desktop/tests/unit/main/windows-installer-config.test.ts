@@ -7,6 +7,16 @@ describe("windows installer config", () => {
   const guard = fs.readFileSync("resources/upgrade-data.nsh", "utf8");
   const hooks = fs.readFileSync("resources/installer.nsh", "utf8");
 
+  // 从实际打包工具解析依赖，避免只检查补丁文本而漏掉安装时未生效的情况。
+  const builder = require.resolve("app-builder-lib/package.json", {
+    paths: [path.dirname(require.resolve("electron-builder/package.json"))],
+  });
+  const template = (name: string): string =>
+    fs.readFileSync(
+      path.join(path.dirname(builder), "templates", "nsis", name),
+      "utf8",
+    );
+
   const loadConfig = (releaseSign: boolean) => {
     const previousValue = process.env.PROMPTHUB_MAC_RELEASE_SIGN;
     process.env.PROMPTHUB_MAC_RELEASE_SIGN = releaseSign ? "true" : "false";
@@ -72,23 +82,40 @@ describe("windows installer config", () => {
     expect(contents).toContain("customInstall");
   });
 
+  it("copies the per-user Programs path up to its terminator and frees the Shell allocation", () => {
+    const multiUser = template("multiUser.nsh");
+    const instructions = multiUser
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line && !line.startsWith("#"))
+      .join("\n");
+
+    // Shell 仅保证返回以 NUL 结尾的路径，按固定长度解引用可能读到未映射内存。
+    expect(multiUser).not.toMatch(/\*\$\d+\s*\(\s*&w/i);
+    expect(instructions).toContain(
+      [
+        'StrCpy $0 "$LocalAppData\\Programs"',
+        "Push $1",
+        "Push $2",
+        "StrCpy $2 0",
+        `System::Call 'SHELL32::SHGetKnownFolderPath(g "\${FOLDERID_UserProgramFiles}", i \${KF_FLAG_CREATE}, p 0, *p .r2)i.r1'`,
+        "${If} $1 == 0",
+        "System::Call 'KERNEL32::lstrcpynW(w .r0, p r2, i ${NSIS_MAX_STRLEN})p'",
+        "${endif}",
+        "${If} $2 != 0",
+        "System::Call 'OLE32::CoTaskMemFree(p r2)'",
+        "${endif}",
+        "Pop $2",
+        "Pop $1",
+        'StrCpy $INSTDIR "$0\\${APP_FILENAME}"',
+      ].join("\n"),
+    );
+  });
+
   it("protects data before either old uninstaller and restores it before launch", () => {
-    const builder = require.resolve("app-builder-lib/package.json", {
-      paths: [path.dirname(require.resolve("electron-builder/package.json"))],
-    });
-    const templates = path.join(path.dirname(builder), "templates", "nsis");
-    const installer = fs.readFileSync(
-      path.join(templates, "installer.nsi"),
-      "utf8",
-    );
-    const section = fs.readFileSync(
-      path.join(templates, "installSection.nsh"),
-      "utf8",
-    );
-    const util = fs.readFileSync(
-      path.join(templates, "include", "installUtil.nsh"),
-      "utf8",
-    );
+    const installer = template("installer.nsi");
+    const section = template("installSection.nsh");
+    const util = template("include/installUtil.nsh");
     expect(util).toContain("!insertmacro customUnInstallCheckCurrentUser");
     expect(util).toContain("!insertmacro customUnInstallCheck");
 
@@ -166,14 +193,6 @@ describe("windows installer config", () => {
   });
 
   it("checks the final uninstall directory in a mandatory section before template deletion", () => {
-    const builder = require.resolve("app-builder-lib/package.json", {
-      paths: [path.dirname(require.resolve("electron-builder/package.json"))],
-    });
-    const template = (name: string): string =>
-      fs.readFileSync(
-        path.join(path.dirname(builder), "templates", "nsis", name),
-        "utf8",
-      );
     expect(template("installer.nsi")).toMatch(
       /!insertmacro customHeader[\s\S]*!include "uninstaller.nsh"/,
     );

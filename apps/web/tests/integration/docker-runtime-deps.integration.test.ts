@@ -98,6 +98,7 @@ describe('web Docker runtime dependencies', () => {
     copyFileIntoTemp(tempRoot, 'package.json');
     copyFileIntoTemp(tempRoot, 'pnpm-lock.yaml');
     copyFileIntoTemp(tempRoot, 'pnpm-workspace.yaml');
+    copyDirectoryIntoTemp(tempRoot, 'patches');
     copyFileIntoTemp(tempRoot, 'apps/web/package.json');
     copyFileIntoTemp(tempRoot, 'packages/shared/package.json');
     copyFileIntoTemp(tempRoot, 'packages/db/package.json');

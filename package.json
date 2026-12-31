@@ -62,5 +62,10 @@
   },
   "devDependencies": {
     "@types/react": "18.3.27"
+  },
+  "pnpm": {
+    "patchedDependencies": {
+      "app-builder-lib@25.1.8": "patches/app-builder-lib@25.1.8.patch"
+    }
   }
 }
