@@ -50,14 +50,12 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function preparePlatforms() {
+function preparePlatforms(ids = ["claude", "cursor"]) {
   const mocks = installWindowMocks();
   mocks.api.skill.getSupportedPlatforms.mockResolvedValue(
-    SKILL_PLATFORMS.filter((platform) =>
-      ["claude", "cursor"].includes(platform.id),
-    ),
+    SKILL_PLATFORMS.filter((platform) => ids.includes(platform.id)),
   );
-  mocks.api.skill.detectPlatforms.mockResolvedValue(["claude", "cursor"]);
+  mocks.api.skill.detectPlatforms.mockResolvedValue(ids);
   return mocks.api.skill;
 }
 
@@ -195,4 +193,177 @@ it("retains select-all through a metadata reload and clears it when switching Sk
   expect(screen.getByRole("button", { name: "Apply changes" })).toBeDisabled();
   expect(api.installMdSymlink).not.toHaveBeenCalled();
   expect(api.installMd).not.toHaveBeenCalled();
+});
+
+function conflict(platformId: string, platformName: string) {
+  const variant = {
+    path: "/example/review",
+    updatedAt: 1,
+    fileCount: 1,
+    excerpt: "Review",
+  };
+
+  return {
+    installed: false,
+    sameNameConflict: {
+      skillId: skill.id,
+      skillName: skill.name,
+      platformId,
+      platformName,
+      libraryVariant: variant,
+      agentVariant: variant,
+    },
+  };
+}
+
+it("opens on the clicked Agent and keeps the successful row locked when the detail refresh fails", async () => {
+  const api = preparePlatforms();
+  api.getMdInstallStatusDetails.mockResolvedValue({
+    claude: conflict("claude", "Claude Code"),
+    cursor: conflict("cursor", "Cursor"),
+  });
+  api.resolveSameNameConflict.mockImplementation(async (request) => request);
+
+  const user = userEvent.setup();
+  await renderWithI18n(<SkillFullDetailPage />, { settleAsyncEffects: true });
+  await user.click(
+    await screen.findByRole("button", { name: "Grok Build (Cursor)" }),
+  );
+  expect(screen.getByRole("checkbox", { name: "Cursor" })).toBeChecked();
+  expect(
+    screen.getByRole("checkbox", { name: "Claude Code" }),
+  ).not.toBeChecked();
+  api.getMdInstallStatusDetails.mockRejectedValueOnce(
+    new Error("refresh failed"),
+  );
+  await user.click(screen.getByTestId("skill-conflict-keep-agent"));
+  expect(
+    await screen.findByText(/Conflict resolved, but refreshing status failed/),
+  ).toBeVisible();
+  expect(screen.getByRole("checkbox", { name: "Cursor" })).toBeDisabled();
+  await user.click(screen.getByRole("button", { name: "Done" }));
+  expect(api.resolveSameNameConflict).toHaveBeenCalledOnce();
+  expect(api.resolveSameNameConflict).toHaveBeenCalledWith({
+    skillId: skill.id,
+    platformId: "cursor",
+    decision: "keep_agent",
+  });
+});
+
+it("preserves a completed quick-install receipt on refresh failure and discards it across Skills", async () => {
+  const api = preparePlatforms();
+  api.getMdInstallStatusDetails.mockResolvedValue({
+    claude: conflict("claude", "Claude Code"),
+  });
+  api.resolveSameNameConflict.mockImplementation(async (request) => request);
+  const user = userEvent.setup();
+  const onClose = vi.fn();
+  const view = (record: Skill) => (
+    <SkillQuickInstall skill={record} onClose={onClose} />
+  );
+  const { rerender } = await renderWithI18n(view(skill), {
+    settleAsyncEffects: true,
+  });
+
+  await user.click(await screen.findByTestId("skill-target-conflict-claude"));
+  api.getMdInstallStatusDetails.mockRejectedValueOnce(
+    new Error("refresh failed"),
+  );
+  await user.click(screen.getByTestId("skill-conflict-keep-agent"));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    /Conflict resolved, but refreshing status failed/,
+  );
+  expect(screen.getByText("Kept original")).toBeVisible();
+  expect(screen.queryByTestId("skill-conflict-keep-agent")).toBeNull();
+  expect(screen.getByRole("button", { name: "Done" })).toHaveFocus();
+  expect(api.resolveSameNameConflict).toHaveBeenCalledOnce();
+  expect(onClose).not.toHaveBeenCalled();
+
+  const other = {
+    ...skill,
+    id: "other-skill",
+  };
+  rerender(view(other));
+  expect(screen.queryByTestId("skill-same-name-conflict-dialog")).toBeNull();
+  await screen.findByTestId("skill-target-conflict-claude");
+  rerender(view(skill));
+  await screen.findByTestId("skill-target-conflict-claude");
+  expect(screen.queryByTestId("skill-same-name-conflict-dialog")).toBeNull();
+});
+
+it("does not dismiss the parent quick installer on Escape during a pending decision", async () => {
+  const api = preparePlatforms();
+  api.getMdInstallStatusDetails.mockResolvedValue({
+    claude: conflict("claude", "Claude Code"),
+  });
+  let finish: () => void = () => {
+    throw new Error("No pending decision");
+  };
+  const gate = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  api.resolveSameNameConflict.mockImplementation(async (request) => {
+    await gate;
+    return request;
+  });
+  const user = userEvent.setup();
+  const onClose = vi.fn();
+  await renderWithI18n(<SkillQuickInstall skill={skill} onClose={onClose} />, {
+    settleAsyncEffects: true,
+  });
+
+  await user.click(await screen.findByTestId("skill-target-conflict-claude"));
+  await user.click(screen.getByTestId("skill-conflict-use-library"));
+  await user.keyboard("{Escape}");
+  expect(screen.getByTestId("skill-same-name-conflict-dialog")).toBeVisible();
+  expect(onClose).not.toHaveBeenCalled();
+  finish();
+  await waitFor(() =>
+    expect(screen.queryByTestId("skill-same-name-conflict-dialog")).toBeNull(),
+  );
+  expect(onClose).not.toHaveBeenCalled();
+  await user.keyboard("{Escape}");
+  expect(onClose).toHaveBeenCalledOnce();
+});
+
+it("refreshes only resolved badges after applying two of three on the detail page", async () => {
+  const api = preparePlatforms(["claude", "cursor", "codex"]);
+  const updated = new Set<string>();
+  const status = (id: string, name: string) => {
+    if (updated.has(id)) {
+      return { installed: true };
+    }
+
+    return conflict(id, name);
+  };
+  api.getMdInstallStatusDetails.mockImplementation(async () => ({
+    claude: status("claude", "Claude Code"),
+    cursor: status("cursor", "Cursor"),
+    codex: status("codex", "Codex"),
+  }));
+  api.resolveSameNameConflict.mockImplementation(async (request) => {
+    updated.add(request.platformId);
+    return request;
+  });
+
+  const user = userEvent.setup();
+  await renderWithI18n(<SkillFullDetailPage />, { settleAsyncEffects: true });
+  expect(
+    await screen.findByTestId("skill-target-conflict-claude"),
+  ).toBeVisible();
+  expect(screen.getByTestId("skill-target-conflict-cursor")).toBeVisible();
+  await user.click(screen.getByTestId("skill-target-conflict-codex"));
+  await user.click(screen.getByRole("checkbox", { name: "Claude Code" }));
+  await user.click(screen.getByTestId("skill-conflict-use-library"));
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Done" })).toBeEnabled(),
+  );
+  await user.click(screen.getByRole("button", { name: "Done" }));
+
+  expect(screen.queryByTestId("skill-same-name-conflict-dialog")).toBeNull();
+  expect(updated).toEqual(new Set(["claude", "codex"]));
+  expect(api.resolveSameNameConflict).toHaveBeenCalledTimes(2);
+  expect(screen.queryByTestId("skill-target-conflict-claude")).toBeNull();
+  expect(screen.queryByTestId("skill-target-conflict-codex")).toBeNull();
+  expect(screen.getByTestId("skill-target-conflict-cursor")).toBeVisible();
 });

@@ -16,6 +16,29 @@ const messageKeys: Record<SkillPlatformErrorCode, string> = {
   "operation-failed": "skill.platformErrorGeneric",
 };
 
+const CONFLICT_CODE = /(?:^|:\s)SKILL_PLATFORM:([a-z-]+)(?=$|[\s:])/u;
+const CONFLICT_FALLBACK = "skill.sameNameConflict.resolveFailed";
+
+/**
+ * 只信任平台错误码白名单。即使 IPC 附带本机路径、凭据或堆栈，也不把原文拼入回执或标题。
+ * @throws {never} 未识别的错误只显示当前语言的通用提示。
+ */
+export function formatSkillConflictError(
+  error: unknown,
+  translate: (key: string) => string = i18n.t.bind(i18n),
+): string {
+  let message = "";
+  if (error instanceof Error) {
+    message = error.message;
+  } else if (typeof error === "string") {
+    message = error;
+  }
+
+  const code = CONFLICT_CODE.exec(message)?.[1];
+  const entry = Object.entries(messageKeys).find(([key]) => key === code);
+  return translate(entry?.[1] ?? CONFLICT_FALLBACK);
+}
+
 export function getSkillPlatformErrorFeedback(error: unknown): {
   reason: string;
   severity: "warning" | "error";

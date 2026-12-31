@@ -3,7 +3,7 @@ import React from 'react';
 interface CheckboxProps {
   checked: boolean;
   onChange: (checked: boolean) => void;
-  label?: string;
+  label?: React.ReactNode;
   ariaLabel?: string;
   className?: string;
   disabled?: boolean;

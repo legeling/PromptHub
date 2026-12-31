@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { ArchiveRestoreIcon, Loader2Icon, ShieldCheckIcon } from "lucide-react";
+import { ArchiveRestoreIcon, ShieldCheckIcon } from "lucide-react";
 import type {
   SkillSameNameConflictDecision,
   SkillSameNameVariantSummary,
@@ -110,10 +110,10 @@ export function SkillSameNameComparisonCards({
  * @throws {Error} 本组件不主动抛出异常
  */
 export function SkillSameNameDecisionActions({
-  isSubmitting,
+  disabled,
   onSelectDecision,
 }: {
-  isSubmitting: boolean;
+  disabled: boolean;
   onSelectDecision: (decision: SkillSameNameConflictDecision) => void;
 }): JSX.Element {
   const { t } = useTranslation();
@@ -122,7 +122,7 @@ export function SkillSameNameDecisionActions({
     <div className={styles.actionsGrid}>
       <button
         type="button"
-        disabled={isSubmitting}
+        disabled={disabled}
         data-testid="skill-conflict-keep-agent"
         onClick={() => {
           onSelectDecision("keep_agent");
@@ -130,12 +130,7 @@ export function SkillSameNameDecisionActions({
         className={`${styles.decisionButton} ${styles.keepAgentButton}`}
       >
         <span className={styles.decisionLabel}>
-          {isSubmitting && (
-            <Loader2Icon aria-hidden="true" className="h-4 w-4 animate-spin" />
-          )}
-          {!isSubmitting && (
-            <ShieldCheckIcon aria-hidden="true" className="h-4 w-4" />
-          )}
+          <ShieldCheckIcon aria-hidden="true" className="h-4 w-4 shrink-0" />
           <span>{t("skill.sameNameConflict.keepAgentButton")}</span>
         </span>
         <span className={styles.decisionHint}>
@@ -145,7 +140,7 @@ export function SkillSameNameDecisionActions({
 
       <button
         type="button"
-        disabled={isSubmitting}
+        disabled={disabled}
         data-testid="skill-conflict-use-library"
         onClick={() => {
           onSelectDecision("use_library");
@@ -153,12 +148,7 @@ export function SkillSameNameDecisionActions({
         className={`${styles.decisionButton} ${styles.useLibraryButton}`}
       >
         <span className={styles.decisionLabel}>
-          {isSubmitting && (
-            <Loader2Icon aria-hidden="true" className="h-4 w-4 animate-spin" />
-          )}
-          {!isSubmitting && (
-            <ArchiveRestoreIcon aria-hidden="true" className="h-4 w-4" />
-          )}
+          <ArchiveRestoreIcon aria-hidden="true" className="h-4 w-4 shrink-0" />
           <span>{t("skill.sameNameConflict.useLibraryButton")}</span>
         </span>
         <span className={styles.decisionHint}>

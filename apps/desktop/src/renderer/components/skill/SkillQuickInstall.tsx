@@ -120,6 +120,10 @@ export function SkillQuickInstall({ skill, onClose }: SkillQuickInstallProps) {
     setInstallMode(skillInstallMethod);
   }, [skill.id, skillInstallMethod]);
 
+  useEffect(() => {
+    setActiveConflicts([]);
+  }, [skill.id]);
+
   const handleInstall = async (redistribute = false) => {
     if (
       isLoading ||
@@ -207,12 +211,18 @@ export function SkillQuickInstall({ skill, onClose }: SkillQuickInstallProps) {
   };
 
   const isInstalling = isBatchInstalling || isInstallPending || isClosingSoon;
-  const isBusy = isInstalling || isProjectBusy;
+
+  // 父弹窗也监听 document 的 Escape，子弹窗打开时只能由子弹窗决定是否关闭。
+  const isBusy =
+    isInstalling || isProjectBusy || activeConflicts[0]?.skillId === skill.id;
+
   return (
     <Modal
       isOpen
       onClose={() => {
-        if (!isBusy) onClose();
+        if (!isBusy) {
+          onClose();
+        }
       }}
       title={t("skill.distribution.dialogTitle")}
       subtitle={skill.name}
@@ -338,23 +348,19 @@ export function SkillQuickInstall({ skill, onClose }: SkillQuickInstallProps) {
             hideFooter
           />
           <SkillSameNameConflictDialog
-            isOpen={activeConflicts.length > 0}
+            isOpen={activeConflicts[0]?.skillId === skill.id}
             conflicts={activeConflicts}
             onClose={() => {
               setActiveConflicts([]);
             }}
             onResolved={async (results) => {
-              try {
-                await refreshInstallStatus();
-                showToast(
-                  t("skill.sameNameConflict.resolvedToast", {
-                    count: results.length,
-                  }),
-                  "success",
-                );
-              } catch {
-                showToast(t("skill.sameNameConflict.refreshFailed"), "error");
-              }
+              await refreshInstallStatus();
+              showToast(
+                t("skill.sameNameConflict.resolvedToast", {
+                  count: results.length,
+                }),
+                "success",
+              );
             }}
           />
         </div>
