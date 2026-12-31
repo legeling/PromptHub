@@ -24,7 +24,7 @@ import {
   readSkillFileSnapshots,
   readSkillTextEntriesForSafetyScan,
   replaceSkillFileSnapshots,
-  toSafetyScanFileSnapshots,
+  collectSafetyScanFiles,
 } from "../../skills/file-snapshot";
 import { mutateSkillPackage } from "../../skills/package-mutation";
 import { withSkillSnapshotEntrypoint } from "@prompthub/shared/utils/skill-file-snapshot";
@@ -767,14 +767,14 @@ export function createCliSkillService(
     if (input.method && input.method !== "static") {
       throw new Error("CLI safety scan supports static content analysis only");
     }
-    let files: SkillFileSnapshot[] | undefined;
+    let entries: SkillLocalFileEntry[] = [];
     if (input.localRepoPath) {
-      const textEntries = await readSkillTextEntriesForSafetyScan(
-        input.localRepoPath,
-      );
-      files = toSafetyScanFileSnapshots(textEntries);
+      entries = await readSkillTextEntriesForSafetyScan(input.localRepoPath);
     }
-    return scanSkillContent({ ...input, files });
+    return scanSkillContent({
+      content: input.content,
+      ...collectSafetyScanFiles(entries),
+    });
   }
 
   async function createLocalRepoSnapshot(

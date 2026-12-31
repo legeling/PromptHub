@@ -28,6 +28,7 @@ import {
 const UNSAFE_FILE_OR_LIMIT_ERROR =
   "Skill snapshot file limit exceeded or unsafe file";
 const STREAM_HASH_CHUNK_BYTES = 64 * 1024;
+const ENTRY_FILE_NAME = "skill.md";
 const INTERNAL_BUNDLE_HASH_FILE = ".canonical-bundle-hash";
 const IGNORE_FILE_NAME = ".prompthubignore";
 const INTERNAL_DIRECTORY_SEGMENTS = new Set([
@@ -445,6 +446,15 @@ export async function readSkillTextEntriesForSafetyScan(
     const entries = await fs.readdir(current.directory, {
       withFileTypes: true,
     });
+    // 先读入口，避免排在它前面的大量素材耗尽文本预算。返回顺序仍按相对路径排序。
+    if (current.directory === root) {
+      const index = entries.findIndex(
+        (entry) => entry.name.toLowerCase() === ENTRY_FILE_NAME,
+      );
+      if (index > 0) {
+        entries.unshift(...entries.splice(index, 1));
+      }
+    }
 
     for (const entry of entries) {
       const absolutePath = path.join(current.directory, entry.name);
@@ -583,22 +593,41 @@ export function isSafetyScanTextEntry(entry: SkillLocalFileEntry): boolean {
 export function toSafetyScanFileSnapshots(
   entries: readonly SkillLocalFileEntry[],
 ): SkillFileSnapshot[] {
-  const snapshots: SkillFileSnapshot[] = [];
+  return collectSafetyScanFiles(entries).files;
+}
+
+/**
+ * 已检查的文字和只知道路径的文件分开传递，避免把占位文案当正文或为告警重读大文件。
+ * @throws {never} 纯转换，忽略目录和不属于包的条目。
+ */
+export function collectSafetyScanFiles(entries: readonly SkillLocalFileEntry[]): {
+  files: SkillFileSnapshot[];
+  skippedPaths: string[];
+} {
+  const files: SkillFileSnapshot[] = [];
+  const skippedPaths: string[] = [];
   for (const entry of entries) {
     if (
       isInternalPackageSegment(entry.path) ||
       shouldIgnoreSkillDirectoryEntry(entry.path) ||
-      !isSafetyScanTextEntry(entry)
+      entry.isDirectory
     ) {
       continue;
     }
-    snapshots.push({
+    if (!isSafetyScanTextEntry(entry)) {
+      skippedPaths.push(entry.path);
+      continue;
+    }
+    files.push({
       relativePath: entry.path,
       content: entry.content,
       encoding: "utf8",
     });
   }
-  return snapshots;
+  return {
+    files,
+    skippedPaths,
+  };
 }
 
 /** Persistence reader: fail on unsafe/truncated inventories, never emit previews. */

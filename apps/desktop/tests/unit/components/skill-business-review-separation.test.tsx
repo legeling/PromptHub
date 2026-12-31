@@ -39,7 +39,27 @@ describe("business review remains separate from content assessment", () => {
     const check = {
       registrySkill: skill,
       installedSkill: { content: "old" },
-      remoteContent: "new",
+      remoteContent: "bash setup.sh",
+      remotePackageSnapshot: {
+        scope: "package",
+        content: "bash setup.sh\n![image](cover.png)",
+        directoryFingerprint: "updated",
+        files: [
+          {
+            path: "setup.sh",
+            kind: "text",
+            contentTruncated: true,
+            contentHash: "script",
+            sizeBytes: 3000000,
+          },
+          {
+            path: "cover.png",
+            kind: "binary",
+            contentHash: "image",
+            sizeBytes: 200,
+          },
+        ],
+      },
       status: "update-available",
     } as RegistrySkillUpdateCheck;
     render(
@@ -61,6 +81,17 @@ describe("business review remains separate from content assessment", () => {
         "This action will replace local changes after you confirm.",
       ),
     ).toBeInTheDocument();
+    const warning = screen.getByRole("status");
+    expect(warning).toHaveClass(
+      "border",
+      "rounded-lg",
+      "text-xs",
+      "bg-amber-500/10",
+    );
+    expect(warning.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
+    expect(warning.querySelector("code")).toHaveClass("font-mono", "break-all");
+    expect(warning).toHaveTextContent("setup.sh");
+    expect(screen.getByRole("status")).not.toHaveTextContent("cover.png");
     fireEvent.click(
       screen.getByRole("button", { name: "Overwrite and update" }),
     );

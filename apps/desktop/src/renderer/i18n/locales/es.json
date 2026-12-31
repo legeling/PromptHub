@@ -4129,6 +4129,7 @@
     "translateRefreshed": "Translation refreshed",
     "weeklyInstalls": "Weekly Installs",
     "safetyFinding": {
+      "skipped-referenced-file": "No se revisó un archivo mencionado",
       "shell-pipe-exec": "Detected pipe-to-shell execution",
       "dangerous-delete": "Detected destructive delete command",
       "encoded-powershell": "Detected encoded PowerShell execution",
@@ -4152,6 +4153,7 @@
       "script-file": "Repository contains executable scripts"
     },
     "safetyFindingDetail": {
+      "skipped-referenced-file": "Las instrucciones hacen referencia a este archivo y no se pudo revisar su contenido. Léelo antes de seguir los pasos.",
       "shell-pipe-exec": "Revisa el comando en su contexto antes de ejecutarlo, ya que canalizar contenido remoto a una shell puede ejecutar código no verificado.",
       "dangerous-delete": "Revisa con cuidado el destino de eliminación en contexto para evitar borrar directorios amplios o no deseados.",
       "encoded-powershell": "Decodifica e inspecciona la carga de PowerShell en contexto antes de ejecutarla.",
@@ -4207,6 +4209,7 @@
     "updateReviewFiles": "Archivos modificados",
     "updateReviewDiff": "Últimas diferencias",
     "updateReviewNoTextDiff": "No hay diferencias de líneas de SKILL.md disponibles.",
+    "updateReviewSkippedReference": "Aquí no se pueden previsualizar estos archivos mencionados en las instrucciones. Revisa los originales antes de seguir los pasos.",
     "updateReviewDiffTruncated": "La vista previa está truncada. El paquete completo se comprobará antes de escribirlo.",
     "updateReviewSafetyResult": "Resultado de seguridad",
     "updateReviewOverwriteWarning": "Esta acción reemplazará los cambios locales después de confirmar.",

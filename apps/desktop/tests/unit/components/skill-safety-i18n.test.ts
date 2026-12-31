@@ -181,3 +181,22 @@ describe("skill safety i18n", () => {
     );
   });
 });
+
+it("translates local skipped files even when the report combines AI and static findings", () => {
+  const code = "skipped-referenced-file";
+  for (const bundle of [en, zh, zhTW, ja, de, es, fr]) {
+    expect(bundle.skill.safetyFinding[code]).toBeTruthy();
+    expect(bundle.skill.safetyFindingDetail[code]).toBeTruthy();
+    expect(bundle.skill.updateReviewSkippedReference).toBeTruthy();
+  }
+  expect(
+    getSkillSafetyFindingDetail(
+      t,
+      {
+        code,
+        detail: en.skill.safetyFindingDetail[code],
+      },
+      "ai",
+    ),
+  ).toBe(zh.skill.safetyFindingDetail[code]);
+});

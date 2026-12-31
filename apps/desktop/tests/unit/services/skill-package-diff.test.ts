@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { SkillPackageSnapshot } from "@prompthub/shared/types";
-import { buildSkillPackageDiff } from "../../../src/renderer/services/skill-package-diff";
+import {
+  buildSkillPackageDiff,
+  getSkippedPreviewReferences,
+} from "../../../src/renderer/services/skill-package-diff";
 
 function snapshot(
   files: Array<Record<string, unknown>>,
@@ -161,5 +164,72 @@ describe("Skill package diff", () => {
       status: "modified",
       previewKind: "truncated",
     });
+  });
+});
+
+describe("skipped update preview references", () => {
+  it("reports a directly invoked omitted script without its input asset", () => {
+    const remote = snapshot([
+      {
+        path: "scripts/a.sh",
+        kind: "text",
+        contentTruncated: true,
+      },
+      {
+        path: "cover.png",
+        kind: "binary",
+      },
+    ]);
+    remote.content = "./scripts/a.sh cover.png";
+    expect(getSkippedPreviewReferences(remote)).toEqual(["scripts/a.sh"]);
+  });
+
+  it("skips missing snapshots and unreferenced binary assets", () => {
+    expect(getSkippedPreviewReferences(null)).toEqual([]);
+    expect(getSkippedPreviewReferences(snapshot([]))).toEqual([]);
+    expect(
+      getSkippedPreviewReferences(
+        snapshot([
+          {
+            path: "cover.png",
+            kind: "binary",
+          },
+        ]),
+      ),
+    ).toEqual([]);
+  });
+
+  it("uses the complete entry point and skips only explicitly referenced omitted files", () => {
+    const remote = snapshot([
+      {
+        path: "skill.md",
+        kind: "text",
+        contentTruncated: true,
+      },
+      {
+        path: "assets/tool.bin",
+        kind: "binary",
+      },
+      {
+        path: "docs/steps.md",
+        kind: "text",
+        content: "bash ../assets/tool.bin",
+      },
+      {
+        path: "manual.pdf",
+        kind: "text",
+        contentTruncated: true,
+      },
+      {
+        path: "cover.png",
+        kind: "binary",
+      },
+    ]);
+    remote.content =
+      "[Me](skill.md) [Read](manual.pdf?raw=1) ./resize.py cover.png";
+    expect(getSkippedPreviewReferences(remote)).toEqual([
+      "manual.pdf",
+      "assets/tool.bin",
+    ]);
   });
 });

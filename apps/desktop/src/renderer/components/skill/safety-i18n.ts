@@ -1,3 +1,4 @@
+import { SKIPPED_REFERENCE_CODE } from "@prompthub/shared/utils/skill-skipped-references";
 import type { TFunction } from "i18next";
 import type {
   SkillSafetyFinding,
@@ -89,7 +90,7 @@ export function getSkillSafetyFindingTitle(
 /**
  * 按扫描方式与安全规则编码返回安全发现条目的第二行说明文本：
  * - AI 辅助扫描（`scanMethod === "ai"`）产出的非空 `finding.detail` 是针对当前包的具体诊断，
- *   必须原样保留，仅在其为空时才回退到规则级通用说明；
+ *   必须原样保留；本地读取器追加的跳过提示始终使用本地文案；
  * - 静态扫描（`scanMethod === "preflight"` 或未传入）按 `finding.code` 返回 7 语本地化规则说明，
  *   未命中既有静态规则编码时安全回退至原始 `finding.detail`。
  *
@@ -109,7 +110,11 @@ export function getSkillSafetyFindingDetail(
     rawDetail = finding.detail;
   }
 
-  if (scanMethod === "ai" && rawDetail.trim().length > 0) {
+  if (
+    scanMethod === "ai" &&
+    finding.code !== SKIPPED_REFERENCE_CODE &&
+    rawDetail.trim().length > 0
+  ) {
     return rawDetail;
   }
 

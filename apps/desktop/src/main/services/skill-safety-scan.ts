@@ -6,11 +6,15 @@ import type {
   SkillSafetyReport,
   SkillSafetyScanInput,
 } from "@prompthub/shared/types";
-import { scanSkillContent } from "@prompthub/shared/utils/skill-content-scan";
+import { SKIPPED_REFERENCE_CODE } from "@prompthub/shared/utils/skill-skipped-references";
+import {
+  scanSkillContent,
+  SKIPPED_SUMMARY,
+} from "@prompthub/shared/utils/skill-content-scan";
 import {
   isSafetyScanTextEntry,
   readSkillTextEntriesForSafetyScan,
-  toSafetyScanFileSnapshots,
+  collectSafetyScanFiles,
 } from "@prompthub/core/skills/file-snapshot";
 import { chatCompletion } from "./ai-client";
 import { isInternalSkillRepoEntry } from "./skill-installer-repo";
@@ -50,7 +54,7 @@ function contentReport(
   return scanSkillContent(
     {
       content: input.content,
-      files: toSafetyScanFileSnapshots(publicEntries),
+      ...collectSafetyScanFiles(publicEntries),
     },
     now,
   );
@@ -200,6 +204,7 @@ function isValidLevel(v: unknown): v is SkillSafetyLevel {
  */
 function parseAIReport(
   raw: string,
+  warnings: readonly SkillSafetyFinding[],
   checkedFileCount: number,
   now: number,
 ): SkillSafetyReport {
@@ -220,6 +225,7 @@ function parseAIReport(
     for (const raw of parsed.findings as AIFindingRaw[]) {
       if (
         typeof raw.code === "string" &&
+        raw.code !== SKIPPED_REFERENCE_CODE &&
         isValidSeverity(raw.severity) &&
         typeof raw.title === "string" &&
         typeof raw.detail === "string"
@@ -239,18 +245,29 @@ function parseAIReport(
     }
   }
 
-  const summary =
-    typeof parsed.summary === "string" && parsed.summary.length > 0
-      ? parsed.summary
-      : buildSummary(parsed.level, findings, checkedFileCount);
+  // 本地提示只合并一次。摘要使用最终展示的去重结果，保留模型给出的原文和更高风险。
+  const finalFindings = dedupeFindings([...findings, ...warnings]);
+  let level = parsed.level;
+  if (level === "safe" && warnings.length) {
+    level = "warn";
+  }
+
+  let summary = buildSummary(level, finalFindings, checkedFileCount);
+  if (typeof parsed.summary === "string" && parsed.summary.trim()) {
+    summary = parsed.summary;
+  } else if (warnings.length && !findings.length && parsed.level === "safe") {
+    summary = SKIPPED_SUMMARY;
+  }
+
+  let recommendedAction: SkillSafetyReport["recommendedAction"] = "allow";
+  if (level === "blocked" || level === "high-risk") {
+    recommendedAction = "review";
+  }
 
   return {
-    level: parsed.level,
-    findings: dedupeFindings(findings),
-    recommendedAction:
-      parsed.level === "blocked" || parsed.level === "high-risk"
-        ? "review"
-        : "allow",
+    level,
+    findings: finalFindings,
+    recommendedAction,
     scannedAt: now,
     checkedFileCount,
     summary,
@@ -423,7 +440,12 @@ async function runAIScan(
   const aiChat = deps.aiChat ?? chatCompletion;
   const now = (deps.now ?? Date.now)();
 
-  const userPrompt = buildAIUserPrompt(input, repoFiles, preflightFindings);
+  // 跳过状态只能由读取器判定，避免模型对同一次跳过重复给出风险结论。
+  const userPrompt = buildAIUserPrompt(
+    input,
+    repoFiles,
+    preflightFindings.filter((item) => item.code !== SKIPPED_REFERENCE_CODE),
+  );
 
   const result = await aiChat(
     aiConfig,
@@ -438,7 +460,10 @@ async function runAIScan(
     },
   );
 
-  return parseAIReport(result.content, checkedFileCount, now);
+  const warnings = preflightFindings.filter(
+    (item) => item.code === SKIPPED_REFERENCE_CODE,
+  );
+  return parseAIReport(result.content, warnings, checkedFileCount, now);
 }
 
 export async function scanSkillSafety(

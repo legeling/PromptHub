@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import {
+  AlertTriangleIcon,
   DownloadIcon,
   FilePlus2Icon,
   FileTextIcon,
@@ -15,6 +16,7 @@ import type {
 import type { RegistrySkillUpdateCheck } from "../../services/skill-store-update";
 import {
   buildSkillPackageDiff,
+  getSkippedPreviewReferences,
   type SkillPackageFileDiff,
 } from "../../services/skill-package-diff";
 import { generateTextDiff } from "./detail-utils";
@@ -30,6 +32,8 @@ interface SkillStoreUpdateReviewDialogProps {
   onConfirm: () => void;
 }
 
+const SKIPPED_PREVIEW_MESSAGE =
+  "The instructions refer to files you can’t preview here. Check the originals before following those steps.";
 const MAX_SOURCE_LINES = 600;
 const MAX_RENDERED_DIFF_LINES = 260;
 
@@ -105,6 +109,10 @@ export function SkillStoreUpdateReviewDialog({
   onClose,
   onConfirm,
 }: SkillStoreUpdateReviewDialogProps) {
+  const skippedReferences = useMemo(
+    () => getSkippedPreviewReferences(check?.remotePackageSnapshot),
+    [check?.remotePackageSnapshot],
+  );
   const packageDiff = useMemo(() => {
     if (!check) return [];
     const snapshots = buildLegacySnapshots(check);
@@ -187,6 +195,34 @@ export function SkillStoreUpdateReviewDialog({
         </header>
 
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-5">
+          {skippedReferences.length > 0 && (
+            <div
+              role="status"
+              className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200"
+            >
+              <AlertTriangleIcon
+                aria-hidden="true"
+                className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400"
+              />
+              <div className="min-w-0 space-y-2">
+                <p className="font-medium leading-relaxed">
+                  {t(
+                    "skill.updateReviewSkippedReference",
+                    SKIPPED_PREVIEW_MESSAGE,
+                  )}
+                </p>
+                <ul className="flex flex-wrap gap-1.5">
+                  {skippedReferences.map((filePath) => (
+                    <li key={filePath} className="min-w-0 max-w-full">
+                      <code className="block break-all rounded bg-amber-500/10 px-1.5 py-0.5 font-mono text-xs">
+                        {filePath}
+                      </code>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+          )}
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="rounded-xl border border-border bg-muted/30 p-3">
               <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
