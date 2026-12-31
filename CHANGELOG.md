@@ -4,6 +4,34 @@
 
 后续改动将记录于此。 / Changes after 0.7.3 will be recorded here.
 
+## [0.7.4] - 2026-12-31
+
+### Features
+
+- **Choose which Agents to update** when a Skill has the same name as a local copy. Compare versions, select one or more Agents, then keep their copies or use the library version. See each result and retry just the failed items. Unselected Agents stay untouched.
+- **Review skipped Skill files** when the instructions refer to them. Desktop and CLI scans show which files went unchecked and where they were referenced. The update preview also flags referenced files it could not display in the incoming version. These reminders do not block installation or distribution.
+
+### Fixes
+
+- **Restore a backup to an empty workspace from the CLI** without `--force-clear`, even if your Agents already have global rules on this computer. Existing workspace data is still protected from accidental replacement.
+- **Windows upgrades protect your data** by closing the database, releasing its lock and removing the tray icon before the updater takes over. Before uninstalling the old version, the installer moves the entire `data` folder from the installation directory, including snapshots, to a temporary location on the same drive. It restores the folder before the new version starts.
+- **Windows startup finds your existing library** even when the default folder contains only an empty `logs` directory. If your chosen data folder is unavailable or points through a link, PromptHub stops and keeps your setting so you can reconnect the drive or correct the path.
+
+---
+
+<!-- lang:zh -->
+
+### 新功能
+
+- **按 Agent 处理同名 Skill 冲突**。对比版本后，可勾选一个或多个 Agent，决定保留各自的本地副本或改用库中版本。每个 Agent 都会显示处理结果，失败项可单独重试，未选中的 Agent 保持原样。
+- **提醒检查说明中引用的文件**。桌面端和 CLI 会列出扫描时跳过、但说明中明确引用的文件，并标出引用位置。更新预览也会提醒你检查新版本中被引用却无法预览的文件。这些提醒不会阻止安装或分发。
+
+### 问题修复
+
+- **修复 CLI 首次导入备份时误报工作区非空的问题**。即使本机已有 Agent 全局规则，也可以直接把备份导入空工作区，无需添加 `--force-clear`。已有数据的工作区仍会阻止意外覆盖。
+- **Windows 升级时保护数据库和快照**。应用在更新前关闭数据库、释放文件锁并移除托盘图标。安装程序在卸载旧版前，会把安装目录中的整个 `data` 文件夹连同快照临时移到同一磁盘上的安全位置，在新版启动前原样放回。
+- **Windows 启动时识别原有资料库**。默认目录只含空的 `logs` 文件夹时，仍会读取安装目录中的旧库。如果指定的数据目录无法访问或是链接，PromptHub 会停止启动并保留原设置，方便你重新连接磁盘或更正路径。
+
 ## [0.7.3] - 2026-12-24
 
 ### Features
