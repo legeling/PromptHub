@@ -221,7 +221,11 @@ describe("standalone content scanner", () => {
     );
     try {
       await fs.writeFile(path.join(root, "SKILL.md"), "# Literal Test");
-      await fs.writeFile(path.join(root, "literal.txt"), "[binary file]", "utf8");
+      await fs.writeFile(
+        path.join(root, "literal.txt"),
+        "[binary file]",
+        "utf8",
+      );
       await fs.writeFile(path.join(root, "raw.bin"), Buffer.from([0x00, 0xff]));
 
       const preflight = await scanSkillSafetyPreflight({
@@ -235,7 +239,9 @@ describe("standalone content scanner", () => {
       await scanSkillSafety({ ...enabled, localRepoPath: root }, { aiChat });
       const prompt = aiChat.mock.calls[0][1][1].content;
       expect(prompt).toContain("Content included for AI review: 2");
-      expect(prompt).toContain("Metadata-only or unavailable content entries: 1");
+      expect(prompt).toContain(
+        "Metadata-only or unavailable content entries: 1",
+      );
       expect(prompt).toContain("### literal.txt\n```\n[binary file]\n```");
     } finally {
       await fs.rm(root, { recursive: true, force: true });
@@ -248,7 +254,7 @@ describe("skipped files in the local package", () => {
     await fs.writeFile(
       path.join(root, "SKILL.md"),
       [
-        "bash ./setup.bin",
+        "./setup.bin unrelated.bin",
         "bash ignored.bin",
         "bash missing.bin",
         "bash literal.txt",
@@ -325,6 +331,41 @@ describe("local skipped references in AI reports", () => {
     detail: "Not from the reader",
     filePath: "invented.bin",
   };
+
+  it.each(["warn", "high-risk", "blocked"])(
+    "counts final warnings in the automatic %s summary",
+    async (level) => {
+      const risk = {
+        code: "context-risk",
+        severity: "high",
+        title: "Review",
+        detail: "Independent risk",
+      };
+      const report = await scanSkillSafety(input, {
+        readRepoFiles: async () => [skipped],
+        aiChat: response({
+          level,
+          findings: [risk, risk, forged],
+        }),
+      });
+      expect(report.level).toBe(level);
+      expect(report.findings).toHaveLength(2);
+      expect(report.summary).toContain("1 high-risk and 1 warning findings");
+    },
+  );
+
+  it("preserves an explicit summary when a local warning raises the level", async () => {
+    const report = await scanSkillSafety(input, {
+      readRepoFiles: async () => [skipped],
+      aiChat: response({
+        level: "safe",
+        summary: "Explicit summary",
+        findings: [],
+      }),
+    });
+    expect(report.level).toBe("warn");
+    expect(report.summary).toBe("Explicit summary");
+  });
 
   it("discards a fabricated skipped file before computing the summary", async () => {
     const report = await scanSkillSafety(input, {

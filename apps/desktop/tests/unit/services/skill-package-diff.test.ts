@@ -168,6 +168,22 @@ describe("Skill package diff", () => {
 });
 
 describe("skipped update preview references", () => {
+  it("reports a directly invoked omitted script without its input asset", () => {
+    const remote = snapshot([
+      {
+        path: "scripts/a.sh",
+        kind: "text",
+        contentTruncated: true,
+      },
+      {
+        path: "cover.png",
+        kind: "binary",
+      },
+    ]);
+    remote.content = "./scripts/a.sh cover.png";
+    expect(getSkippedPreviewReferences(remote)).toEqual(["scripts/a.sh"]);
+  });
+
   it("skips missing snapshots and unreferenced binary assets", () => {
     expect(getSkippedPreviewReferences(null)).toEqual([]);
     expect(getSkippedPreviewReferences(snapshot([]))).toEqual([]);

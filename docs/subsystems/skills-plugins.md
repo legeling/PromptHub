@@ -83,8 +83,8 @@
 - **非核心展示与文本预检**：
   - Skill 仓库单文件分类与读取由 `packages/core/src/skills/repo-file-content.ts` 统一实现，供 Desktop（`skill-installer-repo.ts`）与 CLI（`cli/skill/paths.ts`）共享，遵循四层判定顺序：① `PREVIEW_MIME_TYPES`（`.svg`、图片、音视频、`.pdf`，单文件 5 MiB 内返回 `data-url`、超限返回 `[file too large]`，批量遍历返回 `[binary file]`）→ ② `KNOWN_BINARY_EXTENSIONS`（归档/可执行/字体/Office/数据库/模型权重等明确二进制直接返回 `[binary file]`）→ ③ `TEXT_EXTENSIONS` + `TEXT_BASENAMES`（含 `.csv`/`.tsv`/`.tsx`/`Makefile`/`Dockerfile`/`LICENSE`/`.env` 等常见文本与点文件，1 MiB 内经严格 UTF-8 与无 NUL 校验返回正文，含坏字节安全回落 `[binary file]`，超 1 MiB 返回 `[file too large]`）→ ④ 未知扩展名内容嗅探（≤ 1 MiB 全量做无 NUL、无不可打印控制字节与严格 UTF-8 校验；> 1 MiB 仅受控读取前 8 KiB 并裁剪截断边界上的不完整多字节 UTF-8 尾字节，避免将中文大文本误判为二进制）。桌面端 `SkillFileEditor` 对 `encoding === "placeholder"`（含 `[binary file]` 与 `[file too large]`）保持只读不可编辑。
   - IPC diff 预览（单文件 1 MiB / 累计 8 MiB）与静态文本安全扫描（`readSkillTextEntriesForSafetyScan`，单文件 2 MiB / 累计 16 MiB）遇到超大文件、二进制素材或配额耗尽时按需跳过正文或截断预览，绝不阻断本地添加、托管、编辑或分发。
-  - 扫描优先读取根目录的 `SKILL.md`。桌面端与 CLI 只在文档链接、规则引用或脚本命令明确指向本次跳过的包内文件时提示，按相对路径去重，只记录目标路径和首处来源行号。普通插图、同名异目录文件、已忽略文件、外部链接和无法解析的动态路径不触发提示。扫描不执行命令，也不为提示重读文件。
-  - 更新预览只依据待安装版本的快照提示无法预览的引用，不依赖安全扫描结果，不改变更新确认流程。AI 辅助扫描保留本地读取器确认的提示，忽略模型自行生成的跳过条目。静态高危发现和跳过提示各保留前 100 条，报告逐项展示对应的引用位置。
+  - 扫描优先读取根目录的 `SKILL.md`。桌面端与 CLI 只在文档链接、规则引用或脚本命令明确指向本次跳过的包内文件时提示，按相对路径去重，只记录目标路径和首处来源行号。跨行链接按起始行定位，命令只检查实际执行目标（含 `./` 直接执行），仅 `bun`、`deno` 跳过 `run` 子命令。普通输入参数、否定指令、插图、同名异目录文件、已忽略文件、外部链接和无法解析的动态路径不触发提示。扫描不执行命令，也不为提示重读文件。
+  - 更新预览只依据待安装版本的快照提示无法预览的引用，不依赖安全扫描结果，不改变更新确认流程。AI 辅助扫描保留本地读取器确认的提示，忽略模型自行生成的跳过条目。保留模型明确提供的摘要，自动摘要按合并去重后的结果计算。静态高危发现和跳过提示各保留前 100 条，报告逐项展示对应的引用位置。
 - **URL 协议白名单**：Skill 的 `source_url`、`content_url` 仅允许 `http:` / `https:`；`icon_url` 仅允许 `http:` / `https:`、相对应用资源或受支持的 `data:image/*;base64`；Markdown 相对链接解析拒绝 `javascript:` / `file:`。
 - **无损快照能力协商**：含完整多文件 Skill 包的同步快照携带 `SKILL_SNAPSHOT_CAPABILITY` 能力标识，防止旧版或不具备无损读写能力的客户端静默丢弃嵌套文件。
 - **请求归属竞态保护**：切换 Skill 查看平台安装状态时，异步读取结果按请求序号与当前 Skill ID 校对，过期响应与旧错误不得覆盖当前视图。

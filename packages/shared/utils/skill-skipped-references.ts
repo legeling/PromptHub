@@ -21,13 +21,24 @@ const OPTION_WITH_VALUE = /^(?:-ExecutionPolicy|-[eux]*o)$/u;
 const RUN_OPTIONS = String.raw`(?:-(?:ExecutionPolicy|[eux]*o)[ \t]+[a-z]+[ \t]+)?`;
 const SHELL_COMMAND =
   /(?<![.\w-])(?:ba|z|da|k|a|fi)?sh(?:\.exe)?[ \t]+-[a-z]*c[ \t]+(?=["'])/giu;
+// 仅这些运行时把 run 解释为子命令。其他解释器会把 run 本身当作脚本路径。
+const RUN_TOOL = String.raw`(?:bun|deno)(?:\.exe)?`;
+const CONFIG_RUN_TOOL = new RegExp(
+  String.raw`(?:^|[\\/])` + RUN_TOOL + "$",
+  "iu",
+);
 const EXECUTE = new RegExp(
-  String.raw`(?<![.\w-])` +
+  String.raw`(?<![.\w-])(?:` +
+    RUN_TOOL +
+    String.raw`["']?[ \t]+` +
+    FLAGS +
+    String.raw`run[ \t]+|` +
     RUNNER +
     String.raw`["']?[ \t]+` +
     RUN_OPTIONS +
+    ")" +
     FLAGS +
-    String.raw`(?:run[ \t]+)?(?:<[ \t]*)?` +
+    String.raw`(?:<[ \t]*)?` +
     ARGUMENT,
   "giu",
 );
@@ -53,7 +64,13 @@ const SOURCE = new RegExp(
 const LOAD_MAP =
   /\b(?:import|require)\s*(?:\(\s*)?["'\x60]([^"'\x60\n]+\.map)["'\x60]/giu;
 
-const COMMANDS = [EXECUTE, PIPE, EXECUTABLE_MODE, SOURCE, LOAD_MAP];
+// 仅匹配命令起点或明确的命令分隔符，后续普通素材参数不属于执行目标。
+const DIRECT = new RegExp(
+  String.raw`(?:^|&&|\|\||[;|]|(?<![\w./'"])\x60)[ \t]*(?=["']?\.[\\/])` +
+    ARGUMENT,
+  "gu",
+);
+const COMMANDS = [EXECUTE, DIRECT, PIPE, EXECUTABLE_MODE, SOURCE, LOAD_MAP];
 const LINE_COMMENT = /^\s*(?:\/\/|<!--)/u;
 const SCRIPT_COMMENT = /^\s*#/u;
 const ESCAPED_QUOTE = /\\"/gu;
@@ -61,19 +78,20 @@ const TRAILING_PUNCTUATION = /(?<![.,:;!?])[.,:;!?]+$/u;
 
 // 普通目标在下一个左括号前结束，防止连续的未闭合链接反复扫到行尾。
 const DOCUMENT_LINK =
-  /(?<!!)\[[^[\]\n]*\]\(\s*(?:<([^<>\n]+)>|([^<>\s()]+))(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\s*\)/gu;
+  /!?\[[^[\]]*\]\(\s*(?:<([^<>\n]+)>|([^<>\s()]+))(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\s*\)/gu;
 const RULE_INCLUDE = new RegExp(
   String.raw`(?:^|[\s\x60])@(?:include\s+)?` + ARGUMENT,
   "gu",
 );
-const DOCUMENTS = [DOCUMENT_LINK, RULE_INCLUDE];
+const LINK_TEXT = /[^\n]+/gu;
 const LINK_SUFFIX = /[?#]/u;
 const ENCODED_STRUCTURE = /%(?:2e|2f|5c|25)/iu;
 
 const DOCUMENT_PATH = /\.(?:md|mdx|markdown|mdc|txt|rules)$/iu;
 const COMMAND_PATH =
   /\.(?:[cm]?[jt]sx?|(?:ba|z|da|k|a|fi)?sh|cmd|bat|ps1|py|rb|php|pl|jsonc?|ya?ml|toml|conf)$/iu;
-const NEGATED = /\b(?:never|avoid|do not|don't)\b|不要|禁止|切勿/iu;
+const NEGATED =
+  /(?<![./\\-])(?:\b(?:never|avoid|do not|don't)\b|不要|禁止|切勿)(?![./\\-])[^;；。]*/giu;
 const INVALID_PATH = /[:\p{Cc}]/u;
 const ROOT_PREFIX =
   /^\$(?:\{(?:CLAUDE_PLUGIN_ROOT|CLAUDE_SKILL_DIR)\}|CLAUDE_PLUGIN_ROOT|CLAUDE_SKILL_DIR)[\\/]/u;
@@ -89,7 +107,7 @@ const CONFIG_TOKEN =
 
 interface CommandConfig {
   runner?: string;
-  target?: string;
+  args?: readonly unknown[];
   line: number;
 }
 
@@ -164,6 +182,44 @@ function documentTarget(value: string): string | undefined {
 }
 
 /**
+ * 按链接起始位置单向累计行号。保留换行并遮住链接，避免将跨行图片地址当作直接执行。
+ * @throws {never} 无效地址仅跳过该链接。
+ */
+function indexDocumentLinks(
+  content: string,
+  targets: Map<number, string[]>,
+): string {
+  let cursor = 0;
+  let line = 1;
+  return content.replace(
+    DOCUMENT_LINK,
+    (
+      link: string,
+      angle: string | undefined,
+      plain: string,
+      offset: number,
+    ) => {
+      while (cursor < offset) {
+        if (content[cursor] === "\n") {
+          line += 1;
+        }
+        cursor += 1;
+      }
+
+      if (!link.startsWith("!")) {
+        const path = documentTarget(angle ?? plain);
+        if (path) {
+          const paths = targets.get(line) ?? [];
+          paths.push(path);
+          targets.set(line, paths);
+        }
+      }
+      return link.replace(LINK_TEXT, "_");
+    },
+  );
+}
+
+/**
  * 仅提取明确作为命令目标或文档链接的参数，普通图片、脚本的输入素材及注释不算。
  * @throws {never} 不解释命令，也不记录原文。
  */
@@ -172,7 +228,7 @@ function* references(
   document: boolean,
   configured?: readonly string[],
 ): Generator<string> {
-  if (!line.trim() || NEGATED.test(line) || LINE_COMMENT.test(line)) {
+  if (!line.trim() || LINE_COMMENT.test(line)) {
     return;
   }
   if (!document && SCRIPT_COMMENT.test(line)) {
@@ -187,8 +243,19 @@ function* references(
     .replace(ESCAPED_QUOTE, '"')
     .replace(SCRIPT_DIR, "./")
     .replace(SHELL_COMMAND, "");
+  // 按命令起点判断其前面是否有否定说明。每个模式单向推进，避免重复扫描长前缀。
+  const negations = Array.from(command.matchAll(NEGATED));
   for (const pattern of COMMANDS) {
+    let cursor = 0;
     for (const match of command.matchAll(pattern)) {
+      let clause = negations[cursor];
+      while (clause && clause.index + clause[0].length <= match.index) {
+        cursor += 1;
+        clause = negations[cursor];
+      }
+      if (clause && clause.index < match.index) {
+        continue;
+      }
       const argument = match[1] ?? match[2] ?? match[3];
       if (argument.length > MAX_SKILL_PACKAGE_PATH_LENGTH) {
         continue;
@@ -197,15 +264,10 @@ function* references(
     }
   }
   if (document) {
-    for (const pattern of DOCUMENTS) {
-      if (pattern === DOCUMENT_LINK && !line.includes(")")) {
-        continue;
-      }
-      for (const match of line.matchAll(pattern)) {
-        const target = documentTarget(match[1] ?? match[2] ?? match[3]);
-        if (target) {
-          yield target;
-        }
+    for (const match of line.matchAll(RULE_INCLUDE)) {
+      const target = documentTarget(match[1] ?? match[2] ?? match[3]);
+      if (target) {
+        yield target;
       }
     }
   }
@@ -215,7 +277,11 @@ function* references(
  * 按顺序消费脚本前的开关与选项值，不把后续图片、模板等输入当作要执行的文件。
  * @throws {never} 不推断未知选项值或执行命令。
  */
-function firstScriptArgument(args: readonly unknown[]): string | undefined {
+function firstScriptArgument(
+  runner: string,
+  args: readonly unknown[],
+): string | undefined {
+  let allowRun = CONFIG_RUN_TOOL.test(runner);
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
     if (typeof arg !== "string") {
@@ -225,7 +291,11 @@ function firstScriptArgument(args: readonly unknown[]): string | undefined {
       index += 1;
       continue;
     }
-    if (arg !== RUN_SUBCOMMAND && !CONFIG_FLAG.test(arg)) {
+    if (allowRun && arg === RUN_SUBCOMMAND) {
+      allowRun = false;
+      continue;
+    }
+    if (!CONFIG_FLAG.test(arg)) {
       return arg;
     }
   }
@@ -251,11 +321,11 @@ function readConfigField(
     } else if (token[2]) {
       const args: unknown = JSON.parse(token[2]);
       if (Array.isArray(args)) {
-        config.target = firstScriptArgument(args);
+        config.args = args;
       }
     }
   } catch {
-    config.target = undefined;
+    config.args = undefined;
   }
 }
 
@@ -277,14 +347,13 @@ function configReferences(content: string): Map<number, string[]> {
       stack.push({ line });
     } else if (value === "}") {
       const config = stack.pop();
-      if (
-        config?.target &&
-        config.runner &&
-        CONFIG_RUNNER.test(config.runner)
-      ) {
-        const paths = targets.get(config.line) ?? [];
-        paths.push(config.target);
-        targets.set(config.line, paths);
+      if (config?.args && config.runner && CONFIG_RUNNER.test(config.runner)) {
+        const target = firstScriptArgument(config.runner, config.args);
+        if (target) {
+          const paths = targets.get(config.line) ?? [];
+          paths.push(target);
+          targets.set(config.line, paths);
+        }
       }
     } else if (stack.length && (token[1] || token[2])) {
       readConfigField(stack[stack.length - 1], token, line);
@@ -343,15 +412,20 @@ function* sourceReferences(file: SkillPackageTextEntry, source: string) {
   }
 
   const directory = source.slice(0, Math.max(0, source.lastIndexOf("/")));
-  const config = configReferences(file.content);
+  const targets = configReferences(file.content);
+  let content = file.content;
+  if (document) {
+    content = indexDocumentLinks(content, targets);
+  }
+
   // 逐行处理，不为多行大文件构造完整行数组。
   let lineNumber = 0;
-  for (const match of file.content.matchAll(SOURCE_LINES)) {
+  for (const match of content.matchAll(SOURCE_LINES)) {
     lineNumber += 1;
     for (const value of references(
       match[1],
       document,
-      config.get(lineNumber),
+      targets.get(lineNumber),
     )) {
       const filePath = resolveReference(value, directory);
       if (filePath) {

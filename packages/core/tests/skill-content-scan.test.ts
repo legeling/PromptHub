@@ -147,6 +147,12 @@ const BINARY = {
 
 describe("references to files outside the text scan", () => {
   it.each([
+    "deno run assets/setup.map",
+    "bun run assets/setup.map",
+    "deno run --quiet assets/setup.map",
+    '{"args":["run","assets/setup.map"],"command":"bun"}',
+    "bash assets/setup.map # do not interrupt",
+    "[Read](\nassets/setup.map\n)",
     "/bin/bash assets/setup.map",
     "bash -euo pipefail assets/setup.map",
     "powershell -ExecutionPolicy Bypass -File assets/setup.map",
@@ -214,6 +220,17 @@ describe("references to files outside the text scan", () => {
   });
 
   it.each([
+    "python run assets/setup.map",
+    "node run assets/setup.map",
+    '{"command":"python","args":["run","assets/setup.map"]}',
+    '{"args":["-u","run","assets/setup.map"],"command":"python3"}',
+    "Do not run ./assets/setup.map",
+    "不要运行 ./assets/setup.map",
+    "echo ./assets/setup.map",
+    "![Image](\n./assets/setup.map\n)",
+    "Never run `./assets/setup.map`",
+    "不要运行 `./assets/setup.map`",
+    ".\\\\scripts\\\\a.sh .\\\\assets\\\\setup.map",
     "![preview](assets/setup.map)",
     "![preview](<assets/setup.map?x=1#test> 'Image')",
     "[link](assets%2fsetup.map)",
@@ -247,6 +264,56 @@ describe("references to files outside the text scan", () => {
         files: [BINARY],
       }).findings,
     ).toEqual([]);
+  });
+
+  it.each([
+    "./scripts/a.sh ./assets/logo.png",
+    "  ./scripts/a.sh assets/logo.png",
+    "`./scripts/a.sh assets/logo.png`",
+    "cd . && ./scripts/a.sh assets/logo.png",
+    "`./scripts/a.sh` ./assets/logo.png",
+    "bash scripts/avoid.sh && bash scripts/a.sh",
+    "Never run bash ./assets/logo.png; bash scripts/a.sh",
+    '"./scripts/a.sh" "./assets/logo.png"',
+    "bash ./scripts/a.sh # do not interrupt",
+  ])("recognizes just the target of %s", (content) => {
+    const result = scanSkillContent({
+      content,
+      skippedPaths: ["scripts/a.sh", "assets/logo.png"],
+    });
+    expect(result.findings.map((entry) => entry.filePath)).toEqual([
+      "scripts/a.sh",
+    ]);
+  });
+
+  it("does not treat a name or a trailing comment as a negated instruction", () => {
+    const result = scanSkillContent({
+      content:
+        "bash scripts/avoid.sh\nNever run bash scripts/b.sh\n不要运行 bash scripts/c.sh",
+      skippedPaths: ["scripts/avoid.sh", "scripts/b.sh", "scripts/c.sh"],
+    });
+    expect(result.findings.map((entry) => entry.filePath)).toEqual([
+      "scripts/avoid.sh",
+    ]);
+  });
+
+  it("indexes multiline links by opening line and keeps the earliest evidence", () => {
+    const result = scanSkillContent({
+      content: [
+        "![Image](",
+        "assets/photo.png)",
+        "[Read](",
+        '<assets/setup.map?v=1#ref> "Read me"',
+        ")",
+        "bash assets/setup.map",
+        "[More](assets/next.map)",
+      ].join("\r\n"),
+      skippedPaths: ["assets/photo.png", "assets/setup.map", "assets/next.map"],
+    });
+    expect(result.findings.map((item) => item.evidence)).toEqual([
+      "SKILL.md:3",
+      "SKILL.md:7",
+    ]);
   });
 
   it("does not consume the rest of a line after many incomplete Markdown links", () => {

@@ -204,6 +204,7 @@ function isValidLevel(v: unknown): v is SkillSafetyLevel {
  */
 function parseAIReport(
   raw: string,
+  warnings: readonly SkillSafetyFinding[],
   checkedFileCount: number,
   now: number,
 ): SkillSafetyReport {
@@ -244,18 +245,29 @@ function parseAIReport(
     }
   }
 
-  const summary =
-    typeof parsed.summary === "string" && parsed.summary.length > 0
-      ? parsed.summary
-      : buildSummary(parsed.level, findings, checkedFileCount);
+  // 本地提示只合并一次。摘要使用最终展示的去重结果，保留模型给出的原文和更高风险。
+  const finalFindings = dedupeFindings([...findings, ...warnings]);
+  let level = parsed.level;
+  if (level === "safe" && warnings.length) {
+    level = "warn";
+  }
+
+  let summary = buildSummary(level, finalFindings, checkedFileCount);
+  if (typeof parsed.summary === "string" && parsed.summary.trim()) {
+    summary = parsed.summary;
+  } else if (warnings.length && !findings.length && parsed.level === "safe") {
+    summary = SKIPPED_SUMMARY;
+  }
+
+  let recommendedAction: SkillSafetyReport["recommendedAction"] = "allow";
+  if (level === "blocked" || level === "high-risk") {
+    recommendedAction = "review";
+  }
 
   return {
-    level: parsed.level,
-    findings: dedupeFindings(findings),
-    recommendedAction:
-      parsed.level === "blocked" || parsed.level === "high-risk"
-        ? "review"
-        : "allow",
+    level,
+    findings: finalFindings,
+    recommendedAction,
     scannedAt: now,
     checkedFileCount,
     summary,
@@ -448,18 +460,10 @@ async function runAIScan(
     },
   );
 
-  const report = parseAIReport(result.content, checkedFileCount, now);
   const warnings = preflightFindings.filter(
     (item) => item.code === SKIPPED_REFERENCE_CODE,
   );
-  if (warnings.length) {
-    report.findings.push(...warnings);
-    if (report.level === "safe") {
-      report.level = "warn";
-      report.summary = SKIPPED_SUMMARY;
-    }
-  }
-  return report;
+  return parseAIReport(result.content, warnings, checkedFileCount, now);
 }
 
 export async function scanSkillSafety(
