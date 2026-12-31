@@ -1,14 +1,11 @@
-import {
-  spawn,
-  spawnSync,
-  type ChildProcessWithoutNullStreams,
-} from "node:child_process";
+import { spawn, spawnSync, type ChildProcessByStdio } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
+import type { Readable } from "node:stream";
 import sqlite3Wasm from "node-sqlite3-wasm";
 import {
   seedPackagedSkillRecovery,
@@ -20,6 +17,8 @@ import {
   removePackagedStartupRoot,
   waitForPackagedProcessExit,
 } from "./packaged-startup-cleanup.mts";
+
+type PackagedProcess = ChildProcessByStdio<null, Readable, Readable>;
 
 type SeedDatabase = {
   exec: (sql: string) => void;
@@ -48,6 +47,7 @@ const DOWNLOAD_DIRECTORY = "candidate-download";
 const OLD_INSTALL_SENTINEL = "acceptance-old-install.txt";
 const UNINSTALLER_NAME = "Uninstall PromptHub.exe";
 const STARTUP_LOG = "startup.log";
+const CURRENT_USER = "/currentuser";
 const PROTECTION_STOP_CODE = 2;
 const POLL_INTERVAL_MS = 250;
 const PROCESS_EXIT_GRACE_MS = 5_000;
@@ -242,10 +242,7 @@ function findStartupFailure(events: StartupEvent[]): StartupEvent | undefined {
  * @throws 出现恢复状态、读错数据库、异常退出或缺少完整事件时阻断验收。
  */
 export async function waitForPackagedLaunch(
-  child: Pick<
-    ChildProcessWithoutNullStreams,
-    "pid" | "exitCode" | "signalCode"
-  >,
+  child: Pick<PackagedProcess, "pid" | "exitCode" | "signalCode">,
   options: LaunchExpectation,
 ): Promise<StartupEvent[]> {
   const {
@@ -327,7 +324,7 @@ export async function waitForPackagedLaunch(
   );
 }
 
-function stopProcessTree(child: ChildProcessWithoutNullStreams): void {
+function stopProcessTree(child: PackagedProcess): void {
   if (child.exitCode !== null || child.signalCode || child.pid === undefined) {
     return;
   }
@@ -340,7 +337,7 @@ function stopProcessTree(child: ChildProcessWithoutNullStreams): void {
 function spawnPackagedApp(
   executablePath: string,
   environment: NodeJS.ProcessEnv,
-): ChildProcessWithoutNullStreams {
+): PackagedProcess {
   return spawn(executablePath, [], {
     env: environment,
     stdio: ["ignore", "pipe", "pipe"],
@@ -700,7 +697,7 @@ function verifyInstallerUpgrade(
   const runInstaller = (destination = installation) => {
     const result = spawnSync(
       installer,
-      ["/S", "--updated", `/D=${destination}`],
+      ["/S", CURRENT_USER, "--updated", `/D=${destination}`],
       {
         windowsHide: true,
         timeout: INSTALLER_TIMEOUT_MS,
@@ -766,6 +763,27 @@ function verifyInstallerUpgrade(
   ) {
     throw new Error(`Installer did not preserve the profile (exit ${status})`);
   }
+  // 使用候选包新写入的卸载器，原地等待其退出，避免临时副本的启动状态掩盖真实退出码。
+  const removal = spawnSync(
+    uninstaller,
+    ["/S", CURRENT_USER, `_?=${installation}`],
+    {
+      windowsHide: true,
+      timeout: INSTALLER_TIMEOUT_MS,
+    },
+  );
+  if (removal.error) {
+    throw removal.error;
+  }
+  if (
+    removal.status !== PROTECTION_STOP_CODE ||
+    !fs.existsSync(executable) ||
+    !fs.existsSync(uninstaller) ||
+    upgradeFingerprint(target) !== before
+  ) {
+    throw new Error("Silent uninstall did not protect the installed profile");
+  }
+
   console.log(
     "NSIS preserved the installed database and upgrade snapshot. SHA-256:",
     before,

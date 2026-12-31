@@ -212,6 +212,21 @@
 !macro customHeader
   !ifdef BUILD_UNINSTALLER
     !insertmacro phDefineTreeCheck "un."
+
+    ; 初始化时双注册仍可切换范围。隐藏必选段在选择完成后、模板 un.install 删除前执行。
+    Section "un.-Protect PromptHub data"
+      SectionIn RO
+      !insertmacro phAttributes "$INSTDIR"
+      ${if} $4 != -1
+        !insertmacro phAttributes "$INSTDIR\data"
+        ${if} $4 != -1
+          !insertmacro phStop
+        ${endif}
+        Push "$INSTDIR"
+        Call un.phCheckTree
+      ${endif}
+      ClearErrors
+    SectionEnd
   !else
     Var phParked
     Var phRestoring
@@ -334,8 +349,11 @@
       !endif
       !insertmacro phNormalizeRoot $INSTDIR
       !insertmacro customCheckAppRunning
+      ; installSection.nsh 仅在机器级安装时同时卸载两个范围的旧版本。
       !insertmacro phCheckRegistration HKCU
-      !insertmacro phCheckRegistration HKLM
+      ${if} $installMode == "all"
+        !insertmacro phCheckRegistration HKLM
+      ${endif}
       !insertmacro phAttributes "$INSTDIR${PH_PARK_SUFFIX}"
       ${if} $4 != -1
         !insertmacro phStop
@@ -368,18 +386,4 @@
       ClearErrors
     SectionEnd
   !endif
-!macroend
-
-; 后续版本直接卸载时也不能递归删除用户库。
-!macro customUnInit
-  !insertmacro phAttributes "$INSTDIR"
-  ${if} $4 != -1
-    !insertmacro phAttributes "$INSTDIR\data"
-    ${if} $4 != -1
-      !insertmacro phStop
-    ${endif}
-    Push "$INSTDIR"
-    Call un.phCheckTree
-  ${endif}
-  ClearErrors
 !macroend

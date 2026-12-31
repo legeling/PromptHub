@@ -148,6 +148,20 @@ describe("Windows upgrade data selection", () => {
     expect(getDataPathStatus(appData, historical).needsRestart).toBe(false);
   });
 
+  it("stops before choosing a stale install database when the pointer names a linked default", () => {
+    const actual = path.join(root, "actual");
+    seedDatabase(actual);
+    seedDatabase(historical);
+    fs.mkdirSync(appData);
+    fs.symlinkSync(actual, defaultRoot, "junction");
+    writeConfiguredDataPath(appData, defaultRoot);
+
+    expect(select).toThrow("DATA_ROOT_UNAVAILABLE");
+    expect(readConfiguredDataPath(appData)).toBe(defaultRoot);
+    assertAssets(actual);
+    assertAssets(historical);
+  });
+
   it("preserves an explicitly selected IndexedDB migration source", () => {
     fs.mkdirSync(path.join(defaultRoot, "IndexedDB"), { recursive: true });
     writeConfiguredDataPath(appData, defaultRoot);

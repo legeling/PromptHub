@@ -155,11 +155,45 @@ describe("windows installer config", () => {
     expect(restore).toMatch(/StrCpy \$phRestoring ""\s+Pop \$5\s+Pop \$4/);
   });
 
-  it("skips missing uninstall roots and clears the enumeration error", () => {
-    expect(guard).toMatch(/FindClose \$1\s+ClearErrors/);
-    expect(guard).toMatch(
-      /!macro customUnInit\s+!insertmacro phAttributes "\$INSTDIR"\s+\S+ \$4 != -1[\s\S]*Call un.phCheckTree\s+\S+endif\}\s+ClearErrors/,
+  it("checks only registrations removed by the selected installation scope", () => {
+    const section = guard.split('Section "-Protect PromptHub data"')[1];
+    expect(
+      section.match(/!insertmacro phCheckRegistration HKLM/g),
+    ).toHaveLength(1);
+    expect(section).toMatch(
+      /!insertmacro phCheckRegistration HKCU\s+\$\{if\} \$installMode == "all"\s+!insertmacro phCheckRegistration HKLM\s+\$\{endif\}/,
     );
+  });
+
+  it("checks the final uninstall directory in a mandatory section before template deletion", () => {
+    const builder = require.resolve("app-builder-lib/package.json", {
+      paths: [path.dirname(require.resolve("electron-builder/package.json"))],
+    });
+    const template = (name: string): string =>
+      fs.readFileSync(
+        path.join(path.dirname(builder), "templates", "nsis", name),
+        "utf8",
+      );
+    expect(template("installer.nsi")).toMatch(
+      /!insertmacro customHeader[\s\S]*!include "uninstaller.nsh"/,
+    );
+    expect(template("assistedInstaller.nsh")).toMatch(
+      /GetOptions\} \$R0 "\/currentuser" \$R1\s+\S+ \S+\s+StrCpy \$hasPerMachineInstallation "0"\s+StrCpy \$hasPerUserInstallation "1"[\s\S]*!insertmacro setInstallModePerUser/,
+    );
+    expect(template("installSection.nsh")).toMatch(
+      /!insertmacro uninstallOldVersion SHELL_CONTEXT[\s\S]*\$\{if\} \$installMode == "all"\s+!insertmacro uninstallOldVersion HKEY_CURRENT_USER/,
+    );
+    expect(template("multiUserUi.nsh")).toMatch(
+      /MultiUser.InstallModeLeave_[\s\S]*!insertmacro setInstallModePerAllUsers[\s\S]*!insertmacro setInstallModePerUser/,
+    );
+    expect(template("uninstaller.nsh")).toMatch(
+      /Function un.onInit[\s\S]*!insertmacro initMultiUser[\s\S]*!insertmacro customUnInit[\s\S]*Section "un.install"[\s\S]*Call un.atomicRMDir[\s\S]*RMDir \/r \$INSTDIR/,
+    );
+    expect(guard).not.toContain("!macro customUnInit");
+    expect(guard).toMatch(
+      /!macro customHeader\s+!ifdef BUILD_UNINSTALLER[\s\S]*Section "un.-Protect PromptHub data"\s+SectionIn RO\s+!insertmacro phAttributes "\$INSTDIR"\s+\S+ \$4 != -1[\s\S]*phAttributes "\$INSTDIR\\data"\s+\S+ \$4 != -1\s+!insertmacro phStop[\s\S]*Call un.phCheckTree\s+\S+endif\}\s+ClearErrors\s+SectionEnd/,
+    );
+    expect(guard).toMatch(/FindClose \$1\s+ClearErrors/);
     expect(guard).toContain("Uninstall stopped");
   });
 
@@ -188,6 +222,11 @@ describe("windows installer config", () => {
     );
     expect(smoke).toMatch(
       /renameSync\(uninstaller, held\)[\s\S]*upgradeFingerprint\(target\)[\s\S]*finally[\s\S]*renameSync\(held, uninstaller\)/,
+    );
+    expect(smoke).toContain('const CURRENT_USER = "/currentuser"');
+    expect(smoke).toMatch(/"\/S",\s*CURRENT_USER,\s*"--updated",\s*`\/D=/);
+    expect(smoke).toMatch(
+      /spawnSync\(\s*uninstaller,[\s\S]*?CURRENT_USER,[\s\S]*?_\?=[\s\S]*?removal.status !== PROTECTION_STOP_CODE[\s\S]*?upgradeFingerprint\(target\) !== before/,
     );
     expect(smoke).toContain(
       "ownedPaths.push(fixture.target, fixture.parked, fixture.sentinel)",

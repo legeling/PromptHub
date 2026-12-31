@@ -302,6 +302,17 @@ export function hasExistingAppData(targetPath: string): boolean {
 }
 
 export function inspectDataPath(targetPath: string): DataPathInspection {
+  return inspectRoot(targetPath, false);
+}
+
+/**
+ * 启动时用同一次属性读取区分首次运行与不安全的默认根，避免链接被视作没有持久数据。
+ * @throws 默认根是链接或非目录时阻断启动，普通探测仍仅返回空标记。
+ */
+function inspectRoot(
+  targetPath: string,
+  rejectUnsafe: boolean,
+): DataPathInspection {
   const resolvedTargetPath = path.resolve(targetPath);
   const targetStat = targetPath ? readLinkSafeStats(resolvedTargetPath) : null;
   if (!targetStat) {
@@ -314,6 +325,10 @@ export function inspectDataPath(targetPath: string): DataPathInspection {
   }
 
   if (targetStat.isSymbolicLink() || !targetStat.isDirectory()) {
+    if (rejectUnsafe) {
+      throw new Error(ROOT_UNAVAILABLE);
+    }
+
     return {
       targetPath: resolvedTargetPath,
       exists: true,
@@ -567,6 +582,7 @@ export function resolveInitialUserDataPath(
       options.defaultUserDataPath,
       options.platform,
     );
+
   if (configured && !isDefault) {
     try {
       if (
@@ -581,7 +597,7 @@ export function resolveInitialUserDataPath(
     throw new Error(ROOT_UNAVAILABLE);
   }
 
-  const preferred = inspectDataPath(options.defaultUserDataPath);
+  const preferred = inspectRoot(options.defaultUserDataPath, true);
   if (hasDatabase(preferred) || (isDefault && hasDurableMarkers(preferred))) {
     return options.defaultUserDataPath;
   }

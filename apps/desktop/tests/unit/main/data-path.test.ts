@@ -27,6 +27,25 @@ describe("data path bootstrap", () => {
     }
   });
 
+  it("rejects a linked default even without a pointer before consulting installation data", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "linked-default-"));
+    tempDirs.push(root);
+    const destination = path.join(root, "actual");
+    const userData = path.join(root, "PromptHub");
+    fs.mkdirSync(destination);
+    fs.symlinkSync(destination, userData, "junction");
+
+    expect(() =>
+      resolveInitialUserDataPath({
+        appDataPath: root,
+        defaultUserDataPath: userData,
+        exePath: path.join(root, "Application", "PromptHub.exe"),
+        isPackaged: true,
+        platform: "win32",
+      }),
+    ).toThrow("DATA_ROOT_UNAVAILABLE");
+  });
+
   it("prefers persisted data path config when present", () => {
     const appDataDir = fs.mkdtempSync(
       path.join(os.tmpdir(), "prompthub-appdata-"),
