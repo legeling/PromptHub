@@ -11,7 +11,6 @@ import path from "path";
 import { republishReclaimedPromptMedia, type PromptMediaKind } from "@prompthub/db";
 
 import {
-  isDatabaseEmpty,
   PromptOutputFormatDB,
   PromptRelationDB,
   type DatabaseAdapter,
@@ -21,6 +20,7 @@ import {
 } from "../database";
 import { CoreMcpLibraryService } from "../mcp-library";
 import { CorePluginLibraryService } from "../plugin-library";
+import { listLegacyRuleHistoryFiles } from "../migrations/rule-history-v1";
 import { coreRulesWorkspaceService } from "../rules-workspace-default";
 import { getImagesDir, getVideosDir } from "../runtime-paths";
 import {
@@ -485,27 +485,29 @@ export function clearCliWorkspaceData(db: DatabaseAdapter.Database): void {
   transaction();
 }
 
+// 全局规则扫描会写入没有正文和版本的空模板，不能仅凭模板行拒绝首次恢复。
+const WORKSPACE_DATA_QUERY = `SELECT 1 WHERE
+  EXISTS (SELECT 1 FROM prompts)
+  OR EXISTS (SELECT 1 FROM folders)
+  OR EXISTS (SELECT 1 FROM skills)
+  OR EXISTS (SELECT 1 FROM rules
+    WHERE scope = 'project' OR current_version > 0 OR content_hash <> '')
+  OR EXISTS (SELECT 1 FROM rule_versions)
+  OR EXISTS (SELECT 1 FROM mcp_servers)
+  OR EXISTS (SELECT 1 FROM plugins)`;
+
 /**
- * 检查导入前是否已有工作区内容。
- * @throws {Error} 本地库或规则清单读取失败。
+ * 导入和同步拉取仅检查目标工作区。导出会扫描并纳管宿主规则，不能用于判空。
+ * @throws {Error} 查询目标库或枚举旧版规则历史失败时阻止覆盖。
  */
 export async function hasCliWorkspaceData(
   db: DatabaseAdapter.Database,
 ): Promise<boolean> {
-  await coreRulesWorkspaceService.bootstrapRuleWorkspace();
-  if (!isDatabaseEmpty(db)) {
+  if (db.get(WORKSPACE_DATA_QUERY)) {
     return true;
   }
-  if ((await coreRulesWorkspaceService.exportRuleBackupRecords()).length > 0) {
-    return true;
-  }
-  if (new CoreMcpLibraryService().read().servers.length > 0) {
-    return true;
-  }
-  if (new CorePluginLibraryService().read().plugins.length > 0) {
-    return true;
-  }
-  return false;
+
+  return listLegacyRuleHistoryFiles().length > 0;
 }
 
 /**

@@ -123,6 +123,7 @@
 
 - **版本强对齐**：`packages/core/src/cli/types.ts` 中的 `CLI_VERSION` 必须与根 `package.json` 及 `apps/cli/package.json` 保持完全一致（由 `scripts/version-alignment.test.mjs` 强制门禁）。
 - **跨平台路径隔离**：CLI 测试与运行路径解析必须兼顾 POSIX `HOME` 与 Windows `USERPROFILE`，禁止硬编码 `/` 分隔符或穿透写入宿主机真实用户目录。
+- **工作区导入保护**：`workspace import` 与 `sync pull` 只读检查目标库及待迁移的规则历史，不扫描宿主 Agent 目录，不纳管外部规则。空的全局规则模板不算用户数据。已有提示词、文件夹、Skill、项目规则、规则正文或版本、MCP 服务或 Plugin 时，未传 `--force-clear` 的导入返回 `CONFLICT`（退出码 4）。
 - **不隐式创建空目标**：`agent-root-distribution` 等分发流程在未显式部署前，不得在空的 Agent 根目录下生成未请求的规则或配置文件。
 - **供应商档案同名支持**：`agent_provider_profiles` 允许同一平台下存在同名配置档案（以稳定 ID 区分），更新或切换配置时不影响未安装 Agent 的运行环境。
 
@@ -139,6 +140,7 @@ pnpm --dir apps/cli exec vitest run \
   tests/prompt-store.test.ts \
   tests/share.test.ts \
   tests/serve-mcp.test.ts \
+  tests/workspace-import-guard.test.ts \
   tests/agent-root-distribution.test.ts
 
 # Core Agent 设置升级、迁移与 serve-mcp 协议测试

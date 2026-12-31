@@ -87,6 +87,14 @@
   color: hsl(var(--muted-foreground));
 }
 
+:global(.dark) .pending {
+  color: color-mix(
+    in srgb,
+    hsl(var(--muted-foreground)),
+    hsl(var(--foreground)) 40%
+  );
+}
+
 .status,
 .success,
 .failure {

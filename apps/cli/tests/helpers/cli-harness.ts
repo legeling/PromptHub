@@ -4,6 +4,22 @@ import path from "path";
 import { PassThrough } from "stream";
 
 import { createCliSkillService, runCli } from "@prompthub/core";
+import {
+  getPlatformRootEnvironmentVariables,
+  SKILL_PLATFORMS,
+} from "@prompthub/shared/constants/platforms";
+
+// 专用路径解析器还接受独立于平台注册表的目录覆盖。
+const AGENT_PATH_OVERRIDES = new Set([
+  "STEP_CODING_AGENT_DIR",
+  "PI_DESKTOP_DATA_DIR",
+  ...SKILL_PLATFORMS.flatMap((platform) => [
+    ...getPlatformRootEnvironmentVariables(platform),
+    platform.legacyRootEnvironmentVariable,
+    platform.globalRuleRootEnvironmentVariable,
+    platform.mcpPathEnvironmentVariable,
+  ]).filter((key): key is string => Boolean(key)),
+]);
 
 export function makeTempRoot(
   tempDirs: string[],
@@ -32,6 +48,10 @@ export function withDataDir(rootDir: string): string[] {
   return ["--data-dir", path.join(rootDir, "user-data")];
 }
 
+/**
+ * 隔离宿主 Agent 目录，并在回调失败或嵌套调用后恢复原环境。
+ * @throws {Error} 临时目录创建或测试回调失败。
+ */
 export async function withTempHome<T>(
   rootDir: string,
   run: (homeDir: string) => Promise<T>,
@@ -45,7 +65,8 @@ export async function withTempHome<T>(
     LOCALAPPDATA: path.join(homeDir, "AppData", "Local"),
     XDG_CONFIG_HOME: path.join(homeDir, ".config"),
   };
-  const originals = Object.keys(environment).map((key) => ({
+  const keys = new Set([...AGENT_PATH_OVERRIDES, ...Object.keys(environment)]);
+  const originals = Array.from(keys, (key) => ({
     key,
     value: process.env[key],
   }));
@@ -54,12 +75,19 @@ export async function withTempHome<T>(
   }
 
   try {
+    for (const key of AGENT_PATH_OVERRIDES) {
+      delete process.env[key];
+    }
+    // XDG_CONFIG_HOME 也可用作 Agent 根目录，清理后再指回本次沙箱。
     Object.assign(process.env, environment);
     return await run(homeDir);
   } finally {
     for (const { key, value } of originals) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
+      if (value === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = value;
+      }
     }
   }
 }

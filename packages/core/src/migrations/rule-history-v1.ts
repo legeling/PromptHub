@@ -117,20 +117,36 @@ function collectVersions(
   }
 }
 
-function readSources(): HistoricalSource[] {
+/**
+ * 只枚举当前工作区待迁移的历史文件，导入判空时不能提前执行迁移。
+ * @throws {Error} 历史目录不安全或无法读取。
+ */
+export function listLegacyRuleHistoryFiles(): string[] {
   const directory = path.join(getUserDataPath(), LEGACY_RULE_HISTORY_DIR_NAME);
   assertStoragePathComponentsSafe(getUserDataPath(), directory);
-  if (!fs.existsSync(directory)) return [];
-  if (!fs.lstatSync(directory).isDirectory())
+  if (!fs.existsSync(directory)) {
+    return [];
+  }
+  if (!fs.lstatSync(directory).isDirectory()) {
     throw new Error("Historical Rule history directory is unsafe");
+  }
+
   return fs
     .readdirSync(directory)
     .sort()
     .filter((name) => name.toLowerCase().endsWith(".json"))
-    .map((name) => {
-      const file = path.join(directory, name);
-      return { file, content: readOwnedFile(file) };
-    });
+    .map((name) => path.join(directory, name));
+}
+
+/**
+ * 迁移时才读取并验证历史内容。
+ * @throws {Error} 源文件不安全或无法读取。
+ */
+function readSources(): HistoricalSource[] {
+  return listLegacyRuleHistoryFiles().map((file) => ({
+    file,
+    content: readOwnedFile(file),
+  }));
 }
 
 function parseSources(
