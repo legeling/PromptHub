@@ -15,6 +15,8 @@ Ein Local-First-Arbeitsbereich für Prompts, Skills und KI-Coding-Assets.
 
 Die aktuelle stabile Version ist `0.7.4`, veröffentlicht am 2026-12-31.
 
+[Lokaler Release-Kandidat](../CHANGELOG.md#075---2027-01-01) · `0.7.5`
+
   <br/>
 
 ![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white)

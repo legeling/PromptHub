@@ -4,6 +4,22 @@
 
 后续改动将记录于此。 / Changes after 0.7.4 will be recorded here.
 
+## [0.7.5] - 2027-01-01
+
+### Fixes
+
+- **Windows setup now works when the destination folder does not exist.** The NSIS installer could stop with exit code `2` on a fresh install, including through WinGet or silent setup with `/S /currentuser` or `/S /allusers`. Before each release, we now verify that PromptHub installs and starts in both default and custom folders that do not yet exist.
+- **Search now highlights matching text in titles and bodies** even when the query and the text use different Unicode forms (NFC and NFD). Highlights keep each character and its combining marks together in lists, tables, galleries, Kanban boards, prompt details, Markdown and Quick Picker.
+
+---
+
+<!-- lang:zh -->
+
+### 问题修复
+
+- **修复 Windows 首次安装时因目标文件夹尚不存在而退出的问题**。此前，通过 WinGet 安装或使用 `/S /currentuser`、`/S /allusers` 静默安装时，NSIS 安装程序可能返回退出码 `2`。今后每次发布前，都要确认在默认和自定义文件夹尚不存在时，PromptHub 均可正常安装并启动。
+- **修复搜索命中后标题和正文未高亮的问题**。即使搜索词与原文采用不同的 Unicode 形式（NFC 和 NFD），列表、表格、画廊、看板、详情页、Markdown 正文和 Quick Picker 也会完整高亮匹配的字符及其组合标记。
+
 ## [0.7.4] - 2026-12-31
 
 ### Features
