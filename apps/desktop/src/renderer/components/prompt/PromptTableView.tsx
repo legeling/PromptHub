@@ -5,7 +5,7 @@ import type { PromptSummary } from '@prompthub/shared/types';
 import { getPromptSearchExplainSource } from '../../services/prompt-filter';
 import { usePromptStore } from '../../stores/prompt.store';
 import { useTableConfig, type ColumnConfig } from '../../hooks/useTableConfig';
-import { getPromptSearchExplainLabel } from '../layout/prompt-list-highlight';
+import { getPromptSearchExplainLabel, renderHighlightedText } from '../layout/prompt-list-highlight';
 import { ResizableHeader } from './ResizableHeader';
 import { ColumnConfigMenu } from './ColumnConfigMenu';
 import { PromptTableThumbnail } from './PromptTableThumbnail';
@@ -69,34 +69,6 @@ function getTableTitleIndentLayout(
     visualIndentPx,
     guideLeftPx,
   };
-}
-
-function escapeRegExp(str: string) {
-  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function renderHighlightedText(text: string, terms: string[], highlightClassName: string): ReactNode {
-  if (!text || terms.length === 0) return text;
-
-  const pattern = terms.map(escapeRegExp).join('|');
-  if (!pattern) return text;
-
-  const regex = new RegExp(`(${pattern})`, 'gi');
-  const parts = text.split(regex);
-
-  if (parts.length <= 1) return text;
-
-  return parts.map((part, idx) => {
-    if (!part) return null;
-    if (idx % 2 === 1) {
-      return (
-        <span key={idx} className={highlightClassName}>
-          {part}
-        </span>
-      );
-    }
-    return <span key={idx}>{part}</span>;
-  });
 }
 
 function handleRowActionClick(

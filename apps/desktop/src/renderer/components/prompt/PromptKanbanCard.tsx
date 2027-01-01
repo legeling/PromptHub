@@ -19,6 +19,7 @@ import {
 import { usePromptDetail } from "../../hooks/usePromptDetail";
 import { usePromptStore } from "../../stores/prompt.store";
 import { useSettingsStore } from "../../stores/settings.store";
+import { renderHighlightedText } from "../layout/prompt-list-highlight";
 import { Checkbox } from "../ui/Checkbox";
 import { useOptionalToast } from "../ui/Toast";
 import {
@@ -28,6 +29,7 @@ import {
 import { parsePromptVariables } from "./prompt-modal-utils";
 
 interface KanbanCardProps {
+  highlightTerms: string[];
   prompt: PromptSummary;
   isPinned: boolean;
   isExpanded: boolean;
@@ -110,7 +112,7 @@ function CardHeader(props: KanbanCardProps) {
           title={props.prompt.title}
           aria-label={`${t("prompt.viewDetail")}: ${props.prompt.title}`}
         >
-          {props.prompt.title}
+          {renderHighlightedText(props.prompt.title, props.highlightTerms)}
         </button>
       </h3>
       {props.prompt.isFavorite && (
@@ -507,7 +509,7 @@ export const KanbanCard = memo(function KanbanCard(props: KanbanCardProps) {
       >
         {props.prompt.description && (
           <p className="shrink-0 line-clamp-2 break-words text-xs text-muted-foreground">
-            {props.prompt.description}
+            {renderHighlightedText(props.prompt.description, props.highlightTerms)}
           </p>
         )}
         <CardVariables detail={detail} isPinned={props.isPinned} />

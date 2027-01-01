@@ -1,3 +1,4 @@
+import { renderHighlightedText } from "../layout/prompt-list-highlight";
 import {
   Children,
   cloneElement,
@@ -17,38 +18,6 @@ interface PromptMarkdownContentProps {
   content: string;
   highlightTerms: string[];
   highlightClassName?: string;
-}
-
-function escapeRegExp(str: string) {
-  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function renderHighlightedText(
-  text: string,
-  terms: string[],
-  highlightClassName: string,
-) {
-  if (!text || terms.length === 0) return text;
-
-  const pattern = terms.map(escapeRegExp).join("|");
-  if (!pattern) return text;
-
-  const regex = new RegExp(`(${pattern})`, "gi");
-  const parts = text.split(regex);
-
-  if (parts.length <= 1) return text;
-
-  return parts.map((part, idx) => {
-    if (!part) return null;
-    if (idx % 2 === 1) {
-      return (
-        <span key={idx} className={highlightClassName}>
-          {part}
-        </span>
-      );
-    }
-    return <span key={idx}>{part}</span>;
-  });
 }
 
 function renderHighlightedChildren(

@@ -3,6 +3,7 @@ import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Prompt } from "@prompthub/shared/types";
 
+import { PromptDetailHeader } from "../../../src/renderer/components/layout/PromptDetailHeader";
 import { PromptDetailFields } from "../../../src/renderer/components/layout/PromptDetailFields";
 import { PromptWorkspaceDetailProvider } from "../../../src/renderer/components/layout/PromptWorkspaceDetailContext";
 import type { PromptWorkspaceDetailPaneProps } from "../../../src/renderer/components/layout/prompt-workspace-detail-types";
@@ -114,6 +115,53 @@ function installClipboardMock(
     value: { writeText },
   });
 }
+
+describe("PromptDetailHeader search results", () => {
+  it("keeps every highlighted fragment in a single title item beside the icon", async () => {
+    const selectedPrompt = {
+      ...basePrompt,
+      title: "Hello Cafe\u0301 and CAFÉ World",
+      description: "Try Cafe\u0301 here",
+    };
+    const detail = createDetailContextValue({
+      selectedPrompt,
+      highlightTerms: ["café"],
+    });
+
+    await renderWithI18n(
+      <ToastProvider>
+        <PromptWorkspaceDetailProvider value={detail}>
+          <PromptDetailHeader />
+        </PromptWorkspaceDetailProvider>
+      </ToastProvider>,
+      {
+        language: "en",
+        settleAsyncEffects: true,
+      },
+    );
+
+    const heading = await screen.findByRole("heading", { level: 2 });
+    expect(heading.childNodes).toHaveLength(2);
+    expect(heading.firstElementChild?.tagName).toBe("svg");
+    const title = heading.querySelector(":scope > span");
+    expect(title).not.toHaveClass("flex");
+    expect(title).not.toHaveClass("inline-flex");
+    expect(title?.textContent).toBe(selectedPrompt.title);
+    expect(
+      Array.from(
+        heading.querySelectorAll(":scope > span > span"),
+        (hit) => hit.textContent,
+      ),
+    ).toEqual(["Cafe\u0301", "CAFÉ"]);
+
+    const description = screen.getByRole("button", {
+      name: selectedPrompt.description,
+    });
+    expect(description.querySelector("span")?.textContent).toBe("Cafe\u0301");
+    fireEvent.doubleClick(heading);
+    expect(detail.openDetailInlineEdit).toHaveBeenCalledWith("title");
+  });
+});
 
 describe("PromptDetailFields system prompt quick copy", () => {
   beforeEach(() => {

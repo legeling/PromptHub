@@ -1,6 +1,9 @@
 import type { ReactNode } from "react";
 import type { TFunction } from "i18next";
+import { splitPromptHighlightSegments } from "../../services/prompt-highlight";
 import type { PromptSearchExplainSource } from "../../services/prompt-filter";
+
+export { getHighlightTerms } from "../../services/prompt-highlight";
 
 /**
  * 将搜索命中来源枚举映射为当前语言下的简短微标签文案。
@@ -27,57 +30,35 @@ export function getPromptSearchExplainLabel(
   return t("prompt.searchMatchDescription");
 }
 
-function escapeRegExp(value: string) {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
+const DEFAULT_HIGHLIGHT_CLASS = "bg-primary/15 text-primary rounded px-0.5";
 
-export function getHighlightTerms(searchQuery: string): string[] {
-  const queryLower = (searchQuery || "").trim().toLowerCase().slice(0, 128);
-  if (!queryLower) return [];
-
-  const keywords = queryLower
-    .split(/\s+/)
-    .filter((keyword) => keyword.length > 0 && keyword.length <= 64);
-  const compact = queryLower.replace(/\s+/g, "");
-  const terms =
-    compact && !keywords.includes(compact) ? [...keywords, compact] : keywords;
-
-  return Array.from(new Set(terms))
-    .filter((term) => term.length <= 64)
-    .slice(0, 20)
-    .sort((left, right) => right.length - left.length);
-}
-
-function renderHighlightPart(
-  part: string,
-  index: number,
-  highlightClassName: string,
-): ReactNode {
-  if (!part) return null;
-  if (index % 2 === 1) {
-    return (
-      <span key={index} className={highlightClassName}>
-        {part}
-      </span>
-    );
-  }
-  return <span key={index}>{part}</span>;
-}
-
+/**
+ * 仅为命中的原文添加样式，所有内容都作为文本节点交给 React 转义。
+ *
+ * @param text - 原始展示内容
+ * @param terms - 搜索关键词
+ * @param highlightClassName - 命中样式
+ * @returns 保留原文字形的内容
+ * @throws {RangeError} 搜索位置无法映射回原文时抛出
+ */
 export function renderHighlightedText(
   text: string,
   terms: string[],
-  highlightClassName: string,
-) {
-  if (!text || terms.length === 0) return text;
+  highlightClassName = DEFAULT_HIGHLIGHT_CLASS,
+): ReactNode {
+  if (!text || terms.length === 0) {
+    return text;
+  }
 
-  const pattern = terms.map(escapeRegExp).join("|");
-  if (!pattern) return text;
+  return splitPromptHighlightSegments(text, terms).map((part, index) => {
+    if (!part.highlighted) {
+      return part.text;
+    }
 
-  const parts = text.split(new RegExp(`(${pattern})`, "gi"));
-  if (parts.length <= 1) return text;
-
-  return parts.map((part, index) =>
-    renderHighlightPart(part, index, highlightClassName),
-  );
+    return (
+      <span key={index} className={highlightClassName}>
+        {part.text}
+      </span>
+    );
+  });
 }

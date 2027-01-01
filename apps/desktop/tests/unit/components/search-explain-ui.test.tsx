@@ -8,6 +8,7 @@ import { PromptCard } from "../../../src/renderer/components/layout/MainContent"
 import { PromptWorkspaceCardRoute } from "../../../src/renderer/components/layout/PromptWorkspaceCardRoute";
 import { PromptWorkspaceProvider } from "../../../src/renderer/components/layout/PromptWorkspaceContext";
 import { usePromptWorkspaceController } from "../../../src/renderer/components/layout/usePromptWorkspaceController";
+import { PromptGalleryView } from "../../../src/renderer/components/prompt/PromptGalleryView";
 import { PromptTableView } from "../../../src/renderer/components/prompt/PromptTableView";
 import { ToastProvider } from "../../../src/renderer/components/ui/Toast";
 import { getPromptSearchExplainSource } from "../../../src/renderer/services/prompt-filter";
@@ -134,6 +135,58 @@ describe("search match source micro-badge UI (card & table)", () => {
     vi.restoreAllMocks();
     vi.useRealTimers();
     resetStores();
+  });
+
+  it("highlights the matching NFD title after filtering the card list", async () => {
+    const sample = createFullPrompt("unicode", "CAFE\u0301 Test");
+    usePromptStore.setState({
+      prompts: [sample],
+      searchQuery: "CAFÉ",
+      promptDetailCache: { [sample.id]: sample },
+    });
+
+    await renderWithI18n(
+      <ToastProvider>
+        <PromptCardRouteHarness />
+      </ToastProvider>,
+      { language: "en" },
+    );
+
+    const title = screen.getByTestId("prompt-card-title");
+    expect(title.textContent).toBe(sample.title);
+    expect(title.querySelector("span[class]")?.textContent).toBe("CAFE\u0301");
+    expect(screen.queryByTestId("prompt-card-search-match-source")).toBeNull();
+  });
+
+  it.each([
+    { name: "gallery", View: PromptGalleryView },
+    { name: "table", View: PromptTableView },
+  ])("highlights NFC titles for NFD queries in the $name", async ({ View }) => {
+    const sample = createFullPrompt("accent", "A Café");
+    usePromptStore.setState({
+      promptDetailCache: { [sample.id]: sample },
+    });
+
+    await renderWithI18n(
+      <View
+        prompts={[sample]}
+        highlightTerms={["cafe\u0301"]}
+        onSelect={vi.fn()}
+        onToggleFavorite={vi.fn()}
+        onCopy={vi.fn()}
+        onEdit={vi.fn()}
+        onDelete={vi.fn()}
+        onAiTest={vi.fn()}
+        onVersionHistory={vi.fn()}
+        onViewDetail={vi.fn()}
+        onContextMenu={vi.fn()}
+      />,
+      { language: "en" },
+    );
+
+    const title = screen.getByTitle(sample.title);
+    expect(title.textContent).toBe(sample.title);
+    expect(title.querySelector("span[class]")?.textContent).toBe("Café");
   });
 
   it("renders a single micro-badge on PromptCard for content, tag, or description matches and hides it when null", async () => {

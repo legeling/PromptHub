@@ -36,7 +36,10 @@ const prompt: Prompt = {
   updatedAt: "2026-05-29T00:00:00.000Z",
 };
 
-async function renderKanbanView(override: Partial<Prompt> = {}) {
+async function renderKanbanView(
+  override: Partial<Prompt> = {},
+  highlightTerms: string[] = [],
+) {
   const merged = { ...prompt, ...override };
   // Populate the detail cache so the card renders content from the cache.
   // 填充详情缓存，卡片从缓存渲染内容。
@@ -49,6 +52,7 @@ async function renderKanbanView(override: Partial<Prompt> = {}) {
   const result = await renderWithI18n(
     <PromptKanbanView
       prompts={[merged]}
+      highlightTerms={highlightTerms}
       onSelect={vi.fn()}
       onToggleFavorite={vi.fn()}
       onCopy={vi.fn()}
@@ -85,6 +89,21 @@ function hasHiddenSvgAncestor(element: Element): boolean {
 describe("PromptKanbanView", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("highlights the original title and description on the board", async () => {
+    await renderKanbanView(
+      { title: "Cafe\u0301 noir", description: "A CAFÉ" },
+      ["café"],
+    );
+
+    const card = screen.getByRole("article");
+    expect(card.querySelector("h3 span[class]")?.textContent).toBe("Cafe\u0301");
+    expect(card.querySelector("p span[class]")?.textContent).toBe("CAFÉ");
+
+    fireEvent.click(screen.getByRole("button", { name: "Pin" }));
+    const pinnedCard = screen.getByRole("article");
+    expect(pinnedCard.querySelector("h3 span[class]")?.textContent).toBe("Cafe\u0301");
   });
 
   it("exposes explicit accessible names for icon-only card actions", async () => {

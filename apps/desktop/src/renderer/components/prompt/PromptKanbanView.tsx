@@ -255,6 +255,7 @@ export function PromptKanbanView({
                       onContextMenu={(e) => onContextMenu(e, prompt)}
                     >
                       <KanbanCard
+                        highlightTerms={highlightTerms}
                         prompt={prompt}
                         isPinned={true}
                         isExpanded={cardState?.isExpanded || false}
@@ -282,6 +283,7 @@ export function PromptKanbanView({
       {/* Unpinned Cards Grid */}
       <UnpinnedKanbanGrid
         prompts={unpinnedPrompts}
+        highlightTerms={highlightTerms}
         kanbanColumnPreference={kanbanColumns || 3}
         folderNameMap={folderNameMap}
         uncategorizedLabel={uncategorizedLabel}
@@ -315,6 +317,7 @@ function getKanbanColumns(preference: 2 | 3 | 4, width: number): number {
 }
 
 interface UnpinnedKanbanGridProps {
+  highlightTerms: string[];
   prompts: PromptSummary[];
   kanbanColumnPreference: 2 | 3 | 4;
   folderNameMap: Map<string, string>;
@@ -341,6 +344,7 @@ interface UnpinnedKanbanGridProps {
  * predictable across virtualized scrolling.
  */
 function UnpinnedKanbanGrid({
+  highlightTerms,
   prompts,
   kanbanColumnPreference,
   folderNameMap,
@@ -453,6 +457,7 @@ function UnpinnedKanbanGrid({
                     onContextMenu={(e) => onContextMenu(e, prompt)}
                   >
                     <KanbanCard
+                      highlightTerms={highlightTerms}
                       prompt={prompt}
                       isPinned={false}
                       isExpanded={false}
