@@ -39,6 +39,7 @@
 
 ### 3.2 设置水合与敏感字段保护
 
+- Windows 首次静默安装允许目标目录和父目录尚未创建。安装器先通过 `GetFullPathNameW` 解析绝对路径，再对已存在的目录或最近的现有父目录展开短名，保留未创建的路径段。解析时不创建目录，拒绝盘符根、共享根、遇到的目录联接、访问失败和路径截断。新装与升级共用保护检查，只有实际存在的目录才进入文件树扫描。
 - Windows 打包烟测的自动退出需同时满足窗口就绪、渲染层持久化迁移完成及迁移后首次 `settings:rendererPersistence:get` 读取成功。仅启用隔离烟测时写入 `startup:smoke_ready` 并安排退出，避免渲染层尚未读回设置就关闭数据库。
 
 - `settings-persistence.ts` 在 `persist.merge` 与 `persist.migrate` 中统一复用 `settings-normalizers.ts`，覆盖背景图来源与模糊度、AI 模型协议与默认路由、首页模块、同步延迟（`0..60s`）与周期间隔、快捷键模式、自定义 Agent 与平台可见性（含旧 `trae` → `trae-cn`）。

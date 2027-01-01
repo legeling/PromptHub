@@ -79,6 +79,7 @@ jobs:
             $process = Start-Process -FilePath $installer -ArgumentList @('/S', "/D=$Destination") -Wait -PassThru
             if ($process.ExitCode -ne $ExpectedExit) { throw "Installer exited $($process.ExitCode), expected $ExpectedExit" }
           }
+          & ./scripts/test-windows-clean-install.ps1 -Installer $installer
           Invoke-CandidateSetup $previousRoot 0
           $previousExe = Join-Path $previousRoot 'PromptHub.exe'
           if (!(Test-Path $previousExe)) { throw 'Previous installation missing' }
@@ -189,6 +190,7 @@ jobs:
             if ($process.ExitCode -ne 0 -or !(Test-Path "$Destination/PromptHub.exe")) { throw "Installation failed at $Destination" }
           }
           try {
+            & ./scripts/test-windows-clean-install.ps1 -Installer $candidate
             Install-PromptHubCandidate $baseline $origin
             $env:PROMPTHUB_WINDOWS_BASELINE_TAG = $env:BASELINE_TAG
             pnpm exec node --experimental-strip-types scripts/smoke-windows-packaged-startup.mts "$origin/PromptHub.exe" --verify-installer $candidate
