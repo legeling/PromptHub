@@ -138,12 +138,76 @@ describe("windows installer config", () => {
     expect(guard).not.toMatch(/taskkill|\/REBOOTOK/i);
   });
 
+  it("normalizes absent directories without NSIS file lookup or truncated output", () => {
+    const normalize = guard
+      .split("Function phNormalizeRoot")[1]
+      .split("FunctionEnd")[0];
+    expect(guard).not.toMatch(/^\s*GetFullPathName\b/im);
+    expect(normalize).toMatch(
+      /Exch \$0\s+Push \$2\s+Push \$3\s+Push \$4\s+Push \$5\s+Push \$6/,
+    );
+    expect(normalize).toContain(
+      "kernel32::GetFullPathNameW(w r0, i ${NSIS_MAX_STRLEN}, w .r2, p 0) i.r3",
+    );
+    expect(normalize).toMatch(
+      /GetFullPathNameW[^\n]+\s+\S+ \$3 <= 0\s+\S+ \$3 >= \$\{NSIS_MAX_STRLEN\}\s+!insertmacro phStop/,
+    );
+    expect(normalize).toMatch(
+      /PathIsRootW[\s\S]*StrCpy \$0 "\$0" -1[\s\S]*phAttributes "\$0"[\s\S]*\$4 == -1[\s\S]*Call GetFileParent[\s\S]*GetLongPathNameW/,
+    );
+    expect(normalize).toMatch(
+      /GetLongPathNameW\(w r0, w \.r2, i \$\{NSIS_MAX_STRLEN\}\) i\.r3 \?e'\s+Pop \$4[\s\S]*\$4 != 2[\s\S]*\$4 != 3[\s\S]*\$3 >= \$\{NSIS_MAX_STRLEN\}/,
+    );
+    expect(normalize).toMatch(
+      /StrCpy \$6 "\$6" "" \$4\s+StrLen \$4 \$6\s+IntOp \$3 \$3 \+ \$4\s+\S+ \$3 >= \$\{NSIS_MAX_STRLEN\}[\s\S]*!insertmacro phStop[\s\S]*StrCpy \$6 "\$2\$6"/,
+    );
+    expect(normalize).not.toContain("CreateDirectory");
+    expect(guard).toMatch(
+      /!macro phAttributes[\s\S]*\$5 != 2\s+\S+ \$5 != 3\s+!insertmacro phStop[\s\S]*PH_REPARSE_POINT/,
+    );
+    expect(guard).toMatch(
+      /phAttributes "\$INSTDIR"\s+\S+ \$4 != -1\s+StrCpy \$phCheckingTarget "1"\s+Push "\$INSTDIR"\s+Call phCheckTree/,
+    );
+    expect(normalize).toMatch(
+      /Pop \$6\s+Pop \$5\s+Pop \$4\s+Pop \$3\s+Pop \$2\s+Exch \$0\s+ClearErrors/,
+    );
+  });
+
+  it("runs clean default and explicit installs before both existing acceptance paths", () => {
+    const workflow = fs.readFileSync(
+      "../../.github/workflows/windows-installer-acceptance.yml",
+      "utf8",
+    );
+    expect(workflow).toMatch(
+      /test-windows-clean-install\.ps1 -Installer \$installer[\s\S]*Invoke-CandidateSetup \$previousRoot 0/,
+    );
+    expect(workflow).toMatch(
+      /test-windows-clean-install\.ps1 -Installer \$candidate[\s\S]*Install-PromptHubCandidate \$baseline \$origin/,
+    );
+    const probe = fs.readFileSync(
+      "scripts/test-windows-clean-install.ps1",
+      "utf8",
+    );
+    expect(probe).toContain("github-hosted");
+    expect(probe).toContain("Join-Path $env:LOCALAPPDATA 'Programs'");
+    expect(probe).toContain("Join-Path $parent 'PromptHub'");
+    expect(probe).toContain("Join-Path $target 'Uninstall PromptHub.exe'");
+    expect(probe).toContain("Join-Path $target 'PromptHub.exe'");
+    expect(probe).toContain('if ($Explicit) { $arguments += "/D=$target" }');
+    expect(probe).not.toMatch(/New-Item|CreateDirectory|Remove-Item/);
+    expect(probe).toContain("$env:ProgramFiles");
+    for (const scope of ["/currentuser", "/allusers"]) {
+      expect(probe).toContain("Invoke-CleanInstall '" + scope + "' -Default");
+      expect(probe).toContain("Invoke-CleanInstall '" + scope + "' -Explicit");
+    }
+    expect(probe).toMatch(
+      /Test-Path -LiteralPath \$parent[\s\S]*'\/S', \$Scope[\s\S]*\/D=\$target[\s\S]*Test-Path -LiteralPath \$target[\s\S]*Start-Process -FilePath \$Installer[\s\S]*ExitCode -ne 0[\s\S]*InstallLocation[\s\S]*smoke-windows-packaged-startup\.mts[\s\S]*finally[\s\S]*Start-Process -FilePath \$uninstaller[\s\S]*ExitCode -ne 0[\s\S]*Test-Path -LiteralPath \$target/,
+    );
+  });
+
   it("normalizes both roots and scans a distinct existing install before allowing a move", () => {
     expect(hooks).toMatch(
       /StrCpy \$installMode all\s+StrCpy \$hasPerMachineInstallation "1"/,
-    );
-    expect(guard).toMatch(
-      /GetFullPathName \$0[\s\S]*GetLongPathNameW[\s\S]*PathIsRootW[\s\S]*StrCpy \$0 "\$0" -1/,
     );
     expect(guard).toContain("!insertmacro phNormalizeRoot $INSTDIR");
     expect(guard).toMatch(

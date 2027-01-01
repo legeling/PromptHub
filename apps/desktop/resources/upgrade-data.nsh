@@ -241,38 +241,90 @@
       Push $2
       Push $3
       Push $4
+      Push $5
+      Push $6
       ClearErrors
-      GetFullPathName $0 "$0"
-      ${if} ${Errors}
-      ${orIf} $0 == ""
+      ${if} $0 == ""
+        !insertmacro phStop
+      ${endif}
+      ; 先按字符串解析绝对路径。默认安装目录可能尚不存在，不能要求文件查找成功。
+      ; 输入、输出分离，容量以 WCHAR 计，最后一个可选的指针参数传 NULL。
+      System::Call 'kernel32::GetFullPathNameW(w r0, i ${NSIS_MAX_STRLEN}, w .r2, p 0) i.r3'
+      ${if} $3 <= 0
+      ${orIf} $3 >= ${NSIS_MAX_STRLEN}
+        !insertmacro phStop
+      ${endif}
+      ; 与后续目录树检查共用上限，避免向仅支持传统路径的 Shell 函数传入超长路径。
+      ${if} $3 >= ${PH_MAX_PATH}
+        !insertmacro phStop
+      ${endif}
+      StrCpy $0 "$2"
+      phTrimRoot:
+        ; 在去分隔符前拒绝卷根和共享根，避免把盘符根改成驱动器相对路径。
+        System::Call 'shlwapi::PathIsRootW(w r0) i.r3'
+        ${if} $3 != 0
+          !insertmacro phStop
+        ${endif}
+        StrCpy $2 "$0" 1 -1
+        ${if} $2 == "\"
+        ${orIf} $2 == "/"
+          StrCpy $0 "$0" -1
+          Goto phTrimRoot
+        ${endif}
+
+      ; 仅对已存在的目录展开短名。保留缺失的尾部，绝不为比较路径而创建目录。
+      StrCpy $6 "$0"
+      phFindAncestor:
+        !insertmacro phAttributes "$0"
+        ${if} $4 == -1
+          Push "$0"
+          Call GetFileParent
+          Pop $0
+          ; GetFileParent 对盘符下的第一级目录返回 C:，不可拿它查询当前目录。
+          StrLen $3 $0
+          ${if} $3 <= 2
+            Goto phKeepAbsolute
+          ${endif}
+          System::Call 'shlwapi::PathIsRootW(w r0) i.r3'
+          ${if} $3 != 0
+            Goto phKeepAbsolute
+          ${endif}
+          Goto phFindAncestor
+        ${endif}
+      IntOp $4 $4 & ${PH_DIRECTORY}
+      ${if} $4 == 0
         !insertmacro phStop
       ${endif}
       System::Call 'kernel32::GetLongPathNameW(w r0, w .r2, i ${NSIS_MAX_STRLEN}) i.r3 ?e'
       Pop $4
       ${if} $3 == 0
+        ; 查询期间目录消失时仍保留绝对路径，拒绝访问等其他错误继续阻断。
         ${if} $4 != 2
         ${andIf} $4 != 3
           !insertmacro phStop
         ${endif}
+        Goto phKeepAbsolute
       ${elseif} $3 >= ${NSIS_MAX_STRLEN}
         !insertmacro phStop
-      ${else}
-        StrCpy $0 "$2"
       ${endif}
-      ; 禁止把数据暂存到待删除的卷根或 UNC 共享根之内。
-      System::Call 'shlwapi::PathIsRootW(w r0) i.r3'
-      ${if} $3 != 0
+      StrLen $4 $0
+      StrCpy $6 "$6" "" $4
+      StrLen $4 $6
+      IntOp $3 $3 + $4
+      ${if} $3 >= ${NSIS_MAX_STRLEN}
+      ${orIf} $3 >= ${PH_MAX_PATH}
         !insertmacro phStop
       ${endif}
-      StrCpy $2 "$0" 1 -1
-      ${if} $2 == "\"
-      ${orIf} $2 == "/"
-        StrCpy $0 "$0" -1
-      ${endif}
+      StrCpy $6 "$2$6"
+      phKeepAbsolute:
+      StrCpy $0 "$6"
+      Pop $6
+      Pop $5
       Pop $4
       Pop $3
       Pop $2
       Exch $0
+      ClearErrors
     FunctionEnd
 
     ; 只恢复本次成功移出的原目录。拒绝接管上次中断或被其他进程写入的同名目录。
