@@ -1,3 +1,4 @@
+import { renderHighlightedText } from "../layout/prompt-list-highlight";
 import { memo, useEffect, useState } from "react";
 import type { DragEvent, KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
@@ -15,38 +16,6 @@ import {
   startManagedImageDragFromRenderer,
 } from "../../utils/image-drag-out";
 import { resolveLocalImageSrc, resolveLocalVideoSrc } from "../../utils/media-url";
-
-function escapeRegExp(str: string) {
-  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function renderHighlightedText(
-  text: string,
-  terms: string[],
-  highlightClassName: string,
-) {
-  if (!text || terms.length === 0) return text;
-
-  const pattern = terms.map(escapeRegExp).join("|");
-  if (!pattern) return text;
-
-  const regex = new RegExp(`(${pattern})`, "gi");
-  const parts = text.split(regex);
-
-  if (parts.length <= 1) return text;
-
-  return parts.map((part, idx) => {
-    if (!part) return null;
-    if (idx % 2 === 1) {
-      return (
-        <span key={idx} className={highlightClassName}>
-          {part}
-        </span>
-      );
-    }
-    return <span key={idx}>{part}</span>;
-  });
-}
 
 export type CardDateField = "createdAt" | "updatedAt";
 
@@ -81,7 +50,6 @@ export const GalleryCard = memo(function GalleryCard({
   const { t } = useTranslation();
   const [imageError, setImageError] = useState(false);
   const [videoError, setVideoError] = useState(false);
-  const highlightClassName = "bg-primary/15 text-primary rounded px-0.5";
   const favoriteLabel = prompt.isFavorite
     ? t("prompt.removeFromFavorites", "Remove from Favorites")
     : t("prompt.addToFavorites", "Add to Favorites");
@@ -238,7 +206,7 @@ export const GalleryCard = memo(function GalleryCard({
       {/* Content Area / 内容区域 */}
       <div className="flex-1 p-3 flex flex-col gap-2">
         <h3 className={titleClassName} title={prompt.title}>
-          {renderHighlightedText(prompt.title, highlightTerms, highlightClassName)}
+          {renderHighlightedText(prompt.title, highlightTerms)}
         </h3>
 
         {/* Tags / 标签 */}

@@ -60,7 +60,7 @@ function resolveExplainLabel(
  * @param text - 原始文本
  * @param query - 当前搜索词
  * @returns React 片段数组
- * @throws {never} 本函数不抛出异常
+ * @throws {RangeError} 搜索位置无法映射回原文时抛出
  */
 function renderHighlighted(text: string, query: string): JSX.Element[] {
   const segments = splitHighlightSegments(text, query);
@@ -223,7 +223,9 @@ export function QuickPickerBrowseView({
 
           {activeSummary && (
             <>
-              <h2 className={styles.previewTitle}>{activeSummary.title}</h2>
+              <h2 className={styles.previewTitle}>
+                {renderHighlighted(activeSummary.title, searchQuery)}
+              </h2>
               <div className={styles.previewMeta}>
                 <span>
                   {t("quickPicker.usageCount", {

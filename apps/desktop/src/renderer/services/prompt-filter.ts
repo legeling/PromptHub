@@ -64,7 +64,7 @@ const WHITESPACE_SPLIT_PATTERN = /\s+/;
  * @returns NFC 规范化、转小写并将词尾 Sigma（`ς`）统一折叠为 `σ` 后的字符串
  * @throws {never} 本函数为纯计算，不主动抛出异常
  */
-function normalizeSearchText(value: string): string {
+export function normalizeSearchText(value: string): string {
   if (value.length === 0) {
     return "";
   }

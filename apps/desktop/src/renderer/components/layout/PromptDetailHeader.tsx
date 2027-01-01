@@ -16,6 +16,7 @@ import { CommunityShareStatusBadge } from "../community-share/CommunityShareStat
 import { useCommunityShareRecord } from "../community-share/useCommunityShareState";
 import { PromptDescriptionInput } from "../prompt/PromptDescriptionInput";
 import { PromptQuickRewriteTrigger } from "../prompt/PromptQuickRewriteTrigger";
+import { renderHighlightedText } from "./prompt-list-highlight";
 import { usePromptWorkspaceDetailContext } from "./PromptWorkspaceDetailContext";
 
 function PromptDetailTitle() {
@@ -57,7 +58,9 @@ function PromptDetailTitle() {
               className="mt-0.5 h-6 w-6 shrink-0 text-muted-foreground"
             />
           )}
-          {prompt.title}
+          <span style={{ minWidth: 0 }}>
+            {renderHighlightedText(prompt.title, detail.highlightTerms)}
+          </span>
         </h2>
       )}
     </div>
@@ -195,7 +198,8 @@ function PromptDetailDescription() {
       onClick={() => detail.openDetailInlineEdit("description")}
       className={`mt-1 block w-full text-left text-sm transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 rounded-md ${prompt.description ? "text-muted-foreground" : "text-muted-foreground/55"}`}
     >
-      {prompt.description || t("prompt.addDescription")}
+      {renderHighlightedText(prompt.description || "", detail.highlightTerms) ||
+        t("prompt.addDescription")}
     </button>
   );
 }

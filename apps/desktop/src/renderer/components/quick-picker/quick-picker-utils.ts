@@ -4,6 +4,11 @@ import {
   resolvePromptVariableDefinitions,
   type ResolvedPromptVariable,
 } from "@prompthub/shared/utils/prompt-variables";
+import {
+  getHighlightTerms,
+  splitPromptHighlightSegments,
+  type HighlightSegment,
+} from "../../services/prompt-highlight";
 import { filterVisiblePrompts } from "../../services/prompt-filter";
 import { getShortcutKey } from "../../services/shortcut-key";
 
@@ -17,8 +22,6 @@ export const QUICK_PICKER_INLINE_OPTION_LIMIT = 5;
 export const IME_COMPOSITION_KEY_CODE = 229;
 
 const ZERO_DIGIT_SLOT_INDEX = 9;
-const REGEXP_SPECIAL_CHARS_PATTERN = /[.*+?^${}()|[\]\\]/g;
-const WHITESPACE_SPLIT_PATTERN = /\s+/;
 const TEMPLATE_TOKEN_PATTERN = /(\{\{[^{}]+\}\})/g;
 const DIGIT_CODE_PATTERN = /^Digit([0-9])$/;
 const DIGIT_KEY_PATTERN = /^([0-9])$/;
@@ -30,10 +33,7 @@ export interface QuickPickerCopyPlan {
   needsInlineFill: boolean;
 }
 
-export interface HighlightSegment {
-  text: string;
-  highlighted: boolean;
-}
+export type { HighlightSegment } from "../../services/prompt-highlight";
 
 export interface TemplateTokenSegment {
   text: string;
@@ -485,48 +485,13 @@ export function buildQuickPickerInitialValues(
  * @param text - 待展示文本
  * @param query - 当前搜索词
  * @returns 切分后的片段数组
- * @throws {never} 关键词正则特殊字符已转义，不抛出异常
+ * @throws {RangeError} 搜索位置无法映射回原文时抛出
  */
 export function splitHighlightSegments(
   text: string,
   query: string,
 ): HighlightSegment[] {
-  const trimmed = query.trim();
-  if (trimmed.length === 0 || text.length === 0) {
-    return [{ text, highlighted: false }];
-  }
-
-  const terms = Array.from(
-    new Set(
-      trimmed
-        .split(WHITESPACE_SPLIT_PATTERN)
-        .filter((term) => term.length > 0),
-    ),
-  ).sort((left, right) => right.length - left.length);
-
-  if (terms.length === 0) {
-    return [{ text, highlighted: false }];
-  }
-
-  const pattern = terms
-    .map((term) => term.replace(REGEXP_SPECIAL_CHARS_PATTERN, "\\$&"))
-    .join("|");
-  const regex = new RegExp(`(${pattern})`, "gi");
-  const parts = text.split(regex);
-  const segments: HighlightSegment[] = [];
-
-  for (let index = 0; index < parts.length; index += 1) {
-    const part = parts[index];
-    if (part.length === 0) {
-      continue;
-    }
-    segments.push({
-      text: part,
-      highlighted: index % 2 === 1,
-    });
-  }
-
-  return segments;
+  return splitPromptHighlightSegments(text, getHighlightTerms(query));
 }
 
 /**
