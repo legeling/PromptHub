@@ -72,6 +72,12 @@ export const MCP_TOOL_ERROR_MISSING_REQUIRED_VARIABLES =
   "MISSING_REQUIRED_VARIABLES" as const;
 export const MCP_TOOL_ERROR_DATABASE_BUSY = "DATABASE_BUSY" as const;
 
+const REQUEST_ID_KEY = "id";
+const JSON_WHITESPACE = /[ \t\r\n]/;
+const JSON_NUMBER_CHAR = /[0-9.eE+-]/;
+const ROOT_DEPTH = 0;
+const CONTAINER_LEVEL = 1;
+
 const PARSE_KIND_REQUEST = "request" as const;
 const PARSE_KIND_NOTIFICATION = "notification" as const;
 const PARSE_KIND_ERROR = "error" as const;
@@ -87,8 +93,13 @@ const JSON_RPC_INVALID_ID_MESSAGE =
   "Invalid Request: MCP request id must be a string or integer";
 const JSON_RPC_LINE_TOO_LARGE_MESSAGE = `Invalid Request: line exceeds maximum size of ${MCP_MAX_LINE_BYTES} bytes`;
 
-/** 合法 MCP 入站请求 ID 类型（按规范仅允许字符串或整数）。 */
-export type JsonRpcRequestId = string | number;
+/** Node.js 24 原生 JSON.rawJSON 的返回值。当前 ES2022 类型库尚未声明该接口。 */
+interface RawIntegerId {
+  readonly rawJSON: string;
+}
+
+/** 合法 MCP 请求 ID。超出安全范围的整数由原生序列化器按数字原文输出。 */
+export type JsonRpcRequestId = string | number | RawIntegerId;
 
 /** JSON-RPC 2.0 出站响应 ID 类型（仅无法确定请求 ID 的错误响应使用 `null`）。 */
 export type JsonRpcId = JsonRpcRequestId | null;
@@ -224,22 +235,177 @@ export function isPlainObjectRecord(
 }
 
 /**
- * 校验 MCP 请求 `id` 字段是否合法（按 MCP 规范仅允许 `string` 或整数，不允许 `null` 或小数）。
+ * 跳过完整 JSON 字符串，避免引号、转义反斜杠和结构字符干扰层级计数。
  *
- * @param value - 原始 `id` 字段值
- * @returns 合法返回 `true`，否则返回 `false`
- * @throws {never} 本函数不主动抛出异常
+ * @param line - 已由 JSON.parse 验证的帧
+ * @param start - 开引号位置
+ * @returns 闭引号之后的偏移，最多到达帧末尾
+ * @throws {never} 不递归处理字符串内容
  */
-function isValidJsonRpcRequestId(value: unknown): value is JsonRpcRequestId {
+function skipJsonString(line: string, start: number): number {
+  for (let cursor = start + 1; cursor < line.length; cursor += 1) {
+    if (line[cursor] === '"') {
+      return cursor + 1;
+    }
+    if (line[cursor] === "\\") {
+      cursor += 1;
+    }
+  }
+
+  return line.length;
+}
+
+/**
+ * 仅在字符串后紧跟冒号时将其视为键，按 JSON 语义解码转义键名。
+ * 输入已通过整帧校验，此处只定位数字边界，不另行解释 JSON 语法。
+ *
+ * @param line - 已验证的帧
+ * @param start - 字符串起点
+ * @param end - 字符串结束后的偏移
+ * @returns 数字 ID 的完整原文，其他成员或字符串值返回 undefined
+ * @throws {never} 只解码完整的 JSON 字符串
+ */
+function readNumericIdMember(
+  line: string,
+  start: number,
+  end: number,
+): string | undefined {
+  let cursor = end;
+  while (cursor < line.length && JSON_WHITESPACE.test(line[cursor])) {
+    cursor += 1;
+  }
+
+  if (cursor >= line.length || line[cursor] !== ":") {
+    return undefined;
+  }
+
+  cursor += 1;
+  while (cursor < line.length && JSON_WHITESPACE.test(line[cursor])) {
+    cursor += 1;
+  }
+
+  const valueStart = cursor;
+  while (cursor < line.length && JSON_NUMBER_CHAR.test(line[cursor])) {
+    cursor += 1;
+  }
+
+  if (
+    cursor === valueStart ||
+    JSON.parse(line.slice(start, end)) !== REQUEST_ID_KEY
+  ) {
+    return undefined;
+  }
+
+  return line.slice(valueStart, cursor);
+}
+
+/**
+ * 仅从已通过 JSON.parse 的输入中读取消息自身的数字 ID 原文。
+ * 原生 reviver 会递归遍历参数，在合法深层通知上也可能溢栈，因此只迭代计数。
+ *
+ * @param rawLine - 已通过严格 JSON 语法校验的完整帧
+ * @param batch - 是否为批量请求
+ * @returns 按消息位置索引的数字原文，重复键沿用 JSON.parse 的末值规则
+ * @throws {never} 仅扫描合法 JSON，不生成额外语法树
+ */
+function collectIdSources(rawLine: string, batch: boolean): string[] {
+  const sources: string[] = [];
+  let messageDepth = ROOT_DEPTH;
+  if (batch) {
+    messageDepth = CONTAINER_LEVEL;
+  }
+
+  const fieldDepth = messageDepth + CONTAINER_LEVEL;
+  let depth = ROOT_DEPTH;
+  let index = 0;
+  let cursor = 0;
+
+  while (cursor < rawLine.length) {
+    const token = rawLine[cursor];
+    if (token === '"') {
+      const start = cursor;
+      cursor = skipJsonString(rawLine, start);
+      if (depth === fieldDepth) {
+        const source = readNumericIdMember(rawLine, start, cursor);
+        if (source !== undefined) {
+          sources[index] = source;
+        }
+      }
+      continue;
+    }
+
+    if (token === "{" || token === "[") {
+      depth += CONTAINER_LEVEL;
+    } else if (token === "}" || token === "]") {
+      depth -= CONTAINER_LEVEL;
+    } else if (depth === messageDepth && token === ",") {
+      index += 1;
+    }
+    cursor += 1;
+  }
+
+  return sources;
+}
+
+/**
+ * 判断已由 JSON 解析器验证过的数字是否精确表示整数。
+ * 小数可能被浮点舍入为整数，负指数也可能下溢为零，因此还要检查移位后的末位。
+ *
+ * @param source - 严格 JSON 校验后的完整数字字面量
+ * @param value - 解析后的数值
+ * @returns 仅当解析值有限且数字原文在十进制下没有非零小数部分时返回 true
+ * @throws {never} 不展开指数或构造任意精度整数
+ */
+function isIntegerToken(source: string, value: number): boolean {
+  // 所有记法先统一拒绝溢出，纯数字也可能超出有限数值范围。
+  if (!Number.isInteger(value)) {
+    return false;
+  }
+
+  if (!/[.eE]/.test(source)) {
+    return true;
+  }
+
+  const [mantissa, exponent = "0"] = source.split(/[eE]/);
+  const [whole, fraction = ""] = mantissa.split(".");
+  const fractionalDigits = fraction.length - Number(exponent);
+  if (fractionalDigits <= 0) {
+    return true;
+  }
+
+  return !/[1-9]/.test((whole + fraction).slice(-fractionalDigits));
+}
+
+/**
+ * 只读取消息对象自身的 ID。不能接受客户端构造的同形对象作为原生 JSON 值。
+ *
+ * @param value - 请求 ID
+ * @param source - 当前消息的数字 ID 原文
+ * @returns 可安全回写的 ID，非法 ID 返回 null
+ * @throws {never} rawJSON 的输入仅来自原生解析器已验证的数字
+ */
+function readRequestId(value: unknown, source?: string): JsonRpcId {
   if (typeof value === "string") {
-    return true;
+    return value;
   }
 
-  if (typeof value === "number" && Number.isInteger(value)) {
-    return true;
+  if (typeof value !== "number" || !source || !isIntegerToken(source, value)) {
+    return null;
   }
 
-  return false;
+  // JSON.stringify 会输出 0，分发时也使用相同的零值。
+  if (value === 0) {
+    return 0;
+  }
+
+  if (Number.isSafeInteger(value)) {
+    return value;
+  }
+
+  const nativeJson = JSON as JSON & {
+    rawJSON(token: string): RawIntegerId;
+  };
+  return nativeJson.rawJSON(source);
 }
 
 /**
@@ -357,10 +523,14 @@ export function negotiateMcpProtocolVersion(requestedVersion: unknown): string {
  * 校验并归类单个已反序列化的 JSON-RPC 消息对象（用于单帧与批量数组逐项校验）。
  *
  * @param value - 已解析的单个 JSON 值
+ * @param source - 当前消息自身的数字 ID 原文
  * @returns 规范化的请求、通知或单条错误响应
  * @throws {never} 本函数不主动抛出异常
  */
-function parseJsonRpcMessageValue(value: unknown): ParsedJsonRpcItem {
+function parseJsonRpcMessageValue(
+  value: unknown,
+  source?: string,
+): ParsedJsonRpcItem {
   if (!isPlainObjectRecord(value)) {
     return {
       kind: PARSE_KIND_ERROR,
@@ -372,9 +542,13 @@ function parseJsonRpcMessageValue(value: unknown): ParsedJsonRpcItem {
     };
   }
 
-  const hasIdProperty = Object.prototype.hasOwnProperty.call(value, "id");
-  const rawId = value.id;
-  if (hasIdProperty && !isValidJsonRpcRequestId(rawId)) {
+  const hasIdProperty = Object.hasOwn(value, REQUEST_ID_KEY);
+  let responseId: JsonRpcId = null;
+  if (hasIdProperty) {
+    responseId = readRequestId(value.id, source);
+  }
+
+  if (hasIdProperty && responseId === null) {
     return {
       kind: PARSE_KIND_ERROR,
       response: buildJsonRpcErrorResponse(
@@ -383,11 +557,6 @@ function parseJsonRpcMessageValue(value: unknown): ParsedJsonRpcItem {
         JSON_RPC_INVALID_ID_MESSAGE,
       ),
     };
-  }
-
-  let responseId: JsonRpcId = null;
-  if (hasIdProperty && isValidJsonRpcRequestId(rawId)) {
-    responseId = rawId;
   }
 
   if (value.jsonrpc !== JSON_RPC_VERSION) {
@@ -412,7 +581,7 @@ function parseJsonRpcMessageValue(value: unknown): ParsedJsonRpcItem {
     };
   }
 
-  if (!hasIdProperty) {
+  if (responseId === null) {
     return {
       kind: PARSE_KIND_NOTIFICATION,
       method: value.method,
@@ -422,7 +591,7 @@ function parseJsonRpcMessageValue(value: unknown): ParsedJsonRpcItem {
 
   return {
     kind: PARSE_KIND_REQUEST,
-    id: rawId as JsonRpcRequestId,
+    id: responseId,
     method: value.method,
     params: value.params,
   };
@@ -476,15 +645,23 @@ export function parseJsonRpcRequestLine(rawLine: string): ParsedJsonRpcLine {
       };
     }
 
+    const sources = collectIdSources(rawLine, true);
     const items: ParsedJsonRpcItem[] = [];
-    for (const element of parsed) {
-      items.push(parseJsonRpcMessageValue(element));
+    for (const [index, element] of parsed.entries()) {
+      items.push(parseJsonRpcMessageValue(element, sources[index]));
     }
 
     return {
       kind: PARSE_KIND_BATCH,
       items,
     };
+  }
+
+  if (isPlainObjectRecord(parsed) && typeof parsed.id === "number") {
+    return parseJsonRpcMessageValue(
+      parsed,
+      collectIdSources(rawLine, false)[0],
+    );
   }
 
   return parseJsonRpcMessageValue(parsed);

@@ -10,6 +10,7 @@ import { execCli, makeTempRoot, withDataDir } from "./helpers/cli-harness";
 import { getCliProcessEntry } from "./helpers/cli-process";
 
 const JSON_RPC_VERSION = "2.0";
+const OVERFLOW_ID = "9".repeat(400);
 const PROTOCOL_2025 = "2025-03-26";
 const LINE_LIMIT_BYTES = 1024 * 1024;
 const LINE_LIMIT_EXCEED_BYTES = LINE_LIMIT_BYTES + 4096;
@@ -628,6 +629,41 @@ describe("CLI packaged binary prompthub serve-mcp stdio E2E (V073-MCP-SERVER)", 
     const dataDirEntries = fs.readdirSync(path.join(userDataDir, "data"));
     expect(dataDirEntries).not.toContain("prompthub.db.lock");
     expect(dataDirEntries).not.toContain("prompthub.db.clients");
+  });
+
+  it("preserves large numeric IDs on the wire in mixed batches and errors", async () => {
+    const root = makeTempRoot(tempDirs);
+    const client = spawnPackagedServeMcp(path.join(root, "user-data"));
+    activeChildren.push(client.child);
+
+    client.sendRawLine(
+      '[{"jsonrpc":"2.0","id":9007199254740993,"method":"ping","params":{"id":42}},' +
+        '{"jsonrpc":"2.0","method":"notifications/initialized"},' +
+        '{"jsonrpc":"2.0","method":"missing","id":-9007199254740993}]\n',
+    );
+    client.sendRawLine(
+      '{"jsonrpc":"2.0","id":18446744073709551615,"method":"ping"}\n',
+    );
+    client.sendRawLine(
+      '[{"jsonrpc":"2.0","id":' + OVERFLOW_ID + ',"method":"ping"},' +
+        '{"jsonrpc":"2.0","id":-0,"method":"ping"}] \t\n',
+    );
+    client.child.stdin.end();
+    await client.nextFrame();
+    await client.nextFrame();
+    await client.nextFrame();
+    expect((await client.waitForExit()).code).toBe(0);
+
+    // nextFrame 已把数字转为 Number，必须对原始 stdout 逐行校验。
+    const lines = client.getAllStdoutLines();
+    expect(lines).toHaveLength(3);
+    expect(lines[0]).toContain('"id":9007199254740993,"result":{}');
+    expect(lines[0]).toContain('"id":-9007199254740993,"error":{"code":-32601,');
+    expect(lines[1]).toBe(
+      '{"jsonrpc":"2.0","id":18446744073709551615,"result":{}}',
+    );
+    expect(lines[2]).toContain('"id":null,"error":{"code":-32600,');
+    expect(lines[2]).toContain('"id":0,"result":{}');
   });
 
   it("handles batch arrays, strict tool additionalProperties, strict MCP request ids, and exact 1 MiB CRLF/LF parity in packaged binary", async () => {
