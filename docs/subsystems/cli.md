@@ -112,6 +112,7 @@
   - **私密目录 100% 强制隔离**：任何 `isPrivate` 目录及其嵌套子目录下的 Prompt 在 `list_folders`、`search_prompts`、`get_prompt`、`render_prompt`、`prompts/list`、`prompts/get` 中均彻底不可见；直接按 ID 或标题查询私密项统一返回 `Prompt not found`，绝不泄露存在性、名称或数量。
   - **短生命周期只读 SQLite**：每次请求按需校验 `storage-maintenance.json` 并以 `{ readOnly: true }` 打开数据库、查询完毕立即 `close()`，不长期持有写锁或 `.clients` 租约，不阻塞桌面端写入且下次调用即可读到最新变更；收到 `stdin` EOF、`SIGINT` 或 `SIGTERM` 时优雅退出且零残留锁文件。
   - **输出纯净与防 DoS**：运行期间屏蔽 `console.log`/`info`/`warn`/`debug`，确保 `stdout` 仅输出单行合法 JSON-RPC 响应，诊断日志全部走 `stderr`；支持非空 JSON-RPC 批量请求数组（单批上限 100 项，空数组与超限批次返回 `-32600`，纯通知批次不回包）；请求 `id` 严格按 MCP 规范仅接受字符串或整数；4 个工具按 `additionalProperties: false` 严格拒绝未知字段（`-32602`）；单行正文上限 1 MiB（不含行尾 `\r\n` / `\n`，流式丢弃超限字节并回 `-32600`），对非法 JSON（`-32700`）、未知方法（`-32601`）与非法参数（`-32602`）均安全返回规范错误且不崩溃。
+  - **请求 ID 保真**：单条请求和批量中的每个请求独立关联响应，超出 JavaScript 安全整数范围、但仍能解析为有限数值的整数 ID 在成功和错误响应中均按原数字字面量回写，不改写参数中的同名字段。负零统一为 0，溢出或非整数 ID 返回 `-32600`。
 
 ---
 
